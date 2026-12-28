@@ -738,7 +738,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	// change pending. This control does not accept a result or start work.
 	if action != "offer" && action != reconcileDeliveryProof && kind != prCIRecovery {
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
-		if err == nil && action == "retry" && stage == contract.DeliveryStagePrOpen {
+		if err == nil && action == "retry" && (stage == contract.DeliveryStagePrOpen || stage == contract.DeliveryStagePrCi) {
 			var marker string
 			if marker, err = explicitDraftRecoveryMarker(q, t, latest); marker != "" {
 				stage = ""
@@ -858,22 +858,31 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 	return "", nil
 }
 
-// unfinishedDraftChange: the task's change is an open draft and its latest run did not report success, so the
-// run itself marked the work unfinished. Such a draft is not a pending delivery: a continuation resumes on its branch.
+// unfinishedDraftChange: the task's change is an open draft on the latest run's own branch and that run did not
+// report success, so the run itself marked the work unfinished. Such a draft is not a pending delivery: a
+// continuation resumes on its branch.
 func unfinishedDraftChange(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (bool, error) {
-	if !recoveryTurnUnfinished(latest) {
+	if !recoveryTurnUnfinished(latest) || latest.SessionID == nil {
 		return false, nil
 	}
 	c, err := pendingRecoveryDeliveryChange(q, t)
-	return err == nil && c.stage == contract.DeliveryStagePrOpen && c.draft, err
+	if err != nil {
+		return false, err
+	}
+	c = c.currentDraftObservation()
+	return c.stage == contract.DeliveryStagePrOpen && c.draft && branchSession(c.branch) == *latest.SessionID, nil
 }
 
 // An explicit retry is eligible only while the original writer's exact draft
 // is confirmed. The accepted identity is carried into the start check.
 func explicitDraftRecoveryMarker(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (string, error) {
 	change, err := pendingRecoveryDeliveryChange(q, t)
-	if err != nil || change.stage != contract.DeliveryStagePrOpen {
+	if err != nil {
 		return "", err
+	}
+	change = change.currentDraftObservation()
+	if change.stage != contract.DeliveryStagePrOpen {
+		return "", nil
 	}
 	if !change.draft || !recoveryTurnUnfinished(latest) {
 		return "", errRecoveryDeliveryPending
@@ -1193,16 +1202,35 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 				return nil, fail(409, "This recovery cause does not authorize a retry")
 			}
 		case deliveryRecoveryCause:
-			// A failed delivery stage (pr_failed, mq_failed) wakes the worker with the cause, like a closed change.
-			failed := false
-			if dutyRetry && !closedProblem {
+			// A failed delivery stage (pr_failed, mq_failed) or an unfinished draft wakes the worker, like a closed change.
+			allowed := closedProblem
+			if dutyRetry && !allowed {
 				stage, err := pendingRecoveryDeliveryStage(q, t)
 				if err != nil {
 					return nil, err
 				}
-				failed = failedRecoveryDeliveryStage(stage)
+				allowed = failedRecoveryDeliveryStage(stage)
 			}
-			if !dutyRetry || !closedProblem && !failed {
+			if dutyRetry && !allowed {
+				var err error
+				allowed, err = unfinishedDraftChange(q, t, latest)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !dutyRetry || !allowed {
+				return nil, fail(409, "This recovery cause does not authorize a retry")
+			}
+		case "delivery", deliveryProofStall:
+			unfinished := false
+			if dutyRetry {
+				var err error
+				unfinished, err = unfinishedDraftChange(q, t, latest)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !dutyRetry || !unfinished {
 				return nil, fail(409, "This recovery cause does not authorize a retry")
 			}
 		default:

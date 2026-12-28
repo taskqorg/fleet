@@ -893,6 +893,13 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 		_, err = requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
 	}
 	if reason := acceptanceEvidenceWait(err); reason != "" {
+		if reason == awaitingDeliveryProof && latest.Kind == db.ExecutionKindAgentRun {
+			if unfinished, uerr := unfinishedDraftChange(q, t, latest); uerr != nil {
+				return "", uerr
+			} else if unfinished {
+				return awaitingRecovery, nil
+			}
+		}
 		return reason, nil
 	}
 	return awaitingResult, err

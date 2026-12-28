@@ -1087,8 +1087,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	const pendingReply = "A retained answer still needs reconciliation."
 	const reviewEvidence = "Review the retained work and delivery evidence."
 	unfinishedDraft := false
-	if proof.TaskID != "" && deref(proof.ProjectID) == deref(t.ProjectID) && contract.DeliveryStage(pr.Stage) == contract.DeliveryStagePrOpen &&
-		!pr.Delivered && !pr.RollbackConfirmed && lease.IsZero() && !reply {
+	if proof.TaskID != "" && deref(proof.ProjectID) == deref(t.ProjectID) &&
+		openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) &&
+		!pr.Delivered && !pr.RollbackConfirmed && pr.ClosedAt == "" && pr.MergedAt == "" && pr.MergeSHA == "" &&
+		lease.IsZero() && !reply {
 		unfinishedDraft, err = unfinishedDraftChange(q, t, latest)
 		if err != nil {
 			return "", time.Time{}, err
@@ -1237,8 +1239,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		// The global activity view drops failed repositories. Keep a scoped
 		// unfinished draft on the draft recovery path while its source is down.
-		if !unfinishedDraft && !reply && (stage == contract.DeliveryStagePrOpen || stage == "" && taskAwaitingRecovery(t)) {
-			unfinishedDraft = recoveryTurnUnfinished(latest) && sel.stage == contract.DeliveryStagePrOpen && sel.draft
+		draftSel := sel.currentDraftObservation()
+		if !unfinishedDraft && !reply && (stage == contract.DeliveryStagePrOpen || stage == "" && (taskAwaitingRecovery(t) || deref(t.WaitReason) == awaitingDeliveryProof)) {
+			unfinishedDraft = recoveryTurnUnfinished(latest) && latest.SessionID != nil &&
+				draftSel.stage == contract.DeliveryStagePrOpen && draftSel.draft && branchSession(draftSel.branch) == *latest.SessionID
 		}
 	} else {
 		stage, err = taskRecoveryDeliveryStage(q, t, proof, pr)
@@ -2060,6 +2064,7 @@ func confirmDraftRecoveryStart(q *Request, t db.Task, proof db.TaskDeliveryResul
 	if err != nil {
 		return "", err
 	}
+	change = change.currentDraftObservation()
 	if selectedDraftRecoveryMarker(change) != expected || !change.draft {
 		return "", fail(409, "The current delivery no longer matches the idle draft")
 	}
@@ -2149,6 +2154,7 @@ func observedDraftRecoveryProof(q *Request, t db.Task, proof db.TaskDeliveryResu
 		if err != nil {
 			return "", draftObservationMissing, err
 		}
+		change = change.currentDraftObservation()
 		if !strings.EqualFold(change.repo, pr.Repo) || change.number != pr.Number || change.branch != pr.Branch {
 			return "", draftObservationMismatch, nil
 		}

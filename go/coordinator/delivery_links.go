@@ -225,6 +225,21 @@ type selectedDeliveryChange struct {
 	retainedSuccessor *selectedDeliveryChange
 }
 
+// currentDraftObservation returns the live idle draft observation for this change,
+// preferring a newer observed head of the same repository, request and branch over
+// an older unlanded retained proof (such as an earlier pr_open or pr_ci head).
+func (c selectedDeliveryChange) currentDraftObservation() selectedDeliveryChange {
+	if c.retainedSuccessor != nil &&
+		c.retainedSuccessor.stage == contract.DeliveryStagePrOpen &&
+		c.retainedSuccessor.draft &&
+		c.retainedSuccessor.repoKey == c.repoKey &&
+		c.retainedSuccessor.number == c.number &&
+		c.retainedSuccessor.branch == c.branch {
+		return *c.retainedSuccessor
+	}
+	return c
+}
+
 func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservations bool, recovery *recoveryDeliveryScope) (map[string]selectedDeliveryChange, error) {
 	type pr struct {
 		url            string
