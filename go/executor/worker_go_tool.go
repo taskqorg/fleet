@@ -91,8 +91,55 @@ func hasWhitespace(s string) bool {
 	return strings.IndexFunc(s, unicode.IsSpace) >= 0
 }
 
+// splitGoFlags parses GOFLAGS using Go's own quoted-argument splitting (cmd/go/internal/quoted.Split):
+// whitespace separates tokens outside single or double quotes, and quotes group spaces inside one flag.
+// Returns ok=false on unterminated quotes so callers leave exotic/malformed GOFLAGS untouched.
+func splitGoFlags(s string) ([]string, bool) {
+	var fields []string
+	var cur strings.Builder
+	var quote byte
+	inToken := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			inToken = true
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			if inToken {
+				fields = append(fields, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteByte(c)
+		inToken = true
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if inToken {
+		fields = append(fields, cur.String())
+	}
+	return fields, true
+}
+
 func goFlagsHasToolexec(goflags string) bool {
-	for _, f := range strings.Fields(goflags) {
+	fields, ok := splitGoFlags(goflags)
+	if !ok {
+		return true // malformed quotes: do not modify GOFLAGS
+	}
+	for _, f := range fields {
 		if f == "-toolexec" || f == "--toolexec" || strings.HasPrefix(f, "-toolexec=") || strings.HasPrefix(f, "--toolexec=") {
 			return true
 		}
@@ -101,7 +148,11 @@ func goFlagsHasToolexec(goflags string) bool {
 }
 
 func goFlagsToolexec(goflags string) string {
-	for _, f := range strings.Fields(goflags) {
+	fields, ok := splitGoFlags(goflags)
+	if !ok {
+		return ""
+	}
+	for _, f := range fields {
 		if v, ok := strings.CutPrefix(f, "-toolexec="); ok && v != "" {
 			return v
 		}
@@ -136,10 +187,10 @@ func envLookup(env []string, key string) (string, bool) {
 	return val, found
 }
 
-// effectiveGoFlags returns GOFLAGS from env when set, otherwise from the effective GOENV file so
-// user settings stored via `go env -w GOFLAGS=...` are preserved instead of shadowed.
+// effectiveGoFlags returns non-empty GOFLAGS from env, otherwise from the effective GOENV file
+// (matching Go's cfg.Getenv, where an empty GOFLAGS="" still falls back to GOENV).
 func effectiveGoFlags(env []string) string {
-	if v, ok := envLookup(env, "GOFLAGS"); ok {
+	if v, ok := envLookup(env, "GOFLAGS"); ok && v != "" {
 		return v
 	}
 	return goEnvFileFlags(env)
@@ -180,18 +231,16 @@ func goEnvFileFlags(env []string) string {
 	}
 	var out string
 	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		line = strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		v, ok := strings.CutPrefix(line, "GOFLAGS=")
-		if !ok {
-			continue
+		if v, ok := strings.CutPrefix(line, "GOFLAGS="); ok {
+			// Go reads GOENV values verbatim without stripping quotes, because GOFLAGS uses
+			// quotes to group spaces inside a single flag (e.g. "-gcflags=all=-N -l").
+			out = v
 		}
-		if len(v) >= 2 && (v[0] == '\'' && v[len(v)-1] == '\'' || v[0] == '"' && v[len(v)-1] == '"') {
-			v = v[1 : len(v)-1]
-		}
-		out = v
 	}
 	return out
 }
