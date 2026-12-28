@@ -18,10 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	storeProbeTimeout          = 3 * time.Second
-	storeObjectObserveInterval = 10 * time.Second
-)
+const storeProbeTimeout = 3 * time.Second
 
 var errArtifactReadSize = errors.New("artifact copy size differs from its verified size")
 
@@ -30,6 +27,11 @@ type objectProbeKey struct{ store, object string }
 type storeObserveKey struct {
 	store *Store
 	id    string
+}
+
+type storeObserveState struct {
+	running bool
+	pending bool
 }
 
 type objectProbe struct {
@@ -41,15 +43,13 @@ type objectProbe struct {
 
 var artifactSources = struct {
 	sync.Mutex
-	probes    map[objectProbeKey]*objectProbe
-	backoff   map[string]time.Time
-	observed  map[storeObserveKey]time.Time
-	observing map[storeObserveKey]bool
+	probes  map[objectProbeKey]*objectProbe
+	backoff map[string]time.Time
+	observe map[storeObserveKey]*storeObserveState
 }{
-	probes:    make(map[objectProbeKey]*objectProbe),
-	backoff:   make(map[string]time.Time),
-	observed:  make(map[storeObserveKey]time.Time),
-	observing: make(map[storeObserveKey]bool),
+	probes:  make(map[objectProbeKey]*objectProbe),
+	backoff: make(map[string]time.Time),
+	observe: make(map[storeObserveKey]*storeObserveState),
 }
 
 func storeBackingOff(id string) bool {
@@ -83,7 +83,7 @@ func storeTransportFailure(err error) bool {
 }
 
 func storeObjectObserved(ctx context.Context, a *App, s *StoreRow) {
-	if s == nil || s.State == "unreachable" || a == nil || a.store == nil {
+	if s == nil || a == nil || a.store == nil {
 		return
 	}
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok && txWrites(tx) {
@@ -95,29 +95,38 @@ func storeObjectObserved(ctx context.Context, a *App, s *StoreRow) {
 	scheduleStoreObjectObservation(ctx, a, s)
 }
 
-// scheduleStoreObjectObservation coalesces verified-EOF freshness writes per store and runs
-// them off the HTTP transfer path so concurrent reads do not serialize on the store row lock.
+// scheduleStoreObjectObservation runs verified-EOF freshness writes asynchronously off the
+// HTTP transfer path, serializing concurrent updates per store via a dirty flag so no
+// completed read's freshness evidence is dropped and concurrent reads do not contend on
+// the store row lock.
 func scheduleStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
 	k := storeObserveKey{store: a.store, id: s.ID}
-	now := time.Now()
 	artifactSources.Lock()
-	if artifactSources.observing[k] || !artifactSources.observed[k].IsZero() && now.Sub(artifactSources.observed[k]) < storeObjectObserveInterval {
+	st := artifactSources.observe[k]
+	if st != nil && st.running {
+		st.pending = true
 		artifactSources.Unlock()
 		return
 	}
-	artifactSources.observing[k] = true
+	st = &storeObserveState{running: true}
+	artifactSources.observe[k] = st
 	artifactSources.Unlock()
 
 	storeCopy := *s
 	detached := context.WithoutCancel(ctx)
 	go func() {
-		err := writeStoreObjectObservation(detached, a, &storeCopy)
-		artifactSources.Lock()
-		delete(artifactSources.observing, k)
-		if err == nil {
-			artifactSources.observed[k] = time.Now()
+		for {
+			_ = writeStoreObjectObservation(detached, a, &storeCopy)
+			artifactSources.Lock()
+			if !st.pending {
+				st.running = false
+				delete(artifactSources.observe, k)
+				artifactSources.Unlock()
+				return
+			}
+			st.pending = false
+			artifactSources.Unlock()
 		}
-		artifactSources.Unlock()
 	}()
 }
 
@@ -273,7 +282,9 @@ func openArtifactCopy(ctx context.Context, a *App, copies []StoreRow, x *Artifac
 }
 
 func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, rng []int64, local bool) (*observedArtifactBody, error) {
+	clientDone := startReadPhase(ctx, "result.copy-client")
 	t, err := s3For(s, local)
+	clientDone(err)
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +310,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 	if !valid || res.ContentLength >= 0 && res.ContentLength != expected {
 		err = errArtifactReadSize
 	} else {
+		firstByteDone := startReadPhase(ctx, "result.first-byte")
 		_, err = reader.Peek(1)
 		if err == io.EOF {
 			err = errArtifactReadSize
@@ -306,6 +318,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 				err = nil
 			}
 		}
+		firstByteDone(err)
 	}
 	if !stopOpeningDeadline() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled)) {
 		err = context.DeadlineExceeded
