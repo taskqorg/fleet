@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -184,6 +185,9 @@ func localAgentMCPSurvivesReleaseRotation(t *testing.T) {
 	const token = "flt_invented_local_agent_token"
 	var revoked atomic.Bool
 	var readCalls, writeCalls atomic.Int32
+	var specHold atomic.Bool
+	specStarted := make(chan struct{}, 1)
+	specRelease := make(chan struct{})
 
 	spec := M{
 		"name": "youtrack",
@@ -205,6 +209,17 @@ func localAgentMCPSurvivesReleaseRotation(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case tokenSpecsPath:
+			if specHold.Load() {
+				select {
+				case specStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-specRelease:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			fmt.Fprint(w, enc(M{"connections": []any{spec}}))
 		case "/v1/call/youtrack/projects":
 			readCalls.Add(1)
@@ -370,6 +385,50 @@ func localAgentMCPSurvivesReleaseRotation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		_ = syscall.Kill(orphanPID, syscall.SIGKILL)
 		t.Fatalf("orphaned MCP server (pid %d) stayed alive after parent exited", orphanPID)
+	}
+
+	// 7b. Parent exit while specOf is blocked on the gateway still terminates the orphaned MCP server (F1).
+	specHold.Store(true)
+	pr2, pw2, err := os.Pipe()
+	noErr(t, err)
+	defer pr2.Close()
+	defer pw2.Close()
+	sr2, sw2, err := os.Pipe()
+	noErr(t, err)
+	defer sr2.Close()
+	gr2, gw2, err := os.Pipe()
+	noErr(t, err)
+	defer gr2.Close()
+	parent2 := exec.Command(exe(), "mcp-orphan-parent-nowait", filepath.Join(current, "fleet-executor"), "mcp", "connection", "youtrack")
+	parent2.Env = localEnv
+	parent2.Stdin = pr2
+	parent2.ExtraFiles = []*os.File{sw2, gr2}
+	var p2Out bytes.Buffer
+	parent2.Stdout = &p2Out
+	noErr(t, parent2.Start())
+	noErr(t, sw2.Close())
+	select {
+	case <-specStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("child did not reach specOf on gateway")
+	}
+	// Let the parent exit while specOf is still blocked, then release the gateway response.
+	noErr(t, gw2.Close())
+	noErr(t, parent2.Wait())
+	orphanPID2, err := strconv.Atoi(strings.TrimSpace(p2Out.String()))
+	noErr(t, err)
+	close(specRelease)
+	specHold.Store(false)
+	orphanDone2 := make(chan struct{})
+	go func() {
+		_, _ = io.ReadAll(sr2)
+		close(orphanDone2)
+	}()
+	select {
+	case <-orphanDone2:
+	case <-time.After(2 * time.Second):
+		_ = syscall.Kill(orphanPID2, syscall.SIGKILL)
+		t.Fatalf("orphaned MCP server (pid %d) stayed alive when parent exited during specOf", orphanPID2)
 	}
 
 	// 8. Managed-run `mcp connection` (with run file) keeps its existing boundary and exits when its binary is removed.

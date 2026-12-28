@@ -41,7 +41,10 @@ func TestMain(m *testing.M) {
 			mcpFixture()
 			os.Exit(0)
 		case "mcp-orphan-parent":
-			mcpOrphanParent()
+			mcpOrphanParent(false)
+			os.Exit(0)
+		case "mcp-orphan-parent-nowait":
+			mcpOrphanParent(true)
 			os.Exit(0)
 		}
 	}
@@ -75,7 +78,7 @@ func mcpFixture() {
 // close proves the child exited even if PID 1 does not reap zombies), waits for one line on the child's stdout
 // (confirming exitWithOwner recorded this parent's PID), prints the child's PID, and exits so the child is reparented
 // while its stdin pipe remains open.
-func mcpOrphanParent() {
+func mcpOrphanParent(noWait bool) {
 	cmd := exec.Command(os.Args[2], os.Args[3:]...)
 	cmd.Stdin = os.Stdin
 	cmd.ExtraFiles = []*os.File{os.NewFile(3, "sentinel")}
@@ -88,6 +91,11 @@ func mcpOrphanParent() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	_, _ = bufio.NewReader(out).ReadString('\n')
+	if !noWait {
+		_, _ = bufio.NewReader(out).ReadString('\n')
+	} else {
+		// Wait for a ready signal on fd 4 (closed by the test once the child reached the gateway) before exiting.
+		_, _ = bufio.NewReader(os.NewFile(4, "gate")).ReadString('\n')
+	}
 	fmt.Println(cmd.Process.Pid)
 }

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fleet/contract"
@@ -388,34 +389,40 @@ func connectionCommand(args []string, stdin io.Reader, stdout io.Writer) (bool, 
 }
 
 // ownerCheckInterval is how often exitWithOwner checks whether its owner is gone.
-var ownerCheckInterval = time.Minute
+var (
+	ownerCheckInterval = time.Minute
+	startParentPID     = os.Getppid()
+	ownerWatchOnce     sync.Once
+)
 
 // exitWithOwner: a connection server outlives nothing it serves. Once a minute it exits when its parent changed (the
 // harness that started it is gone and it was reparented). A managed run's server (started with a run file or run
 // marker) also exits when its executable was removed; a local agent's server stays alive across release rotations
 // while its parent harness and stdin remain open (docs/designs/fleet-host-cleanup.md#4-mcp-connection-lifetime).
 func exitWithOwner() {
-	parent := os.Getppid()
-	checkBinary := runFilePath != "" || os.Getenv(runMarkerKey) != ""
-	path := ""
-	if checkBinary {
-		path = exe()
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			path = real // through releases/current: the release this server runs from
-		}
-	}
-	interval := ownerCheckInterval
-	errtrack.Go("connection.owner", func() {
-		for {
-			time.Sleep(interval)
-			if os.Getppid() != parent {
-				os.Exit(0)
+	ownerWatchOnce.Do(func() {
+		parent := startParentPID
+		checkBinary := runFilePath != "" || os.Getenv(runMarkerKey) != ""
+		path := ""
+		if checkBinary {
+			path = exe()
+			if real, err := filepath.EvalSymlinks(path); err == nil {
+				path = real // through releases/current: the release this server runs from
 			}
-			if checkBinary {
-				if _, err := os.Stat(path); err != nil {
+		}
+		interval := ownerCheckInterval
+		errtrack.Go("connection.owner", func() {
+			for {
+				time.Sleep(interval)
+				if os.Getppid() != parent {
 					os.Exit(0)
 				}
+				if checkBinary {
+					if _, err := os.Stat(path); err != nil {
+						os.Exit(0)
+					}
+				}
 			}
-		}
+		})
 	})
 }
