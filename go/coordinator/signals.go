@@ -214,12 +214,22 @@ func signalRunCause(raw string) (string, contract.SignalChannelName) {
 	if raw == "" {
 		return "", contract.SignalChannelNameResults
 	}
-	cause, _ := ClassifyRunOutcome("failed", raw)
+	// A pipeline step that failed carries its child's own problem.
+	raw = strings.TrimPrefix(raw, "step:failed: ")
+	// The vocabulary names the cause. The gateway's class counts only where it says nothing: a class alone would send
+	// every refused parameter, right and secret to duty under one cause.
+	cause := contract.PlainCause(raw, raw).Cause
+	if cause == "step" || cause == "other" {
+		if class := runGatewayErrorClass(raw); class == contract.CallCaller || class == contract.CallKey || class == contract.CallService {
+			cause = "connection-" + string(class)
+		}
+	}
 	channel := contract.SignalChannelNameServices
 	switch cause {
 	case "unplaceable":
 		channel = contract.SignalChannelNameLaunch
-	case "bad-request", "provider-rejected", "key", "budget", "secret", "reference", "bot-no-operations":
+	case "bad-request", "provider-rejected", "key", "budget", "secret", "reference", "bot-no-operations",
+		"connection-caller", "connection-key":
 		channel = contract.SignalChannelNameTools
 	case "nothing_delivered", "stopped", "agent-turn", "script-failed", "step":
 		channel = contract.SignalChannelNameResults
