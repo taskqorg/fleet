@@ -237,16 +237,10 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		return "live check needs repair", due, taskRecoveryProblem(q, t, gap.ID, gap.SessionID, reason+". "+detail, "delivery",
 			deliveryRecoveryTelemetry{ReasonCode: reasonCode, GapRefusalReason: unavailable})
 	}
-	platform, capability := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
-	placement := deliveryCheckPlacement{Platform: platform}
-	if placement.Platform == "" {
-		blockers, err := q.db().TaskEnvironmentBlockers(q.ctx(), &t.ID)
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		if slices.ContainsFunc(blockers, func(b db.TaskEnvironmentBlockersRow) bool { return b.Linux }) {
-			placement.Platform = contract.PlatformLinux
-		}
+	_, capability := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
+	placement, err := deliveryRolePlacement(q, t, gap, requirement)
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	if tool, ok := strings.CutPrefix(capability, "tool:"); ok {
 		placement.Tool = tool
@@ -267,7 +261,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	reads := deliveryRoleReads(t, deref(gap.Report.Summary))
 	signed := placement.Platform // a right of a role is the same on every platform
 	if reads != nil {
-		role := sha256hex(jsonBytes([]string{"", "role:" + strings.Join(reads, " ")}))
+		role := deliveryRoleSignature(reads)
 		refused, err := q.db().TaskDeliveryCheckRefused(q.ctx(), db.TaskDeliveryCheckRefusedParams{
 			TaskID: t.ID, VerificationKey: key, ExecutionID: gap.ID, Signature: role,
 		})
@@ -367,20 +361,41 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	if run == nil {
 		return "waiting to admit corrected live check", now.Add(5 * time.Second), nil
 	}
-	if err := q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
-		VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: run.ID,
-		Deadline: now.Add(deliveryCheckWindow), Attempt: int32(len(attempts) + 1),
-	}); err != nil {
-		return "", time.Time{}, err
-	}
-	if err := q.db().TaskDeliveryCheckBreakerResume(q.ctx(), db.TaskDeliveryCheckBreakerResumeParams{
-		TaskID: t.ID, Signature: signature, ResumedBy: &run.ID,
-	}); err != nil {
+	if err := recordCorrectedDeliveryCheck(q, now, t, key, signature, run.ID, len(attempts)+1); err != nil {
 		return "", time.Time{}, err
 	}
 	span.Set("fleet.delivery_verify.attempt", deliveryVerifyAttempt(len(attempts)+1))
 	span.Set("fleet.delivery_verify.decision", "admitted")
 	return "", now.Add(5 * time.Second), nil
+}
+
+// deliveryRolePlacement keeps the platform the gap or the task's environment names.
+func deliveryRolePlacement(q *Request, t db.Task, gap *agentExecution, requirement string) (deliveryCheckPlacement, error) {
+	platform, _ := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
+	placement := deliveryCheckPlacement{Platform: platform}
+	if platform == "" {
+		blockers, err := q.db().TaskEnvironmentBlockers(q.ctx(), &t.ID)
+		if err != nil {
+			return placement, err
+		}
+		if slices.ContainsFunc(blockers, func(b db.TaskEnvironmentBlockersRow) bool { return b.Linux }) {
+			placement.Platform = contract.PlatformLinux
+		}
+	}
+	return placement, nil
+}
+
+// recordCorrectedDeliveryCheck spends the attempt and the breaker's one corrected turn.
+func recordCorrectedDeliveryCheck(q *Request, now time.Time, t db.Task, key, signature, runID string, attempt int) error {
+	if err := q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+		VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: runID,
+		Deadline: now.Add(deliveryCheckWindow), Attempt: int32(attempt),
+	}); err != nil {
+		return err
+	}
+	return q.db().TaskDeliveryCheckBreakerResume(q.ctx(), db.TaskDeliveryCheckBreakerResumeParams{
+		TaskID: t.ID, Signature: signature, ResumedBy: &runID,
+	})
 }
 
 // Use the executor poll's observed platform and capabilities to distinguish a

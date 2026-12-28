@@ -263,6 +263,15 @@ A verifier run's conclusion counts only with the measurement it was drawn from. 
 - **Readback.** `telemetry_query {measurementId}` alone returns the saved facts to anyone with access to the project, and the sample to the check's director and to full-access readers.
 - **Limits.** A run saves up to 50 measurements; later reads answer without one. A sample is cleared 30 days after the read, when a later one is saved; its facts stay with the task.
 
+###### Requested check
+
+A person, or an outside agent through the Hub, reads and continues an unfinished check in its own task. The verifier, admission, budget and result rules are the ones above.
+
+- **Read.** `task_delivery_check {taskId}` writes nothing. `status` is `eligible`, `running`, `reported`, `verified` or `blocked`, with the reason, responsible role or person and next action. It returns the check key, criterion, delivery, run and its report, the saved measurements without samples, whether the result counted and why, the acceptance decision, the delivery recovery Problem and the direct dependents with their readiness. Read samples with `telemetry_query {measurementId}`. Host placement is judged only at the start.
+- **Request.** `task_delivery_check_request {taskId, checkKey}` needs current project write access (viewers excluded; an outside connection must not be revoked). It takes the key the read returned, so another delivery or criterion is refused. It starts only an `eligible` check: an installed non-visual delivery whose recorded gap names telemetry reads alone, with an attempt left, no hold, pause, blocker, active run or unreconciled reply, and a verifier. This includes a gap that stopped before the verifier route existed. A refusal gives the reason and the responsible person and spends nothing.
+- **One run.** The request spends the same one corrected turn and two-attempt budget as the automatic route. Concurrent requests, and a repeat after a lost reply, return the same run; neither starts another after its report.
+- **No authority.** The run belongs to the task's director and reports under the rules above. The requester cannot report, count, accept or waive anything through these operations.
+
 A corrected check can open a fresh verification window within the existing attempt limit. When the attempt limit blocks a correction, the wake records `budget_exhausted` before placement can queue account inspections. The wake retains the original evidence gap.
 
 Delivery recovery Problems retain the underlying `rootReason`. A work stall renders that reason with the stall start and blocked task codes, preserving the existing stall key and start when refreshing the same episode. The audit strips repeated delivery-stall headings from legacy reasons and leaves an unchanged Problem unwritten.

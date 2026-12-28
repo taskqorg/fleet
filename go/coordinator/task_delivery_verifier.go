@@ -37,6 +37,11 @@ func deliveryCheckOf(rest recordRest) *deliveryCheckSession {
 	return &c
 }
 
+// deliveryRoleSignature: one breaker per task and set of reads, the same on every platform.
+func deliveryRoleSignature(reads []string) string {
+	return sha256hex(jsonBytes([]string{"", "role:" + strings.Join(reads, " ")}))
+}
+
 // deliveryRoleReads: the reads a non-visual gap report names, nil unless every capability it names is such a read.
 func deliveryRoleReads(t db.Task, summary string) []string {
 	if designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t) {

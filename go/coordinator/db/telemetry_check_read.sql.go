@@ -32,6 +32,41 @@ func (q *Queries) TelemetryCheckRead(ctx context.Context, id string) (TelemetryC
 	return i, err
 }
 
+const telemetryCheckReadByCheck = `-- name: TelemetryCheckReadByCheck :many
+SELECT id, execution_id, facts FROM telemetry_check_read WHERE task_id=$1 AND check_key=$2 ORDER BY observed_at, id
+`
+
+type TelemetryCheckReadByCheckParams struct {
+	TaskID   string
+	CheckKey string
+}
+
+type TelemetryCheckReadByCheckRow struct {
+	ID          string
+	ExecutionID string
+	Facts       []byte
+}
+
+func (q *Queries) TelemetryCheckReadByCheck(ctx context.Context, arg TelemetryCheckReadByCheckParams) ([]TelemetryCheckReadByCheckRow, error) {
+	rows, err := q.db.Query(ctx, telemetryCheckReadByCheck, arg.TaskID, arg.CheckKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelemetryCheckReadByCheckRow
+	for rows.Next() {
+		var i TelemetryCheckReadByCheckRow
+		if err := rows.Scan(&i.ID, &i.ExecutionID, &i.Facts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const telemetryCheckReadCount = `-- name: TelemetryCheckReadCount :one
 SELECT count(*) FROM telemetry_check_read WHERE execution_id=$1
 `
