@@ -177,7 +177,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                     : state() !== 'failed' && host().reason ? host().reason
                     : !currentHostLogins() ? 'Waiting for current host status'
                     : (available() && host().onboardingSupported && host().connectivity === 'online'
-                      ? undefined : `No free login slot on ${hostName(id)} yet`);
+                      ? undefined : 'No free login slot yet');
                   const notes = () => state() === 'signed-in'
                     ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')
                     : host().reason;
