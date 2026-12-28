@@ -184,6 +184,8 @@ var referenceMap = []objectRef{
 	{table: "limit_reading_latest", column: "session_id", kind: "session", mode: refOwn},
 	{table: "limit_reading_latest", column: "host_id", kind: "host", mode: refKeep},
 	{table: "limit_reading_latest", column: "account_id", mode: refNone},
+	{table: "quota_reading_latest", column: "host_id", kind: "host", mode: refKeep},
+	{table: "quota_reading_latest", column: "account_id", mode: refNone},
 	{table: "tool_call_receipt", column: "project_id", kind: "project", mode: refOwn},
 	{table: "tool_call_telemetry", column: "project_id", kind: "project", mode: refOwn},
 	{table: "execution_spend", column: "execution_id", kind: "execution", mode: refOwn},

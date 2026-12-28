@@ -2091,6 +2091,19 @@ type QueuedMessage struct {
 	TombstonedAt   *time.Time
 }
 
+type QuotaReadingLatest struct {
+	AccountID   string
+	Fingerprint string
+	Period      string
+	Scope       string
+	HostID      *string
+	ExecutionID string
+	EventID     string
+	EventSeq    int64
+	UpdatedAt   time.Time
+	Payload     []byte
+}
+
 type Reconciliation struct {
 	ID      string
 	At      time.Time

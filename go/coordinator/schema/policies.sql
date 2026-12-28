@@ -620,6 +620,13 @@ CREATE POLICY live ON queued_message AS RESTRICTIVE FOR SELECT TO public USING (
 DROP POLICY IF EXISTS project_scope ON queued_message;
 CREATE POLICY project_scope ON queued_message FOR ALL TO public USING (fleet_visible(project_id));
 
+-- quota_reading_latest
+ALTER TABLE quota_reading_latest ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON quota_reading_latest;
+CREATE POLICY project_scope ON quota_reading_latest FOR ALL TO public USING ((EXISTS ( SELECT 1
+   FROM event e
+  WHERE (e.id = quota_reading_latest.event_id))));
+
 -- reconciliation
 ALTER TABLE reconciliation ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON reconciliation;

@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func init() {
@@ -792,6 +791,25 @@ type Reading struct {
 	activeRejection *Reading
 }
 
+func quotaReadingsLatest(ctx context.Context, a *App, links quotaLinks, traceCtx context.Context) ([]db.AccountQuotaReadingsLatestRow, error) {
+	ids := make([]string, 0, len(links.members))
+	for id := range links.members {
+		ids = append(ids, id)
+	}
+	queries := connDB(ctx, a)
+	params := db.AccountQuotaReadingsLatestParams{
+		MemberIds: ids,
+		Members:   jsonBytes(links.members),
+	}
+	var sqlSpan *obs.Span
+	if traceCtx != nil {
+		_, sqlSpan = obs.Start(traceCtx, "dispatch.context.quota-verified-history.sql", obs.KindInternal)
+	}
+	rows, err := queries.AccountQuotaReadingsLatest(ctx, params)
+	sqlSpan.End(err)
+	return rows, err
+}
+
 func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Time, traceCtx context.Context) ([]db.AccountQuotaReadingsRow, error) {
 	ids := make([]string, 0, len(links.members))
 	for id := range links.members {
@@ -801,7 +819,7 @@ func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Tim
 	params := db.AccountQuotaReadingsParams{
 		MemberIds: ids,
 		Members:   jsonBytes(links.members),
-		Since:     pgtype.Timestamptz{Time: since, Valid: !since.IsZero()},
+		Since:     since,
 	}
 	var sqlSpan *obs.Span
 	if traceCtx != nil {
@@ -869,7 +887,7 @@ func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, trac
 		if traceCtx != nil {
 			historyCtx, history = obs.Start(traceCtx, "dispatch.context.quota-verified-history", obs.KindInternal)
 		}
-		verified, err := quotaReadings(ctx, a, links, time.Time{}, historyCtx)
+		verified, err := quotaReadingsLatest(ctx, a, links, historyCtx)
 		history.End(err)
 		if err != nil {
 			return nil, nil, err
