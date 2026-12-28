@@ -1124,6 +1124,11 @@ func eligibleTaskResultWithLatest(q *Request, taskID string, earlier, pending, r
 			}
 		}
 	}
+	if err == nil && !earlier {
+		if err := guardOwedResult(q, taskID); err != nil {
+			return taskAcceptanceResult{}, err
+		}
+	}
 	if err != nil || result.id == "" {
 		return result, err
 	}
@@ -1131,6 +1136,24 @@ func eligibleTaskResultWithLatest(q *Request, taskID string, earlier, pending, r
 		return result, err
 	}
 	return guardMergedSelection(q, taskID, result)
+}
+
+// guardOwedResult: a lost required file stays owed whatever later runs report, so it takes the existing result
+// reconciliation route (task-lifecycle.md#owed-results). An explicitly selected earlier result is the requester's decision.
+func guardOwedResult(q *Request, taskID string) error {
+	owed, err := q.db().TaskOwedResult(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if owed.Pending {
+		return fail(409, fmt.Sprintf("Required result %s of run %s is still uploading", owed.Name, owed.ExecutionID))
+	}
+	return &HTTPError{Code: 409, kind: errRetainedResultReconciliation, Msg: fmt.Sprintf(
+		"Required result %s of run %s was never stored. Another result does not replace it; save that file on this task.",
+		owed.Name, owed.ExecutionID)}
 }
 
 // guardMergedSelection applies to every selection at a delivery that ends at the merge, whichever path chose the
@@ -3290,6 +3313,9 @@ func guardInstalledPublisher(q *Request, t db.Task, pr deliveryMergedPR) error {
 // guards, for callers that validate an offer outside eligibleTaskResult.
 func guardedAcceptanceResult(q *Request, taskID string, earlier, pending, requireReport bool) (taskAcceptanceResult, error) {
 	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
+	if err == nil && !earlier {
+		err = guardOwedResult(q, taskID)
+	}
 	if err != nil || result.id == "" {
 		return result, err
 	}

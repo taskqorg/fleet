@@ -118,6 +118,8 @@ type HTTPError struct {
 	Extra          any // a struct whose JSON fields join the error body (a 409's DefinitionConflict or reason, an upload's received)
 	// Refused marks a refusal by design (a removed host): its span outcome is refused, not error.
 	Refused bool
+	// kind is the sentinel this refusal with its own message stands for under errors.Is.
+	kind error
 	// decisionCause is the failure behind a replaced message. Only the telemetry decision reads it, never the client.
 	decisionCause error
 }
