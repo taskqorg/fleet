@@ -652,7 +652,11 @@ func httpErrorRefused(code int, he *HTTPError) bool {
 
 func writeError(w http.ResponseWriter, err error) {
 	code, msg, he := errorAnswer(err)
-	obs.MarkDecision(w, obs.HTTPDecision(code, err))
+	cause := err
+	if he != nil && he.decisionCause != nil {
+		cause = he.decisionCause
+	}
+	obs.MarkDecision(w, obs.HTTPDecision(code, cause))
 	if httpErrorRefused(code, he) {
 		obs.MarkRefused(w) // a missing role or grant, a removed host: a decision, not an error (fleet-telemetry.md §1)
 	} else if he == nil {
@@ -700,7 +704,7 @@ func (a *App) readBody(q *Request) error {
 		if q.r.Header.Get("Content-Encoding") == "gzip" {
 			zr, err := gzip.NewReader(body)
 			if err != nil {
-				return fail(504, "Body not received") // the header stalled or is cut: the host sends the batch again
+				return &HTTPError{Code: 504, Msg: "Body not received", decisionCause: err} // the header stalled or is cut: the host sends the batch again
 			}
 			body = http.MaxBytesReader(nil, zr, 1<<20) // the same cap on what it unpacks to
 		}
@@ -718,7 +722,7 @@ func (a *App) readBody(q *Request) error {
 		}
 		var syntax *json.SyntaxError
 		if !errors.As(err, &syntax) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return fail(504, "Body not received") // the upload stalled: the JSON may be good. 503 would stop all lanes of a host
+			return &HTTPError{Code: 504, Msg: "Body not received", decisionCause: err} // the upload stalled: the JSON may be good. 503 would stop all lanes of a host
 		}
 		return fail(400, "Invalid JSON body")
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,12 +98,42 @@ func TestRequestDecoding(t *testing.T) {
 				t.Fatalf("with ClickHouse down: %+v, %v", reply, err)
 			}
 		}
-		// A stalled upload is no refusal of the body.
-		for body, want := range map[io.Reader]int{io.MultiReader(strings.NewReader(`{"a`), iotest.ErrReader(os.ErrDeadlineExceeded)): 504, strings.NewReader(`{a`): 400} {
-			var he *HTTPError
-			if err := (&App{}).readBody(&Request{r: httptest.NewRequest("POST", contract.RouteSpans.Path, body)}); !errors.As(err, &he) || he.Code != want {
-				t.Errorf("a broken body: %v, want %d", err, want)
+		// A stalled upload is no refusal of the body: every cut answers one 504, and only the span tells why (fleet-telemetry.md
+		// Service decisions). Both places that give up on a body, the gzip header and the JSON read.
+		for _, c := range []struct {
+			err             error
+			outcome, reason string
+		}{
+			{context.Canceled, "cancelled", "cancelled"},
+			{&net.OpError{Op: "read", Err: errors.New("connection reset")}, "unknown", "unavailable"},
+			{os.ErrDeadlineExceeded, "error", "timeout"},
+		} {
+			for _, encoding := range []string{"", "gzip"} {
+				sent := `{"a`
+				if encoding == "gzip" {
+					sent = "\x1f\x8b" // a cut gzip header
+				}
+				r := httptest.NewRequest("POST", contract.RouteSpans.Path, io.MultiReader(strings.NewReader(sent), iotest.ErrReader(c.err)))
+				r.Header.Set("Content-Encoding", encoding)
+				q := &Request{host: &authHost{HostID: "a"}}
+				var server *obs.Span
+				w := httptest.NewRecorder()
+				obs.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					server, q.r = obs.From(r.Context()), r
+					writeError(w, (&App{}).readBody(q))
+				}), func(*http.Request) string { return "POST body" }).ServeHTTP(w, r)
+				got := []string{strconv.Itoa(w.Code), w.Header().Get("Content-Type"), w.Body.String(), server.Outcome, server.ErrorClass,
+					server.Attrs["fleet.decision.outcome"], server.Attrs["fleet.decision.reason"], string(q.body)}
+				want := []string{"504", "application/json; charset=utf-8", `{"statusCode":504,"error":"Gateway Timeout","message":"Body not received"}` + "\n",
+					obs.Error, "http_5xx", c.outcome, c.reason, ""}
+				if !slices.Equal(got, want) {
+					t.Errorf("%v %q: %q, want %q", c.err, encoding, got, want)
+				}
 			}
+		}
+		var he *HTTPError
+		if err := (&App{}).readBody(&Request{r: httptest.NewRequest("POST", contract.RouteSpans.Path, strings.NewReader(`{a`))}); !errors.As(err, &he) || he.Code != 400 {
+			t.Errorf("a broken body: %v, want 400", err)
 		}
 		// The request's span says who sent the batch and where the time went (T-FLT-1423): the host's span_id is its own.
 		ctx2, server := obs.Start(t.Context(), "", obs.KindServer)

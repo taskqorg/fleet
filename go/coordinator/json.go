@@ -118,6 +118,8 @@ type HTTPError struct {
 	Extra          any // a struct whose JSON fields join the error body (a 409's DefinitionConflict or reason, an upload's received)
 	// Refused marks a refusal by design (a removed host): its span outcome is refused, not error.
 	Refused bool
+	// decisionCause is the failure behind a replaced message. Only the telemetry decision reads it, never the client.
+	decisionCause error
 }
 
 // numOK: a JSON number or a SQL integer column (pgx scans integer as int32, smallint as int16).
