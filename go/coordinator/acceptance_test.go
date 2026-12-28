@@ -64,6 +64,8 @@ func TestAcceptance(t *testing.T) {
 		{"Investigation task with no code change.", "", true},
 		{"Investigation task with no code change.", "The reviewed pull request", false},
 		{"Investigation task with no code change.\nLanding: wait", "", false},
+		{"Investigate.", "Fleet report-only investigation. Otherwise reviewed PR with installed evidence.", false},
+		{"Use " + pull, "Fleet report-only investigation if no code change is needed. Otherwise reviewed PR with installed evidence.", false},
 		{"Add the retry button.", "", false},
 	} {
 		if got := reportOnlyTask(db.Task{ExpectedOutcome: &c.outcome, ResultDestination: &c.destination}); got != c.want {
