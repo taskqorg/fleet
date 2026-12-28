@@ -246,18 +246,17 @@ func detectAncestorOOMUnder(cgroupRoot, slicePath string, before ancestorOOMSnap
 	return triggered, parentLimit, complete
 }
 
-func classifyWorkerOOM(memory workerScopeMemory, scopeOOM uint64, scopeKillWithoutLocalOOM, ancestorOOM, ancestorsComplete bool) contract.WorkerOOMCause {
+func classifyWorkerOOM(scopeOOM uint64, scopeKillWithoutLocalOOM, limitUnlimited, ancestorOOM, ancestorsComplete bool) contract.WorkerOOMCause {
 	if scopeOOM > 0 {
 		return contract.WorkerOOMCauseScopeLimit
 	}
-	if ancestorOOM {
-		return contract.WorkerOOMCauseParentLimit
-	}
-	if memory.Limit > 0 && memory.Peak >= memory.Limit {
-		return contract.WorkerOOMCauseScopeLimit
-	}
-	if ancestorsComplete && (memory.Limit == 0 || scopeKillWithoutLocalOOM) {
-		return contract.WorkerOOMCauseHostPressure
+	if scopeKillWithoutLocalOOM || limitUnlimited {
+		if ancestorOOM {
+			return contract.WorkerOOMCauseParentLimit
+		}
+		if ancestorsComplete {
+			return contract.WorkerOOMCauseHostPressure
+		}
 	}
 	return contract.WorkerOOMCauseUnknown
 }
@@ -352,10 +351,10 @@ func stopWorkerScope(ctx context.Context, dir string) error {
 // Systemd checks OOM counters before it marks an empty scope inactive or failed.
 // Only read the result after that transition. A dead worker can leave descendants
 // in the scope, so ask systemd to stop an active scope without waiting on its job.
-func workerScopeExit(ctx context.Context, dir string) (pending, oom, settled bool, memory workerScopeMemory) {
+func workerScopeExit(ctx context.Context, dir string) (pending, oom, settled, limitUnlimited bool, memory workerScopeMemory) {
 	out, err := workerSystemctl(ctx, dir, "show", "--property=ActiveState,Result,MemoryPeak,MemoryMax")
 	if err != nil {
-		return false, false, false, memory
+		return false, false, false, false, memory
 	}
 	var state, result string
 	for _, line := range strings.Split(out, "\n") {
@@ -368,21 +367,25 @@ func workerScopeExit(ctx context.Context, dir string) (pending, oom, settled boo
 		case "MemoryPeak":
 			memory.Peak = memoryBytes(value)
 		case "MemoryMax":
-			memory.Limit = memoryBytes(value)
+			if value == "infinity" {
+				limitUnlimited = true
+			} else {
+				memory.Limit = memoryBytes(value)
+			}
 		}
 	}
 	switch state {
 	case "failed":
 		oom := result == "oom-kill"
-		return false, oom, oom, memory
+		return false, oom, oom, limitUnlimited, memory
 	case "inactive":
-		return false, false, result == "success", memory
+		return false, false, result == "success", limitUnlimited, memory
 	case "deactivating":
-		return true, false, false, memory
+		return true, false, false, limitUnlimited, memory
 	case "active", "activating":
-		return stopWorkerScope(ctx, dir) == nil, false, false, memory
+		return stopWorkerScope(ctx, dir) == nil, false, false, limitUnlimited, memory
 	default:
-		return false, false, false, memory
+		return false, false, false, limitUnlimited, memory
 	}
 }
 

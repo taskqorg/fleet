@@ -1807,23 +1807,11 @@ func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool, me
 	case cleanupErr != nil:
 		status = "unknown"
 	}
-	interrupted := contract.ExecutionResourceMissingReasonInterrupted
-	res := &contract.ExecutionResourceSummary{CpuMissingReason: &interrupted}
-	if !l.started.IsZero() {
-		active := max(int64(0), time.Since(l.started).Milliseconds())
-		res.ActiveMs = &active
-	}
-	if memory.Peak > 0 {
-		peak := int64(memory.Peak)
-		res.PeakMemoryBytes = &peak
-	} else {
-		res.MemoryMissingReason = &interrupted
-	}
 	// The worker may have emitted more events than this poller observed.
 	exit := workerExit{
 		Status: status, OOMKilled: oom, Stopped: l.stopped,
 		Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
-		Orphans: orphans, ScopeMemory: memory, Resources: res,
+		Orphans: orphans, ScopeMemory: memory,
 	}
 	if cleanupErr != nil {
 		exit.CleanupUnknown = true
