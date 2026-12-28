@@ -2776,7 +2776,7 @@ BEGIN
    WHEN question_asks_person(q) THEN 'owner_question' ELSE 'question' END,
    coalesce(q.code, q.id), coalesce(q.code, q.id) || ' (open)', false, q.addressed_to, q.id
  FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
-    OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
+    OR q.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m))
     OR p.source = 'task-recovery' AND q.task_id = p.data->>'taskId')
  UNION ALL
  SELECT 'task', c.code, c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')', false, NULL::text, NULL::text FROM entity_code c
@@ -2788,8 +2788,10 @@ BEGIN
  WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))
   AND c.type = 'T' AND c.entity_id IS DISTINCT FROM p.data->>'taskId'
  UNION ALL
- SELECT 'run', e.id, 'run ' || e.id, NOT run_alive(e), NULL::text, NULL::text
- FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
+ SELECT 'run', e.id, 'run ' || e.id, false, NULL::text, NULL::text
+ -- Probe the task key before evaluating liveness so a runner-history index cannot drive the scan.
+ FROM (SELECT x.* FROM execution x WHERE x.task_id = p.data->>'taskId' OFFSET 0) e
+ WHERE p.source = 'task-recovery' AND e.kind = 'agent_run' AND run_alive(e.*::execution)
  UNION ALL
  SELECT 'run', e.id, 'run ' || e.id, NOT run_alive(e), NULL::text, NULL::text FROM problem_runs(p) r
   CROSS JOIN LATERAL (SELECT x.* FROM execution x WHERE x.id = r.id OFFSET 0) e
