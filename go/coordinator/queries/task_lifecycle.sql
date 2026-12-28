@@ -529,6 +529,13 @@ SELECT EXISTS (SELECT 1 FROM task_delivery_check_breaker
  WHERE task_id=sqlc.arg(task_id)::text AND verification_key=sqlc.arg(verification_key)::text
   AND execution_id=sqlc.arg(execution_id)::text AND signature<>sqlc.arg(signature)::text AND resumed_by IS NULL)::boolean;
 
+-- name: TaskDeliveryCheckTakeovers :many
+-- The Problems of a project with a takeover acceptance recorded since a time, latest first (problem_takeover.go).
+SELECT target FROM audit_log
+WHERE project_id=sqlc.arg(project_id)::text AND field='takeover' AND target LIKE 'problem:P-%'
+ AND at>=sqlc.arg(since)::timestamptz
+GROUP BY target ORDER BY max(seq) DESC LIMIT 40;
+
 -- name: TaskDeliveryCheckRepairProof :one
 SELECT p.* FROM task_dependency d
 JOIN task b ON b.id=d.depends_on_task_id

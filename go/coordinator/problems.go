@@ -1176,6 +1176,9 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		return contract.ProblemGetReply{}, problemLookupError(err, selector.Cause != nil)
 	}
 	p := detail.Problem
+	if err := deliveryCheckProblem(q, p); err != nil {
+		return contract.ProblemGetReply{}, err
+	}
 	out := contract.ProblemGetReply{Problem: problemOutNamed(q, p, detail.WaitsFor, map[string]db.ProblemOwnerInfoRow{}, true)}
 	responsibilities, err := problemResponsibilities(q, []string{p.ID})
 	if err != nil {
