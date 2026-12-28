@@ -18,11 +18,19 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const storeProbeTimeout = 3 * time.Second
+const (
+	storeProbeTimeout          = 3 * time.Second
+	storeObjectObserveInterval = 10 * time.Second
+)
 
 var errArtifactReadSize = errors.New("artifact copy size differs from its verified size")
 
 type objectProbeKey struct{ store, object string }
+
+type storeObserveKey struct {
+	store *Store
+	id    string
+}
 
 type objectProbe struct {
 	done      chan struct{}
@@ -33,11 +41,15 @@ type objectProbe struct {
 
 var artifactSources = struct {
 	sync.Mutex
-	probes  map[objectProbeKey]*objectProbe
-	backoff map[string]time.Time
+	probes    map[objectProbeKey]*objectProbe
+	backoff   map[string]time.Time
+	observed  map[storeObserveKey]time.Time
+	observing map[storeObserveKey]bool
 }{
-	probes:  make(map[objectProbeKey]*objectProbe),
-	backoff: make(map[string]time.Time),
+	probes:    make(map[objectProbeKey]*objectProbe),
+	backoff:   make(map[string]time.Time),
+	observed:  make(map[storeObserveKey]time.Time),
+	observing: make(map[storeObserveKey]bool),
 }
 
 func storeBackingOff(id string) bool {
@@ -71,17 +83,46 @@ func storeTransportFailure(err error) bool {
 }
 
 func storeObjectObserved(ctx context.Context, a *App, s *StoreRow) {
+	if s == nil || s.State == "unreachable" || a == nil || a.store == nil {
+		return
+	}
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok && txWrites(tx) {
 		afterCommit(backgroundRequest(ctx, a, tx), func() {
-			writeStoreObjectObservation(ctx, a, s)
+			scheduleStoreObjectObservation(ctx, a, s)
 		})
 		return
 	}
-	writeStoreObjectObservation(ctx, a, s)
+	scheduleStoreObjectObservation(ctx, a, s)
 }
 
-func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeProbeTimeout)
+// scheduleStoreObjectObservation coalesces verified-EOF freshness writes per store and runs
+// them off the HTTP transfer path so concurrent reads do not serialize on the store row lock.
+func scheduleStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
+	k := storeObserveKey{store: a.store, id: s.ID}
+	now := time.Now()
+	artifactSources.Lock()
+	if artifactSources.observing[k] || !artifactSources.observed[k].IsZero() && now.Sub(artifactSources.observed[k]) < storeObjectObserveInterval {
+		artifactSources.Unlock()
+		return
+	}
+	artifactSources.observing[k] = true
+	artifactSources.Unlock()
+
+	storeCopy := *s
+	detached := context.WithoutCancel(ctx)
+	go func() {
+		err := writeStoreObjectObservation(detached, a, &storeCopy)
+		artifactSources.Lock()
+		delete(artifactSources.observing, k)
+		if err == nil {
+			artifactSources.observed[k] = time.Now()
+		}
+		artifactSources.Unlock()
+	}()
+}
+
+func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) error {
+	ctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 	defer cancel()
 	freshnessDone := startReadPhase(ctx, "result.freshness")
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
@@ -91,6 +132,7 @@ func writeStoreObjectObservation(ctx context.Context, a *App, s *StoreRow) {
 	if err != nil {
 		slog.Warn("store object observation failed", "store", s.ID, "err", err)
 	}
+	return err
 }
 
 // objectSizeProbe never consults store backoff. Recovery needs an answer for
@@ -151,22 +193,40 @@ func ownStore(s *StoreRow, hostID string) bool {
 }
 
 func orderedSources(ctx context.Context, a *App, x *Artifact, hostID string) ([]StoreRow, error) {
-	ids, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
-	if err != nil || len(ids) == 0 {
-		return nil, err
-	}
-	verified := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		verified[id] = true
-	}
-	all, err := storeListAll(ctx, a)
-	if err != nil {
-		return nil, err
-	}
+	return orderedSourcesFor(ctx, a, x, hostID, nil)
+}
+
+func orderedSourcesFor(ctx context.Context, a *App, x *Artifact, hostID string, scope *Scope) ([]StoreRow, error) {
 	var copies []StoreRow
-	for _, s := range all {
-		if verified[s.ID] {
-			copies = append(copies, s)
+	_, hasTx := ctx.Value(txKey{}).(pgx.Tx)
+	if !hasTx || (scope != nil && scope.ProjectIDs == "*") {
+		rows, err := connDB(ctx, a).ArtReadableStoreRows(ctx, x.ID)
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		copies = storeRowsOf(rows)
+	} else {
+		ids, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
+		if err != nil || len(ids) == 0 {
+			return nil, err
+		}
+		verified := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			verified[id] = true
+		}
+		var all []StoreRow
+		if scope != nil {
+			all, err = storeListAllWithScope(ctx, a, *scope)
+		} else {
+			all, err = storeListAll(ctx, a)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range all {
+			if verified[s.ID] {
+				copies = append(copies, s)
+			}
 		}
 	}
 	rank := func(s StoreRow) int {

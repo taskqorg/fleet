@@ -12,6 +12,50 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const artByCode = `-- name: ArtByCode :one
+SELECT a.id, a.project_id, a.scope, a.content_hash, a.size, a.media_type, a.name, a.execution_id, a.task_id, a.required, a.previous_artifact_id, a.derived_from_artifact_id, a.role, a.state, a.last_error, a.deleted_at, a.deleted_by, a.legacy_id, a.created_at, a.updated_at, a.seq, a.approved_at, a.tombstoned_at, a.session_id, a.code, a.use_case_id, a.summary FROM entity_code e
+JOIN artifact a ON e.type='R' AND a.id=e.entity_id
+WHERE e.code=$1 AND a.tombstoned_at IS NULL AND a.code IS NOT NULL
+  AND (e.code=a.code OR e.superseded_by IS NOT NULL)
+LIMIT 1
+`
+
+// A live artifact by its current or superseded R- entity code, under the caller's row-level security.
+func (q *Queries) ArtByCode(ctx context.Context, code string) (Artifact, error) {
+	row := q.db.QueryRow(ctx, artByCode, code)
+	var i Artifact
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Scope,
+		&i.ContentHash,
+		&i.Size,
+		&i.MediaType,
+		&i.Name,
+		&i.ExecutionID,
+		&i.TaskID,
+		&i.Required,
+		&i.PreviousArtifactID,
+		&i.DerivedFromArtifactID,
+		&i.Role,
+		&i.State,
+		&i.LastError,
+		&i.DeletedAt,
+		&i.DeletedBy,
+		&i.LegacyID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Seq,
+		&i.ApprovedAt,
+		&i.TombstonedAt,
+		&i.SessionID,
+		&i.Code,
+		&i.UseCaseID,
+		&i.Summary,
+	)
+	return i, err
+}
+
 const artByID = `-- name: ArtByID :one
 SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1
 `
@@ -1008,6 +1052,52 @@ func (q *Queries) ArtPurgedInsert(ctx context.Context, arg ArtPurgedInsertParams
 		arg.Reason,
 	)
 	return err
+}
+
+const artReadableStoreRows = `-- name: ArtReadableStoreRows :many
+SELECT s.id, s.kind, s.host_id, s.zone, s.bucket, s.endpoint, s.local_endpoint, s.state, s.capacity_bytes, s.used_bytes, s.requires_logon, s.free_space_warning_bytes, s.observed_at, s.registered_at, s.updated_at, s.holder FROM store s
+JOIN artifact_copy c ON c.store_id = s.id
+WHERE c.artifact_id = $1 AND c.state = 'verified'
+  AND NOT EXISTS (SELECT 1 FROM artifact_copy p WHERE p.state = 'purge_pending' AND p.store_id = c.store_id)
+ORDER BY s.id
+`
+
+// Store rows with a verified copy of this artifact; a store with a purge pending serves nothing.
+func (q *Queries) ArtReadableStoreRows(ctx context.Context, artifactID string) ([]Store, error) {
+	rows, err := q.db.Query(ctx, artReadableStoreRows, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Store
+	for rows.Next() {
+		var i Store
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.HostID,
+			&i.Zone,
+			&i.Bucket,
+			&i.Endpoint,
+			&i.LocalEndpoint,
+			&i.State,
+			&i.CapacityBytes,
+			&i.UsedBytes,
+			&i.RequiresLogon,
+			&i.FreeSpaceWarningBytes,
+			&i.ObservedAt,
+			&i.RegisteredAt,
+			&i.UpdatedAt,
+			&i.Holder,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const artReadableStores = `-- name: ArtReadableStores :many

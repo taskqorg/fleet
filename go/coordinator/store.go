@@ -812,10 +812,11 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		// A read transaction holds the snapshot of its first statement. That statement also takes the transaction's copy
 		// of pg_stat_activity, so the copy is as old as the snapshot and the stream horizon (stream.go, since) lists
 		// every xid of another database that was running then. A later copy missed one that ended in between.
-		// Background reads leave the copy to the shared feed (runFeed). Live indices only read retained facts and
-		// never ask for a stream horizon, so their transaction can skip the backend activity scan.
+		// Background reads leave the copy to the shared feed (runFeed). Live indices and stored-result reads only read
+		// retained facts and never ask for a stream horizon, so their transactions can skip the backend activity scan.
 		scoped := false
-		if !write && ctx.Value(dbPoolOperationKey{}) != liveIndicesOperation {
+		opName, _ := ctx.Value(dbPoolOperationKey{}).(string)
+		if !write && opName != liveIndicesOperation && opName != resultBytesRoute {
 			var err error
 			if sc != nil {
 				var scope *obs.Span

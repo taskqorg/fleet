@@ -130,6 +130,8 @@ func newS3(endpoint, keyID, secret string, extra func() map[string]string) (*S3,
 	readTransport.DialContext = (&idleDialer{readDial, idle}).dial
 	readTransport.TLSHandshakeTimeout = storeProbeTimeout
 	readTransport.ResponseHeaderTimeout = storeProbeTimeout
+	readTransport.MaxIdleConns = 64
+	readTransport.MaxIdleConnsPerHost = 32
 	s.readClient = obs.Client("s3", &http.Client{Transport: readTransport, CheckRedirect: noRedirect})
 	return s, nil
 }

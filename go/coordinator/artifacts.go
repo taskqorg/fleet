@@ -131,17 +131,38 @@ type StoreRow struct {
 	Holder                *string `json:"holder"`
 }
 
-func storeList(ctx context.Context, a *App) ([]StoreRow, error) {
-	rs, err := connDB(ctx, a).ArtStores(ctx)
-	if err != nil {
-		return nil, err
-	}
+func storeRowsOf(rs []db.Store) []StoreRow {
 	out := make([]StoreRow, 0, len(rs))
 	for _, s := range rs {
 		out = append(out, StoreRow{ID: s.ID, HostID: s.HostID, Bucket: s.Bucket, Endpoint: s.Endpoint, LocalEndpoint: s.LocalEndpoint, State: s.State,
 			CapacityBytes: s.CapacityBytes, UsedBytes: s.UsedBytes, FreeSpaceWarningBytes: s.FreeSpaceWarningBytes, RequiresLogon: s.RequiresLogon, Zone: s.Zone, Holder: s.Holder})
 	}
-	return out, nil
+	return out
+}
+
+func storeList(ctx context.Context, a *App) ([]StoreRow, error) {
+	rs, err := connDB(ctx, a).ArtStores(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return storeRowsOf(rs), nil
+}
+
+// storeListAllWithScope widens a known scoped request transaction without a TxScope round-trip.
+func storeListAllWithScope(ctx context.Context, a *App, was Scope) ([]StoreRow, error) {
+	tx, ok := ctx.Value(txKey{}).(pgx.Tx)
+	if !ok || was.ProjectIDs == "*" {
+		return storeList(ctx, a)
+	}
+	d := db.New(tx)
+	if err := d.TxSetScope(ctx, db.TxSetScopeParams{ProjectIds: "*", Person: ""}); err != nil {
+		return nil, err
+	}
+	out, err := storeList(ctx, a)
+	if rerr := d.TxSetScope(ctx, db.TxSetScopeParams{ProjectIds: was.ProjectIDs, Person: was.Person}); rerr != nil && err == nil {
+		err = rerr
+	}
+	return out, err
 }
 
 // storeListAll reads every store on ctx's transaction (temporarily widening row scope when ctx carries a scoped
@@ -2132,23 +2153,34 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
-		return nil, nil, err
-	}
-	if err := checkSiteScreenshotRead(ctx, a, x); err != nil {
-		return nil, nil, err
-	}
-	if x.State != "stored" {
-		return nil, nil, fail(409, "Artifact not stored")
-	}
-	copies, err := orderedSources(ctx, a, x, "")
+	open, err := artifactReadStored(ctx, a, x, rng, nil, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(copies) == 0 {
-		return nil, nil, fail(503, "Artifact unavailable: no verified copy")
+	return x, open, nil
+}
+
+// artifactReadStored prepares a copy opener for an artifact row already loaded in the same snapshot.
+func artifactReadStored(ctx context.Context, a *App, x *Artifact, rng []int64, scope *Scope, screenshotChecked bool) (func() (readCloser, error), error) {
+	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
+		return nil, err
 	}
-	return x, func() (readCloser, error) {
+	if !screenshotChecked {
+		if err := checkSiteScreenshotRead(ctx, a, x); err != nil {
+			return nil, err
+		}
+	}
+	if x.State != "stored" {
+		return nil, fail(409, "Artifact not stored")
+	}
+	copies, err := orderedSourcesFor(ctx, a, x, "", scope)
+	if err != nil {
+		return nil, err
+	}
+	if len(copies) == 0 {
+		return nil, fail(503, "Artifact unavailable: no verified copy")
+	}
+	return func() (readCloser, error) {
 		return openArtifactCopy(ctx, a, copies, x, rng)
 	}, nil
 }
