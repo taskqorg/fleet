@@ -183,10 +183,25 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
     const counts = status.data?.counts;
     return counts && [counts.works && `${counts.works} work`, counts.notAdded && `${counts.notAdded} not added`].filter(Boolean).join(' · ');
   });
+  const readError = createMemo(() => {
+    const statusErr = status.error && !status.data ? status.error : '';
+    const hostsErr = hosts.error ?? '';
+    if (!statusErr && !hostsErr) return null;
+    const text = statusErr && hostsErr && statusErr !== hostsErr
+      ? `${statusErr} · ${hostsErr}`
+      : (statusErr || hostsErr);
+    return {
+      text,
+      retry: () => {
+        if (statusErr) status.reload();
+        if (hostsErr) hosts.reload();
+      },
+    };
+  });
 
   return <article ref={el => { page = el; }} class="detail access-ledger-page" data-ui="detail" tabindex={-1} aria-label="Access">
     <DetailHead title="Access"
-      state={<Show when={status.data} fallback={<span class="muted">Reading…</span>}>
+      state={<Show when={status.data} fallback={<Show when={!status.error}><span class="muted">Reading…</span></Show>}>
         <Show when={countText()}>{counts => <span class="muted">{counts()}</span>}</Show>
       </Show>}
       actions={<>
@@ -194,10 +209,9 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
         <Button label="Check all" icon="rotate-cw" iconOnly disabledReason={checking() ? 'Checking' : undefined} onClick={() => void checkAll()} />
       </>} />
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
-    <Show when={status.error && !status.data}><ErrorBanner text={status.error ?? ''} onRetry={status.reload} /></Show>
-    <Show when={hosts.error}>{e => <ErrorBanner text={e()} onRetry={hosts.reload} />}</Show>
+    <Show when={readError()}>{e => <ErrorBanner text={e().text} onRetry={e().retry} />}</Show>
     {inlineFlow()}
-    <Show when={status.data} fallback={<Skeleton rows={8} />}>
+    <Show when={status.data} fallback={<Show when={!status.error}><Skeleton rows={8} /></Show>}>
       <AccessLedger items={items()} hosts={hostRuntimes()} excludeSubscriptions
         selection={selected()} setSelection={value => { setFlow(null); setSelected(value); }}
         canSignIn={canSignIn} checking={checking()}
