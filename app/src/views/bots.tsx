@@ -719,6 +719,18 @@ function botRevisionAuthor(author: BotRevisionAuthor | undefined, bot: Bot) {
 
 function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boolean; chatDisabled?: string }) {
   const [, go] = useLocation();
+  const routeFrame = useContext(RouteFrameContext);
+  let blurSoulOnReturn = false;
+  createEffect(() => routeFrame?.active() ?? false, active => {
+    if (!active || !blurSoulOnReturn) return;
+    blurSoulOnReturn = false;
+    const raf = requestAnimationFrame(() => {
+      if (document.activeElement?.getAttribute('data-return-key') === 'bot-change-soul') {
+        (document.activeElement as HTMLElement).blur();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  });
   const revisions = useOp('bot_get', () => ({
     botId: props.bot.id, standingInstructions: true,
     ...(props.canEdit ? {
@@ -737,7 +749,8 @@ function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boole
       ? revisions.data.settingsRevision.provenance : undefined, props.bot),
   });
   const action = (event: MouseEvent, value?: ConfigurationValue) => {
-    const opener = 'pointerType' in event && event.pointerType === 'touch' ? document.body : event.currentTarget as HTMLElement;
+    blurSoulOnReturn = value?.key === 'soul' && 'pointerType' in event && event.pointerType === 'touch';
+    const opener = event.currentTarget as HTMLElement;
     const source = value && [value.source, value.revision === undefined ? undefined : 'revision ' + value.revision].filter(Boolean).join(', ');
     const text = value ? `Please propose a change to ${value.title} for ${props.bot.settings.name} (${source}).
 

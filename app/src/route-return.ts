@@ -40,7 +40,7 @@ export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapsh
 }
 
 export function restorePane(pane: HTMLElement, snapshot: PaneSnapshot, opener?: HTMLElement): () => void {
-  let left = [...snapshot.panes], focus = snapshot.focus, focusFallback = snapshot.focusFallback, original = snapshot.menu || snapshot.spotlight || opener === document.body ? undefined : opener;
+  let left = [...snapshot.panes], focus = snapshot.focus, focusFallback = snapshot.focusFallback, original = snapshot.menu || snapshot.spotlight ? undefined : opener;
   if (snapshot.spotlight) document.querySelector<HTMLButtonElement>('.shell-search')?.click();
   const bottom = snapshot.menu ? document.querySelector<HTMLElement>('.bottom-bar') : undefined;
   const more = bottom?.querySelector<HTMLButtonElement>('.tab-more');
