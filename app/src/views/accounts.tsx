@@ -9,6 +9,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import type { AccountHost, LimitPeriod, LimitSubscription } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
+import { useHostName } from '../host-names.ts';
 import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
 import { LoginFlow } from './access.tsx';
 import { accountProfiles, compatProfiles, modelSkips, type CompatAccount, type ModelBinding } from '../compat.ts';
@@ -76,6 +77,7 @@ export const readinessText = (c: Check) => c.readiness === 'ready' ? 'ready'
     : c.reason ? c.reason.replaceAll('-', ' ') : c.readiness;
 
 export function AccountDetail(props: { id: string; onClose: () => void; onOpen: (path: string) => void }) {
+  const hostName = useHostName();
   const limits = useAccountLimits();
   const accounts = useOp('account_list', {});
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
@@ -175,20 +177,20 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                     : state() !== 'failed' && host().reason ? host().reason
                     : !currentHostLogins() ? 'Waiting for current host status'
                     : (available() && host().onboardingSupported && host().connectivity === 'online'
-                      ? undefined : `No free login slot on ${id} yet`);
+                      ? undefined : `No free login slot on ${hostName(id)} yet`);
                   const notes = () => state() === 'signed-in'
                     ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')
                     : host().reason;
                   return <div class="account-host-row" ref={row} tabindex={-1}
                     onFocusIn={event => { actionFocused = (event.target as HTMLElement).dataset.returnKey === `account-sign-in:${id}`; }}
                     onFocusOut={event => { if (event.relatedTarget) actionFocused = false; }}>
-                    <KvRow icon="panels-top-left" label={id}
+                    <KvRow icon="panels-top-left" label={hostName(id)}
                       value={<Show when={state()}>{s => <StateBadge family="accountHost" state={s()} />}</Show>} />
                     <Show when={showAction()} fallback={
                       <Show when={notes()}>{n => <div class="account-host-meta muted">{n()}</div>}</Show>
                     }>
                       <div class="account-host-meta">
-                        <Button label={`Sign in on ${id}`} icon="shield" kind={available() ? 'attention' : 'default'}
+                        <Button label={`Sign in on ${hostName(id)}`} icon="shield" kind={available() ? 'attention' : 'default'}
                           disabledReason={disabled()} expanded={!!active()} returnKey={`account-sign-in:${id}`}
                           onClick={event => openLogin(host(), event)} />
                         <Show when={host().reason}>{reason => <span class="muted">{reason()}</span>}</Show>
@@ -208,7 +210,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
             <DetailSection title={`Profiles on this account ${profiles().length}`}>
               <For each={models()}>{g => (
                 <KvRow icon={g.refusing.length ? 'triangle-alert' : 'bot'} label={g.model}
-                  meta={`${g.names.slice(0, 3).join(', ')}${g.names.length > 3 ? ` +${g.names.length - 3}` : ''}${g.refusing.length ? ` · ${g.serving.length ? `only ${g.serving.join(', ')} offers it` : 'no host offers it'}; ${g.refusing.join(', ')} skipped` : ''}`}
+                  meta={`${g.names.slice(0, 3).join(', ')}${g.names.length > 3 ? ` +${g.names.length - 3}` : ''}${g.refusing.length ? ` · ${g.serving.length ? `only ${g.serving.map(hostName).join(', ')} offers it` : 'no host offers it'}; ${g.refusing.map(hostName).join(', ')} skipped` : ''}`}
                   value={<span class={g.serving.length ? 'mono' : 'mono t-attention'}>{g.serving.length} of {g.of}</span>} />
               )}</For>
             </DetailSection>
@@ -219,8 +221,8 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                 <For each={skips()}>{k => (
                   <tr>
                     <th scope="row" data-tip={k.executionId}>{k.reason.includes('modelNotFound') ? `${k.model}: rejected after start (modelNotFound)` : `${k.model} not offered (probe)`}</th>
-                    <td data-label="Skipped" class="num mono">{k.host}</td>
-                    <td data-label="Won" class="num mono">{k.won ?? '—'}</td>
+                    <td data-label="Skipped" class="num mono">{hostName(k.host)}</td>
+                    <td data-label="Won" class="num mono">{k.won ? hostName(k.won) : '—'}</td>
                     <td data-label="Age" class="num"><AgeChip t={Date.parse(k.at)} /></td>
                   </tr>
                 )}</For>

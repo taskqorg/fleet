@@ -9,6 +9,7 @@ import {
   type Harness, type Measured,
 } from '../../../packages/ui/src/index.ts';
 import { useOp } from '../store.ts';
+import { useHostName } from '../host-names.ts';
 import { CiJobHealth } from './host-health.tsx';
 import { useClockOffset } from './hosts.tsx';
 import type { CiJob, RunnerRun } from '../../../contracts/generated/ops.ts';
@@ -17,12 +18,12 @@ const DAY = 864e5;
 const isActive = (r: RunnerRun) => r.state === 'preparing' || r.state === 'running' || r.state === 'waiting';
 const KINDS: Record<string, string> = { agent_run: 'Agent runs', child_agent: 'Child agents', host_job: 'Host jobs', tool_run: 'Tool calls' };
 const m = (v: number | null | undefined, basis: Measured['basis'] = 'measured'): Measured => ({ value: v ?? null, basis: v == null ? 'unavailable' : basis });
-const hostName = (h: string | null) => h ?? 'coordinator';
 
 export function Runners(props: { onClose?: () => void } = {}) {
   const [, go] = useLocation();
   const runners = useOp('executions_runners', {}, { every: 15000, afterCurrent: true }); // timer only: gateway calls change executions many times a second
   const clockOffsetMs = useClockOffset(runners);
+  const label = useHostName();
 
   const now = createMemo(() => { void runners.data; return Date.now() + clockOffsetMs(); });
   const from = createMemo(() => now() - DAY);
@@ -63,9 +64,9 @@ export function Runners(props: { onClose?: () => void } = {}) {
           const live = createMemo(() => runs().filter(isActive).length);
           return (
             <Show when={runs().length > 0}>
-              <section class="panel" aria-label={hostName(h)}>
+              <section class="panel" aria-label={h ? label(h) : 'coordinator'}>
                 <header class="panel-h">
-                  <h2>{h ? <EntityCode id={h} code={h} kind="host" cls="inline" /> : hostName(h)}</h2>
+                  <h2>{h ? <EntityCode id={h} code={label(h)} kind="host" cls="inline" /> : 'coordinator'}</h2>
                   <Show when={live() > 0}><span class="hc" data-tip="Running"><Icon name="activity" label="Running" /><Num m={m(live())} kind="count" /></span></Show>
                   <span class="grow" />
                   <span class="muted">24h</span>

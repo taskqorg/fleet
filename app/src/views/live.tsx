@@ -38,6 +38,7 @@ import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
 import { LiveHostResources, percent, diskFreePercent, liveDiskPercent, selectedValue, type Resource } from './live-observations.tsx';
 import { failedWork, liveIntake } from '../live-history.ts';
+import { useHostName } from '../host-names.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
 import type { CostFigure, DeliveryStage, HostRow, HostRun, TaskRow } from '../../../contracts/generated/ops.ts';
 
@@ -112,10 +113,7 @@ export function Live(props: { wall: boolean }) {
   const open = (to: string) => (props.wall ? undefined : (opener?: HTMLButtonElement) => go(to, { retainSource: true, opener }));
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
-  const hostName = (id: string) => {
-    const host = hostsOp.data?.hosts.find(h => h.id === id);
-    return host ? hostLabel(host) : id;
-  };
+  const hostName = useHostName();
   const hostHistory = useOp('live_host_history', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   // Runs change many times a second (gateway calls): a timer only, as Runners reads them.
   const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true, revalidate: true });

@@ -500,7 +500,11 @@ func cardHost(q *Request, id string) (*contract.EntityCardReply, error) {
 			}
 			at = ptr(time.UnixMilli(seen).UTC().Format(time.RFC3339Nano))
 		}
-		return &contract.EntityCardReply{Id: id, Title: id, State: ptr(state), At: at, AtLabel: ptr("seen"), Path: itemPath("hosts", id),
+		title := id
+		if deref(h.Name) != "" {
+			title = *h.Name
+		}
+		return &contract.EntityCardReply{Id: id, Title: title, State: ptr(state), At: at, AtLabel: ptr("seen"), Path: itemPath("hosts", id),
 			Facts: facts(fact("Version", contract.EntityFactTypeCode, deref(h.Version)), fact("Running", contract.EntityFactTypeCount, count(h.Running)),
 				fact("Queued", contract.EntityFactTypeCount, count(h.Queued)), fact("Platform", contract.EntityFactTypeText, deref(h.Platform)))}, nil
 	}

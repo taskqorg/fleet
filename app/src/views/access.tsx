@@ -8,6 +8,7 @@ import { op, OpError, type Ops } from '../api.ts';
 import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
 import { useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
+import { useHostName } from '../host-names.ts';
 import { AccessServers, useAccessGrants } from './access-grants.tsx';
 import { MachineAccess } from './machine-access.tsx';
 import { LocalAgentRefresh, LocalAgents, useLocalAgents } from './local-agents.tsx';
@@ -48,6 +49,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
         const sandboxWrite = (h.sandboxWriteProof as { state?: AccessHostRuntime['sandboxWrite'] } | undefined)?.state;
         return {
           id: h.id,
+          name: h.name,
           online,
           executes: h.executes !== false,
           sandboxWrite,
@@ -348,6 +350,7 @@ export function LoginFlow(props: {
   source: 'needs' | 'row' | 'account'; prepare?: boolean; onDone: () => void;
 }) {
   const { host } = props;
+  const hostName = useHostName();
   const [binding, setBinding] = createSignal(host.binding);
   const [executionId, setExecutionId] = createSignal<string>();
   const target = () => ({ accountId: props.accountId, hostId: host.hostId, binding: binding() });
@@ -398,7 +401,7 @@ export function LoginFlow(props: {
         setSubmitted(true);
         setStarted(0);
       } else {
-        setErr(props.prepare ? `Fleet couldn’t prepare sign-in on ${host.hostId}.`
+        setErr(props.prepare ? `Fleet couldn’t prepare sign-in on ${hostName(host.hostId)}.`
           : e instanceof OpError ? e.message : 'Could not start sign-in.');
       }
     } finally {
@@ -455,11 +458,11 @@ export function LoginFlow(props: {
     });
   });
   return <div class="access-host-login" ref={panel}>
-    <DetailSection title={`Sign in · ${props.accountName} · ${host.hostId}`}>
+    <DetailSection title={`Sign in · ${props.accountName} · ${hostName(host.hostId)}`}>
       <div class="stack sys-form">
-        <Show when={err() || (startFailed() && (props.prepare ? `Fleet couldn’t prepare sign-in on ${host.hostId}.` : 'Could not start sign-in.'))}>{e => <ErrorBanner text={e()} />}</Show>
+        <Show when={err() || (startFailed() && (props.prepare ? `Fleet couldn’t prepare sign-in on ${hostName(host.hostId)}.` : 'Could not start sign-in.'))}>{e => <ErrorBanner text={e()} />}</Show>
         <Show when={starting() || (started() !== null && !startFailed())}>
-          <Show when={prompt()} fallback={<span class="t-running" role="status">{props.prepare ? `Preparing sign-in on ${host.hostId}…` : `Waiting for ${host.hostId}…`}</span>}>{p => <Switch>
+          <Show when={prompt()} fallback={<span class="t-running" role="status">{props.prepare ? `Preparing sign-in on ${hostName(host.hostId)}…` : `Waiting for ${hostName(host.hostId)}…`}</span>}>{p => <Switch>
             <Match when={p().state === 'waiting'}>
               <Show when={p().url}>{u => <KvRow icon="external-link" label="Open" value={<a href={u()} target="_blank" rel="noopener noreferrer">Provider sign-in</a>} />}</Show>
               <Show when={needsCode()} fallback={
