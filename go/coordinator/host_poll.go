@@ -1185,6 +1185,7 @@ func legacyStartNeedsBrowser(q *Request, row db.Execution) (bool, error) {
 			return false, err
 		}
 		sites, _ = jsonAs[*contract.AgentSiteAccess](settings["agentSiteAccess"])
+		sites = ambientSiteAccess(projectID, sites)
 	}
 	return taskBrowserNeed(task, sites), nil
 }

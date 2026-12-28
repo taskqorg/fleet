@@ -226,6 +226,7 @@ func taskSiteProofMissing(q *Request, t db.Task, runID string) (bool, error) {
 		return false, err
 	}
 	sites, _ := jsonAs[*contract.AgentSiteAccess](settings["agentSiteAccess"])
+	sites = ambientSiteAccess(projectID, sites)
 	if !taskNeedsSiteCheck(t, sites) {
 		return false, nil
 	}

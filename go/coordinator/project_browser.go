@@ -66,7 +66,7 @@ func productionBrowserGranted(q *Request, projectID string) (bool, error) {
 		return false, err
 	}
 	project := agentView[runSettings](settings)
-	if project.AgentSiteAccess != nil || legacySiteRetired(secretDir(), projectID) {
+	if ambientSiteAccess(projectID, project.AgentSiteAccess) != nil || legacySiteRetired(secretDir(), projectID) {
 		return false, nil
 	}
 	return coordinatorServesBrowser(q, project, q.hostID(), q.host.Holder), nil

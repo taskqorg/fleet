@@ -1387,7 +1387,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
 	// Detached, read-only code reviewers do not inherit the task's browser requirement; an explicit siteTargetId still applies.
-	needsBrowser = needsBrowser || siteTargetID != "" || !reviewSkipsTaskBrowser && taskNeedsBrowser(q, e.TaskID, settings.AgentSiteAccess)
+	needsBrowser = needsBrowser || siteTargetID != "" || !reviewSkipsTaskBrowser && taskNeedsBrowser(q, e.TaskID, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess))
 	needsWebBuild := taskNeedsWebBuild(q, projectID, e.TaskID, noCheckout, effectiveAccess, effectiveReviewer, sessionRole, reviewSkipsTaskBrowser)
 	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
 		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
@@ -1809,7 +1809,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			missingTool := ""
 			for _, tool := range tools {
-				if tool == "browser" && browserToolAdvisory(design, settings.AgentSiteAccess != nil, deref(projectID), siteTargetID) {
+				if tool == "browser" && browserToolAdvisory(design, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil, deref(projectID), siteTargetID) {
 					continue
 				}
 				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {

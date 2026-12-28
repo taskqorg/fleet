@@ -190,9 +190,13 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 	var run agentExecution
 	if caller != nil {
 		run, _ = getExecution(q, agent)
-		if config == nil && run.SiteBinding != nil && run.SiteBinding.Capture && run.SiteBinding.Target != nil &&
+		if ambientSiteAccess(pid, config) == nil && run.SiteBinding != nil && run.SiteBinding.Capture && run.SiteBinding.Target != nil &&
 			run.ProjectID == pid && !legacySiteRetired(secretDir(), pid) {
-			config = &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: []contract.AgentSiteTarget{*run.SiteBinding.Target}}
+			var targets []contract.AgentSiteTarget
+			if config != nil {
+				targets = slices.Clip(config.Targets)
+			}
+			config = &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: append(targets, *run.SiteBinding.Target)}
 		}
 	}
 	if config == nil {

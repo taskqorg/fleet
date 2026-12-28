@@ -550,7 +550,7 @@ func runMissingCapability(q *Request, id string) string {
 			reviewer, access, branch = e.Dispatch.Reviewer, deref(e.Dispatch.Access), e.Dispatch.Branch
 		}
 		if reviewSkipsTaskBrowserNeed(firstString(reviewer, s.ReviewChoice), s.Role, firstString(access, s.Access), firstBoolPtr(branch, s.Branch), s.ReviewHead, s.ReviewRecovery != nil) ||
-			!taskNeedsBrowser(q, &e.TaskID, frozen.Config) {
+			!taskNeedsBrowser(q, &e.TaskID, ambientSiteAccess(e.ProjectID, frozen.Config)) {
 			return ""
 		}
 	}
