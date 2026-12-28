@@ -1368,7 +1368,10 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	cmd := newCmd(exe(), e.root)
 	cmd.Args = append(cmd.Args, "run-worker", wdir)
 	setEnv(cmd, "GOMAXPROCS", workerGoProcs())
-	applyWorkerGoToolEnv(cmd, e.workerGoToolExec, e.workerGoToolLock)
+	if e.workerGoToolExec != "" && e.workerGoToolLock != "" {
+		setEnv(cmd, "GOFLAGS", "-toolexec="+e.workerGoToolExec)
+		setEnv(cmd, goToolLockEnv, e.workerGoToolLock)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err == nil {

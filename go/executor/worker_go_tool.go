@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,9 +12,6 @@ import (
 	"unicode"
 
 	"golang.org/x/sys/unix"
-
-	"fleet/errtrack"
-	"fleet/obs"
 )
 
 const (
@@ -140,11 +136,71 @@ func envLookup(env []string, key string) (string, bool) {
 	return val, found
 }
 
+// effectiveGoFlags returns GOFLAGS from env when set, otherwise from the effective GOENV file so
+// user settings stored via `go env -w GOFLAGS=...` are preserved instead of shadowed.
+func effectiveGoFlags(env []string) string {
+	if v, ok := envLookup(env, "GOFLAGS"); ok {
+		return v
+	}
+	return goEnvFileFlags(env)
+}
+
+func goEnvFilePath(env []string) string {
+	if v, ok := envLookup(env, "GOENV"); ok {
+		if v == "off" {
+			return ""
+		}
+		if v != "" {
+			return v
+		}
+	}
+	if xdg, ok := envLookup(env, "XDG_CONFIG_HOME"); ok && filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, "go", "env")
+	}
+	if home, ok := envLookup(env, "HOME"); ok && home != "" {
+		if runtime.GOOS == "darwin" {
+			return filepath.Join(home, "Library", "Application Support", "go", "env")
+		}
+		return filepath.Join(home, ".config", "go", "env")
+	}
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "go", "env")
+	}
+	return ""
+}
+
+func goEnvFileFlags(env []string) string {
+	path := goEnvFilePath(env)
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var out string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		v, ok := strings.CutPrefix(line, "GOFLAGS=")
+		if !ok {
+			continue
+		}
+		if len(v) >= 2 && (v[0] == '\'' && v[len(v)-1] == '\'' || v[0] == '"' && v[len(v)-1] == '"') {
+			v = v[1 : len(v)-1]
+		}
+		out = v
+	}
+	return out
+}
+
 func applyWorkerGoToolEnv(cmd *exec.Cmd, wrapper, lock string) {
 	if wrapper == "" || lock == "" || hasWhitespace(wrapper) || hasWhitespace(lock) {
 		return
 	}
-	existing, _ := envLookup(cmd.Env, "GOFLAGS")
+	existing := effectiveGoFlags(cmd.Env)
 	merged, changed := mergeGoFlagsToolexec(existing, wrapper)
 	if !changed {
 		return
@@ -206,10 +262,7 @@ func runGoToolexec(args []string) error {
 	}
 	tool := args[0]
 	execDirect := func() error {
-		if err := syscall.Exec(tool, args, os.Environ()); err != nil {
-			return err
-		}
-		return nil
+		return syscall.Exec(tool, args, os.Environ())
 	}
 	if !shouldLockGoTool(args) {
 		return execDirect()
@@ -218,7 +271,9 @@ func runGoToolexec(args []string) error {
 	if lockPath == "" {
 		return execDirect()
 	}
-	fd, err := unix.Open(lockPath, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	// Open without O_CLOEXEC so the open file description (and its flock) stays held across
+	// syscall.Exec by the compile/link process itself until that tool exits or is killed.
+	fd, err := unix.Open(lockPath, unix.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return execDirect()
 	}
@@ -238,57 +293,9 @@ func runGoToolexec(args []string) error {
 		_ = unix.Close(fd)
 		return err
 	}
-	defer func() { _ = unix.Close(fd) }()
-
-	sigCh := make(chan os.Signal, 4)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigCh)
-	select {
-	case sig := <-sigCh:
+	if err := syscall.Exec(tool, args, os.Environ()); err != nil {
 		_ = unix.Close(fd)
-		exitWithSignal(sig)
-	default:
-	}
-
-	cmd := obs.Command(tool, args[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	errtrack.Go("go-toolexec.signal", func() {
-		for {
-			select {
-			case sig := <-sigCh:
-				if cmd.Process != nil {
-					_ = cmd.Process.Signal(sig)
-				}
-			case <-done:
-				return
-			}
-		}
-	})
-	err = cmd.Wait()
-	close(done)
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			_ = unix.Close(fd)
-			if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				exitWithSignal(ws.Signal())
-			}
-			os.Exit(exit.ExitCode())
-		}
 		return err
 	}
 	return nil
-}
-
-func exitWithSignal(sig os.Signal) {
-	if s, ok := sig.(syscall.Signal); ok {
-		signal.Reset(s)
-		_ = syscall.Kill(os.Getpid(), s)
-		os.Exit(128 + int(s))
-	}
-	os.Exit(1)
 }
