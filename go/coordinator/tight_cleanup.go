@@ -125,6 +125,9 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 				return err
 			}
 			if s.Job != "" {
+				if s.Proof.Release != r.Release {
+					return fail(409, "Tight registry "+r.Phase+" belongs to a different release on "+host)
+				}
 				job, err := q.db().ExecutionByID(q.ctx(), s.Job)
 				if err != nil {
 					return err
@@ -162,8 +165,13 @@ func accountCleanTight(q *Request, r *contract.AccountCleanTightRequest) (contra
 					}
 					// An unknown receipt can be reconciled by a fresh read of
 					// this operation's intent and exact resulting registry.
-					if applied.Status != "completed" && applied.Status != "unknown" &&
-						(r.Phase != "rollback" || applied.Status != "failed") {
+					reconcilable := applied.Status == "completed" || applied.Status == "unknown"
+					if r.Phase == "rollback" {
+						if !reconcilable && applied.Status != "failed" && applied.Status != "stopped" {
+							pending = true
+							continue
+						}
+					} else if !reconcilable {
 						return fail(409, "Tight registry apply has not reached reconciliation on "+host)
 					}
 				}
