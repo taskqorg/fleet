@@ -1400,6 +1400,7 @@ async function screenshotFull(current, selector, signal, allowSite, possiblePers
         current, () => current.screenshot({...options, fullPage:true}),
         signal, undefined, allowSite, possiblePersonalData, isNavigated
       );
+      await settleFrame(current);
       const after = await inspect();
       if (Math.abs(after.scrollHeight - state.scrollHeight) > fullCaptureGeometryTolerance ||
           Math.abs(after.scrollWidth - state.scrollWidth) > fullCaptureGeometryTolerance) {
