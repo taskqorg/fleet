@@ -183,6 +183,9 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 	if reason := k.memory.wait(hostID, load, now, k.running[hostID], slots, false); reason != "" {
 		return "", scriptPlacementWait(reason)
 	}
+	if slots > 0 && k.running[hostID] >= slots {
+		return "", scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, k.running[hostID], slots))
+	}
 	return hostID, nil
 }
 

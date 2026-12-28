@@ -739,6 +739,11 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		if id == pds18Host() {
 			h.Update = jsonBytes(mergeUpdate(nil))
 		}
+		var obsLoad *hostLoadObservation
+		if o != nil {
+			obsLoad = o.Load
+		}
+		effectiveLoad := q.app.effectiveHostLoad(id, obsLoad)
 		if o != nil {
 			seen := q.app.effectiveHostSeen(id, valueOr(o.LastSeenAt))
 			if seen > 0 {
@@ -792,7 +797,8 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 					}
 				}
 			}
-			if l := q.app.effectiveHostLoad(id, o.Load); polling && l != nil && now-l.UpdatedAt < hostLoadStaleMs {
+			if polling && usableHostLoad(effectiveLoad, now) {
+				l := effectiveLoad
 				h.Load = &contract.HostLoadReading{Load1: l.Load1, Cpus: l.Cpus, MemFree: l.MemFree, MemTotal: l.MemTotal, SwapUsed: l.SwapUsed, SwapTotal: l.SwapTotal,
 					MemCompressed: l.MemCompressed, TmpUsed: l.TmpUsed, TmpTotal: l.TmpTotal, Top: l.Top, DiskFree: l.DiskFree, DiskTotal: l.DiskTotal, At: float64(l.UpdatedAt)}
 				if l.DiskSampleAt > 0 {
@@ -823,7 +829,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		if h.Runs == nil {
 			h.Runs = []contract.HostRun{}
 		}
-		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured && r.executes(), h.Load)
+		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured && r.executes(), effectiveLoad, now)
 		out = append(out, h)
 	}
 	return contract.HostsListReply{StaleAfterMs: hostStaleMs, OfflineRunAfterMs: ptr(hostOfflineRunLimit.Milliseconds()), ServerNow: now, Hosts: out}, nil
@@ -910,14 +916,9 @@ func visibleHostReadiness(q *Request, entries []contract.HostReadinessEntry) []c
 }
 
 // hostSlotLimit: how many runs the host takes at once, as dispatch counts it (hostConcurrencyLimit): the host's
-// maxConcurrent, else the Fleet default (6, bounded by the CPU count of a fresh load reading when lower); for an
-// unconfigured host, the CPU count of a fresh load reading, else nil.
-func hostSlotLimit(maxConcurrent *int64, configured bool, load *contract.HostLoadReading) *int64 {
-	var freshCPUs *int64
-	if load != nil {
-		freshCPUs = load.Cpus
-	}
-	limit := effectiveHostConcurrencyLimit(maxConcurrent, configured, freshCPUs)
+// maxConcurrent, else Fleet's default (6) bounded by the CPU count of a fresh load reading; nil when unknown.
+func hostSlotLimit(maxConcurrent *int64, configured bool, load *hostLoadObservation, now int64) *int64 {
+	limit := effectiveHostConcurrencyLimit(maxConcurrent, configured, load, now)
 	if limit > 0 {
 		return &limit
 	}

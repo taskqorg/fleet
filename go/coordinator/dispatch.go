@@ -3309,31 +3309,23 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 const defaultHostConcurrencyLimit int64 = 6
 
 // effectiveHostConcurrencyLimit returns the effective concurrent run limit for a host:
-// explicit maxConcurrent when configured (> 0), else Fleet's default (6) for configured hosts
-// bounded by fresh observed CPUs when lower, else fresh observed CPUs for unconfigured hosts.
-func effectiveHostConcurrencyLimit(maxConcurrent *int64, configured bool, freshCPUs *int64) int64 {
+// explicit maxConcurrent when configured (> 0), else Fleet's default (6) bounded by fresh observed CPUs
+// for a configured executing host, else fresh observed CPUs for an unconfigured host, else 0 (unknown).
+func effectiveHostConcurrencyLimit(maxConcurrent *int64, configured bool, load *hostLoadObservation, now int64) int64 {
 	if configured && maxConcurrent != nil && *maxConcurrent > 0 {
 		return *maxConcurrent
 	}
-	var cpus int64
-	if freshCPUs != nil && *freshCPUs > 0 {
-		cpus = *freshCPUs
+	if !usableHostLoad(load, now) || load.Cpus == nil || *load.Cpus <= 0 {
+		return 0
 	}
-	if !configured {
-		return cpus
+	if configured && *load.Cpus > defaultHostConcurrencyLimit {
+		return defaultHostConcurrencyLimit
 	}
-	if cpus > 0 && cpus < defaultHostConcurrencyLimit {
-		return cpus
-	}
-	return defaultHostConcurrencyLimit
+	return *load.Cpus
 }
 
 func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64) int64 {
-	var freshCPUs *int64
-	if usableHostLoad(load, now) {
-		freshCPUs = load.Cpus
-	}
-	return effectiveHostConcurrencyLimit(hv.MaxConcurrent, hv.ID != "", freshCPUs)
+	return effectiveHostConcurrencyLimit(hv.MaxConcurrent, hv.ID != "", load, now)
 }
 
 func isBackpressureCause(cause string) bool {

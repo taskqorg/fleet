@@ -950,6 +950,58 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("7th run host=%q waitDetail=%q, want unassigned waiting on 6/6 active", hostAssigned, waitDetail)
 		}
 
+		// A pinned script step also waits at 6/6 active instead of starting as a 7th job (F1).
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			_, perr := (&runRecord{}).planScriptPlacement(q, host)
+			if perr == nil || !strings.Contains(perr.Error(), "6/6 active") {
+				return fmt.Errorf("pinned script at 6/6: err=%v, want concurrency wait (6/6 active)", perr)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// A 4-CPU uncapped host past the 30s polling cutoff (45s) still agrees across hosts_list, balance_view and liveHostCapacity (F3).
+		sec4 := e.registerHost(t, "cap-4cpu")
+		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: "cap-4cpu", Platform: contract.PlatformLinux,
+			Load:         &contract.HostLoad{Cpus: ptr(int64(4)), Load1: ptr(0.5), MemTotal: ptr(32e9), MemFree: ptr(24e9), DiskTotal: ptr(1000e9), DiskFree: ptr(500e9)},
+			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+		}, map[string]string{"Authorization": "Bearer " + sec4}); code != 200 {
+			t.Fatalf("poll cap-4cpu: %d %v", code, reply)
+		}
+		aged := nowMs() - 45_000
+		e.app.pollMu.Lock()
+		if hb := e.app.heartbeats["cap-4cpu"]; hb != nil {
+			hb.lastSeenAt = aged
+			if hb.load != nil {
+				hb.load.UpdatedAt = aged
+			}
+		}
+		e.app.pollMu.Unlock()
+		lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(jsonb_set(payload, '{lastSeenAt}', to_jsonb($1::bigint)), '{load,updatedAt}', to_jsonb($1::bigint)) WHERE id='cap-4cpu'`, aged)
+		checkLimits("cap-4cpu", nil, 4)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			recs, err := hostRecords(q)
+			if err != nil {
+				return err
+			}
+			obs, err := hostObservations(q)
+			if err != nil {
+				return err
+			}
+			capView, err := liveHostCapacity(q, "cap-4cpu", nowMs(), recs, obs)
+			if err != nil {
+				return err
+			}
+			if valueOr(capView.SlotLimit) != 4 {
+				return fmt.Errorf("liveHostCapacity cap-4cpu slotLimit=%v, want 4", capView.SlotLimit)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
 		// Preview: raising cap to 7 on cap-8cpu unblocks the 7th queued run without mutating the host.
 		var preview contract.BalanceSetReply
 		e.opInto(t, "balance_set", doc{"item": doc{"kind": "host", "id": host}, "field": "cap", "value": 7, "dryRun": true}, e.ownerHeaders(), &preview)
