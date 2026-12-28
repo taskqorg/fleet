@@ -292,20 +292,36 @@ func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
 	return nil
 }
 
-// problemHold: who handed the open Problem up or took it for the coordinator, since when and why; nil when the
-// coordinator does not hold it. owner is the display name of its owner bot.
-func problemHold(p db.Problem, owner *string) *contract.ProblemHold {
+// problemHold identifies the sender of the hand-up or the actor who took the Problem.
+func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfoRow) *contract.ProblemHold {
 	if p.State != "open" || p.HeldAt == nil {
 		return nil
 	}
 	by := deref(p.HeldBy)
+	privileged := problemUnscoped(q)
 	if id, ok := strings.CutPrefix(by, "bot:"); ok {
-		by = firstString(deref(owner), id)
+		if sender, visible := problemOwnerInfo(q, id, owners); visible {
+			by = sender.Name
+		} else {
+			by = ""
+		}
+	} else if !privileged && by != "fleet" && by != actor(q, "") {
+		by = ""
 	}
 	at := p.HeldAt.UTC().Format(time.RFC3339)
-	reason := "Taken by " + by + " at " + at + "."
+	action := "Taken"
 	if deref(p.HeldNeed) != "" {
-		reason = "Handed up by " + by + " at " + at + ": " + *p.HeldNeed
+		action = "Handed up"
+	}
+	reason := action
+	if by != "" {
+		reason += " by " + by
+	}
+	reason += " at " + at
+	if privileged && deref(p.HeldNeed) != "" {
+		reason += ": " + *p.HeldNeed
+	} else {
+		reason += "."
 	}
 	return &contract.ProblemHold{By: by, Since: at, Reason: reason}
 }
@@ -318,18 +334,27 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 	if row.Held != nil {
 		out.Reason = row.Held.Reason
 	} else if p.OwnerBotID != nil {
-		name := firstString(deref(row.OwnerName), *p.OwnerBotID)
+		name := firstString(deref(row.OwnerName), "assigned to this Problem")
 		switch {
 		case row.OwnerPaused != nil:
 			out.Reason = "Its owner bot " + name + " is paused or deleted."
 		case owner.WakesFailing:
-			out.Reason = "Three runs of its owner bot " + name + " in a row failed. Close the Problem " + fmt.Sprintf(dutyCause, *p.OwnerBotID) + " after the repair: that wakes the bot."
+			out.Reason = "Three runs of its owner bot " + name + " in a row failed."
+			if row.OwnerBotId != nil {
+				out.Reason += " Close the Problem " + fmt.Sprintf(dutyCause, *row.OwnerBotId) + " after the repair: that wakes the bot."
+			}
 		case jsonPathString(p.Data, "affectedBotId") == *p.OwnerBotID:
 			out.Reason = "It is about its own owner bot " + name + "."
 		case listed.PausedTask != "":
-			out.Reason = "It rests at the paused task " + listed.PausedTask + ": continue or cancel the task, or close the Problem."
+			out.Reason = "It rests at a paused task: continue or cancel the task, or close the Problem."
+			if problemUnscoped(q) {
+				out.Reason = "It rests at the paused task " + listed.PausedTask + ": continue or cancel the task, or close the Problem."
+			}
 		case listed.LostRun != "":
-			out.Reason = "It waits for the run " + listed.LostRun + ", which is lost or has not started: settle the run, or change work."
+			out.Reason = "It waits for a run that is lost or has not started: settle the run, or change work."
+			if problemUnscoped(q) {
+				out.Reason = "It waits for the run " + listed.LostRun + ", which is lost or has not started: settle the run, or change work."
+			}
 		default:
 			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
 		}
@@ -349,7 +374,7 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 	if q.hubProject == "" && row.OwnerPaused != nil && owner.Paused && botDirects(q, contract.BotRecord{Director: owner.Director}) == nil {
 		out.Actions = append(out.Actions, "bot_pause paused=false")
 	}
-	if problemMayAct(q, p) == nil {
+	if row.Responsibility != nil && row.Responsibility.CanUpdate {
 		out.Actions = append(out.Actions, "problem_update", "problem_escalate")
 		if p.HeldAt != nil {
 			out.Actions = append(out.Actions, "problem_update giveBack=true")

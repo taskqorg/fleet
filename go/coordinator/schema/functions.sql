@@ -2494,6 +2494,23 @@ $function$;
 REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION migration_saved_row_prune() TO fleet_app;
 
+CREATE OR REPLACE FUNCTION public.problem_assigned_runs(p problem)
+ RETURNS SETOF execution
+ LANGUAGE sql
+ STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
+AS $function$
+ -- The direct delivery and the active turns of the Problem's own conversation.
+ SELECT e.* FROM execution e WHERE e.id = p.given_to
+ UNION ALL
+ SELECT e.* FROM session s
+  CROSS JOIN LATERAL (SELECT x.* FROM execution x WHERE x.session_id = s.id OFFSET 0) e
+ WHERE s.bot_id = p.owner_bot_id AND s.subject = 'problem:' || p.id
+  AND e.id IS DISTINCT FROM p.given_to AND e.kind = 'agent_run'
+  AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems']
+  AND e.state IN ('preparing', 'running', 'waiting')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.problem_holder(p problem)
  RETURNS text
  LANGUAGE plpgsql
@@ -2507,12 +2524,7 @@ DECLARE prev text := current_setting('fleet.project_ids', true); live boolean;
 BEGIN
  IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
- SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND run_alive(e))
-  -- An answer to a person in the Problem's own conversation (problem_talk) is not in given_to. OFFSET 0 reads the runs of that
-  -- one conversation by its key and looks at them after: with the other conditions beside it, each call read every run there is.
-  OR EXISTS (SELECT 1 FROM session s CROSS JOIN LATERAL (SELECT x.* FROM execution x WHERE x.session_id = s.id OFFSET 0) e
-   WHERE s.bot_id = p.owner_bot_id AND s.subject = 'problem:' || p.id
-    AND e.kind = 'agent_run' AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems'] AND run_alive(e.*::execution)) INTO live;
+ SELECT EXISTS (SELECT 1 FROM problem_assigned_runs(p) e WHERE run_alive(e)) INTO live;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN CASE WHEN live THEN 'run' WHEN problem_waiting_since(p) IS NOT NULL THEN 'coordinator'
   WHEN p.wake_reason IS NOT NULL AND p.owner_bot_id IS NOT NULL THEN 'bot' WHEN problem_waits_for(p) IS NOT NULL THEN 'wait' END;
@@ -2578,6 +2590,38 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.problem_wait_subjects(p problem)
+ RETURNS TABLE(kind text, ref text, label text, unconfirmed boolean, recipient text, question_id text)
+ LANGUAGE plpgsql
+ STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
+AS $function$
+BEGIN
+ -- The existing wait definitions, evaluated with the caller's row policies.
+ RETURN QUERY SELECT CASE WHEN question_asks_person(q) THEN 'owner_question' ELSE 'question' END,
+   coalesce(q.code, q.id), coalesce(q.code, q.id) || ' (open)', false, q.addressed_to, q.id
+ FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
+    OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
+    OR p.source = 'task-recovery' AND q.task_id = p.data->>'taskId')
+ UNION ALL
+ SELECT 'task', c.code, c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')', false, NULL::text, NULL::text FROM entity_code c
+  -- OFFSET 0 keeps one lookup by task ID per named code.
+  CROSS JOIN LATERAL (
+   SELECT pause_reason, state FROM task WHERE id = c.entity_id AND tombstoned_at IS NULL
+    AND state NOT IN ('completed', 'failed', 'cancelled', 'paused') OFFSET 0
+  ) t
+ WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))
+  AND c.type = 'T' AND c.entity_id IS DISTINCT FROM p.data->>'taskId'
+ UNION ALL
+ SELECT 'run', e.id, 'run ' || e.id, NOT run_alive(e), NULL::text, NULL::text
+ FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
+ UNION ALL
+ SELECT 'run', e.id, 'run ' || e.id, NOT run_alive(e), NULL::text, NULL::text FROM problem_runs(p) r
+  CROSS JOIN LATERAL (SELECT x.* FROM execution x WHERE x.id = r.id OFFSET 0) e
+ WHERE NOT run_over(e);
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.problem_waiting_since(p problem)
  RETURNS timestamp with time zone
  LANGUAGE plpgsql
@@ -2622,34 +2666,12 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
  STABLE
  SET plan_cache_mode TO 'force_generic_plan'
 AS $function$
--- What an open Problem waits for, by code and state, NULL for nothing: its open question, the open tasks and questions
--- and the runs of its bot (bot_started_run) that its work names, until they are over, and for a task recovery the live run or open question of its task.
--- The time of a snooze or a watch is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
--- the Problem is about, which waits for the Problem, and a paused task that nobody continues (problem_paused_task).
--- The codes in work are one array, so that the lookup uses the keys: as a join, the row policies made each call read the
--- whole task table (P-4662). One plan serves every Problem: by default each call made a new one, which took 4 ms, and the
--- look at the rows 0.5 ms.
+-- Routing runs over all projects; wire reads use the same subjects under the caller's row policies.
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
  IF p.work = '' AND p.question_id IS NULL AND p.source <> 'task-recovery' THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
- SELECT string_agg(DISTINCT w.what, ', ') INTO found FROM (
-  SELECT coalesce(q.code, q.id) || ' (open)' AS what FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
-    OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
-    OR p.source = 'task-recovery' AND q.task_id = p.data->>'taskId')
-  UNION ALL
-  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM entity_code c
-   -- OFFSET 0 keeps one lookup by task ID per named code.
-   CROSS JOIN LATERAL (
-    SELECT pause_reason, state FROM task WHERE id = c.entity_id AND tombstoned_at IS NULL
-     AND state NOT IN ('completed', 'failed', 'cancelled', 'paused') OFFSET 0
-   ) t
-   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))
-    AND c.type = 'T' AND c.entity_id IS DISTINCT FROM p.data->>'taskId'
-  UNION ALL
-  SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
-  UNION ALL
-  SELECT 'run ' || e.id FROM problem_runs(p) e WHERE NOT run_over(e)) w;
+ SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) INTO found FROM problem_wait_subjects(p) w;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END
@@ -2759,6 +2781,19 @@ BEGIN
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
  RETURN since;
 END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_wire_visible(q question, exclude_problem_decisions boolean, outside_project text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- Additional question visibility for delegated operations, after question RLS.
+ SELECT (NOT exclude_problem_decisions OR NOT (q.data ? 'problemDecision'))
+  AND (outside_project IS NULL OR (
+   q.kind <> 'secret' AND coalesce(q.project_id,
+    (SELECT t.project_id FROM task t WHERE t.id=q.task_id),
+    (SELECT s.project_id FROM session s WHERE s.id=q.session_id)) = outside_project))
 $function$;
 
 CREATE OR REPLACE FUNCTION public.resource_align_totals_owner()

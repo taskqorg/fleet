@@ -2267,23 +2267,19 @@ SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,option
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
 FROM question
 WHERE ($2::text IS NULL OR id = $2)
- AND (NOT $3::boolean OR NOT (data ? 'problemDecision'))
- AND ($4::text IS NULL OR task_id = $4)
- AND ($5::text IS NULL
-  OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = $5 AND s.tombstoned_at IS NULL)
-  OR execution_id IN (SELECT e.id FROM execution e WHERE e.bot_id = $5)
-  OR EXISTS (SELECT 1 FROM execution e WHERE e.bot_id = $5 AND question.asked_by = 'execution:' || e.id)
-  OR task_id IN (SELECT bt.task_id FROM bot_task bt WHERE bt.bot_id = $5 AND bt.tombstoned_at IS NULL))
+ AND question_wire_visible(question, $3::boolean, $4::text)
+ AND ($5::text IS NULL OR task_id = $5)
+ AND ($6::text IS NULL
+  OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = $6 AND s.tombstoned_at IS NULL)
+  OR execution_id IN (SELECT e.id FROM execution e WHERE e.bot_id = $6)
+  OR EXISTS (SELECT 1 FROM execution e WHERE e.bot_id = $6 AND question.asked_by = 'execution:' || e.id)
+  OR task_id IN (SELECT bt.task_id FROM bot_task bt WHERE bt.bot_id = $6 AND bt.tombstoned_at IS NULL))
  -- Keep the literal open predicate available for the partial index under RLS.
- AND ($6::text IS DISTINCT FROM 'open' OR state = 'open')
- AND ($6::text IS NULL OR $6::text = 'open' OR state::text = $6)
+ AND ($7::text IS DISTINCT FROM 'open' OR state = 'open')
+ AND ($7::text IS NULL OR $7::text = 'open' OR state::text = $7)
  -- An open question shows only while its task and problem are live (an id lookup still finds it).
  AND ($2::text IS NOT NULL OR state <> 'open' OR question_subject_live(id, task_id, data))
- AND ($7::text IS NULL OR kind::text = $7)
- AND ($8::text IS NULL OR (
-  kind <> 'secret' AND coalesce(project_id,
-   (SELECT t.project_id FROM task t WHERE t.id=question.task_id),
-   (SELECT s.project_id FROM session s WHERE s.id=question.session_id)) = $8))
+ AND ($8::text IS NULL OR kind::text = $8)
  AND ($9::text[] IS NULL OR project_id = ANY($9::text[]) OR ($10::boolean AND project_id IS NULL))
  AND NOT coalesce(project_id = ANY($11::text[]), false) AND (NOT $12::boolean OR project_id IS NOT NULL)
  AND (NOT $13::boolean OR (
@@ -2298,11 +2294,11 @@ type TaskQuestionsParams struct {
 	IncludeEligibility      bool
 	ID                      *string
 	ExcludeProblemDecisions bool
+	OutsideProject          *string
 	TaskID                  *string
 	BotID                   *string
 	State                   *string
 	Kind                    *string
-	OutsideProject          *string
 	Projects                []string
 	ProjectsNull            bool
 	Excluded                []string
@@ -2346,11 +2342,11 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 		arg.IncludeEligibility,
 		arg.ID,
 		arg.ExcludeProblemDecisions,
+		arg.OutsideProject,
 		arg.TaskID,
 		arg.BotID,
 		arg.State,
 		arg.Kind,
-		arg.OutsideProject,
 		arg.Projects,
 		arg.ProjectsNull,
 		arg.Excluded,

@@ -60,6 +60,13 @@ func delegatedProblemDecisionRead(q *Request) bool {
 	return q.agent != "" || q.hubFleet != nil || q.caller != nil
 }
 
+func outsideQuestionProject(q *Request) *string {
+	if q.hubFleet != nil {
+		return &q.hubProject
+	}
+	return nil
+}
+
 func problemDecisionReader(q *Request, p db.Problem) bool {
 	if q.agent != "" {
 		bot, _ := problemCaller(q)

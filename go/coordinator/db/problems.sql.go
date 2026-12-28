@@ -1832,6 +1832,93 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 	return err
 }
 
+const problemResponsibilityRows = `-- name: ProblemResponsibilityRows :many
+SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
+ coalesce(a.activity, CASE WHEN p.given_to IS NOT NULL THEN 'unknown' ELSE '' END)::text AS activity,
+ coalesce(a.id, '')::text AS run_id,
+ coalesce(w.labels, '')::text AS visible_waits,
+ coalesce(w.subjects, '[]'::jsonb)::jsonb AS subjects,
+ coalesce(w.unconfirmed, false)::boolean AS unconfirmed,
+ EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id
+   AND question_wire_visible(q, $1::boolean, $2::text))::boolean AS visible_question
+FROM problem p
+LEFT JOIN LATERAL (
+ SELECT r.id, CASE
+   WHEN r.observation IS DISTINCT FROM 'confirmed' THEN 'unknown'
+   WHEN run_alive(r) THEN r.state::text
+   WHEN r.state = 'preparing' THEN 'waiting_to_start'
+   ELSE 'idle' END AS activity
+ FROM problem_assigned_runs(p) r
+ ORDER BY CASE WHEN run_alive(r) AND r.state = 'running' THEN 0 WHEN run_alive(r) THEN 1
+   WHEN r.id = p.given_to THEN 2 ELSE 3 END, r.updated_at DESC, r.id
+ LIMIT 1
+) a ON true
+LEFT JOIN LATERAL (
+ SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) AS labels,
+  jsonb_agg(DISTINCT subject.value ORDER BY subject.value) AS subjects,
+  bool_or(w.unconfirmed) AS unconfirmed
+ FROM problem_wait_subjects(p) w
+ LEFT JOIN question q ON q.id = w.question_id
+  AND question_wire_visible(q, $1::boolean, $2::text)
+ LEFT JOIN bot b ON starts_with(w.recipient, 'bot:') AND b.id = substr(w.recipient, 5)
+ LEFT JOIN bot_revision v ON v.bot_id = b.id AND v.revision = b.revision
+ CROSS JOIN LATERAL (
+  SELECT jsonb_strip_nulls(jsonb_build_object('kind', w.kind, 'ref', w.ref, 'actorName', v.name)) AS value
+ ) subject
+ WHERE (p.work <> '' OR p.question_id IS NOT NULL OR p.source = 'task-recovery')
+  AND (w.question_id IS NULL OR q.id IS NOT NULL)
+) w ON true
+WHERE p.id = ANY($3::text[]) AND p.state = 'open'
+`
+
+type ProblemResponsibilityRowsParams struct {
+	ExcludeProblemDecisions bool
+	OutsideProject          *string
+	Ids                     []string
+}
+
+type ProblemResponsibilityRowsRow struct {
+	ID              string
+	Holder          string
+	Activity        string
+	RunID           string
+	VisibleWaits    string
+	Subjects        []byte
+	Unconfirmed     bool
+	VisibleQuestion bool
+}
+
+// Batch over the page already selected by the normal Problem read. Only the holder decision
+// can see beyond the caller's scope. Run IDs, wait subjects and names use the caller's policies.
+func (q *Queries) ProblemResponsibilityRows(ctx context.Context, arg ProblemResponsibilityRowsParams) ([]ProblemResponsibilityRowsRow, error) {
+	rows, err := q.db.Query(ctx, problemResponsibilityRows, arg.ExcludeProblemDecisions, arg.OutsideProject, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemResponsibilityRowsRow
+	for rows.Next() {
+		var i ProblemResponsibilityRowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Holder,
+			&i.Activity,
+			&i.RunID,
+			&i.VisibleWaits,
+			&i.Subjects,
+			&i.Unconfirmed,
+			&i.VisibleQuestion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemRunEditDiagnostic = `-- name: ProblemRunEditDiagnostic :exec
 UPDATE problem SET text = $1, data=(data - 'url') || $2::jsonb
 WHERE cause = $3 AND tombstoned_at IS NULL
@@ -3366,9 +3453,16 @@ SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since,
  (q.kind = 'acceptance' AND EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human'))::boolean AS person_accepts
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
 WHERE q.state = 'open' AND w.since IS NOT NULL
- AND ($1::text IS NULL OR q.project_id = $1::text)
+ AND question_wire_visible(q, $1::boolean, $2::text)
+ AND ($3::text IS NULL OR q.project_id = $3::text)
 ORDER BY q.seq
 `
+
+type QuestionsWaitingParams struct {
+	ExcludeProblemDecisions bool
+	OutsideProject          *string
+	ProjectID               *string
+}
 
 type QuestionsWaitingRow struct {
 	ID            string
@@ -3380,8 +3474,8 @@ type QuestionsWaitingRow struct {
 }
 
 // The open questions of the coordinator's list (question_waiting_since).
-func (q *Queries) QuestionsWaiting(ctx context.Context, projectID *string) ([]QuestionsWaitingRow, error) {
-	rows, err := q.db.Query(ctx, questionsWaiting, projectID)
+func (q *Queries) QuestionsWaiting(ctx context.Context, arg QuestionsWaitingParams) ([]QuestionsWaitingRow, error) {
+	rows, err := q.db.Query(ctx, questionsWaiting, arg.ExcludeProblemDecisions, arg.OutsideProject, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
