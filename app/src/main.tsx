@@ -472,7 +472,7 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
       const opener = props.frame.opener;
       delete props.frame.opener;
       delete props.frame.openerLabel;
-      if (document.activeElement === document.body) pane.focus({ preventScroll: true });
+      if (opener !== document.body && document.activeElement === document.body) pane.focus({ preventScroll: true });
       stopRestore = restorePane(pane, returning.snapshot, opener);
     });
     return () => { cancelAnimationFrame(raf); stopRestore?.(); };

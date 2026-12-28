@@ -736,7 +736,8 @@ function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boole
     author: botRevisionAuthor(current(revisions) && revisions.data?.settingsRevision?.revision === props.bot.revision
       ? revisions.data.settingsRevision.provenance : undefined, props.bot),
   });
-  const action = (opener: HTMLElement, value?: ConfigurationValue) => {
+  const action = (event: MouseEvent, value?: ConfigurationValue) => {
+    const opener = 'pointerType' in event && event.pointerType === 'touch' ? document.body : event.currentTarget as HTMLElement;
     const source = value && [value.source, value.revision === undefined ? undefined : 'revision ' + value.revision].filter(Boolean).join(', ');
     const text = value ? `Please propose a change to ${value.title} for ${props.bot.settings.name} (${source}).
 
@@ -763,7 +764,7 @@ Requested change: `;
   ];
   return <DetailSection title="Configuration" action={
     <Button label="Instruct bot to change…" kind="quiet" returnKey="bot-change-configuration" disabledReason={reason()}
-      onClick={e => action(e.currentTarget as HTMLElement)} />
+      onClick={e => action(e)} />
   }>
     <Show when={props.stale}><p class="muted" role="status">Showing the last saved values. Current configuration is unavailable.</p></Show>
     <Show when={!!props.bot.settings.purpose}>
@@ -811,7 +812,7 @@ Requested change: `;
 }
 
 function ConfigurationReadRow(props: {
-  value: ConfigurationValue; disabled?: string; onChange: (opener: HTMLElement, value: ConfigurationValue) => void;
+  value: ConfigurationValue; disabled?: string; onChange: (event: MouseEvent, value: ConfigurationValue) => void;
 }) {
   const v = createMemo(() => props.value);
   return <div class="bot-source-row">
@@ -825,7 +826,7 @@ function ConfigurationReadRow(props: {
       <Button label={`Instruct bot to change ${v().title}`} name={`Instruct bot to change ${v().title} (${v().source})`}
         icon="messages-square" iconOnly kind="quiet" returnKey={'bot-change-' + v().key}
         disabledReason={props.disabled || (v().stale ? 'Read the current source before requesting a change' : undefined)}
-        onClick={e => props.onChange(e.currentTarget as HTMLElement, v())} />
+        onClick={e => props.onChange(e, v())} />
     </div>
   </div>;
 }
