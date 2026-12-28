@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -542,6 +543,15 @@ func runWorker(args []string) error {
 			}
 		}
 		mcp.browserTools = spec.BrowserTools
+		if spec.Kind == "harness" && isACP(spec.Harness) && runtime.GOOS == "linux" && has(spec.Servers, "project-browser") {
+			if exePath, hash, ok := ownerBrowserExecutable(spec.Servers); ok {
+				mcp.browserOutsideGuard = true
+				mcp.browserExecutable = exePath
+				mcp.browserExecHash = hash
+				mcp.browserDataDir = spec.DataDir
+				mcp.browserBaseEnv = browserOwnerEnv(spec.CmdEnv)
+			}
+		}
 		defer func() {
 			_ = mcp.close()
 			removeMCPOwnerDir(mcp.dir)
