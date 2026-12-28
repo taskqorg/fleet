@@ -27,6 +27,7 @@ Use `project-browser.screenshot` under the [managed browser contract](../../../d
 - **Simple element:** `{selector}` — a compact control, chip, header, or card that already fits without internal scroll or sticky overlap.
 - **Full block (below the fold or under sticky chrome):** `{selector, full: true}` — positions the unique block from its heading to its bottom clear of sticky bars and captures one original PNG clipped to the block, or an ordered overlapping sequence if taller than one window.
 - **Full inner scrollport or document:** `{selector: ".work-route", full: true}` for inner-scrolling routes like Live, or `{full: true}` for ordinary scrolling documents.
+- **Whole app page in one picture:** `{singlePage: true, scrollport: ".work-route:not([inert])"}` — one native PNG with one header and side menu, from a temporarily taller window. It does not show reflow at the usual size; on `impossible` or `partial` use `full: true` and do not present its frames as one picture.
 - **Honesty and fdesign comparison:** inspect every returned original PNG at actual size and check `status` (`complete` vs `partial` and `reason`). Never treat a `partial` result as full coverage; record its `reason` as a gap. In `fdesign`, compare original PNGs of the same unique target (or sequence), pinned fixture, theme, viewport width, navigation state, and expanded/collapsed state across mockup and candidate — no CSS tweaks, no scaling, and no stitched images.
 
 For touch, call `tap` and record trusted touch pointer down and up and the rendered action result. For a new-tab
