@@ -5926,9 +5926,9 @@ func TestSQLRules(t *testing.T) {
 		if got := placementDiskRefusal("db", ptr(34e9), ptr(937e9)); got != "free disk 34.0 GB, below the 35.2 GB floor for new work, which the backup of 2026-12-22 took" {
 			t.Error(got)
 		}
-		// The span store gives way at the floor of its host (here pds18Host is "").
-		if databaseHostDisk.Store(&nightlyDisk{taken: 1e18}); !spanDiskLow(root) {
-			t.Error("the span store does not follow the floor of its host")
+		// At the floor nothing is refused, and another host does not keep the database host's floor.
+		if got := placementDiskRefusal("db", ptr(35.2e9), ptr(937e9)) + placementDiskRefusal("other", ptr(34e9), ptr(937e9)); got != "" {
+			t.Error(got)
 		}
 	})
 
