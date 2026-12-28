@@ -2052,6 +2052,36 @@ func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (boo
 	return column_1, err
 }
 
+const taskOnlyDetachedInstalledObservationsAfter = `-- name: TaskOnlyDetachedInstalledObservationsAfter :one
+SELECT coalesce(bool_and((
+ x.kind='agent_run' AND s.id<>report.session_id AND x.project_id=report.project_id
+ AND s.task_id=x.task_id AND s.project_id=x.project_id AND s.tombstoned_at IS NULL
+ AND s.payload->>'access'='read' AND s.payload->'branch'='false'::jsonb
+ AND x.started_at>=$1::timestamptz AND x.ended_at>=x.started_at
+ AND x.state='succeeded' AND x.observation='confirmed'
+ AND (x.data->'report' IS NULL OR x.data->'report'->>'outcome'='succeeded')
+ AND x.data->'report'->>'liveCheck' IS NULL
+ AND NOT EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id)
+) IS TRUE),false)::boolean
+FROM execution report JOIN execution x ON x.task_id=report.task_id AND x.seq>report.seq
+LEFT JOIN session s ON s.id=x.session_id
+WHERE report.id=$2 AND x.tombstoned_at IS NULL
+ AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND task_primary_attempt(x)
+`
+
+type TaskOnlyDetachedInstalledObservationsAfterParams struct {
+	DeliveredAt pgtype.Timestamptz
+	ReportID    string
+}
+
+// An independent observation supplies neither the publisher's report nor its originals.
+func (q *Queries) TaskOnlyDetachedInstalledObservationsAfter(ctx context.Context, arg TaskOnlyDetachedInstalledObservationsAfterParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskOnlyDetachedInstalledObservationsAfter, arg.DeliveredAt, arg.ReportID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskOutcomeChecks = `-- name: TaskOutcomeChecks :many
 SELECT e.id, e.ended_at AS observed_at,
  CASE WHEN e.data->'report'->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
