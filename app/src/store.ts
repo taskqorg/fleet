@@ -527,6 +527,7 @@ function restoreDoc(name: string, made: DocEntry) {
   });
 }
 const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
+const liveObservation = (name?: OpName) => name === 'problems_list' || name === 'problem_get';
 const configurationObservation = (name?: OpName) => name === 'project_context' || name === 'trigger_list' || name === 'bot_runs';
 export const readResyncEpoch = cell(0);
 function invalidateDoc(entry: DocEntry, showStale = true) {
@@ -636,9 +637,9 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
     const onItsWay = flight.scheduled || (flight.started > Math.max(flight.shown, flight.failed) && flight.atRevision === entry.dirtySeq);
     if (!fresh && v?.data && !v.stale && configurationObservation(entry.name)) entry.signal.value = { ...v, stale: true };
     if (!fresh && !onItsWay) {
-      if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
+      if (v?.data && (decisionRead(entry.name) || liveObservation(entry.name))) invalidateDoc(entry);
       const canThrottle = !!opts?.onMountRead && !!v && v.data !== null && !v.error && !v.restored && !entry.dirty &&
-        !configurationObservation(entry.name) && !decisionRead(entry.name);
+        !configurationObservation(entry.name) && !decisionRead(entry.name) && !liveObservation(entry.name);
       if (opts?.onMountRead && (opts.afterCurrent || canThrottle)) opts.onMountRead();
       else readDoc(name);
     }
@@ -973,7 +974,7 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && (configurationObservation(x.name) || decisionRead(x.name) || positionRead(x.name, x.request()))) {
+        if (d && (configurationObservation(x.name) || decisionRead(x.name) || liveObservation(x.name) || positionRead(x.name, x.request()))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -1125,7 +1126,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
     },
   );
-  if (decisionRead(name)) {
+  if (decisionRead(name) || liveObservation(name)) {
     let wasOffline = false;
     createEffect(() => [key(), online.value] as const, ([k, connected]) => {
       if (k && !connected) invalidateDoc(docEntry(k));
