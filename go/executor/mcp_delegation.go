@@ -32,7 +32,7 @@ var (
 		}
 		return out
 	}()
-	agentTools    = []string{"session_start", "session_presets", "session_transition", "session_fork", "session_resume", "session_handoffs", "session_rename", "message_send", "queue_list", "ask", "reply", "questions", "worker_done", "execution_status", "publishing_report_blocker"}
+	agentTools    = []string{"session_start", "session_presets", "session_transition", "session_fork", "session_resume", "session_handoffs", "session_rename", "message_send", "queue_list", "ask", "reply", "questions", "worker_done", "execution_status", "publishing_report_blocker", "task_wait_set"}
 	artifactTools = []string{"artifact_save", "artifact_list", "artifact_get"}
 )
 

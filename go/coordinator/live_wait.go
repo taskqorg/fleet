@@ -1,12 +1,105 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
+
+func init() { op("task_wait_set", taskWaitSet) }
+
+// statedWait is a run's statement of what its task waits for, kept in that run's data (taskWait). TaskLiveWaits
+// decides how long it holds: with a questionId while that question is open, else until the task's next primary run.
+type statedWait struct {
+	Facts      *contract.WaitFacts `json:"facts,omitempty"`
+	QuestionId string              `json:"questionId,omitempty"`
+	At         int64               `json:"at"`
+	Applied    map[string]string   `json:"applied"` // requestId -> what it stated: a late repeat undoes nothing
+}
+
+// stateTaskWait records one statement of the run: a repeated requestId changes nothing, a new one replaces the facts.
+func stateTaskWait(q *Request, executionID, requestID, questionID string, facts *contract.WaitFacts) error {
+	e, err := getExecution(q, executionID)
+	if err != nil {
+		return err
+	}
+	var w statedWait
+	if raw := e.rest["taskWait"]; raw != nil {
+		if err := json.Unmarshal(raw, &w); err != nil {
+			return err
+		}
+	}
+	stated := string(jsonBytes(statedWait{Facts: facts, QuestionId: questionID}))
+	if old, ok := w.Applied[requestID]; ok {
+		if old != stated {
+			return fail(409, "Wait identity conflict: use a new requestId for new facts")
+		}
+		return nil
+	}
+	if w.Applied == nil {
+		w.Applied = map[string]string{}
+	}
+	w.Applied[requestID] = stated
+	w.Facts, w.QuestionId, w.At = facts, questionID, nowMs()
+	if e.rest == nil {
+		e.rest = recordRest{}
+	}
+	e.rest["taskWait"] = jsonBytes(w)
+	return executionPutSettling(q, &e, false) // a statement about the wait moves no state
+}
+
+// taskWaitSet states or ends a wait that has no question of its own, for the asking run's own task.
+func taskWaitSet(q *Request, r *contract.TaskWaitSetRequest) (contract.TaskWaitSetReply, error) {
+	var none contract.TaskWaitSetReply
+	eid := r.ExecutionId
+	if eid == "" || q.agent != "execution:"+eid {
+		return none, fail(403, "A task wait requires the task's own execution")
+	}
+	if r.RequestId == "" {
+		return none, fail(400, "Expected requestId")
+	}
+	if r.Wait != nil {
+		if err := checkWaitFacts(r.Wait); err != nil {
+			return none, err
+		}
+	}
+	if err := lockExecutionTask(q, eid); err != nil {
+		return none, err
+	}
+	link, err := q.db().TaskExecutionLink(q.ctx(), eid)
+	if err != nil {
+		return none, err
+	}
+	taskID := deref(link.TaskID)
+	if taskID == "" {
+		return none, fail(400, "A task wait requires a task-bound execution")
+	}
+	task, err := taskLoad(q, taskID)
+	if err != nil {
+		return none, err
+	}
+	if !openTask[string(task.State)] {
+		return none, fail(409, "Task is closed")
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	if latest.ID != eid {
+		return none, fail(409, "Only the task's latest worker run states its wait")
+	}
+	if err := stateTaskWait(q, eid, r.RequestId, "", r.Wait); err != nil {
+		return none, err
+	}
+	return contract.TaskWaitSetReply{TaskId: taskID, Wait: r.Wait}, nil
+}
 
 // liveWaits adds the wait facts to Live's open rows with one read (TaskLiveWaits).
 func liveWaits(q *Request, rows []contract.TaskRow) error {
