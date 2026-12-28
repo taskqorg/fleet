@@ -41,7 +41,7 @@ func recordProblemTakeover(q *Request, p db.Problem, expected *string, action, w
 		return nil
 	}
 	hold, _, _ := strings.Cut(*expected, "/")
-	value := doc{"hold": hold, "action": action}
+	value := map[string]string{"hold": hold, "action": action}
 	if wait != "" {
 		value["wait"] = wait
 	}
