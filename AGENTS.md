@@ -53,6 +53,10 @@ Use the granted `project-browser` MCP tools to open `https://fleet.ufobe.com` as
 
 Standalone Orca and access smoke scripts have their own operator procedure ([people access](docs/designs/fleet-people-access.md#agent-access-to-the-web-app)). A standalone script on an owner-held host opens a declared site with a [site pass](docs/designs/fleet-project-access.md#site-passes): run `~/releases/current/fleet-executor site-pass <project> <target> --out <file>` before every run (Fleet itself is `fleet web`; `--curl` writes a cookie file for `curl -b`). It lasts 24 hours and renews itself; no script reads or sends the site's key. Standalone walk and check scripts never print a response, cookie or header dump. A Playwright error can quote request headers and the `CF_Authorization` cookie. They use `scripts/prod-browser.ts` (`prodContext`, `openSignedIn`, `guardOutput`) and print errors only through its `redact`, which keeps the first line and hides Cookie, Authorization and `CF-Access-*` values.
 
+## External agents
+
+The unified standard for external AI agents (Codex, Claude Code, Antigravity and future clients) across all Fleet projects lives in [External agents](docs/contracts/external-agents.md): client and role matrix, Tight H14 update continuity, routes (Hub vs. local connectors), authority, diagnostics, full client lifecycle, and onboarding a new client.
+
 ## External services and forges (Fleet connections)
 
 Always use Fleet's granted project connections (`gradus-gitlab`, `github`, `youtrack`, etc.) and `project-publishing` for forge, merge request, and CI pipeline operations instead of falling back to personal host CLI logins (`glab`, `gh`) or asking the owner to run `glab auth login` / `gh auth login`. Host CLI state is not shared across environments and expires independently (`invalid_grant`). When a needed connection tool or project grant is missing, report that Fleet connection gap directly or use `connections_*` within policy instead of requesting host CLI re-authentication.

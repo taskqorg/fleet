@@ -1,0 +1,163 @@
+# External agents
+
+Single canonical Fleet standard for external AI agents (a person's own Codex, Claude Code, Antigravity or future client) working across all Fleet projects. These rules extend the [Fleet contract](../../fleet.md) and apply to every project.
+
+Implementation and deployment evidence establishes what has shipped. Requirements not yet implemented are marked `Not built:` inline.
+
+## 1. Scope and ownership boundary
+
+- **Fleet owns the product standard and runtime:** client matrix, Hub MCP endpoint (`/mcp`), local MCP connector (`fleet-executor mcp connection`), gateway routing, authorization, attribution, telemetry, self-diagnosis, client lifecycle, `System → Access` visibility, and release qualification.
+- **Tight owns infrastructure:** DNS, Cloudflare Access bypass/policies, Caddy reverse-proxy routes, host systemd/launchd plumbing, and host release mechanics (see [required infrastructure](../designs/fleet-people-access.md#required-infrastructure-tight-repo-owner-applied)). [Tight `hosts.md` (H14, 2026-12-10)](https://gitlab.ufobe.com/gradus/tight/-/blob/main/hosts.md) governs zero-interruption service updates and is extended below to external-agent calls in open chats; Fleet links to Tight without modifying the Tight repository.
+- **Hard boundaries:** external-agent work never expands a person's permissions, never silently switches identity, and never modifies a person's non-Fleet profile entries.
+
+Detailed subsystem mechanics remain in their owning specs: [Agent access hub](../designs/fleet-people-access.md#agent-access-hub-outside-agents), [Local agents](../designs/fleet-connections.md#13-local-agents), [Project resource access](../designs/fleet-project-access.md#outside-agent-youtrack-access), [Self-update](../designs/fleet-self-update.md), and [Host cleanup](../designs/fleet-host-cleanup.md#4-mcp-connection-lifetime).
+
+## 2. Continuity under updates (Tight H14)
+
+Long-lived external-agent chats across all projects continue working across Fleet updates without restarting the chat, manual intervention, or re-authenticating.
+
+- **Per-call version pinning ([Tight `hosts.md` H14](https://gitlab.ufobe.com/gradus/tight/-/blob/main/hosts.md) extended to open chats):** the serving version is pinned per call, not per chat and not by break-and-reconnect. Inside one open chat, a long-running call A started on V1 completes on V1 while V2 prepares and activates; the next call B after switchover is served by ready V2.
+- **Candidate failure and rollback:** an unhealthy candidate or rollback preserves active calls with zero lost results and zero duplicate side effects.
+- **Four boundaries verified separately:**
+  1. **Already-open client processes:** existing Codex, Claude Code and Antigravity sessions stay usable across release rotations without reload or re-login.
+  2. **Local MCP connector (`fleet-executor mcp connection`):** shipped behavior keeps a local agent's server alive across release rotations until stdin EOF or parent exit, while new sessions start from `~/releases/current/fleet-executor` ([`mcp connection` lifetime](../designs/fleet-host-cleanup.md#4-mcp-connection-lifetime)).
+  3. **Fleet Hub (`/mcp`):** shipped behavior provides OAuth 2.1 access tokens (1 h), rotating refresh tokens (30 d) with a 2-minute lost-answer overlap, and in-flight call ID deduplication for `sql_execute`, `site_call` and `connection_call`. `Not built:` per-call V1/V2 handoff across coordinator/Hub restarts without dropping active `Mcp-Session-Id` state or losing in-flight call replies.
+  4. **Fleet Gateway (`/v1/call/<connection>/<tool>`):** shipped behavior uses socket activation / graceful drain (35 s) and live snapshot adoption without restart; uncertain non-idempotent calls return `unknown` and are never replayed. `Not built:` coordinated V1/V2 gateway cutover verification with zero update-induced breaks on open external-agent calls.
+
+## 3. Routes and entry points
+
+- **Fleet Hub (`/mcp`, OAuth 2.1) is the primary entry point** for external agents across all projects. Credentials stay on PDS18 and every call is authorized against live grants.
+- **Local connectors (`fleet-executor mcp connection <name>`)** serve only operations that require local host execution or local file transfer (for example uploading a local file via YouTrack `attachment_add`, or accessing connections when Hub does not expose a local-file path).
+- **Route transparency:** `Not built:` every external-agent route reports the actual route selected (`hub` or `local`) and the reason for its selection for the active project and role.
+- **No silent escalation or duplicate writes:** switching or falling back between routes never expands permissions, never changes the acting person, and never replays a non-idempotent write.
+- **Web-to-MCP parity (FLT-109):** Hub tool exposure is audited against web operations (`TestWebAgentOperationParity`). Operations marked `agent: no` and secret-bearing operations stay intentionally human-only; other parity gaps are explicitly tracked and classified rather than silently omitted.
+
+## 4. Client, role and capability matrix
+
+### 4.1 Supported clients
+
+| Client | Primary route (Hub `/mcp`) | Local connector registration | Approval scoping | Known client limitations |
+|---|---|---|---|---|
+| **Codex** | Streamable HTTP `/mcp` with OAuth 2.1 PKCE S256 | `codex mcp add <name> --env ... -- ~/releases/current/fleet-executor mcp connection <name>` (`go/executor/local_agent.go`) | Per-tool `[mcp_servers.<name>.tools.<tool>] approval_mode = "approve"` appended to `~/.codex/config.toml` | CLI requires restart to refresh MCP tools; Codex App Server supports `config/mcpServer/reload` and `mcpServerStatus/list`. Shipped `local-agent` removes any existing entry with the same name as a granted Fleet connection before adding (`go/executor/local_agent.go:217`). |
+| **Claude Code** | Streamable HTTP `/mcp` with OAuth 2.1 PKCE S256 | `claude mcp add-json -s user <name> ...` in `~/.claude.json` | User-scope MCP registration; differently named non-Fleet servers untouched | Claude Desktop chat has no CLI settings interface (`Not built:`). On name collision with a granted Fleet connection, shipped `local-agent` can remove the existing entry before retrying registration (`go/executor/local_agent.go:197`). |
+| **Antigravity** | Streamable HTTP `/mcp` with OAuth 2.1 PKCE S256 | Writes Fleet entries in `~/.gemini/antigravity/mcp_config.json` (saves `.before-fleet` once) | `permissions.allow` rule `mcp(<server>/*)` per Fleet server in `~/.gemini/antigravity-cli/settings.json`; other rules untouched | Headless mode refuses unapproved MCP tools; requires explicit `mcp(<server>/*)` allow rule. Shipped `local-agent` overwrites any existing entry with the same name as a granted Fleet connection (`go/executor/local_agent.go:388`). |
+
+Shared limits across all clients:
+- Local connectors require a registered Fleet host with `fleet-executor` installed (`Not built:` non-Fleet machines).
+- Hub inline replies cap at 64 KiB (larger `connection_call` replies and `files_get` store a project artifact with a 15-minute `GET /mcp?file=<token>` link); `artifact_get` returns inline up to 1 MiB.
+- Hub cannot read files on the caller's local machine (local uploads use the local connector).
+- Hub enforces per-connection rate limits and at most 2 concurrent database calls per connection.
+
+### 4.2 Roles
+
+| Role | Hub access | Local connector access | Restrictions |
+|---|---|---|---|
+| **Owner** | All allowed projects (`outsideAgents` honored), owner-only ops on allowlist (`daily_summary_view`, owner question answers, `project_create`/`project_update`, `session_start` verification) | Personal token `<machine>-<harness>` covering `connAllowedFor` + visible project read grants | Never receives secret values; `agent: no` ops remain browser-only. |
+| **Full access / Architect** | All allowed projects, `project_create`/`project_update`, `project_readiness`, `access_grant_ask`, `session_start` verification (non-viewer), person groups when authorized | Same as owner for allowed connections | Cannot answer owner-only decisions or secrets; cannot modify `integration` or `approvals`. |
+| **Project member** | Project-scoped reads, task lifecycle (created tasks start held), questions, and explicitly granted DB/YouTrack/Site/Server/Connection tools | Only when granted local-agent enrollment (`local_agent_connect` currently requires owner or full access) | Bounded strictly to granted projects; no cross-project data movement. |
+| **Viewer** | Read-only Hub operations and read-only grants (`sql_query`, YouTrack `read`, Site `read`) | None | No writes, no `outsideConnections`, no `session_start`. |
+| **Machine / Bot** | Not an external agent | Not an external agent | Uses Fleet per-run tokens or [machine service access](../designs/fleet-project-access.md#machine-service-access), never OAuth Hub sessions. |
+
+### 4.3 Capabilities across domains
+
+| Domain | Fleet Hub (`/mcp`) — Shipped | Local connector (`mcp connection`) — Shipped | Target / Gaps (`Not built:`) |
+|---|---|---|---|
+| **Fleet operations** | `my_access`, `project_list`, `project_detail`, `project_context`, `project_readiness`, `project_create`/`project_update` (full access), `tasks_list`, `task_get`, `task_create`/`update`/`release`/`hold`/`accept`/`reopen`/`request_acceptance`, `fplan_get`/`fplan_apply`, `sessions_list`, `session_get`, `executions_list`, `history_view`, `questions_list`/`question_ask` (`fplanRound`)/`question_answer`, `problems_list`/`problem_get`/`problem_recover`/`problem_history`, `home_view`, `work_stalls_view`, `balance_summary`, `delivery_status`, `daily_summary_view` (owner), `access_grants`, `access_grant_ask`, `artifact_get`, person-group ops, `agent_preference_get`/`set` | None (gateway connections only) | Close remaining FLT-109 web-to-MCP parity items with explicit authority & audit classification. |
+| **YouTrack** | Scoped `youtrack_*` tools (`read`, `comment`, `write`) under named project grants; immutable project ID verification; comments append `— <name> (<email>) via Fleet`; no issue moves or local uploads | `youtrack` connection via personal token (includes `attachment_add` and `attachment_get` with file guards) | Route-reason disclosure when choosing Hub vs. local connector. |
+| **Forge (GitHub / GitLab)** | Exposed via `outsideConnections` (`connection_tools`, `connection_call`) within person's access; never personal `gh`/`glab` CLI logins | Granted `github` / `gradus-gitlab` connections via personal token | Managed publishing (`project-publishing`) stays in Fleet runs, not external agents. |
+| **Browser & Sites** | `site_call` for granted `project-http` admin catalogs; `session_start` (full access, non-viewer) launches task-linked managed verification on `fleet`/`web` | Standalone site-pass scripts on owner-held hosts (`fleet-executor site-pass`) | External agents do not receive `project-browser` directly. |
+| **Database** | `sql_schema`, `sql_query` (read grants); `sql_execute` (PostgreSQL write grants naming person/group, deny list + `fleet.actor`) | Read-only grants (`fleet-postgres`, project read grants) via personal token; write grants excluded from personal tokens | Unchanged: write grants stay Hub-only. |
+| **Telemetry** | `telemetry_query`, `telemetry_trace` (without `executionId`), `analytics_live_indices`, `analytics_work_report`; every Hub call writes a coordinator `tool_run` (`go/coordinator/agent_hub_mcp.go:912`) with person, `agentConnectionId`, `mcpSessionId` and `clientClaim`, and shares a gateway spool record only when the call reaches `fleet-gateway` (coordinator-only reads such as `my_access` produce no gateway spool line) | Gateway spool `tool_run` with `data.tokenName` and `directed_by` | Per-chat call-version and route telemetry for H14 continuity verification. |
+| **Server commands & Files** | `server_state`, `server_logs`, `server_timers`, `server_host`, `server_restart`, `server_release` under ready server grants; `files_list`/`files_get` via `outsideConnections` when audience covers whole project | Read-only `files` grants via personal token | Unchanged. |
+| **Diagnostics & Repair** | `my_access`, `access_grants`, `problems_list`, `problem_get`, `delivery_status` | `local-agent` prints one read probe per connection; `local_agents` reports token state, last success/failure, and drift | `Not built:` unified Doctor/Repair tools with 4-layer state, per-chat failure isolation, and post-repair verification. |
+
+## 5. Authority, attribution and safety rules
+
+- **Live evaluation:** allowed projects, grants, `outsideAgents` (default `false` for `data: "personal"`, `true` otherwise), `outsideConnections` (default `[]`), grant expiry, and role are computed on every `tools/list` and `tools/call`.
+- **Credential isolation:** provider keys, DB passwords, SSH keys and site credentials stay on PDS18. OAuth bearer tokens are rejected on `/api/*`. Personal gateway tokens live in `0600` files under `~/.config/fleet/tokens/`, never in harness configs or model context.
+- **Attribution:** every call records the authenticated Fleet person (`directed_by`, `fleet.actor`, YouTrack signature, `X-Fleet-Actor`) and outside-agent provenance (`agentConnectionId`, `mcpSessionId`, `clientClaim` or `tokenName`).
+- **Idempotency:** non-idempotent writes (`sql_execute`, `site_call` writes, `youtrack_*` writes, `connection_call` writes) are never retried automatically; lost replies return `unknown` with the `callId` and verification step.
+- **Revocation timing:** Hub `/mcp` enforces `agent_connection_disconnect`, `agent_connections_revoke_person`, `access_grant_revoke`, and `people_update` live at call time, so subsequent Hub calls are denied immediately while in-flight calls can finish. For gateway-backed personal tokens (`local_agent_disconnect` / `connections_token_revoke`), the coordinator stores the revocation and schedules coalesced snapshot publication after commit (`go/coordinator/connection_tokens.go:102,112`; `go/coordinator/connection_gateway.go:297`); until `fleet-gateway` adopts the new snapshot, it can still authenticate the token from its retained snapshot (`go/gateway/snapshot.go:325`). Confirmed denial of local-connector calls requires observing gateway snapshot adoption past the revocation.
+
+## 6. Diagnostics, self-repair and `System → Access`
+
+### 6.1 Four diagnostic layers
+
+Diagnostics always separate four distinct facts and never let a pass on one hide a failure on another:
+
+1. **Assignment (grant):** roster membership, project access, `outsideAgents`/`outsideConnections`, grant state and expiry.
+2. **Configuration:** client MCP entry, local token file, approval rules, OAuth registration/token state.
+3. **Available operations:** what `tools/list` or gateway snapshot currently offers to this identity.
+4. **Real call:** the observed result of an actual tool invocation.
+
+### 6.2 Per-chat failure isolation and self-repair
+
+- **Per-chat isolation (`Not built:`):** when one of two open chats fails, a passing independent probe does not close the failure; recovery is confirmed only in the affected original chat.
+- **Bounded self-repair (`Not built:`):** agents receive diagnostic (`Doctor`) and repair (`Repair`) operations scoped to existing authority, each verifying its post-repair effect. Any repair that needs a new grant, credential or policy decision opens a Fleet Question rather than expanding permissions.
+
+### 6.3 `System → Access` visibility
+
+- **Shipped:** `System → Access` shows a `Local agents` group (`local_agents`: per machine/harness state, connection count, drift, last success/failure, Refresh and Disconnect) and `agent_connections_list` / `my_access` expose Hub connections and grants.
+- **Target (`Not built:`):** `System → Access` shows the actual state of every external-agent connection and tool: person, client, machine, check timestamp and source, active failure, responsible owner, and recovery action. A past success never hides a new failure. Visual UI changes follow a separate owner design agreement after the underlying agent operations land.
+
+## 7. Full client lifecycle
+
+External-agent tooling covers eight explicit stages across every supported client adapter:
+
+| Stage | Required behavior | Status |
+|---|---|---|
+| **Install** | Ensure `fleet-executor` release link and/or Hub OAuth prerequisites without altering personal non-Fleet settings. | Partial (`fleet-executor` via host install; Hub OAuth self-registers). |
+| **Configure** | Register Fleet Hub and/or local connector entries and Fleet-only approval rules in the client's config. | Shipped for local connectors (`local_agent_connect` + `fleet-executor local-agent`); `Not built:` unified Hub+local configure. |
+| **Doctor** | Check all four diagnostic layers (assignment, configuration, available operations, real call) and report exact layer/cause. | Partial (probe at end of `local-agent`, `local_agents`, `my_access`); `Not built:` full 4-layer Doctor. |
+| **Repair** | Reconcile drift, stale pointers or broken Fleet entries within existing authority and verify effect. | `Not built:` dedicated Repair with post-repair verification. |
+| **Update** | Rotate Fleet binaries/services under H14 without breaking open chats or rewriting non-Fleet client config. | Partial (`mcp connection` survives release rotation); `Not built:` full H14 end-to-end continuity. |
+| **Disconnect** | Separate **server-side revocation** (revoke OAuth connection or personal token) from **local cleanup** (remove Fleet entries/token file). | Partial (`local_agent_disconnect`, `agent_connection_disconnect` revoke server-side only); `Not built:` explicit local disconnect. |
+| **Uninstall** | Remove all Fleet-managed entries, approvals and local tokens while preserving every third-party entry (including same-named non-Fleet entries) and other people's active connections. | `Not built:` safe per-adapter uninstall. |
+| **Reinstall** | Cleanly re-establish Fleet entries on both clean and existing profiles with the same preservation guarantees. | Partial (`local-agent` re-runs idempotently for Fleet entries); `Not built:` verified same-name third-party preservation across all adapters. |
+
+## 8. Observable boundaries, schema compatibility and cutover
+
+### 8.1 Admission boundaries
+
+An external-agent call is admitted only when:
+- Identity authenticates cleanly (valid Hub OAuth bearer on `/mcp` or valid personal token + `fleet-machines` Access token on `/v1/call`).
+- Live authorization passes for the target project, grant, role, `outsideAgents`, and `outsideConnections`.
+- Neither rate limits, concurrency caps (2 DB calls/connection), nor connection/project/person `stop` call budgets block it.
+- During a service update, the drain fence admits new calls only to the ready target version while draining in-flight calls on the outgoing version (`Not built:` seamless Hub V1/V2 handoff).
+
+### 8.2 Readiness boundaries
+
+Readiness is verified independently per layer; missing, stale or errored observations read `unknown`, never `ok`:
+- **Hub / Coordinator:** `GET 127.0.0.1:9470/api/health` returns HTTP 200 with `database: ok` and expected `version`; `/.well-known/oauth-protected-resource/mcp` answers; `/mcp` rejects unauthenticated calls with 401 `WWW-Authenticate`.
+- **Gateway:** `GET 127.0.0.1:8742/healthz` returns HTTP 200 with `status: "ok"` (not `"draining"`, as `/healthz` still returns HTTP 200 while draining per `go/gateway/gateway.go:327,367`), `version` matching the expected candidate serving version (`go/gateway/gateway.go:337`), fresh snapshot age, and expected `callFailureClasses` version.
+- **Local connector:** `fleet-executor selftest` passes; `POST /v1/call/-/connections` returns current specs; read-only probe returns `ok`.
+- **Client session:** `tools/list` and a real call succeed inside the open chat.
+
+### 8.3 Rollback boundaries
+
+- **Coordinator / Hub / Gateway:** `fleet-update pds18` rolls `current` back to `previous` after 3 unhealthy starts, preserving PostgreSQL data (migration check guarantees N-1..N-5 compatibility), OAuth connection rows, and gateway spool files. Emergency Hub disable: remove Cloudflare Access bypass for `mcp.fleet.ufobe.com`, unset `FLEET_AGENT_HUB_ORIGIN`, and revoke active agent connections (tables remain intact).
+- **Executor / Local connector:** `fleet-update executor` rolls back to `previous` on drain quiescence without killing running local `mcp connection` processes or altering user client configs.
+
+### 8.4 Schema compatibility
+
+- **Expand, then contract:** coordinator, gateway, and executor maintain N / N-1 wire compatibility (`GatewaySnapshot`, `CallLine`, host poll, and MCP tool schemas add fields additively; removals wait at least one release).
+- **Migrations:** CI `migrate-check` verifies the last 5 published coordinator releases start healthy against the migrated schema.
+- **Failure-class versioning:** gateway stamps split `query-refused` records with `callFailureClasses` version; older unstamped records remain `unknown` rather than being retroactively reclassified.
+- **Client config schemas:** shipped `local-agent` preserves unknown keys and differently named non-Fleet servers in `~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/antigravity/mcp_config.json`, and `~/.gemini/antigravity-cli/settings.json`, but can remove or overwrite an existing entry that shares a granted Fleet connection's name (`go/executor/local_agent.go:197,217,388`). `Not built:` lifecycle adapters that preserve same-named third-party entries across all three clients (`LIFECYCLE`, 5A).
+
+### 8.5 First-cutover order and qualification (`EXTERNAL-20261228-R1`)
+
+1. **Standard (`STANDARD`, 3A):** merge this contract and its navigation links (`AGENTS.md`, `docs/README.md`, `fleet.md`) before runtime implementation.
+2. **Continuity & Routes (`CONTINUITY` 1A, `ROUTES` 2A):** implement per-call H14 continuity across local MCP, Hub and Gateway, and expose route selection/reason alongside FLT-109 parity.
+3. **Doctor & Lifecycle (`DOCTOR` 4A, `LIFECYCLE` 5A):** ship 4-layer self-diagnosis, bounded repair, and safe 8-stage client lifecycle across Codex, Claude Code and Antigravity.
+4. **Access UI (`ACCESS`, 6A):** expose actual external-agent state through agent operations first, complete separate visual design agreement, then ship `System → Access`.
+5. **Qualification (`QUALIFY`, 7A):** wire automated release checks and real-client trials covering two updates, cleanup, parallel long call, candidate failure, rollback, lost reply, revocation, multiple users, and full lifecycle with zero update-induced breaks and zero duplicate side effects; independently verify the installed version combination. Unverified combinations stay explicitly open.
+
+## 9. Adding a new external-agent client
+
+Adding a new client to Fleet requires all four steps in the same delivery sequence:
+
+1. **Declare transport and auth:** document how the client speaks Streamable HTTP `/mcp` with OAuth 2.1 PKCE S256 and, if local connectors are needed, stdio `fleet-executor mcp connection <name>`.
+2. **Implement safe lifecycle adapter:** support all eight lifecycle stages (Install, Configure, Doctor, Repair, Update, Disconnect, Uninstall, Reinstall), scope approvals strictly to Fleet servers, and prove preservation of third-party and same-named entries on clean and existing profiles.
+3. **Pass H14 continuity and qualification:** verify open-chat call A on V1, switchover, call B on V2, candidate failure, rollback, lost reply, and revocation with zero update-induced breaks and zero duplicate side effects.
+4. **Update this contract:** add the client row to [§4.1](#41-supported-clients), document its known limitations, and include it in the `QUALIFY` matrix.

@@ -493,6 +493,8 @@ In Humans, add Simon with the owner-confirmed sign-in identity, Architect and al
 
 ## Agent access hub (outside agents)
 
+See [External agents](../contracts/external-agents.md) for the unified External Agents standard, client matrix, Tight H14 update continuity, diagnostics and full client lifecycle.
+
 A person on the Fleet roster can connect an outside AI agent (starting with Claude Code) once by Google sign-in and act in their granted projects without storing third-party keys on their machine.
 
 - **Flag:** enabled only when `FLEET_AGENT_HUB_ORIGIN` is set (for example `https://mcp.fleet.ufobe.com`); off by default (hub routes return 404).
