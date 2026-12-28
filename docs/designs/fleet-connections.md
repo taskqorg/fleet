@@ -381,6 +381,8 @@ grants with uses (`go/coordinator/grants.go`).
 
 ### 13. Local agents
 
+See [External agents](../contracts/external-agents.md) for the unified External Agents standard, client matrix, Tight H14 update continuity, diagnostics and full client lifecycle.
+
 A person's own Claude Code, Codex and Antigravity on their machine reach Fleet's connections the way Fleet runs do, by
 the person's choice (owner, 2026-11-26: Fleet does not manage personal harness settings; it offers an easy way to
 connect and a report of what is connected and whether it works). Fleet runs need none of this: dispatch gives every
