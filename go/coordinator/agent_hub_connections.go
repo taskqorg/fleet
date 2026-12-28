@@ -154,8 +154,8 @@ func hubRoutes(q *Request, p *Person, projects []agentHubProject) ([]hubRoute, e
 			continue
 		}
 		route := hubRoute{ProjectID: project.ID, Route: "local", Connection: youtrackConnection, Tools: []string{"attachment_add"}, LocalAgents: holders,
-			Reason: "The Hub cannot read a file of your machine. Use the youtrack connector of this machine if it is listed here; it acts as you and is not bound to a project, " +
-				"so attach only to issues of " + strings.Join(write, ", ") + ". Do not send again through it a write the Hub may already have sent."}
+			Reason: "The Hub cannot read a file of your machine. Use the youtrack connector of this machine if it is listed here. Fleet records the call under your name, " +
+				"but YouTrack shows it as its shared user fleet-agents. The connector is not bound to a project, so attach only to issues of " + strings.Join(write, ", ") + ". Do not send again through it a write the Hub may already have sent."}
 		if len(holders) == 0 {
 			route.Route = "none"
 			route.Reason = "The Hub cannot read a file of your machine, and no live local connector of yours holds youtrack. " +
