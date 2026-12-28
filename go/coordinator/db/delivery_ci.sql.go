@@ -384,28 +384,31 @@ func (q *Queries) DeliveryNewestReview(ctx context.Context, arg DeliveryNewestRe
 }
 
 const deliveryQuestionPublication = `-- name: DeliveryQuestionPublication :one
+WITH own AS MATERIALIZED (
+ SELECT project_id, target, value, at, seq FROM audit_log
+ WHERE project_id = $5::text
+  AND publishing_target = lower('publishing:' || $1::text)
+  AND publishing_number = $6::text
+  AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+)
 SELECT lower(a.value->>'state')::text AS state, coalesce(a.value->>'headSha', '')::text AS head, a.at
-FROM audit_log a
-WHERE a.project_id = $1::text
- AND a.publishing_target = lower('publishing:' || $2::text)
- AND a.publishing_number = $3::text
- AND a.target = 'publishing:' || $2::text
- AND a.value->>'provider' = $4::text AND a.value->>'host' = $5::text
+FROM own a
+WHERE a.target = 'publishing:' || $1::text
+ AND a.value->>'provider' = $2::text AND a.value->>'host' = $3::text
  AND (a.value->>'number') ~ '^[0-9]+$'
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
  AND EXISTS (SELECT 1 FROM execution e WHERE e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
-  AND e.task_id = $6::text AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL)
+  AND e.task_id = $4::text AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL)
 ORDER BY a.seq DESC LIMIT 1
 `
 
 type DeliveryQuestionPublicationParams struct {
-	ProjectID string
 	Repo      string
-	Number    string
 	Provider  string
 	Host      string
 	TaskID    string
+	ProjectID string
+	Number    string
 }
 
 type DeliveryQuestionPublicationRow struct {
@@ -414,17 +417,17 @@ type DeliveryQuestionPublicationRow struct {
 	At    time.Time
 }
 
-// Latest publishing observation of the exact change owned by the question's task. It starts from the change's own rows
-// by the plain keys of audit_log_publishing_identity: under forced row security no jsonb expression can serve an index,
-// and a join on value->>'sourceExecutionId' read every publishing row of the repository.
+// Latest publishing observation of the exact change owned by the question's task. own reads the change's rows by the
+// keys of audit_log_publishing_identity alone. MATERIALIZED keeps the other conditions away from that read: with them,
+// under forced row security, the planner takes a partial index on publishing fields and reads every row of the repository.
 func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQuestionPublicationParams) (DeliveryQuestionPublicationRow, error) {
 	row := q.db.QueryRow(ctx, deliveryQuestionPublication,
-		arg.ProjectID,
 		arg.Repo,
-		arg.Number,
 		arg.Provider,
 		arg.Host,
 		arg.TaskID,
+		arg.ProjectID,
+		arg.Number,
 	)
 	var i DeliveryQuestionPublicationRow
 	err := row.Scan(&i.State, &i.Head, &i.At)
