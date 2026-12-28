@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,6 +74,7 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 	var closedAt time.Time
 	var closedOpening *int64
 	var opening *int64
+	var coordinatorTransfer *int64
 	var openings int64
 	for _, row := range rows {
 		// Match copies one-for-one and keep the earliest occurrence. A
@@ -97,12 +99,25 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 		if kind == "opened" || kind == "reopened" {
 			opening = ptr(row.Seq)
 			openings++
+			coordinatorTransfer = nil
 		}
 		event := contract.ProblemHistoryEvent{
 			Seq: row.Seq, At: row.At.UTC().Format(time.RFC3339Nano),
 			Kind: kind, State: optStr(state), Opening: opening,
 		}
 		switch kind {
+		case "taken", "held":
+			coordinatorTransfer = ptr(row.Seq)
+		case "given_back":
+			coordinatorTransfer = nil
+		case "takeover_accepted", "takeover_resumed":
+			hold, _, _ := strings.Cut(row.Previous, "/")
+			if transfer, err := strconv.ParseInt(hold, 10, 64); err == nil && coordinatorTransfer != nil && *coordinatorTransfer == transfer {
+				event.Delivery = coordinatorTransfer
+			}
+			if opening == nil && row.At.Equal(closedAt) {
+				event.Opening = closedOpening
+			}
 		case "delivered":
 			event.Delivery = ptr(row.Seq)
 			event.DeliveryOutcome = optStr(row.DeliveryOutcome)
@@ -121,6 +136,9 @@ func problemHistoryEvents(rows []db.ProblemAuditHistoryRow) ([]contract.ProblemH
 				}
 			}
 		case "phase", "wait_changed", "work_changed", "handed_up", "recovery", "closed":
+			if kind == "handed_up" {
+				coordinatorTransfer = ptr(row.Seq)
+			}
 			if kind == "recovery" && opening == nil && row.At.Equal(closedAt) {
 				event.Opening = closedOpening
 			}
@@ -184,6 +202,12 @@ func problemHistoryKind(row db.ProblemAuditHistoryRow) (kind, state string) {
 		return "routing", historyState(rung, "question", "duty", "owner", "takeover", "coordinator")
 	case "wake-filter":
 		return "wake_filter", ""
+	case "takeover":
+		state := historyState(row.Value, "work", "wait", "close", "decision", "escalate", "recover")
+		if strings.Count(row.Previous, "/") == 2 {
+			return "takeover_resumed", state
+		}
+		return "takeover_accepted", state
 	}
 	return "", ""
 }

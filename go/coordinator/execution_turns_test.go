@@ -449,8 +449,8 @@ func TestSQLRules(t *testing.T) {
 	t.Run("outcome", func(t *testing.T) {
 		const project = "desiign"
 		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('outcome-bot',$1,$2,1)", project, testOwnerEmail)
-		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
-			VALUES ('outcome-bot',1,'Invented','','pm','','','','',false,'{"problems":{}}')`)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty,home_host)
+			VALUES ('outcome-bot',1,'Invented','','pm','','','','',false,'{"problems":{}}','linux-host')`)
 		type step struct{ state, problem, stop, change, want string } // how the run ends, what it did to the Problem, the wake after it
 		const phase, note = "UPDATE problem SET phase='%s' WHERE id=$1", "UPDATE problem SET note='Looked at it' WHERE id=$1"
 		lost, refused, broken := "unknown:abandoned", "preparation failed: harness did not start", "turn.failed: cyberPolicy: invented"
@@ -971,10 +971,14 @@ func TestSQLRules(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			k.hosts, k.hostIDs = map[string]dispatchHost{"linux-host": {ID: "linux-host", Platform: "linux"}}, []string{"linux-host"}
+			home, _ := botHosts(ex)
+			k.hosts, k.hostIDs = map[string]dispatchHost{home: {ID: home, Platform: "linux"}}, []string{home}
 			var first []*candidate
 			for name, change := range map[string]func(*dispatchSpec){"first start": func(*dispatchSpec) {},
-				"review": func(d *dispatchSpec) { d.Reviewer = reviewCodex }, "later turn": func(d *dispatchSpec) { d.Last = ptr("invented") }} {
+				"review": func(d *dispatchSpec) { d.Reviewer = reviewCodex },
+				"later turn": func(d *dispatchSpec) {
+					d.Homes = map[string]harnessHome{d.Harness: {Host: &home}}
+				}} {
 				trial, spec := *ex, *ex.Dispatch
 				change(&spec)
 				trial.Dispatch = &spec

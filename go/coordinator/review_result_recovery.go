@@ -126,7 +126,7 @@ func reviewRetryRequester(q *Request, p db.Problem) (string, error) {
 	return requester.ID, nil
 }
 
-func requestReviewAgainOp(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
+func requestReviewAgainOp(q *Request, p db.Problem, reason string, takeover *string) (contract.ProblemRecoverReply, error) {
 	var out contract.ProblemRecoverReply
 	if !missingReviewReportProblem(p) {
 		return out, fail(409, "Expected a missing review report Problem")
@@ -153,6 +153,12 @@ func requestReviewAgainOp(q *Request, p db.Problem, reason string) (contract.Pro
 	}
 	requester, err := reviewRetryRequester(q, p)
 	if err != nil {
+		return out, err
+	}
+	if err := checkProblemTakeover(q, p, takeover, false); err != nil {
+		return out, err
+	}
+	if err := recordProblemTakeover(q, p, takeover, "recover", ""); err != nil {
 		return out, err
 	}
 	defer sendsPersonDecision(q)()

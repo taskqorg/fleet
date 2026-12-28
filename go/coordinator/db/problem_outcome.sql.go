@@ -81,6 +81,35 @@ func (q *Queries) ProblemReturn(ctx context.Context, arg ProblemReturnParams) er
 	return err
 }
 
+const problemTakeoverStatus = `-- name: ProblemTakeoverStatus :one
+SELECT coalesce(t.reference, '')::text AS reference, coalesce(t.accepted, false)::bool AS accepted
+FROM problem p LEFT JOIN LATERAL problem_takeover_status(p) t ON true WHERE p.id = $1::text
+`
+
+type ProblemTakeoverStatusRow struct {
+	Reference string
+	Accepted  bool
+}
+
+func (q *Queries) ProblemTakeoverStatus(ctx context.Context, id string) (ProblemTakeoverStatusRow, error) {
+	row := q.db.QueryRow(ctx, problemTakeoverStatus, id)
+	var i ProblemTakeoverStatusRow
+	err := row.Scan(&i.Reference, &i.Accepted)
+	return i, err
+}
+
+const problemTakeoverWait = `-- name: ProblemTakeoverWait :one
+SELECT coalesce(o.fingerprint, '')::text
+FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting WHERE p.id = $1::text
+`
+
+func (q *Queries) ProblemTakeoverWait(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, problemTakeoverWait, id)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const problemWaitsFor = `-- name: ProblemWaitsFor :one
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = $1::text
 `
