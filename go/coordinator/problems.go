@@ -951,27 +951,33 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		out.OwnerName = optStr(jsonPathString(p.Data, "reader"))
 	}
 	if p.OwnerBotID != nil {
-		owner, ok := owners[*p.OwnerBotID]
-		if !ok {
-			if info, err := q.db().ProblemOwnerInfo(q.ctx(), *p.OwnerBotID); err == nil {
-				owner, ok = info, true
-				owners[*p.OwnerBotID] = info
-			}
-		}
-		if ok {
+		if owner, ok := problemOwnerInfo(q, *p.OwnerBotID, owners); ok {
 			out.OwnerName = &owner.Name
-		}
-		if owner.Unavailable {
-			out.OwnerPaused = ptr(true)
+			if owner.Unavailable {
+				out.OwnerPaused = ptr(true)
+			}
+		} else if !problemUnscoped(q) {
+			out.OwnerBotId = nil
 		}
 	}
-	out.Held = problemHold(p, out.OwnerName)
+	out.Held = problemHold(q, p, owners)
 	if conversation && p.OwnerBotID != nil {
 		if id, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: p.OwnerBotID, Subject: strPtr(problemSubject(p.ID))}); err == nil {
 			out.ConversationId = &id
 		}
 	}
 	return out
+}
+
+func problemOwnerInfo(q *Request, id string, owners map[string]db.ProblemOwnerInfoRow) (db.ProblemOwnerInfoRow, bool) {
+	if owner, ok := owners[id]; ok {
+		return owner, true
+	}
+	owner, err := q.db().ProblemOwnerInfo(q.ctx(), id)
+	if err == nil {
+		owners[id] = owner
+	}
+	return owner, err == nil
 }
 
 // problemsSubject: the owner bot's conversation for its batches of problems (one message per pass).
@@ -1064,32 +1070,46 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			}
 		}
 	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.Problem.ID)
+	}
+	responsibilities, err := problemResponsibilities(q, ids)
+	if err != nil {
+		return out, err
+	}
 	owners := map[string]db.ProblemOwnerInfoRow{}
-	_ = requestPhase(q, "problems_list.rows", func(q *Request) error {
-		for _, listed := range rows {
-			row := problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false)
-			if includeImpact {
-				row.Impact = problemImpact(row)
-				if listed.LinkedQuestionClosed {
-					row.LinkedQuestionClosed = ptr(true)
+	err = requestPhase(q, "problems_list.rows", func(q *Request) error {
+		_, err := memoReads(q, func(q *Request) (struct{}, error) {
+			for _, listed := range rows {
+				row := problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false)
+				if err := applyProblemResponsibility(q, listed.Problem, responsibilities[row.Id], &row); err != nil {
+					return struct{}{}, err
 				}
-				task, ok := related[jsonPathString(row.Data, "taskId")]
-				if ok && deref(task.ProjectID) == deref(row.ProjectId) {
-					row.RelatedTaskCode = task.Code
+				if includeImpact {
+					row.Impact = problemImpact(row)
+					if listed.LinkedQuestionClosed && row.QuestionId != nil {
+						row.LinkedQuestionClosed = ptr(true)
+					}
+					task, ok := related[jsonPathString(row.Data, "taskId")]
+					if ok && deref(task.ProjectID) == deref(row.ProjectId) {
+						row.RelatedTaskCode = task.Code
+					}
+					work := strings.TrimSpace(row.Work)
+					if ref := tracked[strings.ToUpper(work)]; ref.Type == "T" {
+						row.TrackedTaskCode = optStr(ref.CurrentCode)
+					} else if task, ok := related[work]; ok {
+						row.TrackedTaskCode = task.Code
+					}
 				}
-				work := strings.TrimSpace(row.Work)
-				if ref := tracked[strings.ToUpper(work)]; ref.Type == "T" {
-					row.TrackedTaskCode = optStr(ref.CurrentCode)
-				} else if task, ok := related[work]; ok {
-					row.TrackedTaskCode = task.Code
-				}
+				out.Problems = append(out.Problems, row)
 			}
-			out.Problems = append(out.Problems, row)
-		}
-		return nil
+			return struct{}{}, nil
+		})
+		return err
 	})
-	if !waiting {
-		return out, nil
+	if err != nil || !waiting {
+		return out, err
 	}
 	// The recovery checks of the rows share set-based reads across the page and memoize repeated caller/duty reads.
 	err = requestPhase(q, "problems_list.waiting", func(q *Request) error {
@@ -1114,7 +1134,9 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 		return out, err
 	}
 	err = requestPhase(q, "problems_list.questions", func(q *Request) error {
-		questions, err := q.db().QuestionsWaiting(q.ctx(), r.ProjectId)
+		questions, err := q.db().QuestionsWaiting(q.ctx(), db.QuestionsWaitingParams{
+			ProjectID: r.ProjectId, ExcludeProblemDecisions: delegatedProblemDecisionRead(q), OutsideProject: outsideQuestionProject(q),
+		})
 		if err != nil {
 			return err
 		}
@@ -1148,6 +1170,13 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	}
 	p := detail.Problem
 	out := contract.ProblemGetReply{Problem: problemOutNamed(q, p, detail.WaitsFor, map[string]db.ProblemOwnerInfoRow{}, true)}
+	responsibilities, err := problemResponsibilities(q, []string{p.ID})
+	if err != nil {
+		return out, err
+	}
+	if err := applyProblemResponsibility(q, p, responsibilities[p.ID], &out.Problem); err != nil {
+		return out, err
+	}
 	if problemDecisionReader(q, p) {
 		row, err := latestProblemDecision(q, p)
 		if err != nil {
@@ -1518,7 +1547,7 @@ func handUpProblem(q *Request, p db.Problem, r *contract.ProblemEscalateRequest,
 	if n == 0 {
 		return contract.ProblemEscalateReply{}, fail(409, "The coordinator already holds this Problem")
 	}
-	if p.Phase == "new" || p.Phase == "watching" {
+	if p.Phase != "working" {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working")}); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
@@ -2427,6 +2456,14 @@ func problemWorkOpenTask(q *Request, work string) (bool, error) {
 	return q.db().ProblemWorkOpenTask(q.ctx(), codes)
 }
 
+func problemWatchTerm() time.Duration {
+	ttl := envMs("FLEET_PROBLEMS_WATCH_TTL_MS", int(problemWatchTTL.Milliseconds()))
+	if ttl <= 0 {
+		return problemWatchTTL
+	}
+	return ttl
+}
+
 // problemsWatch advances expired phases, records duty outages and escalates critical Problems that are due.
 // A down duty bot has one unowned critical Problem that closes when it runs again.
 func problemsWatch(q *Request) error {
@@ -2437,10 +2474,7 @@ func problemsWatch(q *Request) error {
 		return err
 	}
 	now := time.Now()
-	ttl := envMs("FLEET_PROBLEMS_WATCH_TTL_MS", int(problemWatchTTL.Milliseconds()))
-	if ttl <= 0 {
-		ttl = problemWatchTTL
-	}
+	ttl := problemWatchTerm()
 	before := tstz(now.Add(-ttl))
 	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{WatchBefore: before, TermSecs: ttl.Seconds()})
 	if err != nil {

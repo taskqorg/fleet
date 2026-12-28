@@ -1166,47 +1166,73 @@ func (v *ProblemRepeat) Validate() error {
 	return nil
 }
 
+type ProblemResponsibility struct {
+	ActionAt        *string           `json:"actionAt,omitempty"`
+	Activity        string            `json:"activity"`
+	CanUpdate       bool              `json:"canUpdate"`
+	CoordinatorHold bool              `json:"coordinatorHold"`
+	Exits           []ProblemWaitExit `json:"exits"`
+	Next            string            `json:"next"`
+	RecordedAction  *string           `json:"recordedAction,omitempty"`
+	RunId           *string           `json:"runId,omitempty"`
+	WakePending     bool              `json:"wakePending"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemResponsibility) Validate() error {
+	if v.Exits == nil {
+		return Missing("exits")
+	}
+	for i := range v.Exits {
+		if err := Check(&v.Exits[i], "exits"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ProblemRow: One problem (problems.go); docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner.
 type ProblemRow struct {
-	Cause                string          `json:"cause"`
-	CloseReason          *string         `json:"closeReason"`
-	ClosedAt             *string         `json:"closedAt"`
-	Code                 string          `json:"code"`
-	ConversationId       *string         `json:"conversationId,omitempty"`
-	Count                int64           `json:"count"`
-	Data                 json.RawMessage `json:"data,omitempty"`
-	DefectClass          *string         `json:"defectClass,omitempty"`
-	Held                 *ProblemHold    `json:"held,omitempty"`
-	Id                   string          `json:"id"`
-	Impact               *ProblemImpact  `json:"impact,omitempty"`
-	Lifecycle            *string         `json:"lifecycle,omitempty"`
-	LinkedQuestionClosed *bool           `json:"linkedQuestionClosed,omitempty"`
-	MeasuredRepeat       *ProblemRepeat  `json:"measuredRepeat,omitempty"`
-	Note                 string          `json:"note"`
-	OpenedAt             string          `json:"openedAt"`
-	OwnerBotId           *string         `json:"ownerBotId"`
-	OwnerName            *string         `json:"ownerName"`
-	OwnerPaused          *bool           `json:"ownerPaused,omitempty"`
-	Phase                ProblemPhase    `json:"phase"`
-	PhaseAt              string          `json:"phaseAt"`
-	ProjectId            *string         `json:"projectId"`
-	QuestionId           *string         `json:"questionId"`
-	RecurrenceCount      *int64          `json:"recurrenceCount,omitempty"`
-	RelatedTaskCode      *string         `json:"relatedTaskCode,omitempty"`
-	Reopened             int64           `json:"reopened"`
-	Rule                 *string         `json:"rule,omitempty"`
-	SeenAt               string          `json:"seenAt"`
-	Severity             ProblemSeverity `json:"severity"`
-	SnoozedUntil         *string         `json:"snoozedUntil"`
-	Source               string          `json:"source"`
-	State                ProblemState    `json:"state"`
-	TargetId             *string         `json:"targetId,omitempty"`
-	TargetKind           *string         `json:"targetKind,omitempty"`
-	Text                 string          `json:"text"`
-	TrackedTaskCode      *string         `json:"trackedTaskCode,omitempty"`
-	Waiting              *ProblemWaiting `json:"waiting,omitempty"`
-	WaitsFor             *string         `json:"waitsFor,omitempty"`
-	Work                 string          `json:"work"`
+	Cause                string                 `json:"cause"`
+	CloseReason          *string                `json:"closeReason"`
+	ClosedAt             *string                `json:"closedAt"`
+	Code                 string                 `json:"code"`
+	ConversationId       *string                `json:"conversationId,omitempty"`
+	Count                int64                  `json:"count"`
+	Data                 json.RawMessage        `json:"data,omitempty"`
+	DefectClass          *string                `json:"defectClass,omitempty"`
+	Held                 *ProblemHold           `json:"held,omitempty"`
+	Id                   string                 `json:"id"`
+	Impact               *ProblemImpact         `json:"impact,omitempty"`
+	Lifecycle            *string                `json:"lifecycle,omitempty"`
+	LinkedQuestionClosed *bool                  `json:"linkedQuestionClosed,omitempty"`
+	MeasuredRepeat       *ProblemRepeat         `json:"measuredRepeat,omitempty"`
+	Note                 string                 `json:"note"`
+	OpenedAt             string                 `json:"openedAt"`
+	OwnerBotId           *string                `json:"ownerBotId"`
+	OwnerName            *string                `json:"ownerName"`
+	OwnerPaused          *bool                  `json:"ownerPaused,omitempty"`
+	Phase                ProblemPhase           `json:"phase"`
+	PhaseAt              string                 `json:"phaseAt"`
+	ProjectId            *string                `json:"projectId"`
+	QuestionId           *string                `json:"questionId"`
+	RecurrenceCount      *int64                 `json:"recurrenceCount,omitempty"`
+	RelatedTaskCode      *string                `json:"relatedTaskCode,omitempty"`
+	Reopened             int64                  `json:"reopened"`
+	Responsibility       *ProblemResponsibility `json:"responsibility,omitempty"`
+	Rule                 *string                `json:"rule,omitempty"`
+	SeenAt               string                 `json:"seenAt"`
+	Severity             ProblemSeverity        `json:"severity"`
+	SnoozedUntil         *string                `json:"snoozedUntil"`
+	Source               string                 `json:"source"`
+	State                ProblemState           `json:"state"`
+	TargetId             *string                `json:"targetId,omitempty"`
+	TargetKind           *string                `json:"targetKind,omitempty"`
+	Text                 string                 `json:"text"`
+	TrackedTaskCode      *string                `json:"trackedTaskCode,omitempty"`
+	Waiting              *ProblemWaiting        `json:"waiting,omitempty"`
+	WaitsFor             *string                `json:"waitsFor,omitempty"`
+	Work                 string                 `json:"work"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1228,6 +1254,11 @@ func (v *ProblemRow) Validate() error {
 	}
 	if err := Check(&v.Phase, "phase"); err != nil {
 		return err
+	}
+	if v.Responsibility != nil {
+		if err := Check(v.Responsibility, "responsibility"); err != nil {
+			return err
+		}
 	}
 	if err := Check(&v.Severity, "severity"); err != nil {
 		return err
@@ -1382,6 +1413,18 @@ func (v *ProblemUpdateRequest) Validate() error {
 
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*ProblemUpdateRequest) Closed() bool { return true }
+
+type ProblemWaitExit struct {
+	ActorName *string `json:"actorName,omitempty"`
+	Deadline  *string `json:"deadline,omitempty"`
+	Kind      string  `json:"kind"`
+	Ref       *string `json:"ref,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProblemWaitExit) Validate() error {
+	return nil
+}
 
 // ProblemWaiting: problems_list waiting only: since when no bot can act on the Problem, why, and what works now (problem_deadlines.go).
 type ProblemWaiting struct {

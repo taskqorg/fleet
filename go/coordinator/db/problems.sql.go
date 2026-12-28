@@ -796,7 +796,7 @@ func (q *Queries) ProblemDecisionSettle(ctx context.Context, arg ProblemDecision
 
 const problemDetail = `-- name: ProblemDetail :one
 SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until,
- CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for
+ CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for
 FROM problem
 WHERE id = $1::text OR seq = $2::bigint
  OR (cause = $3::text AND state = 'open')
@@ -1832,6 +1832,118 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 	return err
 }
 
+const problemResponsibilityRows = `-- name: ProblemResponsibilityRows :many
+SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
+ coalesce(a.activity, CASE WHEN p.given_to IS NOT NULL THEN 'unknown' ELSE '' END)::text AS activity,
+ coalesce(a.id, '')::text AS run_id,
+ coalesce(w.labels, '')::text AS visible_waits,
+ coalesce(w.subjects, '[]'::jsonb)::jsonb AS subjects,
+ coalesce(w.unconfirmed, false)::boolean AS unconfirmed,
+ EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id
+   AND question_wire_visible(q, $1::boolean, $2::text))::boolean AS visible_question,
+ CASE WHEN $3::boolean THEN NOT EXISTS (
+  SELECT 1 FROM regexp_matches(p.work, '\m[TQ]-[A-Z0-9]+-[0-9]+\M', 'gi') m
+  WHERE NOT (
+   EXISTS (SELECT 1 FROM entity_code c JOIN task t ON t.id = c.entity_id
+     WHERE c.type = 'T' AND c.code = upper(m[1]))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.code = upper(m[1])
+     AND question_wire_visible(q, $1::boolean, $2::text))
+  )
+ ) AND NOT EXISTS (
+  SELECT 1 FROM regexp_matches(p.work, '\m[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\M', 'gi') m
+  WHERE NOT (
+   EXISTS (SELECT 1 FROM task t WHERE t.id = lower(m[1]))
+   OR EXISTS (SELECT 1 FROM execution e WHERE e.id = lower(m[1]))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = lower(m[1])
+     AND question_wire_visible(q, $1::boolean, $2::text))
+  )
+ ) ELSE true END::boolean AS visible_work
+FROM problem p
+LEFT JOIN LATERAL (
+ SELECT r.id, CASE
+   WHEN r.observation IS DISTINCT FROM 'confirmed' THEN 'unknown'
+   WHEN run_alive(r) THEN r.state::text
+   WHEN r.state = 'preparing' THEN 'waiting_to_start'
+   ELSE 'idle' END AS activity
+ FROM problem_assigned_runs(p) r
+ ORDER BY CASE WHEN run_alive(r) AND r.state = 'running' THEN 0 WHEN run_alive(r) THEN 1
+   WHEN r.id = p.given_to THEN 2 ELSE 3 END, r.updated_at DESC, r.id
+ LIMIT 1
+) a ON p.state = 'open'
+LEFT JOIN LATERAL (
+ SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) AS labels,
+  jsonb_agg(DISTINCT subject.value ORDER BY subject.value) AS subjects,
+  bool_or(w.unconfirmed) AS unconfirmed
+ FROM problem_wait_subjects(p) w
+ LEFT JOIN question q ON q.id = w.question_id
+  AND question_wire_visible(q, $1::boolean, $2::text)
+ LEFT JOIN bot b ON starts_with(w.recipient, 'bot:') AND b.id = substr(w.recipient, 5)
+ LEFT JOIN bot_revision v ON v.bot_id = b.id AND v.revision = b.revision
+ CROSS JOIN LATERAL (
+  SELECT jsonb_strip_nulls(jsonb_build_object('kind', w.kind, 'ref', w.ref, 'actorName', v.name)) AS value
+ ) subject
+ WHERE (p.work <> '' OR p.question_id IS NOT NULL OR p.source = 'task-recovery')
+  AND w.kind <> 'notice' AND (w.question_id IS NULL OR q.id IS NOT NULL)
+) w ON p.state = 'open'
+WHERE p.id = ANY($4::text[])
+`
+
+type ProblemResponsibilityRowsParams struct {
+	ExcludeProblemDecisions bool
+	OutsideProject          *string
+	ScopeWork               bool
+	Ids                     []string
+}
+
+type ProblemResponsibilityRowsRow struct {
+	ID              string
+	Holder          string
+	Activity        string
+	RunID           string
+	VisibleWaits    string
+	Subjects        []byte
+	Unconfirmed     bool
+	VisibleQuestion bool
+	VisibleWork     bool
+}
+
+// Batch over the page already selected by the normal Problem read. Only the holder decision
+// can see beyond the caller's scope. Run IDs, wait subjects and names use the caller's policies.
+func (q *Queries) ProblemResponsibilityRows(ctx context.Context, arg ProblemResponsibilityRowsParams) ([]ProblemResponsibilityRowsRow, error) {
+	rows, err := q.db.Query(ctx, problemResponsibilityRows,
+		arg.ExcludeProblemDecisions,
+		arg.OutsideProject,
+		arg.ScopeWork,
+		arg.Ids,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemResponsibilityRowsRow
+	for rows.Next() {
+		var i ProblemResponsibilityRowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Holder,
+			&i.Activity,
+			&i.RunID,
+			&i.VisibleWaits,
+			&i.Subjects,
+			&i.Unconfirmed,
+			&i.VisibleQuestion,
+			&i.VisibleWork,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemRunEditDiagnostic = `-- name: ProblemRunEditDiagnostic :exec
 UPDATE problem SET text = $1, data=(data - 'url') || $2::jsonb
 WHERE cause = $3 AND tombstoned_at IS NULL
@@ -2577,7 +2689,7 @@ func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpire
 }
 
 const problemsList = `-- name: ProblemsList :many
-SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
+SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for,
  w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
  CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run,
  (CASE WHEN $2::bool AND problem.question_id IS NOT NULL THEN EXISTS (
@@ -2916,16 +3028,17 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 }
 
 const problemsOwnerDue = `-- name: ProblemsOwnerDue :one
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by, p.lifecycle, p.target_kind, p.target_id, p.defect_class, p.disposition_until FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by, p.lifecycle, p.target_kind, p.target_id, p.defect_class, p.disposition_until FROM problem p LEFT JOIN question ended ON ended.id = p.question_id
+  AND (p.phase = 'escalated' OR ended.holds_work)
   AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
-WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL)
+WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR (p.phase = 'escalated' AND ended.id IS NOT NULL))
   AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
-  AND GREATEST(p.phase_at, ended.updated_at, $1::timestamptz) <= $2::timestamptz
+  AND GREATEST(p.phase_at, coalesce(ended.answered_at, ended.updated_at), $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $2::timestamptz
   -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
@@ -2945,7 +3058,8 @@ type ProblemsOwnerDueParams struct {
 // Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot (or, for a critical one, a
 // paused or deleted owner bot, or the coordinator as its holder), no open owner card, no stall ladder of their own and no live run named in their evidence.
 // Owner-only sources keep their own route.
-// An escalated Problem counts again from the end of the question it waited for.
+// Count again from the end of a linked question that held work, including after a hand-up into Working.
+// Keep the existing clock for escalated Problems with informational cards.
 func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDueParams) (Problem, error) {
 	row := q.db.QueryRow(ctx, problemsOwnerDue, arg.Started, arg.Before)
 	var i Problem
@@ -3366,9 +3480,16 @@ SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since,
  (q.kind = 'acceptance' AND EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human'))::boolean AS person_accepts
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
 WHERE q.state = 'open' AND w.since IS NOT NULL
- AND ($1::text IS NULL OR q.project_id = $1::text)
+ AND question_wire_visible(q, $1::boolean, $2::text)
+ AND ($3::text IS NULL OR q.project_id = $3::text)
 ORDER BY q.seq
 `
+
+type QuestionsWaitingParams struct {
+	ExcludeProblemDecisions bool
+	OutsideProject          *string
+	ProjectID               *string
+}
 
 type QuestionsWaitingRow struct {
 	ID            string
@@ -3380,8 +3501,8 @@ type QuestionsWaitingRow struct {
 }
 
 // The open questions of the coordinator's list (question_waiting_since).
-func (q *Queries) QuestionsWaiting(ctx context.Context, projectID *string) ([]QuestionsWaitingRow, error) {
-	rows, err := q.db.Query(ctx, questionsWaiting, projectID)
+func (q *Queries) QuestionsWaiting(ctx context.Context, arg QuestionsWaitingParams) ([]QuestionsWaitingRow, error) {
+	rows, err := q.db.Query(ctx, questionsWaiting, arg.ExcludeProblemDecisions, arg.OutsideProject, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}

@@ -224,7 +224,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 -- name: ProblemsList :many
 -- What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
 -- waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
-SELECT sqlc.embed(problem), CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
+SELECT sqlc.embed(problem), CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for,
  w.since::timestamptz AS waiting_since, CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
  CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run,
  (CASE WHEN @include_impact::bool AND problem.question_id IS NOT NULL THEN EXISTS (
@@ -251,7 +251,7 @@ SELECT * FROM problem WHERE id = $1;
 
 -- name: ProblemDetail :one
 SELECT sqlc.embed(problem),
- CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for
+ CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for
 FROM problem
 WHERE id = sqlc.narg(id)::text OR seq = sqlc.narg(seq)::bigint
  OR (cause = sqlc.narg(cause)::text AND state = 'open');
@@ -927,17 +927,19 @@ WHERE id = @id AND state = 'open' AND source = 'connection-health'
 -- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot (or, for a critical one, a
 -- paused or deleted owner bot, or the coordinator as its holder), no open owner card, no stall ladder of their own and no live run named in their evidence.
 -- Owner-only sources keep their own route.
--- An escalated Problem counts again from the end of the question it waited for.
-SELECT p.* FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
+-- Count again from the end of a linked question that held work, including after a hand-up into Working.
+-- Keep the existing clock for escalated Problems with informational cards.
+SELECT p.* FROM problem p LEFT JOIN question ended ON ended.id = p.question_id
+  AND (p.phase = 'escalated' OR ended.holds_work)
   AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
-WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL)
+WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR (p.phase = 'escalated' AND ended.id IS NOT NULL))
   AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
-  AND GREATEST(p.phase_at, ended.updated_at, @started::timestamptz) <= @before::timestamptz
+  AND GREATEST(p.phase_at, coalesce(ended.answered_at, ended.updated_at), @started::timestamptz) <= @before::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= @before::timestamptz
   -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
@@ -966,6 +968,7 @@ SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since,
  (q.kind = 'acceptance' AND EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human'))::boolean AS person_accepts
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
 WHERE q.state = 'open' AND w.since IS NOT NULL
+ AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
 ORDER BY q.seq;
 
@@ -1073,3 +1076,60 @@ WHERE p.id = ANY(@ids::text[]);
 -- name: ProblemDecisionSettle :exec
 UPDATE question SET data = jsonb_set(data, '{problemDecisionStatus}', to_jsonb(@status::text))
 WHERE id = @id AND state = 'answered' AND data ? 'problemDecision';
+
+-- name: ProblemResponsibilityRows :many
+-- Batch over the page already selected by the normal Problem read. Only the holder decision
+-- can see beyond the caller's scope. Run IDs, wait subjects and names use the caller's policies.
+SELECT p.id, coalesce(problem_holder(p), '')::text AS holder,
+ coalesce(a.activity, CASE WHEN p.given_to IS NOT NULL THEN 'unknown' ELSE '' END)::text AS activity,
+ coalesce(a.id, '')::text AS run_id,
+ coalesce(w.labels, '')::text AS visible_waits,
+ coalesce(w.subjects, '[]'::jsonb)::jsonb AS subjects,
+ coalesce(w.unconfirmed, false)::boolean AS unconfirmed,
+ EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id
+   AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))::boolean AS visible_question,
+ CASE WHEN @scope_work::boolean THEN NOT EXISTS (
+  SELECT 1 FROM regexp_matches(p.work, '\m[TQ]-[A-Z0-9]+-[0-9]+\M', 'gi') m
+  WHERE NOT (
+   EXISTS (SELECT 1 FROM entity_code c JOIN task t ON t.id = c.entity_id
+     WHERE c.type = 'T' AND c.code = upper(m[1]))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.code = upper(m[1])
+     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))
+  )
+ ) AND NOT EXISTS (
+  SELECT 1 FROM regexp_matches(p.work, '\m[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\M', 'gi') m
+  WHERE NOT (
+   EXISTS (SELECT 1 FROM task t WHERE t.id = lower(m[1]))
+   OR EXISTS (SELECT 1 FROM execution e WHERE e.id = lower(m[1]))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = lower(m[1])
+     AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text))
+  )
+ ) ELSE true END::boolean AS visible_work
+FROM problem p
+LEFT JOIN LATERAL (
+ SELECT r.id, CASE
+   WHEN r.observation IS DISTINCT FROM 'confirmed' THEN 'unknown'
+   WHEN run_alive(r) THEN r.state::text
+   WHEN r.state = 'preparing' THEN 'waiting_to_start'
+   ELSE 'idle' END AS activity
+ FROM problem_assigned_runs(p) r
+ ORDER BY CASE WHEN run_alive(r) AND r.state = 'running' THEN 0 WHEN run_alive(r) THEN 1
+   WHEN r.id = p.given_to THEN 2 ELSE 3 END, r.updated_at DESC, r.id
+ LIMIT 1
+) a ON p.state = 'open'
+LEFT JOIN LATERAL (
+ SELECT string_agg(DISTINCT w.label, ', ' ORDER BY w.label) AS labels,
+  jsonb_agg(DISTINCT subject.value ORDER BY subject.value) AS subjects,
+  bool_or(w.unconfirmed) AS unconfirmed
+ FROM problem_wait_subjects(p) w
+ LEFT JOIN question q ON q.id = w.question_id
+  AND question_wire_visible(q, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text)
+ LEFT JOIN bot b ON starts_with(w.recipient, 'bot:') AND b.id = substr(w.recipient, 5)
+ LEFT JOIN bot_revision v ON v.bot_id = b.id AND v.revision = b.revision
+ CROSS JOIN LATERAL (
+  SELECT jsonb_strip_nulls(jsonb_build_object('kind', w.kind, 'ref', w.ref, 'actorName', v.name)) AS value
+ ) subject
+ WHERE (p.work <> '' OR p.question_id IS NOT NULL OR p.source = 'task-recovery')
+  AND w.kind <> 'notice' AND (w.question_id IS NULL OR q.id IS NOT NULL)
+) w ON p.state = 'open'
+WHERE p.id = ANY(@ids::text[]);

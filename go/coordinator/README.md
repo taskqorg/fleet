@@ -10,6 +10,8 @@ Dispatch rebuilds a bounded handoff for a Codex continuation when the earlier la
 
 The component groups its implementation by domain: projects, tasks, sessions and executions; versioned definitions and pipelines; hosts, accounts, connections and limits; artifacts and S3 storage; Lab evaluation; delivery, telemetry and watch passes. Typed public contracts live in the sibling [`../contract`](../contract) package.
 
+The Problems list (including Live) and detail operations attach the same [responsibility projection](../../docs/designs/fleet-system-management.md#problem-responsibility-read). `problem_responsibility.go` reads the selected open rows in one batch inside the caller's snapshot and uses their existing routing, execution and wait evidence.
+
 The optional public limits pass writes only the [public limits snapshot](../../docs/designs/fleet-people-access.md#public-limits-snapshot) into the configured static directory.
 
 With a configured span store, the coordinator records [Go profile function readings](../../docs/designs/fleet-telemetry.md#go-profiles) alongside the executor's readings. Full-access callers use `telemetry_query` to read them.

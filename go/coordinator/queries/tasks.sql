@@ -414,7 +414,7 @@ SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,option
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
 FROM question
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
- AND (NOT @exclude_problem_decisions::boolean OR NOT (data ? 'problemDecision'))
+ AND question_wire_visible(question, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text)
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))
  AND (sqlc.narg(bot_id)::text IS NULL
   OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = sqlc.narg(bot_id) AND s.tombstoned_at IS NULL)
@@ -427,10 +427,6 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  -- An open question shows only while its task and problem are live (an id lookup still finds it).
  AND (sqlc.narg(id)::text IS NOT NULL OR state <> 'open' OR question_subject_live(id, task_id, data))
  AND (sqlc.narg(kind)::text IS NULL OR kind::text = sqlc.narg(kind))
- AND (sqlc.narg(outside_project)::text IS NULL OR (
-  kind <> 'secret' AND coalesce(project_id,
-   (SELECT t.project_id FROM task t WHERE t.id=question.task_id),
-   (SELECT s.project_id FROM session s WHERE s.id=question.session_id)) = sqlc.narg(outside_project)))
  AND (sqlc.narg(projects)::text[] IS NULL OR project_id = ANY(sqlc.narg(projects)::text[]) OR (@projects_null::boolean AND project_id IS NULL))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (NOT @people_only::boolean OR (

@@ -2647,8 +2647,8 @@ func readQuestionListRows(q *Request, p db.TaskQuestionsParams, projects, exclud
 	p.Excluded, p.ExcludeNull = projectSplit(exclude)
 	p.IncludeEligibility = includeEligibility
 	p.ExcludeProblemDecisions = delegatedProblemDecisionRead(q)
-	if q.hubFleet != nil {
-		p.OutsideProject = &q.hubProject
+	p.OutsideProject = outsideQuestionProject(q)
+	if p.OutsideProject != nil {
 		p.Projects = nil
 	}
 	finishRows := q.questionListTiming.start(questionListRows)
