@@ -204,7 +204,7 @@ func problemHistoryKind(row db.ProblemAuditHistoryRow) (kind, state string) {
 		return "wake_filter", ""
 	case "takeover":
 		state := historyState(row.Value, "work", "wait", "close", "decision", "escalate", "recover")
-		if strings.Contains(row.Previous, "/") {
+		if strings.Count(row.Previous, "/") == 2 {
 			return "takeover_resumed", state
 		}
 		return "takeover_accepted", state

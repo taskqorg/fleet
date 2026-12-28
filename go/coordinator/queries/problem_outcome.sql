@@ -134,7 +134,8 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
 -- name: ProblemTakeoverWait :one
-SELECT coalesce(problem_takeover_wait(p), '')::text FROM problem p WHERE p.id = @id::text;
+SELECT coalesce(o.fingerprint, '')::text
+FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting WHERE p.id = @id::text;
 
 -- name: ProblemTakeoverStatus :one
 SELECT coalesce(t.reference, '')::text AS reference, coalesce(t.accepted, false)::bool AS accepted

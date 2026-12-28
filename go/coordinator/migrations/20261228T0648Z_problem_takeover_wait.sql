@@ -11,14 +11,14 @@ AS $function$
  ORDER BY a.seq DESC LIMIT 1
 $function$;
 
-CREATE OR REPLACE FUNCTION public.problem_takeover_wait(p problem)
- RETURNS text
+CREATE OR REPLACE FUNCTION public.problem_takeover_observation(p problem)
+ RETURNS TABLE(fingerprint text, waiting boolean)
  LANGUAGE plpgsql
  STABLE
 AS $function$
 DECLARE prev text := current_setting('fleet.project_ids', true); subjects jsonb;
 BEGIN
- IF p.state <> 'open' THEN RETURN NULL; END IF;
+ IF p.state <> 'open' THEN RETURN; END IF;
  IF p.phase = 'watching' OR p.phase = 'snoozed' AND p.snoozed_until IS NOT NULL THEN
   subjects := jsonb_build_array(p.phase, p.phase_at, p.snoozed_until);
  ELSIF problem_lost_run(p) IS NULL THEN
@@ -27,12 +27,12 @@ BEGIN
   INTO subjects FROM problem_wait_subjects(p) w WHERE w.kind <> 'notice' AND NOT w.unconfirmed;
   PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  END IF;
- IF subjects IS NULL THEN RETURN NULL; END IF;
  -- Store only a comparison value in the audit. Its readers do not need a
  -- dependency's private identity or the contents of the producer's report.
- RETURN encode(sha256(convert_to(jsonb_build_array(p.source, p.rule, p.cause, p.work,
-  p.data->'executionId', p.data->'sessionId', p.data->'code', p.data->'reasonCode', p.data->'reason',
-  p.data->'rootReason', p.data->'questionIds', subjects)::text, 'UTF8')), 'hex');
+ RETURN QUERY SELECT encode(sha256(convert_to(jsonb_build_array(p.source, p.rule, p.cause,
+  p.phase, p.work, p.question_id, p.data->'executionId', p.data->'sessionId', p.data->'code',
+  p.data->'reasonCode', p.data->'reason', p.data->'rootReason', p.data->'questionIds', subjects)::text,
+  'UTF8')), 'hex'), subjects IS NOT NULL;
 END
 $function$;
 
@@ -41,7 +41,7 @@ CREATE OR REPLACE FUNCTION public.problem_takeover_status(p problem)
  LANGUAGE plpgsql
  STABLE
 AS $function$
-DECLARE hold text := problem_takeover_reference(p); receipt record;
+DECLARE hold text := problem_takeover_reference(p); receipt record; observed record;
 BEGIN
  IF hold IS NULL THEN RETURN; END IF;
  SELECT a.seq, a.previous #>> '{}' AS attempt, a.value->>'wait' AS wait
@@ -49,16 +49,19 @@ BEGIN
  WHERE a.target = 'problem:P-' || p.seq AND a.project_id IS NOT DISTINCT FROM p.project_id
    AND a.field = 'takeover' AND a.value->>'hold' = hold
  ORDER BY a.seq DESC LIMIT 1;
- IF NOT FOUND THEN
-  RETURN QUERY SELECT hold, false, false;
- ELSIF receipt.wait IS NULL THEN
+ IF receipt.seq IS NOT NULL AND receipt.wait IS NULL THEN
   RETURN QUERY SELECT receipt.attempt, true, false;
- ELSIF receipt.wait = problem_takeover_wait(p) THEN
+  RETURN;
+ END IF;
+ SELECT * INTO observed FROM problem_takeover_observation(p);
+ IF receipt.seq IS NULL THEN
+  RETURN QUERY SELECT hold || '/' || observed.fingerprint, false, false;
+ ELSIF observed.waiting AND receipt.wait = observed.fingerprint THEN
   RETURN QUERY SELECT receipt.attempt, true, true;
  ELSE
-  -- A recorded wait may end once. Its immutable receipt supplies the next
-  -- reference even if several readers see the transition before anyone acts.
-  RETURN QUERY SELECT hold || '/' || receipt.seq, false, false;
+  -- The receipt bounds the continuation and the current observation fences
+  -- a late action based on a different reason or dependency.
+  RETURN QUERY SELECT hold || '/' || receipt.seq || '/' || observed.fingerprint, false, false;
  END IF;
 END
 $function$;

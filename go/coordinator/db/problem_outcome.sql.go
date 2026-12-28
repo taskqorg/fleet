@@ -99,7 +99,8 @@ func (q *Queries) ProblemTakeoverStatus(ctx context.Context, id string) (Problem
 }
 
 const problemTakeoverWait = `-- name: ProblemTakeoverWait :one
-SELECT coalesce(problem_takeover_wait(p), '')::text FROM problem p WHERE p.id = $1::text
+SELECT coalesce(o.fingerprint, '')::text
+FROM problem p LEFT JOIN LATERAL problem_takeover_observation(p) o ON o.waiting WHERE p.id = $1::text
 `
 
 func (q *Queries) ProblemTakeoverWait(ctx context.Context, id string) (string, error) {
