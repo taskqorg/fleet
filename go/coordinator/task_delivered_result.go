@@ -157,7 +157,7 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 }
 
 // deliveredDecision names who decides the offered result and what they check first. It grants nothing:
-// task_settle_result checks the actor and the evidence again.
+// task_accept and task_reopen check the actor and the evidence again.
 func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts) *contract.TaskNextAction {
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok {
@@ -275,7 +275,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if current, ok := deliveredTaskResultOf(t); ok && current.PausedProof == "" && deref(t.WaitReason) == deliveredResult {
 		judged = noChangeOffer(q, t, current)
 	}
-	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, reopen) {
+	// The task's own run neither accepts nor reopens its result, the rule canSettle shows.
+	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, true) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
 	if !reopen && t.AcceptedAt != nil {
