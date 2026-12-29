@@ -360,7 +360,7 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 	logins := []forgeContext{{Workdir: dir, Home: dir, Connection: "invented", ConnectionsDir: dir}, {Workdir: dir, Home: dir, Store: dir}, {Workdir: dir, Home: dir}}
 	runGit(t, dir, "remote", "add", "origin", command)
 	runGit(t, dir, "config", "protocol.ext.allow", "always")
-	for _, setting := range []string{"http.proxy", "http.https://github.com/.sslVerify", "url.ext::invented.insteadOf", "core.sshCommand", "remote.origin.uploadpack"} {
+	for _, setting := range []string{"http.proxy", "http.https://github.com/.sslVerify", "url.ext::invented.insteadOf", "core.sshCommand", "credential.helper", "hook.invented.command", "remote.origin.uploadpack"} {
 		runGit(t, dir, "config", setting, "false")
 		for i, login := range logins {
 			login.Remote = "https://github.com/invented/project.git"

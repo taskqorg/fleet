@@ -125,10 +125,10 @@ func askGitRead(request contract.GitReadRequest) (_ contract.GitReadReply, again
 	return contract.GitReadReply{}, false, fmt.Errorf("git-read-refused: HTTP %d %s", resp.StatusCode, reply.Message)
 }
 
-// useGitRead gives c, a Git process of the executor, the kept token. It uses https only.
+// useGitRead gives c, a Git process of the executor, the kept token as its only credential. It uses https only.
 func useGitRead(c *exec.Cmd, key string) {
 	unsetEnv(c, strings.TrimSuffix(gitReadMark, "="))
-	limitGit(c, "-c", "credential.https://github.com.helper="+gitReadHelper,
+	limitGit(c, "-c", "credential.helper=", "-c", "credential.https://github.com.helper="+gitReadHelper,
 		"-c", "url.https://github.com/.insteadOf=git@github.com:", "-c", "url.https://github.com/.insteadOf=ssh://git@github.com/")
 	setEnvKV(c, "GIT_ALLOW_PROTOCOL=https")
 	r, w, err := os.Pipe()
