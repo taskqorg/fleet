@@ -10,7 +10,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { online, OpError, writeOnce, useAlive, type Ops } from '../api.ts';
 import {
-  BOT_TABS, botAvatarState, botPicture, botColor, botStatusBadge, classifyBotTaskBucket, filterBotRuns, filterBotTasks, reasonLabel, sourceLabel, wakeLabel,
+  BOT_TABS, botAvatarState, botPicture, botColor, botStatusBadge, classifyBotTaskBucket, filterBotRuns, filterBotTasks, reasonLabel, serverRunFilter, sourceLabel, wakeLabel,
   type BotRunFilter, type BotTab, type BotTaskBucket,
   pausedLine,
 } from '../bot-view.ts';
@@ -130,17 +130,20 @@ export function BotDetail(props: {
     page: r => ({ rows: r.runs, next: r.nextAfter ?? null }), after: after => ({ after }), key: r => r.id,
   });
   const runsOp = runsPaged.first;
-  const automationPaged = useOpPages('bot_runs', () => {
+  // One automation or one state is asked of the server: a match may be older than every loaded run (FLT-62).
+  const runFilter = () => tab() === 'runs' ? serverRunFilter(runQuery()) : undefined;
+  const narrowed = () => !!automationId() || !!runFilter();
+  const narrowPaged = useOpPages('bot_runs', () => {
     const id = automationId();
-    return id ? { botId: props.bot.id, automationId: id, limit: 50 } : null;
+    return narrowed() ? { botId: props.bot.id, ...(id ? { automationId: id } : {}), ...runFilter(), limit: 50 } : null;
   }, { page: r => ({ rows: r.runs, next: r.nextAfter ?? null }), after: after => ({ after }), key: r => r.id });
-  const automationRuns = automationPaged.first;
+  const narrowRuns = narrowPaged.first;
   const runDetail = useOp('bot_runs', () => runId()
     ? { botId: props.bot.id, runId: runId()!, ...(automationId() ? { automationId: automationId()! } : {}) }
     : null);
   const scopedAutomations = useOp('trigger_list', () => automationId() ? { botId: props.bot.id } : null);
   const automationName = () => scopedAutomations.data?.triggers.find(t => t.id === automationId())?.settings.name
-    ?? automationRuns.data?.runs.find(run => run.automation)?.automation?.name;
+    ?? narrowRuns.data?.runs.find(run => run.automation)?.automation?.name;
   const tasksPaged = useOpPages('bot_tasks', () => ({ botId: props.bot.id, limit: 50 }), {
     page: r => ({ rows: r.tasks, next: r.nextAfter ?? null }), after: after => ({ after }), key: t => t.taskId,
   });
@@ -156,7 +159,7 @@ export function BotDetail(props: {
   const reloadAll = () => {
     props.onReload();
     runsOp.reload();
-    automationRuns.reload();
+    narrowRuns.reload();
     runDetail.reload();
     tasksOp.reload();
   };
@@ -288,10 +291,10 @@ export function BotDetail(props: {
             </Match>
             <Match when={tab() === 'runs'}>
               <Show when={runId()} fallback={
-                <BotRunsTab pages={automationId() ? automationPaged.pages : runsPaged.pages}
-                  runs={automationId() ? automationPaged.pages.rows : runs()} projectName={projectName()} botName={props.bot.settings.name}
+                <BotRunsTab pages={narrowed() ? narrowPaged.pages : runsPaged.pages}
+                  runs={narrowed() ? narrowPaged.pages.rows : runs()} projectName={projectName()} botName={props.bot.settings.name}
                   automation={automationId() ? automationName() ?? 'Automation' : undefined}
-                  read={automationId() ? automationRuns : runsOp} query={runQuery()}
+                  read={narrowed() ? narrowRuns : runsOp} query={runQuery()}
                   onSearch={query => go(runsPath(query), { replace: true })}
                   href={run => runsPath() + '&run=' + encodeURIComponent(run.id)}
                   onOpen={(run, opener) => openFrom(runsPath() + '&run=' + encodeURIComponent(run.id), opener)}
@@ -345,9 +348,13 @@ function BotOverviewTab(props: {
   const currentRunHistory = () => !!props.runsRead.data && props.runsRead.state === 'current'
     && !props.runsRead.stale && !props.runsRead.error;
   const activeOrWaitingTasks = createMemo(() => props.tasks.filter(t => classifyBotTaskBucket(t.state) !== 'history'));
-  const failedOrUnconf = createMemo(() =>
-    props.runs.filter(r => r.state === 'failed' || r.observation === 'unconfirmed' || !!r.problem),
-  );
+  // Failed runs come first and are read on their own: the newest page of a busy bot may hold none of them (FLT-62). Other
+  // problems of the loaded page fill the rest; a shadow wake is a logged comparison, no run. No total is known or shown.
+  const failedRuns = useOp('bot_runs', () => ({ botId: props.bot.id, state: 'failed', limit: 3 }));
+  const runProblems = createMemo(() => [
+    ...failedRuns.data?.runs ?? props.runs.filter(r => r.state === 'failed'),
+    ...props.runs.filter(r => r.state !== 'failed' && r.reason !== 'shadow' && (r.observation === 'unconfirmed' || !!r.problem)),
+  ].slice(0, 3));
 
   return (
     <div class="stack">
@@ -383,9 +390,9 @@ function BotOverviewTab(props: {
       </DetailSection>
 
 
-      <Show when={failedOrUnconf().length > 0}>
-        <DetailSection title="Run problems & unconfirmed runs" count={failedOrUnconf().length} href={props.tabHref('runs')} onOpen={() => props.onSelectTab('runs')}>
-          <For each={failedOrUnconf().slice(0, 3)}>
+      <Show when={runProblems().length > 0}>
+        <DetailSection title="Run problems & unconfirmed runs" href={props.tabHref('runs')} onOpen={() => props.onSelectTab('runs')}>
+          <For each={runProblems()}>
             {r => (
               <ProblemRow
                 severity={r.state === 'failed' || r.problem ? 'failure' : 'warning'}
@@ -537,7 +544,7 @@ function BotRunsTab(props: {
       </Show>
       <Show when={props.read.data} fallback={<Show when={!props.read.error}><Skeleton rows={4} /></Show>}>
         <Show when={filtered().length} fallback={<Show when={!props.read.error}>
-          <Empty text={!current() ? 'Current run history is unknown.' : props.runs.length ? 'No loaded runs match this search.' : 'No runs recorded for this scope.'} />
+          <Empty text={!current() ? 'Current run history is unknown.' : props.runs.length ? 'No loaded runs match this search.' : props.query.trim() ? 'No runs match this search.' : 'No runs recorded for this scope.'} />
         </Show>}>
           <ul class="bot-run-history" aria-label="Bot runs">
             <For each={filtered()} keyed={row => row.id}>{row =>

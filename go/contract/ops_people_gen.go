@@ -1479,8 +1479,9 @@ func (v *DailySummaryDelivered) Validate() error {
 }
 
 type DailySummaryDelivery struct {
-	Title    string `json:"title"`
-	Unproven *bool  `json:"unproven,omitempty"`
+	NotChecked *bool  `json:"notChecked,omitempty"`
+	Title      string `json:"title"`
+	Unproven   *bool  `json:"unproven,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

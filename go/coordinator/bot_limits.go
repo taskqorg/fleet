@@ -259,10 +259,14 @@ func callingBot(q *Request) (workingBot, error) {
 	return bot, err
 }
 
+// inPersonSettings: what only a signed-in person changes, on every route. Such a setting decides what an agent may accept or
+// approve, so it stays closed to a service login that agents share, too.
+var inPersonSettings = [][2]string{{"approvals"}, {"integration", "visualAcceptance"}, {"integration", "visualConditions"}}
+
 // agentMaySaveProject compares the settings with their defaults filled in, as Fleet applies them. No agent changes the
 // merge and acceptance grant or the approvals: that widens its own rights. A bot's run keeps to botProjectSettings.
 func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
-	if !byAgent(q) {
+	if answersInPerson(q) {
 		return nil
 	}
 	caller, err := callingBot(q)
@@ -276,6 +280,18 @@ func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
 	now, unknown, err := projectSettings(after)
 	if err != nil {
 		return err
+	}
+	for _, k := range inPersonSettings {
+		a, b := was[k[0]], now[k[0]]
+		if k[1] != "" {
+			a, b = recOf(a)[k[1]], recOf(b)[k[1]]
+		}
+		if !sameJSON(a, b) {
+			return fail(403, fmt.Sprintf(noProjectGrant, strings.TrimSuffix(k[0]+"."+k[1], ".")))
+		}
+	}
+	if !byAgent(q) {
+		return nil
 	}
 	previousSites, nextSites := agentView[siteAccessProject](was), agentView[siteAccessProject](now)
 	if previousSites.Config != nil {
@@ -320,8 +336,11 @@ func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
 // run creates takes only botProjectSettings and what a new project needs to work. A dropped setting stays at its default
 // and is named in left, except auto-merge: its default is on, so it is written off. A person sets the rest.
 func agentProjectStart(q *Request, bundle rawObject) (left []string, err error) {
-	if !byAgent(q) {
+	if answersInPerson(q) {
 		return nil, nil
+	}
+	if !byAgent(q) {
+		return nil, agentMaySaveProject(q, json.RawMessage(`{}`), bundle["settings"])
 	}
 	caller, err := callingBot(q)
 	if err != nil {
