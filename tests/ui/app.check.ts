@@ -145,7 +145,7 @@ try {
     const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
     const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
-    })).status, [...people, viewer, { ...viewer, email: 'reader@trial.test', grants: [{ kind: 'project', id: 'fleet' }] }]);
+    })).status, [...people, viewer, { ...viewer, email: 'reader@trial.test', roles: ['operator'], grants: [{ kind: 'project', id: 'fleet' }] }]);
     assert.equal(added, 200, 'the owner adds a viewer');
     for (const person of ['member@trial.test', 'viewer@trial.test']) {
       const other = await liveOf(person);
