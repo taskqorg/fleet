@@ -9647,8 +9647,9 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		t.Helper()
 		status, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
 			HostId: host, Version: &version, Platform: contract.PlatformLinux, ProjectRoots: []string{project},
-			Load:         &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)},
-			Capabilities: []string{"codex", string(contract.CapabilityStartAccessV1), string(contract.CapabilityCheckoutOriginV1)},
+			Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)},
+			Capabilities: []string{"codex", string(contract.CapabilityStartAccessV1), string(contract.CapabilityCheckoutOriginV1),
+				string(contract.CapabilityAgentSiteAccessV1), contract.ToolCapability("browser")},
 		}, map[string]string{"Authorization": "Bearer " + secret})
 		if status != 200 {
 			t.Fatalf("host poll: %d %v", status, reply)
@@ -9754,7 +9755,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 
 	finish(first, "failed", "Invented wrong result", nil)
 	// decided reads what one decision after change does, and undoes both.
-	decided := func(name, change string, args []any, query string, want string) {
+	decided := func(name, change string, args []any, query string, want string, then ...func(*Request) error) {
 		t.Helper()
 		undo := errors.New("undo")
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -9769,6 +9770,11 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 			var got string
 			if err := q.tx.QueryRow(q.ctx(), query, task).Scan(&got); err != nil || got != want {
 				return fmt.Errorf("%s: got %q, want %q (%w)", name, got, want, err)
+			}
+			for _, f := range then {
+				if err := f(q); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
 			}
 			return undo
 		}); !errors.Is(err, undo) {
@@ -9821,6 +9827,54 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 	finish(refused, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
 	turn(quiet, "succeeded")
+	// A check that lacks only a picture of the site is finished at once by a read-only run that names the site target. Later
+	// work never continues in that run's conversation. Any other gap, also beside the picture, keeps the ordinary retry.
+	const picture = "Pin and Unpin work on v1. The screenshot answered capture-denied.\nMissing capability: tool:project-browser-site-screenshot (invented site)"
+	for _, c := range []struct {
+		name, summary string
+		capture       bool
+		want          string
+	}{
+		{"only the picture is missing", picture, true, "read f invented-site " + author + " t"},
+		{"another gap beside the picture", picture + "\nMissing capability: " + missing, true, ""},
+		{"no permission to take a picture", picture, false, ""},
+	} {
+		decided(c.name, `WITH said AS (UPDATE execution SET data=jsonb_set(data,'{report,summary}',to_jsonb($2::text)) WHERE id=$1)
+			UPDATE definition_revision r SET content=jsonb_set(jsonb_set(r.content::jsonb,'{settings,execution}','{"tools":["browser"]}'),'{settings,agentSiteAccess}',$3::jsonb)::text FROM definition d
+			WHERE d.kind='project' AND d.id=$4 AND r.kind=d.kind AND r.id=d.id AND r.revision=d.head`,
+			[]any{refused, c.summary, string(jsonBytes(doc{"mode": "web", "screenshots": doc{"targetId": "invented-site", "capture": c.capture, "storage": "task", "read": "project"},
+				"targets": []doc{{"id": "invented-site", "origin": "https://site.example.invalid", "scope": "verify_read_only", "explicitSessionOnly": true,
+					"authKind": "none", "roles": []string{"worker"}, "probe": doc{"path": "/", "method": "GET", "expectedStatus": 200}}}})), project},
+			fmt.Sprintf(`SELECT coalesce(string_agg(concat_ws(' ',s.payload->>'access',(s.payload->>'branch')::boolean,s.payload->>'siteTargetId',s.payload->'deliveryCheck'->>'source',
+				m.text LIKE '%%take from run %s%%Pin and Unpin work on v1.%%'),','),'') FROM execution e JOIN session s ON s.id=e.session_id JOIN message m ON m.execution_id=e.id
+				WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s','%s','%s')`, refused, first, written, refused, quiet), c.want, func(q *Request) error {
+				if c.want == "" {
+					return nil
+				}
+				var id string
+				if err := q.tx.QueryRow(q.ctx(), "SELECT id FROM execution WHERE task_id=$1 AND id NOT IN ($2,$3,$4,$5)", task, first, written, refused, quiet).Scan(&id); err != nil {
+					return err
+				}
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				run, err := getExecution(q, id)
+				if err != nil {
+					return err
+				}
+				if refusal, err := deliveryCheckWriteRefusal(q, id, key, "Seen."); err != nil || refusal != "" {
+					return fmt.Errorf("its result is refused: %q (%w)", refusal, err)
+				}
+				run.State, run.Observation = "succeeded", "confirmed"
+				for _, run.Report = range []*contract.WorkerReport{nil, {Outcome: "succeeded"}, {Outcome: "failed"}} {
+					if s, err := checkTaskContinuationSession(q, row, &run, false, false); err != nil || s.ID != author {
+						return fmt.Errorf("after the report %+v later work continues in %+v, want conversation %s (%w)", run.Report, s, author, err)
+					}
+				}
+				return nil
+			})
+	}
 	wake("task:"+task, time.Now().Add(time.Second))
 	attempts(1)
 	wake("task:"+task, time.Now().Add(6*time.Minute))

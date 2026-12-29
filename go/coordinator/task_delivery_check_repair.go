@@ -19,6 +19,7 @@ var (
 	deliveryCapabilityName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$`)
 	deliveryLinuxOnly      = regexp.MustCompile(`(?i)\b(linux(?:/systemd)?[- ]only|only on linux|requires? (a )?linux|must run on linux)\b`)
 	deliveryLegacyGapCode  = regexp.MustCompile(`\b[a-z][a-z0-9]+(?:[-_][a-z0-9]+){2,}[-_](?:unavailable|unsupported|unqualified|missing)\b`)
+	deliveryPictureGap     = regexp.MustCompile(`^missing capability:\s*[\w:./-]*screenshot[\w:./-]*(\s*\(.*\))?$`)
 )
 
 func deliveryCheckConstraints(summary, requirement string) (contract.Platform, string) {
@@ -339,7 +340,11 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if tool, ok := strings.CutPrefix(capability, "tool:"); ok {
+	picture, err := deliveryPictureTarget(q, t, gap)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if tool, ok := strings.CutPrefix(capability, "tool:"); ok && picture == "" { // a refused picture is a right, not a tool of a host
 		placement.Tool = tool
 	}
 	if capability == "" {
@@ -375,6 +380,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	mismatch = mismatch && picture == ""
 	if mismatch && reads == nil {
 		// Free-form diagnostics differ by host. The declared constraint identifies the same gap.
 		capability = contract.ToolCapability(placement.Tool)
@@ -409,7 +415,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		}
 		return stop("The check starts again when a repair linked with deliveryRepair: true is accepted.", time.Time{})
 	}
-	if due := time.UnixMilli(gap.Report.At).Add(deliveryBlockedRetryAfter); retry && now.Before(due) {
+	if due := time.UnixMilli(gap.Report.At).Add(deliveryBlockedRetryAfter); retry && picture == "" && now.Before(due) {
 		return "waiting to retry a blocked live check", due, nil
 	}
 	if recoveryBlocked == "" {
@@ -467,6 +473,8 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	var run *agentExecution
 	if reads != nil {
 		run, err = admitRoleDeliveryCheck(q, t, gap, requestID, input, key, reads, verifier, placement)
+	} else if picture != "" {
+		run, err = admitPictureDeliveryCheck(q, t, gap, requestID, input, key, picture, placement)
 	} else {
 		run, err = admitCorrectedDeliveryCheck(q, t, gap, requestID, input, placement)
 	}
@@ -490,6 +498,43 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	span.Set("fleet.delivery_verify.attempt", deliveryVerifyAttempt(len(attempts)+1))
 	span.Set("fleet.delivery_verify.decision", "admitted")
 	return "", now.Add(5 * time.Second), nil
+}
+
+// deliveryPictureTarget: the site target whose picture is all that a check lacks, "" when its report names another gap too,
+// the project allows no capture, or the run was already a check of its own.
+func deliveryPictureTarget(q *Request, t db.Task, gap *agentExecution) (string, error) {
+	named, summary := false, strings.ToLower(deref(gap.Report.Summary))
+	for _, line := range strings.Split(summary, "\n") {
+		line = strings.TrimSpace(line)
+		if deliveryPictureGap.MatchString(line) {
+			named = true
+		} else if strings.HasPrefix(line, "missing capability:") || strings.HasPrefix(line, "required platform:") {
+			return "", nil
+		}
+	}
+	project := deref(t.ProjectID)
+	policy := screenshotPolicy(project, agentView[siteAccessProject](projectSettingsOf(q, project)).Config)
+	if !named || !policy.Capture || !strings.Contains(summary, "capture-denied") {
+		return "", nil
+	}
+	s, err := sessionMaybe(q, gap.SessionID)
+	if err != nil || s == nil || deliveryCheckOf(s.rest) != nil {
+		return "", err
+	}
+	return policy.Target, nil
+}
+
+// admitPictureDeliveryCheck finishes a check that lacks only a picture in a read-only session of its own, which names the
+// site target. Who may take a picture is decided where it always is (managedScreenshotRun).
+func admitPictureDeliveryCheck(q *Request, t db.Task, gap *agentExecution, requestID, input, key, target string, placement deliveryCheckPlacement) (*agentExecution, error) {
+	input += fmt.Sprintf("\nRun %[1]s already made this check and lacks only a picture of the site. This run finishes the check: it is read-only and may take the picture. Read the installed version on the site first. Use a saved picture of this task if it shows what is needed on that same version (artifact_list with the taskId, then artifact_get); take a new one only otherwise. Change nothing on the site. In the summary name the version and each picture, and say plainly what you saw yourself and what you take from run %[1]s. What that run saw counts only if its report names the same installed version and neither a failure nor another part it did not see. Otherwise, unless you see the missing parts yourself, report outcome failed with the same liveCheck key and liveCheckGap unavailable_evidence, and name what must be observed again. The report of run %[1]s:\n%[2]s",
+		gap.ID, clipRunes(contract.RedactSecrets(deref(gap.Report.Summary)), deliveryReportShown))
+	return admitPlacedDeliveryCheck(q, placement, func() (*agentExecution, error) {
+		return admitFreshDeliveryCheck(q, t, gap, requestID, input, func(s *agentSession) {
+			s.SiteTargetID = target
+			s.rest = recordRest{deliveryCheckField: jsonBytes(deliveryCheckSession{Key: key, Source: gap.SessionID, Reads: []string{}})}
+		})
+	})
 }
 
 // deliveryRolePlacement keeps the platform the gap or the task's environment names.

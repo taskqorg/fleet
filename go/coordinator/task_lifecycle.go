@@ -2351,9 +2351,10 @@ func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock
 	if err != nil {
 		return nil, err
 	}
-	// A verifier's session is read only. Once its check has answered, the task's work goes on where the gap was reported.
-	if s != nil && e.Report != nil {
-		if check := deliveryCheckOf(s.rest); check != nil {
+	// A check's own session is read only. Once its check has answered, the task's work goes on where the gap was reported;
+	// a picture run is never continued, answered or not.
+	if s != nil {
+		if check := deliveryCheckOf(s.rest); check != nil && (e.Report != nil || len(check.Reads) == 0) {
 			if lock {
 				if err := kitLock(q, "session:"+check.Source); err != nil {
 					return nil, err
