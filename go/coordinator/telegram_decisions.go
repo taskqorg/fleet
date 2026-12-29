@@ -558,6 +558,9 @@ func telegramOptionEffect(data telegramDecisionData, card *contract.ProductChoic
 	if data.DesignOffer != nil && value != designRework {
 		return say(lang, "effectDesign", "")
 	}
+	if data.ownerMerge() && value == data.Approval.mergeYes() {
+		return data.Approval.mergeEffect(lang)
+	}
 	return telegramDecisionEffect(value, kind, lang)
 }
 
@@ -602,8 +605,6 @@ func telegramDecisionEffect(choice, kind, lang string) string {
 		return say(lang, "effect"+choice, "")
 	case approvalYes:
 		return say(lang, "effectApprove", "")
-	case ownerMergeYes:
-		return say(lang, "effectMerge", "")
 	case approvalNo:
 		return say(lang, "effectDecline", "")
 	default:
@@ -642,6 +643,8 @@ func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDe
 			label = say(lang, "decision"+choice, "")
 		case ownerMergeYes:
 			label = say(lang, "btnMerge", "")
+		case ownerMergeOnlyYes:
+			label = say(lang, "btnMergeOnly", "")
 		case approvalYes, approvalNo:
 			label = say(lang, "btn"+strings.ReplaceAll(choice, " ", ""), "")
 		default:
@@ -991,6 +994,8 @@ func init() {
 		"approvalStop":               {"This ends an earlier stop: %s", "Это снимет прежнюю остановку: %s"},
 		"btnMerge":                   {"Merge and deploy", "Влить и выложить"},
 		"effectMerge":                {"Merges this commit into the default branch. This deploys to production.", "Вольёт этот коммит в основную ветку. Это выложит изменения в продакшен."},
+		"btnMergeOnly":               {"Merge this commit", "Влить этот коммит"},
+		"effectMergeOnly":            {"Merges this commit into %s. Fleet has no deployment on record for this branch, so it does not know whether this deploys.", "Вольёт этот коммит в ветку %s. Выкладка для этой ветки в Fleet не записана, поэтому Fleet не знает, выложит ли это изменения."},
 		"effectDecline":              {"Authorization for the action is declined.", "Действие останется без разрешения."},
 		"effectAuthority":            {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
 		"decisionUnsealed":           {"Pictures taken by the designer", "Картинки снял дизайнер"},

@@ -45,11 +45,12 @@ type approvalScope struct {
 	Rollback  string                  `json:"rollback,omitempty"`
 	Harness   contract.ProfileHarness `json:"harness,omitempty"`
 	Until     *int64                  `json:"until,omitempty"`
-	Stop      string                  `json:"stop,omitempty"` // an earlier stop on the forge that the owner's merge ends
+	Stop      string                  `json:"stop,omitempty"`      // an earlier stop on the forge that the owner's merge ends
+	MergeOnly string                  `json:"mergeOnly,omitempty"` // the branch of an owner's merge with no deployment on record
 }
 
 func (a approvalScope) same(b approvalScope) bool {
-	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback && a.Stop == b.Stop &&
+	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback && a.Stop == b.Stop && a.MergeOnly == b.MergeOnly &&
 		a.Harness == b.Harness && (a.Until == b.Until || a.Until != nil && b.Until != nil && *a.Until == *b.Until)
 }
 
@@ -138,7 +139,7 @@ func approvalText(a approvalScope, waiting []string) string {
 		b.WriteString("\nThis ends an earlier stop: " + a.Stop)
 	}
 	if a.Action == ownerMergeApproval {
-		b.WriteString("\n" + ownerMergeYes + ": " + say("en", "effectMerge", ""))
+		b.WriteString("\n" + a.mergeYes() + ": " + a.mergeEffect("en"))
 	}
 	b.WriteString("\nWaiting for: " + strings.Join(waiting, ", "))
 	return b.String()
@@ -205,7 +206,7 @@ func requestApproval(q *Request, e agentExecution, project string, scope approva
 			switch {
 			case prev.State == "open":
 				out.State = contract.ApprovalStateOpen
-			case prev.State == "answered" && (prev.Answer == approvalYes || prev.Answer == ownerMergeYes):
+			case prev.State == "answered" && (prev.Answer == approvalYes || prev.Answer == old.mergeYes()):
 				out.State, out.AnsweredBy = contract.ApprovalStateApproved, &prev.AnsweredBy
 			case prev.State == "answered":
 				out.State, out.AnsweredBy = contract.ApprovalStateDeclined, &prev.AnsweredBy
@@ -250,7 +251,7 @@ func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []st
 	ask.Options = jsonBytes([]string{approvalYes, approvalNo})
 	if scope.Action == ownerMergeApproval {
 		// Only the owner answers it, so it goes to the owner even when another person directs the task.
-		ask.Options, ask.AddressedTo = jsonBytes([]string{ownerMergeYes, approvalNo}), strPtr(ownerEmail(q))
+		ask.Options, ask.AddressedTo = jsonBytes([]string{scope.mergeYes(), approvalNo}), strPtr(ownerEmail(q))
 	}
 	ask.Data = jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: humanOnlyApproval(scope.Action)})
 	return askQuestionAs(q, ask)

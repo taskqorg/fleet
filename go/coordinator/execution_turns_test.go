@@ -4274,7 +4274,7 @@ func TestSQLRules(t *testing.T) {
 		const project, host, repo = "ownermerge", "gitlab.example.test", "invented/ownermerge"
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": false, "mergeMethod": "merge"}, "execution": doc{"forge": true},
-			"branchPrefix": "fleet", "repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			"delivery": doc{"gitlab": doc{"branch": "main", "deployJobs": []string{"deploy"}}}, "branchPrefix": "fleet", "repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
 		repos, cached := deliveryLast.repos, pubRecords
@@ -4399,6 +4399,33 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		observe(first, ptr("completed"), true)
+		// A later Fail of the same commit ends its Pass. A card says that a merge deploys only where deploy jobs are on record.
+		_ = write(worker, func(q *Request) error {
+			owner(q)
+			run2, report := newID(), newID()
+			_, err := q.tx.Exec(q.ctx(), "INSERT INTO execution(id,kind,state,observation,project_id,review_task_id,started_at,ended_at) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,now(),now())", run2, project, task)
+			_, err2 := q.tx.Exec(q.ctx(), "INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state) VALUES($1,$2,'prod','h',1,'text/plain','review.md',$3,$4,'stored')", report, project, run2, task)
+			_, err3 := q.tx.Exec(q.ctx(), "INSERT INTO review_result_work(execution_id,status,review_head,verdict,artifact_id,delivered_at) VALUES($1,'completed',$2,'fail',$3,now())", run2, first, report)
+			again := &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: "live-deploy", What: "A change.", Where: "live", Version: &first, Rollback: ptr("Revert it.")}
+			var refused *HTTPError
+			if _, err := approvalAsk(q, again); !errors.As(err, &refused) || refused.Code != 409 {
+				t.Errorf("asked after a later failed review: %v", err)
+			}
+			_, err4 := q.tx.Exec(q.ctx(), "UPDATE review_result_work SET verdict='pass' WHERE execution_id=$1", run2)
+			_, err5 := q.tx.Exec(q.ctx(), "UPDATE definition_revision SET content=(content::jsonb #- '{settings,delivery}')::text WHERE kind='project' AND id=$1", project)
+			reply, err6 := approvalAsk(q, again)
+			if err := errors.Join(err, err2, err3, err4, err5, err6); err != nil {
+				t.Error(err)
+				return err
+			}
+			for lang, want := range map[string]string{"en": "into main. Fleet has no deployment on record", "ru": "в ветку main. Выкладка для этой ветки в Fleet не записана"} {
+				spec, err := telegramRoomCardSpec(q, *reply.QuestionId, lang, true)
+				if err != nil || len(spec.Options) != 2 || spec.Options[0].Value != ownerMergeOnlyYes || !strings.Contains(spec.Options[0].Effect, want) {
+					t.Errorf("the %s card of a merge without deploy jobs: %+v, %v", lang, spec, err)
+				}
+			}
+			return errors.New("rolled back")
+		})
 		card, err := ask(first, "A change.")
 		if err != nil || card.State != contract.ApprovalStateOpen || deref(card.QuestionId) == "" {
 			t.Fatalf("no card: %+v, %v", card, err)

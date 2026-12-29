@@ -16,7 +16,8 @@ import (
 const (
 	ownerMergeApproval = "merge"
 	ownerMergeYes      = "Merge and deploy"
-	ownerMergeRequest  = "owner-merge:" // the request ID of the approved merge, before the ID of its card
+	ownerMergeOnlyYes  = "Merge this commit" // no deployment is on record
+	ownerMergeRequest  = "owner-merge:"      // the request ID of the approved merge, before the ID of its card
 )
 
 // ownerMergeState reads the task's change. over: why the card's commit is no longer the one to merge. wait: what it lacks.
@@ -37,16 +38,49 @@ func ownerMergeState(q *Request, project, task string, card approvalScope) (pr d
 	case pr.HeadSha != card.Version || card.Action == ownerMergeApproval && pr.Url != card.Where:
 		return pr, changedDeliveryHead, "", nil
 	}
+	if card.Action == ownerMergeApproval {
+		if only, err := ownerMergeOnly(q, project, pr); err != nil || only != card.MergeOnly {
+			return pr, "Whether this merge deploys has changed since this card", "", err
+		}
+	}
+	failed, err := failedReviewForHead(q, task, pr.HeadSha)
+	if err != nil {
+		return pr, "", "", err
+	}
 	changes, err := selectTaskDeliveryChanges(q, []string{task}, true, nil)
 	if err != nil {
 		return pr, "", "", err
 	}
 	reviewed, err := recordedPublishingReview(q, project, ownerMergeChange(project, pr).ref, pr.Branch, pr.HeadSha, true)
 	// A coordinator that has not read the forge since its start knows no stage: the host and the forge still check the head.
-	if c := changes[task]; !reviewed || c.head == pr.HeadSha && (c.draft || c.stage != contract.DeliveryStagePrOpen) {
+	if c := changes[task]; !reviewed || failed.ArtifactID != "" || c.head == pr.HeadSha && (c.draft || c.stage != contract.DeliveryStagePrOpen) {
 		wait = "This commit is not ready to merge: it needs a ready change, passed checks and a passed independent review"
 	}
 	return pr, "", wait, err
+}
+
+// ownerMergeOnly: the target branch, when the project's settings name no deploy jobs for it; "" when the merge deploys.
+func ownerMergeOnly(q *Request, project string, pr db.TaskLatestPublishedPRRow) (string, error) {
+	branch := firstString(pr.BaseBranch, "main")
+	d, err := parseGitLabDeployment(projectSettingsOf(q, project)["delivery"])
+	if err != nil || d != nil && (d.Branch == "" || d.Branch == branch) {
+		return "", err
+	}
+	return branch, nil
+}
+
+func (a approvalScope) mergeYes() string {
+	if a.MergeOnly != "" {
+		return ownerMergeOnlyYes
+	}
+	return ownerMergeYes
+}
+
+func (a approvalScope) mergeEffect(lang string) string {
+	if a.MergeOnly != "" {
+		return say(lang, "effectMergeOnly", a.MergeOnly)
+	}
+	return say(lang, "effectMerge", "")
 }
 
 func ownerMergeChange(project string, pr db.TaskLatestPublishedPRRow) forgeChange {
@@ -113,6 +147,9 @@ func bindOwnerMerge(q *Request, project, task string, scope *approvalScope) erro
 	if scope.Rollback == "" {
 		return fail(400, "Name the way back in rollback")
 	}
+	if scope.MergeOnly, err = ownerMergeOnly(q, project, pr); err != nil {
+		return err
+	}
 	scope.What, scope.Rollback = strings.Join(strings.Fields(scope.What), " "), strings.Join(strings.Fields(scope.Rollback), " ")
 	scope.Action, scope.Risk, scope.Where = ownerMergeApproval, "radical", pr.Url
 	scope.RequestID = "merge:" + pr.Url + "@" + scope.Version
@@ -133,8 +170,8 @@ func answerOwnerMerge(q *Request, row db.Question, answer string) error {
 	if !ok || answer == approvalNo {
 		return nil
 	}
-	if answer != ownerMergeYes {
-		return fail(400, "Answer "+ownerMergeYes+" or "+approvalNo)
+	if answer != card.mergeYes() {
+		return fail(400, "Answer "+card.mergeYes()+" or "+approvalNo)
 	}
 	project, task := deref(row.ProjectID), deref(row.TaskID)
 	pr, over, wait, err := ownerMergeState(q, project, task, card)
