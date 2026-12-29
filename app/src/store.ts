@@ -487,12 +487,13 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
  * Readers of one doc name share its reads. Every request in one task becomes one request; reads are never held back by
  * a running one unless the view opts into serialized refreshes. An answer is shown only when it started after the one on screen.
  */
-type DocReader = { fetch: () => Promise<unknown>; revalidate?: boolean; afterCurrent?: boolean };
-type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; serialActive?: boolean; cleared: number };
+type DocReader = { fetch: (signal?: AbortSignal) => Promise<unknown>; cancelUnused?: boolean; revalidate?: boolean; afterCurrent?: boolean };
+type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; serialActive?: boolean; cleared: number; cancellation?: AbortController };
 const flights = new Map<string, DocFlight>();
 function releaseDocFlight(name: string, f: DocFlight) {
   if (f.readers.size || f.serialActive || flights.get(name) !== f) return;
   flights.delete(name);
+  f.cancellation?.abort();
   if (liveRestrictedRead(name)) { const entry = docs.get(name); if (entry) entry.signal.value = null; docs.delete(name); }
   evictDocs();
 }
@@ -553,7 +554,7 @@ async function startDoc(name: string, f: DocFlight, live: boolean, refresh?: Ref
     await ensureAccessGeneration(); assertAccessGeneration(generation);
     entry.startedAt = Date.now();
     const cursor = currentCursor();
-    const d = await reader.fetch();
+    const d = await reader.fetch(reader.cancelUnused ? (f.cancellation ??= new AbortController()).signal : undefined);
     if (live && interactionLock) await interactionLock;
     if (newest()) {
       f.shown = read;
@@ -623,9 +624,9 @@ export function readDoc(name: string, live = false, afterCurrent = false) {
   queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, !!f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
-export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; liveObservation?: boolean; onMountRead?: () => void }) {
+export function holdDoc(name: string, fetch: (signal?: AbortSignal) => Promise<unknown>, opts?: { cancelUnused?: boolean; name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; liveObservation?: boolean; onMountRead?: () => void }) {
   let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, active: 0, scheduled: false, cleared: 0 });
-  const flight = f, reader: DocReader = { fetch, revalidate: opts?.revalidate, afterCurrent: opts?.afterCurrent }; flight.readers.add(reader);
+  const flight = f, reader: DocReader = { fetch, cancelUnused: opts?.cancelUnused, revalidate: opts?.revalidate, afterCurrent: opts?.afterCurrent }; flight.readers.add(reader);
   const entry = docEntry(name);
   if (opts?.name) { entry.name = opts.name; entry.request = opts.request; }
   if (opts?.liveObservation && !entry.liveObservation) {
@@ -1053,6 +1054,8 @@ function throttle(read: () => void, quiet = 0, initialLast = 0, onFire?: (at: nu
 }
 
 export type OpOptions = {
+  /** Abort in-flight reads when the last reader leaves this request. */
+  cancelUnused?: boolean;
   /** Also read every ms: values that move without a change row (host liveness, telemetry, runners). */
   every?: MaybeAccessor<number | undefined>;
   /** Observe the mirror and follow changes once a copy exists. */
@@ -1127,7 +1130,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, req), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(req as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : undefined), { name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, signal => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : { signal }), { cancelUnused: opts.cancelUnused, name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k, false, opts.afterCurrent); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;

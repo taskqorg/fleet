@@ -86,23 +86,35 @@ func historyAgentLabel(id string) string {
 	return id
 }
 
-func historyValues(e contract.HistoryEntry, host, session string) []historyValue {
+func historyValues(e contract.HistoryEntry, host, session, storedActor string) []historyValue {
 	kind, outcome := string(e.Kind), string(e.Outcome)
 	operation, _ := jsonText(e.Detail["tool"])
 	vals := []historyValue{
 		{contract.HistoryFieldKind, kind, historyKindWords(e.Kind)},
+		{contract.HistoryFieldSection, string(e.Section), string(e.Section)},
+		{contract.HistoryFieldActor, storedActor, storedActor},
+		{contract.HistoryFieldActor, deref(e.ActorId), deref(e.ActorId)},
 		{contract.HistoryFieldProject, firstString(deref(e.ProjectId), "-"), firstString(deref(e.ProjectId), "Outside projects")},
 		{contract.HistoryFieldHost, deref(e.HostId), host},
 		{contract.HistoryFieldOutcome, outcome, historyOutcomeWords(e.Outcome)},
 		{contract.HistoryFieldOperation, firstString(operation, e.Verb), firstString(operation, e.Verb)},
 	}
 	if s := e.Signature; s != nil {
+		var signature []string
 		if s.Agent != nil {
-			vals = append(vals, historyValue{contract.HistoryFieldAgent, *s.Agent, historyAgentLabel(*s.Agent)})
+			agent := historyAgentLabel(*s.Agent)
+			vals = append(vals, historyValue{contract.HistoryFieldAgent, *s.Agent, agent})
+			signature = append(signature, agent)
+		}
+		if s.Work != "" {
+			signature = append(signature, s.Work)
+		}
+		if s.Whom != "" && s.Whom != "unnamed" {
+			signature = append(signature, s.Whom)
 		}
 		vals = append(vals,
 			historyValue{contract.HistoryFieldWork, s.Work, s.Work},
-			historyValue{contract.HistoryFieldSession, session, s.Text},
+			historyValue{contract.HistoryFieldSession, session, strings.Join(signature, " · ")},
 		)
 		if s.Whom != "unnamed" {
 			vals = append(vals, historyValue{contract.HistoryFieldWhom, s.Whom, s.Whom})
@@ -175,7 +187,7 @@ func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access 
 		}
 		for i, e := range entries {
 			host := hostLabels[deref(e.HostId)]
-			vals := historyValues(e, host, historySessionValue(rows[i].e))
+			vals := historyValues(e, host, historySessionValue(rows[i].e), deref(rows[i].e.Actor))
 			words := ""
 			if len(match.words) != 0 {
 				words = historyRowWords(e, host) + " " + historyTimeWords(e.At, now, zone)
@@ -206,6 +218,16 @@ func historySuggestions(q *Request, r *contract.HistorySuggestionsRequest) (cont
 	if err != nil {
 		return out, err
 	}
+	projectLabels := map[string]string{"-": "Outside projects"}
+	if r.Field == nil || *r.Field == contract.HistoryFieldProject {
+		projects, err := definitionRows(q, "d.kind='project' AND d.deleted_at IS NULL", 0)
+		if err != nil {
+			return out, err
+		}
+		for _, project := range projects {
+			projectLabels[project.ID] = projectName(project.Content)
+		}
+	}
 	type key struct {
 		field contract.HistoryField
 		value string
@@ -214,8 +236,18 @@ func historySuggestions(q *Request, r *contract.HistorySuggestionsRequest) (cont
 	prefix := historySearchWords(deref(r.Prefix))
 	err = walkHistoryMatches(q, &filter, access, historyReadsHostReleases(q), match, 0, func(row historyStored, vals []historyValue) bool {
 		for _, v := range vals {
+			// These legacy controls offer their own options. A stored actor may be a login.
+			if v.field == contract.HistoryFieldActor || v.field == contract.HistoryFieldSection {
+				continue
+			}
 			if r.Field != nil && *r.Field != v.field {
 				continue
+			}
+			if v.field == contract.HistoryFieldProject {
+				v.label = projectLabels[v.value]
+				if v.label == "" {
+					v.label = "Unnamed project"
+				}
 			}
 			k := key{v.field, v.value}
 			item := found[k]

@@ -10280,22 +10280,27 @@ func TestSQLRules(t *testing.T) {
 			// Ingest order and event time can differ. The cursor follows the
 			// exact event time used by search instead of dropping lower seqs.
 			lifecycleSQL(t, e, "UPDATE activity SET at=at-interval '1 day' WHERE seq=(SELECT max(seq) FROM activity WHERE group_key LIKE 'route_decision:%')")
-			filter := doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "query": "Fleet placed", "limit": 1}
-			var last *contract.HistoryEntry
-			for i := range 4 {
-				reply, err := e.app.runOp(&Request{app: e.app, person: person}, "history_view", jsonBytes(filter), nil)
-				if err != nil {
-					t.Fatal(err)
+			filter := doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "limit": 1}
+			for _, extra := range []doc{{"query": "Fleet placed"}, {"eventTime": true}} {
+				for k, v := range filter {
+					extra[k] = v
 				}
-				page := reply.(contract.HistoryViewReply)
-				if len(page.Entries) != 1 || (page.NextCursor == nil) != (i == 3) {
-					t.Fatalf("History search page %d: %+v", i, page)
+				var last *contract.HistoryEntry
+				for i := range 4 {
+					reply, err := e.app.runOp(&Request{app: e.app, person: person}, "history_view", jsonBytes(extra), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					page := reply.(contract.HistoryViewReply)
+					if len(page.Entries) != 1 || (page.NextCursor == nil) != (i == 3) {
+						t.Fatalf("History search page %d: %+v", i, page)
+					}
+					row := page.Entries[0]
+					if last != nil && (row.At > last.At || row.At == last.At && row.Seq >= last.Seq) {
+						t.Errorf("History search cursor returned %d at %v after %d at %v", row.Seq, row.At, last.Seq, last.At)
+					}
+					last, extra["before"] = &row, page.NextCursor
 				}
-				row := page.Entries[0]
-				if last != nil && (row.At > last.At || row.At == last.At && row.Seq >= last.Seq) {
-					t.Errorf("History search cursor returned %d at %v after %d at %v", row.Seq, row.At, last.Seq, last.At)
-				}
-				last, filter["before"] = &row, page.NextCursor
 			}
 			// Cross the first search batch and the unprefixed suggestion limit
 			// with events written by the normal tool-run activity trigger.
@@ -10319,6 +10324,9 @@ func TestSQLRules(t *testing.T) {
 					t.Fatal(err)
 				}
 				return out.(contract.HistorySuggestionsReply).Suggestions
+			}
+			if hints := askHints("project", "Specq"); len(hints) != 1 || hints[0].Value != project || hints[0].Label == "" {
+				t.Errorf("project suggestions by readable name: %+v", hints)
 			}
 			if hints := askHints("operation", ""); len(hints) != 40 || hints[0].Value != "batchprobe:1" || hints[0].Count != 13 {
 				t.Errorf("top operation suggestions: %+v", hints)

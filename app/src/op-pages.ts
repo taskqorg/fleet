@@ -11,10 +11,11 @@ type Rep<K extends OpName> = Ops[K]['reply'];
 export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K> | null, o: {
   page: (reply: Rep<K>) => Page<R, C>;
   /** The request fields that ask for the page after a cursor. */
-  after: (cursor: C) => Partial<Req<K>>;
+  after: (cursor: C, first: Rep<K> | null) => Partial<Req<K>>;
   key: (row: R) => string;
   /** createPages: the entry numbers a row covers, for a list that only grows at the top. */
   range?: (row: R) => readonly [newest: number, oldest: number];
+  tail?: (page: Page<R, C>, kept: R[]) => R[] | null;
   opts?: OpOptions;
 }): { pages: Pages<R>; first: OpRead<Rep<K>> } {
   const first = useOp(name, request, o.opts);
@@ -23,7 +24,7 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
     fetch: async (cursor, signal) => {
       const scope = request()!;
       try {
-        return o.page(await op(name, { ...scope, ...o.after(cursor) } as Req<K>, { signal }));
+        return o.page(await op(name, { ...scope, ...o.after(cursor, first.data) } as Req<K>, { signal }));
       } catch (error) {
         if (name === 'gitlab_ci_jobs' && !signal.aborted && error instanceof OpError && readAccessLost(error.status)) {
           denyGitlabJobList(scope as Req<'gitlab_ci_jobs'>, error.status);
@@ -33,6 +34,7 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
     },
     key: o.key,
     range: o.range,
+    tail: o.tail,
     canFetch: name === 'bot_runs' ? () => !first.stale && !first.error && first.state === 'current' : undefined,
     reset: () => {
       const r = request();
