@@ -105,6 +105,5 @@ export function botPicture(b: Pick<BotListItem, 'avatar'>): AvatarPicture | unde
 /** The pause in words (owner decision, 2026-12-09, T-FLT-771): since when and by whom, so a silent bot explains itself. */
 export function pausedLine(bot: { pausedAt?: string | null; pausedBy?: string | null }): string {
   const at = timeOf(bot.pausedAt);
-  const by = bot.pausedBy === 'fleet:burst' ? 'Fleet after repeated failures' : bot.pausedBy;
-  return `Automations paused${at === null ? '' : ` since ${exact(at)}`}${by ? ` by ${by}` : ''}. It still answers a person and Run now.`;
+  return `Automations paused${at === null ? '' : ` since ${exact(at)}`}${bot.pausedBy ? ` by ${bot.pausedBy}` : ''}. It still answers a person and Run now.`;
 }

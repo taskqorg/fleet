@@ -115,6 +115,30 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 	return out, err
 }
 
+// botPauser: the signature of who paused the bot, nil when it runs. An outside session pauses with the login of its person,
+// which rights read; its own record of the act names the session.
+func botPauser(q *Request, row db.BotGetRow) (*string, error) {
+	by := deref(row.PausedBy)
+	if !row.Paused || by == "" || row.PausedAt == nil { // paused_by keeps the last pauser after a resume
+		return nil, nil
+	}
+	if by == "fleet:burst" {
+		return ptr("Fleet after repeated failures"), nil
+	}
+	if strings.Contains(by, "@") {
+		act, err := q.db().BotPauseActor(q.ctx(), "bot:"+row.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		by = firstString(act, by)
+	}
+	s, err := signedAs(q, by, float64(row.PausedAt.UnixMilli()))
+	if err != nil {
+		return nil, err
+	}
+	return &s.Text, nil
+}
+
 func readBotFull(q *Request, id string) (botFull, error) {
 	row, err := q.db().BotGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -123,9 +147,9 @@ func readBotFull(q *Request, id string) (botFull, error) {
 	if err != nil {
 		return botFull{}, err
 	}
-	var pausedBy *string
-	if row.Paused { // paused_by keeps the last pauser after a resume
-		pausedBy = row.PausedBy
+	pausedBy, err := botPauser(q, row)
+	if err != nil {
+		return botFull{}, err
 	}
 	var active []contract.BotActiveRun
 	if err := json.Unmarshal(row.ActiveRuns, &active); err != nil {

@@ -741,6 +741,18 @@ func (q *Queries) BotMemoryRevisionInsert(ctx context.Context, arg BotMemoryRevi
 	return err
 }
 
+const botPauseActor = `-- name: BotPauseActor :one
+SELECT actor FROM audit_log WHERE target = $1::text AND field = 'paused' AND value = 'true' ORDER BY seq DESC LIMIT 1
+`
+
+// Who paused the bot last, as the audit names it.
+func (q *Queries) BotPauseActor(ctx context.Context, target string) (string, error) {
+	row := q.db.QueryRow(ctx, botPauseActor, target)
+	var actor string
+	err := row.Scan(&actor)
+	return actor, err
+}
+
 const botRenameConversations = `-- name: BotRenameConversations :exec
 UPDATE session SET title = $1::text WHERE bot_id = $2::text AND subject IS NULL AND title_by = 'bot' AND tombstoned_at IS NULL
 `

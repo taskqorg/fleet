@@ -374,7 +374,7 @@
             "string",
             "null"
           ],
-          "$comment": "who paused it: a person's email, an agent, or fleet:burst for the failure breaker"
+          "$comment": "the signature of who paused it; for the failure breaker with its cause"
         },
         "activeRuns": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/BotActiveRun"}},
         "activeRunId": {

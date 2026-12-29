@@ -614,12 +614,8 @@ func taskHolder(q *Request) (*string, *string, error) {
 	if by == "" {
 		return nil, nil, nil
 	}
-	// The holder's own run and bot, whatever the request person may see (as createTask reads its session).
-	s, err := unscoped(q, func() (*contract.Signature, error) { return signedAs(q, actingNow(q, ""), 0) })
-	if err != nil {
-		return nil, nil, err
-	}
-	return &by, &s.Text, nil
+	name, err := actingAs(q)
+	return &by, &name, err
 }
 
 // taskAllowsWork holds the task row against a concurrent cancellation until

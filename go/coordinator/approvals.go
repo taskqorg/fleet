@@ -45,7 +45,8 @@ type approvalScope struct {
 	Rollback  string                  `json:"rollback,omitempty"`
 	Harness   contract.ProfileHarness `json:"harness,omitempty"`
 	Until     *int64                  `json:"until,omitempty"`
-	Stop      string                  `json:"stop,omitempty"` // an earlier stop on the forge that the owner's merge ends
+	Stop      string                  `json:"stop,omitempty"`    // an earlier stop on the forge that the owner's merge ends
+	AskedBy   string                  `json:"askedBy,omitempty"` // the signature, shown only: another asker is no other scope
 }
 
 func (a approvalScope) same(b approvalScope) bool {
@@ -139,6 +140,9 @@ func approvalText(a approvalScope, waiting []string) string {
 	}
 	if a.Action == ownerMergeApproval {
 		b.WriteString("\n" + ownerMergeYes + ": " + say("en", "effectMerge", ""))
+	}
+	if a.AskedBy != "" {
+		b.WriteString("\nAsked by: " + a.AskedBy)
 	}
 	b.WriteString("\nWaiting for: " + strings.Join(waiting, ", "))
 	return b.String()
@@ -242,6 +246,10 @@ func humanOnlyApproval(action string) bool {
 }
 
 func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []string) (string, error) {
+	var err error
+	if scope.AskedBy, err = actingAs(q); err != nil {
+		return "", err
+	}
 	display := scope
 	if scope.Action == agentPreferenceApproval {
 		display.Version = ""

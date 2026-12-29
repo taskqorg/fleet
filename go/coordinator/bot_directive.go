@@ -276,7 +276,7 @@ func botDirectiveAsk(q *Request, run db.Execution, bot contract.BotRecord, curre
 	}
 	scope := approvalScope{
 		RequestID: key, Action: botDirectiveApproval, Risk: "radical",
-		What:     fmt.Sprintf("Change the temporary operator directive of bot %q from %s to %s. Requested by an agent acting for %s", bot.Settings.Name, describe(before), describe(next), q.person.Email),
+		What:     fmt.Sprintf("Change the temporary operator directive of bot %q from %s to %s", bot.Settings.Name, describe(before), describe(next)),
 		Where:    fmt.Sprintf("Bot %s in %s, directive revision %d", bot.Id, bot.ProjectId, current.Revision),
 		Rollback: "Save the directive with empty text, or the earlier text",
 	}
