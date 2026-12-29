@@ -54,6 +54,25 @@ const (
 	RouteFetchFailed   = "fetch-failed" // optionally followed by ": " and a redacted diagnostic
 )
 
+// A failed read that no key of the host repairs starts with one of these codes.
+const (
+	GitReadRefused  = "git-read-refused"  // Fleet or GitHub refused it: every host gets the same answer
+	CheckoutSetting = "checkout-setting-" // then "<section>-<key>" of a Git setting that Fleet does not accept in a checkout
+)
+
+// CheckoutSettingStep says how to repair a CheckoutSetting reason; "" for any other. It names no address: the full name
+// of a setting can hold a password.
+func CheckoutSettingStep(reason string) string {
+	code, _, _ := strings.Cut(reason, ":")
+	name, ok := strings.CutPrefix(code, CheckoutSetting)
+	section, key, named := strings.Cut(name, "-")
+	if !ok || !named {
+		return ""
+	}
+	return "Remove the Git setting " + section + "." + key + " from the project's checkout on the host. This command in the checkout shows its file: " +
+		"git config --show-origin --name-only --get-regexp '^" + section + `\.(.*\.)?` + key + "$' | cut -f1"
+}
+
 // RouteTest: Repair asks for the one safe repair (prune) before the test.
 type RouteTest struct {
 	Repair bool `json:"repair,omitempty"`

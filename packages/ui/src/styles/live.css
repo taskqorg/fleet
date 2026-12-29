@@ -1047,7 +1047,7 @@
 .dt-report small { display: block; color: var(--fg-muted); }
 .dt-report .dt-failure { color: var(--danger-fg); }
 .dt-phase, .dt-grid, .dt-ranks > li {
-  --dt-tracks: minmax(0, 1fr) minmax(0, 11.25rem);
+  --dt-tracks: minmax(0, 1fr) minmax(0, calc(11.25rem + var(--space-4)));
   display: grid;
   grid-template-columns: var(--dt-tracks);
   align-items: start;
@@ -1071,7 +1071,7 @@
 .dt-measures, .dt-measure-head {
   display: grid;
   grid-template-columns: repeat(3, minmax(max-content, 1fr));
-  gap: var(--space-1);
+  gap: var(--space-1) var(--space-3);
   margin: 0;
   text-align: end;
   font-variant-numeric: tabular-nums;

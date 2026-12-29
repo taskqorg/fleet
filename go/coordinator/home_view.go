@@ -34,6 +34,7 @@ var homeRawInfraCauses = map[string]bool{
 	"download-cut":   true,
 	"unregistered":   true,
 	"host-checkout":  true,
+	"host-setting":   true,
 	"host-remote":    true,
 	"host-not-ready": true,
 	"host-files":     true,
@@ -413,10 +414,14 @@ func homeDone(q *Request, f rowFilter, today, since time.Time) (int64, int64, er
 }
 
 func homeProblemsList(q *Request, scope db.HomeProblemsSummaryParams) ([]db.Problem, error) {
-	return q.db().HomeProblemsList(q.ctx(), db.HomeProblemsListParams{
+	rows, err := q.db().HomeProblemsList(q.ctx(), db.HomeProblemsListParams{
 		Scoped: scope.Scoped, Projects: scope.Projects, IncludeOutside: scope.IncludeOutside,
 		Excluded: scope.Excluded, ExcludeOutside: scope.ExcludeOutside, Lim: 200,
 	})
+	for i, p := range rows {
+		rows[i].Text, _ = visibleHandoffStall(q, p)
+	}
+	return rows, err
 }
 
 // homeProblemPhaseOrder: the order of home_view.problems.phases.

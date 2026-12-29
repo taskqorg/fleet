@@ -23,4 +23,4 @@ The list and its counts exclude lifecycle receipts, including older receipts sto
 
 The Producing run link opens the exact retained run at `/executions/<id>`. Back and Close return to the original result. Missing or denied run records keep their return actions visible.
 
-Opening Producing run shows its recorded failure classification and the [host pressure disclosure](hosts.md) when measurements establish an overlap.
+Opening Producing run shows [who acted](../../contracts/signature.md), its recorded failure classification and the [host pressure disclosure](hosts.md) when measurements establish an overlap.

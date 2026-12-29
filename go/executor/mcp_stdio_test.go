@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 			os.Chmod(self, st.Mode().Perm()&^0022)
 		}
 	}
+	gitProtocols += ":file"    // the fixtures' remotes are folders
 	journalSynchronous = "OFF" // the test binary and its worker children: no fsync, see journalSynchronous
 	if mcpDependencyInvocation() || goToolexecInvocation() {
 		main()

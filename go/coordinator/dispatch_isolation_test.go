@@ -369,7 +369,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
 	refuses(true)
 	// A reader with a grant for this project only gets the text of the task page, not the hosts' own reasons.
-	for _, person := range []*Person{nil, {Email: "operator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
+	for _, person := range []*Person{nil, {Email: "agents@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			q.person = person
 			record, err := sessionGet(q, session.SessionId)
@@ -386,6 +386,14 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			}
 			if named := strings.Contains(string(jsonBytes(routes)), host); len(routes.Decisions) == 0 || named == (person != nil) {
 				t.Errorf("route_decisions for a scoped reader (%t): %s", person != nil, jsonBytes(routes))
+			}
+			// The person holds the host, so host_diagnosis answers with the runs that skipped it.
+			diagnosis, err := diagnoseHost(q, host, 0, false)
+			if err != nil {
+				return err
+			}
+			if len(diagnosis.Waiting) != 1 || strings.Contains(deref(diagnosis.Waiting[0].SkippedHere), "node") == (person != nil) || deref(diagnosis.Waiting[0].SkippedHere) == "" {
+				t.Errorf("host_diagnosis for a scoped reader (%t): %s", person != nil, jsonBytes(diagnosis.Waiting))
 			}
 			composer, err := composerTarget(q, &s)
 			for name, reply := range map[string]string{"session_get": string(jsonBytes(record)), "thread": string(jsonBytes(composer))} {
@@ -459,6 +467,24 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			deliveryCheckField: deliveryCheckSession{Key: "invented", Source: session.SessionId, Reads: []string{"telemetry_trace"}}})))
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Why no role can run a check is said as the last role with Fleet operations gave it.
+		row, err := taskLoad(q, probed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := getExecution(q, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, why, err := deliveryCheckVerifier(q, row, &last, []string{"invented_read"}); err != nil || !strings.Contains(why, "The task director may not call invented_read.") {
+			t.Errorf("no role can run the check, and the reason is %q (%v)", why, err)
+		}
+		// A command for a host without site access keeps its other tools when its project declares a site.
+		start := contract.Command{Start: &contract.StartCommand{Payload: &contract.StartPayload{ProjectId: ptr(project), Project: recOf(jsonBytes(doc{
+			"execution": doc{"tools": []string{"node", "browser"}}, "agentSiteAccess": doc{"mode": "web", "targets": []doc{{"id": "invented", "origin": "https://site.example"}}}}))}}}
+		if sent, err := fenceLegacySiteCommand(q, start, project); err != nil || string(recOf(sent.Start.Payload.Project["execution"])["tools"]) != `["node"]` {
+			t.Errorf("the command of a project with a declared site: %s (%v)", jsonBytes(sent), err)
 		}
 		for _, want := range []string{"telemetry_trace", "fplan_get telemetry_trace"} {
 			x, err := executionGetAs[dispatchExecution](q, run)

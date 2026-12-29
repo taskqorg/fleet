@@ -203,31 +203,18 @@ func telegramAnswerCopy(kind, answer, lang string) string {
 	return telegramCardExcerpt(telegramCardText(answer, lang), 300)
 }
 
-func telegramAnswerHistory(q *Request, kind, answer, actor string, at *time.Time, lang, zone string) *telegramCardAnswer {
+func telegramAnswerHistory(q *Request, question, kind, answer, actor string, at *time.Time, lang, zone string) (*telegramCardAnswer, error) {
 	who := say(lang, "decisionUnknownActor", "")
-	switch {
-	case actor == "fleet", actor == deliveryActor:
-		who = "Fleet"
-	case actor == "operator":
-		who = say(lang, "decisionPersonActor", "")
-	case strings.HasPrefix(actor, "execution:"), strings.HasPrefix(actor, "bot:"):
-		who = say(lang, "decisionAgentActor", "")
-	case actor != "":
-		if p := q.peopleSnapshot().person(actor); p != nil {
-			role := "decisionPersonActor"
-			if p.machine() {
-				role = "decisionAgentActor"
-			}
-			who = firstString(telegramCardText(p.Name, lang), say(lang, role, ""))
-		} else if telegramInternalRef.MatchString(actor) {
-			who = say(lang, "decisionAgentActor", "")
-		}
+	by, err := answererOf(q, question, actor)
+	if err != nil {
+		return nil, err
 	}
+	who = firstString(by, who)
 	when := say(lang, "decisionUnknownTime", "")
 	if at != nil {
 		when = telegramCardTime(*at, lang, zone)
 	}
-	return &telegramCardAnswer{Value: answer, Copy: telegramAnswerCopy(kind, answer, lang), Actor: who, When: when}
+	return &telegramCardAnswer{Value: answer, Copy: telegramAnswerCopy(kind, answer, lang), Actor: who, When: when}, nil
 }
 
 func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestionsEndedRow, email string) error {
@@ -243,9 +230,9 @@ func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestion
 		}
 		zone = settings.Timezone
 	}
-	spec.Answer = telegramAnswerHistory(q, x.Kind, x.Answer, x.AnsweredBy, x.AnsweredAt, spec.Language, zone)
-	if spec.Answer == nil {
-		return nil
+	var err error
+	if spec.Answer, err = telegramAnswerHistory(q, x.ID, x.Kind, x.Answer, x.AnsweredBy, x.AnsweredAt, spec.Language, zone); err != nil {
+		return err
 	}
 	receipts, err := answerReceipts(q, []string{x.ID})
 	if err != nil {

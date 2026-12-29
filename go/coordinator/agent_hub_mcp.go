@@ -93,6 +93,7 @@ type hubAuthContext struct {
 	clientClaim string
 	runTokenID  string
 	subagent    string // the subagent that the program says it calls for, as stated
+	session     string // the calling session, as its acts store it (hubFleetCall.session)
 	run         string // a Fleet run's own site_call (run_site_call.go): its execution, and no agent connection
 }
 
@@ -779,12 +780,14 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 type hubToolOutcome struct {
 	decision       obs.Decision
 	callID         string
+	recordID       string // the execution that records the call, when its id left Fleet before the record was written
 	failureClasses *int64
 	sqlState       *string
 	tokenRef       string
 	connection     string
 	projectID      *string
 	taskID         *string
+	asked          string // a failed call: the code it asked for (hubAskedCode)
 	status         int64
 	outcome        contract.CallOutcome
 	errorCode      *string
@@ -815,6 +818,16 @@ func (out *hubToolOutcome) settle(callErr error) {
 			out.status = 200
 		}
 	}
+}
+
+// hubAskedCode: the Fleet code a call named, such as P-12 or T-FLT-42; any other argument is never recorded.
+func hubAskedCode(args json.RawMessage) string {
+	for _, key := range []string{"id", "taskId", "sessionId"} {
+		if v := strings.ToUpper(jsonPathString(args, key)); v != "" && (codePattern.FindString(v) == v || problemCodePattern.MatchString(v)) {
+			return v
+		}
+	}
+	return ""
 }
 
 func (out *hubToolOutcome) observeGateway(line contract.CallLine) {
@@ -850,6 +863,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		dispatchSpan.Set("fleet.mcp.tool", tool)
 	}
 	call := &hubFleetCall{auth: auth, sessionID: sessionID, started: started}
+	auth.session = call.session()
 	if tool == "my_access" {
 		callErr = a.stateSession(dispatchCtx, r, call, rawArgs)
 	}
@@ -867,7 +881,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if out.connection == "" {
 		out.connection = "agent-hub"
 	}
-	out.settle(callErr)
+	if out.settle(callErr); callErr != nil {
+		out.asked = hubAskedCode(rawArgs)
+	}
 	if out.decision.Version == 0 || (callErr != nil && out.decision.Outcome == obs.DecisionOK) {
 		if callErr == nil {
 			out.decision = obs.HTTPDecision(http.StatusOK, nil)
@@ -968,8 +984,10 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 	})
 }
 
+func newHubRecordID() string { return "call:hub:" + randomToken()[:20] }
+
 func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
-	id := "call:hub:" + randomToken()[:20]
+	id := firstString(out.recordID, newHubRecordID())
 	shared := out.callID != "" && (tool == siteCallTool || out.sharedRow)
 	if shared {
 		id = "call:" + out.callID // the gateway's spool line names the same execution (connRecord)
@@ -1005,6 +1023,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Subagent:           optStr(statedName(auth.subagent)),
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
+		Asked:              out.asked,
 	}
 	if deref(out.projectID) != "" {
 		decision := out.decision

@@ -179,6 +179,12 @@ func GatewayDownload(ctx context.Context, t GatewayTarget, connection, tool stri
 		x.fail(CallOutcomeError, "invalid-response") // the tool may be repeated: nothing is lost
 		return x.line
 	}
+	var asked struct{ TailBytes any }
+	if json.Unmarshal(args, &asked) == nil && asked.TailBytes != nil && meta.WholeBytes == nil {
+		x.line.Output = textOf([]byte("the gateway does not serve tailBytes yet and would send the whole file; nothing was saved. Call again after its update"))
+		x.fail(CallOutcomeError, "invalid-response")
+		return x.line
+	}
 	root, err := openDownloadRoot(d.Root)
 	if err != nil {
 		x.fail(CallOutcomeError, "path-refused")

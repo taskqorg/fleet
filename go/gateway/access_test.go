@@ -214,7 +214,7 @@ func commitOutcome(t *testing.T) {
 }
 
 // serveOneFile answers SFTP reads of one file: its size by path and by open handle, and the bytes it holds now.
-func serveOneFile(in io.Reader, out io.WriteCloser, byPath, opened int64, content []byte, sent *int) {
+func serveOneFile(in io.Reader, out io.WriteCloser, byPath, opened int64, openedMode uint32, content []byte, sent *int) {
 	defer out.Close()
 	u32, u64 := binary.BigEndian.AppendUint32, binary.BigEndian.AppendUint64
 	for {
@@ -229,13 +229,15 @@ func serveOneFile(in io.Reader, out io.WriteCloser, byPath, opened int64, conten
 		kind, reply := b[0], []byte{fxpVersion, 0, 0, 0, 3}
 		if kind != fxpInit {
 			answer := func(kind byte, body []byte) { reply = append(append([]byte{kind}, b[1:5]...), body...) }
-			attrs := func(size int64) { answer(fxpAttrs, u32(u64(u32(nil, attrSize|attrPerms), uint64(size)), 0o100644)) }
+			attrs := func(size int64, mode uint32) {
+				answer(fxpAttrs, u32(u64(u32(nil, attrSize|attrPerms), uint64(size)), mode))
+			}
 			status := func(code uint32) { answer(fxpStatus, append(u32(nil, code), sftpString("")...)) }
 			switch kind {
 			case fxpStat:
-				attrs(byPath)
+				attrs(byPath, 0o100644)
 			case fxpFstat:
-				attrs(opened)
+				attrs(opened, openedMode)
 			case fxpOpen:
 				answer(fxpHandle, sftpString("h"))
 			case fxpRead:
@@ -281,6 +283,7 @@ func fileReads(t *testing.T) {
 		{"tail, rotated before the open", `{"tailBytes":40000}`, huge, size, content, content[size-40000:], "tail-run.log", ""},
 		{"tail, cut shorter", `{"tailBytes":40000}`, size, size, content[:size-10], nil, "", "download-cut"},
 		{"huge", `{}`, huge, huge, content, nil, "", "reply-too-large"},
+		{"another kind once opened", `{"tailBytes":40000}`, size, size, content, nil, "", "file-refused"},
 		{"zero", `{"tailBytes":0}`, size, size, content, nil, "", "bad-request"},
 		{"negative", `{"tailBytes":-1}`, size, size, content, nil, "", "bad-request"},
 		{"above the top", `{"tailBytes":9223372036854775807}`, size, size, content, nil, "", "bad-request"},
@@ -297,7 +300,11 @@ func fileReads(t *testing.T) {
 			}
 			inR, inW := io.Pipe()
 			outR, outW := io.Pipe()
-			go serveOneFile(inR, outW, c.byPath, c.opened, c.held, &sent)
+			mode := uint32(0o100644)
+			if c.code == "file-refused" {
+				mode = 0o010644 // a pipe took the path between the look and the open
+			}
+			go serveOneFile(inR, outW, c.byPath, c.opened, mode, c.held, &sent)
 			f, err := newSFTP(inW, outR)
 			if err != nil {
 				t.Error(err)

@@ -36,6 +36,7 @@ type fplanItem struct {
 	ReportedVersion string         `json:"reportedVersion,omitempty"`
 	Evidence        *fplanEvidence `json:"evidence,omitempty"`
 	Status          string         `json:"status"`
+	StatusReason    string         `json:"statusReason,omitempty"` // why recorded evidence no longer counts
 }
 
 type fplanSnapshot struct {
@@ -479,7 +480,7 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 	work := map[string]workState{}
 	for i := range plan.Items {
 		item := &plan.Items[i]
-		item.Status = "awaiting_work"
+		item.Status, item.StatusReason = "awaiting_work", ""
 		if deref(item.ReplacedBy) != "" {
 			item.Status = "replaced"
 			continue
@@ -505,8 +506,14 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 				}
 				work[id] = state
 			}
-			valid = valid && !state.unavailable &&
-				(state.startedAt == nil || !state.startedAt.After(item.Evidence.CheckedAt))
+			// The reason names the check, not the run: a further run must not change the summary and send it again.
+			switch {
+			case !valid:
+			case state.unavailable:
+				valid, item.StatusReason = false, "A work task was cancelled or is not available"
+			case state.startedAt != nil && state.startedAt.After(item.Evidence.CheckedAt):
+				valid, item.StatusReason = false, "A work task ran again after the check of "+item.Evidence.CheckedAt.UTC().Format("2 January, 15:04 UTC")
+			}
 			if plan.Confirmed && state.startedAt != nil && state.startedAt.After(plan.GoalEvidence.CheckedAt) {
 				plan.Confirmed = false
 			}

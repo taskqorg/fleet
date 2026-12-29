@@ -281,8 +281,12 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			}
 			if !missing && !rejected {
 				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap"}
+				evidence, err := basis.record(q, deliveryActor)
+				if err != nil {
+					return err
+				}
 				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor),
-					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: basis.record(q, deliveryActor), Gap: plan.detail}),
+					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail}),
 				}); err != nil {
 					return err
 				}

@@ -22,6 +22,8 @@ func TestRouteState(t *testing.T) {
 			"preparation failed: working directory unavailable":                             "host-checkout",
 			"preparation failed: readiness-check-failed: remote unreachable":                "host-remote",
 			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
+			"preparation failed: " + contract.GitReadRefused + ": HTTP 403":                 "",
+			"preparation failed: " + contract.CheckoutSetting + "http-proxy: Remove it":     "host-setting",
 			"preparation failed: git worktree add: no space left on device":                 "host-files",
 			"preparation failed: project-forge-unready":                                     "host-not-ready",
 			browserGrantRefusal: "host-not-ready", // requeued, no route failure
@@ -75,12 +77,14 @@ func TestRouteState(t *testing.T) {
 			return contract.ReadinessCheck{Check: check, Status: contract.CheckStatusOk}
 		}
 		bad := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed}
+		refused := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed, Reason: new(contract.GitReadRefused + ": HTTP 403")}
 		for name, c := range map[string]struct {
 			checks []contract.ReadinessCheck
 			want   string
 		}{
 			"pass":            {[]contract.ReadinessCheck{ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestPassed},
 			"an old executor": {[]contract.ReadinessCheck{ok("remote")}, routeTestUnknown},
+			"a refused read":  {[]contract.ReadinessCheck{refused, ok(contract.RouteCheckWorktree)}, routeTestUnknown},
 			"the fetch fails": {[]contract.ReadinessCheck{bad, ok(contract.RouteCheckWorktree)}, routeTestFailed},
 		} {
 			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})).Test; got != c.want {

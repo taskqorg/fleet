@@ -6,7 +6,7 @@ import {
   AgeChip, TaskDeliveryFacts, ShellStatus, OfflineMarker, RowFacts, Fact, DetailSection, Totals, Icon, KvRow, Num,
   bytes, fileLabel, formatLabel, renderOf, Disclosure, splitTerms, viewOf, states, actions, ARTIFACT_STATES,
   type StateOf, type Chip, type IconName, type SortField, type TotalItem,
-  useTick, WorkFacts, peerFence, harnesses, type Harness,
+  useTick, WorkFacts, Signature, peerFence, harnesses, type Harness,
 } from '../../../packages/ui/src/index.ts';
 import type { ArtifactRow } from '../../../contracts/generated/ops.ts';
 import { withFocus, prefsRead, listGroups, setListGroups } from '../prefs.ts';
@@ -598,6 +598,7 @@ export function ProducingRun(props: { id: string }) {
             {state => <StateBadge family="execution" state={state()} />}
           </Show>
           <ExecutionHealth id={props.id} />
+          <Show when={row().signature}>{by => <KvRow label="Who" value={<Signature by={by()} />} />}</Show>
           <Show when={row().at}>{at => <KvRow label="Observed" value={<AgeChip t={Date.parse(at())} />} />}</Show>
           <For each={row().facts.filter(f => f.label === 'Task' || f.label === 'Conversation' || f.label === 'Model')}>{fact =>
             <KvRow label={fact.label} value={fact.label === 'Task' || fact.label === 'Conversation'

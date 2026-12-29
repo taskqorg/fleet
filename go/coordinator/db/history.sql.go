@@ -123,6 +123,42 @@ func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]H
 	return items, nil
 }
 
+const historyFailedCalls = `-- name: HistoryFailedCalls :many
+SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
+  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
+FROM execution e WHERE e.id = ANY($1::text[])
+`
+
+type HistoryFailedCallsRow struct {
+	ID     string
+	Status string
+	Asked  string
+}
+
+// Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
+// nothing visible is told only to a caller who sees every project.
+func (q *Queries) HistoryFailedCalls(ctx context.Context, ids []string) ([]HistoryFailedCallsRow, error) {
+	rows, err := q.db.Query(ctx, historyFailedCalls, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryFailedCallsRow
+	for rows.Next() {
+		var i HistoryFailedCallsRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.Asked); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyObjectTitle = `-- name: HistoryObjectTitle :one
 SELECT coalesce(
   (SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = $1::text),
@@ -253,6 +289,7 @@ FROM activity a
 LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
+  AND e.id = ANY(ARRAY(SELECT substr(r.subject, length('execution:') + 1) FROM activity r WHERE r.seq = ANY($1::bigint[])))
 LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
 LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
 LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
@@ -271,6 +308,8 @@ type HistoryRunTitlesRow struct {
 }
 
 // Refresh only fallback titles, with the usual session and task visibility rules.
+// The ids are read into an array first: under row security substr() is not leakproof, so a join on it alone read every
+// execution.
 func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]HistoryRunTitlesRow, error) {
 	rows, err := q.db.Query(ctx, historyRunTitles, seqs)
 	if err != nil {

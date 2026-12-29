@@ -1,8 +1,6 @@
 package contract
 
 import (
-	_ "embed"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/netip"
@@ -23,64 +21,26 @@ const (
 	BrowserAccessBytes        = 4096
 	SiteAccessRefresh         = 10 * time.Minute
 	SiteAccessEvidenceAge     = SiteAccessRefresh + time.Minute
-	CyprusBrowserProject      = "cs"
-	CyprusCaptureOrigin       = "https://dev-next.cyprus.bz"
-	CyprusCaptureTargetID     = "dev-next"
 	SiteScreenshotMediaType   = "image/png; fleet-personal-data=possible"
 )
 
-// The installed policies preserve the existing owner opt-ins. They are separate
-// from browser identity and grant generation, which are checked on every run.
-//
-//go:embed site-screenshots.json
-var siteScreenshotSettings []byte
-
+// SiteScreenshotPolicy is what the project's agentSiteAccess.screenshots allows. The zero value captures and stores nothing;
+// then only a person with full access reads a stored capture.
 type SiteScreenshotPolicy struct {
-	Configured bool   `json:"-"`
-	Target     string `json:"target"`
-	Origin     string `json:"origin"`
-	Capture    string `json:"capture"`
-	Storage    string `json:"storage"`
-	Read       string `json:"read"`
-}
-
-var siteScreenshotPolicies = func() map[string]SiteScreenshotPolicy {
-	var policies map[string]SiteScreenshotPolicy
-	if err := json.Unmarshal(siteScreenshotSettings, &policies); err != nil {
-		panic(err)
-	}
-	return policies
-}()
-
-// SiteScreenshotSettings gives the policy for tagged artifacts, including those
-// already stored without target metadata. Their project is immutable.
-func SiteScreenshotSettings(projectID string) SiteScreenshotPolicy {
-	return siteScreenshotPolicies[projectID]
-}
-
-func SiteCaptureMode(projectID, targetID, origin string) string {
-	policy := SiteScreenshotSettings(projectID)
-	if targetID != policy.Target || origin != policy.Origin {
-		return ""
-	}
-	return policy.Capture
-}
-
-// SiteCaptureTarget identifies the exact target with owner opt-in.
-func SiteCaptureTarget(projectID, targetID, origin string) bool {
-	return SiteCaptureMode(projectID, targetID, origin) != ""
+	Capture                       bool
+	Target, Origin, Storage, Read string
 }
 
 func FleetProductionCaptureTarget(projectID, targetID, origin string) bool {
 	return projectID == ProductionBrowserProject && targetID == ProductionBrowserTarget && origin == ProductionBrowserOrigin
 }
 
-// FleetBuiltinSiteKept: project fleet declares only targets that a session must name, none of them web. Such a
-// declaration adds those targets and changes nothing else: Fleet's built-in web site, the browser of the runs that
-// name no target and the delivery checks stay as without a declaration.
+// FleetBuiltinSiteKept: project fleet declares only targets that a session must name, none of them web, or the screenshot
+// policy of the built-in web, or both. Such a declaration changes nothing else: Fleet's built-in web site, the browser of
+// the runs that name no target and the delivery checks stay as without a declaration.
 func FleetBuiltinSiteKept(projectID string, config *AgentSiteAccess) bool {
 	return projectID == ProductionBrowserProject && config != nil && config.Mode == AgentSiteAccessModeWeb &&
-		config.Screenshots == nil && len(config.Targets) != 0 &&
+		(config.Screenshots == nil && len(config.Targets) != 0 || config.Screenshots != nil && config.Screenshots.TargetId == ProductionBrowserTarget) &&
 		!slices.ContainsFunc(config.Targets, func(t AgentSiteTarget) bool {
 			return t.Id == ProductionBrowserTarget || t.ExplicitSessionOnly == nil || !*t.ExplicitSessionOnly
 		})

@@ -52,7 +52,10 @@ END, 300)::text AS title
 FROM activity a
 LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
+-- The ids are read into an array first: under row security substr() is not leakproof, so a join on it alone read every
+-- execution.
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
+  AND e.id = ANY(ARRAY(SELECT substr(r.subject, length('execution:') + 1) FROM activity r WHERE r.seq = ANY(@seqs::bigint[])))
 LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
 LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
 LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
@@ -63,6 +66,15 @@ WHERE a.seq = ANY(@seqs::bigint[])
           WHEN 'host_job' THEN 'Host job'
           ELSE coalesce(a.detail->>'harness', e.harness, 'Agent') || ' run'
        END);
+
+-- name: HistoryFailedCalls :many
+-- Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
+-- nothing visible is told only to a caller who sees every project.
+SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
+  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
+FROM execution e WHERE e.id = ANY(@ids::text[]);
 
 -- name: HistoryOutsideSessions :many
 SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY(@ids::text[]);

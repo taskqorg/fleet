@@ -172,6 +172,7 @@ type EntityCardReply struct {
 	Path      *string        `json:"path,omitempty"`
 	Preview   *EntityPreview `json:"preview,omitempty"`
 	ProjectId *string        `json:"projectId,omitempty"`
+	Signature *Signature     `json:"signature,omitempty"`
 	State     *string        `json:"state,omitempty"`
 	Title     string         `json:"title"`
 	Url       *string        `json:"url,omitempty"`
@@ -193,6 +194,11 @@ func (v *EntityCardReply) Validate() error {
 	}
 	if v.Preview != nil {
 		if err := Check(v.Preview, "preview"); err != nil {
+			return err
+		}
+	}
+	if v.Signature != nil {
+		if err := Check(v.Signature, "signature"); err != nil {
 			return err
 		}
 	}

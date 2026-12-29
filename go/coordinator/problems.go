@@ -859,6 +859,8 @@ func init() {
 	op("problem_talk", problemTalkOp)
 }
 
+var problemCodePattern = regexp.MustCompile(`^P-[1-9][0-9]{0,11}$`)
+
 func problemCode(seq int64) string { return "P-" + strconv.FormatInt(seq, 10) }
 
 // problemFind: a problem by id, code (P-12) or open cause.
@@ -928,6 +930,7 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		Reopened: int64(p.Reopened), Lifecycle: &p.Lifecycle, TargetKind: &p.TargetKind, TargetId: &p.TargetID,
 		DefectClass: &p.DefectClass, RecurrenceCount: ptr(int64(p.Reopened)), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
+	out.Text, out.Data = visibleHandoffStall(q, p)
 	out.Observation = problemObservation(p)
 	if p.Source == gapSource {
 		evidence, _ := jsonAs[gapProblemData](p.Data)

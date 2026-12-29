@@ -173,12 +173,15 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 			for _, s := range stated {
 				_ = json.Unmarshal(s.Value, map[string]any{"title": &title, "machine": &machine, "signature": &had}[s.Field])
 			}
-			if host, err := liveHost(q, machine); err != nil {
+			host, err := liveHost(q, machine)
+			if err != nil {
 				return err
-			} else if host != nil {
-				machine = firstString(host.Name, machine)
 			}
-			borrowed := []string{"Fleet", "for"} // "unnamed" and "Session" are longer than a cut word
+			names := []string{signatureWord(title, signatureLetters)}
+			if host != nil { // its display name, whole; a stated machine that Fleet does not know names nothing
+				names = append(names, signatureWord(deref(host.Name), 0))
+			}
+			borrowed := []string{"Fleet", "for", "unnamed"} // "Session" is the word without a name
 			for _, h := range contract.Vocabulary.Harnesses {
 				borrowed = append(borrowed, h.BalanceToken)
 			}
@@ -190,8 +193,7 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 				borrowed = append(borrowed, signatureWord(name, 0))
 			}
 			work := "Session"
-			for _, name := range []string{title, machine} {
-				word := signatureWord(name, signatureLetters)
+			for _, word := range names {
 				if word != "" && !slices.ContainsFunc(borrowed, func(b string) bool { return strings.EqualFold(b, word) }) {
 					work = word
 					break
@@ -210,6 +212,42 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 		h.mu.Unlock()
 		log.Printf("signature: the session keeps none until its next call: %v", err)
 	}
+}
+
+// signedAs: the signature of a stored actor at the time of the act (0: now), nil for "".
+func signedAs(q *Request, actor string, at float64) (*contract.Signature, error) {
+	e := []contract.HistoryEntry{{Actor: &actor, At: at}}
+	err := resolveHistoryActors(q, e)
+	return e[0].Signature, err
+}
+
+// answererOf: the signature of who answered the question whose row names by; "" for nobody.
+func answererOf(q *Request, question, by string) (string, error) {
+	acts, err := outsideActs(q, nil, []string{question})
+	if err != nil {
+		return "", err
+	}
+	if name := deref(personOr(&by, acts, "question:"+question+" answered")); name != by {
+		return name, nil
+	}
+	s, err := signedAs(q, by, 0)
+	if err != nil || s == nil {
+		return "", err
+	}
+	return s.Text, nil
+}
+
+// accepterOf: who accepted the task, for a reply: the signature, or the address of a person who did it themselves. The
+// row keeps the login, which acts of an outside session share with its person; rights and counts read the row.
+func accepterOf(q *Request, task string, by *string, acts map[string]string) (*string, error) {
+	if name := personOr(by, acts, "task:"+task+" completed"); name != by {
+		return name, nil
+	}
+	s, err := signedAs(q, deref(by), 0)
+	if err != nil || s == nil || s.Work == "" { // only a person signs without a work part
+		return by, err
+	}
+	return &s.Text, nil
 }
 
 // signature: the one the session had at the time of the act (0: now). An act older than the session's first signature reads

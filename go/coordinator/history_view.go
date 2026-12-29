@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -164,6 +165,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if err := resolveHistoryRunTitles(q, out.Entries); err != nil {
 		return out, err
 	}
+	if err := resolveHistoryFailedCalls(q, out.Entries); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 
@@ -227,6 +231,28 @@ func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error 
 		}
 	}
 	return nil
+}
+
+// resolveHistoryFailedCalls gives a failed call of an outside agent its status and the code it asked for.
+func resolveHistoryFailedCalls(q *Request, entries []contract.HistoryEntry) error {
+	failed := map[string]contract.HistoryEntry{}
+	for _, e := range entries {
+		if e.Outcome == "failed" && jsonGiven(e.Detail["agentConnectionId"]) {
+			failed[strings.TrimPrefix(e.Subject, "execution:")] = e
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	rows, err := q.db().HistoryFailedCalls(q.ctx(), slices.Collect(maps.Keys(failed)))
+	for _, row := range rows {
+		for key, value := range map[string]string{"status": row.Status, "asked": row.Asked} {
+			if value != "" {
+				failed[row.ID].Detail[key] = jsonBytes(value)
+			}
+		}
+	}
+	return err
 }
 
 // resolveHistoryActors gives each entry the signature of who acted, in the caller's scope. The stored identity remains
@@ -302,7 +328,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			s = signatureOf("", firstString(signatureWord(botNames[id], 0), "Bot"), "")
 		} else if p := q.peopleSnapshot().person(actor); p != nil && p.machine() {
 			s = signatureOf("", "unnamed", "") // the act keeps no host
-		} else if actor == "fleet" || actor == "lab:gate" || strings.HasPrefix(actor, "system:") {
+		} else if actor == "lab:gate" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
 		} else if strings.Contains(actor, "@") {
 			s = signatureOf("", "", whomOf(q, actor, ""))

@@ -39,7 +39,7 @@ func hostFaultKind(problem string) string {
 		return ""
 	}
 	switch f.Cause {
-	case "host-checkout", "host-remote", "host-not-ready", "host-files":
+	case "host-checkout", "host-setting", "host-remote", "host-not-ready", "host-files":
 		return f.Cause
 	}
 	return ""

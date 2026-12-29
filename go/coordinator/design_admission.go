@@ -781,7 +781,8 @@ func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract
 		}
 	}
 	if unsealed != nil {
-		return unsealed.inputs(prefix), unsealedDesignNotice(row, unsealed), nil
+		chooser, err := answererOf(q, row.ID, deref(row.AnsweredBy))
+		return unsealed.inputs(prefix), unsealedDesignNotice(row, unsealed, chooser), err
 	}
 	inputs := []contract.InputArtifact{{ArtifactId: selected.SourceArtifactId, Path: prefix + "selected-source"}}
 	for i, c := range selected.Cases {

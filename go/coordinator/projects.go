@@ -280,7 +280,7 @@ func projectSettings(p any) (rawObject, []string, error) {
 			}
 			out[k] = v
 		case k == "agentSiteAccess":
-			if _, err := parseAgentSiteAccess(v, siteAccessRoles(recOf(in["roles"]))); err != nil {
+			if _, err := parseAgentSiteAccess(rawText(in["id"]), v, siteAccessRoles(recOf(in["roles"]))); err != nil {
 				return nil, nil, err
 			}
 			out[k] = v

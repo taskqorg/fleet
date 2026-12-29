@@ -426,6 +426,22 @@ func viewerWait(q *Request, detail string, row db.WorkStallsViewRow, start db.Ex
 	return short
 }
 
+// visibleHandoffStall: a Problem's text and data as this reader may see them. The reason of a hand-out stall quotes the
+// run's recorded wait, so a reader with a project scope gets it as short as that wait (viewerWait); the stored one stays.
+func visibleHandoffStall(q *Request, p db.Problem) (string, json.RawMessage) {
+	if p.Source != "task-recovery" || scopeOf(q.person) == nil || jsonPathString(p.Data, "stallKind") != handoffStall {
+		return p.Text, p.Data
+	}
+	reason := jsonPathString(p.Data, "reason")
+	data, err := openObject(p.Data)
+	if err != nil || reason == "" {
+		return p.Text, p.Data
+	}
+	short := viewerWait(q, reason, db.WorkStallsViewRow{HostID: "placed", WaitDetail: reason}, db.ExecutionUnhandedStartsRow{Status: "pending"}) + "."
+	data["reason"], data["rootReason"] = jsonBytes(short), jsonBytes(short)
+	return strings.ReplaceAll(p.Text, reason, short), jsonBytes(data)
+}
+
 // viewerRunWait: viewerWait for the detail that run id records.
 func viewerRunWait(q *Request, id, detail string) (string, error) {
 	if detail == "" || scopeOf(q.person) == nil {

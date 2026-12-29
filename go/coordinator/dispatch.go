@@ -1815,7 +1815,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			tools = slices.Concat(tools, e.hostTools)
 			missingTool := ""
 			for _, tool := range tools {
-				if tool == "browser" && browserToolAdvisory(design, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil, deref(projectID), siteTargetID) {
+				// Agent site access is advisory: a run that needs the browser is checked below (browserPlacementMissing).
+				if tool == "browser" && !design && ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil {
 					continue
 				}
 				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
@@ -4538,18 +4539,6 @@ func skipAvoidedBotHost(out []*candidate, host string) {
 			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
 		}
 	}
-}
-
-// browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.
-// A dev-next capture session names its target, so it is placed only where the browser tool exists:
-// a host whose browser cannot start (owner-mac) is skipped with "coding tool unavailable: browser".
-func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string) bool {
-	return !design && siteAccess && !captureSessionTarget(projectID, siteTargetID)
-}
-
-func captureSessionTarget(projectID, siteTargetID string) bool {
-	policy := contract.SiteScreenshotSettings(projectID)
-	return policy.Capture == "legacy" && siteTargetID == policy.Target
 }
 
 // browserProfileMissing: the project's execution settings do not give profileID the project-browser tool
