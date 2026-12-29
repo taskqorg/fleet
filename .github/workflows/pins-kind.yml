@@ -66,8 +66,8 @@ jobs:
           same=false
           if [ -n "$pr" ] && [ -n "$remote" ]; then
             git fetch origin "$remote"
-            # The dispatched ci runs the head's own ci.yml, so a head whose ci.yml lags main is rebuilt too.
-            git diff --quiet "$remote" -- $FILES && git diff --quiet "$remote" origin/main -- .github/workflows/ci.yml && git merge-base --is-ancestor "$remote^" origin/main && same=true
+            # A dispatched run uses the head's own workflow file, so a head whose file lags main is rebuilt too.
+            git diff --quiet "$remote" -- $FILES && git diff --quiet "$remote" origin/main -- .github/workflows/ci.yml $([ "$KIND" != tool ] || echo .github/workflows/managed-browser.yml) && git merge-base --is-ancestor "$remote^" origin/main && same=true
           fi
           if [ "$same" = true ]; then
             sha=$remote
@@ -207,6 +207,7 @@ jobs:
           if grep -q 'fleet-pins-qualification:offline-passed' body.md; then
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=qualify-offline -f target_url="$RUN" -f description='Qualified against the current pins'
             gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
+            [ "$KIND" != tool ] || gh workflow run managed-browser.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
           elif grep -q 'fleet-pins-qualification:no-runner' body.md; then
             # pending: the next daily run qualifies this head again (job propose).
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=qualify-offline -f target_url="$RUN" -f description="$(sed -n 's/^\*\*Offline qualification is \(not checked: [^.]*\)\..*/\1/p' body.md)"

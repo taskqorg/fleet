@@ -6,8 +6,26 @@ on:
       - config/tool-pins.json
       - deploy/infrastructure/fleet-browser-*
       - go/executor/project_browser*
+  # GitHub holds the run of a host tool proposal, because a workflow opened it: pins-kind.yml starts this one instead.
+  workflow_dispatch:
 permissions: {}
 jobs:
+  # A started run belongs to no pull request, so its result is posted on the commit, as ci does (job dispatched).
+  dispatched:
+    needs: fixture
+    if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'automation/tool-pins'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.fixture.result }}
+        run: |
+          state=failure; [ "$RESULT" = success ] && state=success
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$state" -f context=managed-browser \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Managed browser fixture $RESULT"
   fixture:
     name: Managed browser fixture
     runs-on: ubuntu-24.04
