@@ -554,6 +554,7 @@ func connReconcile(ctx context.Context, a *App) error {
 	connections, waiting := map[string]apiConnection{}, map[string]bool{}
 	reported, changed := map[string]int{}, false
 	observedKeys := make(map[string]bool, len(report.Keys))
+	silent, unread := map[string]bool{}, map[string]bool{}
 	// No GLOBAL: an item writes one key row under its row lock, as ingest does, and ConnRecorded reads the calls of a
 	// connection, which takes long.
 	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, nil,
@@ -601,6 +602,12 @@ func connReconcile(ctx context.Context, a *App) error {
 				}
 				rc.At, rc.Unknown = at, &unknown
 				k.Reconcile = &rc
+				reason, _, _ := strings.Cut(unknown, ":") // the rest of a network error stays on the key
+				if usageProviderSilent(reason) {
+					silent[k.ConnectionID+": "+reason] = true
+				} else {
+					unread[k.ConnectionID+": "+reason] = true
+				}
 			} else {
 				if k.UsageBaseline == nil {
 					k.UsageBaseline = &usageBaseline{Usage: usage, At: at}
@@ -631,10 +638,19 @@ func connReconcile(ctx context.Context, a *App) error {
 			return usageProblems(q, observedKeys)
 		})
 	}
-	if cursor.unavailable && coverageErr == nil {
-		coverageErr = errors.New("usage unavailable for one or more keys")
+	if len(silent) > 0 {
+		obs.From(ctx).Set("fleet.usage.no_answer", strings.Join(slices.Sorted(maps.Keys(silent)), "; "))
+	}
+	if len(unread) > 0 {
+		coverageErr = errors.Join(coverageErr, fmt.Errorf("usage unavailable: %s", strings.Join(slices.Sorted(maps.Keys(unread)), "; ")))
 	}
 	return errors.Join(reconcileErr, coverageErr)
+}
+
+// usageProviderSilent: the provider itself does not answer now. The key says so and the next pass reads again; no change
+// in Fleet helps, so it is no failure of the pass. A refused key or a changed reply stays one.
+func usageProviderSilent(reason string) bool {
+	return reason == "usage request timed out" || reason == "usage HTTP 429" || strings.HasPrefix(reason, "usage HTTP 5")
 }
 
 // keyCompare takes one reading of a key. A window runs to the first settled reading of a later UTC day. When a whole day has

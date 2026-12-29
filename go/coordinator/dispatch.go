@@ -675,7 +675,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		} else if intermittent[r.ID] && olderVersion(deref(o.Version), floor) {
 			k.updating[r.ID] = floor
 		}
-		if u := o.Update.executor(); u != nil {
+		if u := o.Update.executor(); u != nil && u.State == contract.UpdateStateOk {
 			at, err := time.Parse(time.RFC3339, u.At)
 			k.justUpdated[r.ID] = err == nil && time.Since(at) < browserCheckAfterUpdate
 		}

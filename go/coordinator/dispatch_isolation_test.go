@@ -416,6 +416,10 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	updated.State = contract.UpdateStateError // a failed update leaves the old executor, which has checked its browser
+	report("", "node")
+	step("the update failed", 0, "browser on "+host, "coding tool unavailable")
+	updated.State = contract.UpdateStateOk
 	updated.At = time.Now().Add(-browserCheckAfterUpdate).UTC().Format(time.RFC3339)
 	report("", "node")
 	step("the browser stays away after an update", 0, "browser on "+host, "coding tool unavailable")
