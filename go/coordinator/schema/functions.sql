@@ -412,6 +412,10 @@ BEGIN
    o := CASE r.state WHEN 'completed' THEN 'ok' WHEN 'failed' THEN 'failed' WHEN 'cancelled' THEN 'stopped' WHEN 'paused' THEN 'stopped' WHEN 'waiting' THEN 'waiting' WHEN 'in_progress' THEN 'running' ELSE 'info' END;
    det := jsonb_build_object('from', OLD.state);
   END IF;
+  -- The task forgets why it stood still when it moves on; the entry keeps it.
+  IF r.state IN ('paused', 'cancelled') THEN
+   det := coalesce(det, '{}') || jsonb_build_object('reason', coalesce(nullif(r.hold_reason, ''), 'no reason given'), 'held', r.pause_reason IS NOT DISTINCT FROM 'held');
+  END IF;
  ELSIF TG_TABLE_NAME = 'question' THEN
   -- Owner authority stays on the question. Work history is visible to the project.
   IF r.data ? 'deliveryAuthority' THEN RETURN NULL; END IF;

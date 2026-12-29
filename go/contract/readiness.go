@@ -56,27 +56,13 @@ const (
 
 // A failed read that no key of the host repairs starts with one of these codes.
 const (
-	GitReadRefused  = "git-read-refused"  // Fleet or GitHub refused it: every host gets the same answer
-	GitReadBlocked  = "git-read-blocked"  // something before Fleet, such as the sign-in of its public address, answered in its place
-	CheckoutSetting = "checkout-setting-" // then "<section>-<key>" of a Git setting that Fleet does not accept in a checkout
-	CheckoutLayout  = "checkout-layout"   // the checkout borrows the objects of another clone, keeps its refs as a reftable, has a link for its objects or refs, or names another repository
+	GitReadRefused = "git-read-refused" // Fleet or GitHub refused it: every host gets the same answer
+	GitReadBlocked = "git-read-blocked" // something before Fleet, such as the sign-in of its public address, answered in its place
+	CheckoutLayout = "checkout-layout"  // the checkout borrows the objects of another clone, keeps its refs as a reftable, has a link for its objects or refs, or names another repository
 )
 
-// CheckoutSettingStep says how to repair a CheckoutSetting or CheckoutLayout reason; "" for any other. It names no address: the full name
-// of a setting can hold a password.
-func CheckoutSettingStep(reason string) string {
-	code, _, _ := strings.Cut(reason, ":")
-	if code == CheckoutLayout {
-		return "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates), keeps its refs as a reftable, has a link in place of a folder of its objects or refs, or names another repository as its origin"
-	}
-	name, ok := strings.CutPrefix(code, CheckoutSetting)
-	section, key, named := strings.Cut(name, "-")
-	if !ok || !named {
-		return ""
-	}
-	return "Remove the Git setting " + section + "." + key + " from the project's checkout on the host. This command in the checkout shows its file: " +
-		"git config --show-origin --name-only --get-regexp '^" + section + `\.(.*\.)?` + key + "$' | cut -f1"
-}
+// CheckoutLayoutStep says how to repair a CheckoutLayout.
+const CheckoutLayoutStep = "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates), keeps its refs as a reftable, has a link in place of a folder of its objects or refs, or names another repository as its origin. When only the address of origin is wrong, correct it in the checkout or in the project's settings instead"
 
 // RouteTest: Repair asks for the one safe repair (prune) before the test.
 type RouteTest struct {

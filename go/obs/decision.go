@@ -27,10 +27,10 @@ const (
 	ReasonUnknown     DecisionReason = "unknown"
 
 	DecisionVersion     = 1
-	decisionPrefix      = "fleet.decision."
-	decisionVersionAttr = decisionPrefix + "version"
-	decisionOutcomeAttr = decisionPrefix + "outcome"
-	decisionReasonAttr  = decisionPrefix + "reason"
+	DecisionPrefix      = "fleet.decision."
+	decisionVersionAttr = DecisionPrefix + "version"
+	decisionOutcomeAttr = DecisionPrefix + "outcome"
+	decisionReasonAttr  = DecisionPrefix + "reason"
 )
 
 type Decision struct {

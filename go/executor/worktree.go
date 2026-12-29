@@ -323,25 +323,23 @@ func syncAllowed(dir string, roots, forbidden []string) string {
 // starts, so the coordinator requeues it, tries another host and tests the route (docs/designs/fleet-route-health.md).
 const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 
-// refusedRead: Fleet or GitHub refused the read, which every host meets.
-var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
+// refusedRead: GitHub refused the read, which every host meets.
+var refusedRead = regexp.MustCompile(`Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
 
-// checkoutSetting: one of these codes at the start of a reason, also of the reason that readinessFailure names after its check.
-var checkoutSetting = regexp.MustCompile(`(?:^|[:,] )(?:remote )?(` + contract.CheckoutLayout + "|" + contract.CheckoutSetting + `[a-z]+-[a-z0-9]+):`)
+// readCode: a code at the start of a reason, also of the reason that readinessFailure names after its check.
+var readCode = regexp.MustCompile(`(?:^|[:,] )(?:(?:remote|` + contract.RouteCheckFetch + `) )?(` + contract.GitReadRefused + "|" + contract.CheckoutLayout + `):`)
 
 // readCause puts the code of a failed read that no key of this host repairs in front of text; "" for any other failure.
 func readCause(text string) string {
-	code := ""
-	if m := checkoutSetting.FindStringSubmatch(text); m != nil {
+	code := contract.GitReadRefused
+	if !refusedRead.MatchString(text) {
+		m := readCode.FindStringSubmatch(text)
+		if m == nil {
+			return ""
+		}
 		code = m[1]
 	}
-	if refusedRead.MatchString(text) {
-		code = contract.GitReadRefused
-	}
-	switch {
-	case code == "":
-		return ""
-	case strings.HasPrefix(text, code):
+	if strings.HasPrefix(text, code+":") {
 		return text
 	}
 	return code + ": " + text
@@ -535,11 +533,14 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 			}
 		}
 	}
-	apart, err := gitFolderApart(folder)
+	apart, err := fetchTempDir()
 	if err != nil {
 		return err
 	}
 	defer removeTree(apart)
+	if err := gitFolderApart(apart, folder); err != nil {
+		return err
+	}
 	refs, sources, specs := make([]string, len(wants)), slices.Clone(wants), slices.Clone(wants)
 	for i, want := range wants {
 		if want != "HEAD" && !validForgeHex40(want) {
@@ -569,8 +570,8 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 	return nil
 }
 
-// fetchTempDir is a new folder in the install paths: the shells of runs do not write there, and the executor's start
-// clears what a crash left (cleanupAtStart).
+// fetchTempDir is a new folder in the install paths, for the executor's own process: the shells of runs do not write
+// there, and the executor's start clears what a crash left (cleanupAtStart).
 func fetchTempDir() (string, error) {
 	dir := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", "captures")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -579,27 +580,22 @@ func fetchTempDir() (string, error) {
 	return os.MkdirTemp(dir, "fetch-")
 }
 
-// gitFolderApart makes a temporary bare Git folder with links to the objects and the refs of the Git folder of a
-// checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
-func gitFolderApart(folder string) (string, error) {
+// gitFolderApart makes the empty folder apart a bare Git folder with links to the objects and the refs of the Git folder
+// of a checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
+func gitFolderApart(apart, folder string) error {
 	for i, name := range []string{"objects/info/alternates", "reftable", "objects", "objects/pack", "refs", "refs/remotes", "refs/remotes/origin"} {
 		if st, err := os.Lstat(filepath.Join(folder, name)); err == nil && (i < 2 || st.Mode()&os.ModeSymlink != 0) {
-			return "", errors.New(contract.CheckoutLayout + ": " + contract.CheckoutSettingStep(contract.CheckoutLayout))
+			return errors.New(contract.CheckoutLayout + ": " + contract.CheckoutLayoutStep)
 		}
 	}
-	apart, err := fetchTempDir()
+	out, err := hardenedGit("init", "--quiet", "--bare", "--template=", apart).CombinedOutput()
 	if err != nil {
-		return "", err
+		return errors.New("the temporary Git folder was not made: " + gitFailureReason(err, string(out)))
 	}
-	err = hardenedGit("init", "--quiet", "--bare", "--template=", apart).Run()
 	for _, shared := range []string{"objects", "refs", "packed-refs", "shallow"} {
 		err = errors.Join(err, os.RemoveAll(filepath.Join(apart, shared)), os.Symlink(filepath.Join(folder, shared), filepath.Join(apart, shared)))
 	}
-	if err != nil {
-		_ = removeTree(apart)
-		return "", err
-	}
-	return apart, nil
+	return err
 }
 
 // fetchIsolated fetches want into a repository that shares nothing with the checkout top, so its damaged refs and objects

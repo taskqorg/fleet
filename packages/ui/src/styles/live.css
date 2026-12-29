@@ -106,6 +106,7 @@
     justify-content: center;
   }
   .lr-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lr-whole .lr-main { white-space: normal; overflow-wrap: anywhere; }
   /* With work facts the title keeps at least 60% of the row; facts that do not fit beside it wrap under it, right-aligned (OR-60). */
   .lr-in:has(> .row-facts) > .lr-main { flex: 1 1 60%; }
   .lr-in > .row-facts { margin-left: auto; }

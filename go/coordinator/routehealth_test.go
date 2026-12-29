@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -23,8 +24,8 @@ func TestRouteState(t *testing.T) {
 			"preparation failed: readiness-check-failed: remote unreachable":                "host-remote",
 			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
 			"preparation failed: " + contract.GitReadRefused + ": HTTP 403":                 "",
-			"preparation failed: " + contract.CheckoutSetting + "http-proxy: Remove it":     "host-setting",
 			"preparation failed: " + contract.CheckoutLayout + ": Replace it":               "host-setting",
+			"preparation failed: checkout-setting-http-proxy: Remove it":                    "host-setting", // an older host
 			"preparation failed: git worktree add: no space left on device":                 "host-files",
 			"preparation failed: project-forge-unready":                                     "host-not-ready",
 			browserGrantRefusal: "host-not-ready", // requeued, no route failure
@@ -114,6 +115,10 @@ func TestRouteState(t *testing.T) {
 			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})); got.Test != c.want || got.Cause != c.cause {
 				t.Errorf("%s: %q for %q, want %q for %q", name, got.Test, got.Cause, c.want, c.cause)
 			}
+		}
+		blocked := contract.RouteFetchFailed + ": " + contract.GitReadBlocked + ": invented"
+		if got := routeCheckLine(contract.ReadinessCheck{Check: contract.RouteCheckFetch, Reason: &blocked}); !strings.Contains(got, "before Fleet") {
+			t.Errorf("a blocked read: %q", got)
 		}
 	})
 

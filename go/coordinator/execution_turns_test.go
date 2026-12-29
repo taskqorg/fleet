@@ -2716,6 +2716,36 @@ func TestSQLRules(t *testing.T) {
 			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
 				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
 			}
+			// History keeps who stopped it and why after the task has moved on; the gate is no reason to cancel.
+			end, given := "task_cancel", firstString(jsonPathString(jsonBytes(c.body), "reason"), jsonPathString(jsonBytes(c.body), "holdReason"))
+			if c.op == "task_update" {
+				end = c.op
+			}
+			want := map[string]string{"paused": firstString(given, "no reason given"), "cancelled": firstString(given, "no reason given")}
+			body := doc{"taskId": made["id"], "action": "cancel", "reason": given}
+			if given == "fplan" {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 400 {
+					t.Errorf("a cancel took the gate: %d %v", code, reply)
+				}
+				body["reason"], want["cancelled"] = "", "no reason given"
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 200 {
+				t.Errorf("cancel after %v: %d %v", c.body, code, reply)
+			}
+			var history contract.HistoryViewReply
+			_, entries := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": made["id"], "kinds": []string{"task"}}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(entries), &history); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range history.Entries {
+				if reason, ok := want[entry.Verb]; ok && jsonPathString(jsonBytes(entry.Detail), "reason") == reason && entry.Signature != nil && entry.Signature.Whom != "" &&
+					string(entry.Detail["held"]) == strconv.FormatBool(entry.Verb == "paused" && c.op == "task_hold") {
+					delete(want, entry.Verb)
+				}
+			}
+			if len(want) > 0 {
+				t.Errorf("History after %v lacks %v: %s", c.body, want, jsonBytes(entries))
+			}
 		}
 		architect := Person{Email: "architect@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		withoutGrant := architect
@@ -2813,6 +2843,8 @@ func TestSQLRules(t *testing.T) {
 		retain(installed)
 		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
 		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		nextRelease := installed
+		nextRelease.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.114"}}
 		hour := now.Truncate(time.Hour).Add(2 * time.Hour) // the next full hour can be within the five minutes that skip a look
 		for _, look := range []struct {
 			name string
@@ -2822,8 +2854,9 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"first of the hour", installed, hour, true},
 			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
-			{"rolled back", rolledBack, hour.Add(12 * time.Minute), true},
-			{"installed again", installed, hour.Add(18 * time.Minute), true},
+			{"the hosts run the next release", nextRelease, hour.Add(12 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(18 * time.Minute), true},
+			{"installed again", installed, hour.Add(24 * time.Minute), true},
 			{"the next hour", installed, hour.Add(time.Hour), true},
 		} {
 			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
@@ -7548,7 +7581,7 @@ func TestSQLRules(t *testing.T) {
 		settle()
 		beforeDone = func(string) {}
 		check("a task linked just before State Done", 2, false, 1, clean)
-		write(func(q *Request) error { return cancelTask(q, "late-task") })
+		write(func(q *Request) error { return cancelTask(q, "late-task", "") })
 		reconcile()
 		check("the last open task cancelled", 2, false, 1, clean)
 
@@ -7638,7 +7671,7 @@ func TestSQLRules(t *testing.T) {
 		if open, _, _ := problems(); open != 1 {
 			t.Errorf("%d open Problems, want one for the issue closed after its link", open)
 		}
-		write(func(q *Request) error { return cancelTask(q, ended) })
+		write(func(q *Request) error { return cancelTask(q, ended, "") })
 		reconcile()
 		if open, _, _ := problems(); open != 0 {
 			t.Error("the Problem stays open after its task ended")
@@ -8667,8 +8700,12 @@ func TestSQLRules(t *testing.T) {
 			t.Helper()
 			for _, h := range hours {
 				usage = fmt.Sprintf(`{"at":%d,"keys":[{"key":"usedkey",%s},{"key":"leftkey",%s,"cycle":%s}]}`, day.Add(time.Duration(h)*time.Hour).UnixMilli(), used, left, cycle)
-				if err := connReconcile(e.ctx, e.app); (err != nil) != strings.Contains(used, "unknown") {
-					t.Fatalf("%s: %v", what, err)
+				failure := "<nil>"
+				if strings.Contains(used, "HTTP 401") {
+					failure = "usage unavailable: used: usage HTTP 401"
+				}
+				if err := connReconcile(e.ctx, e.app); fmt.Sprint(err) != failure {
+					t.Fatalf("%s: %v, want %s", what, err, failure)
 				}
 			}
 			var got string
@@ -8690,6 +8727,7 @@ func TestSQLRules(t *testing.T) {
 		const outside = "3 credits used outside Fleet or not counted (provider 4, Fleet 1,|7 credits used outside Fleet, expired or not counted (provider 7, Fleet 0,"
 		readings("use outside Fleet", `"usage":19`, `"usage":73`, "1", outside, 49, 50)
 		readings("a silent provider", `"unknown":"usage HTTP 500"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
+		readings("a refused key", `"unknown":"usage HTTP 401"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
 		readings("a reset and added money", `"usage":2`, `"usage":180`, "1", outside, 52, 53)
 		spendAt(54, "used", "web_extract", "", 1)
 		spendAt(54, "left", "image_to_3d", "", 20)
@@ -9195,7 +9233,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		if err := q.db().ProblemQuietWake(q.ctx(), []string{read.Problem.Id}); err != nil {
 			return err
 		}
-		return cancelTask(q, cancelled)
+		return cancelTask(q, cancelled, "")
 	})
 	wake("blocker:"+cancelled, completion.Add(-time.Minute))
 	wake("task:"+task, completion.Add(-time.Minute))
