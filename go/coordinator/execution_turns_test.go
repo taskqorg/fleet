@@ -4481,6 +4481,7 @@ func TestSQLRules(t *testing.T) {
 			refused("mark_ready", task, nil)
 			// Fleet's own repository goes through its App, which derives the run from the branch when the command names none:
 			// that request is still the person's. The project "fleet" and its host exist only in this transaction.
+			// A failed task's settled conversation is archived, which the App refuses earlier; here it is still open.
 			undo := errors.New("undo")
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 				const app = projectpublisher.Executor
@@ -4490,7 +4491,7 @@ func TestSQLRules(t *testing.T) {
 						jsonb_set(replace(replace(content,'` + repo + `','` + projectpublisher.Repo + `'),'"` + project + `"','"fleet"')::jsonb,'{settings,integration,autoMerge}','true')::text))).*
 						FROM definition_revision r WHERE kind='project' AND id='` + project + `'`,
 					`INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('` + app + `',now(),'{"capabilities":["` + projectpublisher.Capability + `"]}')`,
-					`UPDATE session SET project_id='fleet' WHERE id='` + sid + `'`,
+					`UPDATE session SET project_id='fleet',archived_at=NULL WHERE id='` + sid + `'`,
 					`UPDATE execution SET project_id='fleet',host_id='ended-host' WHERE id='` + run + `'`,
 				} {
 					if err := exec(q, sql); err != nil {
