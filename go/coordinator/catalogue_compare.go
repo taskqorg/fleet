@@ -297,4 +297,7 @@ func evidenceFigures(e *contract.MethodEvidence, trials []scoredTrial, costs map
 		e.WallMsMedian = ptr(int64(durations[(len(durations)-1)/2]))
 	}
 	e.Cost = divideSpend(total, e.Trials)
+	if e.Cost != nil && e.PricedTrials < e.Trials {
+		e.CostAtLeast = ptr(true)
+	}
 }
