@@ -871,8 +871,8 @@ func hubTask(q *Request, args json.RawMessage) (db.Task, error) {
 // hubElsewhere names the project of a Problem or task that the call sought in another project, when the person may read
 // that project on the Hub. For any other record the refusal stays as it is, so it tells nobody that the record exists.
 func (a *App) hubElsewhere(ctx context.Context, p *Person, tool string, args json.RawMessage, refusal error) error {
-	if refusal == nil {
-		return nil
+	if refusal == nil || tool == hubPipelineRun { // the advice to ask again there would charge the other project
+		return refusal
 	}
 	if code, _, _ := errorAnswer(refusal); code != http.StatusNotFound {
 		return refusal
@@ -1667,6 +1667,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	}, error)
 	var taskCode *string
 	var observation *captureReadback
+	var protected bool
 	readReq := &Request{
 		app:        a,
 		r:          r.WithContext(ctx),
@@ -1695,7 +1696,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		if deref(x.ProjectID) != pid {
 			return fail(404, "Unknown artifact")
 		}
-		protected := fleetScreenshot(txCtx, a, x)
+		protected = fleetScreenshot(txCtx, a, x)
 		if protected && !fleetScreenshotReader(auth.person) {
 			return fail(404, "Unknown artifact")
 		}
@@ -1742,13 +1743,16 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	if err != nil {
 		return hubToolOutcome{projectID: &pid}, err
 	}
-	if open == nil {
+	asLink := func() (hubToolOutcome, error) {
 		link := a.hubFileLink(ctx, auth, pid, art)
 		link.CaptureObservation = observation
 		if preview != nil {
 			link.Thumbnail = ptr(a.hubFileLink(ctx, auth, pid, preview))
 		}
 		return hubToolOutcome{projectID: &pid, result: link}, nil
+	}
+	if open == nil {
+		return asLink()
 	}
 	body, err := open()
 	if err != nil {
@@ -1772,6 +1776,8 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	if hubArtifactIsText(art.MediaType, data) {
 		encoding = "utf-8"
 		content = string(data)
+	} else if !protected { // called text, and its bytes are none
+		return asLink()
 	}
 	return hubToolOutcome{
 		projectID:  &pid,

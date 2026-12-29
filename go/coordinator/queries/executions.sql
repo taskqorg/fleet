@@ -494,6 +494,7 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM (
     -- Each branch uses its own index; one condition with OR reads the whole table.
     SELECT x.* FROM artifact x WHERE x.task_id = @task_id::text
+      AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.id = x.execution_id AND r.task_id IS NULL)
     UNION ALL
     SELECT x.* FROM execution e JOIN artifact x ON x.execution_id = e.id WHERE e.task_id = @task_id::text AND x.task_id IS NULL
   ) a
