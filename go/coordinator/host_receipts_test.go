@@ -339,6 +339,7 @@ func TestHostReceiptsUnderLocks(t *testing.T) {
 		{"site pass", sitePassKeepsTheKey},
 		{"Fleet browser capture grant", fleetBrowserCaptureGrant},
 		{"MCP GET latency", mcpGetLatency},
+		{"CI test report shapes", checkDeliveryTestReport},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
 	}
