@@ -1737,10 +1737,11 @@ func (v *LabTrialRecord) Validate() error {
 }
 
 type LabTrialSpend struct {
-	Basis   *string  `json:"basis,omitempty"`
-	Calls   *float64 `json:"calls,omitempty"`
-	Credits *float64 `json:"credits,omitempty"`
-	Tokens  *int64   `json:"tokens,omitempty"`
+	Basis      *string  `json:"basis,omitempty"`
+	Calls      *float64 `json:"calls,omitempty"`
+	Credits    *float64 `json:"credits,omitempty"`
+	PaidTokens *int64   `json:"paidTokens,omitempty"`
+	Tokens     *int64   `json:"tokens,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }

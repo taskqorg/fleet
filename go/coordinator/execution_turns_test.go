@@ -6433,6 +6433,24 @@ func TestSQLRules(t *testing.T) {
 		if got := projectCost(ids[1]) + " " + projectCost(ids[len(ids)-1]); got != "1.4 4" {
 			t.Errorf("the project's prepared costs are %s, want 1.4 4", got)
 		}
+		// Tokens paid per use stand beside a run's, never added to them; alone they are the summary's tokens.
+		paid := newID()
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,started_at) VALUES($1,'tool_run','succeeded',$2,now())", paid, project)
+		lifecycleSQL(t, e, "INSERT INTO execution_totals(execution_id,project_id,model,tokens_input,tokens_output,billing_basis) VALUES($1,$2,'gpt-5.4-nano',30,12,'metered')", paid, project)
+		for want, leaves := range map[string][]string{"200000 42": {ids[3], paid}, "42 0": {paid}} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				sums, err := summarizeResourceQuery(q, slices.Repeat([]string{"x"}, len(leaves)), slices.Repeat([]string{"x"}, len(leaves)), leaves)
+				s := sums["x\x00x"]
+				if got := fmt.Sprintf("%d %d", valueOr(s.Tokens.Total), valueOr(valueOr(s.PaidTokens).Total)); got != want {
+					t.Errorf("tokens and paid tokens are %s, want %s", got, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id=$1", paid)
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", paid)
 		// Analytics takes a run's provider from its connection, else from its account's record, whether or not it also prices the runs.
 		lifecycleSQL(t, e, "INSERT INTO api_connection(id,name,provider,payload) VALUES('connection:invented-api','invented-api','invented-provider','{}')")
 		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"connection":"invented-api"}' WHERE id=$1`, ids[0])

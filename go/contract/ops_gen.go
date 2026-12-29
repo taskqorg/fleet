@@ -708,6 +708,7 @@ type ResourceSummary struct {
 	Credits         *float64          `json:"credits,omitempty"`
 	Durations       DurationBreakdown `json:"durations"`
 	Executions      int64             `json:"executions"`
+	PaidTokens      *TokenBreakdown   `json:"paidTokens,omitempty"`
 	PeakMemoryBytes MeasuredInt       `json:"peakMemoryBytes"`
 	Tokens          TokenBreakdown    `json:"tokens"`
 	Tools           ToolUsageSummary  `json:"tools"`
@@ -725,6 +726,11 @@ func (v *ResourceSummary) Validate() error {
 	}
 	if err := Check(&v.Durations, "durations"); err != nil {
 		return err
+	}
+	if v.PaidTokens != nil {
+		if err := Check(v.PaidTokens, "paidTokens"); err != nil {
+			return err
+		}
 	}
 	if err := Check(&v.PeakMemoryBytes, "peakMemoryBytes"); err != nil {
 		return err

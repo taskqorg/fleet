@@ -1246,7 +1246,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
                             <Num m={{ value: t().durationMs == null ? null : t().durationMs! / 1000, basis: t().durationMs == null ? 'unavailable' : 'measured', reason: t().state }} kind="duration" />
                             <Num m={{ value: t().spend.credits ?? null, basis: 'measured', partial: t().spend.basis === 'partial' ? 'some calls without usage' : undefined }} kind="count" />
                             <Show when={t().spend.tokens != null && (t().spend.tokens! > 0 || t().state !== 'preparing')}>
-                              <span class="muted" data-tip={`Tokens: ${t().spend.tokens!.toLocaleString('en')}`}><Num m={{ value: t().spend.tokens!, basis: 'measured', partial: t().spend.basis === 'partial' ? 'some calls without usage' : undefined }} kind="count" /> tok</span>
+                              <span class="muted" data-tip={`Tokens: ${t().spend.tokens!.toLocaleString('en')}${t().spend.paidTokens ? `, and ${t().spend.paidTokens!.toLocaleString('en')} paid per use` : ''}`}><Num m={{ value: t().spend.tokens!, basis: 'measured', partial: t().spend.basis === 'partial' ? 'some calls without usage' : undefined }} kind="count" /> tok</span>
                             </Show>
                             <For each={t().cost ?? []}>{costItem => <Num m={{ value: costItem.value, basis: costBasisOf(costItem.basis), currency: costItem.currency ?? undefined, reason: costItem.value === null ? costItem.reason : `${costItem.basis} · ${costItem.prices?.length ?? 0} price${costItem.prices?.length === 1 ? '' : 's'}` }} kind="money" />}</For>
                             <For each={t().scores.filter(s => s.trialIds?.length === 1)}>{s => s.form === 'typed'

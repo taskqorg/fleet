@@ -558,6 +558,7 @@ type resourceLeafRow struct {
 	StartedMs             *int64                 `json:"started_ms"`
 	EndedMs               *int64                 `json:"ended_ms"`
 	HasTotals             bool                   `json:"has_totals"`
+	BillingBasis          *string                `json:"billing_basis"`
 	TokensInput           *int64                 `json:"tokens_input"`
 	TokensInputBasis      contract.ResourceBasis `json:"tokens_input_basis"`
 	TokensOutput          *int64                 `json:"tokens_output"`
@@ -708,6 +709,49 @@ func mergeCostFigures(leaves []resourceLeafRow) []contract.CostFigure {
 	return out
 }
 
+// tokenSums adds the tokens of runs and calls of one kind of payment.
+type tokenSums struct {
+	input, output, cacheRead, cacheWrite, reasoning *int64
+	inputs, outputs, expected                       int
+	bases                                           []contract.ResourceBasis
+}
+
+func (s *tokenSums) add(l resourceLeafRow) {
+	s.expected++
+	for _, c := range []struct {
+		sum   **int64
+		n     *int64
+		basis contract.ResourceBasis
+	}{{&s.input, l.TokensInput, l.TokensInputBasis}, {&s.output, l.TokensOutput, l.TokensOutputBasis},
+		{&s.cacheRead, l.TokensCacheRead, l.TokensCacheReadBasis}, {&s.cacheWrite, l.TokensCacheWrite, l.TokensCacheWriteBasis}} {
+		if c.n != nil {
+			*c.sum = ptr(int64OrZero(*c.sum) + *c.n)
+			s.bases = append(s.bases, c.basis)
+		}
+	}
+	if l.TokensInput != nil {
+		s.inputs++
+	}
+	if l.TokensOutput != nil {
+		s.outputs++
+	}
+	if l.TokensReasoning != nil {
+		s.reasoning = ptr(int64OrZero(s.reasoning) + *l.TokensReasoning)
+	}
+}
+
+func (s *tokenSums) breakdown() contract.TokenBreakdown {
+	out := contract.TokenBreakdown{Input: s.input, Output: s.output, CacheRead: s.cacheRead, CacheWrite: s.cacheWrite, Reasoning: s.reasoning,
+		Basis: contract.ResourceBasisUnavailable}
+	if len(s.bases) > 0 {
+		out.Total = ptr(int64OrZero(s.input) + int64OrZero(s.output) + int64OrZero(s.cacheRead) + int64OrZero(s.cacheWrite))
+	}
+	if s.expected > 0 && s.inputs == s.expected && s.outputs == s.expected {
+		out.Basis = weakestBasis(s.bases...)
+	}
+	return out
+}
+
 func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary {
 	if len(leaves) == 0 {
 		return emptyResourceSummary()
@@ -716,10 +760,9 @@ func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary 
 	out.Executions = int64(len(leaves))
 
 	// Tokens (agent_run / child_agent rows determine token basis so gateway tool_runs don't downgrade).
-	var inSum, outSum, crSum, cwSum, reasoningSum, apiSum int64
-	var reasoningHave, apiHave int64
-	var inHave, outHave, crHave, cwHave, tokExpected int64
-	var tokBases []contract.ResourceBasis
+	// Tokens paid per use stand apart: they are never added to a subscription's.
+	var tokens, paidTokens tokenSums
+	var apiSum, apiHave int64
 
 	// Durations & compute.
 	var wallSum, activeSum, cpuSum int64
@@ -755,32 +798,12 @@ func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary 
 
 		isTokActor := l.Kind == "agent_run" || l.Kind == "child_agent" || l.TokensInput != nil || l.TokensOutput != nil
 		if isTokActor {
-			tokExpected++
-			if l.TokensInput != nil {
-				inSum += *l.TokensInput
-				inHave++
-				tokBases = append(tokBases, l.TokensInputBasis)
+			// A run that never started has no tokens of either kind: it stays a gap in the first group.
+			if deref(l.BillingBasis) == "metered" && (l.Kind == "tool_run" || l.TokensInput != nil || l.TokensOutput != nil) {
+				paidTokens.add(l)
+			} else {
+				tokens.add(l)
 			}
-			if l.TokensOutput != nil {
-				outSum += *l.TokensOutput
-				outHave++
-				tokBases = append(tokBases, l.TokensOutputBasis)
-			}
-			if l.TokensCacheRead != nil {
-				crSum += *l.TokensCacheRead
-				crHave++
-				tokBases = append(tokBases, l.TokensCacheReadBasis)
-			}
-			if l.TokensCacheWrite != nil {
-				cwSum += *l.TokensCacheWrite
-				cwHave++
-				tokBases = append(tokBases, l.TokensCacheWriteBasis)
-			}
-		}
-
-		if l.TokensReasoning != nil {
-			reasoningSum += *l.TokensReasoning
-			reasoningHave++
 		}
 		if l.ApiMs != nil {
 			apiSum += *l.ApiMs
@@ -889,30 +912,11 @@ func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary 
 	}
 
 	// Token breakdown.
-	if tokExpected > 0 && (inHave > 0 || outHave > 0 || crHave > 0 || cwHave > 0) {
-		if inHave > 0 {
-			out.Tokens.Input = &inSum
-		}
-		if outHave > 0 {
-			out.Tokens.Output = &outSum
-		}
-		if crHave > 0 {
-			out.Tokens.CacheRead = &crSum
-		}
-		if cwHave > 0 {
-			out.Tokens.CacheWrite = &cwSum
-		}
-		totalTok := inSum + outSum + crSum + cwSum
-		out.Tokens.Total = &totalTok
-		if inHave < tokExpected || outHave < tokExpected {
-			out.Tokens.Basis = contract.ResourceBasisUnavailable
-		} else {
-			out.Tokens.Basis = weakestBasis(tokBases...)
-		}
-	}
-
-	if reasoningHave > 0 {
-		out.Tokens.Reasoning = &reasoningSum
+	out.Tokens = tokens.breakdown()
+	if paid := paidTokens.breakdown(); paidTokens.expected > 0 && tokens.expected == 0 {
+		out.Tokens = paid
+	} else if paid.Total != nil {
+		out.PaidTokens = &paid
 	}
 	if apiHave > 0 {
 		out.Durations.ApiMs = &apiSum
@@ -1547,7 +1551,7 @@ func costUsdAndUnpriced(cost []contract.CostFigure) (contract.SpendMoney, int64)
 	return usd, unpriced
 }
 
-func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []contract.SpendRow {
+func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsSubscription float64) []contract.SpendRow {
 	out := make([]contract.SpendRow, 0, len(buckets))
 	for key, a := range buckets {
 		cost := a.costFigures()
@@ -1565,9 +1569,9 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 		if key == spendCoordinatorKey {
 			sr.Label = "Coordinator"
 		}
-		// share is a ratio of list-priced usage, not a money figure.
-		if all := usd.BilledUsd + usd.SubscriptionUsd; totalsUsd > 0 && all > 0 {
-			s := all / totalsUsd
+		// share divides subscription value only: a paid figure is never added to it.
+		if totalsSubscription > 0 && usd.SubscriptionUsd > 0 {
+			s := usd.SubscriptionUsd / totalsSubscription
 			sr.Share = &s
 		}
 		out = append(out, sr)
@@ -1779,18 +1783,17 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 
 	totalCost := totalAcc.costFigures()
 	total, _ := costUsdAndUnpriced(totalCost)
-	totalUsd := total.BilledUsd + total.SubscriptionUsd // denominator of the coverage and row shares only
 	if overview != nil {
 		coverage := contract.SpendCoverage{Unpriced: append([]contract.SpendUnpricedModel{}, details.CoverageModels...)}
-		if totalUsd > 0 {
+		if total.SubscriptionUsd > 0 {
 			var unknownCategory float64
 			for _, profile := range details.CoverageProfiles {
 				if catByProfile[profile.Profile] == "" {
 					unknownCategory += profile.USD
 				}
 			}
-			coverage.UnknownBot = ptr(100 * details.UnknownBotUSD / totalUsd)
-			coverage.UnknownCategory = ptr(100 * unknownCategory / totalUsd)
+			coverage.UnknownBot = ptr(100 * details.UnknownBotUSD / total.SubscriptionUsd)
+			coverage.UnknownCategory = ptr(100 * unknownCategory / total.SubscriptionUsd)
 		}
 		overview.Coverage = &coverage
 		overview.QuotaAccounts, err = spendQuotaAccounts(q)
@@ -1907,7 +1910,7 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 		}
 	}
 
-	rows := spendRowsFromAcc(byDim, totalUsd)
+	rows := spendRowsFromAcc(byDim, total.SubscriptionUsd)
 	if r.By == contract.SpendGroupByDay {
 		// One row per UTC day with spend, oldest first (a sparkline reads them in order; days without runs are absent).
 		sort.SliceStable(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
@@ -1959,7 +1962,7 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 		By:        r.By,
 		Totals:    totals,
 		Rows:      rows,
-		ByPurpose: spendRowsFromAcc(byPurposeAcc, totalUsd),
+		ByPurpose: spendRowsFromAcc(byPurposeAcc, total.SubscriptionUsd),
 		Bought:    bought,
 		Hidden:    hiddenCnt,
 		Unknown:   unknownCnt,
