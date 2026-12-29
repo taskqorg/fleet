@@ -108,6 +108,7 @@ type workReportIn struct {
 	queue                        []db.WorkReportQueueWaitRow
 	questions                    []db.WorkReportQuestionsRow
 	flow                         db.WorkReportTaskFlowRow
+	reliability                  db.WorkReportReliabilityRow
 	completed, previousCompleted int64
 	delivered                    map[string]spendTaskOutcome
 	delivery                     bool                     // the caller may read the delivery history
@@ -193,6 +194,9 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		return out, err
 	}
 	if in.flow, err = d.WorkReportTaskFlow(ctx, db.WorkReportTaskFlowParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
+		return out, err
+	}
+	if in.reliability, err = d.WorkReportReliability(ctx, db.WorkReportReliabilityParams{WinFrom: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
 	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}, nil, true)
@@ -719,7 +723,15 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	// Unit economics and delivery.
 	unit := contract.WorkReportUnit{CompletedTasks: in.completed, PreviousCompletedTasks: in.previousCompleted, ByTaskState: byState.rows(),
 		PrCost: []contract.WorkReportPrCost{}, OpenedTasks: in.flow.Opened, ClosedTasks: in.flow.Closed, OpenTasks: in.flow.OpenAtEnd,
-		PreviousOpenedTasks: in.flow.PreviousOpened, PreviousClosedTasks: in.flow.PreviousClosed, ReviewedTasks: in.flow.Reviewed, ReviewRounds: in.flow.Rounds}
+		PreviousOpenedTasks: in.flow.PreviousOpened, PreviousClosedTasks: in.flow.PreviousClosed, ReviewedTasks: in.flow.Reviewed, ReviewRounds: in.flow.Rounds,
+		LostRuns: in.reliability.Lost, ResumedRuns: in.reliability.Resumed, ResumedByPerson: in.reliability.ResumedByPerson,
+		StoppedMinutes: int64(math.Round(in.reliability.StoppedMinutes))}
+	if in.reliability.Resumed > 0 {
+		unit.UnownedP50Ms, unit.UnownedP95Ms = ptr(int64(in.reliability.P50Ms)), ptr(int64(in.reliability.P95Ms))
+	}
+	if in.reliability.StoppedReason != "" {
+		unit.StoppedReason = &in.reliability.StoppedReason
+	}
 	if in.flow.Reviewed > 0 {
 		unit.ReviewRoundsPerTask = ptr(math.Round(float64(in.flow.Rounds)/float64(in.flow.Reviewed)*10) / 10)
 	}

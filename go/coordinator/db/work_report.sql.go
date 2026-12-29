@@ -338,6 +338,80 @@ func (q *Queries) WorkReportQueueWait(ctx context.Context, arg WorkReportQueueWa
 	return items, nil
 }
 
+const workReportReliability = `-- name: WorkReportReliability :one
+WITH lost AS MATERIALIZED (
+  SELECT e.id, e.task_id, e.ended_at FROM execution e
+  WHERE e.kind = 'agent_run' AND e.problem = 'unknown:abandoned' AND e.task_id IS NOT NULL AND e.tombstoned_at IS NULL
+    AND e.ended_at >= $1::pg_catalog.timestamptz AND e.ended_at < $2::pg_catalog.timestamptz
+    AND ($3::text IS NULL OR e.project_id = $3::text)
+), resumed AS MATERIALIZED (
+  SELECT extract(epoch FROM n.started_at - l.ended_at) * 1000 AS ms,
+    EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id = n.session_id AND m.execution_id = n.id AND m.source IS NULL AND m.sent_by LIKE '%@%') AS by_person
+  FROM lost l CROSS JOIN LATERAL (SELECT x.id, x.session_id, x.started_at FROM execution x
+    WHERE x.task_id = l.task_id AND x.kind = 'agent_run' AND x.started_at > l.ended_at ORDER BY x.started_at LIMIT 1) n
+), decisions AS MATERIALIZED (
+  SELECT r.id, r.execution_id, r.at, r.winner IS NULL AS refused, lead(r.at) OVER (PARTITION BY r.execution_id ORDER BY r.id) AS next_at
+  FROM route_decision r
+  WHERE r.at >= $1::pg_catalog.timestamptz - interval '7 days' AND r.at < $2::pg_catalog.timestamptz
+    AND ($3::text IS NULL OR r.project_id = $3::text)
+), ended AS MATERIALIZED (
+  SELECT d.id, d.at, coalesce(d.next_at, e.started_at, e.ended_at, CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.updated_at END, now()) AS until
+  FROM decisions d JOIN execution e ON e.id = d.execution_id
+  WHERE d.refused AND (d.next_at IS NULL OR d.next_at > $1::pg_catalog.timestamptz)
+), waits AS MATERIALIZED (
+  SELECT id, greatest(at, $1::pg_catalog.timestamptz) AS since, least(until, $2::pg_catalog.timestamptz) AS until
+  FROM ended WHERE until > greatest(at, $1::pg_catalog.timestamptz)
+), reasons AS (
+  SELECT c.cause, (array_agg(c.skipped ORDER BY w.id DESC))[1] AS skipped, sum(w.until - w.since) AS total
+  FROM waits w JOIN route_decision r ON r.id = w.id
+  CROSS JOIN LATERAL (SELECT DISTINCT ON (x->>'cause') x->>'cause' AS cause, x->>'skipped' AS skipped
+    FROM jsonb_array_elements(r.candidates) x WHERE x->>'cause' IS NOT NULL) c
+  GROUP BY c.cause
+)
+SELECT (SELECT count(*) FROM lost)::bigint AS lost, count(*)::bigint AS resumed, count(*) FILTER (WHERE by_person)::bigint AS resumed_by_person,
+  coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY ms), 0)::float8 AS p50_ms, coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY ms), 0)::float8 AS p95_ms,
+  (SELECT coalesce(sum(greatest(extract(epoch FROM w.until - greatest(w.since, w.before)), 0)), 0) / 60
+   FROM (SELECT since, until, max(until) OVER (ORDER BY since, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before FROM waits) w)::float8 AS stopped_minutes,
+  coalesce((SELECT skipped FROM reasons ORDER BY total DESC, cause LIMIT 1), '')::text AS stopped_reason
+FROM resumed
+`
+
+type WorkReportReliabilityParams struct {
+	WinFrom   time.Time
+	WinTo     time.Time
+	ProjectID *string
+}
+
+type WorkReportReliabilityRow struct {
+	Lost            int64
+	Resumed         int64
+	ResumedByPerson int64
+	P50Ms           float64
+	P95Ms           float64
+	StoppedMinutes  float64
+	StoppedReason   string
+}
+
+// lost: the agent runs of tasks that Fleet lost in [win_from, win_to); resumed: those with a later run of the same task, and
+// the time until it started. stopped_minutes: the minutes in which at least one run waited because no host admitted it, from
+// a decision without a winner to the next decision, the start or the end of the run; overlapping waits count once (each adds
+// what lies after the waits that began before it). stopped_reason: the latest text of the cause with the most waiting time.
+// A wait whose last decision is over 7 days older than the window is not found. Materialized steps go by key (S2a).
+func (q *Queries) WorkReportReliability(ctx context.Context, arg WorkReportReliabilityParams) (WorkReportReliabilityRow, error) {
+	row := q.db.QueryRow(ctx, workReportReliability, arg.WinFrom, arg.WinTo, arg.ProjectID)
+	var i WorkReportReliabilityRow
+	err := row.Scan(
+		&i.Lost,
+		&i.Resumed,
+		&i.ResumedByPerson,
+		&i.P50Ms,
+		&i.P95Ms,
+		&i.StoppedMinutes,
+		&i.StoppedReason,
+	)
+	return i, err
+}
+
 const workReportRuns = `-- name: WorkReportRuns :many
 
 SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem,

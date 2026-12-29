@@ -2295,6 +2295,7 @@ type WorkReportUnit struct {
 	ClosedTasks            int64              `json:"closedTasks"`
 	CompletedTasks         int64              `json:"completedTasks"`
 	CostPerCompletedTask   *SpendMoney        `json:"costPerCompletedTask,omitempty"`
+	LostRuns               int64              `json:"lostRuns"`
 	MergedPrs              int64              `json:"mergedPrs"`
 	OpenTasks              int64              `json:"openTasks"`
 	OpenedTasks            int64              `json:"openedTasks"`
@@ -2303,9 +2304,15 @@ type WorkReportUnit struct {
 	PreviousCompletedTasks int64              `json:"previousCompletedTasks"`
 	PreviousMergedPrs      int64              `json:"previousMergedPrs"`
 	PreviousOpenedTasks    int64              `json:"previousOpenedTasks"`
+	ResumedByPerson        int64              `json:"resumedByPerson"`
+	ResumedRuns            int64              `json:"resumedRuns"`
 	ReviewRounds           int64              `json:"reviewRounds"`
 	ReviewRoundsPerTask    *float64           `json:"reviewRoundsPerTask,omitempty"`
 	ReviewedTasks          int64              `json:"reviewedTasks"`
+	StoppedMinutes         int64              `json:"stoppedMinutes"`
+	StoppedReason          *string            `json:"stoppedReason,omitempty"`
+	UnownedP50Ms           *int64             `json:"unownedP50Ms,omitempty"`
+	UnownedP95Ms           *int64             `json:"unownedP95Ms,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
