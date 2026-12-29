@@ -121,7 +121,7 @@ func (r releaseQueue) evidence(now time.Time) string {
 		}
 	}
 	if n := len(r.riding); n > 0 {
-		text += " " + counted(n, "other goes", "others go") + " with the next release, the oldest merged " + r.riding[0].at.UTC().Format("2 Jan 15:04 UTC") + "."
+		text += " " + counted(n, "other goes", "others go") + " along with the next release, the oldest merged " + r.riding[0].at.UTC().Format("2 Jan 15:04 UTC") + "."
 	}
 	return text
 }

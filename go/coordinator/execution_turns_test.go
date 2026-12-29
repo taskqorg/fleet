@@ -6917,7 +6917,7 @@ func TestSQLRules(t *testing.T) {
 			overdue bool
 			says    string // the entry's line
 		}{
-			{name: "nobody waits", merges: []deliveryMergedPR{merge(5*time.Hour, "fix/invented", false)}, says: "Nobody waits for a merged change. 1 other goes with the next release, the oldest merged 28 Dec 07:00 UTC."},
+			{name: "nobody waits", merges: []deliveryMergedPR{merge(5*time.Hour, "fix/invented", false)}, says: "Nobody waits for a merged change. 1 other goes along with the next release, the oldest merged 28 Dec 07:00 UTC."},
 			{name: "the hour runs", merges: []deliveryMergedPR{merge(50*time.Minute, waited, false), merge(5*time.Hour, "fix/invented", false)}, says: "gathering into one version until 12:10 UTC"},
 			{name: "the hour is over", merges: []deliveryMergedPR{merge(time.Minute, waited, false), merge(61*time.Minute, waited, false)}, starts: true, says: "2 merged changes that somebody waits for: due"},
 			{name: "a label", merges: []deliveryMergedPR{merge(time.Minute, "fix/invented", true)}, starts: true},
