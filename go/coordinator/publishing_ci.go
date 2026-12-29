@@ -94,7 +94,8 @@ func publishingCIHost(h publishingHostView, ref contract.RepoRef, repoID string,
 		return false
 	}
 	if projectpublisher.Required(ref) {
-		return h.id == projectpublisher.Executor && slices.Contains(h.caps, projectpublisher.CIRerunCapability) &&
+		// The publisher reruns the CI of Fleet's own repository alone.
+		return projectpublisher.Own(ref) && h.id == projectpublisher.Executor && slices.Contains(h.caps, projectpublisher.CIRerunCapability) &&
 			publishingAppLoginAvailable(h.forgeLogins)
 	}
 	return slices.Contains(h.caps, string(contract.CapabilityPublishingCiRerunV1)) &&

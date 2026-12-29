@@ -55,7 +55,7 @@ func projectStaleBaseDays(project contract.ProjectContext) int64 {
 
 func branchUpdateMethod(ctx forgeContext) string {
 	// Fleet's own repository policy forbids merge commits on PR branches.
-	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
+	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Own(ref) {
 		return defaultBranchUpdateMethod
 	}
 	if strings.EqualFold(strings.TrimSpace(ctx.BranchUpdateMethod), "merge") {

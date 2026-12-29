@@ -226,6 +226,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			v.RepositoryID = 0 // GitHub's token reply names it
+			r = r.WithContext(nameOnSpan(r.Context(), "fleet.repo", v.Repo))
 		}
 		v.IncrementalPack = true
 		v.AppID, v.InstallationID = p.installation.app, p.installation.id

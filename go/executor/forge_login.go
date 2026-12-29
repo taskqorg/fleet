@@ -108,7 +108,7 @@ func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int
 			var st contract.ReadinessProbeState
 			reason := ""
 			if provider == projectpublisher.Mode {
-				r := appProbe(20 * time.Second)
+				r := appProbe(projectpublisher.Repo, 20*time.Second)
 				st, reason = appProbeState(r), r.Reason
 			} else {
 				st = forgeLoginCheckState(provider, host)
@@ -152,7 +152,7 @@ func appProbeState(r projectpublisher.Readiness) contract.ReadinessProbeState {
 
 func forgeLoginCheckState(provider, host string) contract.ReadinessProbeState {
 	if provider == projectpublisher.Mode {
-		return appProbeState(appProbe(20 * time.Second))
+		return appProbeState(appProbe(projectpublisher.Repo, 20*time.Second))
 	}
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 	ctx := forgeContext{Provider: provider, Host: host, Store: store, GlabStore: resolveGlabStore(store), Home: os.TempDir(),

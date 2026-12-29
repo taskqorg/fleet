@@ -3,6 +3,7 @@ package projectpublisher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -111,9 +113,14 @@ func Serves(project string, ref contract.RepoRef) bool {
 	return Required(ref) && servedFor(ref) == project
 }
 
+// Own: this is Fleet's own repository. Rules that come from its settings on GitHub and from its CI workflow ask this:
+// branches without merge commits, and the reading and rerun of its CI runs. Another repository of the App does not
+// inherit them.
+func Own(ref contract.RepoRef) bool { return Required(ref) && strings.EqualFold(ref.Slug, Repo) }
+
 // OperationRepo: how an Operation names a repository of the App.
 func OperationRepo(ref contract.RepoRef) string {
-	if strings.EqualFold(ref.Slug, Repo) {
+	if Own(ref) {
 		return ""
 	}
 	return ref.Slug
@@ -209,26 +216,30 @@ var local = obs.Client("publisher", &http.Client{
 // DrainSpans takes the publisher's finished spans.
 func DrainSpans(ctx context.Context) ([]json.RawMessage, error) {
 	var spans []json.RawMessage
-	err := localCall(obs.Unrecorded(ctx), http.MethodGet, "/spans", "", "", nil, &spans)
+	err := localCall(obs.Unrecorded(ctx), "", http.MethodGet, "/spans", "", "", nil, &spans)
 	return spans, err
 }
 
-func Probe(ctx context.Context) Readiness {
-	return probe(ctx, "/readiness")
-}
+// Probe reads whether the App can publish this repository ("owner/name").
+func Probe(ctx context.Context, repo string) Readiness { return probe(ctx, repo, url.Values{}) }
 
-func ProbeMerge(ctx context.Context) Readiness {
-	return probe(ctx, "/readiness?merge=main")
+func ProbeMerge(ctx context.Context, repo string) Readiness {
+	return probe(ctx, repo, url.Values{"merge": {"main"}})
 }
 
 // ProbePush also dry-runs a push with the App's token; nothing changes on GitHub.
-func ProbePush(ctx context.Context) Readiness {
-	return probe(ctx, "/readiness?push=dry-run")
+func ProbePush(ctx context.Context, repo string) Readiness {
+	return probe(ctx, repo, url.Values{"push": {"dry-run"}})
 }
 
-func probe(ctx context.Context, endpoint string) Readiness {
+func probe(ctx context.Context, repo string, query url.Values) Readiness {
 	v := Identity()
-	if err := localCall(ctx, http.MethodGet, endpoint, operationKind(endpoint), "", nil, &v); err != nil {
+	if !strings.EqualFold(repo, Repo) {
+		v.Repo, v.RepositoryID = repo, 0
+		query.Set("repo", repo)
+	}
+	endpoint := (&url.URL{Path: "/readiness", RawQuery: query.Encode()}).String()
+	if err := localCall(ctx, v.Repo, http.MethodGet, endpoint, operationKind(endpoint), "", nil, &v); err != nil {
 		v.Reason = "publisher-service-unavailable"
 	}
 	return v
@@ -242,16 +253,16 @@ func Authorize(ctx context.Context, op Operation) (Reply, error) {
 	if op.Number > 0 {
 		ctx = obs.WithLabels(ctx, "fleet.pull", strconv.FormatInt(op.Number, 10))
 	}
-	return call(ctx, "/operation", op.Action, "", bytes.NewReader(b))
+	return call(ctx, cmp.Or(op.Repo, Repo), "/operation", op.Action, "", bytes.NewReader(b))
 }
 
-func Push(ctx context.Context, ticket string, pack io.Reader) (Reply, error) {
-	return call(ctx, "/push", "push", ticket, pack)
+func Push(ctx context.Context, repo, ticket string, pack io.Reader) (Reply, error) {
+	return call(ctx, repo, "/push", "push", ticket, pack)
 }
 
-func call(ctx context.Context, endpoint, kind, ticket string, body io.Reader) (Reply, error) {
+func call(ctx context.Context, repo, endpoint, kind, ticket string, body io.Reader) (Reply, error) {
 	var v Reply
-	err := localCall(ctx, http.MethodPost, endpoint, kind, ticket, body, &v)
+	err := localCall(ctx, repo, http.MethodPost, endpoint, kind, ticket, body, &v)
 	if err == nil && v.Error != "" {
 		err = errors.New(v.Error)
 	}
@@ -260,16 +271,16 @@ func call(ctx context.Context, endpoint, kind, ticket string, body io.Reader) (R
 
 // operationKind names what a request to the publisher does; "" for the one that takes its spans.
 func operationKind(endpoint string) string {
-	switch endpoint {
-	case "/readiness?merge=main":
-		return "readiness.merge"
-	case "/readiness?push=dry-run":
-		return "readiness.push"
-	}
-	switch path, _, _ := strings.Cut(endpoint, "?"); path {
+	path, query, _ := strings.Cut(endpoint, "?")
+	switch path {
 	case "/push":
 		return "push"
 	case "/readiness":
+		if strings.Contains(query, "merge=main") {
+			return "readiness.merge"
+		} else if strings.Contains(query, "push=dry-run") {
+			return "readiness.push"
+		}
 		return "readiness"
 	case "/operation":
 		return "operation"
@@ -294,10 +305,10 @@ func namePull(ctx context.Context, number int64) context.Context {
 	return nameOnSpan(ctx, "fleet.pull", strconv.FormatInt(number, 10))
 }
 
-func localCall(ctx context.Context, method, endpoint, kind, ticket string, body io.Reader, v any) (err error) {
+func localCall(ctx context.Context, repo, method, endpoint, kind, ticket string, body io.Reader, v any) (err error) {
 	var span *obs.Span
 	if kind != "" {
-		ctx = obs.WithLabels(obs.WithLabels(ctx, "fleet.repo", Repo), "fleet.operation", kind)
+		ctx = obs.WithLabels(obs.WithLabels(ctx, "fleet.repo", repo), "fleet.operation", kind)
 		ctx, span = obs.Start(ctx, "publisher."+kind, obs.KindClient)
 		span.Set("server.address", "publisher")
 		defer func() { span.End(err) }()
@@ -332,7 +343,7 @@ type ciPublisherReply struct {
 
 func RecoverCI(ctx context.Context, ticket string, claim func([]contract.PublishingCIFailedJob) (bool, string)) (contract.PublishingCIObservation, bool) {
 	read := func(path, key string) (ciPublisherReply, bool) {
-		reply, err := call(ctx, path, operationKind(path), key, nil)
+		reply, err := call(ctx, Repo, path, operationKind(path), key, nil)
 		var result ciPublisherReply
 		ok := err == nil && json.Unmarshal(reply.Result, &result) == nil
 		return result, ok

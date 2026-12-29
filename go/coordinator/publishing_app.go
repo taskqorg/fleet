@@ -99,7 +99,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 				Lease            string `json:"lease,omitempty"`
 				Number           int64  `json:"number,omitempty"`
 			}{b.CommandId, g.request, b.AgentToolKey, g.op.Action, g.op.Branch, g.op.Head, draftRebase, g.op.Lease, g.op.Number}
-			return audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: ptr("fleet")})
+			return audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: &g.project})
 		}
 		return nil
 	})
@@ -110,7 +110,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			g.packChainReady && os.Getenv("FLEET_PUBLISH_INCREMENTAL_PACKS") == "1" {
 			ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 			defer cancel()
-			ready := projectpublisher.Probe(ctx)
+			ready := projectpublisher.Probe(ctx, g.ref.Slug)
 			offer.IncrementalPack = ready.Ready && ready.IncrementalPack
 			if offer.IncrementalPack && g.packSession != "" {
 				err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
@@ -198,7 +198,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	if g.op.Action == "capabilities" {
 		ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 		defer cancel()
-		reply.Result = jsonBytes(projectpublisher.Probe(ctx))
+		reply.Result = jsonBytes(projectpublisher.Probe(ctx, g.ref.Slug))
 		return reply, nil
 	}
 	var evidence contract.ForgeReviewReply

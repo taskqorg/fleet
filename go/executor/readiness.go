@@ -457,7 +457,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 			if ok && projectpublisher.Required(ref) && host == projectpublisher.Executor {
 				// An older publisher answers nothing: no check, nothing was tested.
-				if reason := projectpublisher.ProbePush(ctx).Push; reason != "" {
+				if reason := projectpublisher.ProbePush(ctx, ref.Slug).Push; reason != "" {
 					checks = append(checks, pushCheck(repo, strings.TrimPrefix(reason, "ok")))
 				}
 			}

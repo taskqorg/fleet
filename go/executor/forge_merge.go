@@ -360,7 +360,7 @@ func observeForgeMergeContext(parent context.Context, repo contract.ProjectRepo,
 		}
 		ctx, cancel := context.WithTimeout(parent, mergeProbeWait)
 		defer cancel()
-		v := projectpublisher.ProbeMerge(ctx)
+		v := projectpublisher.ProbeMerge(ctx, ref.Slug)
 		if v.MergePermission == nil {
 			return contract.ForgeMergePermission{Actor: v.Actor, Reason: firstStr(v.Reason, "App merge permission observation unavailable")}
 		}
