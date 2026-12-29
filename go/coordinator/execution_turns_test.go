@@ -7510,18 +7510,25 @@ func TestSQLRules(t *testing.T) {
 			const other, third = "ms_other.signature", "ms_third.signature"
 			acts := map[int64]string{}
 			for _, c := range []struct{ session, title, want string }{
-				{hub.sessionID, "", "Cl invent"},
+				{"ms_unknown.signature", "", "Cl Session"}, // the stated machine is no host of Fleet
+				{"host", "", ""},
+				{hub.sessionID, "", "Cl WorkStation"}, // the host's display name, whole
 				{hub.sessionID, "MASTER, for Invented", "Cl MASTER"},
 				{other, "master", "Cl master/2"},
 				{other, "", "Cl master/2"},
 				{other, "To\u0438\u0306 7 letters", "Cl To\u04397le"}, // one letter from its two marks
-				{other, "Fleet", "Cl invent"},                         // a word that is not a session's
+				{other, "Fleet", "Cl WorkStation"},                    // a word that is not a session's
 				{"silent", "", ""},
 				{third, "MASTER", "Cl MASTER"},
 				{hub.sessionID, "", "Cl MASTER/2"},
 				{"restart", "", ""},
 				{"ms_fourth.signature", "MASTER", "Cl MASTER/3"},
 			} {
+				if c.session == "host" {
+					lifecycleSQL(t, e, `INSERT INTO host(id,host_id,state,payload) VALUES('host:invented-mac','invented-mac','active','{"name":"Work Station"}')`)
+					defer lifecycleSQL(t, e, "DELETE FROM host WHERE id='host:invented-mac'")
+					continue
+				}
 				if c.session == "restart" { // a new coordinator knows the live sessions from their records
 					e.app.hub().signatures = nil
 					continue

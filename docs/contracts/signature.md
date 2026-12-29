@@ -11,7 +11,7 @@ Three parts in one order: **agent · work · for whom**.
 | Part | Says | Form |
 |---|---|---|
 | Agent | The product that acts | Its icon in Fleet's interface. In text its code, `balanceToken` in `contracts/vocabulary.json`: `Cl`, `Cx`, `Ag`. A new product gets its code there |
-| Work | What this actor is | An outside session: the first six letters of its title. A run: its task code. A bot: its name |
+| Work | What this actor is | An outside session: the first six letters of its title, else the name of its host. A run: its task code. A bot: its name |
 | For whom | Who it works for | The person's short name. For a run that a bot or Fleet started: the bot's name or `Fleet` |
 
 | Actor | Interface (`[ ]` is the icon) | Text |
@@ -28,11 +28,11 @@ Three parts in one order: **agent · work · for whom**.
 
 ## Rules
 
-1. **One word per part.** A stated title or machine is brought to Unicode NFC and keeps only letters and digits. The work part of a session is then cut to six whole letters of any alphabet. A task code is never cut and keeps its hyphens. Only Fleet adds the `/` of rule 3.
-2. **No title: the machine.** A session without a title, or with one that rule 1 leaves empty, is named by the machine stated for its connection; when that is the id of a host in Fleet, by the host's display name. Without either, or when rule 5 refuses both, the word is `Session`.
+1. **One word per part.** A title or a name is brought to Unicode NFC and keeps only letters and digits. A title is then cut to six whole letters of any alphabet. A name that Fleet keeps, of a host or a bot, is never cut. A task code is never cut and keeps its hyphens. Only Fleet adds the `/` of rule 3.
+2. **No title: the host.** A session without a title, or with one that rule 1 leaves empty, is named by the display name of the host whose id its connection stated: `Mac`, `Windows`, `PDS18`. A stated machine that is no host in Fleet is not shown. Without a name, or when rule 5 refuses it, the word is `Session`.
 3. **Never two alike at one time.** The finished signature is compared, without regard to case, with those of all live sessions. A session is live when it made a call in the last hour; one that comes back after longer is checked again at its next call. If the signature is taken, Fleet adds `/2`, `/3` and so on in one step. A run's number is its number on the task, reviews included, from the second run on.
 4. **Stored with the action.** A session is the same session by its connection and the number Fleet issued, never by its title. A new title gives a new signature from that moment, checked by rules 3 and 5. An earlier action keeps the signature it was made under. A run gets its signature at its start.
-5. **No borrowed shape.** A work part from a title or a machine that equals a bot's name, `Fleet`, `unnamed`, `Session`, `for` or a product code is not used; rule 2 applies.
+5. **No borrowed shape.** A work part from a title or a host that equals a bot's name, `Fleet`, `unnamed`, `Session`, `for` or a product code is not used; rule 2 applies.
 6. **Short names are unique.** A person has one short name of at most six letters, set once. No two people and bots share a name, without regard to case, and none has a word that rule 5 names.
 7. **Subagents** carry their session's signature. Only the main session states the title; a subagent does not, because it shares the session and would rename it.
 8. **The name is a label, the record is the proof.** Title, machine and an outside session's product are stated by the session. The connection, the session's number, model, host and time stay in Fleet's record and are never part of a signature. No right and no routing reads a signature; they read the record.

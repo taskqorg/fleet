@@ -173,10 +173,13 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 			for _, s := range stated {
 				_ = json.Unmarshal(s.Value, map[string]any{"title": &title, "machine": &machine, "signature": &had}[s.Field])
 			}
-			if host, err := liveHost(q, machine); err != nil {
+			host, err := liveHost(q, machine)
+			if err != nil {
 				return err
-			} else if host != nil {
-				machine = firstString(host.Name, machine)
+			}
+			names := []string{signatureWord(title, signatureLetters)}
+			if host != nil { // its display name, whole; a stated machine that Fleet does not know names nothing
+				names = append(names, signatureWord(deref(host.Name), 0))
 			}
 			borrowed := []string{"Fleet", "for"} // "unnamed" and "Session" are longer than a cut word
 			for _, h := range contract.Vocabulary.Harnesses {
@@ -190,8 +193,7 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 				borrowed = append(borrowed, signatureWord(name, 0))
 			}
 			work := "Session"
-			for _, name := range []string{title, machine} {
-				word := signatureWord(name, signatureLetters)
+			for _, word := range names {
 				if word != "" && !slices.ContainsFunc(borrowed, func(b string) bool { return strings.EqualFold(b, word) }) {
 					work = word
 					break
