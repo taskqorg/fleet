@@ -115,6 +115,10 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	if err, next := fetch(), runGit(t, origin, "rev-parse", "HEAD"); err != nil || tip() != next || runGit(t, top, "rev-parse", next+"^") != ahead {
 		t.Errorf("a damaged object of the checkout stopped a fetch at %s, want %s: %v", tip(), next, err)
 	}
+	noErr(t, os.WriteFile(filepath.Join(top, ".git", "objects", "info", "alternates"), nil, 0o644))
+	if err := fetch(); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutLayout+": ") {
+		t.Errorf("a checkout that borrows objects: %v", err)
+	}
 	left, _ := filepath.Glob(filepath.Join(os.TempDir(), "fleet-fetch-*"))
 	if len(left) > 0 {
 		t.Errorf("temporary repositories left: %v", left)

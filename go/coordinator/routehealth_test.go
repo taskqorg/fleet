@@ -24,6 +24,7 @@ func TestRouteState(t *testing.T) {
 			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
 			"preparation failed: " + contract.GitReadRefused + ": HTTP 403":                 "",
 			"preparation failed: " + contract.CheckoutSetting + "http-proxy: Remove it":     "host-setting",
+			"preparation failed: " + contract.CheckoutLayout + ": Replace it":               "host-setting",
 			"preparation failed: git worktree add: no space left on device":                 "host-files",
 			"preparation failed: project-forge-unready":                                     "host-not-ready",
 			browserGrantRefusal: "host-not-ready", // requeued, no route failure

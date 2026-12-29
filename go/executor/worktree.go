@@ -326,7 +326,7 @@ const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 // refusedRead: Fleet or GitHub refused the read, which every host meets.
 var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
 
-var checkoutSetting = regexp.MustCompile(contract.CheckoutSetting + `[a-z]+-[a-z0-9]+`)
+var checkoutSetting = regexp.MustCompile(contract.CheckoutLayout + "|" + contract.CheckoutSetting + `[a-z]+-[a-z0-9]+`)
 
 // readCause puts the code of a failed read that no key of this host repairs in front of text; "" for any other failure.
 func readCause(text string) string {
@@ -595,7 +595,7 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 func gitFolderApart(folder string) (string, error) {
 	for _, unsupported := range []string{"objects/info/alternates", "reftable"} {
 		if _, err := os.Lstat(filepath.Join(folder, unsupported)); err == nil {
-			return "", errors.New("the checkout must be a full clone of its own: it has " + unsupported)
+			return "", errors.New(contract.CheckoutLayout + ": " + contract.CheckoutSettingStep(contract.CheckoutLayout))
 		}
 	}
 	apart, err := os.MkdirTemp("", "fleet-fetch-")
