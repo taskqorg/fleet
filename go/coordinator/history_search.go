@@ -86,12 +86,18 @@ func historyAgentLabel(id string) string {
 	return id
 }
 
+func historyEventTypeLabel(kind contract.HistoryKind) string {
+	typeName := contract.Vocabulary.HistoryKinds[kind]
+	term := contract.Vocabulary.Glossary[typeName.Term]
+	return firstString(typeName.Label, term.Plural, term.Label, string(kind))
+}
+
 func historyValues(e contract.HistoryEntry, host, session, storedActor string) []historyValue {
 	kind, outcome := string(e.Kind), string(e.Outcome)
 	operation, _ := jsonText(e.Detail["tool"])
 	sqlState, _ := jsonText(e.Detail["sqlState"])
 	vals := []historyValue{
-		{contract.HistoryFieldKind, kind, historyKindWords(e.Kind)},
+		{contract.HistoryFieldKind, kind, historyEventTypeLabel(e.Kind)},
 		{contract.HistoryFieldSection, string(e.Section), string(e.Section)},
 		{contract.HistoryFieldActor, storedActor, storedActor},
 		{contract.HistoryFieldActor, deref(e.ActorId), deref(e.ActorId)},
@@ -263,7 +269,7 @@ func historySuggestions(q *Request, r *contract.HistorySuggestionsRequest) (cont
 			}
 			k := key{v.field, v.value}
 			item := found[k]
-			if item.Label == "" && historySuggestionPrefix(v.label, prefix) {
+			if item.Label == "" && historySuggestionMatches(v, prefix) {
 				item.Field, item.Value, item.Label = v.field, v.value, v.label
 				if v.field == contract.HistoryFieldSession {
 					item.LastAt = ptr(row.e.At)
@@ -301,6 +307,19 @@ func historySuggestions(q *Request, r *contract.HistorySuggestionsRequest) (cont
 		})
 	}
 	return out, nil
+}
+
+func historySuggestionMatches(v historyValue, prefix []string) bool {
+	if historySuggestionPrefix(v.label, prefix) {
+		return true
+	}
+	if v.field != contract.HistoryFieldKind {
+		return false
+	}
+	kind := contract.HistoryKind(v.value)
+	term := contract.Vocabulary.Glossary[contract.Vocabulary.HistoryKinds[kind].Term]
+	return historySuggestionPrefix(historyKindWords(kind), prefix) ||
+		slices.ContainsFunc(term.Aliases, func(alias string) bool { return historySuggestionPrefix(alias, prefix) })
 }
 
 func historySuggestionPrefix(label string, prefix []string) bool {

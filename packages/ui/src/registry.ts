@@ -5,6 +5,7 @@ import icons from '../icons.json';
 import vocabulary from '../../../contracts/vocabulary.json' with { type: 'json' };
 
 export const glossary = vocabulary.glossary;
+export const historyKinds = vocabulary.historyKinds;
 
 export type IconName = keyof typeof icons;
 export const iconSvg = (name: IconName): string => (icons as Record<string, string>)[name] ?? '';
