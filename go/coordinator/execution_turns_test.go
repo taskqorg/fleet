@@ -6988,6 +6988,24 @@ func TestSQLRules(t *testing.T) {
 			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
 				t.Errorf("the creator of an outside task on its page: %s", jsonBytes(reply))
 			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/task_list", doc{"projectId": project}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
+				t.Errorf("the creator of an outside task in the list: %s", jsonBytes(reply))
+			}
+			// A question without a task: the stored connection of an approval card, and an answer of the session.
+			var question string
+			write(func(q *Request) (err error) {
+				q.person, q.hubFleet = person, hub
+				if question, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, Text: "Invented question?", Data: jsonBytes(doc{"invented": true}), AskedBy: ptr("agent-connection:" + conn)}); err != nil {
+					return err
+				}
+				_, err = recordQuestionAnswer(q, db.Question{ID: question, ProjectID: ptr(project)}, "Yes", person.Email)
+				return err
+			})
+			for op, body := range map[string]doc{"questions_list": {"questionId": question}, "entity_card": {"kind": "question", "id": question}} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `fixture session 9z8y, for `) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
+					t.Errorf("an outside session's question without a task in %s: %s", op, jsonBytes(reply))
+				}
+			}
 			// A title the session states names all it did, its subagent's call too; it cannot add a person of its own.
 			as := *auth
 			as.subagent = "reviewer"

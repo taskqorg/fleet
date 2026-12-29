@@ -118,10 +118,18 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 }
 
 const historyOutsideActs = `-- name: HistoryOutsideActs :many
-SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor FROM activity
-WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question') AND actor LIKE 'agent-connection:%'
+SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor FROM (
+ SELECT subject, verb, actor, seq FROM activity WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question')
+ UNION ALL
+ SELECT target, 'answered', actor, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value = '"answered"'
+) act WHERE actor LIKE 'agent-connection:%'
 ORDER BY subject, verb, seq DESC
 `
+
+type HistoryOutsideActsParams struct {
+	TaskIds   []string
+	Questions []string
+}
 
 type HistoryOutsideActsRow struct {
 	Subject string
@@ -129,9 +137,11 @@ type HistoryOutsideActsRow struct {
 	Actor   string
 }
 
-// The newest act of each kind that an outside session did to these tasks and their questions.
-func (q *Queries) HistoryOutsideActs(ctx context.Context, taskIds []string) ([]HistoryOutsideActsRow, error) {
-	rows, err := q.db.Query(ctx, historyOutsideActs, taskIds)
+// The newest act of each kind that an outside session did to these tasks and their questions, and who answered these
+// questions, also those without a task. If a closed question or task can ever be opened again, the newest act of anyone
+// must come first.
+func (q *Queries) HistoryOutsideActs(ctx context.Context, arg HistoryOutsideActsParams) ([]HistoryOutsideActsRow, error) {
+	rows, err := q.db.Query(ctx, historyOutsideActs, arg.TaskIds, arg.Questions)
 	if err != nil {
 		return nil, err
 	}

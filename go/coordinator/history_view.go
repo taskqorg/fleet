@@ -336,35 +336,55 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 }
 
 // outsideActs: who acted in the given tasks and their questions, where an outside session did, by "<subject> <verb>" as
-// History shows it. The rows themselves keep the person, whom authority checks compare.
-func outsideActs(q *Request, taskIDs []string) (map[string]string, error) {
-	if len(taskIDs) == 0 {
+// History shows it. The rows themselves keep the person, whom authority checks compare. An approval card stores the
+// asking connection itself: such stored values are named too, by the value.
+func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (map[string]string, error) {
+	var keys []string
+	var entries []contract.HistoryEntry
+	add := func(key, actor string) {
+		keys, entries = append(keys, key), append(entries, contract.HistoryEntry{Actor: &actor})
+	}
+	for _, s := range stored {
+		if strings.HasPrefix(deref(s), outsideSessionPrefix) {
+			add(*s, *s)
+		}
+	}
+	if len(taskIDs)+len(questionIDs) > 0 {
+		questions := make([]string, len(questionIDs))
+		for i, id := range questionIDs {
+			questions[i] = "question:" + id
+		}
+		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Questions: questions})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			add(row.Subject+" "+row.Verb, row.Actor)
+		}
+	}
+	if len(entries) == 0 {
 		return nil, nil
-	}
-	rows, err := q.db().HistoryOutsideActs(q.ctx(), taskIDs)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]contract.HistoryEntry, len(rows))
-	for i := range rows {
-		entries[i].Actor = &rows[i].Actor
 	}
 	if err := resolveHistoryBotActors(q, entries); err != nil {
 		return nil, err
 	}
 	names := map[string]string{}
-	for i, row := range rows {
-		names[row.Subject+" "+row.Verb] = deref(entries[i].Actor)
+	for i, key := range keys {
+		names[key] = deref(entries[i].Actor)
 	}
 	return names, nil
 }
 
-// personOr: the outside session that acted for the person whom a row names, else the row's own value.
-func personOr(stored *string, session string) *string {
-	if session != "" && strings.Contains(deref(stored), "@") {
-		return &session
+// personOr: the outside session that did act for the person whom a row names, else the row's own value.
+func personOr(stored *string, names map[string]string, act string) *string {
+	name := names[deref(stored)]
+	if strings.Contains(deref(stored), "@") {
+		name = names[act]
 	}
-	return stored
+	if name == "" {
+		return stored
+	}
+	return &name
 }
 
 func historyBotActorID(e contract.HistoryEntry) string {

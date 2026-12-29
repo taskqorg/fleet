@@ -291,10 +291,15 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 		path = itemPath("conversations", s)
 	}
 	answer := []rune(deref(r.Answer))
+	acts, err := outsideActs(q, nonEmptyStrings(deref(r.TaskID)), []string{r.ID}, r.AskedBy)
+	if err != nil {
+		return nil, err
+	}
+	askedBy, answeredBy := personOr(r.AskedBy, acts, "question:"+r.ID+" asked"), personOr(r.AnsweredBy, acts, "question:"+r.ID+" answered")
 	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Code: optStr(deref(r.Code)), Title: string(text[:min(200, len(text))]), State: optStr(r.State),
 		ProjectId: optStr(deref(r.ProjectID)), At: optStr(cardTime(&r.AskedAt)), AtLabel: ptr("asked"), Path: path,
-		Facts: facts(fact("Asked by", contract.EntityFactTypeText, deref(r.AskedBy)), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
-			fact("Answer", contract.EntityFactTypeText, string(answer[:min(120, len(answer))])), fact("Answered by", contract.EntityFactTypeText, deref(r.AnsweredBy)))}, nil
+		Facts: facts(fact("Asked by", contract.EntityFactTypeText, deref(askedBy)), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
+			fact("Answer", contract.EntityFactTypeText, string(answer[:min(120, len(answer))])), fact("Answered by", contract.EntityFactTypeText, deref(answeredBy)))}, nil
 }
 
 // cardConversation: one session with the sessions_list columns, read for this session only (sessionBase reads all).
