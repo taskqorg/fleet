@@ -1938,6 +1938,26 @@ func (v *ForgeReviewRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*ForgeReviewRequest) Closed() bool { return true }
 
+type GitReadReply struct {
+	ExpiresAt string `json:"expiresAt"`
+	Token     string `json:"token"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GitReadReply) Validate() error {
+	return nil
+}
+
+type GitReadRequest struct {
+	ExecutionId string `json:"executionId"`
+	Remote      string `json:"remote"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GitReadRequest) Validate() error {
+	return nil
+}
+
 type HarnessVersion struct {
 	Expected string  `json:"expected"`
 	Harness  string  `json:"harness"`
@@ -5037,6 +5057,7 @@ var (
 	RouteDelegations              = HostRoute[ChildReceipt, any]{Path: "/api/hosts/delegations", Long: true, Plain: false}
 	RouteEvents                   = HostRoute[HostEvents, OkReply]{Path: "/api/hosts/events", Long: true, Plain: true}
 	RouteForgeReview              = HostRoute[ForgeReviewRequest, ForgeReviewReply]{Path: "/api/hosts/forge/review", Long: true, Plain: false}
+	RouteGitRead                  = HostRoute[GitReadRequest, GitReadReply]{Path: "/api/hosts/git-read", Long: true, Plain: false}
 	RouteInventory                = HostRoute[HostInventoryRequest, HostInventoryReply]{Path: "/api/hosts/inventory", Long: true, Plain: false}
 	RoutePoll                     = HostRoute[PollRequest, PollReply]{Path: "/api/hosts/poll", Long: true, Plain: true}
 	RoutePollStartup              = HostRoute[StartupPollRequest, PollReply]{Path: "/api/hosts/poll/startup", Long: true, Plain: false}
@@ -5073,6 +5094,7 @@ var HostRoutes = []string{
 	"/api/hosts/delegations",
 	"/api/hosts/events",
 	"/api/hosts/forge/review",
+	"/api/hosts/git-read",
 	"/api/hosts/inventory",
 	"/api/hosts/poll",
 	"/api/hosts/poll/startup",

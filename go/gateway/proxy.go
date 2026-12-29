@@ -77,6 +77,7 @@ type body struct {
 	ciLog                  *deliveryCILog
 	ciArtifact             *deliveryCIArtifact
 	githubArtifact         bool
+	readRepo               string // repo_read_token: the one repository (owner/name) the answered token reads
 	// A file body: its reader, length and content type. stall bounds each read of it, answer the wait for the response
 	// headers after its last byte.
 	open          func() io.Reader
@@ -420,7 +421,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		var installation *githubAppInstallation
 		var appToken *githubAppToken
 		mint := func() (*githubAppToken, *answer) {
-			return g.mintGitHubAppToken(ctx, p, installation, id, attemptedAt)
+			return g.mintGitHubAppToken(ctx, p, installation, id, attemptedAt, "")
 		}
 		if deref(key.Kind) == githubapp.Kind {
 			if !t.Idempotent || t.File != nil || (t.Method != http.MethodGet &&
@@ -432,11 +433,16 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 				return githubAppFailure(id, attemptedAt, 502, "github-app-credential-unavailable", "The stored GitHub App credential could not be loaded")
 			}
 			installation = entry.(*githubAppInstallation)
+			if b.readRepo != "" {
+				return g.repoReadToken(ctx, p, installation, id, attemptedAt, b.readRepo)
+			}
 			token, failure := installation.token(ctx, mint)
 			if failure != nil {
 				return failure
 			}
 			appToken, value = token, token.Value
+		} else if b.readRepo != "" {
+			return refusal(403, "error", "not-granted", "only a GitHub App key gives a repository read token")
 		} else {
 			var ok bool
 			value, ok = g.value(id)
@@ -1019,6 +1025,10 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	} else if t.Method != "GET" {
 		sent, _ = json.Marshal(args)
 	}
+	var readRepo string
+	if c.Provider == "github" && q.tool == "repo_read_token" {
+		readRepo = strings.TrimPrefix(path, "/repos/")
+	}
 	if t.File != nil && *t.File == contract.GatewayFileModeDownload {
 		// An old client would read the file bytes as an invalid JSON reply.
 		if !strings.Contains(r.Header.Get("Accept"), "application/octet-stream") {
@@ -1028,7 +1038,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	}
 	return g.call(r.Context(), q.connection, c, q.p, t, path, body{
 		data: sent, uncertainOnServerError: singleWrite, omitProviderBody: gitLabSettingsWrite, ciLog: ciLog, ciArtifact: ciArtifact,
-		githubArtifact: c.Provider == "github" && q.tool == "artifact_download",
+		githubArtifact: c.Provider == "github" && q.tool == "artifact_download", readRepo: readRepo,
 	})
 }
 

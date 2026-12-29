@@ -797,7 +797,7 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			if tool == forgeStopTool { // its Problem quotes the forge
 				return nil, reply, fmt.Errorf("%s %s: %s %d %s", provider, tool, code, line.Status, line.Output)
 			}
-			if tool == "file_at" && line.Detail != nil {
+			if (tool == "file_at" || tool == repoReadTokenTool) && line.Detail != nil {
 				return nil, reply, fmt.Errorf("%s %s: %s %d: %s", provider, tool, code, line.Status, *line.Detail)
 			}
 			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, code, line.Status)
