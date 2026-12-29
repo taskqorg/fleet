@@ -351,6 +351,9 @@ func connectionsSetIntake(q *Request, r *contract.ConnectionsSetIntakeRequest) (
 		}
 	}
 	if r.Billing != nil && *r.Billing != valueOr(c.Billing) {
+		if byAgent(q) {
+			return nil, closed("change money or a budget: a person says how the calls are paid")
+		}
 		if err := connChange(q, c, "billing", c.Billing, r.Billing); err != nil {
 			return nil, err
 		}

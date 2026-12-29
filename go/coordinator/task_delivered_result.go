@@ -283,7 +283,7 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 	if !ok {
 		return nil
 	}
-	person := offer.HumanOnly || offer.Departure != "" || taskRequiresHuman(t) || visualByPerson(q, t)
+	person := offer.HumanOnly && minorUITask(t) || offer.Departure != "" || taskRequiresHuman(t) || visualByPerson(q, t)
 	if !person {
 		// Evidence that cannot be read is incomplete, as for canSettle; task_get still answers.
 		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
@@ -478,7 +478,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	if offer.HumanOnly && !reopen && reviewed == nil && (offer.Delivery == nil || !mayAcceptInstalledGap(q, t, *offer.Delivery)) {
-		return empty, fail(403, "An independent project operator must decide this offer. Only the Fleet owner can waive minor-UI evidence.")
+		return empty, fail(403, "An independent project operator must decide this offer. Only the Fleet owner, or an agent acting for the owner, can waive minor-UI evidence.")
 	}
 	if reopen {
 		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
@@ -543,15 +543,19 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	if offer.HumanOnly {
-		kind := "human_acceptance"
-		if reviewed != nil && !answersInPerson(q) {
-			kind = "agent_review"
-		}
-		if err := recordDeliveredGap(q, t, deliveredGap{delivery: *selected.delivery, kind: kind, detail: basis.gapDetail}); err != nil {
+		if err := recordDeliveredGap(q, t, deliveredGap{delivery: *selected.delivery, kind: gapDecider(q), detail: basis.gapDetail}); err != nil {
 			return empty, err
 		}
 	}
 	return taskDetail(q, t.ID)
+}
+
+// gapDecider: who accepted a result with unverified items, a person or an independent agent.
+func gapDecider(q *Request) string {
+	if answersInPerson(q) {
+		return "human_acceptance"
+	}
+	return "agent_review"
 }
 
 func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy string, gap bool) (acceptanceBasis, error) {

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"fleet/coordinator/db"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -16,14 +18,14 @@ import (
 // Open to a run, but not offered on the Hub: host_diagnose and host_diagnosis, whose report carries the host's log and names the
 // work of every project on that host, also of one closed to outside agents; and
 // task_live_check_attach, with which an outside session could attach its own evidence for its own work and so close the task.
-// Installation harness preference uses balance_agent_preference_set with an owner approval. The capacity numbers of placement
-// have balance_capacity_set (owner decision 2026-12-29). Both general balance writes stay closed.
+// Installation harness preference uses balance_agent_preference_set with an owner approval.
 // The person's own right decides every call of an operation that is not here.
 //
 // The source of each line. The owner accepted one sentence on 2026-12-25 (translated): "Closed to agents: keys, money, the access
 // of people; removing for good; messages to live users; widening its own rights; accepting and checking its own work; stopping the
 // work of others. An agent may do the rest if the person it works for may." He named no operation: each name is an agent's reading
-// of that sentence. A line that the sentence does not cover says "no words of the owner found".
+// of that sentence. A line that the sentence does not cover says "no words of the owner found". On 2026-12-29 he opened the general
+// balance, bots' instructions, connecting and disconnecting a YouTrack project, and the pause and limits of connections.
 var closedToAgents = func() map[string]string {
 	out := map[string]string{}
 	for _, line := range []struct{ what, names string }{
@@ -35,16 +37,14 @@ var closedToAgents = func() map[string]string {
 		{"reach a key value", `connections_set_key_policy`},
 		// "money". access_onboard also sets a connection's budget and opens a new connection to every project.
 		{"change money or a budget", `access_onboard budget_delete budget_set`},
-		// The general balance rests on his answer of 2026-12-26: he decides when it changes.
-		{"change money or a budget", `balance_set balance_undo`},
 		// No words of the owner found: it spends nothing; it can change the holder.
 		{"change money or a budget", `account_update`},
-		// "the access of people". youtrack_project_connect names the person whose rights the tasks from YouTrack get; a method that
-		// lab_promote publishes carries its host, account and profile to people who may not set them.
+		// "the access of people". A method that lab_promote publishes carries its host, account and profile to people who may not
+		// set them. youtrack_project_connect has its own check: agentMayConnectYoutrack.
 		{"change the access of people", `access_grant_people access_grant_revoke agent_connection_disconnect
 			agent_connections_revoke_person lab_promote local_agent_disconnect people_set people_update person_group_change
 			project_app_revoke project_app_set project_initial_access_revoke project_person_groups_change service_grant_revoke
-			telegram_person_set youtrack_project_connect`},
+			telegram_person_set`},
 		// "removing for good".
 		{"remove anything for good", `account_delete artifact_purge connections_delete definition_delete hosts_remove object_delete
 			project_archive system_purge trigger_delete`},
@@ -52,9 +52,8 @@ var closedToAgents = func() map[string]string {
 		{"remove anything for good", `host_project_remove`},
 		// "widening its own rights".
 		{"widen its own rights", `access_server_add connections_set_access connections_set_tools definition_create definition_save`},
-		// No words of the owner found. After youtrack_project_disconnect only a person can connect the project again.
-		{"widen its own rights", `connections_set_intake connections_set_limits definition_add_skill definition_publish
-			definition_take_repository transport_authorize youtrack_project_disconnect`},
+		// No words of the owner found.
+		{"widen its own rights", `definition_add_skill definition_publish definition_take_repository transport_authorize`},
 	} {
 		for _, name := range strings.Fields(line.names) {
 			out[name] = line.what
@@ -74,12 +73,27 @@ func closed(what string) error { return fail(403, "Closed to every agent: it can
 // byAgent: a run, or an outside agent on a person's hub connection, whose browser operations carry no q.agent.
 func byAgent(q *Request) bool { return q.agent != "" || q.hubFleet != nil }
 
+// installationWide: open to agents, but they change the whole installation, so a bot bound to one project does not call them.
+var installationWide = []string{"balance_set", "balance_undo", "connections_set_intake", "connections_set_limits"}
+
 // agentMayCall is asked at the one gate of every operation (authorizeOp).
 func agentMayCall(q *Request, name string) error {
 	if what := closedToAgents[name]; what != "" && byAgent(q) {
 		return closed(what)
 	}
+	if q.botHome != "" && slices.Contains(installationWide, name) {
+		return fail(403, "This bot changes nothing outside project "+q.botHome)
+	}
 	return nil
+}
+
+// agentMayConnectYoutrack: a binding gives its YouTrack reviewer the rights of a Fleet person ("the access of people", 2026-12-25).
+// A person makes the first connection and names both; an agent changes or reconnects it with the same two.
+func agentMayConnectYoutrack(q *Request, saved, next db.YoutrackBinding) error {
+	if !byAgent(q) || saved.ID != "" && saved.ReviewerUserID == next.ReviewerUserID && saved.ReviewerPerson == next.ReviewerPerson {
+		return nil
+	}
+	return closed("change the access of people: a person names the YouTrack reviewer and whose rights the tasks get")
 }
 
 // withheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question of

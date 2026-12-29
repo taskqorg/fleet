@@ -526,9 +526,6 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	authorityChanged := r.Settings.ProfileId != bot.Settings.ProfileId ||
 		deref(r.Settings.HomeHost) != deref(bot.Settings.HomeHost) || deref(r.Settings.SpareHost) != deref(bot.Settings.SpareHost)
 	human := personRequests(q) && !byAgent(q)
-	if !human && (r.Settings.Instructions != bot.Settings.Instructions || r.Settings.Soul != bot.Settings.Soul) {
-		return out, fail(403, "Operator directives and SOUL require a person with the configuration grant")
-	}
 	if byAgent(q) && (dutyChanged || authorityChanged) {
 		if deref(run.SessionID) == "" {
 			return out, fail(403, "Bot settings approval requires a calling conversation")

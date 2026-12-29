@@ -2010,7 +2010,7 @@ func answerableOffer(q *Request, row db.Question, data questionData) (taskAccept
 			return taskAcceptanceResult{}, err
 		}
 		if data.Delivery == nil || !mayAcceptInstalledGap(q, t, *data.Delivery) {
-			return taskAcceptanceResult{}, fail(403, "An independent project operator must decide this offer. Only the Fleet owner can waive minor-UI evidence.")
+			return taskAcceptanceResult{}, fail(403, "An independent project operator must decide this offer. Only the Fleet owner, or an agent acting for the owner, can waive minor-UI evidence.")
 		}
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), row.TaskID)
