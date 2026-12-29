@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"fleet/contract"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -102,6 +104,19 @@ func checkStatementPlans(t *testing.T, e *testCoordEnv) {
 	}
 
 	plan := planner(t, e)
+	// A page of History reads its messages and tasks by key. The page itself is written in Go, so no file of db/ holds it.
+	page, _ := sqlHistoryPage(&contract.HistoryViewRequest{}, 0, 50, true, true, false, nil, nil)
+	for name, sql := range map[string]string{"sqlHistoryPage": page, "HistoryExecutionActors": all["HistoryExecutionActors"], "HistoryRunTitles": all["HistoryRunTitles"]} {
+		losses, err := plan(sql)
+		if err != nil {
+			t.Errorf("plan check: %s: %v", name, err)
+		}
+		for _, l := range losses {
+			if l.table == "message" || l.table == "task" {
+				t.Errorf("%s reads every %s for each entry: row security takes away %s (%s)", name, l.table, l.index, l.cond)
+			}
+		}
+	}
 	var failed []string
 	report := func(name, sql string) []planLoss {
 		losses, err := plan(sql)
