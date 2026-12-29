@@ -36,6 +36,7 @@ var siteSignInClient = obs.Client("site", &http.Client{Timeout: 10 * time.Second
 type sitePasses struct {
 	mu      sync.Mutex
 	targets map[string]*sitePassSlot
+	issued  map[string]string // the one-way hash of each target's last pass (known)
 }
 
 type sitePassSlot struct {
@@ -55,6 +56,32 @@ func (c *sitePasses) slot(key string) *sitePassSlot {
 		c.targets[key] = &sitePassSlot{}
 	}
 	return c.targets[key]
+}
+
+// known tells whether a request's Access token is a pass this process issued: "issued", "other" or "absent". It takes no
+// slot lock: a sign-in to Fleet's own site holds one while its request arrives here.
+func (c *sitePasses) known(token string) string {
+	if token == "" {
+		return "absent"
+	}
+	hash := sha256hex([]byte(token))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, issued := range c.issued {
+		if issued == hash {
+			return "issued"
+		}
+	}
+	return "other"
+}
+
+func (c *sitePasses) remember(key, cookie string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.issued == nil {
+		c.issued = map[string]string{}
+	}
+	c.issued[key] = sha256hex([]byte(cookie))
 }
 
 func (c *sitePasses) drop(key string) {
@@ -90,6 +117,7 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 		pass.RenewAfter = min(pass.RenewAfter, pass.ValidUntil)
 	}
 	s.pass, s.signedIn = pass, now
+	c.remember(key, cookie)
 	return pass, ""
 }
 

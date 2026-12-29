@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { QuestionRow, TaskRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import {
-  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, stamp, states, timeOf,
+  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, MarkedStatus, WorkFacts, duration, lifeOf, stamp, states, timeOf,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { isStartStall, liveStallCause } from '../live-stall.ts';
@@ -67,7 +67,10 @@ function classifyStall(stall: WorkStallRow): { bucket: StallBucket; shortReason:
     return { bucket: { key: 'result', label: 'No result', icon: 'hourglass', order: 1 }, shortReason, refusals };
   }
   const c = liveStallCause(stall);
-  return { bucket: { key: c.key, label: c.text, icon: 'triangle-alert', order: 4 }, shortReason, refusals };
+  const label = /^The worker reported incomplete work at or after merge/i.test(raw)
+    ? 'Incomplete work'
+    : c.text;
+  return { bucket: { key: c.key, label, icon: 'triangle-alert', order: 4 }, shortReason, refusals };
 }
 
 /** The neutral words of a wait without stated facts, from the task's stored state. */
@@ -87,6 +90,10 @@ function formatStallAge(ms: number) {
     return `${h}h ${String(m).padStart(2, '0')}m`;
   }
   return duration(secs).text;
+}
+
+function WorkHeading(p: { label: string; count: number; attention?: boolean }) {
+  return <h3 class="iwhead">{p.label} <span class={p.attention ? 'mono iwattention' : 'mono'}>{p.count}</span></h3>;
 }
 
 export function LiveWorkSection(p: {
@@ -148,9 +155,6 @@ export function LiveWorkSection(p: {
     .filter(t => !notStartedIds().has(t.id))
     .toSorted((a, b) => Number(!!personalQuestion(b, p.questions, p.viewer)) - Number(!!personalQuestion(a, p.questions, p.viewer))));
 
-  const queuedCount = createMemo(() => notStarted().filter(t => t.state === 'queued').length);
-  const pausedCount = createMemo(() => notStarted().length - queuedCount());
-
   const visibleStalled = createMemo(() => {
     const cause = selectedCause();
     return cause ? stalledItems().filter(item => item.bucket.key === cause) : stalledItems();
@@ -197,7 +201,7 @@ export function LiveWorkSection(p: {
     </Show>
 
     <Show when={running().length > 0}>
-      <div class="iwhead"><strong>Running</strong> <span class="mono">{running().length}</span></div>
+      <WorkHeading label="Running" count={running().length} />
       <ul class="live-list">
         <For each={running()} keyed={t => t.id}>{task => {
           const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
@@ -214,13 +218,8 @@ export function LiveWorkSection(p: {
       </ul>
     </Show>
 
-    <Show when={stalledItems().length > 0 || waiting().length > 0}>
-      <div class="iwhead">
-        <strong>Stalled &amp; waiting</strong> <span class="mono">{stalledItems().length + waiting().length}</span>
-        <Show when={stalledItems().length > 0}>
-          <span class="iwcounts"><span class="hot">{stalledItems().length} stalled</span></span>
-        </Show>
-      </div>
+    <Show when={stalledItems().length > 0}>
+      <WorkHeading label="Stalled" attention count={stalledItems().length} />
 
       <Show when={causeBuckets().length > 0}>
         <div class="causeband">
@@ -265,10 +264,7 @@ export function LiveWorkSection(p: {
               returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
               stallReturnKey={p.wall ? undefined : 'row:' + key()}
               onOpen={p.wall ? undefined : opener => p.onOpenStall(key(), opener)}
-              workStatus={<span class="iwstate" title={[stall().reason, workDiag()].filter(Boolean).join(' · ') || undefined}><span class="reason">
-                <span class="ii" aria-hidden="true"><Icon name={item().bucket.icon} /></span>
-                <span>{item().shortReason}</span>
-              </span></span>}
+              workStatus={<span class="iwstate" title={[stall().reason, workDiag()].filter(Boolean).join(' · ') || undefined}><MarkedStatus cls="reason" icon={item().bucket.icon}>{item().shortReason}</MarkedStatus></span>}
               facts={<WorkFacts attempts={task()?.executions} attemptsFence={p.attemptsFence}
                 time={<span class="stall-since">
                   <span class="duration" aria-hidden="true"><i style={{ width: pct() + '%' }} /></span>
@@ -287,51 +283,49 @@ export function LiveWorkSection(p: {
         </Show>
       </Show>
 
-      <Show when={waiting().length > 0}>
-        <div class="waitnote">Waiting <span class="mono">{waiting().length}</span></div>
-        <ul class="live-list">
-          <For each={waiting()} keyed={t => t.id}>{task => {
-            const question = () => p.wall ? undefined : personalQuestion(task(), p.questions, p.viewer);
-            const line = () => waitLine(task(), waitingLabel(task()), p.now - p.offset);
-            const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
-            const ask = (code: string) => `/questions/${encodeURIComponent(code)}`;
-            const answerFace = () => <><span class="ii" aria-hidden="true"><Icon name="external-link" /></span>Answer</>;
-            return <LiveRow kind="task" group={question() ? 'ask' : 'wait'} related={!!p.relatedTask && task().code === p.relatedTask}
-              state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel}
-              code={task().code ?? undefined} title={task().title} stale={p.stale} repeats={task().executions}
-              returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
-              onOpen={openTaskRow(task())}
-              workStatus={<span class="iwstate iwait"><Show when={question()} fallback={<>
-                <span class="iwait-lead">{line().condition}</span>
-                <Show when={line().rest.length}><span> · {line().rest.join(' · ')}</span></Show>
-              </>}>{q => <span class="iwait-lead iwait-question">{q().text}</span>}</Show></span>}
-              action={question() && <a class="iwchip ask iwanswer" href={ask(question()!.code!)} data-live-return={ask(question()!.code!)}
-                aria-label={`Answer ${question()!.code}: ${question()!.text}`}
-                onClick={event => {
-                  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-                  event.preventDefault();
-                  p.onOpenTask(ask(question()!.code!), event.currentTarget);
-                }}>{answerFace()}</a>}
-              facts={<span class="row-facts" data-ui="row-facts">
-                <Show when={question()} fallback={<Show when={line().time}>{time =>
-                  <span class={['fact', 'iwdue', time().late ? 'late' : '']}>
-                    <Show when={time().late}><Icon name="clock" /></Show>
-                    <time class="chip-age mono" datetime={new Date(time().at).toISOString()}>
-                      {time().late ? `${formatStallAge(p.now - p.offset - time().at)} late` : stamp(time().at, p.now - p.offset)}</time>
-                  </span>}</Show>}>
-                  <span class="iwchip ask iwanswer-space" aria-hidden="true">{answerFace()}</span>
-                </Show>
-              </span>} />;
-          }}</For>
-        </ul>
-      </Show>
+    </Show>
+
+    <Show when={waiting().length > 0}>
+      <WorkHeading label="Waiting" count={waiting().length} />
+      <ul class="live-list">
+        <For each={waiting()} keyed={t => t.id}>{task => {
+          const question = () => p.wall ? undefined : personalQuestion(task(), p.questions, p.viewer);
+          const line = () => waitLine(task(), waitingLabel(task()), p.now - p.offset);
+          const path = () => `/tasks/${encodeURIComponent(task().code ?? task().id)}`;
+          const ask = (code: string) => `/questions/${encodeURIComponent(code)}`;
+          const answerFace = () => <><span class="ii" aria-hidden="true"><Icon name="external-link" /></span>Answer</>;
+          return <LiveRow kind="task" group={question() ? 'ask' : 'wait'} related={!!p.relatedTask && task().code === p.relatedTask}
+            state={taskDot(task()).state} stateLabel={taskDot(task()).stateLabel}
+            code={task().code ?? undefined} title={task().title} stale={p.stale} repeats={task().executions}
+            returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
+            onOpen={openTaskRow(task())}
+            workStatus={<span class="iwstate iwait"><Show when={question()} fallback={<>
+              <span class="iwait-lead">{line().condition}</span>
+              <Show when={line().rest.length}><span> · {line().rest.join(' · ')}</span></Show>
+            </>}>{q => <span class="iwait-lead iwait-question">{q().text}</span>}</Show></span>}
+            action={question() && <a class="iwchip ask iwanswer" href={ask(question()!.code!)} data-live-return={ask(question()!.code!)}
+              aria-label={`Answer ${question()!.code}: ${question()!.text}`}
+              onClick={event => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+                event.preventDefault();
+                p.onOpenTask(ask(question()!.code!), event.currentTarget);
+              }}>{answerFace()}</a>}
+            facts={<span class="row-facts" data-ui="row-facts">
+              <Show when={question()} fallback={<Show when={line().time}>{time =>
+                <span class={['fact', 'iwdue', time().late ? 'late' : '']}>
+                  <Show when={time().late}><Icon name="clock" /></Show>
+                  <time class="chip-age mono" datetime={new Date(time().at).toISOString()}>
+                    {time().late ? `${formatStallAge(p.now - p.offset - time().at)} late` : stamp(time().at, p.now - p.offset)}</time>
+                </span>}</Show>}>
+                <span class="iwchip ask iwanswer-space" aria-hidden="true">{answerFace()}</span>
+              </Show>
+            </span>} />;
+        }}</For>
+      </ul>
     </Show>
 
     <Show when={notStarted().length > 0}>
-      <div class="iwhead">
-        <strong>Not started</strong> <span class="mono">{notStarted().length}</span>
-        <span class="iwcounts">{[queuedCount() ? `${queuedCount()} queued` : '', pausedCount() ? `${pausedCount()} paused` : ''].filter(Boolean).join(' · ')}</span>
-      </div>
+      <WorkHeading label="Not started" count={notStarted().length} />
       <ul class="live-list">
         <For each={notStarted()} keyed={t => t.id}>{task => {
           const paused = () => task().state !== 'queued';
@@ -342,10 +336,9 @@ export function LiveWorkSection(p: {
             returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
             onOpen={openTaskRow(task())}
             facts={<span class="row-facts" data-ui="row-facts">
-              <span class={['iwchip', paused() ? 'hold' : 'queue']}>
-                <span class="ii" aria-hidden="true"><Icon name={paused() ? 'circle-pause' : 'list'} /></span>
-                <span>{paused() ? 'Paused' : 'Queued'}</span>
-              </span>
+              <MarkedStatus cls={paused() ? 'iwchip hold' : 'iwchip queue'} icon={paused() ? 'circle-pause' : 'list'}>
+                {paused() ? 'Paused' : 'Queued'}
+              </MarkedStatus>
               <span class="fact" data-tip={paused() ? 'Paused for' : 'Queued for'}>
                 <AgeChip t={timeAt(task().stateAt ?? task().createdAt) - p.offset} />
               </span>

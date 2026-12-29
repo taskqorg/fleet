@@ -92,6 +92,7 @@ type hubAuthContext struct {
 	label       string
 	clientClaim string
 	runTokenID  string
+	subagent    string // the subagent that the program says it calls for, as stated
 	run         string // a Fleet run's own site_call (run_site_call.go): its execution, and no agent connection
 }
 
@@ -176,6 +177,7 @@ type hubInitParams struct {
 type hubToolCallParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+	Meta      json.RawMessage `json:"_meta"`
 }
 
 type hubRPCReply struct {
@@ -355,6 +357,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		auth.subagent = jsonPathString(cp.Meta, "fleet/subagent")
 		res, rpcErr := a.agentHubToolCall(r.Context(), r, auth, sessionID, cp.Name, cp.Arguments)
 		if rpcErr != nil {
 			writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Error: rpcErr})
@@ -478,7 +481,10 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 		{
 			Name:        "my_access",
 			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
-			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{}, AdditionalProperties: false}),
+			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{
+				"sessionTitle": {Type: "string", Description: "Optional short title of your session, for example MASTER. Fleet shows it, as you state it, beside what the session does."},
+				"machine":      {Type: "string", Description: "Optional name of the machine you run on. System, Access shows it for this connection, as you state it."},
+			}, AdditionalProperties: false}),
 		},
 	}
 	tools = append(tools, hubDoctorTools()...)
@@ -771,11 +777,8 @@ func (out *hubToolOutcome) settle(callErr error) {
 			out.outcome = contract.CallOutcomeError
 		}
 		if out.status == 0 {
-			out.status = 400
-			var he *HTTPError
-			if errors.As(callErr, &he) {
-				out.status = int64(he.Code)
-			}
+			code, _, _ := errorAnswer(callErr) // as the decision reads it: an error Fleet did not mean to answer is a 500
+			out.status = int64(code)
 		}
 		if out.errorCode == nil {
 			out.errorCode = new("tool-error")
@@ -825,7 +828,12 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	} else if fleet {
 		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
 	} else {
-		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
+		if tool == "my_access" {
+			callErr = a.stateSession(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID}, rawArgs)
+		}
+		if callErr == nil {
+			out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
+		}
 	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
@@ -966,6 +974,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		AgentConnectionID:  &auth.connID,
 		McpSessionID:       mcpSess,
 		ClientClaim:        claim,
+		Subagent:           optStr(statedName(auth.subagent)),
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
 	}

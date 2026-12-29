@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/mcpserve"
 
 	"github.com/jackc/pgx/v5"
@@ -27,7 +29,7 @@ var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask",
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"task_delivery_check", "task_delivery_check_request",
-	"questions_list", "question_ask", "question_answer", "problem_recover", "problem_history",
+	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
 	"signals_read", "signals_ack",
@@ -134,6 +136,49 @@ type hubFleetCall struct {
 	started   time.Time
 }
 
+const outsideSessionPrefix = "agent-connection:"
+
+// session names the outside session of a call: its connection and the number Fleet issued to it, without the signature.
+// It is recorded beside the person and decides no right: actor(q) stays the person, whom authority checks compare.
+func (c *hubFleetCall) session() string {
+	name := outsideSessionPrefix + c.auth.connID
+	if number, _, _ := strings.Cut(c.sessionID, "."); number != "" {
+		name += "/" + number
+	}
+	return name
+}
+
+// stateSession keeps what a session states of itself (my_access) as audit records: its title, and the machine it runs on,
+// which holds for its connection. Both are shown as stated and prove nothing.
+func (a *App) stateSession(ctx context.Context, r *http.Request, call *hubFleetCall, args json.RawMessage) error {
+	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
+	for _, s := range []struct{ field, value, target string }{
+		{"title", jsonPathString(args, "sessionTitle"), sessionTitleTarget(call.session())},
+		{"machine", jsonPathString(args, "machine"), sessionTitleTarget(call.auth.connID)},
+	} {
+		value := statedName(s.value)
+		if value == "" || call.sessionID == "" {
+			continue
+		}
+		if err := a.store.Write(ctx, q, []string{"agent-conn:" + call.auth.connID}, func(q *Request) error {
+			return unscopedNoVal(q, func() error {
+				known, err := q.db().HistorySessionStated(q.ctx(), db.HistorySessionStatedParams{Targets: []string{s.target}, Field: s.field})
+				if err != nil || len(known) > 0 && known[0].Stated == value {
+					return err
+				}
+				return audit(q, s.target, s.field, nil, value, auditExtra{})
+			})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sessionTitleTarget(session string) string {
+	return "agent-session:" + strings.TrimPrefix(session, outsideSessionPrefix)
+}
+
 // The browser handler receives its ordinary input. The separate project binding
 // also restricts id-based lookups and applies the hub's project opt-out.
 func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hubFleetCall, name string, args json.RawMessage) (hubToolOutcome, error) {
@@ -147,6 +192,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	if name == "question_ask" && string(body["fplanRound"]) != "true" {
 		return hubToolOutcome{}, fail(400, "Outside agents use question_ask for agreement rounds")
 	}
+	ctx = context.WithValue(ctx, actorKey{}, call.session())
 	project := body.text("projectId")
 	if slices.Contains(hubUnboundOps, name) {
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
@@ -283,6 +329,8 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		out.taskID = optStr(jsonPathString(v.Plan, "taskId"))
 	case contract.QuestionAnswerReply:
 		out.taskID = optStr(firstString(jsonPathString(jsonBytes(v), "taskId"), jsonPathString(jsonBytes(v), "task_id")))
+	case contract.ProblemUpdateReply:
+		out.taskID = optStr(jsonPathString(v.Problem.Data, "taskId"))
 	case contract.ProblemRecoverReply:
 		out.taskID = optStr(jsonPathString(v.Problem.Data, "taskId"))
 	}

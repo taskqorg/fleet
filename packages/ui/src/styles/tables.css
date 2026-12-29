@@ -344,7 +344,7 @@
 .external-access .external-tool > div { flex: 1 1 19rem; }
 .external-access .external-tool .btn, .external-access .access-name { justify-self: start; white-space: normal; min-block-size: 44px; }
 .external-access .external-state { display: grid; gap: var(--space-1); }
-.external-access .external-failed > .icon { color: var(--danger-fg); }
+.external-access .external-failed .status-marker { color: var(--danger-fg); }
 .external-access .external-cause > .muted { margin-inline-start: var(--space-1); }
 .external-access .external-trail { padding: var(--space-2) 0; }
 .external-access .external-trail dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: var(--space-1) var(--space-4); margin: 0; }

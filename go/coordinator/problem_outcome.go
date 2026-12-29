@@ -29,28 +29,6 @@ func runOperations(q *Request, executionID string) (string, error) {
 	return unscoped(q, func() (string, error) { return q.db().RunOperations(q.ctx(), executionID) })
 }
 
-// giveBackBrokenRunHolds returns to the bot what the outcome rule handed up only because of runs without operations.
-func giveBackBrokenRunHolds(q *Request, bot, executionID string) error {
-	content := make([]string, 0, len(contentFailures))
-	for _, f := range contentFailures {
-		content = append(content, f+"%")
-	}
-	rows, err := q.db().ProblemsHeldByBrokenRuns(q.ctx(), db.ProblemsHeldByBrokenRunsParams{Bot: bot, Content: content})
-	if err != nil {
-		return err
-	}
-	for _, p := range rows {
-		if _, err := q.db().ProblemGiveBack(q.ctx(), p.ID); err != nil {
-			return err
-		}
-		if err := audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID,
-			Reason: "A run it was handed up for had no Fleet operations; run " + executionID + " has them again."}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // settleRunProblems returns to the bot's pending list every Problem and question that an ended run left without an outcome. After
 // the bot's second run that looked at it for nothing, whatever came between the two, the coordinator gets it. A run that
 // failed for a reason outside its Problems is counted for the bot instead (BotWakeEnded), and so is every run without its
@@ -129,9 +107,6 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 			auditExtra{ProjectID: p.ProjectID, Reason: cutRunes(why, 300)}); err != nil {
 			return err
 		}
-	}
-	if operations == "present" {
-		return giveBackBrokenRunHolds(q, bot, e.ID)
 	}
 	return nil
 }

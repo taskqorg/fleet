@@ -498,9 +498,10 @@ ORDER BY q.answered_at, q.seq;
 INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
 VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT (task_id,signature) DO UPDATE
-SET verification_key=excluded.verification_key, execution_id=excluded.execution_id
-WHERE task_delivery_check_breaker.resumed_by IS NULL
- AND task_delivery_check_breaker.verification_key<>excluded.verification_key;
+SET verification_key=excluded.verification_key, execution_id=excluded.execution_id, resumed_by=NULL
+WHERE CASE WHEN task_delivery_check_breaker.resumed_by IS NULL
+  THEN task_delivery_check_breaker.verification_key<>excluded.verification_key
+  ELSE task_delivery_check_breaker.execution_id<>excluded.execution_id END;
 
 -- name: TaskDeliveryCheckBreaker :one
 SELECT * FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2;
@@ -528,6 +529,13 @@ WHERE task_id=$1 AND signature=$2 AND resumed_by IS NULL;
 SELECT EXISTS (SELECT 1 FROM task_delivery_check_breaker
  WHERE task_id=sqlc.arg(task_id)::text AND verification_key=sqlc.arg(verification_key)::text
   AND execution_id=sqlc.arg(execution_id)::text AND signature<>sqlc.arg(signature)::text AND resumed_by IS NULL)::boolean;
+
+-- name: TaskDeliveryCheckSharedRepair :one
+-- The open repair of the same missing item that another task of the project already waits for.
+SELECT b.id, coalesce(b.code,b.title)::text AS code FROM task_delivery_check_breaker c JOIN task b ON b.id=c.repair_task_id
+WHERE c.project_id=sqlc.arg(project_id) AND c.signature=sqlc.arg(signature) AND c.task_id<>sqlc.arg(task_id)
+ AND b.id<>sqlc.arg(task_id) AND b.tombstoned_at IS NULL AND b.state NOT IN ('completed','failed','cancelled')
+ORDER BY b.seq LIMIT 1;
 
 -- name: TaskDeliveryCheckTakeovers :many
 -- The Problems of a project with a takeover acceptance recorded since a time, latest first (problem_takeover.go).
@@ -585,7 +593,7 @@ FROM execution e JOIN task t ON t.id=e.task_id
 
 -- name: TaskInstalledCheckContinuesPublisher :one
 -- The latest primary result is an admitted check, with only reportless turns
--- or earlier admissions for that key in the publisher's conversation.
+-- or earlier admissions or gap reports for that key in the publisher's conversation.
 WITH checked AS (
  SELECT publisher.seq AS publisher_seq,publisher.task_id,publisher.project_id,publisher.session_id,
   publisher.ended_at AS publisher_ended_at,verifier.seq AS verifier_seq,verifier.started_at AS verifier_started_at,
@@ -621,11 +629,11 @@ WITH checked AS (
    x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
    OR x.state IN ('succeeded','failed','cancelled') AND x.started_at>=sqlc.arg(delivered_at)::timestamptz
     AND coalesce(x.data->'report'->>'liveCheck',c.verification_key)=c.verification_key
-    AND EXISTS (
+    AND (x.data->'report'->>'liveCheckGap' IS NOT NULL AND x.data->'report'->>'liveCheck'=c.verification_key OR EXISTS (
      SELECT 1 FROM task_delivery_verification prior
      WHERE prior.execution_id=x.id AND prior.task_id=c.task_id AND prior.project_id=c.project_id
       AND prior.verification_key=c.verification_key AND prior.attempt<c.attempt
-    )
+    ))
   )) AS related
  FROM checked c JOIN execution x ON x.task_id=c.task_id AND x.seq>c.publisher_seq AND x.seq<c.verifier_seq
  WHERE x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
@@ -1047,11 +1055,11 @@ SELECT seq,owner_bot_id,text,data FROM problem WHERE state='open' AND source='ta
  ORDER BY (data->>'stallKind' IS NOT DISTINCT FROM 'recovery_exhausted') DESC,seq DESC LIMIT 1;
 
 -- name: TaskDeliveryStallRootRefresh :execrows
-UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb,
+UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason' - '{missingItem,refusedRun,remover,resumes}'::text[]) || sqlc.arg(root)::jsonb,
  wake_reason = CASE WHEN sqlc.arg(wake)::boolean AND phase<>'snoozed' AND question_id IS NULL
                     THEN 'changed' ELSE wake_reason END
 WHERE id=sqlc.arg(id) AND state='open' AND stall_since IS NOT NULL
- AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason') || sqlc.arg(root)::jsonb);
+ AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason' - '{missingItem,refusedRun,remover,resumes}'::text[]) || sqlc.arg(root)::jsonb);
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
@@ -1382,18 +1390,6 @@ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sq
      AND w.payload->>'action'='accepted' AND w.payload->'report'=e.data->'report'
    )))
  );
-
--- name: TaskInstalledCheckFailures :many
--- Failed results recorded for an installation, with or without a verification admission. A report with a gap is a check
--- that could not run.
-SELECT e.id, e.ended_at::timestamptz AS observed_at FROM execution e
-WHERE e.task_id=sqlc.arg(task_id)::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL
- AND e.started_at>=sqlc.arg(installed_at)::timestamptz AND e.ended_at IS NOT NULL
- AND e.data->'report'->>'outcome'='failed' AND nullif(e.data->'report'->>'liveCheckGap', '') IS NULL
-UNION ALL
-SELECT a.id, coalesce(a.checked_at, a.recorded_at)::timestamptz FROM task_live_check_attestation a
-WHERE a.task_id=sqlc.arg(task_id)::text AND a.outcome='failed'
- AND coalesce(a.checked_at, a.recorded_at)>=sqlc.arg(installed_at)::timestamptz;
 
 -- name: TaskOutcomeGaps :many
 -- A report-backed Problem records a disposition of an earlier observation.

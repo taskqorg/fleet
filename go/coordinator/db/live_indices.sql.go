@@ -557,7 +557,7 @@ WITH eligible_tasks AS MATERIALIZED (
       AND ($4::text[] IS NULL OR coalesce(p.project_id, '-') = ANY($4::text[]))
       AND ($5::text[] IS NULL OR NOT (coalesce(p.project_id, '-') = ANY($5::text[])))
     ORDER BY t.id, r.landed, sr.release_tag, sr.pr_number
-), ranked_site_releases AS (
+), ranked_site_releases AS MATERIALIZED (
     -- Choose one representative per repository PR before the window cuts the cohort.
     SELECT s.id, s.landed, s.published, s.opened, s.merged, s.number, s.payload, s.last_error, s.head_sha, s.pr_url, row_number() OVER (PARTITION BY s.pr_url ORDER BY s.landed, s.id) = 1 AS release_sample
     FROM site_releases s
@@ -585,11 +585,12 @@ WITH eligible_tasks AS MATERIALIZED (
            m.proof->>'repo' AS repo, m.proof->>'headSha' AS head_sha,
            lower(split_part(split_part(m.proof->>'url', '/', 3), ':', 1)) AS host
     FROM completed t JOIN merge_times m ON m.task_id = t.id
-    LEFT JOIN delivery_pr p ON p.number = m.number AND m.proof->>'repo' = 'taskqorg/fleet'
-        AND p.project_id = t.project_id AND p.payload->>'url' = m.proof->>'url'
-        AND p.payload->>'mergeSha' = m.proof->>'mergeSha' AND p.tombstoned_at IS NULL
+    -- The number is finished first, so the pull request index serves it under RLS.
     CROSS JOIN LATERAL (SELECT coalesce(nullif(m.proof->>'openedAt', ''),
-        nullif(m.proof->>'gitLabOpenedAt', ''), nullif(p.payload->>'opened', '')) AS opened) o
+        nullif(m.proof->>'gitLabOpenedAt', ''), (SELECT nullif(p.payload->>'opened', '') FROM delivery_pr p
+            WHERE p.number = (SELECT m.number) AND m.proof->>'repo' = 'taskqorg/fleet'
+              AND p.project_id = t.project_id AND p.payload->>'url' = m.proof->>'url'
+              AND p.payload->>'mergeSha' = m.proof->>'mergeSha' AND p.tombstoned_at IS NULL)) AS opened) o
 ), canonical AS (
     SELECT t.id, t.code, t.title, t.project_id, t.created_at, t.done, s.published, coalesce(s.landed, m.merged, t.done) AS landed,
            CASE WHEN s.id IS NOT NULL THEN s.opened ELSE m.opened END AS opened,
@@ -620,15 +621,22 @@ WITH eligible_tasks AS MATERIALIZED (
 ), lead_runs AS MATERIALIZED (
     -- Under RLS the interval lookup can choose to scan all agent runs for each task and session.
     -- Read the runs that can contribute once, keeping their direct, session and review task links.
+    -- The finished ID arrays let each link use its index instead of reading every agent run.
     SELECT e.id, e.task_id, s.task_id AS session_task_id, e.review_task_id,
            e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.problem
     FROM execution e
-    LEFT JOIN candidate_sessions s ON s.id = e.session_id
+    LEFT JOIN LATERAL (
+        -- One probe per run (OFFSET 0): a join to candidate_sessions compares every run with every session.
+        SELECT s.task_id FROM session s WHERE s.id = e.session_id
+          AND ($4::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($4::text[]))
+          AND ($5::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY($5::text[])))
+        OFFSET 0
+    ) s ON true
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND ($4::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($4::text[]))
       AND ($5::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($5::text[])))
-      AND (e.task_id IN (SELECT id FROM candidates) OR s.task_id IS NOT NULL
-           OR ($7::bool AND e.review_task_id IN (SELECT id FROM candidates)))
+      AND (e.task_id = ANY (ARRAY(SELECT id FROM candidates)) OR e.session_id = ANY (ARRAY(SELECT id FROM candidate_sessions))
+           OR ($7::bool AND e.review_task_id = ANY (ARRAY(SELECT id FROM candidates))))
 ), pr_runs AS MATERIALIZED (
     -- The candidates' delivery runs, read once: under RLS the cast blocks an index, so a per-candidate lookup scanned
     -- every run each time (FLT-91).

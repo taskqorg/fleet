@@ -28,6 +28,28 @@ func recordFixProof(q *Request, p db.Problem, proof contract.ProblemFixProof) er
 	return audit(q, "problem:"+problemCode(p.Seq), "fix-proof", nil, storedFixProof{proof, int64(p.Reopened) + 1}, auditExtra{ProjectID: p.ProjectID})
 }
 
+type storedRestored struct {
+	Restored contract.ProblemRestored `json:"restored"`
+	Episode  int64                    `json:"episode"`
+}
+
+// problemRestored: how the work of this opening goes on, when somebody recorded it. A signal seen later shows that the service
+// does not work; it says nothing against a workaround.
+func problemRestored(q *Request, p db.Problem) (*contract.ProblemRestored, error) {
+	row, err := q.db().ProblemFact(q.ctx(), db.ProblemFactParams{ProjectID: p.ProjectID, Target: "problem:" + problemCode(p.Seq), Field: "restored"})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	var stored storedRestored
+	if err == nil {
+		err = json.Unmarshal(row.Value, &stored)
+	}
+	if err != nil || stored.Episode != int64(p.Reopened)+1 || stored.Restored == contract.ProblemRestoredService && p.SeenAt.After(row.At) {
+		return nil, err
+	}
+	return &stored.Restored, nil
+}
+
 func problemResolution(q *Request, p db.Problem) (*contract.ProblemResolution, error) {
 	out := &contract.ProblemResolution{Episode: int64(p.Reopened) + 1, Works: []contract.ProblemWorkResult{},
 		Cause: contract.ProblemCause{State: "not_proven", Reason: ptr("no_proof")}}
@@ -38,7 +60,7 @@ func problemResolution(q *Request, p db.Problem) (*contract.ProblemResolution, e
 			out.DuplicateOf = &code
 		}
 	}
-	row, err := q.db().ProblemFixProof(q.ctx(), db.ProblemFixProofParams{ProjectID: p.ProjectID, Target: "problem:" + problemCode(p.Seq)})
+	row, err := q.db().ProblemFact(q.ctx(), db.ProblemFactParams{ProjectID: p.ProjectID, Target: "problem:" + problemCode(p.Seq), Field: "fix-proof"})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -57,6 +79,9 @@ func problemResolution(q *Request, p db.Problem) (*contract.ProblemResolution, e
 		if why != "" {
 			out.Cause.State, out.Cause.Reason = "not_proven", &why
 		}
+	}
+	if out.Restored, err = problemRestored(q, p); err != nil {
+		return nil, err
 	}
 	ids := []string{jsonPathString(p.Data, "taskId")}
 	if p.TargetKind == "task" && p.TargetID != ids[0] {

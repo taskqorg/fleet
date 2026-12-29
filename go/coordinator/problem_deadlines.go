@@ -305,12 +305,12 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		} else {
 			by = ""
 		}
-	} else if !privileged && by != "fleet" && by != actor(q, "") {
+	} else if !privileged && by != "fleet" && by != actor(q, "") && !strings.HasSuffix(by, problemHolderFor+actor(q, "")) {
 		by = ""
 	}
 	at := p.HeldAt.UTC().Format(time.RFC3339)
 	action := "Taken"
-	if deref(p.HeldNeed) != "" {
+	if problemTaken(p) == nil {
 		action = "Handed up"
 	}
 	reason := action

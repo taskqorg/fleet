@@ -297,7 +297,7 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
           <Show when={h().data!.runs.length} fallback={<Empty text="No merge-queue runs recorded." />}>
             <For each={h().data!.runs}>{r => (
               <KvRow
-                icon={r.conclusion === 'success' ? 'circle-check' : r.conclusion === 'cancelled' ? 'circle-slash' : 'octagon-x'}
+                icon={r.conclusion === 'success' ? 'circle-check' : r.conclusion === 'cancelled' ? 'circle-slash' : 'triangle-alert'}
                 label={`Run ${r.attempt > 1 ? `${r.id} · attempt ${r.attempt}` : r.id}`}
                 meta={r.conclusion === 'success' ? 'all checks passed' : `${r.conclusion}: ${r.jobs.filter(j => j.conclusion !== 'success').map(j => j.name).join(', ') || 'no failed job recorded'}`}
                 value={<Num m={sec(r.wallMs ?? null)} kind="duration" />} />

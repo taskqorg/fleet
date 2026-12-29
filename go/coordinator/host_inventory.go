@@ -38,7 +38,8 @@ type inventorySummary struct {
 	Footprint            *diskFootprint      `json:"footprint,omitempty"`
 	Leftovers            []string            `json:"leftovers,omitempty"` // teardown or unknown in this inventory
 	Repeated             int64               `json:"repeated"`            // of them, also leftovers in the previous inventory
-	Kept                 int64               `json:"kept"`                // settled sessions whose teardown kept the worktree (keepWhen)
+	RepeatedBytes        float64             `json:"repeatedBytes,omitempty"`
+	Kept                 int64               `json:"kept"` // settled sessions whose teardown kept the worktree (keepWhen)
 	Deferred             int64               `json:"deferred"`
 	TerminalKeep         *int64              `json:"terminalKeep,omitempty"`
 	ClosedTaskWorktrees  *map[string]int     `json:"closedTaskWorktrees,omitempty"`
@@ -299,6 +300,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			*summary.LeftoverBytes += bytes[id]
 			if slices.Contains(prev.Leftovers, id) {
 				summary.Repeated++
+				summary.RepeatedBytes += bytes[id]
 			}
 		}
 		personal := map[string]bool{}
@@ -672,6 +674,7 @@ func projectPersonal(q *Request, id string) bool {
 	return err == nil && found && projectHeadSettings(id, head).text("data") == "personal"
 }
 
+// overDiskWatermark: the host is asked for a guarded sweep. The Problem has its own test (diskBudgetFinding).
 func (s inventorySummary) overDiskWatermark(limit *int64) bool {
 	return s.AllocatedBytes != nil && (s.IdleBytes > 0 || limit != nil && *s.AllocatedBytes >= *limit-*limit/5)
 }

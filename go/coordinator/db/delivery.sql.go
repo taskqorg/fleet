@@ -485,24 +485,18 @@ WITH open_tasks AS MATERIALIZED (
 ), matched_drafts AS (
  SELECT a.project_id, a.target, a.value, a.at, a.seq, e.task_id, e.result_destination
  FROM open_execs e
- JOIN audit_log a ON a.publishing_receipt_source_key=e.receipt_key AND a.project_id=e.project_id
-  AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+ CROSS JOIN LATERAL (
+  SELECT a.project_id, a.target, a.value, a.at, a.seq
+  FROM audit_log a
+  WHERE a.publishing_receipt_source_key=e.receipt_key AND a.project_id=e.project_id
+   AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+  -- One index probe per run. As a plain join, each call read every receipt in the index.
+  OFFSET 0
+ ) a
  WHERE coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')=e.execution_id
   AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
   AND coalesce((a.value->>'number')::bigint,0)>0
   AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
- UNION ALL
- SELECT a.project_id, a.target, a.value, a.at, a.seq, e.task_id, e.result_destination
- FROM (
-  SELECT a.project_id, a.target, a.value, a.at, a.seq, a.value->>'executionId' AS execution_id
-  FROM audit_log a
-  WHERE a.publishing_receipt_source_key IS NULL
-   AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
-   AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
-   AND coalesce((a.value->>'number')::bigint,0)>0
-   AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
- ) a
- JOIN open_execs e ON e.execution_id=a.execution_id AND e.project_id=a.project_id
 ), publications AS (
  SELECT a.task_id::text AS task_id,
   split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
@@ -522,7 +516,7 @@ SELECT p.task_id,p.repo,p.host,p.number,p.head_sha,p.branch FROM publications p 
    AND r.request_number=p.number AND r.deleted_at IS NULL AND r.state IN ('closed','done')
    AND pg_input_is_valid(r.closed_at,'timestamp with time zone') AND r.closed_at::timestamptz>=p.published_at)
  AND NOT (coalesce(p.result_destination,'') ~* '^\s*https://github\.com/[^/\s]+/[^/\s]+/pull/[0-9]+\s*$' AND EXISTS (SELECT 1 FROM audit_log o
-  WHERE o.target='task:'||p.task_id AND o.field='review-replan-finish-outside' AND o.at>=p.published_at))
+  WHERE o.target=(SELECT 'task:'||p.task_id) AND o.field='review-replan-finish-outside' AND o.at>=p.published_at))
 `
 
 type DeliveryReplacementPublicationsRow struct {
@@ -536,8 +530,8 @@ type DeliveryReplacementPublicationsRow struct {
 
 // Rank successful publications before looking at the provider's observed changes.
 // Start from unaccepted open tasks and join audit_log through the leakproof
-// publishing_receipt_source_key index (plus a fallback for any legacy row
-// without sourceExecutionId) so RLS never scans historical publications.
+// publishing_receipt_source_key index so RLS never scans historical publications.
+// Every publication receipt names its sourceExecutionId.
 // A latest publication that Fleet retired afterwards (a review replan closes it) is no longer current:
 // the task's next writer opens a new request, which the observer must be free to link.
 // The same holds once a person took the task to finish outside Fleet and its result destination is one exact GitHub

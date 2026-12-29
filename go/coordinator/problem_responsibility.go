@@ -66,13 +66,13 @@ func applyProblemResponsibility(q *Request, p db.Problem, evidence db.ProblemRes
 		Activity:        firstString(evidence.Activity, "idle"),
 		CoordinatorHold: p.HeldAt != nil,
 		WakePending:     p.HeldAt == nil && p.WakeReason != nil && p.OwnerBotID != nil,
-		CanUpdate:       q.hubProject == "" && problemMayAct(q, p) == nil,
+		CanUpdate:       problemMayAct(q, p) == nil,
 		Exits:           exits,
 	}
 	row.Responsibility = view
 	if view.CoordinatorHold {
 		view.RecordedAction = ptr("held")
-		if deref(p.HeldNeed) != "" {
+		if problemTaken(p) == nil {
 			view.RecordedAction = ptr("handed_up")
 		}
 		view.ActionAt = formatTimePtr(p.HeldAt)

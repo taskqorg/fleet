@@ -294,7 +294,7 @@ The host protocol extension is additive. Install the coordinator first, then let
 
 A host can set `fleetMaxBytes` to a positive byte count through `hosts_register` or `hosts_update`. Null removes the budget. Fresh complete allocated-byte readings at or above this budget delay ordinary work on Linux. On Darwin the inode allocation budget is advisory because clones may share extents across inodes. Critical physical headroom delays ordinary work on every host. The wait reason is `disk_budget`; duty bots, cleanup, publishing and recovery remain admissible.
 
-An inventory at 80% of budget, or with teardown-eligible overhead, requests a guarded sweep and remeasurement before a condition can open. Unknown or stale readings never establish a budget breach. Hosts reports unknown for offline or unupgraded executors and partial for an incomplete allocation. `telemetry_disk` compares each latest project sample with its preceding hourly median over 14 days. Its advisory anomaly flag requires more than twice the median and at least 1 GB of excess. Session teardown keeps the existing current-execution and ownership fences.
+An inventory at 80% of budget, or with teardown-eligible overhead, requests a guarded sweep and remeasurement. The `disk-budget` Problem opens only when the reading after the sweep is at or above the configured budget. Overhead that a sweep could not remove opens none; the `leftovers` rule names it from 5 GB on. Unknown or stale readings never establish a budget breach. Hosts reports unknown for offline or unupgraded executors and partial for an incomplete allocation. `telemetry_disk` compares each latest project sample with its preceding hourly median over 14 days. Its advisory anomaly flag requires more than twice the median and at least 1 GB of excess. Session teardown keeps the existing current-execution and ownership fences.
 
 ### Freed and kept
 
@@ -316,20 +316,20 @@ The cleanup and the refusal of new work have separate floors (owner decision 202
 * **Cleanup.** `contract.HostDiskFloor`, the larger of 30 GB and 5% of the volume's total bytes, which the heartbeat carries as `fleet.disk_total`. The sweep starts below twice this floor.
 * **New work.** `placementDiskFloor`: 30 GB on every host. The host that carries the Fleet database keeps what its nightly jobs take: the largest difference between `free_before_bytes` and `free_lowest_sample_bytes` in the recorded receipts of `fleet-backup`, and at least 30 GB. Only nights whose backup is still kept count (`FLEET_BACKUP_KEEP_DAYS` in [fleet-backup.sh](../../go/update/fleet-backup.sh)), so one odd night leaves the floor with its backup. The coordinator reads this every minute. Until the first read, and on the database host without a recorded difference, the cleanup floor applies. The refusal names the free space, the floor and the night that sets it.
 
-The levels use both. Without a total there is no level and no forecast.
+The levels use both. Without a total there is no level and no projected time.
 
-| Level | Available bytes | Projected time to placement refusal |
-|---|---|---|
-| Warning | Below twice the floor for new work, and below twice the cleanup floor | At or below 24 hours |
-| Critical, "placement refused for disk" | At or below the floor for new work (placement refuses below it) | At or below 1 hour |
+| Level | Available bytes |
+|---|---|
+| Warning | Below twice the floor for new work, and below twice the cleanup floor |
+| Critical, "placement refused for disk" | At or below the floor for new work (placement refuses below it) |
 
-The forecast divides the bytes above the floor for new work by a positive burn rate; zero means the host is already refused. Either condition triggers the level; critical wins. The settings are `FLEET_RULE_DISK_CAPACITY_WARN_HOURS` and `FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS`.
+Only the available bytes set a level. The projected time to placement refusal on the host's page divides the bytes above the floor for new work by a positive burn rate; zero means the host is already refused. It extends one hour's change, so it opens no Problem and holds no work.
 
-A Problem opens only when self-healing failed. The executor runs its urgent sweep when free space falls below twice the cleanup floor, and its heartbeat carries `fleet.disk.urgent_sweep_at` once that sweep has finished in the current episode. A reading without it opens nothing, and a volume the sweep restored above twice the cleanup floor opens nothing. The marker is read before the heartbeat reads the volume, so a marked reading was taken after the sweep, and a sweep credits only the episode it started in. A forecast escalates the level of the host reading; it opens a Problem only under the same condition, a finished sweep, so never while free space is above twice the cleanup floor. Critical applies at the floor for new work or below it.
+A Problem opens only when self-healing failed. The executor runs its urgent sweep when free space falls below twice the cleanup floor, and its heartbeat carries `fleet.disk.urgent_sweep_at` once that sweep has finished in the current episode. A reading without it opens nothing, and a volume the sweep restored above twice the cleanup floor opens nothing. The marker is read before the heartbeat reads the volume, so a marked reading was taken after the sweep, and a sweep credits only the episode it started in. Critical applies at the floor for new work or below it.
 
 `disk-growth` counts `fleet.disk.other` only when both compared readings have it; an absent reading is not zero.
 
-One rule finding opens a bot-owned `problem:host:<id>:disk-capacity` problem. Its text and evidence reflect the observations behind the finding. Missing telemetry or a missing rate preserves an open problem with the forecast marked unavailable until the rule confirms recovery. Recovery uses the normal consecutive clean passes, and inactive hosts leave the rule’s scope.
+One rule finding opens a bot-owned `problem:host:<id>:disk-capacity` problem. Its text and evidence reflect the observations behind the finding. Missing telemetry preserves an open problem until the rule confirms recovery. Recovery uses the normal consecutive clean passes, and inactive hosts leave the rule’s scope.
 
 ### 13. Rules
 
@@ -338,7 +338,8 @@ Each is a row of the [rules pass](fleet-telemetry.md#6-rules); every number is a
 | Rule | Fires when | Cause key |
 |---|---|---|
 | `disk-growth` | a host's Fleet bytes (sum of section 12) grew by more than `rules.diskGrowth.share` (0.5) and more than `rules.diskGrowth.bytes` (5 GB) over 24 hours | `problem:host:<id>:disk-growth` |
-| `leftovers` | the latest inventory of a host has worktrees answered `teardown` or `unknown` in two inventories in a row; a worktree kept by `cleanup.keepWhen` is not reported; value: count | `problem:host:<id>:leftovers` |
+| `disk-budget` | after a guarded sweep, a fresh complete inventory is at or above the host's [disk budget](#fleet-disk-budget); value: allocated bytes | `problem:host:<id>:disk-budget` |
+| `leftovers` | the same worktrees are answered `teardown` or `unknown` in two inventories in a row and hold at least `rules.diskGrowth.bytes` (5 GB); a worktree kept by `cleanup.keepWhen` is not reported; value: count | `problem:host:<id>:leftovers` |
 | `personal-output` | a `personal` project's run ended with an upload that failed, or the inventory finds a `personal` project worktree with an `output/`. The script upload check uses the last day of observed failures | `problem:project:<id>:personal-output` |
 | `cleanup-failing` | a teardown reports an operation failure or unverified output, source or workspace ownership, or the same directory failed removal in two passes | `problem:host:<id>:cleanup-failing` |
 | `orphan` | as designed in [telemetry](fleet-telemetry.md#6-rules) | `problem:execution:<id>:orphans` |

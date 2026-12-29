@@ -27,6 +27,9 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		if q.waitingBatch == nil || strings.TrimSpace(deref(r.SourceTaskId)) != "" || strings.TrimSpace(deref(r.PrUrl)) != "" {
 			actions = append(actions, "supersede")
 		}
+		if p.HeldAt != nil {
+			actions = []string{"retry"}
+		}
 	} else {
 		allowed, err := recoveryOperatorAllowed(q, p, true)
 		if err != nil || !allowed {

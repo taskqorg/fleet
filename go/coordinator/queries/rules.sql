@@ -93,7 +93,10 @@ LIMIT 3;
 -- for every run ever. It leaves out no run that settled in the window: the settlement is ended_at, or the abandonedAt
 -- that a later update of the row wrote, and updated_at is not before that update.
 WITH candidate AS MATERIALIZED (
- SELECT e.id, e.host_id, e.observation, e.problem, e.data, e.ended_at
+ SELECT e.id, e.host_id, e.observation, e.problem, e.ended_at,
+  -- data is large and compressed: each operator on it unpacks all of it again, so one read takes the four fields.
+  coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(e.data) f
+   WHERE f.key IN ('abandonedAt', 'receiptRestoredAt', 'abandonedWithoutReceipt', 'error')), '{}') AS data
  FROM execution e
  WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
   AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)

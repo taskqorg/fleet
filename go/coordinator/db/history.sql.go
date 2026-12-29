@@ -117,6 +117,79 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 	return title, err
 }
 
+const historyOutsideActs = `-- name: HistoryOutsideActs :many
+SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor FROM (
+ SELECT subject, verb, actor, seq FROM activity WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question')
+ UNION ALL
+ SELECT target, 'answered', actor, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value = '"answered"'
+) act WHERE actor LIKE 'agent-connection:%'
+ORDER BY subject, verb, seq DESC
+`
+
+type HistoryOutsideActsParams struct {
+	TaskIds   []string
+	Questions []string
+}
+
+type HistoryOutsideActsRow struct {
+	Subject string
+	Verb    string
+	Actor   string
+}
+
+// The newest act of each kind that an outside session did to these tasks and their questions, and who answered these
+// questions, also those without a task. If a closed question or task can ever be opened again, the newest act of anyone
+// must come first.
+func (q *Queries) HistoryOutsideActs(ctx context.Context, arg HistoryOutsideActsParams) ([]HistoryOutsideActsRow, error) {
+	rows, err := q.db.Query(ctx, historyOutsideActs, arg.TaskIds, arg.Questions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryOutsideActsRow
+	for rows.Next() {
+		var i HistoryOutsideActsRow
+		if err := rows.Scan(&i.Subject, &i.Verb, &i.Actor); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const historyOutsideSessions = `-- name: HistoryOutsideSessions :many
+SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY($1::text[])
+`
+
+type HistoryOutsideSessionsRow struct {
+	ID          string
+	PersonEmail string
+	ClientClaim string
+}
+
+func (q *Queries) HistoryOutsideSessions(ctx context.Context, ids []string) ([]HistoryOutsideSessionsRow, error) {
+	rows, err := q.db.Query(ctx, historyOutsideSessions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryOutsideSessionsRow
+	for rows.Next() {
+		var i HistoryOutsideSessionsRow
+		if err := rows.Scan(&i.ID, &i.PersonEmail, &i.ClientClaim); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyRunTitles = `-- name: HistoryRunTitles :many
 SELECT a.seq, left(CASE
   WHEN a.experiment_id IS NOT NULL THEN coalesce(coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial', 'Trial')
@@ -157,6 +230,41 @@ func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]History
 	for rows.Next() {
 		var i HistoryRunTitlesRow
 		if err := rows.Scan(&i.Seq, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const historySessionStated = `-- name: HistorySessionStated :many
+SELECT DISTINCT ON (target) target, (value #>> '{}')::text AS stated FROM audit_log
+WHERE target = ANY($1::text[]) AND field = $2::text ORDER BY target, seq DESC
+`
+
+type HistorySessionStatedParams struct {
+	Targets []string
+	Field   string
+}
+
+type HistorySessionStatedRow struct {
+	Target string
+	Stated string
+}
+
+func (q *Queries) HistorySessionStated(ctx context.Context, arg HistorySessionStatedParams) ([]HistorySessionStatedRow, error) {
+	rows, err := q.db.Query(ctx, historySessionStated, arg.Targets, arg.Field)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistorySessionStatedRow
+	for rows.Next() {
+		var i HistorySessionStatedRow
+		if err := rows.Scan(&i.Target, &i.Stated); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

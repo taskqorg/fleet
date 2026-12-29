@@ -2,11 +2,13 @@
 // typed text and focus through a live update, starts from the shell worker and takes a new release from the network.
 // Live's failed figure counts a failed agent run and not a readiness check that reported a gap, and only a task with an
 // open question that waits for a person says "Waiting for you", also without an addressee or after its delivery.
-// Just now names a failed call's or run's stored reason in words.
+// Just now names a failed call's or run's stored reason in words. In work stays readable with text at 200 %. A saved Live
+// choice survives a reload, and other people see neither it nor another project's work.
 // CI runs it on every change. Run: node tests/ui/app.check.ts
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { lit } from '../harness.ts';
+import people from '../trial/people.json' with { type: 'json' };
 import { checkServer, OWNER } from './seed.ts';
 
 process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
@@ -29,8 +31,9 @@ try {
   for (const [kind, name, data, problem] of failures)
     seed.sql(`INSERT INTO execution(id,kind,state,project_id,harness,problem,started_at,ended_at,data) VALUES(${lit('id-' + name)},${lit(kind)},'failed','fleet',
       ${kind === 'agent_run' ? "'fixture-nothing'" : 'NULL'},${lit(problem)},now()-interval '8 hours',now()-interval '8 hours',${lit(kind === 'agent_run' ? data : { ...data, tool: name, agentConnectionId: 'fixture-agent' })}::jsonb)`);
-  for (const [id, reason] of [['fixture-asks', 'question'], ['fixture-installed', 'delivered'], ['fixture-coordinator', 'question'], ['fixture-event', 'awaiting recovery']])
+  for (const [id, reason] of [['fixture-asks', 'question'], ['fixture-installed', 'delivered'], ['fixture-coordinator', 'question'], ['fixture-event', 'awaiting recovery'], ['fixture-running', 'awaiting recovery']])
     seed.sql(`INSERT INTO task(id,project_id,title,state,wait_reason) VALUES(${lit(id)},'fleet',${lit(id)},'waiting',${lit(reason)})`);
+  seed.sql(`INSERT INTO task(id,project_id,title,state,wait_reason) VALUES('granted-task','desiign','granted-task','waiting','awaiting recovery')`);
   seed.sql(`INSERT INTO question(id,kind,project_id,task_id,text,addressed_to,state,data) VALUES('fixture-question','operator_decision','fleet','fixture-asks','Which one?',${lit(OWNER)},'open','{"need":"lost_result"}'),
     ('fixture-installed-question','operator_decision','fleet','fixture-installed','Which one?',NULL,'open','{"need":"lost_result"}'),
     ('fixture-coordinator-question','operator_decision','fleet','fixture-coordinator','Which one?',NULL,'open','{}')`);
@@ -62,7 +65,10 @@ try {
     // An installed delivery needs a merged pull request on record; its outcome is set here, its questions are the server's.
     await page.route('**/api/ops/live_tasks', async route => {
       const response = await route.fetch(), json = await response.json();
-      for (const t of json.open) if (t.id === 'fixture-installed') t.outcome = { state: 'delivered', delivery: 'installed', proof: 'cannot_be_proven' };
+      for (const t of json.open) {
+        if (t.id === 'fixture-installed') t.outcome = { state: 'delivered', delivery: 'installed', proof: 'cannot_be_proven' };
+        if (t.id === 'fixture-running') Object.assign(t, { activeState: 'running', outcome: undefined, executions: 15, agent: 'claude', startedAt: new Date(Date.now() - 30_600_000).toISOString() });
+      }
       await route.fulfill({ response, json });
     });
     await page.goto(`${origin}/?source=default#entry`);
@@ -105,7 +111,47 @@ try {
     assert.equal(await dot('fixture-installed'), 'Waiting for you');
     assert.equal(await dot('fixture-coordinator'), 'Waiting for an answer');
     assert.equal(await dot('fixture-event'), 'Waiting for recovery');
-    console.log('app smoke: opened, live update, shell worker, update reload, failed figure and waiting tasks passed');
+
+    await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const row = await page.locator('.iwnew .lrow', { hasText: 'fixture-running' }).evaluate(row => {
+        const main = row.querySelector('.lr-main')!, facts = [...row.querySelectorAll('.row-facts > *')].map(e => e.getBoundingClientRect());
+        const text = [...main.querySelectorAll('.lr-code, .lr-text')].flatMap(e => [...e.getClientRects()]);
+        return { em: main.getBoundingClientRect().width / parseFloat(getComputedStyle(main).fontSize), facts: facts.length,
+          covered: facts.some(a => text.some(b => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)) };
+      });
+      assert.ok(row.facts >= 2 && row.em >= 8 && !row.covered, `In work at ${width} px with 200 % text: ${JSON.stringify(row)}`);
+    }
+
+    // The check server passes the person of a request on; without a service worker every request carries the header.
+    const liveOf = async (person: string) => {
+      const context = await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': person } });
+      const own = await context.newPage();
+      own.setDefaultTimeout(15_000);
+      await own.goto(`${origin}/live`);
+      await own.locator('.iwnew .lrow', { hasText: 'granted-task' }).waitFor();
+      return own;
+    };
+    const checks = (own: Page, open: boolean) => own.locator(`button.live-delivery-checks[aria-expanded=${open}]`);
+    const mine = await liveOf(OWNER);
+    const saved = mine.waitForResponse(r => r.url().endsWith('/person_settings_set') && r.ok());
+    await checks(mine, false).click();
+    await saved;
+    await mine.reload();
+    await checks(mine, true).waitFor();
+    await checks(await liveOf(OWNER), true).waitFor();
+    const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
+    const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
+    })).status, [...people, viewer]);
+    assert.equal(added, 200, 'the owner adds a viewer');
+    for (const person of ['member@trial.test', 'viewer@trial.test']) {
+      const other = await liveOf(person);
+      await checks(other, false).waitFor();
+      assert.equal(await other.getByText('fixture-').count(), 0, `${person} sees no work of a project without a grant`);
+    }
+    console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text and saved choices passed');
   } finally {
     await browser.close();
   }

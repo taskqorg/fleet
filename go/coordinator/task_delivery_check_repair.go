@@ -69,6 +69,90 @@ func deliveryUnavailableCheck(q *Request, latest *agentExecution, key string, at
 	return nil, err
 }
 
+// returnFailedDeliveryCheck gives a check that ran and failed back to the conversation that published the delivered change,
+// once per failed run. Only when that conversation is archived or lost its access does a new one with the same role take over.
+func returnFailedDeliveryCheck(q *Request, t db.Task, e *agentExecution, pr deliveryMergedPR, requirement, key string) (*agentExecution, error) {
+	s, err := responsibleSession(q, t, pr)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, fail(409, "No conversation of this task published the delivered change.")
+	}
+	runs, err := agentExecutions(q, s.ID)
+	if err != nil {
+		return nil, err
+	}
+	last := &runs[len(runs)-1] // at least the run that published
+	input := fmt.Sprintf("The delivery check of task %s ran and failed: %s\n\nYou are responsible for this task until its result is proven. Delivery %s is installed as release %s. Required check: %s. Find the cause and repair it. Publish a code repair through the managed route; Fleet then checks the new delivery. If nothing needs publishing, repair it, perform the check again and report worker_done outcome succeeded with liveCheck %q and what you observed. If you cannot repair it, report outcome failed with the cause and the next step.",
+		firstString(deref(t.Code), t.Title), clipRunes(deref(e.Report.Summary), deliveryReportShown), pr.URL, pr.Release, requirement, key)
+	requestID := "repair-delivery:" + e.ID
+	authorized, err := taskSessionAuthorized(q, s)
+	if err != nil {
+		return nil, err
+	}
+	if authorized || !last.terminal() || last.unconfirmed() { // an unproven end refuses, so that two writers never run
+		return admitTaskContinuation(q, t, last, requestID, input, fleetFor(q, fleetRecovery))
+	}
+	return admitFreshDeliveryCheck(q, t, last, requestID, "You take this task over from a conversation that cannot continue. "+input,
+		func(next *agentSession) { next.Access, next.Branch = s.Access, s.Branch })
+}
+
+// observedDelivery: a scheduled observation of this installed change started the run.
+func observedDelivery(q *Request, e *agentExecution, pr deliveryMergedPR) (bool, error) {
+	landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if err != nil || e.LaunchTriggerID == "" || e.CreatedAt <= landed.UnixMilli() {
+		return false, nil
+	}
+	schedule, err := q.db().TriggerGet(q.ctx(), e.LaunchTriggerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && observationMatchesInstalledChange(schedule, pr), err
+}
+
+// responsibleSession: the conversation that published the delivered change, nil when no run of the task did.
+func responsibleSession(q *Request, t db.Task, pr deliveryMergedPR) (*agentSession, error) {
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: urlHost(pr.URL),
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	run, err := executionMaybe(q, publisher.ExecutionID)
+	if err != nil || run == nil {
+		return nil, err
+	}
+	return sessionMaybe(q, run.SessionID)
+}
+
+// deliveryBlockedCheck: the last report of this check when it says that the check could not run. A later turn that did not
+// report the check changes nothing; a failed check does, and an earlier failure does not hide the blocked one.
+func deliveryBlockedCheck(q *Request, t db.Task, latest *agentExecution, key string, attempts []db.TaskDeliveryVerification) (*agentExecution, error) {
+	gap, err := deliveryUnavailableCheck(q, latest, key, attempts)
+	if gap != nil || err != nil || latest != nil && latest.Report != nil && latest.Report.Outcome == "failed" {
+		return gap, err
+	}
+	reports, err := q.db().TaskDeliveryGapReports(q.ctx(), db.TaskDeliveryGapReportsParams{TaskID: t.ID, Key: key})
+	if err != nil || len(reports) == 0 {
+		return nil, err
+	}
+	if gap, err = executionMaybe(q, reports[len(reports)-1]); err != nil || gap == nil {
+		return nil, err
+	}
+	if len(attempts) > 0 {
+		last, err := executionMaybe(q, attempts[len(attempts)-1].ExecutionID)
+		if err != nil || last != nil && last.CreatedAt > gap.CreatedAt && (last.Report != nil || !last.terminal()) {
+			return nil, err
+		}
+	}
+	return deliveryUnavailableCheck(q, gap, key, nil)
+}
+
 func deliveryUnavailableReason(e *agentExecution) string {
 	detail := strings.TrimRight(strings.TrimSpace(deref(e.Report.Summary)), ".")
 	return "Delivery verification needs repair. Worker report: " + detail
@@ -130,36 +214,43 @@ func deliveryRepairWakeJitter(taskID string) time.Duration {
 	return time.Duration(1000+crc32.ChecksumIEEE([]byte(taskID))%24000) * time.Millisecond
 }
 
-// Only a finished dependency with retained native rollout evidence can qualify an executor.
-// A completed task without a PR, or site/CI installation without host evidence, cannot.
-func deliveryCheckRepair(q *Request, t db.Task, repair string, after time.Time) (map[string]string, error) {
+// deliveryCheckRepair: whether the linked repair ended after the blocked check. A native rollout also names the hosts that
+// can run the check; an accepted repair without one (an access, a site, a machine) restricts no host.
+func deliveryCheckRepair(q *Request, t db.Task, repair string, after time.Time) (bool, map[string]string, error) {
 	if repair == "" {
-		return nil, nil
+		return false, nil, nil
 	}
 	proof, err := q.db().TaskDeliveryCheckRepairProof(q.ctx(), db.TaskDeliveryCheckRepairProofParams{TaskID: t.ID, DependsOnTaskID: repair})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		done, err := unscoped(q, func() (db.Task, error) { return taskLoad(q, repair) })
+		if errors.Is(err, errNotFound) {
+			err = nil
+		}
+		return done.State == db.TaskStateCompleted && done.AcceptedAt != nil && done.AcceptedAt.After(after), nil, err
 	}
 	if err != nil || !proof.StageSince.After(after) {
-		return nil, err
+		return false, nil, err
 	}
 	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil {
-		return nil, err
+	if err != nil || !pr.Delivered {
+		return false, nil, err
 	}
 	native, installed := deliveryCheckInstallation(pr)
-	if !native || !installed || !pr.Delivered {
-		return nil, nil
+	if !native || !installed {
+		return !native && !pr.RollbackConfirmed, nil, nil
 	}
-	hosts := make(map[string]string)
+	var hosts map[string]string
 	for _, host := range pr.InstalledOn {
 		floor := firstString(host.RequiredVersion, releaseVersionOf(pr.Release))
 		if host.Target != "coordinator" && host.Target != "site" && releaseVersionRe.MatchString(floor) &&
 			releaseVersionRe.MatchString(host.Version) && !olderVersion(host.Version, floor) {
+			if hosts == nil {
+				hosts = map[string]string{}
+			}
 			hosts[host.Target] = floor
 		}
 	}
-	return hosts, nil
+	return true, hosts, nil
 }
 
 func linkDeliveryCheckRepair(q *Request, taskID, repair string) error {
@@ -225,7 +316,7 @@ func qualifyCorrectedDeliveryPlacement(q *Request, id string, placement delivery
 	return executionPutSettling(q, &run, false)
 }
 
-func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap *agentExecution, key, requirement, input string, attempts []db.TaskDeliveryVerification, recoveryBlocked string) (string, time.Time, error) {
+func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap *agentExecution, key, requirement, input, superseded string, attempts []db.TaskDeliveryVerification, recoveryBlocked string) (string, time.Time, error) {
 	const unavailable = "unavailable_evidence"
 	traceDeliveryGapRefusal(q, unavailable)
 	span := deliveryWakeSpan(q)
@@ -233,9 +324,11 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	span.Set("fleet.delivery_verify.decision", "recovery_required")
 	reason := deliveryUnavailableReason(gap)
 	reasonCode := unavailable
+	blocked := blockedCheck{Run: gap.ID, Remover: "Problems duty"}
 	stop := func(detail string, due time.Time) (string, time.Time, error) {
+		blocked.Resumes = detail
 		return "live check needs repair", due, taskRecoveryProblem(q, t, gap.ID, gap.SessionID, reason+". "+detail, "delivery",
-			deliveryRecoveryTelemetry{ReasonCode: reasonCode, GapRefusalReason: unavailable})
+			deliveryRecoveryTelemetry{ReasonCode: reasonCode, GapRefusalReason: unavailable, Blocked: &blocked})
 	}
 	if deliveryReplayGap(t, deref(gap.Report.Summary)) {
 		// No run can observe this, on the reporting profile or another: a task run reads only its own signals.
@@ -286,6 +379,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		// Free-form diagnostics differ by host. The declared constraint identifies the same gap.
 		capability = contract.ToolCapability(placement.Tool)
 	}
+	blocked.Missing = strings.TrimSpace(string(signed) + " " + capability)
 	signature := sha256hex(jsonBytes([]string{string(signed), capability}))
 	if err := q.db().TaskDeliveryCheckBreakerOpen(q.ctx(), db.TaskDeliveryCheckBreakerOpenParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, Signature: signature, VerificationKey: key, ExecutionID: gap.ID,
@@ -299,10 +393,24 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	if breaker.ResumedBy != nil {
 		return stop("The same prerequisite already received one corrected verification turn.", time.Time{})
 	}
-	if len(attempts) >= deliveryCheckMaxAttempts {
-		reasonCode = deliveryCheckBudgetSpent
-		span.Set("fleet.delivery_verify.reason", reasonCode)
-		return stop("The delivery verification retry budget is exhausted.", time.Time{})
+	began, _ := jsonNumber(gap.StartedAt) // a repair that ended while this check ran counts
+	repaired, hosts, err := deliveryCheckRepair(q, t, deref(breaker.RepairTaskID), time.UnixMilli(int64(began)))
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	// A blocked check is not an attempt: one fresh retry covers a short fault, then the repaired item resumes the check.
+	retry := !repaired && !mismatch && reads == nil
+	if !repaired && len(attempts) >= deliveryCheckMaxAttempts {
+		if shared, err := shareDeliveryCheckRepair(q, t, signature); err != nil {
+			return "", time.Time{}, err
+		} else if shared != "" {
+			blocked.Remover = "task " + shared
+			return stop("The check starts again when "+shared+" is accepted.", time.Time{})
+		}
+		return stop("The check starts again when a repair linked with deliveryRepair: true is accepted.", time.Time{})
+	}
+	if due := time.UnixMilli(gap.Report.At).Add(deliveryBlockedRetryAfter); retry && now.Before(due) {
+		return "waiting to retry a blocked live check", due, nil
 	}
 	if recoveryBlocked == "" {
 		blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(gap.SessionID))
@@ -335,14 +443,8 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 			// A changed role mapping or grant admits the check at a later pass.
 			return stop(refusal, now.Add(taskLifecycleAuditPeriod))
 		}
-	} else if !mismatch {
-		placement.Versions, err = deliveryCheckRepair(q, t, deref(breaker.RepairTaskID), time.UnixMilli(gap.Report.At))
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		if len(placement.Versions) == 0 {
-			return stop("Link the repair with deliveryRepair: true and verify its installation on an eligible executor.", time.Time{})
-		}
+	} else if repaired {
+		placement.Versions = hosts
 		if reads = deliveryRepairedReads(t, deref(gap.Report.Summary)); reads != nil {
 			var refusal string
 			verifier, refusal, err = deliveryCheckVerifier(q, t, gap, reads)
@@ -356,6 +458,12 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		}
 	}
 	requestID := "verify-delivery:" + key + ":corrected:" + signature
+	if repaired || retry {
+		requestID = "verify-delivery:" + key + ":after:" + firstString(superseded, gap.ID)
+	}
+	if retry {
+		signature = "" // the repair keeps its corrected turn
+	}
 	var run *agentExecution
 	if reads != nil {
 		run, err = admitRoleDeliveryCheck(q, t, gap, requestID, input, key, reads, verifier, placement)
@@ -400,7 +508,26 @@ func deliveryRolePlacement(q *Request, t db.Task, gap *agentExecution, requireme
 	return placement, nil
 }
 
-// recordCorrectedDeliveryCheck spends the attempt and the breaker's one corrected turn.
+// shareDeliveryCheckRepair makes t wait for the open repair that another task of the project already has for the item.
+func shareDeliveryCheckRepair(q *Request, t db.Task, signature string) (string, error) {
+	repair, err := q.db().TaskDeliveryCheckSharedRepair(q.ctx(), db.TaskDeliveryCheckSharedRepairParams{
+		TaskID: t.ID, ProjectID: t.ProjectID, Signature: signature})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := editTaskDependency(q, t, "", repair.ID, ""); err != nil {
+		if refusal := (*HTTPError)(nil); errors.As(err, &refusal) && refusal.Code < 500 {
+			return "", nil // the repair itself waits for this task
+		}
+		return "", err
+	}
+	return repair.Code, linkDeliveryCheckRepair(q, t.ID, repair.ID)
+}
+
+// recordCorrectedDeliveryCheck admits the check and spends the breaker's one corrected turn; a fresh retry has no signature.
 func recordCorrectedDeliveryCheck(q *Request, now time.Time, t db.Task, key, signature, runID string, attempt int) error {
 	if err := q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
 		VerificationKey: key, TaskID: t.ID, ProjectID: t.ProjectID, ExecutionID: runID,

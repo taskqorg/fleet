@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +194,44 @@ func TestPlacement(t *testing.T) {
 		check("host with "+c.name+" is critical", level != nil && *level == contract.HostDiskCapacityLevelFailure, c.reason != "")
 		check("host with "+c.name+" is cleaned", contract.HostDiskReclaim(host.DiskFree, host.DiskTotal), true)
 	}
+	// A disk Problem names low free space, not how fast the last hour took it (P-4128): 2 TB, refused below 30 GB.
+	databaseHostDisk.Store(&nightlyDisk{"db", 0, ""})
+	for free, want := range map[float64]string{
+		146 * gb: "", 60 * gb: "",
+		59 * gb: "Disk space running low on h. The Fleet data volume has 59 GB available; placement refuses a host below 30 GB.",
+		30 * gb: "Placement refused for disk on h. The Fleet data volume has 30 GB available; placement refuses a host below 30 GB.",
+	} {
+		beat := func(at int64, free float64) diskHeartbeat {
+			return diskHeartbeat{HostID: "h", TraceID: "t", Source: "s", At: at, Free: free, Total: 2000 * gb, Swept: 1}
+		}
+		readings, findings := diskCapacityByHost([]diskHeartbeat{beat(now, free), beat(now-hourMs, free+200*gb)}, now)
+		got := ""
+		if len(findings) > 0 {
+			got = *findings[0].Text
+		}
+		if got != want || (readings["h"].Warning != nil) != (want != "") {
+			t.Errorf("%.0f GB free after a fast hour: %q, want %q", free/gb, got, want)
+		}
+	}
+	// What a sweep left behind: a Problem only at the configured budget (P-5725) or from 5 GB of the same leftovers (P-109).
+	for _, c := range []struct {
+		name              string
+		budget            *int64
+		stuck             float64
+		overBudget, large bool
+	}{
+		{"no budget, 156 KB stuck", nil, 155648, false, false},
+		{"below its budget", ptr(int64(29e9)), 155648, false, false},
+		{"at its budget", ptr(int64(28e9)), 155648, true, false},
+		{"no budget, 6 GB stuck", nil, 6 * gb, false, true},
+	} {
+		s := inventorySummary{AllocatedBytes: ptr(int64(28e9)), IdleBytes: int64(c.stuck), Repeated: 2, RepeatedBytes: c.stuck}
+		_, over := diskBudgetFinding("h", s, c.budget)
+		_, large := leftoversFinding("h", s)
+		check(c.name+": disk-budget", over, c.overBudget)
+		check(c.name+": leftovers", large, c.large)
+		check(c.name+": sweep requested", s.overDiskWatermark(c.budget), true)
+	}
 	updating := &contract.DrainReport{Fenced: true, Target: "1.261222.0"}
 	check("a draining host is updating", hostUpdatingTarget(ptr("1.261221.4"), updating, mergedUpdate{}) != "", true)
 	check("a host after its update is updating", hostUpdatingTarget(ptr("1.261222.0"), updating, mergedUpdate{}) != "", false)
@@ -343,6 +382,13 @@ func checkPublicLimitsSnapshot(t *testing.T) {
 		{at: now - 10*hourMs, status: ptr("allowed")},
 		{at: now - hourMs, pct: ptr(0.0), resetsAt: ptr(now + 2*hourMs)},
 		{at: now - 1, status: ptr("invented-secret@example.invalid raw vendor error")},
+	}
+	history := func(xs []limitObs) map[string]map[string][]limitObs {
+		return map[string]map[string][]limitObs{"a": {"weekly": xs}}
+	}
+	// The older read misses the last sample; the newer one repeats the sample at the cut.
+	if joined := joinLimitHistory(history(samples[:3]), history(samples[2:]), now-hourMs); !reflect.DeepEqual(joined, history(samples)) {
+		t.Fatalf("expected every sample once and in order: %v", joined)
 	}
 	bars := publicLimitsFold(samples, now, 24*hourMs)
 	if valueOr(bars[0]) != 96 || bars[1] != nil || bars[12] != nil || bars[21] == nil || *bars[21] != 0 {

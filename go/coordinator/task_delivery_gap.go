@@ -22,7 +22,12 @@ import (
 type deliveryRecoveryTelemetry struct {
 	ReasonCode       string `json:"reasonCode,omitempty"`
 	GapRefusalReason string `json:"gapRefusalReason,omitempty"`
+	Blocked          *blockedCheck
 }
+
+// blockedCheck: why the live check could not run (one stable key, so that tasks with the same item share one repair), the
+// run that was refused, who removes the item and what resumes the task. The task's delivery Problem stores all four.
+type blockedCheck struct{ Missing, Run, Remover, Resumes string }
 
 func deliveryRefusal(reason, message string) error {
 	return &HTTPError{Code: 409, Msg: message, deliveryReason: reason}
@@ -59,7 +64,6 @@ type deliveredGap struct {
 
 const (
 	gapRequiredOriginal  = "required_original"
-	gapRecoveryLease     = "expired_recovery_lease"
 	gapHistoricalFailure = "historical_failure"
 	gapCheckNotAdmitted  = "live_check_not_admitted"
 	gapStoredOriginal    = "stored_original"
@@ -217,45 +221,6 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 	}, nil
 }
 
-func checkInstalledAdmittedVerificationAttempts(q *Request, t db.Task, pr deliveryMergedPR) error {
-	check, err := taskLiveCheck(t)
-	if err != nil && !errors.Is(err, errUnconfiguredObservation) {
-		return err
-	}
-	if check == "" {
-		return nil
-	}
-	key := deliveryCheckKey(t.ID, check, pr)
-	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
-	if err != nil || len(attempts) == 0 {
-		return err
-	}
-	runs, err := deliveryGapExecutions(q, attempts)
-	if err != nil {
-		return err
-	}
-	var nonAffirmative []db.TaskDeliveryVerification
-	for _, attempt := range attempts {
-		if row, found := runs[attempt.ExecutionID]; found {
-			run, err := executionAs[agentExecution](row)
-			if err != nil {
-				return err
-			}
-			if run.TaskID == t.ID && run.ProjectID == deref(t.ProjectID) &&
-				run.terminal() && run.Observation == "confirmed" &&
-				run.Report != nil && run.Report.Outcome == "succeeded" && deref(run.Report.LiveCheck) == key {
-				continue
-			}
-		}
-		nonAffirmative = append(nonAffirmative, attempt)
-	}
-	if len(nonAffirmative) == 0 {
-		return nil
-	}
-	_, _, _, _, err = evaluateDeliveryGapAttempts(q, t, key, nonAffirmative, runs)
-	return err
-}
-
 func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 	if err := experimentRefusal(q, t.ID, nil); err != nil {
 		return err
@@ -330,64 +295,6 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 	return recordDeliveredGap(q, t, plan)
 }
 
-type installedDisposition int
-
-const (
-	installedNoDecision installedDisposition = iota
-	installedGapRecorded
-	installedResultSelected
-	installedResultUnselected
-)
-
-func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (installedDisposition, error) {
-	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
-		return installedNoDecision, err
-	}
-	current, err := taskLoad(q, t.ID)
-	if err != nil || !openTask[string(current.State)] || current.AcceptedAt != nil {
-		return installedNoDecision, err
-	}
-	ready := installedDispositionReady(q, current)
-	if ready == nil {
-		ready = checkInstalledAdmittedVerificationAttempts(q, current, plan.delivery)
-	}
-	if ready == nil {
-		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return installedNoDecision, err
-		}
-		ready = recoveryControlReady(q, current, latest, "delivery", "complete_with_gap", true, false)
-	}
-	if ready == nil {
-		ready = experimentRefusal(q, current.ID, nil) // an experiment without a verdict is not ready
-	}
-	if err := ready; err != nil {
-		var refusal *HTTPError
-		if errors.As(err, &refusal) && refusal.Code == 409 {
-			return installedNoDecision, nil
-		}
-		return installedNoDecision, err
-	}
-	if gapAutoAcceptance(q, current, plan.delivery) && (plan.kind == gapRequiredOriginal || plan.kind == gapRecoveryLease) {
-		if err := checkInstalledOriginalUpload(q, current, plan.delivery); err != nil {
-			return installedNoDecision, err
-		}
-		if plan.kind == gapRequiredOriginal {
-			// Store verification can commit after the first selection but before
-			// the upload check. With no active upload, retry the ordinary verified
-			// path before using its earlier missing-result decision to close a gap.
-			selected, err := reconcileTaskDelivery(q, current.ID, plan.delivery)
-			if !errors.Is(err, errRetainedResultReconciliation) {
-				if selected {
-					return installedResultSelected, err
-				}
-				return installedResultUnselected, err
-			}
-		}
-	}
-	return installedGapRecorded, completeDeliveredWithGap(q, current, plan)
-}
-
 // checkInstalledOriginalUpload binds the upload to the publisher of the exact change at its last stage.
 func checkInstalledOriginalUpload(q *Request, t db.Task, pr deliveryMergedPR) error {
 	host := urlHost(pr.URL)
@@ -427,6 +334,15 @@ func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMerged
 		return err
 	}
 	if report.Outcome == "failed" && !slices.Contains(checkRuns, report.ID) && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
+		// A later passing check of the delivered change clears an earlier failure.
+		if requirement, err := taskLiveCheck(t); err != nil {
+			return err
+		} else if requirement != "" && report.EndedAt != nil {
+			milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+			if err != nil || milestone.VerifiedAt != nil && milestone.VerifiedAt.After(*report.EndedAt) {
+				return err
+			}
+		}
 		return deliveryRefusal("latest_turn_failed", "The worker reported incomplete work at or after merge")
 	}
 	return nil
@@ -436,7 +352,9 @@ func gapAutoAcceptance(q *Request, t db.Task, pr deliveryMergedPR) bool {
 	return acceptancePolicyView(t).autoAccept(pr) && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept
 }
 
-func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification) (bool, string, error) {
+// retainDeliveredGap records the gap of a check whose result a person accepts anyway. Any other task goes to its
+// delivery recovery: a gap never completes a task by itself.
+func retainDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification) (bool, string, error) {
 	plan, err := planDeliveredGap(q, t, pr, check, key, policy, attempts, false)
 	var conflict *HTTPError
 	if errors.As(err, &conflict) && conflict.Code == 409 {
@@ -444,38 +362,14 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 		traceDeliveryGapRefusal(q, reason)
 		return false, reason, nil
 	}
-	if err != nil {
+	if err != nil || plan.autoAccept {
 		return false, "", err
 	}
-	if plan.autoAccept {
-		// A site check without browser-session proof is not accepted automatically: ordinary reconciliation asks a person.
-		missing, err := taskSiteProofMissing(q, t, plan.result.id)
-		if err != nil {
-			return false, "", err
-		}
-		plan.autoAccept = !missing
-	}
-	if !plan.autoAccept {
-		// Retain the unavailable check while ordinary reconciliation can still
-		// route a later verified result to its authorized acceptor.
-		err := recordDeliveredGap(q, t, plan)
-		if err == nil {
-			deliveryWakeSpan(q).Set("fleet.delivery_verify.decision", "gap_recorded")
-		}
-		return true, "", err
-	}
-	if err := experimentRefusal(q, t.ID, nil); err != nil {
-		if errors.As(err, &conflict) && conflict.Code == 409 {
-			traceDeliveryGapRefusal(q, "experiment_verdict_missing")
-			return false, "experiment_verdict_missing", nil
-		}
+	if err := recordDeliveredGap(q, t, plan); err != nil {
 		return false, "", err
 	}
-	err = completeDeliveredWithGap(q, t, plan)
-	if err == nil {
-		deliveryWakeSpan(q).Set("fleet.delivery_verify.decision", "gap_completed")
-	}
-	return err == nil, "", err
+	deliveryWakeSpan(q).Set("fleet.delivery_verify.decision", "gap_recorded")
+	return true, "", nil
 }
 
 func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadinessCache) (deliveredGap, error) {
@@ -1185,8 +1079,6 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 			gap = "an independent agent accepted against the approved design with unverified items"
 		case gapRequiredOriginal:
 			gap = "required originals are missing"
-		case gapRecoveryLease:
-			gap = "the recovery window ended"
 		case gapHistoricalFailure:
 			gap = "installation was confirmed after the task failed"
 		case gapChangeClosed:

@@ -1049,23 +1049,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if deref(proof.ProjectID) == deref(t.ProjectID) {
 			switch {
 			case taskDeliveryInstalled(pr):
-				disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
-				if err != nil || !due.IsZero() || reply {
-					return disposition, due, err
-				}
-				// Result recovery follows verification. Binding failures are the
-				// exception.
-				if disposition != "delivery requires recovery" && disposition != "native binding recovery" {
-					return disposition, due, nil
-				}
-				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, proof.StageSince, disposition)
+				return decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
 			case gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && !reply:
 				retained, err := retainedDelivery(proof)
 				if err != nil {
 					return "", time.Time{}, err
 				}
 				if taskDeliveryInstalled(retained) {
-					return settleInstalledRecoveryLease(q, now, t, recovery, latest, retained, proof.StageSince, "the retained installation predates the current GitLab deployment policy")
+					return "installation predates the deployment policy", time.Time{}, deliveredTaskDecision(q, t, e, "The retained installation predates the current GitLab deployment policy.")
 				}
 			}
 		}
@@ -1413,16 +1404,12 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 
 // Older waits can predate the recovery row. Use the point when the task
 // stopped making progress so a missing row cannot hold them indefinitely.
-// The clock stands still while a task waits for its delivery proof (task_recovery_deadline); proved: since when the proof
-// is in, zero without one.
-func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, proved time.Time) time.Time {
+// The clock stands still while a task waits for its delivery proof (task_recovery_deadline).
+func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
 	deadline := r.Deadline
 	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation &&
-		(!proved.IsZero() || deref(t.WaitReason) != awaitingDeliveryProof) {
+		deref(t.WaitReason) != awaitingDeliveryProof {
 		last := t.StateAt
-		if deref(t.WaitReason) == awaitingDeliveryProof && proved.After(last) {
-			last = proved
-		}
 		if latest.EndedAt != nil && latest.EndedAt.After(last) {
 			last = *latest.EndedAt
 		}
@@ -1432,38 +1419,11 @@ func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanc
 }
 
 func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
-	deadline := recoveryLeaseDeadline(t, r, latest, time.Time{})
+	deadline := recoveryLeaseDeadline(t, r, latest)
 	if !deadline.IsZero() && !now.Before(deadline) {
 		return deadline
 	}
 	return time.Time{}
-}
-
-func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, pr deliveryMergedPR, proved time.Time, reason string) (string, time.Time, error) {
-	current, err := taskLoad(q, t.ID)
-	if err != nil || !taskCanReviewResult(current) || deref(current.WaitReason) == deliveredResult {
-		return reason, time.Time{}, err
-	}
-	if wait, err := scheduledStallObservation(q, current, now); err != nil || wait.Reason != "" {
-		return wait.Reason, wait.ScheduledAt, err
-	}
-	deadline := recoveryLeaseDeadline(current, recovery, latest, proved)
-	if deadline.IsZero() || deadline.After(now) {
-		return reason, deadline, nil
-	}
-	disposition, err := tryInstalledDisposition(q, current, deliveredGap{delivery: pr, kind: gapRecoveryLease,
-		detail: "The recovery lease expired with a retained installation. Remaining issue: " + reason + "."})
-	if errors.Is(err, errPendingInstalledOriginal) {
-		return pendingInstalledOriginal, now.Add(taskLifecycleAuditPeriod), nil
-	}
-	var stalled stalledInstalledOriginal
-	if errors.As(err, &stalled) {
-		return stalled.Error(), time.Time{}, nil
-	}
-	if err != nil || disposition == installedGapRecorded {
-		return "delivered with expired recovery lease gap", time.Time{}, err
-	}
-	return reason, time.Time{}, nil
 }
 
 func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, latest db.TaskAcceptanceExecutionRow, reason string) (string, time.Time, error) {
@@ -2680,6 +2640,9 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string, t
 		if value := telemetry[0].GapRefusalReason; value != "" {
 			root["gapRefusalReason"] = value
 		}
+		if b := telemetry[0].Blocked; b != nil {
+			root["missingItem"], root["refusedRun"], root["remover"], root["resumes"] = b.Missing, b.Run, b.Remover, b.Resumes
+		}
 	}
 	maps.Copy(data, root)
 	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, kind, data)
@@ -3193,11 +3156,26 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if problemErr != nil && !errors.Is(problemErr, pgx.ErrNoRows) {
 		return nil, problemErr
 	}
+	// After installation the conversation that published the change keeps the task until the result is proven.
+	responsible := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
+		if proofErr != nil {
+			return action, nil
+		}
+		pr, err := scopedRetainedDelivery(q, proof)
+		if err != nil || !taskDeliveryInstalled(pr) {
+			return action, err
+		}
+		s, err := responsibleSession(q, t, pr)
+		if err == nil && s != nil {
+			action.Owner = "session:" + s.ID
+		}
+		return action, err
+	}
 	if stallErr == nil && (problemErr != nil || stall.Seq > problem.Seq) {
-		return problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data), nil
+		return responsible(problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data))
 	}
 	if problemErr == nil {
-		return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
+		return responsible(problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data))
 	}
 	wake, wakeErr := q.db().TaskWakeForAction(q.ctx(), &t.ID)
 	if wakeErr != nil && !errors.Is(wakeErr, pgx.ErrNoRows) {
@@ -3288,7 +3266,7 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 	var draftMarker string
 	if unfinishedDraft {
 		// Legacy waits can have an inferred lease before the first admission.
-		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest, time.Time{})
+		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest)
 		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof, now)
 		if err != nil {
 			return false, "", time.Time{}, err

@@ -1,5 +1,6 @@
 import { createEffect, createUniqueId, For, Show } from 'solid-js';
 import { DetailSection, Icon } from './primitives.tsx';
+import { MarkedStatus } from './status-line.tsx';
 import { Disclosure } from './tables.tsx';
 
 type OwnerAction = { text: string; href: string };
@@ -59,7 +60,7 @@ export function DailySummary(p: {
       <Show when={p.data.delivered.count}>
         <DetailSection title="Delivered since the last summary" count={p.data.delivered.count}>
           <ul><For each={p.data.delivered.rows}>{row => <li>{row.title}
-            <Show when={row.unproven}><span class="daily-summary-unproven"><Icon name="circle-alert" /> Live check unproven</span></Show>
+            <Show when={row.unproven}><MarkedStatus icon="circle-alert" cls="daily-summary-unproven">Live check unproven</MarkedStatus></Show>
             <Show when={row.notChecked}><span class="daily-summary-note"> · No live check configured</span></Show>
           </li>}</For></ul>
         </DetailSection>

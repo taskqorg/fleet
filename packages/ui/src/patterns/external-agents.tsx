@@ -2,8 +2,9 @@
 // connection with its worst tool first; the row opens every tool, its recovery and its earlier checks. A tool's chat
 // button shows that chat's evidence in place and Back returns to the row it came from.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { Button, DetailSection, Empty, ErrorBanner, Icon } from '../controls/primitives.tsx';
+import { Button, DetailSection, Empty, ErrorBanner } from '../controls/primitives.tsx';
 import { DataTable, TableRow } from '../controls/tables.tsx';
+import { MarkedStatus } from '../controls/status-line.tsx';
 import { utcExact } from '../format.ts';
 
 export type ExternalCheck = { at: number; ok: boolean; sameChat: boolean };
@@ -154,10 +155,10 @@ export function ExternalAgents(props: { agents?: ExternalAgent[]; error?: string
                 </th>
                 <td data-label="Tool state">
                   <div class="external-state">
-                    <span class={tool()?.state === 'failed' ? 'external-failed' : undefined}>
-                      <Icon name={tool()?.state === 'failed' ? 'octagon-x' : tool() && tool()!.state !== 'unknown' ? 'check' : 'message-circle-question'} />{' '}
+                    <MarkedStatus cls={tool()?.state === 'failed' ? 'external-failed' : undefined}
+                      icon={tool()?.state === 'failed' ? 'triangle-alert' : tool() && tool()!.state !== 'unknown' ? 'check' : 'message-circle-question'}>
                       {stateText(agent(), tool())}<Show when={incident()}> · {toolName(tool()!)}</Show>
-                    </span>
+                    </MarkedStatus>
                     <Show when={incident()}>
                       <span class="external-cause">{tool()!.cause} <span class="muted">Owner</span> <strong>{tool()!.owner}</strong></span>
                     </Show>

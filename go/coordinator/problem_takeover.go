@@ -12,6 +12,9 @@ func readProblemTakeover(q *Request, p db.Problem) (*contract.ProblemTakeover, e
 	if p.State != "open" || p.HeldAt == nil || problemMayAct(q, p) != nil {
 		return nil, nil
 	}
+	if bot, _ := problemCaller(q); bot != "" {
+		return nil, nil // a bot that goes on with its hand-up takes nothing over
+	}
 	status, err := q.db().ProblemTakeoverStatus(q.ctx(), p.ID)
 	if err != nil || status.Reference == "" {
 		return nil, err
