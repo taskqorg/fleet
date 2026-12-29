@@ -58,8 +58,23 @@ func TestZZPlan(t *testing.T) {
 `
 		const scalar = `(SELECT cs.id FROM session cs WHERE cs.bot_id = b.id AND cs.subject IS NULL AND cs.start_request IS NULL AND cs.tombstoned_at IS NULL
   ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1) AS conversation_id`
-		alts := []string{"", "scalar"}
+		alts := []string{"", "scalar", "fence"}
 		_, err = walkingIndex(q, func() (int, error) {
+			for _, sql := range []string{
+				"SELECT e.id FROM execution e WHERE e.state IN ('preparing','running','waiting') ORDER BY e.seq DESC LIMIT 20",
+				"SELECT e.id FROM execution e WHERE e.bot_id='zb1' AND e.state IN ('preparing','running','waiting') ORDER BY e.seq DESC LIMIT 20",
+				"SELECT e.id FROM execution e WHERE e.bot_id='zb1' AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting') ORDER BY e.seq DESC LIMIT 20",
+				"SELECT version()||(SELECT string_agg(c.relname||' '||c.reltuples||' '||c.relpages||' '||i.indisvalid||i.indcheckxmin||pg_get_indexdef(c.oid),'; ') FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid WHERE c.relname IN ('execution_active_seq','execution_bot_seq')) FROM pg_sleep(0)",
+			} {
+				if strings.Contains(sql, "version()") {
+					var v string
+					err := q.tx.QueryRow(q.ctx(), sql).Scan(&v)
+					t.Log("SMALL", v, err)
+					continue
+				}
+				p, err := explainOne(q, sql, nil)
+				t.Log("SMALL", sql, err, "\n"+p)
+			}
 			for _, sql := range rec.order {
 				if !strings.Contains(sql, "-- name: BotList ") {
 					continue
@@ -69,6 +84,17 @@ func TestZZPlan(t *testing.T) {
 					if i > 0 {
 						_ = alt
 						text = strings.Replace(strings.Replace(sql, join, "", 1), "cv.id AS conversation_id", scalar, 1)
+						if i == 2 {
+							const old = `FROM execution e
+    WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+      AND e.state IN ('preparing', 'running', 'waiting')
+      AND e.bot_id`
+							if !strings.Contains(text, old) {
+								return 0, fmt.Errorf("no active part: %s", text)
+							}
+							text = strings.Replace(text, old, `FROM (SELECT x.* FROM execution x WHERE x.kind = 'agent_run' AND x.tombstoned_at IS NULL AND x.state IN ('preparing', 'running', 'waiting') OFFSET 0) e
+    WHERE e.bot_id = b.id AND e.bot_id`, 1)
+						}
 						if strings.Contains(text, "cv.id") {
 							return 0, fmt.Errorf("not replaced: %s", text)
 						}
