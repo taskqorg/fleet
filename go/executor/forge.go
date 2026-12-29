@@ -2829,6 +2829,9 @@ func forgeCall(name string, arguments, context any) (any, error) {
 		if hardenedGit("check-ref-format", "refs/heads/"+*a.Branch).Run() != nil {
 			return nil, errors.New("invalid branch: expected the name of one branch of this repository")
 		}
+		if privateGitPathExists(filepath.Dir(ctx.Workdir)) { // the turn's own, which host Git does not open (privatePublishingCheckout)
+			return nil, errors.New("fetch-unsupported: this run has a private Git folder; publish_draft refreshes the base itself")
+		}
 		if err := fetchStaleBaseRef(ctx, *a.Branch); err != nil {
 			return nil, err
 		}

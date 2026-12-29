@@ -528,6 +528,10 @@ func deliveryFetchesOneBranch(t *testing.T) {
 			t.Errorf("branch %q was taken: %v", branch, err)
 		}
 	}
+	noErr(t, os.Mkdir(filepath.Join(filepath.Dir(work), privateGitName), 0o700))
+	if _, err := forgeCall("delivery", M{"action": "fetch", "branch": "main"}, ctx); err == nil || !strings.HasPrefix(err.Error(), "fetch-unsupported") {
+		t.Errorf("a fetch into the private Git folder of a run: %v", err)
+	}
 }
 
 func installPathsAreDenied(t *testing.T) {
