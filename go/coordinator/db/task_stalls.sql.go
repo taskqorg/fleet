@@ -738,6 +738,17 @@ func (q *Queries) TaskWorkStallProblem(ctx context.Context, dollar_1 string) (Pr
 	return i, err
 }
 
+const workStallDetach = `-- name: WorkStallDetach :exec
+UPDATE problem SET stall_since=NULL, stall_stage=NULL, stall_deadline=NULL, stall_pass_id=NULL
+WHERE id = $1 AND state='open'
+`
+
+// The stall episode ends and the Problem stays open: its own cause is not resolved.
+func (q *Queries) WorkStallDetach(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, workStallDetach, id)
+	return err
+}
+
 const workStallDiagnosisStuck = `-- name: WorkStallDiagnosisStuck :execrows
 UPDATE problem SET phase='stuck', phase_at=now(), stall_deadline=NULL, wake_reason=NULL,
   note=coalesce(nullif(note,''), $1::text)

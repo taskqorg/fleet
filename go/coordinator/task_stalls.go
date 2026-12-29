@@ -96,6 +96,39 @@ func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {
 	return k
 }
 
+// stallEpisodeOwnsProblem: the stall audit raised this Problem, so the end of the episode closes it. A task's
+// delivery Problem only lends the episode its row, and delivery code closes it. A row without a stall type has no
+// episode.
+func stallEpisodeOwnsProblem(p db.Problem, taskID, kind string) bool {
+	return kind != "" && p.Cause != taskRecoveryCause(taskID, "delivery")
+}
+
+// endWorkStall ends a stall episode: it closes the Problem the episode owns and only leaves any other. A pending
+// decision keeps the Problem as it is.
+func endWorkStall(q *Request, p db.Problem, taskID, kind string) error {
+	if stallEpisodeOwnsProblem(p, taskID, kind) {
+		return problemsCloseIDs(q, []string{p.ID}, "cleared")
+	}
+	if pending, err := stallDecisionPending(q, p); err != nil || pending {
+		return err
+	}
+	return q.db().WorkStallDetach(q.ctx(), p.ID)
+}
+
+func stallDecisionPending(q *Request, p db.Problem) (bool, error) {
+	if p.QuestionID == nil {
+		return false, nil
+	}
+	return q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID)
+}
+
+// continuesDelivery: a delivery proof wait and the delivery Problem it uses have one cause. Another wait reason is a new
+// fact of the same episode.
+func (e workStallEvidence) continuesDelivery(p db.Problem, old workStallEvidence) bool {
+	return e.Kind == deliveryProofStall && (old.Kind == deliveryProofStall || old.Kind == "") &&
+		p.Cause == taskRecoveryCause(e.TaskID, "delivery")
+}
+
 func (e workStallEvidence) matches(old workStallEvidence) bool {
 	if old.Key != nil {
 		return e.Key == nil || sameStallKey(old.Key, e.Key)
@@ -514,9 +547,15 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 		}
-		if !evidence.matches(old) {
-			if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
+		if !evidence.matches(old) && !evidence.continuesDelivery(open, old) {
+			if err := endWorkStall(q, open, evidence.TaskID, old.Kind); err != nil {
 				return err
+			}
+			if !stallEpisodeOwnsProblem(open, evidence.TaskID, old.Kind) {
+				// A pending decision keeps the delivery Problem's episode: no second one starts beside it.
+				if pending, err := stallDecisionPending(q, open); err != nil || pending {
+					return err
+				}
 			}
 		} else {
 			reroute := *open.StallStage == "owner" && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
@@ -1176,8 +1215,12 @@ func recordWorkStallNeedsWrite(q *Request, now, since time.Time, title string, e
 			return true, nil
 		}
 	}
-	if !evidence.matches(old) {
-		return true, nil
+	if !evidence.matches(old) && !evidence.continuesDelivery(open, old) {
+		if stallEpisodeOwnsProblem(open, evidence.TaskID, old.Kind) {
+			return true, nil
+		}
+		pending, err := stallDecisionPending(q, open)
+		return !pending, err
 	}
 	reroute := *open.StallStage == "owner" && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
 		evidence.connectionProfileOmission
@@ -1224,8 +1267,12 @@ func advanceWorkStallNeedsWrite(q *Request, now time.Time, previous db.OpenWorkS
 	if p.Cause == taskRecoveryCause(previous.TaskID, legacyRecoveryDeadline) {
 		return true, nil
 	}
-	if p.StallStage == nil {
+	if p.StallStage == nil || p.Cause != previous.Cause || jsonPathString(p.Data, "stallKind") != previous.StallKind {
 		return false, nil
+	}
+	if previous.StallKind == "" {
+		pending, err := stallDecisionPending(q, p)
+		return !pending, err
 	}
 	if !signal && previous.TaskID != "" && p.QuestionID != nil {
 		if held, err := scheduledDecisionHeld(q, previous.TaskID, *p.QuestionID, now); err != nil || held {
@@ -1287,8 +1334,15 @@ func advanceWorkStallNeedsWrite(q *Request, now time.Time, previous db.OpenWorkS
 			return recoveryQuestionReplaceable(q, p.QuestionID)
 		}
 	}
-	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
+	if previous.StallKind == "system" && !system {
 		return true, nil
+	}
+	if previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
+		if stallEpisodeOwnsProblem(p, previous.TaskID, previous.StallKind) {
+			return true, nil
+		}
+		pending, err := stallDecisionPending(q, p)
+		return !pending, err
 	}
 	if previous.StallKind == "idle" && !signal {
 		return true, nil
@@ -1611,8 +1665,12 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		}
 		return wakeTask(q, previous.TaskID)
 	}
-	if p.StallStage == nil {
+	// The row was listed before this lock. A replaced cause or stall type is another episode: the next pass reads it.
+	if p.StallStage == nil || p.Cause != previous.Cause || jsonPathString(p.Data, "stallKind") != previous.StallKind {
 		return nil
+	}
+	if previous.StallKind == "" {
+		return endWorkStall(q, p, previous.TaskID, "")
 	}
 	if !signal && previous.TaskID != "" && p.QuestionID != nil {
 		// Scheduled start (task-lifecycle.md): a task scheduled ahead has no stall signal, yet a pending owner
@@ -1621,7 +1679,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return err
 		}
 	}
-	if signal && (previous.StallKind == handoffStall || previous.StallKind == silentStall) {
+	// A missing signal is read again under the lock: it may have come back since the pass listed it.
+	ageStall := previous.StallKind == handoffStall || previous.StallKind == silentStall
+	if previous.TaskID != "" && (signal && ageStall || !signal && previous.StallKind != "idle" && previous.StallKind != "system") {
 		current, err := workStallSignals(q, previous.TaskID, now)
 		if err != nil {
 			return err
@@ -1629,7 +1689,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		// A budget-deferred replacement can have the same kind as this
 		// Problem. Only advance the execution that still owns the signal.
 		signal = len(current) > 0 && current[0].StallKind == previous.StallKind &&
-			current[0].ExecutionID == jsonPathString(p.Data, "executionId")
+			(!ageStall || current[0].ExecutionID == jsonPathString(p.Data, "executionId"))
 	}
 	if previous.TaskID != "" && prerequisiteWorkStall(previous.StallKind) {
 		var evidence workStallEvidence
@@ -1679,8 +1739,11 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
 	}
-	if previous.StallKind == "system" && !system || previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
+	if previous.StallKind == "system" && !system {
 		return problemsCloseIDs(q, []string{p.ID}, "cleared")
+	}
+	if previous.StallKind != "system" && previous.StallKind != "idle" && !signal {
+		return endWorkStall(q, p, previous.TaskID, previous.StallKind)
 	}
 	if previous.StallKind == "idle" && !signal {
 		idleBefore := now.Add(-taskIdleInterval())
