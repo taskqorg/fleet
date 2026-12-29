@@ -227,6 +227,8 @@ func decisionRecommendation(data telegramDecisionData) *contract.QuestionRecomme
 		return data.DesignOffer.Request.Recommendation
 	case data.ProductChoice != nil && data.ProductChoice.Recommendation != nil:
 		return data.ProductChoice.Recommendation
+	case data.ownerMerge():
+		return nil
 	default:
 		return data.InboxRecommendation
 	}

@@ -45,10 +45,11 @@ type approvalScope struct {
 	Rollback  string                  `json:"rollback,omitempty"`
 	Harness   contract.ProfileHarness `json:"harness,omitempty"`
 	Until     *int64                  `json:"until,omitempty"`
+	Stop      string                  `json:"stop,omitempty"` // an earlier stop on the forge that the owner's merge ends
 }
 
 func (a approvalScope) same(b approvalScope) bool {
-	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback &&
+	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback && a.Stop == b.Stop &&
 		a.Harness == b.Harness && (a.Until == b.Until || a.Until != nil && b.Until != nil && *a.Until == *b.Until)
 }
 
@@ -132,6 +133,12 @@ func approvalText(a approvalScope, waiting []string) string {
 	}
 	if a.Rollback != "" {
 		b.WriteString("\nRollback: " + a.Rollback)
+	}
+	if a.Stop != "" {
+		b.WriteString("\nThis ends an earlier stop: " + a.Stop)
+	}
+	if a.Action == ownerMergeApproval {
+		b.WriteString("\n" + ownerMergeYes + ": " + say("en", "effectMerge", ""))
 	}
 	b.WriteString("\nWaiting for: " + strings.Join(waiting, ", "))
 	return b.String()

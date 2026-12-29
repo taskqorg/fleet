@@ -318,6 +318,9 @@ func telegramApprovalCopy(q *Request, project string, scope approvalScope, lang 
 	if scope.Rollback != "" {
 		details = append(details, say(lang, "approvalRollback", scope.Rollback))
 	}
+	if scope.Stop != "" {
+		details = append(details, say(lang, "approvalStop", scope.Stop))
+	}
 	details = append(details, say(lang, "approvalWaiting", strings.Join(approverNames(approvers(q, project, scope.Action)), ", ")))
 	return say(lang, "approvalNeeded", scope.What), strings.Join(details, "\n")
 }

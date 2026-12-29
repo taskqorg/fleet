@@ -595,7 +595,10 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 	profile := e.object("agentConfig").text("id")
 	harness := ""
 	if kind == "agent_run" && (e.object("dispatch").text("reviewer") == "" || jsonIsObject(e["agentConfig"])) {
-		harness = harnessOfProfile(e["agentConfig"])
+		// A run whose model class is not placed yet has no agent kind: binding the candidate writes it.
+		if p, _ := profileOf(e["agentConfig"]); p.Harness != "" || p.ModelClass == "" {
+			harness = harnessOfProfile(e["agentConfig"])
+		}
 	}
 	experiment, variant, err := executionLabContext(q, parent, project, e.val("experimentId"), e.val("variant"))
 	if err != nil {
@@ -745,6 +748,11 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 	}
 	if !inserted {
 		if err := settleBotRun(q, id); err != nil {
+			return err
+		}
+	}
+	if kind == "host_job" && state != prev && (state == "failed" || state == "cancelled") {
+		if err := ownerMergeEnded(q, id, firstString(e.text("error"), e.text("stopDetail"))); err != nil {
 			return err
 		}
 	}
@@ -1577,7 +1585,7 @@ func reconcileLostReason(cause string) string {
 	case "host_offline":
 		return "reconciled (host_offline): host offline, the run's host stopped polling"
 	case "retirement_host_offline":
-		return "reconciled (retirement_host_offline): retirement host stopped polling"
+		return "reconciled (retirement_host_offline): the host of this job stopped polling"
 	case "terminal_command_open_execution":
 		return "reconciled (terminal_command_open_execution): startup or host job command already terminal"
 	case "workspace_teardown":

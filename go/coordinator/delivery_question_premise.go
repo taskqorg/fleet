@@ -161,8 +161,8 @@ func (premise deliveryQuestionPremise) recordedInvalidation(q *Request, row db.Q
 }
 
 func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
-	if head := ownerMergeHead(row); head != "" {
-		_, over, _, err := ownerMergeState(q, deref(row.ProjectID), deref(row.TaskID), head)
+	if card, ok := ownerMergeCard(row); ok {
+		_, over, _, err := ownerMergeState(q, deref(row.ProjectID), deref(row.TaskID), card)
 		return over, err
 	}
 	var decision workStallDecision

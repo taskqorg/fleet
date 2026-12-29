@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -18,8 +19,8 @@ const (
 	ownerMergeRequest  = "owner-merge:" // the request ID of the approved merge, before the ID of its card
 )
 
-// ownerMergeState reads the task's change. over: why head is no longer the commit to merge. wait: what head still lacks.
-func ownerMergeState(q *Request, project, task, head string) (pr db.TaskLatestPublishedPRRow, over, wait string, err error) {
+// ownerMergeState reads the task's change. over: why the card's commit is no longer the one to merge. wait: what it lacks.
+func ownerMergeState(q *Request, project, task string, card approvalScope) (pr db.TaskLatestPublishedPRRow, over, wait string, err error) {
 	pr, err = q.db().TaskLatestPublishedPR(q.ctx(), task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pr, supersededDeliveryQuestion, "", nil
@@ -33,19 +34,51 @@ func ownerMergeState(q *Request, project, task, head string) (pr db.TaskLatestPu
 		return pr, "", "", err
 	case closed:
 		return pr, mergedDeliveryQuestion, "", nil
-	case pr.HeadSha != head:
+	case pr.HeadSha != card.Version || card.Action == ownerMergeApproval && pr.Url != card.Where:
 		return pr, changedDeliveryHead, "", nil
 	}
 	changes, err := selectTaskDeliveryChanges(q, []string{task}, true, nil)
 	if err != nil {
 		return pr, "", "", err
 	}
-	reviewed, err := recordedPublishingReview(q, project, contract.RepoRef{Provider: pr.Provider, Host: pr.Host, Slug: pr.Repo}, pr.Branch, head, true)
+	reviewed, err := recordedPublishingReview(q, project, ownerMergeChange(project, pr).ref, pr.Branch, pr.HeadSha, true)
 	// A coordinator that has not read the forge since its start knows no stage: the host and the forge still check the head.
-	if c := changes[task]; !reviewed || c.head == head && (c.draft || c.stage != contract.DeliveryStagePrOpen) {
+	if c := changes[task]; !reviewed || c.head == pr.HeadSha && (c.draft || c.stage != contract.DeliveryStagePrOpen) {
 		wait = "This commit is not ready to merge: it needs a ready change, passed checks and a passed independent review"
 	}
 	return pr, "", wait, err
+}
+
+func ownerMergeChange(project string, pr db.TaskLatestPublishedPRRow) forgeChange {
+	return forgeChange{project, contract.RepoRef{Provider: pr.Provider, Host: pr.Host, Slug: pr.Repo}, pr.Number}
+}
+
+// ownerMergeForge reads what only the forge knows: the result of the commit's checks, from the last status or else from
+// the forge now, and who stopped the change before.
+func ownerMergeForge(q *Request, project, task string, pr db.TaskLatestPublishedPRRow) (wait, stop string, err error) {
+	c := ownerMergeChange(project, pr)
+	pubMu.Lock()
+	rec := pubRecords[publishingRecordKey(project, contract.PublishingRecord{Provider: contract.PublishingProvider(pr.Provider), Host: pr.Host, Repo: pr.Repo, Number: pr.Number})]
+	pubMu.Unlock()
+	state, head := deref(rec.ChecksState), deref(rec.HeadSha)
+	if _, known := observedPublishingCheck(state); !known || head != pr.HeadSha {
+		read, ok := q.forgeReads[c]
+		if !ok {
+			return "", "", &forgeReadNeeded{c}
+		}
+		state, head = read.pr.checks, read.pr.HeadSHA
+	}
+	if stage, known := observedPublishingCheck(state); !known || head != pr.HeadSha || stage != contract.ThreadDeliveryStagePrOpen {
+		return "Fleet cannot read that the checks of this commit passed", "", nil
+	}
+	stops, read, err := knownHumanStops(q, task, c)
+	if err == nil && !read {
+		err = &forgeStopsNeeded{c}
+	}
+	if err != nil || len(stops) == 0 {
+		return "", "", err
+	}
+	return "", strings.TrimSuffix(humanStopReason(c, stops), ". "+forgeStopRelease), nil
 }
 
 // bindOwnerMerge makes the owner's merge card of a live-deploy card whose version is the head of the task's open change.
@@ -57,15 +90,15 @@ func bindOwnerMerge(q *Request, project, task string, scope *approvalScope) erro
 	if err != nil || settings.autoMerge() || settings.Execution == nil || !settings.Execution.Forge {
 		return err
 	}
-	pr, over, wait, err := ownerMergeState(q, project, task, scope.Version)
+	pr, over, wait, err := ownerMergeState(q, project, task, *scope)
 	if err != nil || over != "" && over != changedDeliveryHead {
 		return err // no open change: an ordinary card
 	}
-	pubMu.Lock()
-	rec := pubRecords[publishingRecordKey(project, contract.PublishingRecord{Provider: contract.PublishingProvider(pr.Provider), Host: pr.Host, Repo: pr.Repo, Number: pr.Number})]
-	pubMu.Unlock()
-	if _, known := observedPublishingCheck(deref(rec.ChecksState)); wait == "" && (!known || deref(rec.HeadSha) != scope.Version) {
-		wait = "Fleet has no result of the checks of this commit"
+	if over+wait == "" {
+		wait, scope.Stop, err = ownerMergeForge(q, project, task, pr)
+	}
+	if err != nil {
+		return err
 	}
 	if over+wait != "" {
 		return fail(409, over+wait+". Read project-publishing status, then ask for the current head")
@@ -73,31 +106,37 @@ func bindOwnerMerge(q *Request, project, task string, scope *approvalScope) erro
 	if scope.Rollback == "" {
 		return fail(400, "Name the way back in rollback")
 	}
+	scope.What, scope.Rollback = strings.Join(strings.Fields(scope.What), " "), strings.Join(strings.Fields(scope.Rollback), " ")
 	scope.Action, scope.Risk, scope.Where = ownerMergeApproval, "radical", pr.Url
 	scope.RequestID = "merge:" + pr.Url + "@" + scope.Version
 	return nil
 }
 
-// ownerMergeHead is the commit that a merge card names; "" for every other question.
-func ownerMergeHead(row db.Question) string {
+// ownerMergeCard is the scope of a merge card; false for every other question.
+func ownerMergeCard(row db.Question) (approvalScope, bool) {
 	var data approvalQuestionData
-	if lenientDecode(row.Data, &data) != nil || data.Approval.Action != ownerMergeApproval {
-		return ""
-	}
-	return data.Approval.Version
+	ok := lenientDecode(row.Data, &data) == nil && data.Approval.Action == ownerMergeApproval
+	return data.Approval, ok
 }
 
 // answerOwnerMerge requests the approved merge in the answer's transaction, so a refusal keeps the card open. The host
 // reads the live head again before it merges, and the forge its checks.
 func answerOwnerMerge(q *Request, row db.Question, answer string) error {
-	head := ownerMergeHead(row)
-	if head == "" || answer == approvalNo {
+	card, ok := ownerMergeCard(row)
+	if !ok || answer == approvalNo {
 		return nil
 	}
 	if answer != ownerMergeYes {
 		return fail(400, "Answer "+ownerMergeYes+" or "+approvalNo)
 	}
-	pr, over, wait, err := ownerMergeState(q, deref(row.ProjectID), deref(row.TaskID), head)
+	project, task := deref(row.ProjectID), deref(row.TaskID)
+	pr, over, wait, err := ownerMergeState(q, project, task, card)
+	if err == nil && over+wait == "" {
+		var stop string
+		if wait, stop, err = ownerMergeForge(q, project, task, pr); stop != "" && stop != card.Stop {
+			wait = "Somebody else stopped this change after Fleet asked: " + stop
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -105,7 +144,7 @@ func answerOwnerMerge(q *Request, row db.Question, answer string) error {
 		return fail(409, over+wait)
 	}
 	_, host, _, err := resolvePublishingTarget(q, publishingMutationParams{action: "request_merge", requestID: ownerMergeRequest + row.ID,
-		projectID: row.ProjectID, repo: ptr(pr.Host + "/" + pr.Repo), branch: &pr.Branch, number: &pr.Number, expectedHeadSha: &head, ownerMerge: true})
+		projectID: row.ProjectID, repo: ptr(pr.Host + "/" + pr.Repo), branch: &pr.Branch, number: &pr.Number, expectedHeadSha: &card.Version, ownerMerge: true})
 	var hold *mergeAdmissionHold
 	if errors.As(err, &hold) {
 		return fail(409, hold.Error())
@@ -116,23 +155,43 @@ func answerOwnerMerge(q *Request, row db.Question, answer string) error {
 	return err
 }
 
-// ownerMergeFailed tells the asking worker that the approved merge did not happen and why. The card no longer stands for
-// its commit, so the owner can be asked again.
-func ownerMergeFailed(q *Request, b *contract.PublishingHostRecord) error {
-	id, ok := strings.CutPrefix(deref(b.RequestId), ownerMergeRequest)
+// ownerMergeEnded: a host job failed or was cancelled. An approved merge that it carried and that sent no result (stopped,
+// refused at the handover, lost with its host) is reported as failed.
+func ownerMergeEnded(q *Request, execution, reason string) error {
+	commands, err := executionCommands(q, execution, ptr(string(contract.CommandKindPublishing)), nil)
+	if err != nil || len(commands) == 0 {
+		return err
+	}
+	var p contract.PublishingCommandPayload
+	if err := json.Unmarshal(commands[0].Payload, &p); err != nil {
+		return err
+	}
+	if detail := commands[0].StopDetail; detail != "" && detail != "abandoned" {
+		reason = detail
+	}
+	return ownerMergeFailed(q, p.RequestId, p.ProjectId, firstString(reason, "The host sent no result"))
+}
+
+// ownerMergeFailed tells the asking worker, once, that the approved merge has no success and why. The card no longer
+// stands for its commit, so the owner can be asked again.
+func ownerMergeFailed(q *Request, request, project, reason string) error {
+	id, ok := strings.CutPrefix(request, ownerMergeRequest)
 	if !ok {
 		return nil
 	}
 	row, err := q.db().TaskQuestion(q.ctx(), id)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (ownerMergeHead(row) == "" || deref(row.ProjectID) != deref(b.ProjectId)) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	card, ok := ownerMergeCard(row)
+	if !ok || card.RequestID == id || deref(row.ProjectID) != project {
+		return nil
+	}
 	data := recOf(row.Data)
-	card := recOf(data["approval"])
-	card["requestId"] = jsonBytes(id)
+	card.RequestID = id
 	data["approval"] = jsonBytes(card)
 	if err := q.db().QuestionRestPut(q.ctx(), db.QuestionRestPutParams{ID: id, Data: jsonBytes(data)}); err != nil {
 		return err
@@ -142,8 +201,8 @@ func ownerMergeFailed(q *Request, b *contract.PublishingHostRecord) error {
 		return err
 	}
 	defer carriesPerson(q, deref(row.AnsweredBy))()
-	text := "The owner approved the merge of commit " + ownerMergeHead(row) + ", but the merge failed:\n" + deref(b.Error) +
-		"\nRead project-publishing status, repair the cause, then ask the owner again with approval_ask."
+	text := "The owner approved the merge of commit " + card.Version + ", but Fleet has no successful merge of it:\n" + reason +
+		"\nRead project-publishing status first. If the change is still open, repair the cause, then ask the owner again with approval_ask."
 	_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("failed:" + ownerMergeRequest + id), Text: &text},
 		"wake", "", nil, nil, goesOnWith(runID, fleetWake).and(fleetFor(q, fleetWake)))
 	var refused *HTTPError

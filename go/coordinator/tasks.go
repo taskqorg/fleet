@@ -491,7 +491,8 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		}
 	}
 	stops := trigger == "pause" || trigger == "hold" || trigger == "blocked" && strings.HasPrefix(reason, finishingOutsideFleet)
-	if stops {
+	ends := rule.to == "cancelled" || rule.to == "failed"
+	if stops || ends {
 		// The task's next wake switches off a merge Fleet has in flight (stopTaskMerges).
 		if err := audit(q, "task:"+id, mergeStopRequested, nil, trigger, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return "", err
@@ -557,6 +558,9 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		})
 		if err == nil && rule.to == "failed" {
 			err = deliveredTeardown(q, id)
+		}
+		if err == nil && ends {
+			err = wakeTask(q, id)
 		}
 	case "resume", "release", "given_back":
 		if err := wakePrimaryTaskPipelines(q, id); err != nil {
@@ -2599,7 +2603,10 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := carryRemainder(q, id, basis.executionID); err != nil {
 		return err
 	}
-	evidence := basis.record(q, by)
+	evidence, err := basis.record(q, by)
+	if err != nil {
+		return err
+	}
 	gap, err := basis.recordedGap(q, id, evidence)
 	if err != nil {
 		return err
@@ -3582,7 +3589,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if d.AcceptedBy, err = accepterOf(q, id, t.AcceptedBy, acts); err != nil {
 		return none, err
 	}
-	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) {
+	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) { // a record that holds the login
 		if deref(e.AutomaticBy) == e.Actor {
 			e.AutomaticBy = d.AcceptedBy
 		}
@@ -3607,7 +3614,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		}
 		if err == nil {
 			d.Stall = &contract.WorkStallRow{
-				TaskId: id, Code: t.Code, Title: t.Title, Reason: stall.Reason, Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
+				TaskId: id, Code: t.Code, Title: t.Title, Reason: viewerStallReason(q, stall.Kind, stall.Reason), Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
 			}
 		}
 	}

@@ -1531,7 +1531,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			}
 		}
 		if commandResult && action == "request_merge" && outcome == "failed" {
-			if err := ownerMergeFailed(wq, b); err != nil {
+			if err := ownerMergeFailed(wq, deref(b.RequestId), deref(b.ProjectId), deref(b.Error)); err != nil {
 				return err
 			}
 		}
@@ -1643,7 +1643,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 	autoMerge := settings.autoMerge()
 	if p.requireAutoMerge && !autoMerge {
-		return "", "", "", fail(403, "Project does not grant auto-merge. When the change is ready, reviewed and its checks passed, ask the owner: approval_ask with action live-deploy and version the exact head")
+		return "", "", "", fail(403, "Project does not grant auto-merge. Ask the owner with approval_ask")
 	}
 
 	var sourceExec *agentExecution

@@ -579,7 +579,12 @@ func missingCheckoutText(reason, repoSlug, conn string) (string, bool) {
 }
 
 func missingRemoteText(reason, repoSlug, conn string) (string, bool) {
+	if step := contract.CheckoutSettingStep(reason); step != "" {
+		return step, true
+	}
 	switch {
+	case reason == contract.GitReadRefused:
+		return "Let Fleet's GitHub App read " + repoSlug + ", and check that the project names the right repository", true
 	case reason == "connection-missing":
 		if conn != "" {
 			return fmt.Sprintf("Install SSH key for connection %s in FLEET_CONNECTIONS_DIR", conn), true

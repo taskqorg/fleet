@@ -4,6 +4,7 @@ package main
 // AI call or a push. A real fetch and a worktree added and removed in this host's checkout of the project.
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -69,7 +70,7 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 		if reason != "" {
 			fetch = reason
 		}
-		fetch = contract.RouteFetchFailed + ": " + fetch
+		fetch = cmp.Or(readCause(fetch), contract.RouteFetchFailed+": "+fetch)
 	}
 	tree := routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait)
 	out := routeReport(top, fetch, tree)

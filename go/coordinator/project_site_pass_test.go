@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,30 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	content := doc{"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}
 	var created struct{ Revision int }
 	e.opInto(t, "project_create", doc{"id": project, "requestId": "fleet-browser-capture", "content": content}, e.ownerHeaders(), &created)
+	// The release moves the policy of the code into the setting: once, for this project only, as a save would store it.
+	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
+	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
+	migration, err := migrationFS.ReadFile("migrations/20261229T0524Z_fleet_site_screenshots.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, move, _ := strings.Cut(string(migration), "SELECT migration_save_changes('definition');")
+	insert, head, _ := strings.Cut(move, ";\n")
+	for range 2 {
+		lifecycleSQL(t, e, insert)
+		lifecycleSQL(t, e, head)
+	}
+	want, err := canonicalText(jsonBytes(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moved string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(concat_ws(' ', d.id, d.head, r.content_sha), ',') FROM definition d
+		JOIN definition_revision r ON r.kind=d.kind AND r.id=d.id AND r.revision=d.head WHERE r.message LIKE 'Screenshot policy%'`).Scan(&moved); err != nil ||
+		moved != fmt.Sprintf("%s %d %s", project, created.Revision+1, sha256Text(want)) {
+		t.Fatalf("the moved policy: %q (%v)", moved, err)
+	}
+	created.Revision++
 	root := t.TempDir()
 	t.Setenv("FLEET_SECRET_DIR", root)
 	dir := filepath.Join(root, "project-browser")
@@ -90,8 +115,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		t.Fatal("a host without the capture-capable adapter received a verification grant")
 	}
 	capability := string(contract.CapabilityFleetProductionCaptureV1)
-	lifecycleSQL(t, e, `INSERT INTO host_observation(id,payload) VALUES ($1,jsonb_build_object('capabilities',jsonb_build_array($2::text)))
-		ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, host, capability)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,payload) VALUES ($1,jsonb_build_object('capabilities',jsonb_build_array($2::text,$3::text)))
+		ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, host, capability, string(contract.CapabilityProjectScreenshotPolicyV1))
 	grant := ask(run, "web", nil)
 	if !isTrue(grant.Capture) || grant.Production == nil || grant.Generation == nil ||
 		grant.Production.Origin != contract.ProductionBrowserOrigin ||
@@ -166,10 +191,6 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 			"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &created)
 	}
 	// The setting rules the captures of the built-in site, and everything else stays as without a declaration.
-	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', payload->'capabilities'||jsonb_build_array($2::text)) WHERE id=$1`,
-		host, string(contract.CapabilityProjectScreenshotPolicyV1))
-	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "full-access"}
-	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
 	// An agent on the machine login with full access is not a person, and only a person decides what may be captured.
 	roster, err := os.ReadFile(e.app.peopleFile)
 	if err == nil {
@@ -179,13 +200,14 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy.Storage = "project"
 	if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": "fleet-browser-machine-policy",
 		"baseRevision": created.Revision, "content": content}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": "invented.access"}); code != 403 ||
 		!strings.Contains(js(reply), "acting in person") {
 		t.Fatalf("the machine login changed the screenshot policy: %d %v", code, reply)
 	}
 	for _, on := range []bool{false, true} {
-		if policy.Capture = on; on {
+		if policy.Capture, policy.Storage = on, "off"; on {
 			policy.Storage = "task"
 		}
 		saveSettings("fleet-browser-builtin-policy-" + strconv.FormatBool(on))
@@ -200,9 +222,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if _, run := start("builtin-policy-implicit", "", task.ID); isTrue(ask(run, "", nil).Managed) {
 		t.Fatal("the screenshot setting took the built-in browser from a run that names no target")
 	}
-	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', (payload->'capabilities') - $2::text) WHERE id=$1`,
-		host, string(contract.CapabilityProjectScreenshotPolicyV1))
 
+	config.Screenshots = policy // a target declared as web replaces the built-in one and takes over its policy
 	config.DefaultTargetId = ptr(declared.Id)
 	config.Targets[0].ExplicitSessionOnly = new(true)
 	config.Targets = append(config.Targets, contract.AgentSiteTarget{
@@ -245,8 +266,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if otherStatus != 200 || otherGrant.Production == nil || otherGrant.Generation == nil || isTrue(otherGrant.Capture) {
 		t.Fatal("the unrelated target did not receive its ordinary access")
 	}
-	config.Screenshots = &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
-	saveSettings("fleet-browser-managed-screenshot-policy")
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', (payload->'capabilities') - $2::text) WHERE id=$1`,
+		host, string(contract.CapabilityProjectScreenshotPolicyV1))
 	oldStatus, oldRun := start("configured-policy-old-host", "web", task.ID)
 	if reply := ask(oldRun, "web", nil); oldStatus != 200 || reply.Production != nil || isTrue(reply.Capture) {
 		t.Fatal("an older host enforced the settings without advertising the policy capability")

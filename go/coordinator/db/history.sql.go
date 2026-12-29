@@ -123,6 +123,42 @@ func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]H
 	return items, nil
 }
 
+const historyFailedCalls = `-- name: HistoryFailedCalls :many
+SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
+  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
+FROM execution e WHERE e.id = ANY($1::text[])
+`
+
+type HistoryFailedCallsRow struct {
+	ID     string
+	Status string
+	Asked  string
+}
+
+// Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
+// nothing visible is told only to a caller who sees every project.
+func (q *Queries) HistoryFailedCalls(ctx context.Context, ids []string) ([]HistoryFailedCallsRow, error) {
+	rows, err := q.db.Query(ctx, historyFailedCalls, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryFailedCallsRow
+	for rows.Next() {
+		var i HistoryFailedCallsRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.Asked); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyObjectTitle = `-- name: HistoryObjectTitle :one
 SELECT coalesce(
   (SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = $1::text),

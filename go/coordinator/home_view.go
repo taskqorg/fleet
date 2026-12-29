@@ -34,6 +34,7 @@ var homeRawInfraCauses = map[string]bool{
 	"download-cut":   true,
 	"unregistered":   true,
 	"host-checkout":  true,
+	"host-setting":   true,
 	"host-remote":    true,
 	"host-not-ready": true,
 	"host-files":     true,
@@ -41,6 +42,8 @@ var homeRawInfraCauses = map[string]bool{
 	"preparation":    true,
 	"unreported":     true,
 	"agent-crashed":  true,
+
+	"host-forge-login": true,
 }
 
 const homeRows = 200
