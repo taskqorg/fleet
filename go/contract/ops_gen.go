@@ -33,18 +33,26 @@ type CatalogueMethod struct {
 	ConfigRef        *string                    `json:"configRef,omitempty"`
 	Description      *string                    `json:"description,omitempty"`
 	Id               string                     `json:"id"`
+	Inputs           []MethodInput              `json:"inputs,omitempty"`
 	Marks            []MethodMark               `json:"marks,omitempty"`
 	Name             string                     `json:"name"`
 	Overrides        map[string]json.RawMessage `json:"overrides,omitempty"`
 	Pipeline         string                     `json:"pipeline"`
 	ReplacedBy       *string                    `json:"replacedBy,omitempty"`
+	Result           *string                    `json:"result,omitempty"`
 	Scope            string                     `json:"scope"`
 	SourceExperiment *string                    `json:"sourceExperiment,omitempty"`
 	Status           *CatalogueMethodStatus     `json:"status,omitempty"`
+	UseWhen          *string                    `json:"useWhen,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *CatalogueMethod) Validate() error {
+	for i := range v.Inputs {
+		if err := Check(&v.Inputs[i], "inputs"); err != nil {
+			return err
+		}
+	}
 	for i := range v.Marks {
 		if err := Check(&v.Marks[i], "marks"); err != nil {
 			return err
@@ -83,20 +91,24 @@ type CatalogueMethodView struct {
 	AgentProfile     *string                    `json:"agentProfile,omitempty"`
 	Assessment       MethodAssessment           `json:"assessment"`
 	Capability       *string                    `json:"capability,omitempty"`
+	Card             *MethodCard                `json:"card,omitempty"`
 	ConfigRef        *string                    `json:"configRef,omitempty"`
 	Description      *string                    `json:"description,omitempty"`
 	Evidence         *MethodEvidence            `json:"evidence,omitempty"`
 	Id               string                     `json:"id"`
+	Inputs           []MethodInput              `json:"inputs,omitempty"`
 	Marks            []MethodMark               `json:"marks,omitempty"`
 	Name             string                     `json:"name"`
 	Overrides        map[string]json.RawMessage `json:"overrides,omitempty"`
 	Pipeline         string                     `json:"pipeline"`
 	RecommendedFor   []string                   `json:"recommendedFor"`
 	ReplacedBy       *string                    `json:"replacedBy,omitempty"`
+	Result           *string                    `json:"result,omitempty"`
 	Revision         *int64                     `json:"revision,omitempty"`
 	Scope            string                     `json:"scope"`
 	SourceExperiment *string                    `json:"sourceExperiment,omitempty"`
 	Status           *CatalogueMethodStatus     `json:"status,omitempty"`
+	UseWhen          *string                    `json:"useWhen,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -104,8 +116,18 @@ func (v *CatalogueMethodView) Validate() error {
 	if err := Check(&v.Assessment, "assessment"); err != nil {
 		return err
 	}
+	if v.Card != nil {
+		if err := Check(v.Card, "card"); err != nil {
+			return err
+		}
+	}
 	if v.Evidence != nil {
 		if err := Check(v.Evidence, "evidence"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Inputs {
+		if err := Check(&v.Inputs[i], "inputs"); err != nil {
 			return err
 		}
 	}
@@ -606,6 +628,43 @@ func (v *MethodAssessment) Validate() error {
 	return nil
 }
 
+// MethodCard: How a method is paid and what its ordinary runs in this project showed (Lab trials are in assessment). Only ended runs of the newest pipeline revision that ran count, the last 50 at most. runs 0: no runs yet. Nothing is ordered by these figures.
+type MethodCard struct {
+	CostAtLeast    *bool           `json:"costAtLeast,omitempty"`
+	CostPerGood    *SpendMoney     `json:"costPerGood,omitempty"`
+	Good           int64           `json:"good"`
+	LastAt         *string         `json:"lastAt,omitempty"`
+	LastFailure    *MethodFailure  `json:"lastFailure,omitempty"`
+	Paid           []MethodPayment `json:"paid"`
+	Revision       *int64          `json:"revision,omitempty"`
+	Runs           int64           `json:"runs"`
+	WallMsMedian   *int64          `json:"wallMsMedian,omitempty"`
+	WeekPctPerGood *float64        `json:"weekPctPerGood,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MethodCard) Validate() error {
+	if v.CostPerGood != nil {
+		if err := Check(v.CostPerGood, "costPerGood"); err != nil {
+			return err
+		}
+	}
+	if v.LastFailure != nil {
+		if err := Check(v.LastFailure, "lastFailure"); err != nil {
+			return err
+		}
+	}
+	if v.Paid == nil {
+		return Missing("paid")
+	}
+	for i := range v.Paid {
+		if err := Check(&v.Paid[i], "paid"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MethodChoice: The method a run would take or took.
 type MethodChoice struct {
 	MethodId string `json:"methodId"`
@@ -648,6 +707,27 @@ func (v *MethodEvidence) Validate() error {
 	return nil
 }
 
+type MethodFailure struct {
+	At    string `json:"at"`
+	Cause string `json:"cause"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MethodFailure) Validate() error {
+	return nil
+}
+
+type MethodInput struct {
+	Default     *string `json:"default,omitempty"`
+	Description string  `json:"description"`
+	Name        string  `json:"name"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MethodInput) Validate() error {
+	return nil
+}
+
 type MethodMark string
 
 const (
@@ -667,6 +747,39 @@ func (v MethodMark) Valid() bool {
 		}
 	}
 	return false
+}
+
+type MethodPaidBasis string
+
+const (
+	MethodPaidBasisPerUse       MethodPaidBasis = "per_use"
+	MethodPaidBasisSubscription MethodPaidBasis = "subscription"
+)
+
+// MethodPaidBasisValues lists every MethodPaidBasis in schema order.
+var MethodPaidBasisValues = []MethodPaidBasis{MethodPaidBasisPerUse, MethodPaidBasisSubscription}
+
+// Valid: v is one of the schema's values.
+func (v MethodPaidBasis) Valid() bool {
+	for _, x := range MethodPaidBasisValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type MethodPayment struct {
+	Basis MethodPaidBasis `json:"basis"`
+	Name  string          `json:"name"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MethodPayment) Validate() error {
+	if err := Check(&v.Basis, "basis"); err != nil {
+		return err
+	}
+	return nil
 }
 
 // OpError: Body of every failed operation (writeError in go/coordinator/main.go).
@@ -708,6 +821,7 @@ type ResourceSummary struct {
 	Credits         *float64          `json:"credits,omitempty"`
 	Durations       DurationBreakdown `json:"durations"`
 	Executions      int64             `json:"executions"`
+	PaidTokens      *TokenBreakdown   `json:"paidTokens,omitempty"`
 	PeakMemoryBytes MeasuredInt       `json:"peakMemoryBytes"`
 	Tokens          TokenBreakdown    `json:"tokens"`
 	Tools           ToolUsageSummary  `json:"tools"`
@@ -725,6 +839,11 @@ func (v *ResourceSummary) Validate() error {
 	}
 	if err := Check(&v.Durations, "durations"); err != nil {
 		return err
+	}
+	if v.PaidTokens != nil {
+		if err := Check(v.PaidTokens, "paidTokens"); err != nil {
+			return err
+		}
 	}
 	if err := Check(&v.PeakMemoryBytes, "peakMemoryBytes"); err != nil {
 		return err

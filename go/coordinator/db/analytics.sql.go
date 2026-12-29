@@ -247,6 +247,7 @@ leaves AS MATERIALIZED (
   coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
   (t.execution_id IS NOT NULL) AS has_totals,
   (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND cm_acc.id IS NULL)) AS is_sub,
+  t.billing_basis,
   t.tokens_input,
   coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
   t.tokens_reasoning,
@@ -320,7 +321,7 @@ leaves AS MATERIALIZED (
  LEFT JOIN conn_meta cm_acc ON e.account_id IS NOT NULL AND cm_acc.id = e.account_id
  WHERE e.kind NOT IN ('pipeline_run', 'pipeline_step') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL) AND e.id IN (SELECT leaf_id FROM scoped_leaves)),
 leaf_cost_items AS (
- SELECT l.id, l.kind, l.state, l.project_id, l.task_id, l.session_id, l.parent_execution_id, l.pipeline_id, l.pipeline_revision, l.step_id, l.profile_id, l.profile_revision, l.harness, l.model, l.provider, l.account_id, l.host_id, l.connection, l.tool_name, l.experiment_id, l.variant, l.system_actor, l.outcome, l.person, l.started_at, l.ended_at, l.leaf_at, l.has_totals, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_reasoning, l.tokens_reasoning_basis, l.api_ms, l.api_ms_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_read_basis, l.tokens_cache_write, l.tokens_cache_write_basis, l.tokens_long, l.wall_ms, l.wall_ms_basis, l.active_ms, l.active_ms_basis, l.cpu_ms, l.cpu_ms_basis, l.peak_memory_bytes, l.peak_memory_bytes_basis, l.turn_count, l.tool_calls, l.tool_calls_basis, l.connection_cost, l.by_tokens, l.free_call, l.connection_cost_basis, l.conn_subject, l.conn_unit, l.credits, l.direct_currency, l.direct_amount, l.conn_amount, l.leaf_calls, l.leaf_call_errors, ci.currency::text AS currency, ci.cost_basis::text AS cost_basis, ci.amount::numeric AS amount, ci.price_id::text AS price_id, ci.obs_ms::bigint AS obs_ms, ci.unpriced::bigint AS unpriced
+ SELECT l.id, l.kind, l.state, l.project_id, l.task_id, l.session_id, l.parent_execution_id, l.pipeline_id, l.pipeline_revision, l.step_id, l.profile_id, l.profile_revision, l.harness, l.model, l.provider, l.account_id, l.host_id, l.connection, l.tool_name, l.experiment_id, l.variant, l.system_actor, l.outcome, l.person, l.started_at, l.ended_at, l.leaf_at, l.has_totals, l.is_sub, l.billing_basis, l.tokens_input, l.tokens_input_basis, l.tokens_reasoning, l.tokens_reasoning_basis, l.api_ms, l.api_ms_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_read_basis, l.tokens_cache_write, l.tokens_cache_write_basis, l.tokens_long, l.wall_ms, l.wall_ms_basis, l.active_ms, l.active_ms_basis, l.cpu_ms, l.cpu_ms_basis, l.peak_memory_bytes, l.peak_memory_bytes_basis, l.turn_count, l.tool_calls, l.tool_calls_basis, l.connection_cost, l.by_tokens, l.free_call, l.connection_cost_basis, l.conn_subject, l.conn_unit, l.credits, l.direct_currency, l.direct_amount, l.conn_amount, l.leaf_calls, l.leaf_call_errors, ci.currency::text AS currency, ci.cost_basis::text AS cost_basis, ci.amount::numeric AS amount, ci.price_id::text AS price_id, ci.obs_ms::bigint AS obs_ms, ci.unpriced::bigint AS unpriced
  FROM leaves l
  CROSS JOIN LATERAL fleet_spend_items(l.kind, l.by_tokens, l.free_call, l.is_sub, l.direct_currency, l.direct_amount, l.conn_subject, l.conn_unit, l.conn_amount,
   l.connection_cost IS NOT NULL, l.model, l.leaf_at, l.tokens_input, l.tokens_output, l.tokens_cache_read, l.tokens_cache_write, l.tokens_long) ci
@@ -349,7 +350,7 @@ SELECT
   'id', l.id, 'kind', l.kind, 'state', l.state,
   'started_ms', CASE WHEN l.started_at IS NOT NULL THEN (extract(epoch FROM l.started_at) * 1000)::bigint END,
   'ended_ms', CASE WHEN l.ended_at IS NOT NULL THEN (extract(epoch FROM l.ended_at) * 1000)::bigint END,
-  'has_totals', l.has_totals,
+  'has_totals', l.has_totals, 'billing_basis', l.billing_basis,
   'tokens_input', l.tokens_input, 'tokens_input_basis', l.tokens_input_basis,
   'tokens_output', l.tokens_output, 'tokens_output_basis', l.tokens_output_basis,
   'tokens_cache_read', l.tokens_cache_read, 'tokens_cache_read_basis', l.tokens_cache_read_basis,
@@ -785,7 +786,7 @@ task_spend AS (
 ), coverage_profiles AS (
  SELECT coalesce(profile_id, '') AS profile, sum(cost_val) AS usd
  FROM overview_items
- WHERE $1::boolean AND cost_currency = 'USD' AND cost_val IS NOT NULL
+ WHERE $1::boolean AND cost_currency = 'USD' AND cost_basis = 'subscription' AND cost_val IS NOT NULL
  GROUP BY profile_id
 ), coverage_models AS (
  SELECT coalesce(nullif(model, ''), 'Unknown model') AS model,
@@ -838,7 +839,7 @@ SELECT
   'coverageModels', (SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.runs DESC, m.model), '[]'::jsonb) FROM coverage_models m),
   'coverageProfiles', (SELECT coalesce(jsonb_agg(to_jsonb(p)), '[]'::jsonb) FROM coverage_profiles p),
   'unknownBotUsd', (SELECT coalesce(sum(cost_val), 0) FROM overview_items
-    WHERE $1::boolean AND cost_currency = 'USD' AND nullif(bot_id, '') IS NULL))
+    WHERE $1::boolean AND cost_currency = 'USD' AND cost_basis = 'subscription' AND nullif(bot_id, '') IS NULL))
  END::jsonb AS overview
 FROM selected_items
 GROUP BY 1, 2, 3, 4, 5, 6, utc_day

@@ -782,6 +782,18 @@ const methodStatusTone = (s: string) =>
 const methodStatusIcon = (s: string) =>
   s === 'recommended' ? 'circle-check' : s === 'experimental' ? 'circle-dashed' : s === 'deprecated' ? 'circle-slash' : 'info';
 
+type MethodCard = NonNullable<CatalogueMethodExt['card']>;
+const cardPaid = (c: MethodCard) =>
+  c.paid.map(p => p.basis === 'per_use' ? `Per use, key ${p.name}` : `Subscription, ${p.name}`).join(' · ') || 'Nothing to pay';
+/** The three scales stay apart: paid, weight on the subscription, time. */
+const cardRuns = (c: MethodCard) => {
+  if (!c.runs) return 'No runs yet';
+  const week = c.weekPctPerGood == null ? '' : ` · about ${c.weekPctPerGood.toFixed(2)}% of the week`;
+  return <>{c.good} of {c.runs} good · revision {c.revision} · last <AgeChip t={Date.parse(c.lastAt!)} />
+    {c.costPerGood ? ` · per good run: ${spendText({ ...c.costPerGood, partial: c.costAtLeast })}${week}` : ' · cost unknown'}
+    {c.wallMsMedian != null && <> · <Num m={msMeasured(c.wallMsMedian, 'measured')} kind="duration" /></>}</>;
+};
+
 function CatalogueMethods() {
   const [, go] = useLocation();
   const list = useOp('project_list', {});
@@ -859,6 +871,10 @@ function CatalogueMethods() {
               <Button label="Recommend for project" icon="check" iconOnly busy={busy()} disabledReason={catalogue.restored ? 'Await current scoped Catalogue read' : undefined} onClick={() => act(async () => { await op('recommendation_set', { projectId: project(), methodId: m.id }); void catalogue.reload(); })} />
             </span>} />
           {mx.description && <p class="muted">{mx.description}</p>}
+          {m.useWhen && <KvRow icon="info" label="Use when" meta={m.useWhen} value={m.result} />}
+          {m.inputs?.map(x => <KvRow icon="info" label={`Input · ${x.name}`} meta={x.description} value={x.default ? `default: ${x.default}` : 'required'} />)}
+          {m.card && <KvRow icon="chart-no-axes-column" label="Runs in this project" meta={cardRuns(m.card)} value={cardPaid(m.card)} />}
+          {m.card?.lastFailure && <p class="muted">Last failure, <AgeChip t={Date.parse(m.card.lastFailure.at)} />: {m.card.lastFailure.cause}</p>}
           <KvRow icon="chart-no-axes-column" label={a.scoreForm === 'typed' ? 'Comparison score' : 'Quality'} meta={a.score == null ? 'Unavailable' : `${a.score.toFixed(3)}${a.partial ? ' · partial/incomplete' : ''}`} value={`${a.basis} · ${a.eligibleCells ?? 0}/${a.expectedCells ?? 0} cells · ${a.examples ?? 0} ${a.examples === 1 ? 'example' : 'examples'}`} />
           <KvRow
             icon="clock"

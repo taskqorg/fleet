@@ -432,7 +432,7 @@ type dispatchContext struct {
 	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
 	runningAgents          map[string]int64
 	updating               map[string]string // pending executor release by host
-	justUpdated            map[string]bool   // hosts whose executor was updated within browserCheckAfterUpdate
+	justUpdated            map[string]bool   // hosts whose executor changed its version within hostReportAfterUpdate
 	appRouteMissingSince   int64             // the App publisher host's gap (hostPollObservationPayload), 0 while it has its route
 	accounts               []dispatchAccountRec
 	readings               map[string][]Reading
@@ -448,9 +448,10 @@ type dispatchContext struct {
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
 
-// browserCheckAfterUpdate: an updated executor reports its browser only after its first browser check. Normally that is
-// under 40 seconds after its start; the latest move it caused came 166 seconds after one (23 to 29 December 2026).
-const browserCheckAfterUpdate = 3 * time.Minute
+// hostReportAfterUpdate: an updated executor reports its harnesses, forge logins and tools only after its first checks,
+// which its first poll does not wait for. Normally that is under 40 seconds after its start; the latest move a missing
+// browser caused came 166 seconds after one (23 to 29 December 2026).
+const hostReportAfterUpdate = 3 * time.Minute
 
 // hostUpdatingTarget: the version a host is being drained or updated to, "" when it is not; placement refuses it
 // (RefusalHostUpdating) and the Hosts publishing route row reads the same answer.
@@ -528,6 +529,7 @@ type hostSeen struct {
 	Update          mergedUpdate              `json:"update"`
 
 	AppRouteMissingSince int64 `json:"appRouteMissingSince"`
+	VersionSince         int64 `json:"versionSince"`
 
 	AntigravitySandboxProbe        *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 	AntigravitySandboxProbeCurrent bool                              `json:"antigravitySandboxProbeCurrent"`
@@ -671,10 +673,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		} else if intermittent[r.ID] && olderVersion(deref(o.Version), floor) {
 			k.updating[r.ID] = floor
 		}
-		if u := o.Update.executor(); u != nil && u.State == contract.UpdateStateOk {
-			at, err := time.Parse(time.RFC3339, u.At)
-			k.justUpdated[r.ID] = err == nil && time.Since(at) < browserCheckAfterUpdate
-		}
+		k.justUpdated[r.ID] = time.Since(time.UnixMilli(o.VersionSince)) < hostReportAfterUpdate
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)
 		}
@@ -1731,7 +1730,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					c.checkoutScope += ":dir:" + dir
 				}
 			}
-			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
+			skip := func(code RefusalCode, reason, cause string) {
+				if k.justUpdated[id] && refusalRegistry[code].Reported {
+					code, reason, cause = RefusalHostUpdating, id+" was just updated and has not reported yet all that it can do", "host:"+id+":updating"
+				}
+				skipCandidate(c, code, cause, reason)
+			}
 			if state := drains[id]; state != "" {
 				skip(RefusalHostPreparation, "Project host binding is "+state+" on "+id, "host:"+id+":project-drain")
 				continue
@@ -1855,15 +1859,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID, hostHasBrowser) {
 				missingTool = "browser"
 			}
-			if missingTool == "browser" && k.justUpdated[id] && !contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) &&
-				!siteBrowserProfileDenied(needsBrowser, settings.Execution, prof.ID) {
-				skip(RefusalHostUpdating, id+" was just updated; its browser is not checked yet", "host:"+id+":updating")
-				continue
-			}
 			if missingTool != "" {
 				reason := "coding tool unavailable: " + missingTool + " on " + id
 				if missingTool == "browser" && siteBrowserProfileDenied(needsBrowser, settings.Execution, prof.ID) {
-					reason += " (profile " + prof.ID + " is not granted the browser)"
+					// A setting of the project: no report of the host changes it.
+					skipCandidate(c, RefusalHostTool, "host:"+id+":tool:browser", reason+" (profile "+prof.ID+" is not granted the browser)")
+					continue
 				}
 				skip(RefusalHostTool, reason, "host:"+id+":tool:"+missingTool)
 				continue

@@ -1118,7 +1118,9 @@ func TestSQLRules(t *testing.T) {
 			// A host that the project's placement excludes comes first, and the refusal names the reason of the other host.
 			excluded := &candidate{Host: "invented-excluded"}
 			skipCandidate(excluded, RefusalPlacementOnlyHost, "placement:only:host", "Project placement excludes invented-excluded")
-			first = append([]*candidate{excluded}, first...)
+			elsewhere := &candidate{Host: "invented-elsewhere"} // so does a host without an environment for the project
+			skipCandidate(elsewhere, RefusalHostReviewCheckout, missingProjectEnvironmentCause(elsewhere.Host), "invented-elsewhere has no environment")
+			first = append([]*candidate{excluded, elsewhere}, first...)
 			reason, err := reviewSessionRefusal(q, &dispatchExecution{Dispatch: &dispatchSpec{Reviewer: reviewCodex}}, "", k, first)
 			if err != nil || !strings.Contains(reason, "First ruled out, "+home+": ") || !strings.Contains(reason, "/Users/invented/instruction.md") {
 				t.Errorf("the refusal of a review: %q, %v", reason, err)
@@ -2045,6 +2047,37 @@ func TestSQLRules(t *testing.T) {
 					if gap, err := methodGap(q, c.project, labMethod{Pipeline: c.pipeline}); err != nil || gap != c.want {
 						t.Errorf("%s in %q: %q, %v, wanted %q", c.pipeline, c.project, gap, err, c.want)
 					}
+				}
+				// The card: two good runs and a failed one on the newest revision, 0.5 USD paid each time, 4% of a week in one; an
+				// older revision and a Lab run do not count; the failed run was started by its pipeline and names no method.
+				for _, sql := range []string{
+					`INSERT INTO execution(id,kind,state,observation,project_id,config_ref,pipeline_id,pipeline_revision,experiment_id,problem,started_at,ended_at,data)
+						SELECT 'card-'||id,'pipeline_run',state::execution_state,'confirmed','desiign',CASE id WHEN 'b' THEN '{}' ELSE '{"method":"image-quick"}' END::jsonb,'image-brief',revision,nullif(lab,''),nullif(problem,''),at::timestamptz,at::timestamptz+wall::interval,'{}'
+						FROM (VALUES ('a','succeeded',3,'','','2026-06-03T10:00:00Z','10 s'), ('b','failed',3,'','provider refused','2026-06-02T10:00:00Z','1 s'),
+							('c','succeeded',3,'','','2026-06-01T10:00:00Z','20 s'), ('old','succeeded',2,'','','2026-05-01T10:00:00Z','90 s'),
+							('lab','succeeded',4,'card-lab','','2026-06-04T10:00:00Z','90 s')) r(id,state,revision,lab,problem,at,wall)`,
+					`INSERT INTO execution(id,kind,state,observation,project_id,parent_execution_id,started_at,ended_at,data)
+						SELECT id||'-call','tool_run',state,'confirmed',project_id,id,started_at,ended_at,'{}' FROM execution WHERE id LIKE 'card-_'`,
+					`INSERT INTO execution_totals(execution_id,project_id,connection_cost,connection_cost_basis)
+						SELECT id,project_id,'{"currency":"USD","amount":0.5}','measured' FROM execution WHERE id LIKE 'card-_-call' ON CONFLICT (execution_id) DO UPDATE SET connection_cost=excluded.connection_cost,connection_cost_basis='measured'`,
+					`INSERT INTO event(id,delta,execution_id,project_id,event_seq,type,at,payload) SELECT 'card-'||pct,false,'card-a-call','desiign',pct,'limit_reading',now(),
+						jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object('period','weekly','pct',pct)))) FROM unnest(ARRAY[10,14]) pct`,
+				} {
+					if _, err := q.tx.Exec(q.ctx(), sql); err != nil {
+						return err
+					}
+				}
+				cards, err := methodCards(q, "desiign", []labMethod{{ID: "image-quick", Pipeline: "image-brief.json"},
+					{ID: "invented", Pipeline: "doc-recognize-agent.json", Overrides: json.RawMessage(`{"profile":"doc-reader-codex"}`)}})
+				if err != nil {
+					return err
+				}
+				if cards[0].LastAt != nil && cards[0].LastFailure != nil { // the database's zone is not the test's
+					cards[0].LastAt, cards[0].LastFailure.At = ptr((*cards[0].LastAt)[:7]), cards[0].LastFailure.At[:7]
+				}
+				if got, want := string(jsonBytes(cards)), `[{"costPerGood":{"billedUsd":0.75,"subscriptionUsd":0},"good":2,"lastAt":"2026-06","lastFailure":{"at":"2026-06","cause":"provider refused"},`+
+					`"paid":[{"basis":"per_use","name":"google-ai"}],"revision":3,"runs":3,"wallMsMedian":10000,"weekPctPerGood":2},{"good":0,"paid":[{"basis":"subscription","name":"Codex"}],"runs":0}]`; got != want {
+					t.Errorf("the cards: %s, want %s", got, want)
 				}
 				shipped, _, err := headText(q, "catalogue", "catalogue")
 				if err != nil {
@@ -4210,6 +4243,15 @@ func TestSQLRules(t *testing.T) {
 			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody. Fleet's own daily jobs show as its own Problems do.
 			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, `"job:daily-summary"`) != c.sees || strings.Contains(got, "No summary was sent yet.") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
+			}
+			// Entries outside Fleet: a source that cannot be read is one row, never nothing; server timers are for full access only.
+			outside, err := e.app.runOp(&Request{app: e.app, r: request.WithContext(e.ctx), person: c.reader}, "schedule_outside", []byte(`{}`), nil)
+			if text := string(jsonBytes(outside)); err != nil || !strings.Contains(text, "GitHub could not be read") || strings.Contains(text, "full access only") != (c.reader == limitedPerson) || strings.Contains(text, `"timer:`) {
+				t.Errorf("schedule_outside for %s: %v %s", c.reader.Email, err, text)
+			}
+			byRun, err := e.app.runOp(&Request{app: e.app, r: request.WithContext(e.ctx), person: c.reader, agent: "execution:invented"}, "schedule_outside", []byte(`{}`), nil)
+			if text := string(jsonBytes(byRun)); err != nil || !strings.Contains(text, "with server_timers") || strings.Contains(text, `"timer:`) {
+				t.Errorf("schedule_outside for an agent run of %s: %v %s", c.reader.Email, err, text)
 			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
@@ -6433,6 +6475,24 @@ func TestSQLRules(t *testing.T) {
 		if got := projectCost(ids[1]) + " " + projectCost(ids[len(ids)-1]); got != "1.4 4" {
 			t.Errorf("the project's prepared costs are %s, want 1.4 4", got)
 		}
+		// Tokens paid per use stand beside a run's, never added to them; alone they are the summary's tokens.
+		paid := newID()
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,started_at) VALUES($1,'tool_run','succeeded',$2,now())", paid, project)
+		lifecycleSQL(t, e, "INSERT INTO execution_totals(execution_id,project_id,model,tokens_input,tokens_output,billing_basis) VALUES($1,$2,'gpt-5.4-nano',30,12,'metered')", paid, project)
+		for want, leaves := range map[string][]string{"200000 42": {ids[3], paid}, "42 0": {paid}} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				sums, err := summarizeResourceQuery(q, slices.Repeat([]string{"x"}, len(leaves)), slices.Repeat([]string{"x"}, len(leaves)), leaves)
+				s := sums["x\x00x"]
+				if got := fmt.Sprintf("%d %d", valueOr(s.Tokens.Total), valueOr(valueOr(s.PaidTokens).Total)); got != want {
+					t.Errorf("tokens and paid tokens are %s, want %s", got, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id=$1", paid)
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", paid)
 		// Analytics takes a run's provider from its connection, else from its account's record, whether or not it also prices the runs.
 		lifecycleSQL(t, e, "INSERT INTO api_connection(id,name,provider,payload) VALUES('connection:invented-api','invented-api','invented-provider','{}')")
 		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"connection":"invented-api"}' WHERE id=$1`, ids[0])
@@ -10132,10 +10192,10 @@ func TestSQLRules(t *testing.T) {
 				{"deleted-account:" + uuid, "account", "invented-account", "deleted", "Account invented-account removed"},
 				{"host:invented-host", "harnesses", doc{"claude": doc{"allowed": true}, "codex": doc{"allowed": false}}, doc{"claude": doc{"allowed": true}, "codex": doc{"allowed": true}}, "Host invented-host agents changed: codex allowed"},
 				{"host:invented-host", "release", "1.2", "1.3", "Host invented-host updated from 1.2 to 1.3"}, {"host:invented-host", "maxConcurrent", 3, nil, "Host invented-host run limit removed"},
-				{installationBalanceTarget, capacityField, doc{"loadPerCpu": 2}, doc{"loadPerCpu": 2, "freeMemoryGiB": 5}, "balancing capacity numbers changed: free memory that stays 3 to 5 GiB"},
-				{installationBalanceTarget, "harnessPreferences.codex", nil, doc{"value": "prefer", "setBy": testOwnerEmail, "setAt": 1}, "balancing preference for codex changed: normal to prefer"},
-				{installationBalanceTarget, "harnessPreferences.claude", doc{"value": "avoid", "setBy": testOwnerEmail, "setAt": 1}, nil, "balancing preference for claude changed: avoid to normal"},
-				{installationBalanceTarget, "weights", nil, []int{4, 6, 0}, "balancing shares changed: none to codex 4, antigravity 6"},
+				{installationBalanceTarget, capacityField, doc{"loadPerCpu": 2}, doc{"loadPerCpu": 2, "freeMemoryGiB": 5}, "Balancing capacity numbers changed: free memory that stays 3 to 5 GiB"},
+				{installationBalanceTarget, "harnessPreferences.codex", nil, doc{"value": "prefer", "setBy": testOwnerEmail, "setAt": 1}, "Balancing preference for codex changed: normal to prefer"},
+				{installationBalanceTarget, "harnessPreferences.claude", doc{"value": "avoid", "setBy": testOwnerEmail, "setAt": 1}, nil, "Balancing preference for claude changed: avoid to normal"},
+				{installationBalanceTarget, "weights", nil, []int{4, 6, 0}, "Balancing shares changed: none to codex 4, antigravity 6"},
 				{"account:" + uuid, "intake", "all", "paused", "Account intake changed from all to paused"}, {"access-grant:grant:" + uuid, "state", "asked", "provisioning", "Access grant being set up"},
 				{"person-group:" + uuid, "member:" + testOwnerEmail, false, true, "Group Readers member Owner added"}, {"person-group:" + uuid, "project:fin", true, false, "Group Readers no longer has project fin"},
 				{"publishing:invented/repo", "mark_ready", nil, doc{"number": 7, "title": "Draft: Invented", "body": strings.Repeat("x", 3000)}, "Invented · invented/repo#7 marked ready"},

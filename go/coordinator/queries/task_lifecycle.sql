@@ -131,7 +131,7 @@ SELECT (EXISTS (
  SELECT 1 FROM audit_log intent
  WHERE intent.target='execution:'||sqlc.arg(execution_id)::text AND intent.field='publishing_intent'
  AND NOT EXISTS (
-  SELECT 1 FROM audit_log a WHERE a.target='publishing:taskqorg/fleet' AND a.project_id=intent.project_id
+  SELECT 1 FROM audit_log a WHERE a.target LIKE 'publishing:%' AND a.project_id=intent.project_id
   AND a.seq>intent.seq AND a.value->>'sourceExecutionId'=sqlc.arg(execution_id)::text
   AND a.field=intent.value->>'action'
   AND (
@@ -1218,7 +1218,7 @@ SELECT EXISTS (
     AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
     AND EXISTS (
      SELECT 1 FROM audit_log a
-     WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
+     WHERE a.project_id=x.project_id AND a.target LIKE 'publishing:%' AND a.field='status'
       AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
       AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
       AND a.value->>'provider'='github' AND a.value->>'host'='github.com'

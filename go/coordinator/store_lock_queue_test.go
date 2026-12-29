@@ -40,6 +40,38 @@ func TestGlobalQueueHealth(t *testing.T) {
 	t.Run("receipt replay while held", func(t *testing.T) { receiptReplaysWhileGlobalHeld(t, e) })
 	t.Run("slow worker_done", func(t *testing.T) { slowWorkerDoneLeavesGlobalAvailable(t, e) })
 	t.Run("recorded wait", func(t *testing.T) { waitingRunsShareOneCard(t, e) })
+	t.Run("import position after a restart", savedSpoolPositionResumes)
+}
+
+// A saved position reads its unconfirmed line and what came after it; a file shorter than the position is read whole.
+func savedSpoolPositionResumes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "2026-12-29.jsonl")
+	read := func(content string, from spoolPosition) (got []string, pos spoolPosition) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		lines, pos, err := readSpoolLines(path, from, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			got = append(got, string(line.body))
+		}
+		return got, pos
+	}
+	_, pos := read("a\nbb\n", spoolPosition{})
+	pos.Retry = []spoolRange{{Offset: 2, Length: 2}}
+	var saved spoolPosition
+	if err := json.Unmarshal(jsonBytes(pos), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := read("a\nbb\nc\n", saved); !reflect.DeepEqual(got, []string{"bb", "c"}) {
+		t.Errorf("after a restart: %q", got)
+	}
+	if got, _ := read("a\n", saved); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Errorf("a shorter file: %q", got)
+	}
 }
 
 // The fault of 23 December 2026: one import hangs in a write, every pipeline worker waits for the import and the other
