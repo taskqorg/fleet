@@ -257,7 +257,7 @@ func keyRequestOf(q *Request, qid, connection, replay string) error {
 }
 
 func mayAnswerKeyRequest(q *Request) bool {
-	return q.agent == "" && fullAccess(q.person)
+	return !byAgent(q) && fullAccess(q.person)
 }
 
 // keyAnswerCheck: the answer hook of a key request (tasks area calls it with the question's row). Only the owner
