@@ -58,6 +58,12 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 	if want != "" {
 		return out, nil // a server serves several projects; its timers are not one project's
 	}
+	// An agent's run carries its director's rights, not narrowed to the run's project, while its own server_timers
+	// covers only the servers open to that project: here it would read more than it may.
+	if byAgent(q) {
+		out.Note = ptr("An agent reads server timers with server_timers, for the servers of its own project.")
+		return out, nil
+	}
 	if !fullAccess(q.person) {
 		out.Note = ptr("Server timers show to a person with full access only.")
 		return out, nil
@@ -150,6 +156,9 @@ func serverTimerRows(ctx context.Context, q *Request, server, connection, projec
 	}
 	rows := []contract.ScheduleRow{}
 	for _, t := range reply.Timers {
+		if t.Timer == "" { // an entry of a user's service, which has no timer
+			continue
+		}
 		r := row("timer:"+server+"/"+t.Timer, strings.TrimSuffix(t.Timer, ".timer"), "Timer on server "+server, "Set on the server")
 		r.NextAt, r.LastAt = formatTimeOpt(t.NextAt), formatTimeOpt(t.LastAt)
 		switch {

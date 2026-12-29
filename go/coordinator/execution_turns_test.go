@@ -4216,6 +4216,10 @@ func TestSQLRules(t *testing.T) {
 			if text := string(jsonBytes(outside)); err != nil || !strings.Contains(text, "GitHub could not be read") || strings.Contains(text, "full access only") != (c.reader == limitedPerson) || strings.Contains(text, `"timer:`) {
 				t.Errorf("schedule_outside for %s: %v %s", c.reader.Email, err, text)
 			}
+			byRun, err := e.app.runOp(&Request{app: e.app, r: request.WithContext(e.ctx), person: c.reader, agent: "execution:invented"}, "schedule_outside", []byte(`{}`), nil)
+			if text := string(jsonBytes(byRun)); err != nil || !strings.Contains(text, "with server_timers") || strings.Contains(text, `"timer:`) {
+				t.Errorf("schedule_outside for an agent run of %s: %v %s", c.reader.Email, err, text)
+			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
 				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
