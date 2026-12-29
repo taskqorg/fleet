@@ -98,6 +98,10 @@ SET change_cursor = @change_cursor, next_at = sqlc.narg(next_at), last_slot = @l
     observed_schedule_day = coalesce(sqlc.narg(observed_schedule_day), observed_schedule_day)
 WHERE id = @id AND effective_since = @observed_effective_since;
 
+-- name: TriggerSetTaskProject :exec
+-- Beside TriggerCreate and TriggerUpdate, in the same transaction: the project of the task the trigger creates.
+UPDATE trigger SET task_project_id = sqlc.narg(task_project_id) WHERE id = @id::text;
+
 -- name: TriggerSetError :exec
 UPDATE trigger SET last_error = @error::text WHERE id = @id::text;
 
