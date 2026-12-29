@@ -593,6 +593,10 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	if out, err := command("echo ok > '" + filepath.Join(work, "ok") + "'").CombinedOutput(); err != nil {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
 	}
+	// The publishing server of a guarded agent is behind the same guard.
+	if out, err := command("'" + selfPath + "' git-apart '" + fixtureRepo(t) + "' '" + filepath.Join(dataDirIn(home), "journal.sqlite") + "'").CombinedOutput(); err != nil {
+		t.Errorf("a guarded publishing server cannot prepare a push: %v %s", err, out)
+	}
 	if runtime.GOOS == "linux" {
 		codeModePrefixInWorker(t, home, env, scripts)
 	}

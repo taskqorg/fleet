@@ -533,11 +533,14 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 			}
 		}
 	}
-	apart, err := gitFolderApart("", folder)
+	apart, err := fetchTempDir()
 	if err != nil {
 		return err
 	}
 	defer removeTree(apart)
+	if err := gitFolderApart(apart, folder); err != nil {
+		return err
+	}
 	refs, sources, specs := make([]string, len(wants)), slices.Clone(wants), slices.Clone(wants)
 	for i, want := range wants {
 		if want != "HEAD" && !validForgeHex40(want) {
@@ -567,43 +570,38 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 	return nil
 }
 
-// fetchTempDir is a new folder in the install paths: the shells of runs do not write there, and the executor's start
-// clears what a crash left (cleanupAtStart). data is the executor's data folder; "" takes this process's own.
-func fetchTempDir(data string) (string, error) {
-	dir := filepath.Join(cmp.Or(data, envOr("FLEET_DATA_DIR", defaultDataDir())), "shell-guard", "captures")
+// fetchTempDir is a new folder in the install paths, for the executor's own process: the shells of runs do not write
+// there, and the executor's start clears what a crash left (cleanupAtStart).
+func fetchTempDir() (string, error) {
+	dir := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", "captures")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	return os.MkdirTemp(dir, "fetch-")
 }
 
-// gitFolderApart makes a temporary bare Git folder with links to the objects and the refs of the Git folder of a
-// checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
-func gitFolderApart(data, folder string) (string, error) {
+// gitFolderApart makes the empty folder apart a bare Git folder with links to the objects and the refs of the Git folder
+// of a checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
+func gitFolderApart(apart, folder string) error {
 	for i, name := range []string{"objects/info/alternates", "reftable", "objects", "objects/pack", "refs", "refs/remotes", "refs/remotes/origin"} {
 		if st, err := os.Lstat(filepath.Join(folder, name)); err == nil && (i < 2 || st.Mode()&os.ModeSymlink != 0) {
-			return "", errors.New(contract.CheckoutLayout + ": " + contract.CheckoutLayoutStep)
+			return errors.New(contract.CheckoutLayout + ": " + contract.CheckoutLayoutStep)
 		}
 	}
-	apart, err := fetchTempDir(data)
+	out, err := hardenedGit("init", "--quiet", "--bare", "--template=", apart).CombinedOutput()
 	if err != nil {
-		return "", err
+		return errors.New("the temporary Git folder was not made: " + gitFailureReason(err, string(out)))
 	}
-	err = hardenedGit("init", "--quiet", "--bare", "--template=", apart).Run()
 	for _, shared := range []string{"objects", "refs", "packed-refs", "shallow"} {
 		err = errors.Join(err, os.RemoveAll(filepath.Join(apart, shared)), os.Symlink(filepath.Join(folder, shared), filepath.Join(apart, shared)))
 	}
-	if err != nil {
-		_ = removeTree(apart)
-		return "", err
-	}
-	return apart, nil
+	return err
 }
 
 // fetchIsolated fetches want into a repository that shares nothing with the checkout top, so its damaged refs and objects
 // cannot stop it. The new objects are added to the pack folder of top's Git folder; it answers the commit.
 func fetchIsolated(run func(*exec.Cmd) error, top, folder, origin string, access []string, want string) (string, bool) {
-	tmp, err := fetchTempDir("")
+	tmp, err := fetchTempDir()
 	if err != nil {
 		return "", false
 	}

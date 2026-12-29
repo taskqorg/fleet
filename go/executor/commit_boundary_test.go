@@ -384,7 +384,7 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 		t.Errorf("the push of a publishing server did not arrive: %v", err)
 	}
 	t.Setenv("FLEET_DATA_DIR", dir)
-	if left, _ := filepath.Glob(filepath.Join(dir, "shell-guard", "captures", "*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(dir, "spool", publishingTemp+"*")); len(left) > 0 {
 		t.Errorf("a push left %v", left)
 	}
 	if err := fetchStaleBaseRef(forgeContext{Workdir: top, Home: dir, Remote: "ext::" + command}, "main"); err == nil {
