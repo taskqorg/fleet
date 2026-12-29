@@ -52,8 +52,6 @@ func problemImpact(row contract.ProblemRow) *contract.ProblemImpact {
 		switch {
 		case contract.LiveCheckGap(jsonPathString(row.Data, "liveCheckGap")).Valid():
 			return signal("unverified", "Live evidence missing")
-		case kind == gapRecoveryLease:
-			return signal("unverified", "Recovery window expired")
 		case kind == gapCheckNotAdmitted:
 			return signal("unverified", "Live check not admitted")
 		}

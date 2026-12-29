@@ -2531,25 +2531,8 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	span.Set("fleet.delivery_verify.decision", "verified")
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
-	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
-		disposition, gapErr := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap})
-		if errors.Is(gapErr, errPendingInstalledOriginal) {
-			return pendingInstalledOriginal, now.Add(taskLifecycleAuditPeriod), nil
-		}
-		var stalled stalledInstalledOriginal
-		if errors.As(gapErr, &stalled) {
-			return stalled.Error(), time.Time{}, nil
-		}
-		switch disposition {
-		case installedResultSelected, installedResultUnselected:
-			accepted, err = disposition == installedResultSelected, gapErr
-		default:
-			if gapErr != nil || disposition == installedGapRecorded {
-				return "delivered with required original gap", time.Time{}, gapErr
-			}
-		}
-	}
-	if errors.As(err, &conflict) && conflict.Code == 409 && taskDeliveryEndsAtMerge(pr) {
+	missing := errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr)
+	if errors.As(err, &conflict) && conflict.Code == 409 && (missing || taskDeliveryEndsAtMerge(pr)) {
 		// An unfinished upload waits. A failed or missing original stays a visible gap in the delivery Problem below.
 		uploadErr := checkInstalledOriginalUpload(q, t, pr)
 		var stalled stalledInstalledOriginal
@@ -2560,6 +2543,8 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			return stalled.Error(), time.Time{}, nil
 		case uploadErr != nil:
 			return "", time.Time{}, uploadErr
+		case missing: // the file can be stored between the selection and the upload check
+			accepted, err = reconcileTaskDelivery(q, t.ID, pr)
 		}
 	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {
@@ -2679,15 +2664,14 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 		return reconcileUnavailableDeliveryCheck(q, now, t, unavailable, key, requirement, input, attempts, recoveryBlocked)
 	}
-	// The other evidence gaps settle immediately under the acceptance policy.
 	if e != nil && e.terminal() && hasDeliveryGapReport(e, key) {
 		span.Set("fleet.delivery_verify.gap", string(*e.Report.LiveCheckGap))
-		completed, refusal, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
+		recorded, refusal, err := retainDeliveredGap(q, t, pr, requirement, key, policy, attempts)
 		gapRefusal = refusal
-		if err != nil || completed {
+		if err != nil || recorded {
 			return "delivered, not observed", time.Time{}, err
 		}
-		return recover("The delivery check was not observed and the task cannot close by itself.", "live_check_unverified")
+		return recover("The required result was not observed, so the task stays open: "+strings.TrimRight(strings.TrimSpace(deref(e.Report.Summary)), "."), "live_check_unverified")
 	}
 	if recoveryBlocked == "" && installed && len(attempts) == 0 && latestID != "" {
 		landedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt) // Checked by deliveryCheckInstallation.
@@ -2712,11 +2696,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	windowEnd, exhausted := deliveryCheckBudget(now, installed, attempts)
 	if exhausted && installed {
-		// Replay fences still prevent new turns. Settlement uses only retained
-		// installation and check reports.
-		completed, refusal, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
+		// Replay fences still prevent new turns. The record uses only retained installation and check reports.
+		recorded, refusal, err := retainDeliveredGap(q, t, pr, requirement, key, policy, attempts)
 		gapRefusal = refusal
-		if err != nil || completed {
+		if err != nil || recorded {
 			return "delivered with verification gap", time.Time{}, err
 		}
 	}
@@ -2791,7 +2774,7 @@ func deliveryCheckInput(q *Request, t db.Task, pr deliveryMergedPR, requirement,
 		return "", err
 	}
 	input += decisions
-	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing; keep the confirmed parts in the summary. A test role or runtime this run may not use is unavailable_evidence, never missing_fixture: do not ask for wider permissions or simulate it. For an OS mismatch put Required platform: linux, win32, or darwin on its own line in the summary. For a missing capability put Missing capability: followed by its stable name on its own line. Use tool:<name> for a host tool. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task then closes as delivered, not observed. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.", nil
+	return input + " If this run lacks an access or a tool for the check, use outcome failed, the same liveCheck key, liveCheckGap unavailable_evidence, and name what is missing; keep the confirmed parts in the summary. A test role or runtime this run may not use is unavailable_evidence, never missing_fixture: do not ask for wider permissions or simulate it. For an OS mismatch put Required platform: linux, win32, or darwin on its own line in the summary. For a missing capability put Missing capability: followed by its stable name on its own line. Use tool:<name> for a host tool. If the check needs a rare event that cannot be caused on purpose and it was not seen, use liveCheckGap missing_fixture and say why: the task stays open until the result is seen or somebody accepts the named gap. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.", nil
 }
 
 // deliveryCheckDecisions quotes what was already decided for this task, for a check that may run in a new session
