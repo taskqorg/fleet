@@ -62,6 +62,11 @@ WHERE (kind || '/' || id || ' ' || revision) = ANY(@saved::text[]);
 
 -- name: HistoryRunTitles :many
 -- Refresh only fallback titles, with the usual session and task visibility rules.
+WITH picked AS MATERIALIZED (
+  SELECT a.seq, a.title, a.detail, a.session_id, a.experiment_id, a.task_id, a.bot_id,
+    substr(a.subject, length('execution:') + 1) AS run_id
+  FROM activity a WHERE a.seq = ANY(@seqs::bigint[])
+)
 SELECT a.seq, left(CASE
   WHEN a.experiment_id IS NOT NULL THEN coalesce(coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial', 'Trial')
   WHEN nullif(nullif(s.title, ''), 'Conversation') IS NULL
@@ -69,13 +74,12 @@ SELECT a.seq, left(CASE
                 nullif(nullif(a.title, ''), 'Conversation'), 'Agent run')
   ELSE coalesce(coalesce(t.code || ' ', '') || t.title, s.title)
 END, 300)::text AS title
-FROM ROWS FROM (unnest(@seqs::bigint[]), unnest(@run_ids::text[])) v(seq, run_id)
-JOIN activity a ON a.seq = v.seq
+FROM picked a
 LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
 -- Read each execution and bot by key under row security. An inline substr() or coalesce() prevents the index lookup.
 LEFT JOIN LATERAL (
-  SELECT run.task_id, run.bot_id, run.kind, run.pipeline_id, run.harness FROM execution run WHERE run.id = v.run_id LIMIT 1
+  SELECT run.task_id, run.bot_id, run.kind, run.pipeline_id, run.harness FROM execution run WHERE run.id = a.run_id LIMIT 1
 ) e ON true
 LEFT JOIN task t ON t.id = CASE WHEN e.task_id IS NOT NULL THEN e.task_id WHEN a.task_id IS NOT NULL THEN a.task_id ELSE s.task_id END
 LEFT JOIN LATERAL (

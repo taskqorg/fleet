@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -462,27 +461,18 @@ func (s outsideSession) titleTarget() string {
 }
 
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
-	var keys db.HistoryRunTitlesParams
+	var seqs []int64
 	for _, e := range entries {
 		if e.Kind == "run" && string(e.Detail["executionKind"]) != `"pipeline_step"` && (e.ExperimentId == nil && e.SessionId != nil ||
 			e.ExperimentId != nil && (e.Title == "" || e.Title == "Conversation")) {
-			runID, ok := strings.CutPrefix(e.Subject, "execution:")
-			if !ok {
-				// Keep the previous SQL substring for any old subject with an unexpected prefix.
-				for range len("execution:") {
-					_, width := utf8.DecodeRuneInString(runID)
-					runID = runID[width:]
-				}
-			}
-			keys.Seqs = append(keys.Seqs, e.Seq)
-			keys.RunIds = append(keys.RunIds, runID)
+			seqs = append(seqs, e.Seq)
 		}
 	}
-	if len(keys.Seqs) == 0 {
+	if len(seqs) == 0 {
 		return nil
 	}
 	done := historyStage(q, "run_titles")
-	rows, err := q.db().HistoryRunTitles(q.ctx(), keys)
+	rows, err := q.db().HistoryRunTitles(q.ctx(), seqs)
 	done(err)
 	if err != nil {
 		return err

@@ -10195,6 +10195,25 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("entries whose run or message is gone: %v %s", err, jsonBytes(left))
 			}
 			lifecycleSQL(t, e, "DELETE FROM activity WHERE group_key='signed-gone'")
+			// A folded row keeps the newest title even when an older failure supplies its subject.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('folded-title-talk',$1,$2)", project, testOwnerEmail)
+			const insertFoldedRun = `INSERT INTO execution(id,kind,state,project_id,session_id,harness,started_at,ended_at)
+				VALUES ($1,'agent_run',$2,$3,'folded-title-talk','codex',now(),now())`
+			lifecycleSQL(t, e, insertFoldedRun, "folded-title-older", "failed", project)
+			lifecycleSQL(t, e, insertFoldedRun, "folded-title-newer", "succeeded", project)
+			lifecycleSQL(t, e, "UPDATE execution SET task_id='signed-task' WHERE id='folded-title-older'")
+			_, newest := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "folded-title-talk", "kinds": []string{"run"}, "limit": 1}, e.ownerHeaders())
+			_, combined := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "folded-title-talk", "kinds": []string{"run"}, "fold": true}, e.ownerHeaders())
+			var newestTitle, combinedTitle contract.HistoryViewReply
+			if err := errors.Join(json.Unmarshal(jsonBytes(newest), &newestTitle), json.Unmarshal(jsonBytes(combined), &combinedTitle)); err != nil ||
+				len(newestTitle.Entries) != 1 || len(combinedTitle.Entries) != 1 {
+				t.Fatalf("unexpected History replies: %v, newest %s, folded %s", err, jsonBytes(newest), jsonBytes(combined))
+			}
+			latest, foldedTitle := newestTitle.Entries[0], combinedTitle.Entries[0]
+			if latest.Outcome != "ok" || foldedTitle.Outcome != "failed" || foldedTitle.N != 2 || foldedTitle.Subject != "execution:folded-title-older" ||
+				foldedTitle.Seq != latest.Seq || foldedTitle.Title != latest.Title {
+				t.Errorf("folded History should keep the newest title and sequence: newest %s, folded %s", jsonBytes(newest), jsonBytes(combined))
+			}
 			for _, body := range []doc{{"taskId": "T-ZZ-1"}, {"taskId": "no-such-task"}, {"sessionId": code}} {
 				if status, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); status != 400 {
 					t.Errorf("History of %v, which nobody can read: %d %s", body, status, jsonBytes(reply))
