@@ -3384,8 +3384,12 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
+func runningByHost(q *Request) ([]db.DispRunningByHostRow, error) {
+	return walkingIndex(q, func() ([]db.DispRunningByHostRow, error) { return q.db().DispRunningByHost(q.ctx()) })
+}
+
 func (k *dispatchContext) loadRunning(q *Request) error {
-	rows, err := q.db().DispRunningByHost(q.ctx())
+	rows, err := runningByHost(q)
 	if err != nil {
 		return err
 	}

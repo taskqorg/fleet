@@ -221,7 +221,7 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 		return scriptPlacementWait(hostID + " observation is stale and its concurrency limit is unknown")
 	}
 	if slots > 0 {
-		runningRows, err := q.db().DispRunningByHost(q.ctx())
+		runningRows, err := runningByHost(q)
 		if err != nil {
 			return err
 		}
