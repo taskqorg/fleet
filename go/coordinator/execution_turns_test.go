@@ -4126,6 +4126,8 @@ func TestSQLRules(t *testing.T) {
 			('hub-snoozed-fleet','problem:signal:hub-snoozed-fleet','direct','fleet','Harmless','{}','snoozed',now()+interval '1 day')`)
 		lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,group_key) VALUES ('release','changed','info','system','host:hub-own','hub-own'),('settings','changed','info','system','host:hub-setting','hub-setting')`)
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,title) VALUES ('hub-talk','nobody@invented.test','Talk outside projects')`)
+		lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,username,language,linked_at) VALUES ($1,990,'invented','en',now())`, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state,telegram_message_id,sent_at) VALUES ('daily-summary:2026-01-01',990,'text','Invented','sent',801,now())`)
 		lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,revision,name,text,when_kind,enabled) VALUES ('hub-talk-wake','hub-talk',1,'Invented','Invented','manual',true)`)
 		for _, c := range []struct {
 			reader  *Person
@@ -4173,8 +4175,8 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("History under %s for %s of a conversation without a project: %v %s", c.project, c.reader.Email, err, jsonBytes(out.result))
 			}
 			// The schedule has the same bounds: a snooze of Fleet's own Problem shows to full access under fleet only, and
-			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody.
-			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") {
+			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody. Fleet's own daily jobs show as its own Problems do.
+			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, `"job:daily-summary"`) != c.sees || strings.Contains(got, "No summary was sent yet.") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
 			list, err := call("problems_list", "")
@@ -4192,6 +4194,8 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		lifecycleSQL(t, e, "DELETE FROM trigger WHERE id='hub-talk-wake'")
+		lifecycleSQL(t, e, "DELETE FROM telegram_outbox WHERE id='daily-summary:2026-01-01'")
+		lifecycleSQL(t, e, "DELETE FROM telegram_person WHERE telegram_user_id=990")
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed','hub-snoozed','hub-snoozed-fleet')")
 		lifecycleSQL(t, e, "DELETE FROM session WHERE id='hub-talk'")
 		lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id IN ('fleet','invented-closed')")
@@ -9209,6 +9213,12 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,task_id,state,execution_id,sent_by,created_at) VALUES($1||'message',$1||'writesucceeded',$2,$1,'started',$1||'next',$3,'2026-06-01T11:40:00Z')`, visited, project, testOwnerEmail)
 		lifecycleSQL(t, e, `INSERT INTO route_decision(execution_id,project_id,at,candidates,winner) VALUES($1||'next',$2,'2026-06-01T11:40:00Z','[{"cause":"full","skipped":"every slot is taken"}]',NULL),
 			($1||'next',$2,'2026-06-01T11:45:00Z','[{"cause":"full","skipped":"still taken"}]',NULL), ($1||'next',$2,'2026-06-01T11:55:00Z','[]','{}')`, visited, project)
+		// Two paid calls after that hour: one of the task's work, one of Fleet itself.
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,directed_by,system_actor,started_at,ended_at)
+			SELECT $1||actor,'tool_run','succeeded','confirmed',$1,$2,$3,nullif(actor,'paid'),'2026-06-01T13:00:00Z','2026-06-01T13:00:01Z' FROM unnest(ARRAY['paid','coordinator']) actor`, visited, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution_spend(execution_id,project_id,started_at,kind,state,purpose,system_actor,connection,has_conn_cost,cost_currency,cost_basis,cost_value)
+			SELECT id,project_id,started_at,kind,state,'task',system_actor,'paid',true,'USD','estimated',0.5 FROM execution WHERE kind='tool_run' AND task_id=$1
+			ON CONFLICT (execution_id) DO UPDATE SET stale=false,payload=NULL,cost_unpriced=0,connection='paid',has_conn_cost=true,cost_currency='USD',cost_basis='estimated',cost_value=0.5`, visited)
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			hour := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 			rows, err := q.db().LiveWasteSpend(q.ctx(), db.LiveWasteSpendParams{WinFrom: hour, WinTo: hour.Add(time.Hour), TaskIds: []string{visited}})
@@ -9233,6 +9243,14 @@ func TestSQLRules(t *testing.T) {
 			lost, err := q.db().WorkReportReliability(q.ctx(), db.WorkReportReliabilityParams{WinFrom: hour, WinTo: hour.Add(12 * time.Hour), ProjectID: ptr(project)})
 			if want := (db.WorkReportReliabilityRow{Lost: 1, Resumed: 1, ResumedByPerson: 1, P50Ms: 40 * 60e3, P95Ms: 40 * 60e3, StoppedMinutes: 15, StoppedReason: "still taken"}); lost != want {
 				t.Errorf("the reliability figures of the report: %+v, want %+v", lost, want)
+			}
+			if err != nil {
+				return err
+			}
+			paid, err := q.db().WorkReportPaidCalls(q.ctx(), db.WorkReportPaidCallsParams{WinFrom: hour, WinTo: hour.Add(12 * time.Hour), ProjectID: ptr(project)})
+			report := workReportOf(workReportIn{mid: hour, to: hour.Add(12 * time.Hour), paid: paid})
+			if got := report.Totals; got.Runs != 0 || got.Cost.BilledUsd != 0.5 || len(report.ByProject) != 1 || report.ByProject[0].Cost.BilledUsd != 0.5 {
+				t.Errorf("the paid calls of the report: %+v by project %+v, want 0.5 USD paid and no run", got, report.ByProject)
 			}
 			return err
 		}); err != nil {

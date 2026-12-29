@@ -791,7 +791,8 @@ func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary 
 
 		isTokActor := l.Kind == "agent_run" || l.Kind == "child_agent" || l.TokensInput != nil || l.TokensOutput != nil
 		if isTokActor {
-			if deref(l.BillingBasis) == "metered" {
+			// A run that never started has no tokens of either kind: it stays a gap in the first group.
+			if deref(l.BillingBasis) == "metered" && (l.Kind == "tool_run" || l.TokensInput != nil || l.TokensOutput != nil) {
 				paidTokens.add(l)
 			} else {
 				tokens.add(l)

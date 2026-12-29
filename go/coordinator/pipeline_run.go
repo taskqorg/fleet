@@ -898,6 +898,7 @@ type pipelineSignature struct {
 	Capability *string                `json:"capability,omitempty"`
 	Inputs     []fileRef              `json:"inputs,omitempty"`
 	Invocation string                 `json:"invocation"`
+	Mark       string                 `json:"mark,omitempty"`
 	MethodID   *string                `json:"methodId"`
 	ProjectID  string                 `json:"projectId"`
 	Query      string                 `json:"query"`
@@ -982,7 +983,7 @@ func pipelineRunInputs(q *Request, projectID string, inputs []contract.PipelineR
 // runPipeline: the selected method's v2 pipeline with the query as the example ({query, prompt}); with wait it waits
 // for the run, else it answers the started run (a person's page follows it with pipeline_get, since a run outlasts a
 // request). inv is pipeline (pipeline_run) or direct (direct_search); methodID nil selects the recommended method.
-func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, wait bool) (recordRest, error) {
+func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, mark string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, wait bool) (recordRest, error) {
 	if rid == "" || len(rid) > 200 || strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
 		return nil, fail(400, "Expected projectId, requestId, query and optional methodId")
 	}
@@ -990,7 +991,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 	if err != nil {
 		return nil, err
 	}
-	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Invocation: inv, Inputs: files, Refs: refs})))
+	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, Invocation: inv, Inputs: files, Refs: refs})))
 	// A retried request answers its run (or its conflict) before any limit or input read.
 	fresh, err := pipelineRequestFresh(q, projectID, rid)
 	if err != nil {
@@ -1038,23 +1039,9 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 				return err
 			}
 		}
-		entry, source := cd["recommendedEntry"], cd["recommendationSource"]
-		if want := deref(methodID); want != "" {
-			entry, source = nil, jsonBytes("explicit")
-			for _, raw := range agentView[labCatalogueView](cd).Methods {
-				if catalogueEntryID(raw) != want {
-					continue
-				}
-				if entry != nil {
-					return fail(400, "Selected method is ambiguous for project")
-				}
-				entry = raw
-			}
-		} else if capability != nil && entry == nil {
-			return fail(400, "No unique recommendation for capability. Choose methodId from catalogue.")
-		}
-		if entry == nil {
-			return fail(400, "Selected method unavailable for project")
+		entry, source, err := chooseMethod(cd, deref(methodID), deref(capability), mark)
+		if err != nil {
+			return err
 		}
 		method := agentView[labMethod](entry)
 		file := method.Pipeline
@@ -1068,7 +1055,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		reqBy := requester(q)
 		// The method runs as adopted: its overrides (a promoted Lab variant's profile, model or arguments) are part of it.
 		run, err = startRun(q, pipelineStartOptions{File: file, ProjectID: &projectID, RequestID: rid, Example: example, RequestedBy: &reqBy,
-			Overrides: method.Overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": jsonBytes(method.ID), "selectionSource": orNull(source), "context": jsonBytes(p)}})
+			Overrides: method.Overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": jsonBytes(method.ID), "selectionSource": jsonBytes(source), "context": jsonBytes(p)}})
 		if err != nil {
 			return err
 		}

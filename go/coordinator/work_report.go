@@ -104,6 +104,7 @@ type workReportIn struct {
 	hours, top                   int64
 	th                           workThresholds
 	runs                         []db.WorkReportRunsRow
+	paid                         []db.WorkReportPaidCallsRow
 	notStarted                   []db.WorkReportNotStartedRow
 	preparing                    []db.WorkReportPreparingRow
 	queue                        []db.WorkReportQueueWaitRow
@@ -178,6 +179,9 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	d, ctx := q.db(), q.ctx()
 	project := optStr(q.hubProject)
 	if in.runs, err = d.WorkReportRuns(ctx, db.WorkReportRunsParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}); err != nil {
+		return out, err
+	}
+	if in.paid, err = d.WorkReportPaidCalls(ctx, db.WorkReportPaidCallsParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
 	if in.notStarted, err = d.WorkReportNotStarted(ctx, db.WorkReportNotStartedParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
@@ -364,7 +368,7 @@ type workGroup struct {
 
 type workGroups map[string]*workGroup
 
-func (g workGroups) add(key string, r db.WorkReportRunsRow) {
+func (g workGroups) at(key string) *workGroup {
 	if key == "" {
 		key = "unknown"
 	}
@@ -373,6 +377,11 @@ func (g workGroups) add(key string, r db.WorkReportRunsRow) {
 		x = &workGroup{sessions: map[string]bool{}}
 		g[key] = x
 	}
+	return x
+}
+
+func (g workGroups) add(key string, r db.WorkReportRunsRow) {
+	x := g.at(key)
 	x.runs++
 	if r.State == "failed" {
 		x.failed++
@@ -620,6 +629,37 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			}
 		}
 	}
+	// Paid tool calls add their cost where they belong; they are no runs. Fleet's own calls stay apart, in notes.
+	var calls, own workCost
+	var callN, ownN int64
+	for _, p := range in.paid {
+		r := db.WorkReportRunsRow{ProjectID: p.ProjectID, SessionID: p.SessionID, TaskID: p.TaskID, TaskState: p.TaskState, TaskWaitReason: p.TaskWaitReason,
+			CostValue: p.CostValue, CostCurrency: p.CostCurrency, CostBasis: p.CostBasis, CostOpen: p.CostRepricing, CostRepricing: p.CostRepricing, CostPartial: p.CostPartial}
+		current := !p.StartedAt.Before(in.mid)
+		switch {
+		case p.Own && current:
+			ownN++
+			own.add(r)
+		case p.Own:
+		case !current:
+			prev.cost.add(r)
+		default:
+			callN++
+			calls.add(r)
+			cur.cost.add(r)
+			byProject.at(r.ProjectID).cost.add(r)
+			byState.at(workTaskState(r)).cost.add(r)
+			if at := in.delivered[r.TaskID].deliveredAt; !at.IsZero() && !at.Before(in.mid) {
+				deliveredCost.add(r)
+			}
+			if s := sessions[r.SessionID]; s != nil {
+				s.cost.add(r)
+			}
+			if t := tasks[r.TaskID]; t != nil {
+				t.cost.add(r)
+			}
+		}
+	}
 	for _, r := range in.notStarted {
 		t := &cur
 		if !r.Current {
@@ -782,7 +822,9 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d runs have a cost row waiting to be priced again or holding several figures: their cost is in no usd here (repricing has their tokens), so the totals are low by it; spend_summary prices them.", repricing.Runs))
 	}
 	cc := child.figure()
-	out.Notes = append(out.Notes, fmt.Sprintf("Only agent runs are counted. Measured child agents are their own executions and are left out: %d in the window, billed %.2f USD, subscription list-price value %.2f USD (basis %s, %d unpriced, %d repricing); spend_summary has them.",
+	out.Notes = append(out.Notes, fmt.Sprintf("Runs, tokens, hours and shares count agent runs only. The cost of totals, byProject, unit, topSessions and duplicateWork also has the paid tool calls: %d in the window, billed %.2f USD (%d unpriced); prCost and the other groups do not. Fleet's own calls are left out: %d, billed %.2f USD (%d unpriced).",
+		callN, cents(calls.metered), calls.unpriced, ownN, cents(own.metered), own.unpriced))
+	out.Notes = append(out.Notes, fmt.Sprintf("Measured child agents are their own executions and are left out: %d in the window, billed %.2f USD, subscription list-price value %.2f USD (basis %s, %d unpriced, %d repricing); spend_summary has them.",
 		childN, cc.BilledUsd, cc.SubscriptionUsd, cc.Basis, cc.Unpriced, cc.Repricing))
 	out.Unit = unit
 	return out

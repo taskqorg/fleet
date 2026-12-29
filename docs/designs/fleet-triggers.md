@@ -115,7 +115,9 @@ Built so far:
 - The dates that other records carry, group `next`, read by one query (`ScheduleDates`) under each table's row security: a task's start time, the end of a Problem's snooze (its code, never its words), the end day of an active connection key and the end of a balancing setting. These rows are read only: the record itself is changed where it lives.
 - The outside-agent hub offers `schedule_view` with one `projectId`, as its other summary reads. Rows without a project are Fleet's own and show to a person with full access under project `fleet`; a trigger or a task without a project does not, as it can belong to a conversation outside projects.
 
-Not built: rows for Fleet's own daily jobs, host timers and scheduled workflows; a trigger that fires once at a time; the action that creates a task; the page.
+- Fleet's own daily jobs as rows for a person with full access: the daily summary, the price refresh and the paid use check. The last run comes from what the job itself stored, never from the pass clock, which a release resets: the daily summary has its sent message; the price refresh and the paid use check store nothing that shows they ran, so their state reads `unknown` until they become entries.
+
+Not built: rows for host timers and scheduled workflows; a trigger that fires once at a time; the action that creates a task; the page.
 
 ## Nightly check
 

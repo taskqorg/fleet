@@ -1,5 +1,5 @@
 -- The agent work report (work_report.go, docs/designs/fleet-analytics.md#agent-work-report): reads only, under the
--- caller's row-level security. Agent runs are kind agent_run; the gateway's tool_run rows are never counted.
+-- caller's row-level security. Agent runs are kind agent_run; the gateway's tool_run rows are no runs, only their cost counts.
 
 -- name: WorkReportRuns :many
 -- kind child_agent: a measured child agent (one with totals), which the reply only counts beside the runs.
@@ -29,6 +29,25 @@ WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND
   AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
   AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
 ORDER BY e.started_at, e.id;
+
+-- name: WorkReportPaidCalls :many
+-- The tool calls started in [win_from, win_to) that cost money or whose cost is not fully known, with the current state of
+-- their task. own: Fleet's own calls (system activity). The connection predicate is that of execution_spend_connection_spend.
+SELECT s.started_at::pg_catalog.timestamptz AS started_at, (s.system_actor IS NOT NULL)::bool AS own, coalesce(s.project_id, '')::text AS project_id,
+  coalesce(e.session_id, '')::text AS session_id, coalesce(tk.id, '')::text AS task_id, coalesce(tk.state::text, '')::text AS task_state,
+  coalesce(tk.wait_reason, '')::text AS task_wait_reason, coalesce(s.cost_value, 0)::float8 AS cost_value,
+  coalesce(s.cost_currency, '')::text AS cost_currency, coalesce(s.cost_basis, '')::text AS cost_basis,
+  (s.stale OR s.payload IS NOT NULL)::bool AS cost_repricing, (s.cost_unpriced > 0)::bool AS cost_partial
+FROM execution_spend s
+JOIN execution e ON e.id = s.execution_id
+LEFT JOIN session ss ON ss.id = e.session_id
+LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, ss.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
+WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND (s.has_conn_cost OR s.cost_unpriced > 0)
+  AND (s.stale OR s.cost_value > 0 OR s.cost_unpriced > 0)
+  AND (sqlc.narg(project_id)::text IS NULL OR s.project_id = sqlc.narg(project_id)::text)
+  AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
+  AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+ORDER BY s.started_at, e.id;
 
 -- name: WorkReportNotStarted :many
 -- Agent runs that failed or were cancelled before they started (no started_at, so outside WorkReportRuns), by when

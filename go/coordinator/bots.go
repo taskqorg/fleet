@@ -141,7 +141,20 @@ func botPauser(q *Request, row db.BotGetRow) (*string, error) {
 	return &s.Text, nil
 }
 
+// readBotFull reads a bot once per request where the request keeps bots (q.bots): a list read asks for the same few
+// bots once per row.
 func readBotFull(q *Request, id string) (botFull, error) {
+	if b, ok := q.bots[id]; ok {
+		return b, nil
+	}
+	b, err := readBotRow(q, id)
+	if err == nil && q.bots != nil {
+		q.bots[id] = b
+	}
+	return b, err
+}
+
+func readBotRow(q *Request, id string) (botFull, error) {
 	row, err := q.db().BotGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return botFull{}, errNotFound

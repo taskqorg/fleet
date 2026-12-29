@@ -27,6 +27,31 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 	if _, ok := byID["catalogue/catalogue"]; !ok || len(files) < 10 {
 		t.Fatalf("%d definitions loaded, catalogue %v", len(files), ok)
 	}
+	// Every capability has one default, a mark points at one method, and a named method is never replaced by another.
+	shipped := string(byID["catalogue/catalogue"].raw)
+	for from, to := range map[string]string{
+		`"id": "image-quick",`:         `"id": "image-quick", "marks": ["fast", "fast"],`,
+		`"replacedBy": "image-quick",`: ``,
+		`"id": "meshy-prop",`:          `"id": "meshy-prop", "replacedBy": "meshy-prop",`,
+		`"status": "deprecated"`:       `"status": "recommended"`,
+		`"status": "recommended"`:      `"status": "experimental"`,
+	} {
+		if validDefinition("catalogue", "catalogue", []byte(strings.Replace(shipped, from, to, 1))) == nil {
+			t.Errorf("a catalogue with %s in place of %s is accepted", to, from)
+		}
+	}
+	marked := rawObject{}
+	if err := json.Unmarshal([]byte(strings.Replace(shipped, `"id": "image-detailed",`, `"id": "image-detailed", "marks": ["realistic"],`, 1)), &marked); err != nil {
+		t.Fatal(err)
+	}
+	if err := scopeCatalogue(marked, "image-generation"); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range [][4]string{{"", "", "image-quick", "shared"}, {"", "realistic", "image-detailed", "mark:realistic"}, {"image-brief", "", "image-brief", "explicit"}, {"", "cheap", "", ""}, {"no-such", "", "", ""}} {
+		if entry, source, err := chooseMethod(marked, x[0], "image-generation", x[1]); catalogueEntryID(entry) != x[2] || source != x[3] || (err != nil) != (x[2] == "") {
+			t.Errorf("method %q, mark %q: %s by %q, %v", x[0], x[1], catalogueEntryID(entry), source, err)
+		}
+	}
 	for name, f := range byID {
 		switch f.kind {
 		case "agent":

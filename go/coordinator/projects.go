@@ -623,18 +623,31 @@ func projectSettingsOf(q *Request, id string) rawObject {
 	return s
 }
 
-// catalogue: a project's catalogue with each method's assessment; with a capability only its methods, compared.
-func catalogue(q *Request, id string, capability *string) (rawObject, error) {
+// catalogue: a project's catalogue with each method's assessment; with a capability only its methods, compared, and the
+// method a run would take (mark asks for the one that carries it).
+func catalogue(q *Request, id string, capability *string, mark string) (rawObject, error) {
 	c, err := catalogueBase(q, id)
 	if err != nil {
 		return nil, err
 	}
 	ev, err := enrichCatalogue(q, c, capability)
-	if err != nil || capability == nil {
-		return c, err
-	}
-	if err := scopeCatalogue(c, *capability); err != nil {
+	if err != nil {
 		return nil, err
+	}
+	if capability != nil {
+		if err := scopeCatalogue(c, *capability); err != nil {
+			return nil, err
+		}
+	}
+	entry, source, err := chooseMethod(c, "", deref(capability), mark)
+	if err != nil && mark != "" {
+		return nil, err
+	}
+	if capability == nil {
+		return c, nil
+	}
+	if err == nil && agentView[labMethod](entry).Pipeline != "" { // a task-bound method has no run
+		c["wouldRun"] = jsonBytes(contract.MethodChoice{MethodId: catalogueEntryID(entry), Reason: methodReason(source)})
 	}
 	return c, compareCatalogue(q, c, ev)
 }
@@ -872,7 +885,7 @@ func init() {
 		return reply, err
 	})
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
-		c, err := catalogue(q, r.ProjectId, r.Capability)
+		c, err := catalogue(q, r.ProjectId, r.Capability, string(valueOr(r.Mark)))
 		return replyAs[contract.CatalogueReply](c, err)
 	})
 	op("recommendation_set", func(q *Request, r *contract.RecommendationSetRequest) (contract.RecommendationSetReply, error) {
