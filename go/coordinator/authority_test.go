@@ -9,6 +9,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // L2 Authority: who may call an operation of each declared rule, answer a question, get a tool, or start work. The wrong
@@ -60,6 +61,33 @@ func TestAuthority(t *testing.T) {
 	check("other human cannot sign in", canSignIn(&Request{person: colleague}, accountRec{Holder: operator.Email}), false)
 	check("machine with full access cannot sign in", canSignIn(&Request{person: service}, accountRec{Holder: operator.Email}), false)
 	check("machine holder cannot sign in", canSignIn(&Request{person: machineHolder}, accountRec{Holder: machineHolder.Email}), false)
+
+	// A refused Hub call without a stored reason is explained by Fleet's own status, and a 404 never says that a hidden
+	// record exists. A stored reason comes first.
+	for _, c := range []struct {
+		status       int64
+		reason       obs.DecisionReason
+		cause, owner string
+	}{
+		{400, "", "input is invalid", "Calling agent"},
+		{403, "", "no permission", "Project owner"},
+		{404, "", "not found, or you may not see it", "Calling agent"},
+		{404, obs.ReasonUnknown, "not found, or you may not see it", "Calling agent"},
+		{409, "", "current state", "Calling agent"},
+		{503, "", "did not answer", "Fleet"},
+		{500, "", "recorded no reason", "Not classified"},
+		{0, "", "recorded no reason", "Not classified"},
+		{400, obs.ReasonPermission, "no permission", "Project owner"},
+		{400, obs.ReasonUnknown, "recorded no reason", "Not classified"}, // Fleet's own failure is not the caller's input
+	} {
+		d := callData{Outcome: contract.CallOutcomeError, ErrorCode: ptr("tool-error"), Status: c.status}
+		if c.reason != "" {
+			d.HubDecision = &storedCallDecision{Decision: obs.Decision{Reason: c.reason}}
+		}
+		if got := hubFailureAdvice(d); !strings.Contains(got.cause, c.cause) || got.owner != c.owner {
+			t.Errorf("a failed call with status %d and stored reason %q reads %q for %q", c.status, c.reason, got.cause, got.owner)
+		}
+	}
 
 	// Questions. An agent with the owner's access is not the owner in person.
 	run := Request{person: owner, agent: "execution:x"}

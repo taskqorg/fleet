@@ -776,11 +776,8 @@ func (out *hubToolOutcome) settle(callErr error) {
 			out.outcome = contract.CallOutcomeError
 		}
 		if out.status == 0 {
-			out.status = 400
-			var he *HTTPError
-			if errors.As(callErr, &he) {
-				out.status = int64(he.Code)
-			}
+			code, _, _ := errorAnswer(callErr) // as the decision reads it: an error Fleet did not mean to answer is a 500
+			out.status = int64(code)
 		}
 		if out.errorCode == nil {
 			out.errorCode = new("tool-error")
