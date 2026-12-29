@@ -242,6 +242,19 @@ type ghPull struct {
 	AutoMerge    any        `json:"auto_merge"`
 	Head         ghPullHead `json:"head"`
 	Base         ghPullHead `json:"base"`
+	Labels       []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+// releasesAtOnce: the labels that deploy/release-urgency.sh reads too.
+func (p ghPull) releasesAtOnce() bool {
+	for _, l := range p.Labels {
+		if l.Name == "release:now" || l.Name == "security" {
+			return true
+		}
+	}
+	return false
 }
 
 func ghPullAutoMergeMethod(v any) string {

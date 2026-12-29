@@ -513,6 +513,7 @@ func (v DeliveryMetric) Valid() bool {
 }
 
 type DeliveryPr struct {
+	AtOnce               *bool                   `json:"atOnce,omitempty"`
 	Author               *string                 `json:"author,omitempty"`
 	AvailabilityVersions map[string]string       `json:"availabilityVersions,omitempty"`
 	Available            map[string]string       `json:"available,omitempty"`

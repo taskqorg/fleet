@@ -347,6 +347,29 @@ WITH recorded AS (
 )
 SELECT fleet_enqueue_wake('fleet_change', '') FROM recorded;
 
+-- name: UnreleasedMerges :many
+-- The recorded merges that no release contains, oldest first, each with the task whose execution made its newest receipt
+-- (as PublishedChangeTask). Extract the source before the join so RLS allows an indexed lookup on execution.id.
+WITH waiting AS MATERIALIZED (
+ SELECT number, payload->>'merged' AS merged, coalesce(payload->>'atOnce', '') = 'true' AS at_once
+ FROM delivery_pr
+ WHERE project_id = @project_id::text AND coalesce(payload->>'release', '') = '' AND coalesce(payload->>'merged', '') <> ''
+), receipts AS MATERIALIZED (
+ SELECT a.seq, a.publishing_number, coalesce(nullif(a.value->>'sourceExecutionId', ''), a.value->>'executionId') AS source_id
+ FROM audit_log a
+ WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
+   AND a.publishing_number = ANY(ARRAY(SELECT number::text FROM waiting))
+   AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge') AND coalesce(a.value->>'error', '') = ''
+), links AS (
+ SELECT DISTINCT ON (r.publishing_number) r.publishing_number, coalesce(e.task_id, s.task_id) AS task_id
+ FROM receipts r JOIN execution e ON e.id = r.source_id LEFT JOIN session s ON s.id = e.session_id
+ WHERE coalesce(e.task_id, s.task_id) IS NOT NULL
+ ORDER BY r.publishing_number, r.seq DESC
+)
+SELECT w.number, w.merged::text AS merged, w.at_once::boolean AS at_once, coalesce(l.task_id, '')::text AS task_id
+FROM waiting w LEFT JOIN links l ON l.publishing_number = w.number::text
+ORDER BY merged, w.number;
+
 -- name: LiveDeliveryTaskLinks :many
 -- A successful publication of this repository and PR identifies its task through the recorded source execution.
 -- Later commits on the same PR keep that identity. Conflicting task associations are not an established link.

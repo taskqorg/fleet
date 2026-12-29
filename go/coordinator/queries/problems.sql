@@ -233,6 +233,11 @@ WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'pla
 -- name: ProblemIsOpen :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 
+-- name: ProblemBadInstall :one
+-- An installation on this host was refused, rolled back or failed, and none was clean since (updateQuestion). The update of
+-- an agent CLI or tool shares the cause and says nothing about the release.
+SELECT EXISTS(SELECT 1 FROM problem WHERE starts_with(cause, @prefix::text) AND state = 'open' AND strpos(text, '(managed ') = 0);
+
 -- name: ProblemsList :many
 -- What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
 -- waiting list, since when it waits, the paused task at which it rests, the lost run that it waits for and what a held one waited
