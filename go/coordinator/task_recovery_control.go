@@ -593,10 +593,14 @@ func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDelive
 
 func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCache) error {
 	d, err := evaluateInstalledDisposition(q, t, cache, time.Now())
-	if err == nil && d.delivery.URL != "" {
+	if err != nil {
+		return err
+	}
+	if d.delivery.URL != "" {
 		return fail(409, installedChangeLabel(d.delivery)+" Review the installed change and any missing evidence.")
 	}
-	return err
+	// A merged change whose check lacked a tool or an access is unproven, not bad: the task waits for the missing item.
+	return recoveryUnavailableEvidence(q, t, "", cache)
 }
 
 func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
