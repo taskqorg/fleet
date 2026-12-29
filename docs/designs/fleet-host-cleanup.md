@@ -113,7 +113,7 @@ Reservation release uses the acquisition time of the memory sample. A poll repea
 
 Two additional findings use the same five most recent heartbeats. Each adjacent pair must be at most 90 seconds apart and the latest heartbeat must be less than three minutes old.
 
-* `host-cpu-hog` fires when one process without an observed run marker ranks in `topCpu` and uses at least 80% of one logical CPU in every heartbeat. Match PID, user, program and estimated start time. Fleet infrastructure is eligible and retains its Fleet attribution.
+* `host-cpu-hog` fires when one process without an observed run marker ranks in `topCpu` and uses at least 80% of one logical CPU in every heartbeat. Match PID, user, program and estimated start time. Fleet infrastructure is eligible and retains its Fleet attribution, except the CI guest (user `fleet-ci-vm`): its load is CI jobs, so it is a worker.
 * `host-swap-thrash` fires when Linux reports at least 1,024 pages swapped in and 1,024 pages swapped out in every heartbeat. Unavailable activity cannot satisfy the rule.
 
 `FLEET_RULE_HOST_CPU_PCT` and `FLEET_RULE_HOST_SWAP_PAGES` configure the two activity thresholds. Each finding uses the latest heartbeat as its exemplar and names the latest top three CPU and top three RAM consumers with attribution.
