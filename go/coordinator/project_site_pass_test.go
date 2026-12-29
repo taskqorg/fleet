@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -170,10 +171,16 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "full-access"}
 	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
 	// An agent on the machine login with full access is not a person, and only a person decides what may be captured.
-	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT 'site-agents','site-agents',roles FROM person WHERE email=$1`, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ('site-agents','*','')`)
+	roster, err := os.ReadFile(e.app.peopleFile)
+	if err == nil {
+		err = os.WriteFile(e.app.peopleFile, append(bytes.TrimSuffix(bytes.TrimSpace(roster), []byte("]")),
+			`,{"email":"site-agents","name":"Agents","roles":["operator","architect"],"grants":[{"kind":"*"}],"accessCommonName":"invented.access"}]`...), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": "fleet-browser-machine-policy",
-		"baseRevision": created.Revision, "content": content}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": "site-agents"}); code != 403 ||
+		"baseRevision": created.Revision, "content": content}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": "invented.access"}); code != 403 ||
 		!strings.Contains(js(reply), "acting in person") {
 		t.Fatalf("the machine login changed the screenshot policy: %d %v", code, reply)
 	}
