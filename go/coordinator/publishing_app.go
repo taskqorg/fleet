@@ -537,7 +537,10 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	g.person = person
 	if op.Action == "mark_ready" || op.Action == "request_merge" {
-		if err := checkTaskMerge(q, op.Action, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil {
+		// A command that names no run is a person's request; e is then only the run that owns the branch.
+		byPerson := hostJob && deref(payload.SourceExecutionId) == ""
+		if err := checkTaskMerge(q, op.Action, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil &&
+			!(byPerson && errors.Is(err, errEndedTaskMerge)) {
 			return g, err
 		}
 	}

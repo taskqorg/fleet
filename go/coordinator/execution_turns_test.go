@@ -23,6 +23,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -4484,6 +4485,65 @@ func TestSQLRules(t *testing.T) {
 				continue
 			}
 			change(trigger)
+			// The ended task's own run is refused when it asks for a merge. A request without a run and a completed task are not.
+			refused := func(action, source string, want error) {
+				t.Helper()
+				write(func(q *Request) error {
+					if err := checkTaskMerge(q, action, project, repo, number, "", source); !errors.Is(err, want) {
+						t.Errorf("%s by task %q after %s: %v, want %v", action, source, trigger, err, want)
+					}
+					return nil
+				})
+			}
+			refused("request_merge", task, errEndedTaskMerge)
+			refused("request_merge", "", nil)
+			refused("mark_ready", task, nil)
+			// Fleet's own repository goes through its App, which derives the run from the branch when the command names none:
+			// that request is still the person's. The project "fleet" and its host exist only in this transaction.
+			// A failed task's settled conversation is archived, which the App refuses earlier; here it is still open.
+			undo := errors.New("undo")
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				const app = projectpublisher.Executor
+				for _, sql := range []string{
+					`INSERT INTO definition SELECT (jsonb_populate_record(d,'{"id":"fleet","path":"invented-fleet"}')).* FROM definition d WHERE kind='project' AND id='` + project + `'`,
+					`INSERT INTO definition_revision SELECT (jsonb_populate_record(r,jsonb_build_object('id','fleet','content',
+						jsonb_set(replace(replace(content,'` + repo + `','` + projectpublisher.Repo + `'),'"` + project + `"','"fleet"')::jsonb,'{settings,integration,autoMerge}','true')::text))).*
+						FROM definition_revision r WHERE kind='project' AND id='` + project + `'`,
+					`INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('` + app + `',now(),'{"capabilities":["` + projectpublisher.Capability + `"]}')`,
+					`UPDATE session SET project_id='fleet',archived_at=NULL WHERE id='` + sid + `'`,
+					`UPDATE execution SET project_id='fleet',host_id='ended-host' WHERE id='` + run + `'`,
+				} {
+					if err := exec(q, sql); err != nil {
+						return err
+					}
+				}
+				q.person = &Person{Email: testOwnerEmail, Owner: true}
+				for _, c := range []struct {
+					source *string
+					want   error
+				}{{&run, errEndedTaskMerge}, {nil, nil}} {
+					id, err := queuePublishingCommand(q, app, contract.PublishingCommandPayload{Action: "request_merge", RequestId: newID(), ProjectId: "fleet",
+						Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, Prefix: ptr("fleet"), Branch: ptr("fleet/" + sid), BaseBranch: "main",
+						Number: ptr(number), ExpectedHeadSha: &head, MergeMethod: "squash", AutoMerge: true, SourceExecutionId: c.source})
+					if err != nil {
+						return err
+					}
+					if err := exec(q, "UPDATE command SET status='started' WHERE id=$1", id); err != nil {
+						return err
+					}
+					command, err := commandGet(q, id)
+					if err != nil {
+						return err
+					}
+					if _, err := appPublishingScope(q, &contract.PublishingAppRequest{Action: "request_merge", HostId: app, ExecutionId: command.ExecutionID,
+						CommandId: id, ExpectedHeadSha: &head}); !errors.Is(err, c.want) {
+						t.Errorf("App merge after %s, source %q: %v, want %v", trigger, deref(c.source), err, c.want)
+					}
+				}
+				return undo
+			}); !errors.Is(err, undo) {
+				t.Fatalf("App merge after %s: %v", trigger, err)
+			}
 			wake("ended", 1, true)
 			wake("the command is on its way", 1, true)
 			ends("failed")
@@ -4496,6 +4556,8 @@ func TestSQLRules(t *testing.T) {
 			wake("a person's merge request", 2, false)
 			merge(run)
 			wake("a run's late merge request", 3, true)
+			lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+			refused("request_merge", task, nil)
 		}
 	})
 
