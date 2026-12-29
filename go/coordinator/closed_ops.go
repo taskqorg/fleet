@@ -47,7 +47,7 @@ var closedToAgents = func() map[string]string {
 // publishing_request_merge.
 var agentRefusedTools = []string{"mr_merge", "auto_merge_enable"}
 
-const handUp = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report"
+const handUp = ". Hand it up: problem_escalate with kind coordinator and the reason, when your tools offer it and you hold a Problem; otherwise end the run or your answer with the request"
 
 func closed(what string) error { return fail(403, "Closed to every agent: it cannot "+what+handUp) }
 

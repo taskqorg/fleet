@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -206,6 +207,8 @@ func (a *App) dispatchHubDoctor(ctx context.Context, auth *hubAuthContext, sessi
 		finding := hubFinding{Layer: "realCall", Tool: f.Tool, Cause: advice.cause + " (" + f.Connection + prefixed(", ", f.ErrorCode) + ")", Owner: advice.owner, Next: advice.next}
 		out.Findings = append(out.Findings, finding)
 	}
+	// The Hub's own rate limit refuses before it reads the call, so no record names the tool: only the chat saw the answer.
+	limited := fmt.Sprintf(` An answer "Rate limit exceeded" is none of these: it is the Hub's own limit of %d calls a minute, %d in a burst, for all chats of this connection, and that call did nothing.`, agentHubRatePerMin, agentHubRateBurst)
 	// A name the chat reports may be a local connector's tool with the same name as a Hub tool, so a Hub success never
 	// closes it.
 	for _, name := range in.FailedTools {
@@ -218,9 +221,9 @@ func (a *App) dispatchHubDoctor(ctx context.Context, auth *hubAuthContext, sessi
 			cause = "unknown: Fleet's newest Hub call of a tool of this name in this chat succeeded, so it did not see this failure."
 		}
 		out.Findings = append(out.Findings, hubFinding{Layer: "realCall", Tool: name,
-			Cause: cause + " The failed call did not reach the Hub (the client's transport), or went through a local connector, whose calls Fleet cannot tie to a chat, or it is older than the Hub success.",
+			Cause: cause + " The failed call did not reach the Hub (the client's transport), or went through a local connector, whose calls Fleet cannot tie to a chat, or it is older than the Hub success." + limited,
 			Owner: "this chat's client, or the machine of the local connector",
-			Next:  "Reconnect that server in this chat and repeat a read here; for a local connector also run local-agent doctor on its machine. Before repeating a write, read whether it took effect."})
+			Next:  "After \"Rate limit exceeded\", wait 5 seconds and send fewer calls at once. Otherwise reconnect that server in this chat and repeat a read here; for a local connector also run local-agent doctor on its machine. Before repeating a write, read whether it took effect."})
 	}
 	if tool == hubRepairTool {
 		a.hubForgetListed(sessionID)
