@@ -1096,7 +1096,7 @@ func pipelineAnswer(q *Request, run contract.PipelineRunReply) (contract.Pipelin
 		}); err != nil {
 			return contract.PipelineRunReply{}, err
 		}
-		if q.tx != nil || waited == 4 || run.Outcome.Cost != nil || !deref(run.Outcome.CostAtLeast) {
+		if q.tx != nil || waited == 4 || run.Outcome.Cost != nil || !valueOr(run.Outcome.CostAtLeast) {
 			break
 		}
 		select {
