@@ -4045,6 +4045,15 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			var names []string
 			if task != "" {
 				names = taskWorkerOperationNames(q, task, toolPerson)
+				if publishes(e) && deref(liveSession.Access) != "read" {
+					asks, err := ownerMergeProject(q, *d.ProjectID)
+					if err != nil {
+						return none, err
+					}
+					if asks {
+						names = append(names, "approval_ask")
+					}
+				}
 			}
 			if hasAgreement {
 				names = append(names, "fplan_get", "fplan_apply")

@@ -83,13 +83,18 @@ func ownerMergeForge(q *Request, project, task string, pr db.TaskLatestPublished
 	return "", strings.TrimSuffix(humanStopReason(c, stops), ". "+forgeStopRelease), nil
 }
 
+// ownerMergeProject: the project publishes changes and leaves every merge to the owner. Its writers get approval_ask.
+func ownerMergeProject(q *Request, project string) (bool, error) {
+	s, _, err := loadPublishingSettings(q, project)
+	return err == nil && !s.autoMerge() && s.Execution != nil && s.Execution.Forge, err
+}
+
 // bindOwnerMerge makes the owner's merge card of a live-deploy card whose version is the head of the task's open change.
 func bindOwnerMerge(q *Request, project, task string, scope *approvalScope) error {
 	if scope.Action != "live-deploy" || task == "" || !contract.ValidPublishingSHA(scope.Version) {
 		return nil
 	}
-	settings, _, err := loadPublishingSettings(q, project)
-	if err != nil || settings.autoMerge() || settings.Execution == nil || !settings.Execution.Forge {
+	if ok, err := ownerMergeProject(q, project); err != nil || !ok {
 		return err
 	}
 	pr, over, wait, err := ownerMergeState(q, project, task, *scope)
