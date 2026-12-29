@@ -8,7 +8,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup,
 import { useLocation, useSearch } from '../router.ts';
 import {
   glossary,
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, agentLabel, clock, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, agentLabel, clock, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life, type Pages,
 } from '../../../packages/ui/src/index.ts';
 import { readAccessLost, type Ops } from '../api.ts';
 import { access } from '../access.ts';
@@ -199,7 +199,7 @@ type EventFilter = NonNullable<Entry['filters']>[number];
 type CardActions = {
   selected: (facet: EventFilter) => boolean;
   toggle: (facet: EventFilter) => void;
-  around: (at: number) => void;
+  around: (at: number, seq: number) => void;
   preload?: () => void;
 };
 
@@ -320,7 +320,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
           filters={[facets([operation() ? 'operation' : 'kind', 'outcome', 'sqlState']),
             facets(['agent', 'work', entry().signature?.agent ? 'whom' : 'anyRole', 'host'])]}
           more={facets(operation() ? ['kind', 'section', 'session'] : ['section', 'session'])}
-          related={related()} around={() => { const at = entry().at; close(); actions().around(at); }} close={close} />
+          related={related()} around={() => { const at = entry().at; close(); actions().around(at, seq); }} close={close} />
         }</Show>} />
     </>;
   };
@@ -333,7 +333,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req | null; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean) => JSX.Element; empty?: () => JSX.Element }) {
+export function HistoryFeed(p: { request: () => Req | null; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean, pages: Pages<Entry>) => JSX.Element; empty?: () => JSX.Element }) {
   const request = createMemo(() => {
     const scope = p.request();
     return scope ? { ...scope, inspect: true } : null;
@@ -379,7 +379,7 @@ export function HistoryFeed(p: { request: () => Req | null; label: string; insid
   });
   const days = () => displayed().days;
   return <>
-    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data, () => !!paged.first.error)}
+    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data, () => !!paged.first.error, paged.pages)}
     <div hidden={p.obscured} class="history-feed-body"><Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
       <Show when={!paged.first.error || paged.first.data && !readAccessLost(paged.first.status)} fallback={<ErrorBanner text={`History did not load: ${paged.first.error}`} onRetry={() => paged.first.reload()} />}>
         <Show when={rows().length > 0} fallback={p.empty?.() ?? <Empty text="Nothing has happened here yet." />}>
@@ -554,6 +554,7 @@ export function History() {
   });
   const calendarRead = () => settledDraft() === calendarDraft() ? settledDraft() : undefined;
   const [timeReset, setTimeReset] = createSignal(0);
+  const [eventFocus, setEventFocus] = createSignal<{ at: number; seq: number; search: string; waiting: HTMLButtonElement }>();
   let head: HTMLElement | undefined;
   let calendarScroll: number | undefined;
   const previewCalendar = (draft?: { range?: HistoryRange }) => {
@@ -919,10 +920,15 @@ export function History() {
       });
       close();
     },
-    around: at => {
+    around: (at, seq) => {
+      const waiting = head?.querySelector<HTMLButtonElement>('button[data-return-key="history-time"]');
+      waiting?.focus({ preventScroll: true });
       calendarScroll = undefined;
       setTimeReset(n => n + 1);
-      changeAddress(params => aroundEvent(params, at));
+      changeAddress(params => {
+        aroundEvent(params, at);
+        if (waiting) setEventFocus({ at, seq, search: params.toString(), waiting });
+      });
     },
   };
 
@@ -948,7 +954,30 @@ export function History() {
   const chartRange = () => calendarDraft() ? calendarDraft()!.range ?? (validSummary()?.period as HistoryRange | undefined) : absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
     ? { since: validSummary()!.period!.since!, until: validSummary()!.period!.until! } : period());
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount) => {
+    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount, first, failed, pages) => {
+      createEffect(() => {
+        const target = eventFocus();
+        if (!target) return;
+        const search = q().toString(), settled = !calendarDraft() && (first() || failed());
+        const rows = pages.rows, last = rows.at(-1);
+        const more = !!first() && !pages.done && !pages.error
+          && !rows.some(row => row.seq === target.seq) && (!last || last.at >= target.at);
+        return { target, search, settled, more, loading: pages.loading };
+      }, state => {
+        if (!state) return;
+        const { target, search, settled, more, loading } = state;
+        if (target.search !== search) { setEventFocus(undefined); return; }
+        if (!settled || more && loading) return;
+        const frame = requestAnimationFrame(() => {
+          if (document.activeElement !== target.waiting) { setEventFocus(undefined); return; }
+          if (more) { pages.more(); return; }
+          setEventFocus(undefined);
+          const list = head?.parentElement?.querySelector('.history-feed-body:not([hidden]) [data-ui=history-list]');
+          const row = list?.querySelector<HTMLElement>(`[data-live-return="history:${target.seq}"]`);
+          (row ?? list?.querySelector<HTMLElement>('.lr-in'))?.focus();
+        });
+        return () => cancelAnimationFrame(frame);
+      });
       const visibleRows = () => calendarDraft() ? draftRowCount()?.() : rowCount();
       const editingActions = () => {
         const t = editing();
