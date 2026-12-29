@@ -378,7 +378,8 @@ write(settings, json.dumps({"mcpServers": {"mine": foreign}}))
 
 
 def local_agent(verb, person, stdin=""):
-    return subprocess.run([os.path.join(releases, "current", "fleet-executor"), "local-agent", verb, "antigravity", "stand-" + person],
+    # local-agent takes only a token name that ends in its client's name.
+    return subprocess.run([os.path.join(releases, "current", "fleet-executor"), "local-agent", verb, "antigravity", f"stand-{person}-antigravity"],
                           input=stdin, capture_output=True, text=True, env=chat_env, cwd=home, timeout=60)
 
 
