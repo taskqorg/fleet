@@ -122,6 +122,9 @@ func askGitRead(request contract.GitReadRequest) (_ contract.GitReadReply, again
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 		return contract.GitReadReply{}, true, fmt.Errorf("git-read-unavailable: HTTP %d %s", resp.StatusCode, reply.Message)
 	}
+	if resp.StatusCode < 400 || reply.Message == "" { // Fleet's own refusal has a message
+		return contract.GitReadReply{}, false, fmt.Errorf("%s: %s answered HTTP %d in Fleet's place", contract.GitReadBlocked, contract.RouteGitRead.Path, resp.StatusCode)
+	}
 	return contract.GitReadReply{}, false, fmt.Errorf("git-read-refused: HTTP %d %s", resp.StatusCode, reply.Message)
 }
 

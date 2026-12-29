@@ -57,6 +57,7 @@ const (
 // A failed read that no key of the host repairs starts with one of these codes.
 const (
 	GitReadRefused  = "git-read-refused"  // Fleet or GitHub refused it: every host gets the same answer
+	GitReadBlocked  = "git-read-blocked"  // something before Fleet, such as the sign-in of its public address, answered in its place
 	CheckoutSetting = "checkout-setting-" // then "<section>-<key>" of a Git setting that Fleet does not accept in a checkout
 )
 
