@@ -437,9 +437,10 @@ type dispatchContext struct {
 	localReadings          map[string][]Reading
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
-	answeredProbes         []string                           // limits probes that had settled before the readings were read, which hold their answers
-	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
-	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
+	answeredProbes         []string                                            // limits probes that had settled before the readings were read, which hold their answers
+	settings               map[string]contract.PersonSettings                  // directors’ placement settings, read once per pass
+	mergeReadiness         map[string]map[string]map[string]observedForgeCheck // per project, read once per pass
+	shares                 *sharesExpiry                                       // the installation shares' end time, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -1472,9 +1473,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if err != nil {
 			return nil, err
 		}
-		mergeReadiness, err = projectMergeReadiness(q, *projectID)
-		if err != nil {
-			return nil, err
+		var read bool
+		if mergeReadiness, read = k.mergeReadiness[*projectID]; !read {
+			if mergeReadiness, err = projectMergeReadiness(q, *projectID); err != nil {
+				return nil, err
+			}
+			if k.mergeReadiness == nil {
+				k.mergeReadiness = map[string]map[string]map[string]observedForgeCheck{}
+			}
+			k.mergeReadiness[*projectID] = mergeReadiness
 		}
 	}
 	needsBrowserGrant := !design && requirements != nil && projectNeedsBrowserGrant(deref(projectID), settings)

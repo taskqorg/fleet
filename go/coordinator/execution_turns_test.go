@@ -2752,18 +2752,19 @@ func TestSQLRules(t *testing.T) {
 			MergedAt: now.Add(-time.Hour).Format(time.RFC3339), DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339),
 			Stage: "installed", Delivered: true,
 		}
-		retain := func(proof deliveryMergedPR) {
+		retainAt := func(proof deliveryMergedPR, at time.Time) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				row, err := taskLoad(q, "dep-a")
 				if err != nil {
 					return err
 				}
-				return retainTaskDelivery(q, row, proof, now)
+				return retainTaskDelivery(q, row, proof, at)
 			}); err != nil {
 				t.Fatal(err)
 			}
 		}
+		retain := func(proof deliveryMergedPR) { t.Helper(); retainAt(proof, now) }
 		lifecycleSQL(t, e, "DELETE FROM task_delivery_result WHERE task_id='dep-a'")
 		lifecycleSQL(t, e, "UPDATE task SET state='waiting',accepted_at=NULL,accepted_by=NULL WHERE id='dep-a'")
 		waive := func(reason string, want int) {
@@ -2782,6 +2783,39 @@ func TestSQLRules(t *testing.T) {
 		rolledBack.RollbackConfirmed = true
 		retain(rolledBack)
 		waive("Invented decision", 409)
+		retain(installed)
+		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
+		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		hour := now.Truncate(time.Hour).Add(time.Hour)
+		for _, look := range []struct {
+			name string
+			pr   deliveryMergedPR
+			at   time.Time
+			wake bool
+		}{
+			{"first of the hour", installed, hour, true},
+			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(12 * time.Minute), true},
+			{"installed again", installed, hour.Add(18 * time.Minute), true},
+			{"the next hour", installed, hour.Add(time.Hour), true},
+		} {
+			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
+				ON CONFLICT (id) DO UPDATE SET disposition='settled'`)
+			retainAt(look.pr, look.at)
+			var woken bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition IS NULL FROM task_wake WHERE id='task:dep-a'`).Scan(&woken); err != nil || woken != look.wake {
+				t.Errorf("delivery look %s: woken %v, %v, want %v", look.name, woken, err, look.wake)
+			}
+		}
+		for reason, missing := range map[string]bool{"delivered": false, "awaiting design": true} {
+			lifecycleSQL(t, e, `UPDATE task_wake SET disposition='settled' WHERE id='task:dep-a'`)
+			lifecycleSQL(t, e, `UPDATE task SET wait_reason=$1,delivered_result='{}' WHERE id='dep-a'`, reason)
+			ids, err := db.New(e.ownerStore.pool).TaskWakeAuditTasks(e.ctx, db.TaskWakeAuditTasksParams{Lim: taskWakeCohort, RecoveryWindowSeconds: 3600})
+			if err != nil || slices.Contains(ids, "dep-a") != missing {
+				t.Errorf("%s: audit restores the wakes of %v, %v, want dep-a %v", reason, ids, err, missing)
+			}
+		}
+		lifecycleSQL(t, e, `UPDATE task SET wait_reason='delivered',delivered_result=NULL WHERE id='dep-a'`)
 		retain(installed)
 		waive("", 400)
 		var waiting bool

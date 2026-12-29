@@ -242,6 +242,20 @@ func proofUnchanged(previous db.TaskDeliveryResult, key string, nextProof []byte
 	return false
 }
 
+// laterLookAtInstallation: the plan stores only a newer time of the same installation. That decides nothing new, so it
+// wakes the task once an hour, for what changes without a wake of its own (a host that gains a tool, an ended window).
+func laterLookAtInstallation(plan taskDeliveryPlan) bool {
+	var before, next deliverySnapPR
+	if !taskDeliveryInstalled(plan.pr) || plan.previous.VerificationKey != plan.key ||
+		json.Unmarshal(plan.previous.Proof, &before) != nil || json.Unmarshal(plan.proof, &next) != nil {
+		return false
+	}
+	hour := func(at string) time.Time { v, _ := time.Parse(time.RFC3339Nano, at); return v.Truncate(time.Hour) }
+	sameHour := hour(before.SnapObservedAt).Equal(hour(next.SnapObservedAt))
+	before.SnapObservedAt, next.SnapObservedAt = "", ""
+	return sameHour && bytes.Equal(jsonBytes(before), jsonBytes(next))
+}
+
 func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
 	return retainTaskDeliveryObservation(q, t, pr, false, sourceObservation...)
 }
@@ -289,7 +303,7 @@ func retainTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, r
 			return err
 		}
 	}
-	if n == 0 {
+	if n == 0 || laterLookAtInstallation(plan) {
 		return nil
 	}
 	if t.State == db.TaskStateCompleted && pr.Delivered && taskDeliveryInstalled(pr) &&
