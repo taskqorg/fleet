@@ -914,6 +914,25 @@ func (q *Queries) ArtMarkRequired(ctx context.Context, arg ArtMarkRequiredParams
 	return err
 }
 
+const artMarkResult = `-- name: ArtMarkResult :one
+UPDATE artifact SET task_id=coalesce(task_id,$1::text),summary=coalesce(summary,$2::text)
+WHERE id= $3 RETURNING content_hash
+`
+
+type ArtMarkResultParams struct {
+	TaskID  *string
+	Summary string
+	ID      string
+}
+
+// A run's result file carries the run's task and one line that names it; a task or a line it already has stays.
+func (q *Queries) ArtMarkResult(ctx context.Context, arg ArtMarkResultParams) (string, error) {
+	row := q.db.QueryRow(ctx, artMarkResult, arg.TaskID, arg.Summary, arg.ID)
+	var content_hash string
+	err := row.Scan(&content_hash)
+	return content_hash, err
+}
+
 const artOfContent = `-- name: ArtOfContent :many
 SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact WHERE content_hash= $1
  AND ($2::text IS NULL OR project_id IS NOT DISTINCT FROM $2::text)
