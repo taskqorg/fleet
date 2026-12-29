@@ -7,7 +7,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
-  AgeChip, Button, ErrorBanner, ReflowRow, ReflowTable, Skeleton, StateBadge, actor, day,
+  AgeChip, Button, ErrorBanner, ReflowRow, ReflowTable, Skeleton, StateBadge, day,
 } from '../../../packages/ui/src/index.ts';
 import { op } from '../api.ts';
 import { appRowText, limitsText, pipelinesText, type ProjectApp } from '../project-apps-model.ts';
@@ -31,8 +31,8 @@ function KeyLine(props: { a: App }) {
 /** Who approved it and when (its first key is minted on approval), with the reason it was asked for. */
 function Approval(props: { a: App }) {
   const reason = () => (props.a.reason ? ` · “${props.a.reason}”` : '');
-  return <Show when={props.a.approvedBy} fallback={<span>asked by {actor(props.a.askedBy) || 'an agent'}{props.a.state === 'asked' ? ', waits in Needs you' : ''}{reason()}</span>}>
-    {by => <span>by {actor(by())}{props.a.keys[0] ? `, ${day(props.a.keys[0].createdAt)}` : ''}{reason()}</span>}
+  return <Show when={props.a.approvedBy} fallback={<span>asked by {props.a.askedBy || 'an agent'}{props.a.state === 'asked' ? ', waits in Needs you' : ''}{reason()}</span>}>
+    {by => <span>by {by()}{props.a.keys[0] ? `, ${day(props.a.keys[0].createdAt)}` : ''}{reason()}</span>}
   </Show>;
 }
 

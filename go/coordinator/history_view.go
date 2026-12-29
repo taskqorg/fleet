@@ -328,7 +328,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			s = signatureOf("", firstString(signatureWord(botNames[id], 0), "Bot"), "")
 		} else if p := q.peopleSnapshot().person(actor); p != nil && p.machine() {
 			s = signatureOf("", "unnamed", "") // the act keeps no host
-		} else if actor == "lab:gate" || actor != "" && actor != "operator" && fleetActor(actor) {
+		} else if actor == "lab:gate" || actor == "youtrack" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
 		} else if strings.Contains(actor, "@") {
 			s = signatureOf("", "", whomOf(q, actor, ""))
@@ -360,26 +360,22 @@ func executionSignature(q *Request, x db.HistoryExecutionActorsRow) contract.Sig
 	return signatureOf(x.Harness, work, firstString(bot, whomOf(q, x.DirectedBy, "Fleet")))
 }
 
-// outsideActs: who acted in the given tasks and their questions, where an outside session did, by "<subject> <verb>" as
-// History shows it. The rows themselves keep the person, whom authority checks compare. An approval card stores the
-// asking connection itself: such stored values are named too, by the value.
-func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (map[string]string, error) {
+// outsideActs: who acted in the given tasks and their questions, and in the given subjects (questions and access grants),
+// where an outside session did, by "<subject> <verb>" as History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
+// each by itself.
+func outsideActs(q *Request, taskIDs, subjects []string, stored ...*string) (map[string]string, error) {
 	var keys []string
 	var entries []contract.HistoryEntry
 	add := func(key, actor string, at float64) {
 		keys, entries = append(keys, key), append(entries, contract.HistoryEntry{Actor: &actor, At: at})
 	}
 	for _, s := range stored {
-		if strings.HasPrefix(deref(s), outsideSessionPrefix) {
+		if deref(s) != "" {
 			add(*s, *s, 0)
 		}
 	}
-	if len(taskIDs)+len(questionIDs) > 0 {
-		questions := make([]string, len(questionIDs))
-		for i, id := range questionIDs {
-			questions[i] = "question:" + id
-		}
-		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Questions: questions})
+	if len(taskIDs)+len(subjects) > 0 {
+		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Subjects: subjects})
 		if err != nil {
 			return nil, err
 		}
@@ -400,11 +396,11 @@ func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (
 	return names, nil
 }
 
-// personOr: the outside session that did act for the person whom a row names, else the row's own value.
+// personOr: the outside session that did act for the person whom a row names, else the name of the row's own value.
 func personOr(stored *string, names map[string]string, act string) *string {
 	name := names[deref(stored)]
-	if strings.Contains(deref(stored), "@") {
-		name = names[act]
+	if session := names[act]; session != "" && strings.Contains(deref(stored), "@") {
+		name = session
 	}
 	if name == "" {
 		return stored

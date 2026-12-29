@@ -10,6 +10,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const publishingTemp = ".private-publishing-"
+
+// publishingTempDir is a new folder in the spool. The publishing server of a run can work under the guard of the install
+// paths, which it cannot write, and it does not get FLEET_DATA_DIR: the journal names the data folder. The hourly sweep
+// removes what a crash left (sweepLocal).
+func publishingTempDir(journal string) (string, error) {
+	data := envOr("FLEET_DATA_DIR", defaultDataDir())
+	if journal != "" {
+		data = filepath.Dir(journal)
+	}
+	dir := filepath.Join(data, "spool")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(dir, publishingTemp)
+}
+
 // Publication runs while the turn can still change its Git directory. Use a
 // separate, host-owned repository with only the selected ref and Git objects.
 // Host Git never opens the native turn's config, refs, index or alternates.
@@ -39,14 +56,7 @@ func privatePublishingCheckout(ctx forgeContext) (forgeContext, func(), error) {
 	if err != nil {
 		return ctx, noop, err
 	}
-	parent := ""
-	if ctx.Journal != "" {
-		parent = filepath.Join(filepath.Dir(ctx.Journal), "spool")
-		if err := os.MkdirAll(parent, 0700); err != nil {
-			return ctx, noop, err
-		}
-	}
-	stage, err := os.MkdirTemp(parent, ".private-publishing-")
+	stage, err := publishingTempDir(ctx.Journal)
 	if err != nil {
 		return ctx, noop, err
 	}

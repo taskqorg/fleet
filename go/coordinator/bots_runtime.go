@@ -1229,11 +1229,17 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 			linkedByRun[l.ExecutionID] = append(linkedByRun[l.ExecutionID], l.TaskID)
 		}
 	}
+	var senders []*string
 	for _, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		out.Runs = append(out.Runs, botRunRowToContract(row, linkedByRun[row.ID]))
+		run := botRunRowToContract(row, linkedByRun[row.ID])
+		run.SentBy = optStr(senderOf(row.SentBy, row.TraceActor))
+		out.Runs, senders = append(out.Runs, run), append(senders, run.SentBy)
+	}
+	if err := signText(q, senders...); err != nil {
+		return out, err
 	}
 	if out.HasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -1419,12 +1425,13 @@ func botTasksOp(q *Request, r *contract.BotTasksRequest) (contract.BotTasksReply
 		rows = rows[:limit]
 	}
 	var accepted []string
+	var stored []*string
 	for _, row := range rows {
-		if strings.Contains(deref(row.AcceptedBy), "@") {
+		if stored = append(stored, row.AcceptedBy); strings.Contains(deref(row.AcceptedBy), "@") {
 			accepted = append(accepted, row.TaskID)
 		}
 	}
-	acts, err := outsideActs(q, accepted, nil)
+	acts, err := outsideActs(q, accepted, nil, stored...)
 	if err != nil {
 		return out, err
 	}
@@ -1432,9 +1439,7 @@ func botTasksOp(q *Request, r *contract.BotTasksRequest) (contract.BotTasksReply
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		if row.AcceptedBy, err = accepterOf(q, row.TaskID, row.AcceptedBy, acts); err != nil {
-			return out, err
-		}
+		row.AcceptedBy = personOr(row.AcceptedBy, acts, "task:"+row.TaskID+" completed")
 		out.Tasks = append(out.Tasks, botTaskRowToContract(row))
 	}
 	if out.HasMore && len(rows) > 0 {

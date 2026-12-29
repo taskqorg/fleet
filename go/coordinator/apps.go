@@ -95,10 +95,10 @@ func appMs(t *time.Time) *int64 {
 	return &v
 }
 
-func projectAppView(r db.ProjectAppGetRow, keys []db.ProjectAppKeysRow) contract.ProjectAppView {
+func projectAppView(q *Request, r db.ProjectAppGetRow, keys []db.ProjectAppKeysRow) (contract.ProjectAppView, error) {
 	p := projectAppPayloadOf(r.Payload)
 	v := contract.ProjectAppView{Id: r.ID, ProjectId: r.ProjectID, Name: r.Name, State: contract.ProjectAppState(r.State), Pipelines: p.Pipelines,
-		CallbackOrigins: p.CallbackOrigins, Limits: p.Limits, RequestId: r.RequestID, AskedBy: r.AskedBy, ApprovedBy: r.ApprovedBy, QuestionId: r.QuestionID,
+		CallbackOrigins: p.CallbackOrigins, Limits: p.Limits, RequestId: r.RequestID, AskedBy: r.AskedBy, ApprovedBy: optStr(deref(r.ApprovedBy)), QuestionId: r.QuestionID,
 		Reason: p.Reason, Keys: []contract.ProjectAppKeyView{}, CreatedAt: r.CreatedAt.UnixMilli(), LastUsedAt: appMs(r.LastUsedAt)}
 	for _, k := range keys {
 		if k.AppID == r.ID {
@@ -106,7 +106,8 @@ func projectAppView(r db.ProjectAppGetRow, keys []db.ProjectAppKeysRow) contract
 				TakenAt: appMs(k.TakenAt), RetiredAt: appMs(k.RetiredAt)})
 		}
 	}
-	return v
+	err := signText(q, &v.AskedBy, v.ApprovedBy)
+	return v, err
 }
 
 // projectAppRead: one app with its keys, 404 when the caller cannot see it.
@@ -119,8 +120,11 @@ func projectAppRead(q *Request, id string) (contract.ProjectAppView, error) {
 		return contract.ProjectAppView{}, err
 	}
 	keys, err := q.db().ProjectAppKeys(q.ctx(), []string{id})
+	if err != nil {
+		return contract.ProjectAppView{}, err
+	}
 	// A write's reply leaves use30d out: project_apps, which the change stream rereads, answers it.
-	return projectAppView(db.ProjectAppGetRow(r), keys), err
+	return projectAppView(q, db.ProjectAppGetRow(r), keys)
 }
 
 // appUseDays: the window of an app's and a pipeline's use (fleet-project-apps.md, Screens).
@@ -159,7 +163,10 @@ func projectApps(q *Request, r *contract.ProjectAppsRequest) (contract.ProjectAp
 	use, err := projectAppUse(q, ids)
 	out := contract.ProjectAppsReply{Apps: []contract.ProjectAppView{}}
 	for _, a := range rs {
-		v := projectAppView(db.ProjectAppGetRow(a), keys)
+		v, err := projectAppView(q, db.ProjectAppGetRow(a), keys)
+		if err != nil {
+			return out, err
+		}
 		u, ok := use[a.ID]
 		if !ok {
 			u = contract.ProjectAppUse{Cost: []contract.CostFigure{}}

@@ -817,12 +817,16 @@ func (ctx forgeContext) gitApart() (_ forgeContext, done func(), _ error) {
 	if err != nil {
 		return ctx, nil, errors.New("the Git folder of the checkout is unknown")
 	}
-	data := "" // the publishing server of a run does not get FLEET_DATA_DIR; the journal is in the data folder
-	if ctx.Journal != "" {
-		data = filepath.Dir(ctx.Journal)
+	ctx.Workdir, err = publishingTempDir(ctx.Journal)
+	if err != nil {
+		return ctx, nil, err
 	}
-	ctx.Workdir, err = gitFolderApart(data, folder)
-	return ctx, func() { _ = removeTree(ctx.Workdir) }, err
+	done = func() { _ = removeTree(ctx.Workdir) }
+	if err := gitFolderApart(ctx.Workdir, folder); err != nil {
+		done()
+		return ctx, nil, err
+	}
+	return ctx, done, nil
 }
 
 // pushArgs pushes the commit pushSource. A bare SHA could match a local ref of that name first; "^{commit}" is never a

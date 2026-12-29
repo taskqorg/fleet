@@ -1860,10 +1860,11 @@ type ReconcileReply = map[string]json.RawMessage
 
 type ReconcileRequest = map[string]json.RawMessage
 
-// Revision: mirrorCommit: stage 2 only.
+// Revision: by: the signature of the actor, in definition_history. mirrorCommit: stage 2 only.
 type Revision struct {
 	Actor        Actor          `json:"actor"`
 	At           string         `json:"at"`
+	By           *string        `json:"by,omitempty"`
 	ContentSha   string         `json:"contentSha"`
 	Message      string         `json:"message"`
 	MirrorCommit *string        `json:"mirrorCommit,omitempty"`
