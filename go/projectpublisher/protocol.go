@@ -33,6 +33,7 @@ const (
 	SourceCapability    = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
 	PackReuseCapability = "publishing-app-pack-reuse-v1:github:github.com:taskqorg/fleet"
 	RepublishDraft      = "republish_draft"
+	EditBody            = "edit_body"
 	FenceRecovery       = "fence_recovery"
 	FenceTaskPushes     = "fence_task_pushes"
 	ResolveMergeTarget  = "resolve_merge_target"
@@ -93,6 +94,15 @@ func Required(ref contract.RepoRef) bool {
 	return ref.Provider == "github" && ref.Host == Host && strings.EqualFold(ref.Slug, Repo)
 }
 
+// ReplacePassage changes one passage of a live description. Everything outside it stays as somebody else wrote it.
+func ReplacePassage(body, old, text string) (string, error) {
+	i := strings.Index(body, old)
+	if old == "" || i < 0 || i != strings.LastIndex(body, old) {
+		return "", errors.New("the passage to replace is not in the live description exactly once; nothing was changed")
+	}
+	return body[:i] + text + body[i+len(old):], nil
+}
+
 // PushAction identifies operations that redeem a ticket with a Git object pack.
 func PushAction(action string) bool {
 	return action == "publish_draft" || action == RepublishDraft
@@ -141,6 +151,7 @@ type Operation struct {
 	Head                 string
 	Title                string
 	Body                 string
+	Replaces             string `json:",omitempty"`
 	Lease                string
 	MergeMethod          string
 	Description          string

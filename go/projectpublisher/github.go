@@ -490,6 +490,11 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 			err = g.graph(ctx, `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}`, map[string]any{"id": pr.ID}, nil)
 		}
 		out["requested"], out["alreadyReady"], out["isDraft"] = true, !s.IsDraft, false
+	case EditBody:
+		if pr.User.Login != Actor || pr.Body == nil || s.autoMerge() || s.MergeQueueEntry != nil {
+			return nil, errors.New("only a description that Fleet wrote can be changed, before its merge is requested; nothing was changed")
+		}
+		return out, g.editBody(ctx, op, pr)
 	case "request_merge":
 		if s.IsDraft {
 			return nil, errors.New("pull request is still a draft")
@@ -505,6 +510,22 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		out["alreadyInactive"], out["cancelled"], out["autoMergeEnabled"] = !active, active, false
 	}
 	return out, err
+}
+
+// editBody: GitHub cannot make the write conditional on the text that was read, so the write follows the read at once
+// and the readback proves it. GitHub keeps every earlier text in the history of the description.
+func (g github) editBody(ctx context.Context, op Operation, pr pull) error {
+	body, err := ReplacePassage(*pr.Body, op.Replaces, op.Body)
+	if err != nil {
+		return err
+	}
+	err = g.rest(ctx, http.MethodPatch, repoPath+"/pulls/"+strconv.FormatInt(pr.Number, 10), map[string]any{"body": body}, nil)
+	op.Number = pr.Number
+	after, readErr := g.lookup(ctx, op, "open")
+	if readErr != nil || after.Body == nil || *after.Body != body {
+		return errors.Join(errors.New("the changed description is unconfirmed; read the request before another change"), err, readErr)
+	}
+	return nil
 }
 
 func (g github) review(ctx context.Context, op Operation, out map[string]any) error {

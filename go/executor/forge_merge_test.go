@@ -140,4 +140,28 @@ esac
 			}
 		}
 	}
+	// One passage of a live description changes; a person's note beside it stays, and a second try writes nothing.
+	dir := t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(dir, "glab"), []byte(`#!/bin/sh
+for last; do :; done
+case "$*" in
+  *"/labels?"*) echo '[]'; exit ;;
+  *"/merge_requests/7 --method PUT -f description="*) echo "${last#description=}" > '`+dir+`/text' ;;
+esac
+echo '{"iid":7,"source_branch":"fleet/invented","target_branch":"main","sha":"`+head+`","state":"opened","description":"'"$(cat '`+dir+`/text')"'"}'
+`), 0o700))
+	write(t, filepath.Join(dir, "text"), "an old claim, a human note")
+	write(t, filepath.Join(dir, "glab-cli", "config.yml"), "hosts: {}\n")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for _, want := range []string{"", "exactly once"} {
+		_, err := publishingCall("publish_draft", M{"title": "unused", "body": "the measured result", "replaces": "an old claim"},
+			forgeContext{Provider: "gitlab", Host: "gitlab.example.test", Repo: "invented/project", Number: 7,
+				Remote: "https://gitlab.example.test/invented/project.git", Repositories: "gitlab.example.test/invented/project",
+				CredentialHome: dir, Store: dir, GlabStore: filepath.Join(dir, "glab-cli"), Workdir: dir, Branch: "fleet/invented", Base: "main",
+				MergeMethod: "squash", SkipWorktreeHead: true})
+		text, _ := os.ReadFile(filepath.Join(dir, "text"))
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) || string(text) != "the measured result, a human note\n" {
+			t.Errorf("a corrected description: %v, want %q; it reads %q", err, want, text)
+		}
+	}
 }

@@ -92,7 +92,8 @@
         "mergeMethod": {"type":"string"},
         "artifactId": {"type":"string"},
         "packArtifactId": {"type":"string"},
-        "description": {"type":"string"}
+        "description": {"type":"string"},
+        "replaces": {"type":"string"}
       }
     },
     "PublishingAppReply": {

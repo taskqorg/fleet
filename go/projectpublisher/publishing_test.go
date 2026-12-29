@@ -119,6 +119,7 @@ func leaseAndMergeHead(t *testing.T) {
 	repository := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
 	const bodyMarkdown = "Owner selection (invented)\r\n\r\nPrior comparison and a human edit.\n"
 	author, headRepo, draft, queueEntry := Actor, repository, true, "null"
+	live, edits := bodyMarkdown, 0
 	now := time.Now()
 	g := github{token: token{value: "invented", verified: now, expires: now.Add(time.Hour)}}
 	g.installation = &installation{cached: g.token, do: func(r *http.Request) (*http.Response, error) {
@@ -126,10 +127,16 @@ func leaseAndMergeHead(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + repoPath + "/pulls/42", "GET " + repoPath + "/pulls":
 			body = fmt.Sprintf(`{"node_id":"PR_fixture","number":42,"html_url":"https://github.com/%s/pull/42","body":%q,"draft":%t,"state":"open","user":{"login":%q},"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"ref":"main","repo":%s}}`,
-				Repo, bodyMarkdown, draft, author, head, branch, headRepo, repository)
+				Repo, live, draft, author, head, branch, headRepo, repository)
 			if r.URL.Path == repoPath+"/pulls" {
 				body = "[" + body + "]"
 			}
+		case "PATCH " + repoPath + "/pulls/42":
+			var sent struct{ Body string }
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Fatal(err)
+			}
+			live, edits, body = sent.Body, edits+1, "{}"
 		case "GET " + repoPath + "/git/ref/heads/" + branch:
 			body = fmt.Sprintf(`{"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"}}`, branch, head)
 		case "POST /graphql":
@@ -165,6 +172,23 @@ func leaseAndMergeHead(t *testing.T) {
 	read := Operation{Action: "status", Branch: branch, Base: "main", Head: after}
 	if out, err := g.publication(t.Context(), read); err != nil || out["draftBody"] != bodyMarkdown {
 		t.Fatalf("draft body readback lost the existing content: %v, %v", out, err)
+	}
+	// One passage of the live description changes and a person's text around it stays; a refusal writes nothing.
+	for _, c := range []struct{ old, author, entry, want string }{
+		{"Prior comparison", "invented-person", "null", "that Fleet wrote"},
+		{"Prior comparison", Actor, `{"id":"invented-queue","state":"QUEUED"}`, "before its merge is requested"},
+		{"an", Actor, "null", "exactly once"},
+		{"Prior comparison", Actor, "null", ""},
+		{"Prior comparison", Actor, "null", "exactly once"},
+	} {
+		author, queueEntry = c.author, c.entry
+		edit := Operation{Action: EditBody, Branch: branch, Base: "main", Head: after, Replaces: c.old, Body: "Corrected comparison"}
+		if _, err := g.publication(t.Context(), edit); (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("replacing %q: %v, want %q", c.old, err, c.want)
+		}
+	}
+	if live != strings.Replace(bodyMarkdown, "Prior", "Corrected", 1) || edits != 1 {
+		t.Errorf("after %d edits the description is %q", edits, live)
 	}
 	for _, c := range []struct {
 		head, author, entry string

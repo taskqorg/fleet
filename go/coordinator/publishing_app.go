@@ -320,6 +320,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	op := &g.op
 	op.Action, op.Base, op.Head = b.Action, "main", deref(b.ExpectedHeadSha)
 	op.Title, op.Body, op.Description, op.Lease = deref(b.Title), deref(b.Body), deref(b.Description), deref(b.Lease)
+	op.Replaces = deref(b.Replaces)
 	recovery := op.Action == projectpublisher.RepublishDraft
 	push := projectpublisher.PushAction(op.Action)
 	if recovery {
@@ -348,7 +349,8 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	switch contract.CommandKind(c.Kind) {
 	case contract.CommandKindStart, contract.CommandKindInput:
-		g.directMutation = op.Action != "status" && op.Action != "capabilities"
+		// A corrected description leaves its receipt only: an unsettled intent would hold the recovery of a lost run.
+		g.directMutation = op.Action != "status" && op.Action != "capabilities" && op.Action != projectpublisher.EditBody
 		e, err = getExecution(q, c.ExecutionID)
 		if err != nil {
 			return g, err
@@ -412,7 +414,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if projectID != "fleet" || settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Required(ref) {
 		return g, fail(403, "Project does not grant the repository publisher")
 	}
-	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", "request_merge", "cancel_merge_request", projectpublisher.ClosePR}, op.Action) ||
+	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", projectpublisher.EditBody, "request_merge", "cancel_merge_request", projectpublisher.ClosePR}, op.Action) ||
 		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 ||
 		(op.Lease != "" && !forgeSHAPattern.MatchString(op.Lease)) ||
 		((remotePush || relay) && (op.Head == "" || strings.TrimSpace(op.Title) == "")) {
