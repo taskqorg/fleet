@@ -919,7 +919,11 @@ export function History() {
       });
       close();
     },
-    around: at => changeAddress(params => aroundEvent(params, at)),
+    around: at => {
+      calendarScroll = undefined;
+      setTimeReset(n => n + 1);
+      changeAddress(params => aroundEvent(params, at));
+    },
   };
 
   const validSummary = () => {
