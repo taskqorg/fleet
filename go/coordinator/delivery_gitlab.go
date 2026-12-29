@@ -321,6 +321,20 @@ func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMerg
 	return applyGitLabInstallation(d, pr, pr.GitLab), nil
 }
 
+// shownDelivery is scopedRetainedDelivery for a view of the task. The observer reads no accepted task again, so a deploy
+// setting changed after the acceptance leaves the installation it was accepted on. An open task follows the setting.
+func shownDelivery(q *Request, t db.Task, row db.TaskDeliveryResult) (deliveryMergedPR, error) {
+	pr, err := scopedRetainedDelivery(q, row)
+	if err != nil || pr.Delivered || t.AcceptedAt == nil || !gitLabMerge(pr) {
+		return pr, err
+	}
+	recorded, err := retainedDelivery(row)
+	if err == nil && taskDeliveryInstalled(recorded) {
+		return recorded, nil
+	}
+	return pr, err
+}
+
 func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host, repo string,
 	linked, blockers []int64, merged []deliveryMergedPR, changes map[int64]deliveryRevision, observedHeads map[int64]linkedHead,
 	needProjectStatus bool,

@@ -4650,11 +4650,13 @@ func TestSQLRules(t *testing.T) {
 	t.Run("finished outside", func(t *testing.T) {
 		const project, host, repo, branch = "outside", "gitlab.ufobe.com", "gradus/cyprusbz", "fleet/outside"
 		const url = "https://" + host + "/" + repo + "/-/merge_requests/7"
-		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
-			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
-			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+		settings := doc{"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}
+		content := doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": settings}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": content}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
+		tasks := map[string]string{}
 		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
 		const retry, complete = "problem_recover retry", "problem_recover complete_with_gap"
 		at := func(minutes int) time.Time {
@@ -4789,6 +4791,25 @@ func TestSQLRules(t *testing.T) {
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
 			}
+			tasks[c.name] = task
+		}
+		// A deploy setting changed later: the accepted task keeps the installation it closed on, an open one needs new evidence.
+		shown := func(name string) string {
+			t.Helper()
+			_, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": tasks[name]}, e.ownerHeaders())
+			outcome, _ := reply["outcome"].(map[string]any)
+			return fmt.Sprintf("%v %v %v", outcome["state"], outcome["delivery"], outcome["proof"])
+		}
+		closed := shown("no evidence")
+		if open := shown("failed check"); !strings.HasPrefix(closed, "delivered installed ") || !strings.Contains(open, " installed ") {
+			t.Errorf("before the setting: closed %q, open %q", closed, open)
+		}
+		settings["delivery"] = doc{"gitlab": doc{"deployJobs": []string{"deploy"}, "healthUrl": "https://example.test/health"}}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": content}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		if after, open := shown("no evidence"), shown("failed check"); after != closed || !strings.Contains(open, " merged ") {
+			t.Errorf("after the setting: closed %q, want %q; open %q, want merged", after, closed, open)
 		}
 	})
 

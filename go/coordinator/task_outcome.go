@@ -144,7 +144,7 @@ func taskOutcomeInstallationWithPolicy(q *Request, t db.Task, retained db.TaskDe
 	if len(retained.Proof) == 0 {
 		return "not_delivered", deliveryMergedPR{}, time.Time{}, nil
 	}
-	pr, err := scopedRetainedDelivery(q, retained)
+	pr, err := shownDelivery(q, t, retained)
 	if err != nil {
 		return "", pr, time.Time{}, err
 	}
