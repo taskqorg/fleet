@@ -5457,9 +5457,9 @@ func TestSQLRules(t *testing.T) {
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
 					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
-					ok := 200
+					ok, mismatch := 200, 409
 					if human {
-						ok = 403
+						ok, mismatch = 403, 403
 					}
 					for _, r := range []struct {
 						name, agent, design, shot, departure, prepare string
@@ -5469,8 +5469,8 @@ func TestSQLRules(t *testing.T) {
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
 						{name: "the author", person: owner, agent: "execution:" + publisher, want: 403},
-						{name: "picture older than the installation", person: owner, shot: stale, want: min(ok+209, 409)},
-						{name: "another design", person: owner, design: "Q-FLT-0", want: min(ok+209, 409)},
+						{name: "picture older than the installation", person: owner, shot: stale, want: mismatch},
+						{name: "another design", person: owner, design: "Q-FLT-0", want: mismatch},
 						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
 						{name: "failed check", person: owner, prepare: `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
 							SELECT r.verification_key,r.task_id,r.project_id,x.id,now() FROM task_delivery_result r JOIN execution x ON x.task_id=r.task_id
