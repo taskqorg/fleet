@@ -205,11 +205,15 @@
   }
   /* Runner rows (pages/runners.md): in a narrow pane the facts wrap under the title with the time strip, time last (OR-23, OR-64). */
   .runner-rows { container-type: inline-size; }
-  @container (width < 40rem) {
-    .runner-rows > .vl-row.static { grid-template-columns: 1.25rem minmax(0, 1fr) auto; row-gap: var(--space-1); height: auto; min-height: var(--size-row); padding-block: var(--space-1); }
+  @container (width < 56rem) {
+    .runner-rows > .vl-row.static { grid-template-columns: 1.25rem minmax(var(--size-fill), 1fr) auto; row-gap: var(--space-1); height: auto; min-height: var(--size-row); padding-block: var(--space-1); }
     .runner-rows > .vl-row.static > .tt { grid-column: 2 / -1; }
     .runner-rows > .vl-row.static > :nth-child(3) { grid-column: 2; }
     .runner-rows > .vl-row.static > .rz { grid-column: 3; justify-self: end; }
+    .runner-rows .row-facts { flex-wrap: wrap; justify-content: flex-end; }
+  }
+  @container (width < 30rem) { /* a phone: the strip and the facts each take a line */
+    .runner-rows > .vl-row.static > :is(:nth-child(3), .rz) { grid-column: 2 / -1; }
   }
   .row-facts .row-now { font-family: var(--font-sans); max-inline-size: 25cqi; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @container (inline-size < 480px) { .row-facts .row-now { display: none; } }

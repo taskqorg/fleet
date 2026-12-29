@@ -88,6 +88,57 @@ func TestPinProposal(t *testing.T) {
 		}
 	}
 
+	// Where the CLI's write probe has had no result for a while, a trial goes on read-only, and only after a trial with
+	// write access on another host of its platform.
+	now := time.Now()
+	for name, c := range map[string]struct {
+		state  contract.ReadinessProbeState
+		detail string
+		ago    time.Duration
+		caps   []string
+		reads  bool
+	}{
+		"no result, still measuring":     {contract.ReadinessProbeStateNotMeasured, "no answer", time.Hour, nil, true},
+		"no result after half an hour":   {contract.ReadinessProbeStateUnknown, "no answer", time.Hour, nil, true},
+		"a probe that a restart began":   {contract.ReadinessProbeStateNotMeasured, "", time.Minute, nil, false},
+		"a failed probe":                 {contract.ReadinessProbeStateFailed, "no write", time.Hour, nil, false},
+		"a used-up quota":                {contract.ReadinessProbeStateUnknown, contract.AntigravityQuotaStop, time.Hour, nil, false},
+		"a host where writing runs work": {contract.ReadinessProbeStatePassed, "", time.Hour, []string{string(contract.CapabilityAntigravitySandboxWriteV1)}, false},
+	} {
+		o := hostSeen{Capabilities: c.caps, AntigravitySandboxProbeCurrent: true,
+			AntigravitySandboxProbe: &contract.AntigravitySandboxProbe{State: &c.state, Detail: &c.detail, Since: ptr(now.Add(-c.ago).UnixMilli())}}
+		if got := pinsOnlyReads(o, "antigravity", now); got != c.reads || pinsOnlyReads(o, "codex", now) {
+			t.Errorf("%s: read-only %v, want %v, and never for codex", name, got, c.reads)
+		}
+	}
+	of := func(id, state, asset, access string) *labRun {
+		r := run(id, state)
+		r.run = &runRecord{Overrides: pipelineOverrides{Candidate: json.RawMessage(asset), Model: json.RawMessage(`"m"`), Access: access}}
+		return r
+	}
+	waits := of("h1", "failed", "linux", "")
+	for _, c := range []struct {
+		other  *labRun
+		proven bool
+	}{
+		{of("h2", "succeeded", "linux", ""), true},
+		{of("h2", "running", "linux", ""), false},
+		{of("h2", "succeeded", "darwin", ""), false},
+		{of("h2", "succeeded", "linux", "read"), false},
+	} {
+		if got := pinsWriteProven(waits, map[string]*labRun{"h1": waits, "h2": c.other}); got != c.proven {
+			t.Errorf("beside %s %+v: writing proven %v, want %v", c.other.State, c.other.run.Overrides, got, c.proven)
+		}
+	}
+	reads := of("h1", "succeeded", "linux", "read")
+	if st := pinsTrialOutcome([]string{"h1"}, []*labRun{reads}, []labScore{score("h1", "true")}); !st.Passed || len(st.ReadOnly) != 1 {
+		t.Errorf("a read-only trial is not named: %+v", st)
+	}
+	var o pipelineOverrides
+	if err := json.Unmarshal(jsonBytes(pinsReadOnly(&labVariant{Overrides: map[string]string{"host": "h1"}}).Overrides), &o); err != nil || o.Access != "read" || o.host() != "h1" || o.Prompt == nil {
+		t.Errorf("a read-only variant: %+v, %v", o, err)
+	}
+
 	// Only what a trial proves refuses its CLI; an unknown text never does (#2627, first review).
 	const staging = "preparation failed: executor error before the harness started: harness candidate codex 1.2.3: "
 	for _, c := range []struct {

@@ -46,8 +46,9 @@ function type(s, at) {
 }
 
 // changes: the change kinds ("<kind>" or "<kind>:<id prefix>") that can alter a read's reply; the coordinator sends the
-// operations they touch with every change (Change.touches), so each must be a ChangeKind.
-const changeKinds = new Set(JSON.parse(readFileSync(new URL('ops.schema.json', dir), 'utf8')).$defs.ChangeKind.enum);
+// operations they touch with every change (Change.touches), so each must be a ChangeKind or a narrower kind of a run
+// (runTouches in go/coordinator/stream.go).
+const changeKinds = new Set(JSON.parse(readFileSync(new URL('ops.schema.json', dir), 'utf8')).$defs.ChangeKind.enum).add('execution.bot').add('execution.state');
 for (const f of readdirSync(dir).filter((f) => /^ops-.*\.schema\.json$/.test(f)))
   for (const [n, o] of Object.entries(JSON.parse(readFileSync(new URL(f, dir), 'utf8')).operations ?? {}))
     for (const c of o.changes ?? []) if (!changeKinds.has(c.split(':')[0])) throw Error(`${f}: operation ${n} changes ${c}: not a ChangeKind`);

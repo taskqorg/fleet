@@ -116,7 +116,9 @@ func (e *executor) sweepWorktreeRegistrations(sessionRoots []string, repos []kno
 				continue
 			}
 			e.cleanupMu.Lock()
-			kept := e.sessionCleanupBlock(session) != "" || releaseMissingWorktree(common, admin, work, session) != nil
+			// A marker's snapshot holds the work, and the next launch drops the registration: a release would move the ref.
+			marker, markerErr := readDehydratedWorktree(filepath.Dir(work))
+			kept := marker != nil || markerErr != nil || e.sessionCleanupBlock(session) != "" || releaseMissingWorktree(common, admin, work, session) != nil
 			e.cleanupMu.Unlock()
 			if kept {
 				ledger.registrationsKept++
