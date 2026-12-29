@@ -234,6 +234,7 @@ type leaderboardAcc struct {
 	failedTrials       int64
 	durationsMs        []float64
 	tokensTotal        int64
+	paidTokens         int64 // of tool calls
 	cost            *contract.SpendMoney
 	costPriced         int
 	costUnpriced       int
@@ -711,11 +712,9 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 		model, profile := labTrialModelAndProfile(leavesByTrial[tr.ID], variant)
 
 		ts := spendByTrial[tr.ID]
-		var trialTokens int64
+		var trialTokens, trialPaid int64
 		if ts != nil {
-			if trialTokens = ts.tokensTotal; trialTokens == 0 {
-				trialTokens = ts.paidTokens // a trial of paid calls only; the two kinds are never added
-			}
+			trialTokens, trialPaid = ts.tokensTotal, ts.paidTokens
 		}
 		trialDur, hasDur := labTrialDurationMs(tr)
 
@@ -788,6 +787,7 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 				acc.durationsMs = append(acc.durationsMs, trialDur)
 			}
 			acc.tokensTotal += trialTokens
+			acc.paidTokens += trialPaid
 			if ts != nil {
 				acc.cost = addSpend(acc.cost, ts.cost)
 				acc.costPriced += ts.costPriced
@@ -835,6 +835,9 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 		if acc.costPriced > 0 && acc.costUnpriced == 0 {
 			costPtr = acc.cost
 			costBasis = string(weakestBasis(acc.costBases...))
+		}
+		if acc.tokensTotal == 0 { // paid calls only; the two kinds are never added
+			acc.tokensTotal = acc.paidTokens
 		}
 		out.Entries = append(out.Entries, contract.LabLeaderboardEntry{
 			UseCaseId:          acc.key.useCaseID,
