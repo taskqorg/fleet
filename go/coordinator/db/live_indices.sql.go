@@ -917,7 +917,8 @@ WITH relevant AS MATERIALIZED (
            (CASE WHEN sp.cost_currency = 'USD' AND NOT sp.stale AND sp.payload IS NULL THEN sp.cost_value END) AS usd,
            coalesce(sp.cost_basis <> 'subscription', false) AS billed,
            (sp.cost_unpriced = 0 AND NOT sp.stale AND sp.payload IS NULL AND sp.cost_currency = 'USD'
-             AND sp.cost_value IS NOT NULL) AS priced
+             AND sp.cost_value IS NOT NULL) AS priced,
+           s.payload AS session_payload
     FROM execution e
     LEFT JOIN session s ON s.id=e.session_id
       AND ($1::text[] IS NULL OR coalesce(s.project_id, '-') = ANY($1::text[]))
@@ -938,7 +939,7 @@ WITH relevant AS MATERIALIZED (
       AND ($2::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($2::text[])))
       AND ($6::text[] IS NULL OR coalesce(s.task_id,e.task_id) = ANY($6::text[]))
 ), rated AS MATERIALIZED (
-    SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.billed, e.priced, site.landed AS site_at, site.timing_complete, coalesce(t.accepted_at, t.state_at) AS done_at,
+    SELECT e.id, e.started_at, e.ended_at, e.observation, e.state, e.project_id, e.task_id, e.usd, e.billed, e.priced, e.session_payload, site.landed AS site_at, site.timing_complete, coalesce(t.accepted_at, t.state_at) AS done_at,
            t.state = 'completed' AS completed, CASE
         WHEN e.observation IS DISTINCT FROM 'confirmed' THEN 'unattributed'
         WHEN e.state IN ('failed','cancelled')
@@ -985,8 +986,10 @@ WITH relevant AS MATERIALIZED (
 ), buckets AS (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
-           r.category = 'unattributed' AND r.completed AND r.timing_complete
-             AND r.ended_at > r.site_at AND least(r.started_at, r.ended_at) <= r.done_at AS post_site,
+           r.category = 'unattributed' AND r.completed AND CASE WHEN r.started_at > r.done_at
+             THEN coalesce(r.session_payload->>'access' = 'read' AND r.session_payload->>'branch' = 'false'
+               AND r.session_payload->>'siteTargetId' <> '', false)
+             ELSE r.timing_complete AND r.ended_at > r.site_at AND least(r.started_at, r.ended_at) <= r.done_at END AS post_site,
            r.billed,
            r.priced IS NOT TRUE AS incomplete_pricing,
            (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
