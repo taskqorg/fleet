@@ -95,7 +95,11 @@ func Required(ref contract.RepoRef) bool {
 }
 
 // ReplacePassage changes one passage of a live description. Everything outside it stays as somebody else wrote it.
+// A repeated request finds its text in place and the old passage gone, or only inside that text: the body stays.
 func ReplacePassage(body, old, text string) (string, error) {
+	if old != "" && text != "" && strings.Contains(body, text) && !strings.Contains(strings.ReplaceAll(body, text, "\x00"), old) {
+		return body, nil
+	}
 	i := strings.Index(body, old)
 	if old == "" || i < 0 || i != strings.LastIndex(body, old) {
 		return "", errors.New("the passage to replace is not in the live description exactly once; nothing was changed")

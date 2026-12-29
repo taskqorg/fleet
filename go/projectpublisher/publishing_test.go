@@ -179,7 +179,8 @@ func leaseAndMergeHead(t *testing.T) {
 		{"Prior comparison", Actor, `{"id":"invented-queue","state":"QUEUED"}`, "before its merge is requested"},
 		{"an", Actor, "null", "exactly once"},
 		{"Prior comparison", Actor, "null", ""},
-		{"Prior comparison", Actor, "null", "exactly once"},
+		{"Prior comparison", Actor, "null", ""}, // the same request again, after a lost answer: no second write
+		{"comparison", Actor, "null", ""},       // the old passage is only inside the new text
 	} {
 		author, queueEntry = c.author, c.entry
 		edit := Operation{Action: EditBody, Branch: branch, Base: "main", Head: after, Replaces: c.old, Body: "Corrected comparison"}
