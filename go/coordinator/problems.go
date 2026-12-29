@@ -645,6 +645,15 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			if err != nil {
 				return err
 			}
+			if int(h.Misses) >= problemCleanRuns {
+				if failed, err := q.db().ProblemRepairFailed(q.ctx(), h.ID); err == nil {
+					if err := problemHistory(q, failed.Seq, failed.ProjectID, "phase", "watching", "new", "The reading is back after the repair ended"); err != nil {
+						return err
+					}
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey, Severity: ptr(p.severity()),
 				DataOnlyWhenSnoozed: !p.RefreshData,
@@ -2376,6 +2385,8 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			what = "problem back"
 		case "watch-expired":
 			what = "problem watch expired with new events"
+		case "repair-failed":
+			what = "the repair did not hold, its reading is back: problem"
 		case "snooze-expired":
 			what = "problem snooze expired"
 		case "severity-regressed":
