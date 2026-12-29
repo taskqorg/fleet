@@ -68,13 +68,19 @@ func (q *Queries) AuditAnyMergeAdmission(ctx context.Context, arg AuditAnyMergeA
 
 const auditAppPackResult = `-- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = 'fleet'
-  AND value->>'commandId' = $1::text AND value->>'hostId' = 'pds18-native'
+WHERE target = $1::text AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = $2::text
+  AND value->>'commandId' = $3::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1
 `
 
-func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]byte, error) {
-	row := q.db.QueryRow(ctx, auditAppPackResult, commandID)
+type AuditAppPackResultParams struct {
+	Target    string
+	ProjectID string
+	CommandID string
+}
+
+func (q *Queries) AuditAppPackResult(ctx context.Context, arg AuditAppPackResultParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, auditAppPackResult, arg.Target, arg.ProjectID, arg.CommandID)
 	var value []byte
 	err := row.Scan(&value)
 	return value, err
@@ -169,26 +175,27 @@ const auditDraftHeadAuthorized = `-- name: AuditDraftHeadAuthorized :one
 SELECT (EXISTS (
  SELECT 1 FROM execution e
  JOIN audit_log a ON a.target = 'execution:' || e.id AND a.project_id = e.project_id
- WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
-   AND a.field = 'publishing_intent' AND a.value->>'branch' = $2::text
-   AND a.value->>'head' = $3::text AND a.value->>'action' IN ('publish_draft','republish_draft')
-   AND (a.value->>'number' = $4::text OR a.value->>'action' = 'publish_draft' AND a.value->>'number' IS NULL)
+ WHERE e.task_id = $1::text AND e.project_id = $2::text AND e.kind = 'agent_run'
+   AND a.field = 'publishing_intent' AND a.value->>'branch' = $3::text
+   AND a.value->>'head' = $4::text AND a.value->>'action' IN ('publish_draft','republish_draft')
+   AND (a.value->>'number' = $5::text OR a.value->>'action' = 'publish_draft' AND a.value->>'number' IS NULL)
 ) OR EXISTS (
  SELECT 1 FROM execution e
  JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = e.id
- WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+ WHERE e.task_id = $1::text AND e.project_id = $2::text AND e.kind = 'agent_run'
    AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
    AND c.payload->'payload'->>'action' = 'publish_draft'
-   AND c.payload->'payload'->>'branch' = $2::text
-   AND c.payload->'payload'->>'expectedHeadSha' = $3::text
+   AND c.payload->'payload'->>'branch' = $3::text
+   AND c.payload->'payload'->>'expectedHeadSha' = $4::text
 ))::boolean
 `
 
 type AuditDraftHeadAuthorizedParams struct {
-	TaskID  string
-	Branch  string
-	HeadSha string
-	Number  string
+	TaskID    string
+	ProjectID string
+	Branch    string
+	HeadSha   string
+	Number    string
 }
 
 // Fleet itself authorized a push of exactly this head to this task's branch and PR, so a lost
@@ -199,6 +206,7 @@ type AuditDraftHeadAuthorizedParams struct {
 func (q *Queries) AuditDraftHeadAuthorized(ctx context.Context, arg AuditDraftHeadAuthorizedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, auditDraftHeadAuthorized,
 		arg.TaskID,
+		arg.ProjectID,
 		arg.Branch,
 		arg.HeadSha,
 		arg.Number,
@@ -248,16 +256,16 @@ const auditFleetRepublishOwned = `-- name: AuditFleetRepublishOwned :one
 WITH branch_numbers AS (
  SELECT DISTINCT m.value->>'number' AS number
  FROM audit_log m
- WHERE m.target = 'publishing:taskqorg/fleet' AND m.project_id = 'fleet'
+ WHERE m.target = $1::text AND m.project_id = $2::text
    AND m.field IN ('publish_draft', 'republish_draft', 'status') AND m.value->>'error' IS NULL
-   AND m.value->>'branch' = $2::text AND (m.value->>'number') ~ '^[1-9][0-9]*$'
+   AND m.value->>'branch' = $4::text AND (m.value->>'number') ~ '^[1-9][0-9]*$'
 ), branch_pr AS (
  SELECT n.number, latest.state
  FROM branch_numbers n
  CROSS JOIN LATERAL (
   SELECT upper(s.value->>'state') AS state
   FROM audit_log s
-  WHERE s.project_id = 'fleet' AND s.publishing_target = 'publishing:taskqorg/fleet' AND s.publishing_number = n.number
+  WHERE s.project_id = $2::text AND s.publishing_target = lower($1::text) AND s.publishing_number = n.number
     AND s.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'close_pr')
     AND coalesce(s.value->>'error', '') = '' AND coalesce(s.value->>'state', '') <> ''
   ORDER BY s.seq DESC
@@ -267,29 +275,31 @@ WITH branch_numbers AS (
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
- WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
+ WHERE a.target = $1::text AND a.project_id = $2::text
    AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
-   AND (a.field = 'publish_draft' OR $1::boolean AND $2::text LIKE 'fleet/%' AND EXISTS (
+   AND (a.field = 'publish_draft' OR $3::boolean AND $4::text LIKE 'fleet/%' AND EXISTS (
      SELECT 1 FROM execution pe
-     WHERE pe.task_id = $3::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
+     WHERE pe.task_id = $5::text AND pe.project_id = $2::text AND pe.kind = 'agent_run'
        AND (EXISTS (
          SELECT 1 FROM audit_log i WHERE i.target = 'execution:' || pe.id AND i.project_id = pe.project_id
-           AND i.field = 'publishing_intent' AND i.value->>'branch' = $2::text
+           AND i.field = 'publishing_intent' AND i.value->>'branch' = $4::text
            AND i.value->>'action' IN ('publish_draft','republish_draft'))
        OR EXISTS (
          SELECT 1 FROM command c WHERE c.payload->'payload'->>'sourceExecutionId' = pe.id
            AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
            AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft')
-           AND c.payload->'payload'->>'branch' = $2::text))))
-   AND $4::text = (SELECT number FROM branch_pr WHERE state = 'OPEN' ORDER BY number::bigint LIMIT 1)
+           AND c.payload->'payload'->>'branch' = $4::text))))
+   AND $6::text = (SELECT number FROM branch_pr WHERE state = 'OPEN' ORDER BY number::bigint LIMIT 1)
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
-   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $4::text
-   AND a.value->>'branch' = $2::text
-   AND e.project_id = 'fleet' AND e.task_id = $3::text
+   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $6::text
+   AND a.value->>'branch' = $4::text
+   AND e.project_id = $2::text AND e.task_id = $5::text
 )
 `
 
 type AuditFleetRepublishOwnedParams struct {
+	Target      string
+	ProjectID   string
 	StatusProof bool
 	Branch      string
 	TaskID      string
@@ -309,6 +319,8 @@ type AuditFleetRepublishOwnedParams struct {
 // same fields as the delivery history), whether or not that record names the branch.
 func (q *Queries) AuditFleetRepublishOwned(ctx context.Context, arg AuditFleetRepublishOwnedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, auditFleetRepublishOwned,
+		arg.Target,
+		arg.ProjectID,
 		arg.StatusProof,
 		arg.Branch,
 		arg.TaskID,
