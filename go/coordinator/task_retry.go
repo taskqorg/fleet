@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var errFailedTaskInstalled = fail(409, "The task has a retained installation: use the installed-delivery recovery control")
+
 // taskRetry reopens a failed task in place and admits one new run through the normal queue
 // (docs/contracts/task-lifecycle.md, Task retry). a new session always; avoidHost rides on that run's start request only.
 func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, error) {
@@ -60,7 +62,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil {
 		return none, err
 	} else if installed {
-		return none, fail(409, "The task has a retained installation: use the installed-delivery recovery control")
+		return none, errFailedTaskInstalled
 	}
 	host := strings.TrimSpace(deref(r.AvoidHost))
 	if bodyKeys(q)["avoidHost"] { // present, even as null or empty: it must name a registered host
