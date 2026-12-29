@@ -48,6 +48,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	} else if r.SourceTaskId != nil || r.PrUrl != nil {
 		return out, fail(400, "sourceTaskId and prUrl apply only to supersede")
 	}
+	if len(r.NotOccurred) > 0 && action != "complete_with_gap" {
+		return out, fail(400, "notOccurred applies only to complete_with_gap")
+	}
 	if err := kitLock(q, DISPATCH); err != nil {
 		return out, err
 	}
@@ -163,6 +166,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, recordRefusal(err)
 	}
 	var authorityDecision, auditNote string
+	var waits bool // the task stays open, and its Problem comes back at the next look
 	if authorityRef != "" {
 		// A system Problem can be linked to this work even when the operator
 		// cannot read system questions. Resolve only the caller's nominated decision.
@@ -215,6 +219,14 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "complete_with_gap":
 		var plan deliveredGap
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
+		if err == nil && (unseenGap(plan.gap) || plan.kind == gapRequiredOriginal) { // the check's report can lie behind the missing original
+			plan.events, waits, err = unseenEvents(q, t, &contract.TaskSettleResultRequest{NotOccurred: r.NotOccurred}, plan.gap)
+		} else if err == nil && len(r.NotOccurred) > 0 {
+			err = fail(409, "notOccurred belongs to a check that reported missing_fixture or expired_observation_window")
+		}
+		if err != nil || waits {
+			break
+		}
 		for _, read := range reads {
 			if err == nil && read.pr.URL == plan.delivery.URL {
 				err = retainClosedProof(q, t, read) // not earlier: its wake would refuse the control above
@@ -251,11 +263,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason, Note: auditNote}); err != nil {
 		return out, err
 	}
-	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
-		return out, err
-	}
-	if err := problemClose(q, p.Cause); err != nil {
-		return out, err
+	if !waits {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
+			return out, err
+		}
+		if err := problemClose(q, p.Cause); err != nil {
+			return out, err
+		}
 	}
 	p, err = q.db().ProblemGet(q.ctx(), p.ID)
 	if err == nil {

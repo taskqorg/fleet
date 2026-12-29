@@ -506,7 +506,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		}
 		return taskDetail(q, t.ID)
 	}
-	events, waits, err := unseenEvents(q, t, r)
+	events, waits, err := unseenEvents(q, t, r, "")
 	if err != nil || waits { // without a rule to watch it the task stays open
 		if err != nil {
 			return empty, err
