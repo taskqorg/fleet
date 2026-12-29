@@ -134,7 +134,7 @@ func balanceSharesProvenance(q *Request, out *contract.BalanceStageOne, current 
 	if expiry.Until != nil {
 		out.WeightsRestores, _ = jsonAs[*contract.BalanceWeights](expiry.Fallback)
 	}
-	return nil
+	return signText(q, change.SetBy)
 }
 
 const (

@@ -15,7 +15,7 @@ ORDER BY target, field, seq DESC;
 
 -- name: BalanceWeightsChange :one
 -- The installation's latest shares change: who set it, when, until when and what it restores.
-SELECT value, coalesce(on_behalf_of, actor)::text AS set_by, at, payload
+SELECT value, actor::text AS set_by, at, payload
 FROM audit_log WHERE target = 'installation:balancing' AND field = 'weights' ORDER BY seq DESC LIMIT 1;
 
 -- name: BalanceRecentPicks :many

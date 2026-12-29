@@ -680,7 +680,7 @@ func readTriggerRevision(q *Request, current db.Trigger, revision int64) (contra
 	if err != nil {
 		return out, err
 	}
-	out.Provenance = revisionProvenanceOf(row.Provenance)
+	out.Provenance = revisionProvenanceOf(q, row.Provenance)
 	err = json.Unmarshal(row.Settings, &out.Settings)
 	return out, err
 }
