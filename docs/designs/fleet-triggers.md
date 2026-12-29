@@ -109,7 +109,13 @@ Owner decision, 2026-12-29 (YouTrack FLT-143; the agreement round and its approv
 
 `schedule_view` is its one read, the same for the page and for agents. A row has `id`, `group` (`next` one-time by date, `repeating`, `change`, `notify`, `outside`), `name`, `does` (what happens when it is due), `when` (the schedule in words), `state` (`ok`, `late`, `failed`, `paused`, `unknown`) with `evidence`, `nextAt`, `lastAt`, `setBy` as a signature, `projectId` and an open Problem's code. A row that a trigger operation can change carries `triggerId`, `revision` and `canChange`; any other row is read only. `projectId` in the request keeps one project's rows. `passes` counts the coordinator's own passes (`every` in `background.go`), which are loops of the program and are not listed.
 
-Built so far: the rows of triggers, from the read and the monitor states of `trigger_overview` (`overdue` reads `late`, `runaway` reads `failed`), so the caller's project access decides what is listed. Not built: rows for dates on other records, Fleet's own daily jobs, host timers and scheduled workflows; a trigger that fires once at a time; the action that creates a task; the page.
+Built so far:
+
+- The rows of triggers, from the read and the monitor states of `trigger_overview` (`overdue` reads `late`, `runaway` reads `failed`), so the caller's project access decides what is listed.
+- The dates that other records carry, group `next`, read by one query (`ScheduleDates`) under each table's row security: a task's start time, the end of a Problem's snooze (its code, never its words), the end day of an active connection key and the end of a balancing setting. These rows are read only: the record itself is changed where it lives.
+- The outside-agent hub offers `schedule_view` with one `projectId`, as its other summary reads. Rows without a project are Fleet's own and show to a person with full access under project `fleet`.
+
+Not built: rows for Fleet's own daily jobs, host timers and scheduled workflows; a trigger that fires once at a time; the action that creates a task; the page.
 
 ## Nightly check
 

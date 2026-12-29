@@ -21,12 +21,17 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 	if err != nil {
 		return out, err
 	}
+	// One project's rows on request; an outside agent with full access reads Fleet's own, which have no project, under fleet.
+	listed := func(project string) bool {
+		want := deref(r.ProjectId)
+		return want == "" || project == want || project == "" && q.hubFleetOwn
+	}
 	now := time.Now()
 	coverage := q.app.observedTriggers(now)
 	var setters []*string
 	for _, tr := range triggers {
 		t := tr.Trigger
-		if want := deref(r.ProjectId); want != "" && deref(t.ProjectID) != want {
+		if !listed(deref(t.ProjectID)) {
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)
@@ -62,6 +67,28 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		}
 		if row.CanChange, err = triggerCanEnable(q, t); err != nil {
 			return out, err
+		}
+		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
+	}
+	dates, err := q.db().ScheduleDates(q.ctx())
+	if err != nil {
+		return out, err
+	}
+	for _, d := range dates {
+		if !listed(d.ProjectID) {
+			continue
+		}
+		row := contract.ScheduleRow{Id: d.Kind + ":" + d.ID, Group: contract.ScheduleGroupNext, When: "Once", State: contract.ScheduleStateOk,
+			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt), SetBy: optStr(d.SetBy)}
+		switch d.Kind {
+		case "task":
+			row.Name, row.Does = d.Title, "Starts task "+d.Code
+		case "problem":
+			row.Name, row.Does = d.Code+" returns to its owner", "The Problem's snooze ends"
+		case "key":
+			row.Name, row.Does = "Key of connection "+d.Title+" ends", "Fleet opens a Problem 30 days before"
+		case "balance":
+			row.Name, row.Does = "Balancing setting "+d.Title+" ends", "The setting returns to its fallback value"
 		}
 		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
 	}
