@@ -10,8 +10,8 @@ const startOfMonth = (time: number, offset = 0) => {
   return new Date(d.getFullYear(), d.getMonth() + offset, 1).getTime();
 };
 const timeText = (t: number) => {
-  const ms = new Date(t).getMilliseconds();
-  return ms ? clock(t) + '.' + String(ms).padStart(3, '0') : clock(t).endsWith(':00') ? clock(t).slice(0, 5) : clock(t);
+  const time = clock(t);
+  return time.endsWith(':00') ? time.slice(0, 5) : time;
 };
 const endText = (t: number) => t === dayStart(t) ? '24:00' : timeText(t);
 const fullDays = (a: number, b: number): HistoryRange => ({
@@ -63,6 +63,10 @@ export function HistoryCalendar(p: {
     else if (valid()) p.preview(next.range);
   });
   const width = () => valid() ? historyWidth(range()) : historyWidth(base());
+  const displayWidth = () => {
+    const rounded = Math.round(width() / 1000) * 1000;
+    return rounded ? historyBucketSpan(rounded).replace(/(\d)([dhms])/g, '$1 $2 ').replace(' m ', ' min ').trim() : '<1 s';
+  };
   const dayRange = () => mode() === 'any' ? undefined :
     origin() !== undefined && hover() !== undefined ? fullDays(origin()!, hover()!) : valid() ? range() : base();
   const days = createMemo(() => {
@@ -147,7 +151,7 @@ export function HistoryCalendar(p: {
     </div>
     <div class="history-calendar-presets">
       <div class="history-calendar-span">
-        <strong>{mode() === 'any' ? 'Any time' : valid() ? historyBucketSpan(width()).replace(/(\d)([dhms])/g, '$1 $2') : '—'}</strong>
+        <strong>{mode() === 'any' ? 'Any time' : valid() ? displayWidth() : '—'}</strong>
         <Show when={mode() !== 'any'}><span><Icon name="chart-no-axes-column" /> {valid() ? historyBucketSpan(width() / historyBucketCount) : '—'} / bar</span></Show>
       </div>
       <div class="history-calendar-lengths" role="group" aria-label="Window length">

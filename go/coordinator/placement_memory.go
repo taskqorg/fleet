@@ -18,7 +18,6 @@ type admissionNumbers struct {
 	FreeMemoryShare float64
 	LoadPerCpu      float64 // one-minute load per CPU above which a host takes no new run
 	MemoryPressure  float64 // memory pressure (some avg10, percent) from which it takes none
-	PagingGiB       float64 // more free memory that stays while the host swaps
 	// The free-memory reading already holds what running agents use. Placement adds only StartGiB for the candidate and
 	// for each assigned run that started less than StartMinutes before the reading.
 	StartGiB     float64
@@ -26,7 +25,7 @@ type admissionNumbers struct {
 }
 
 // defaultAdmission: Fleet's own numbers. The setting "capacity" replaces single ones (balance_capacity.go).
-var defaultAdmission = admissionNumbers{FreeMemoryGiB: 3, FreeMemoryShare: 0.10, LoadPerCpu: 1.25, MemoryPressure: 5, PagingGiB: 1, StartGiB: 2, StartMinutes: 5}
+var defaultAdmission = admissionNumbers{FreeMemoryGiB: 3, FreeMemoryShare: 0.10, LoadPerCpu: 1.25, MemoryPressure: 5, StartGiB: 2, StartMinutes: 5}
 
 const gib = 1 << 30
 

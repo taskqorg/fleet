@@ -193,8 +193,8 @@ func TestPlacement(t *testing.T) {
 		{"old reading that never had memory", &contract.HostLoad{Cpus: ptr(int64(24))}, hostLoadStaleMs, 1, "h observation is stale and free memory is unknown"},
 		{"paging without pressure", paging(9.31*gb, 17.54, 0.07, 16504, 52532), 0, 1, ""},
 		{"the load of 06:21", paging(6.7*gb, 31.55, 0.21, 166772, 178908), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
-		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, "h cannot admit a new start (free memory 4.60 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 2.60 GiB, below the 4.00 GiB free-memory floor, 1 GiB higher while the host swaps memory (376528 pages in, 576739 out))"},
-		{"paging at 07:26, a minute before the pressure", beforePressure, 0, 1, "h cannot admit a new start (free memory 5.82 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 3.82 GiB, below the 4.00 GiB free-memory floor, 1 GiB higher while the host swaps memory (51122 pages in, 13505 out))"},
+		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, "h cannot admit a new start (free memory 4.60 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 2.60 GiB, below the 3.00 GiB free-memory floor)"},
+		{"paging at 07:26, a minute before the pressure", beforePressure, 0, 1, ""},
 		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, "h is overloaded (memory PSI some avg10 26.00%)"},
 		{"load and memory pressure", paging(15*gb, 31.55, 26, 0, 0), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
 		{"too little memory, load and pressure", paging(0, 31.55, 26, 0, 0), 0, 1, "h cannot admit a new start (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
@@ -240,7 +240,7 @@ func TestPlacement(t *testing.T) {
 	changed.LoadPerCpu, changed.StartGiB = 2, 0
 	for stored, want := range map[string]admissionNumbers{"": defaultAdmission, "null": defaultAdmission, "[1]": defaultAdmission,
 		`{"loadPerCpu":"2","memoryPressure":null,"freeMemoryGiB":9999,"startMinutes":-1}`: defaultAdmission,
-		`{"loadPerCpu":2,"startGiB":0,"pagingGiB":-1}`:                                    changed} {
+		`{"loadPerCpu":2,"startGiB":0,"freeMemoryShare":-1,"pagingGiB":1}`:                changed} {
 		check("stored capacity numbers "+stored, admissionOf(json.RawMessage(stored)) == want, true)
 	}
 	refused := (&placementMemory{numbers: &changed}).wait("h", hostLoadFromContract(paging(15*gb, 50, 0, 0, 0), now), now, 0, 24)

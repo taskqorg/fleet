@@ -95,18 +95,9 @@ func readLiveHostPoints(ctx context.Context, ids []string, from, until, liveFrom
 const (
 	hostSaturationRule = "host-saturation"
 	hostCPUHogRule     = "host-cpu-hog"
-	hostSwapThrashRule = "host-swap-thrash"
 )
 
-var (
-	ruleHostCPUPct    = envFloat("FLEET_RULE_HOST_CPU_PCT", 80)
-	ruleHostSwapPages = envFloat("FLEET_RULE_HOST_SWAP_PAGES", 1024)
-)
-
-func swapThrashing(in, out *int64) bool {
-	return in != nil && out != nil && *in > 0 && *out > 0 &&
-		float64(*in) >= ruleHostSwapPages && float64(*out) >= ruleHostSwapPages
-}
+var ruleHostCPUPct = envFloat("FLEET_RULE_HOST_CPU_PCT", 80)
 
 type hostPressureBeat struct {
 	contract.HostMetricsPoint
@@ -169,13 +160,6 @@ func hostPressureFindings(beats []hostPressureBeat, now time.Time) []contract.Fi
 		message := fmt.Sprintf("Host %s had %s (PID %d, %s) use at least %.3g%% of a logical CPU across %d heartbeats. Latest CPU use was %.3g%%.",
 			latest.HostID, hog.Command, hog.Pid, hostConsumerAttribution(hog.Fleet), ruleHostCPUPct, len(beats), hog.CpuPct)
 		out = append(out, finding(hostCPUHogRule, "cpu-hog", hog.CpuPct, message))
-	}
-	if !slices.ContainsFunc(beats, func(b hostPressureBeat) bool {
-		return !swapThrashing(b.SwapInPages, b.SwapOutPages)
-	}) {
-		message := fmt.Sprintf("Host %s actively thrashed swap. At least %.0f pages moved in each direction in each of the last %d heartbeats. Latest paging was %d pages in and %d out.",
-			latest.HostID, ruleHostSwapPages, len(beats), *latest.SwapInPages, *latest.SwapOutPages)
-		out = append(out, finding(hostSwapThrashRule, "swap-thrash", float64(min(*latest.SwapInPages, *latest.SwapOutPages)), message))
 	}
 	return out
 }
