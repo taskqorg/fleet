@@ -127,7 +127,8 @@ func counted(n int, one, many string) string {
 // releaseRuns: what GitHub's runs of today and yesterday say about a start now.
 type releaseRuns struct {
 	busy   bool      // one has not finished
-	last   dhRun     // finished last
+	ended  time.Time // the newest end of one
+	failed time.Time // the newest failure; a later run for the web alone may have released nothing
 	paused time.Time // the newest start that the pause stopped
 	looked time.Time // the newest start by Fleet that found nothing to release
 }
@@ -146,8 +147,10 @@ func readReleaseRuns(read func(any, string, ...string) error, days map[string][]
 		case r.Status != "completed":
 			out.busy = true
 			continue
-		case r.UpdatedAt > out.last.UpdatedAt:
-			out.last = r
+		}
+		out.ended = later(out.ended, forgeTime(r.UpdatedAt))
+		if deref(r.Conclusion) != "success" {
+			out.failed = later(out.failed, forgeTime(r.UpdatedAt))
 		}
 		if r.Title == projectpublisher.ReleasePausedTitle {
 			out.paused = later(out.paused, forgeTime(r.CreatedAt))
@@ -196,9 +199,8 @@ func releaseLook(q *Request, now time.Time, read func(any, string, ...string) er
 	if err != nil {
 		return "", &opWait{now.Add(releaseLookGap), "GitHub's release runs could not be read: " + err.Error()}
 	}
-	ended := forgeTime(runs.last.UpdatedAt)
-	if runs.busy || ended.After(queue.readAt) || // what that run released is not read yet
-		runs.last.ID != 0 && deref(runs.last.Conclusion) != "success" && now.Sub(ended) < releaseRetry ||
+	if runs.busy || runs.ended.After(queue.readAt) || // what that run released is not read yet
+		now.Sub(runs.failed) < releaseRetry ||
 		now.Sub(runs.paused) < releasePatience {
 		return "", nil
 	}

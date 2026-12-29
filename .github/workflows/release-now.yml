@@ -1,4 +1,4 @@
-# Starts the release at once when a merge carries the label release:now or security
+# Starts the release at once when a merge carries the label release:now or security, or when it changed the web alone
 # (docs/designs/fleet-delivery-pipeline.md#4-automatic-release). It needs GitHub alone, so a repair goes out while Fleet
 # is down. Every other merge waits for the Schedule entry "Fleet release". Like the entry, it respects FLEET_RELEASE_PAUSE.
 name: release-now
@@ -7,17 +7,19 @@ on:
     branches: [main]
 permissions: {}
 jobs:
-  label:
+  start:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write # dispatch release.yml, as pins-merge.yml dispatches ci
+      contents: read
       pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - run: |
+      - id: label
+        run: |
           set -euo pipefail
           # The pull requests of the pushed commits, by the subjects that deploy/release-urgency.sh reads. A queue merges
           # several with one push. A subject is data here: only the number leaves it.
@@ -31,3 +33,18 @@ jobs:
             exit 0
           done
           echo "No label asks for a release at once"
+          echo "wait=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.label.outputs.wait == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The web alone does not wait for the hour. The gate of release.yml decides when its turn comes whether server changes
+      # wait too; then the web goes with them.
+      - if: steps.label.outputs.wait == 'true'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          kind=$(bash .github/release-kind.sh "$BEFORE" "$GITHUB_SHA")
+          echo "This push changed: $kind" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$kind" != ui ] || gh workflow run release.yml --ref main -f web=true
