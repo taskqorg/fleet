@@ -544,16 +544,7 @@ func init() {
 					}
 					bindToolCallerSpan(q, deref(row.TaskID), s.Role)
 					if s.BotID != "" {
-						bot, err := unscoped(q, func() (botFull, error) {
-							return readBotFull(q, s.BotID)
-						})
-						if errors.Is(err, errNotFound) {
-							return fail(403, "Bot no longer exists")
-						}
-						if err != nil {
-							return err
-						}
-						if err := botAuthorityCheck(q, &bot); err != nil {
+						if _, err := storedBotAuthority(q, s.BotID); err != nil {
 							return err
 						}
 					}
