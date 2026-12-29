@@ -347,3 +347,44 @@ func (q *Queries) WatchSession(ctx context.Context, id string) (WatchSessionRow,
 	)
 	return i, err
 }
+
+const watchSessions = `-- name: WatchSessions :many
+SELECT id, project_id, task_id, directed_by, bot_id, payload FROM session WHERE id = ANY ($1::text[])
+`
+
+type WatchSessionsRow struct {
+	ID         string
+	ProjectID  *string
+	TaskID     *string
+	DirectedBy *string
+	BotID      *string
+	Payload    []byte
+}
+
+// The same fields of many sessions in one read: a list of triggers asks for one conversation per row.
+func (q *Queries) WatchSessions(ctx context.Context, ids []string) ([]WatchSessionsRow, error) {
+	rows, err := q.db.Query(ctx, watchSessions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WatchSessionsRow
+	for rows.Next() {
+		var i WatchSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.DirectedBy,
+			&i.BotID,
+			&i.Payload,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

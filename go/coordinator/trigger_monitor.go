@@ -131,9 +131,11 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 }
 
 func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (contract.TriggerOverviewReply, error) {
-	q.bots = map[string]botFull{}
 	out := contract.TriggerOverviewReply{Rows: []contract.TriggerOverviewRow{}}
 	rows, err := q.db().TriggerOverview(q.ctx())
+	if err == nil {
+		err = watchSessionsRead(q, rows)
+	}
 	if err != nil {
 		return out, err
 	}
