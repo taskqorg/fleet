@@ -848,7 +848,7 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 		return false, nil
 	}
 	person, err := resolvePersonLive(q, s.DirectedBy)
-	return person != nil && !isViewer(person) && mayAccessProjectID(person, s.ProjectID), err
+	return mayWriteIn(person, s.ProjectID), err
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
@@ -2887,7 +2887,7 @@ func taskRecoveryOperator(q *Request, id string) (db.Task, error) {
 	if err != nil {
 		return t, err
 	}
-	if isViewer(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+	if !mayWriteIn(q.person, deref(t.ProjectID)) {
 		return t, fail(403, "Result recovery requires project access with write permission")
 	}
 	if t.State == db.TaskStatePaused || t.HeldBy != nil || !openTask[string(t.State)] {

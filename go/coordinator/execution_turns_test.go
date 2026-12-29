@@ -2872,6 +2872,31 @@ func TestSQLRules(t *testing.T) {
 		if msg, _ := body["message"].(string); code != 409 || !strings.HasPrefix(msg, "This link creates a cycle. ") {
 			t.Errorf("a cycle over three tasks, none of which could start: %d %v", code, body)
 		}
+		// A failed task that nobody needs any more is cancelled with a reason; what waits for it neither starts nor closes.
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by) VALUES('gone','desiign','Invented failure','failed',NULL,$1),
+			('after-gone','desiign','Invented dependent','waiting','dependency',$1)`, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES('after-gone','gone','blocks','desiign')`)
+		cancel := func(id, reason string, want int) {
+			t.Helper()
+			if code, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": id, "action": "cancel", "reason": reason}, e.ownerHeaders()); code != want {
+				t.Errorf("cancel %s, reason %q: %d %v, want %d", id, reason, code, body, want)
+			}
+		}
+		cancel("gone", " ", 400)
+		cancel("gone", "Its subject is gone", 200)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			step, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: "after-gone"})
+			if err == nil && step != "dependency recovery" {
+				err = fmt.Errorf("the dependent went on: %s", step)
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+		var ended string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(concat_ws(':',state,hold_reason),' ' ORDER BY id DESC) FROM task WHERE id IN ('gone','after-gone')`).Scan(&ended); err != nil || ended != "cancelled:Its subject is gone waiting" {
+			t.Errorf("after the cancel: %q %v", ended, err)
+		}
 		for _, step := range []struct {
 			name, sql string
 			ready     bool
@@ -2963,6 +2988,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, `UPDATE task SET wait_reason='delivered',delivered_result=NULL WHERE id='dep-a'`)
 		retain(installed)
+		lifecycleSQL(t, e, `UPDATE task SET state='failed',wait_reason=NULL WHERE id='dep-a'`)
+		cancel("dep-a", "Not needed", 409) // its change is installed: that result is completed, never dropped
+		lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='delivered' WHERE id='dep-a'`)
 		waive("", 400)
 		var waiting bool
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT NOT task_result_ready('dep-a')").Scan(&waiting); err != nil || !waiting {
@@ -3650,6 +3678,9 @@ func TestSQLRules(t *testing.T) {
 			{"the pass after its wake", aged, false},
 			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
 				FROM problem,(VALUES ('open','"back"'),('holder','"coordinator"')) x(f,v) WHERE problem.id=$1`, false},
+			{"it waits for a task", "UPDATE problem SET work='" + repair + "' WHERE id=$1", false},
+			{"that task ended", "UPDATE task SET state='cancelled',state_at=now(),wait_reason=NULL WHERE code='" + repair + "' AND $1<>''", true},
+			{"the pass after that", aged, false},
 		} {
 			if strings.HasPrefix(c.name, "untaken,") {
 				lifecycleSQL(t, e, aged, handed.problem)
@@ -3667,6 +3698,11 @@ func TestSQLRules(t *testing.T) {
 			}
 			woken(c.name, c.want)
 		}
+		if reason := waits("the task ended", doc{})[handed.problem].Reason; !strings.Contains(reason, ": Restart the invented service. What it waited for has ended: "+repair+" (cancelled) at ") {
+			t.Errorf("the list does not say what ended: %q", reason)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='awaiting recovery' WHERE code=$1", repair)
+		lifecycleSQL(t, e, "UPDATE problem SET work='' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
@@ -6247,7 +6283,7 @@ func TestSQLRules(t *testing.T) {
 		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
 		repos, cached := deliveryLast.repos, pubRecords
 		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
-		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: []personGrant{{Kind: "project", ID: project}}}
+		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		for _, c := range []struct {
 			name, requirements string
 			outcome            string // expected outcome; "": it asks for a change
@@ -6825,7 +6861,7 @@ func TestSQLRules(t *testing.T) {
 				offer := request()
 				if c.impact == "visual" || offer.HumanOnly {
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
-					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents",
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
 					viewer := &Person{Email: "invented-viewer@example.invalid", Roles: []string{"viewer"}, Grants: machine.Grants}
 					for _, actorCase := range []struct {
@@ -9298,6 +9334,18 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// An entry whose run is gone takes its title from the entry's own task, else from its conversation. A message that is
+			// gone is no entry.
+			lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,project_id,task_id,session_id,group_key) VALUES
+				('run','finished','ok','work','execution:signed-gone',$1,'signed-task','signed-talk','signed-gone'),
+				('run','finished','ok','work','execution:signed-gone',$1,NULL,'signed-talk','signed-gone'),
+				('conversation','wrote','info','work','message:signed-gone',$1,NULL,'signed-talk','signed-gone')`, project)
+			var gone contract.HistoryViewReply
+			_, left := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "signed-talk", "limit": 2}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(left), &gone); err != nil || len(gone.Entries) != 2 || gone.Entries[0].Title != "Invented talk" || gone.Entries[1].Title != titled {
+				t.Errorf("entries whose run or message is gone: %v %s", err, jsonBytes(left))
+			}
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE group_key='signed-gone'")
 			for _, body := range []doc{{"taskId": "T-ZZ-1"}, {"taskId": "no-such-task"}, {"sessionId": code}} {
 				if status, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); status != 400 {
 					t.Errorf("History of %v, which nobody can read: %d %s", body, status, jsonBytes(reply))
@@ -10125,6 +10173,45 @@ func TestSQLRules(t *testing.T) {
 		}
 		if !alerts([]string{"probe-a", "probe-b"}, settled()) {
 			t.Error("no alert although every answer was read")
+		}
+	})
+
+	// Two readings of 29 December 2026: a usage read at 10:38:00 UTC, then a run's "allowed" without a percent at 10:40:41.
+	// The Access page showed "weekly-fable 87% left".
+	t.Run("reading without a percent", func(t *testing.T) {
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,payload) VALUES('percent','Percent',$1,'claude','{}')`, testOwnerEmail)
+		reset := nowMs() + 6*24*hourMs
+		for _, c := range []struct {
+			name, project, limit string
+			readings             []doc
+		}{
+			{"usage read", "", "weekly 49% left", []doc{{"pct": 51, "period": "weekly", "resetsAt": reset}, {"pct": 13, "model": "fable", "period": "weekly-fable", "resetsAt": reset}}},
+			{"run", "fleet", "weekly 49% left", []doc{{"period": "weekly", "status": "allowed", "resetsAt": reset + 26}}},
+			{"next window", "fleet", "weekly-fable 87% left", []doc{{"period": "weekly", "status": "allowed", "resetsAt": reset + 7*24*hourMs}}},
+		} {
+			id := newID()
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,account_id) VALUES($1,'host_job','succeeded','percent')", id)
+			lifecycleSQL(t, e, `INSERT INTO event(id,delta,execution_id,project_id,event_seq,type,at,payload) VALUES($1,false,$2,nullif($3,''),1,'limit_reading',now(),$4)`,
+				newID(), id, c.project, string(jsonBytes(doc{"data": doc{"readings": c.readings}})))
+			var access contract.AccessStatusReply
+			e.opInto(t, "access_status", doc{}, e.ownerHeaders(), &access)
+			for _, it := range access.Items {
+				if it.Id == "account:percent" && (it.Limit == nil || it.Limit.Text != c.limit) {
+					t.Errorf("%s: Access shows %s, want %s", c.name, jsonBytes(it.Limit), c.limit)
+				}
+			}
+			var limits contract.SubscriptionLimitsReply
+			e.opInto(t, "subscription_limits", doc{}, e.ownerHeaders(), &limits)
+			for _, s := range limits.Subscriptions {
+				if s.Id != "percent" {
+					continue
+				}
+				for _, p := range s.Periods {
+					if want := strings.HasPrefix(c.limit, "weekly "); p.Period == "weekly" && ((p.Left != nil) != want || want && *p.Left != 49) {
+						t.Errorf("%s: subscription_limits weekly %s", c.name, jsonBytes(p))
+					}
+				}
+			}
 		}
 	})
 

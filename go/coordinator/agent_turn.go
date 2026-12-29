@@ -545,7 +545,7 @@ func enqueueConfiguredMessage(q *Request, s *agentSession, text, requestID strin
 		if err != nil {
 			return err
 		}
-		if !mayWriteProject(person) || !mayAccessProjectID(person, s.ProjectID) {
+		if !mayWriteIn(person, s.ProjectID) {
 			return errTaskMessagePermission
 		}
 		originalPerson, originalAgent := sub.person, sub.agent
@@ -612,7 +612,7 @@ func taskRunScopeAllowed(q *Request, sender *Person, email, project string) (boo
 		return false, nil
 	}
 	target, err := resolvePersonLive(q, email)
-	if err != nil || !mayWriteProject(target) || !mayAccessProjectID(target, project) {
+	if err != nil || !mayWriteIn(target, project) {
 		return false, err
 	}
 	if target.MachineProjects == nil && (!coversProjectGrants(sender, target) ||
@@ -739,7 +739,7 @@ func taskMessageSender(q *Request, email, project string) (*Person, error) {
 	if err != nil || project == "" {
 		return sender, err
 	}
-	if !mayWriteProject(sender) || !mayAccessProjectID(sender, project) {
+	if !mayWriteIn(sender, project) {
 		return nil, nil
 	}
 	sender = copyPerson(sender)

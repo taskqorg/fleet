@@ -169,7 +169,7 @@ func productChoiceDefaultRecipient(q *Request, task db.Task, holder string, pers
 			if err != nil {
 				return nil, err
 			}
-			if mayWriteProject(person) && mayAccessProjectID(person, deref(task.ProjectID)) && !person.machine() {
+			if mayWriteIn(person, deref(task.ProjectID)) && !person.machine() {
 				return person, nil
 			}
 		}

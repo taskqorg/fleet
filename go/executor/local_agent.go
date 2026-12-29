@@ -87,6 +87,10 @@ func localAgentCLI(args []string) error {
 		!slices.Contains([]string{"claude", "codex", "antigravity"}, args[0]) || !localAgentToken.MatchString(args[1]) {
 		return errors.New("usage: local-agent [configure|doctor|repair|uninstall] <claude|codex|antigravity> <token name> [< token]")
 	}
+	// The token's file follows from its name, so another client's name stops here: uninstall would remove that client's file.
+	if !strings.HasSuffix(args[1], "-"+args[0]) {
+		return fmt.Errorf("token %s is not a token of %s: its name must end in -%s; nothing was changed", args[1], args[0], args[0])
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err

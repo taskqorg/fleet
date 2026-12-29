@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"fleet/contract"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -102,6 +104,19 @@ func checkStatementPlans(t *testing.T, e *testCoordEnv) {
 	}
 
 	plan := planner(t, e)
+	// A page of History reads its messages and tasks by key. The page itself is written in Go, so no file of db/ holds it.
+	page, _ := sqlHistoryPage(&contract.HistoryViewRequest{}, 0, 50, true, true, false, nil, nil)
+	for name, sql := range map[string]string{"sqlHistoryPage": page, "HistoryExecutionActors": all["HistoryExecutionActors"], "HistoryRunTitles": all["HistoryRunTitles"]} {
+		losses, err := plan(sql)
+		if err != nil {
+			t.Errorf("plan check: %s: %v", name, err)
+		}
+		for _, l := range losses {
+			if l.table == "message" || l.table == "task" {
+				t.Errorf("%s reads every %s for each entry: row security takes away %s (%s)", name, l.table, l.index, l.cond)
+			}
+		}
+	}
 	var failed []string
 	report := func(name, sql string) []planLoss {
 		losses, err := plan(sql)
@@ -155,8 +170,11 @@ func checkStatementPlans(t *testing.T, e *testCoordEnv) {
 	}
 	if len(unsure) > 0 {
 		slices.Sort(unsure)
-		fmt.Printf("::notice title=Row security and a schema change::This change alters the schema or a migration, so every statement was planned. %d read a table without its key because of row security. The list may be old: %s\n",
-			len(unsure), strings.Join(unsure, ", "))
+		fmt.Printf("::notice title=Row security and a schema change::This change alters the schema or a migration, so every statement was planned. %d read a table without its key because of row security. The list may be old; the log of this job names them.\n", len(unsure))
+		// One line each: go test -json cuts a line of over 1 KB, and scripts/go-test-cost.ts prints only lines that start so.
+		for _, name := range unsure {
+			fmt.Printf("check: row security takes a key from %s\n", name)
+		}
 	}
 	fmt.Printf("check: plan check: %d new or changed statements, %d with a newly lost key; %d planned, %d could not be planned%s\n",
 		len(fresh), len(found), planned-len(failed), len(failed), planList(failed))

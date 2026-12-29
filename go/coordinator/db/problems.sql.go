@@ -2747,6 +2747,7 @@ const problemsList = `-- name: ProblemsList :many
 SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, problem.observation, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem, false), '') ELSE '' END::text AS waits_for,
  w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
  CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run,
+ CASE WHEN $1::bool THEN coalesce((SELECT e.label || ' at ' || to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC' FROM problem_wait_ended(problem) e), '') ELSE '' END::text AS wait_ended,
  (CASE WHEN $2::bool AND problem.question_id IS NOT NULL THEN EXISTS (
    SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state <> 'open' AND q.tombstoned_at IS NULL
  ) ELSE false END)::boolean AS linked_question_closed
@@ -2788,11 +2789,13 @@ type ProblemsListRow struct {
 	WaitingSince         pgtype.Timestamptz
 	PausedTask           string
 	LostRun              string
+	WaitEnded            string
 	LinkedQuestionClosed bool
 }
 
 // What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
-// waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
+// waiting list, since when it waits, the paused task at which it rests, the lost run that it waits for and what a held one waited
+// for and has ended (problemWaiting).
 func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]ProblemsListRow, error) {
 	rows, err := q.db.Query(ctx, problemsList,
 		arg.Waiting,
@@ -2866,6 +2869,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 			&i.WaitingSince,
 			&i.PausedTask,
 			&i.LostRun,
+			&i.WaitEnded,
 			&i.LinkedQuestionClosed,
 		); err != nil {
 			return nil, err

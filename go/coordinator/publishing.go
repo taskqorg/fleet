@@ -1501,7 +1501,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		mayObserve := true
 		if action == "request_merge" && outcome == "completed" {
 			var err error
-			mayObserve, err = mayObserveMergeReceipt(wq, b, command)
+			mayObserve, err = mergeReceiptAdmitted(wq, b, command)
 			if err != nil {
 				return err
 			}

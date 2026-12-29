@@ -101,17 +101,17 @@ func TestAcceptance(t *testing.T) {
 	// Who judges a no-change result: whoever has the project, a person, a machine login or an agent; never a viewer or a
 	// person without the project. That the task's own run may not is checked with the release of a stop.
 	project := "fleet"
-	member := &Person{Email: "coordinator@example.test", Grants: []personGrant{{Kind: "project", ID: project}}}
+	member := &Person{Email: "coordinator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 	for _, c := range []struct {
 		name string
 		q    *Request
 		want bool
 	}{
 		{"project member", &Request{person: member}, true},
-		{"coordinator machine login", &Request{person: &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: member.Grants}}, true},
+		{"coordinator machine login", &Request{person: &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: member.Roles, Grants: member.Grants}}, true},
 		{"a bot", &Request{person: member, agent: "bot:pm"}, true},
 		{"viewer", &Request{person: &Person{Email: "v@example.test", Roles: []string{"viewer"}, Grants: member.Grants}}, false},
-		{"other project", &Request{person: &Person{Email: "o@example.test", Grants: []personGrant{{Kind: "project", ID: "elsewhere"}}}}, false},
+		{"other project", &Request{person: &Person{Email: "o@example.test", Roles: member.Roles, Grants: []personGrant{{Kind: "project", ID: "elsewhere"}}}}, false},
 	} {
 		if got := maySettleDeliveredResult(c.q, db.Task{ProjectID: &project}, true); got != c.want {
 			t.Errorf("%s judges a no-change result: %t, want %t", c.name, got, c.want)

@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var errFailedTaskInstalled = fail(409, "The task has a retained installation: use the installed-delivery recovery control")
+
 // taskRetry reopens a failed task in place and admits one new run through the normal queue
 // (docs/contracts/task-lifecycle.md, Task retry). a new session always; avoidHost rides on that run's start request only.
 func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, error) {
@@ -60,7 +62,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil {
 		return none, err
 	} else if installed {
-		return none, fail(409, "The task has a retained installation: use the installed-delivery recovery control")
+		return none, errFailedTaskInstalled
 	}
 	host := strings.TrimSpace(deref(r.AvoidHost))
 	if bodyKeys(q)["avoidHost"] { // present, even as null or empty: it must name a registered host
@@ -156,7 +158,7 @@ func taskRetryDirector(q *Request, t db.Task) (*Person, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !mayWriteProject(person) || !mayAccessProjectID(person, deref(t.ProjectID)) {
+	if !mayWriteIn(person, deref(t.ProjectID)) {
 		return nil, fail(409, "The task's director has no current write access to the project")
 	}
 	return person, nil
@@ -166,7 +168,7 @@ func taskRetryDirector(q *Request, t db.Task) (*Person, error) {
 // coordinator sessions), each with current write access on the project.
 func taskRetryAuthority(q *Request, project string) error {
 	denied := fail(403, "Retry needs write access on the task project")
-	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, project) {
+	if !mayWriteIn(q.person, project) {
 		return denied
 	}
 	const refused = "Only the owner, the project's PM or duty bot, or an operator may retry a task"

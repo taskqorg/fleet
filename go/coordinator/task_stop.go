@@ -216,7 +216,7 @@ func queueMergeStop(q *Request, t db.Task, r db.TaskReviewPublishedChangesRow, s
 		if err != nil {
 			return err
 		}
-		if p != nil && !isViewer(p) && mayAccessProjectID(p, project) {
+		if mayWriteIn(p, project) {
 			req.person = p
 			break
 		}

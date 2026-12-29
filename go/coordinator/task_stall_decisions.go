@@ -395,7 +395,7 @@ func checkWorkStallAction(q *Request, p db.Problem, t db.Task, key workStallKey,
 	var latest db.TaskAcceptanceExecutionRow
 	switch action {
 	case "cancel":
-		if t.ID != "" && slices.Contains(taskRules["cancel"].from, string(t.State)) {
+		if t.ID != "" && openTask[string(t.State)] {
 			_, err := taskRecoveryOperator(q, t.ID)
 			return latest, "", nil, err
 		}

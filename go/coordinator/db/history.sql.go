@@ -116,7 +116,7 @@ SELECT e.id, coalesce(e.harness, '')::text AS harness, coalesce(r.name, '')::tex
   WHERE (n.task_id = t.id OR n.review_task_id = t.id) AND n.kind = 'agent_run' AND n.seq <= e.seq)::bigint AS number
 FROM execution e
 LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task t ON t.id = coalesce(e.task_id, e.review_task_id)
+LEFT JOIN task t ON t.id = CASE WHEN e.task_id IS NOT NULL THEN e.task_id ELSE e.review_task_id END
 LEFT JOIN bot b ON b.id = coalesce(e.works_for_bot_id, e.bot_id, e.spend_bot_id, s.bot_id)
 LEFT JOIN LATERAL (SELECT v.name FROM bot_revision v WHERE v.bot_id = b.id
  ORDER BY v.created_at <= coalesce(e.started_at, now()) DESC, v.revision DESC LIMIT 1) r ON true
@@ -135,7 +135,7 @@ type HistoryExecutionActorsRow struct {
 
 // Both execution and bot lookup use the caller's visibility. bot_name: the bot the run works for, as ExecutionBot reads it
 // (an empty works_for_bot_id is nobody), by its name when the run started. bot_talk: the run is the bot's own conversation. number: which run of its task it is,
-// reviews included.
+// reviews included. The task's id is a CASE: under row security PostgreSQL does not trust coalesce() to be leakproof and read every task for each run.
 func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]HistoryExecutionActorsRow, error) {
 	rows, err := q.db.Query(ctx, historyExecutionActors, ids)
 	if err != nil {
@@ -364,7 +364,7 @@ LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
   AND e.id = ANY(ARRAY(SELECT substr(r.subject, length('execution:') + 1) FROM activity r WHERE r.seq = ANY($1::bigint[])))
-LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
+LEFT JOIN task t ON t.id = CASE WHEN e.task_id IS NOT NULL THEN e.task_id WHEN a.task_id IS NOT NULL THEN a.task_id ELSE s.task_id END
 LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
 LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE a.seq = ANY($1::bigint[])

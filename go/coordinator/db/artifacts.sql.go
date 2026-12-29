@@ -664,10 +664,20 @@ WITH visible AS (
  AND CASE WHEN jsonb_typeof(payload->'resetsAt') = 'number'
           THEN (payload->>'resetsAt')::numeric > extract(epoch FROM now()) * 1000 ELSE false END
  ORDER BY account_id, period, (payload->>'resetsAt')::numeric DESC, updated_at DESC, event_seq DESC
+), used AS (
+ SELECT DISTINCT ON (account_id, period) account_id, period, payload->'pct' AS pct,
+  CASE WHEN jsonb_typeof(payload->'resetsAt') = 'number' THEN (payload->>'resetsAt')::numeric END AS resets_at
+ FROM visible WHERE NOT grouped_rejection AND jsonb_typeof(payload->'pct') = 'number'
+ ORDER BY account_id, period, event_seq DESC
 )
-SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading,
+SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id,
+ (CASE WHEN u.pct IS NULL THEN l.payload ELSE l.payload || jsonb_build_object('pct', u.pct) END)::jsonb AS reading,
  l.updated_at, l.event_seq, r.payload AS rejection, r.updated_at AS rejected_at, r.host_id AS rejected_on, r.event_seq AS rejection_seq
 FROM visible l LEFT JOIN rejection r ON r.account_id = l.account_id AND r.period = l.period
+ LEFT JOIN used u ON u.account_id = l.account_id AND u.period = l.period AND l.payload->>'status' = 'allowed'
+  AND jsonb_typeof(l.payload->'pct') IS DISTINCT FROM 'number'
+  AND CASE WHEN jsonb_typeof(l.payload->'resetsAt') = 'number'
+           THEN abs((l.payload->>'resetsAt')::numeric - u.resets_at) < 60000 ELSE false END
 ORDER BY l.account_id, l.period, l.grouped_rejection, l.event_seq DESC
 `
 
@@ -684,6 +694,8 @@ type ArtLimitReadingsRow struct {
 }
 
 // Choose the latest visible usage separately from an active grouped quota stop.
+// Claude reports "allowed" without a percent on most runs. Such a reading keeps the newest percent of the same window,
+// known by its reset time, which older readings gave with some milliseconds of difference.
 func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, error) {
 	rows, err := q.db.Query(ctx, artLimitReadings)
 	if err != nil {
