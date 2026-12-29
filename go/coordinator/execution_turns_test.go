@@ -6992,7 +6992,7 @@ func TestSQLRules(t *testing.T) {
 			as := *auth
 			as.subagent = "reviewer"
 			for _, title := range []string{"first", "MASTER, for Invented"} {
-				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title})); rpcErr != nil || res.IsError {
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title, "machine": "invented-mac"})); rpcErr != nil || res.IsError {
 					t.Fatal(title, rpcErr, res.Content)
 				}
 			}
@@ -7006,6 +7006,9 @@ func TestSQLRules(t *testing.T) {
 				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), want) {
 					t.Errorf("a titled session in History, want %s: %s", want, jsonBytes(reply))
 				}
+			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
+				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
 		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be

@@ -49,14 +49,22 @@ func externalAgents(q *Request, target *string, connections []contract.AgentConn
 		}
 		a := contract.ExternalAgent{Id: c.Id, Route: contract.ExternalRouteHub, Client: client,
 			Person: personOf(q, c.PersonEmail).Name, Tools: externalTools(runs[c.Id], offered[c.PersonEmail])}
-		// The Hub learns no machine; a label the person typed is the only name of it. The default label is the client's
-		// registered name.
+		// The Hub learns no machine: its name is a label the person typed, else what a session stated last. The default label
+		// is the client's registered name.
 		registered, err := q.db().OAuthClientGet(q.ctx(), c.ClientId)
 		if err != nil {
 			return nil, err
 		}
 		if c.Label != registered.ClientName && c.Label != client {
 			a.Machine = new(c.Label)
+		} else if err := unscopedNoVal(q, func() error {
+			stated, err := q.db().HistorySessionStated(q.ctx(), db.HistorySessionStatedParams{Targets: []string{sessionTitleTarget(c.Id)}, Field: "machine"})
+			if len(stated) > 0 {
+				a.Machine = new(stated[0].Stated + " (stated by the agent)")
+			}
+			return err
+		}); err != nil {
+			return nil, err
 		}
 		out = append(out, a)
 	}

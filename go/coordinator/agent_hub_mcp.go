@@ -483,6 +483,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{
 				"sessionTitle": {Type: "string", Description: "Optional short title of your session, for example MASTER. Fleet shows it, as you state it, beside what the session does."},
+				"machine":      {Type: "string", Description: "Optional name of the machine you run on. System, Access shows it for this connection, as you state it."},
 			}, AdditionalProperties: false}),
 		},
 	}
@@ -828,7 +829,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
 	} else {
 		if tool == "my_access" {
-			callErr = a.stateSessionTitle(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID}, rawArgs)
+			callErr = a.stateSession(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID}, rawArgs)
 		}
 		if callErr == nil {
 			out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)

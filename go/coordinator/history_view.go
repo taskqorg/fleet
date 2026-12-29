@@ -300,9 +300,9 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 			for _, row := range rows {
 				outside[row.ID] = row
 			}
-			stated, err := q.db().HistorySessionTitles(q.ctx(), titleTargets)
+			stated, err := q.db().HistorySessionStated(q.ctx(), db.HistorySessionStatedParams{Targets: titleTargets, Field: "title"})
 			for _, row := range stated {
-				titles[row.Target] = row.Title
+				titles[row.Target] = row.Stated
 			}
 			return err
 		})
