@@ -115,6 +115,7 @@ func validDefinition(kind, id string, raw []byte) error {
 		if err := cd.Validate(); err != nil {
 			return err
 		}
+		return catalogueRules(cd.Methods)
 	}
 	return nil
 }

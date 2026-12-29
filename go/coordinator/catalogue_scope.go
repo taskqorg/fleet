@@ -2,8 +2,101 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
+
+	"fleet/contract"
 )
+
+// catalogueRules: a capability always has one default, so a call that names only the capability runs: one recommended
+// shared method, or one in each project when no shared method has it. A deprecated method names the one that replaces it.
+func catalogueRules(methods []contract.CatalogueMethod) error {
+	type group struct{ capability, scope string }
+	defaults, marked, current := map[group]int{}, map[string]bool{}, map[string]bool{}
+	for _, m := range methods {
+		current[deref(m.Capability)+"/"+m.Id] = valueOr(m.Status) != contract.CatalogueMethodStatusDeprecated
+	}
+	for _, m := range methods {
+		g, deprecated := group{deref(m.Capability), m.Scope}, valueOr(m.Status) == contract.CatalogueMethodStatusDeprecated
+		if strings.TrimSpace(g.capability) == "" {
+			continue
+		}
+		n := defaults[g]
+		if valueOr(m.Status) == contract.CatalogueMethodStatusRecommended {
+			n++
+		}
+		defaults[g] = n
+		if by := deref(m.ReplacedBy); deprecated != (by != "") || deprecated && !current[g.capability+"/"+by] {
+			return fmt.Errorf("method %s: a deprecated method, and no other, names in replacedBy a current method of its capability", m.Id)
+		}
+		for _, mark := range m.Marks {
+			key := fmt.Sprint(g, mark)
+			if marked[key] || deprecated {
+				return fmt.Errorf("method %s: the mark %s belongs to one method of %s that is not deprecated", m.Id, mark, g.capability)
+			}
+			marked[key] = true
+		}
+	}
+	for g, n := range defaults {
+		if _, shared := defaults[group{g.capability, "shared"}]; n > 1 || n == 0 && (g.scope == "shared" || !shared) {
+			return fmt.Errorf("capability %s in scope %s has %d recommended methods; it needs one, its default", g.capability, g.scope, n)
+		}
+	}
+	return nil
+}
+
+// chooseMethod: the method a call runs out of c, a project's catalogue, and how it was chosen: the one it names, the one
+// that carries the asked mark, or the recommendation. A named method is never replaced by another.
+func chooseMethod(c rawObject, methodID, capability, mark string) (json.RawMessage, string, error) {
+	if methodID == "" && mark == "" {
+		source, _ := jsonString(c["recommendationSource"])
+		if isNull(c["recommendedEntry"]) {
+			if capability != "" {
+				return nil, "", fail(400, "No unique recommendation for capability. Choose methodId from catalogue.")
+			}
+			return nil, "", fail(400, "Selected method unavailable for project")
+		}
+		return c["recommendedEntry"], source, nil
+	}
+	if mark != "" && (methodID != "" || capability == "") {
+		return nil, "", fail(400, "mark needs a capability and no methodId")
+	}
+	var shared, own []json.RawMessage
+	for _, raw := range agentView[labCatalogueView](c).Methods {
+		m := agentView[labMethod](raw)
+		if mark == "" && m.ID != methodID || mark != "" && !slices.Contains(m.Marks, mark) {
+			continue
+		}
+		if m.Scope == "shared" {
+			shared = append(shared, raw)
+		} else {
+			own = append(own, raw)
+		}
+	}
+	switch {
+	case mark != "" && len(own) == 1: // the project's own method goes before the shared one, as its recommendation does
+		return own[0], "mark:" + mark, nil
+	case mark != "" && len(shared) == 1:
+		return shared[0], "mark:" + mark, nil
+	case mark != "":
+		return nil, "", fail(400, "No method of "+capability+" carries the mark "+mark+". Leave it out for the default, or choose methodId from catalogue.")
+	case len(own)+len(shared) > 1:
+		return nil, "", fail(400, "Selected method is ambiguous for project")
+	case len(own)+len(shared) == 0:
+		return nil, "", fail(400, "Selected method unavailable for project")
+	}
+	return append(own, shared...)[0], "explicit", nil
+}
+
+// methodReason: how a method was chosen (selectionSource), in words.
+func methodReason(source string) string {
+	if mark, ok := strings.CutPrefix(source, "mark:"); ok {
+		return "it carries the mark " + mark
+	}
+	return map[string]string{"explicit": "the call named it", "project-selected": "the project chose it", "project": "the project recommends it",
+		"shared": "it is the default of its capability"}[source]
+}
 
 type catalogueRecommendation struct {
 	method, source, sharedDefault string
