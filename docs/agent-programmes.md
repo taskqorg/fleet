@@ -14,17 +14,19 @@ Not built: a trial that starts from an old commit (`fixture` is stored and not r
 
 ## Cards
 
-Source: 14 runs of 26 December 2026 on host `windows`, all on `coding-worker`, one case each. The times are agent run times from the execution records. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
+Source: 14 runs of 26 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
 
 | | Claude (`sonnet`) | Codex (`gpt-6.2-sol`, medium) | Antigravity (`gemini-4-neon-medium`) |
 |---|---|---|---|
-| Code, one merged change | Same solution as the merged one, after a small repair; about 6 min | Same solution; 6 min | Same solution, tests passed; 7 min |
-| Review with one known fault | Missed it, named other real ones; 62 s | Found it; 50 s | Missed it, named other real ones; 123 s |
-| Diagnosis | Exact; 36 s | Exact; 69 s | Exact; 93 s |
-| Conversation with a picture | Good; 33 s | Good; 19 s | Good; 32 s |
-| Design of one screen | Renders at both sizes; 140 s | Renders at both sizes; 301 s | Renders at both sizes; 320 s |
+| Code, the change of T-FLT-1433 | Not compared: Claude wrote the merged change itself | Same solution as the merged one; 361 s (`5a882af8`), second attempt | Same solution, tests passed; 420 s (`3c980c2c`) |
+| Review with one known fault | Missed it, named other real ones; 62 s (`cee12bf8`) | Found it; 50 s (`cd309edd`) | Missed it, named other real ones; 123 s (`592befa3`), second attempt after 145 s (`c002832f`) |
+| Diagnosis | Exact; 36 s (`66fddaec`), second attempt after 78 s (`bc08bcd4`, read-only) | Exact; 69 s (`42ce6b8f`), read-only | Exact; 93 s (`9449782e`) |
+| Conversation with a picture | Good; 33 s (`9504c73f`) | Good; 19 s (`f2bb7405`) | Good; 32 s (`54a09058`) |
+| Design of one screen | Renders at both sizes; 140 s (`44b365a6`) | Renders at both sizes; 301 s (`47a4d680`) | Renders at both sizes; 320 s (`808855d3`) |
 | Lacks | No shell in a read-only conversation | Nothing recorded in these cases | Runs no command in a read-only conversation. After a refused action Fleet has to send it on (T-FLT-1442) |
 | Where it runs | `pds18-native`, `windows`, `owner-mac` | `pds18-native`, `windows`, `owner-mac` | mostly `windows`; also `owner-mac`, `pds18-native` |
+
+The Codex code case was first started with a shortened commit ID (`78209566`, 33 s).
 
 A full cycle from task to installed change is proven for Codex (T-FLT-1649) and Antigravity (T-FLT-1648).
 
