@@ -279,6 +279,9 @@ func startArgumentsFit(t *testing.T) {
 	for _, name := range []string{"codex", "claude"} {
 		cmd := exec.Command(name)
 		harness{name: name}.WireMCP(cmd, M{}, servers, nil)
+		if !strings.Contains(strings.Join(cmd.Args, " "), "approval_ask") {
+			t.Errorf("%s does not get an operation of its start command", name)
+		}
 		for _, a := range cmd.Args {
 			if len(a) > 64<<10 {
 				t.Errorf("%s: one argument is %d bytes", name, len(a))

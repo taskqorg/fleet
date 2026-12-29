@@ -4283,7 +4283,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleTask(t, e, task, sid, run, "running")
 		lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
 		lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload=payload || '{"access":"write","branch":true,"harness":"claude"}' WHERE id=$1`, sid, project)
-		lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,harness='claude' WHERE id=$1", run, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,harness='claude',data=data || '{"agentConfig":{"id":"coding-worker","publishing":true},"dispatch":{"projectId":"ownermerge","access":"write"}}' WHERE id=$1`, run, project)
 		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES('merge-host',now(),jsonb_build_object('capabilities',jsonb_build_array($1::text,$2::text)))`,
 			contract.ForgeCapability(host+"/"+repo), string(contract.CapabilityPublishingMergeAdmissionV1))
 		body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: host, Repo: repo, Kind: "mr", Number: 7, State: "OPEN",
@@ -4325,6 +4325,42 @@ func TestSQLRules(t *testing.T) {
 		answer := func(who func(*Request), id, text string) error {
 			return write(who, func(q *Request) error { _, err := answerQuestion(q, id, text, "invented", nil); return err })
 		}
+		// The writer gets the tool only here, only for this merge, and only as its own run.
+		for _, c := range []struct {
+			autoMerge, access string
+			want              bool
+		}{{"false", "write", true}, {"true", "write", false}, {"false", "read", false}} {
+			_ = write(func(*Request) {}, func(q *Request) error { // rolled back
+				_, err := q.tx.Exec(q.ctx(), `UPDATE definition_revision SET content=jsonb_set(jsonb_set(content::jsonb,'{settings,integration,autoMerge}',$2::text::jsonb),
+					'{settings,environments}','[{"hostId":"merge-host","checkoutPath":"/invented/ownermerge"}]')::text WHERE kind='project' AND id=$1`, project, c.autoMerge)
+				_, err2 := q.tx.Exec(q.ctx(), "UPDATE session SET payload=jsonb_set(payload,'{access}',to_jsonb($2::text)) WHERE id=$1", sid, c.access)
+				x, err3 := executionGetAs[dispatchExecution](q, run)
+				start, err4 := e.app.startCommand(q, &x, "merge-host", nil)
+				var p contract.StartPayload
+				if err := errors.Join(err, err2, err3, err4, lenientDecode(start.Payload, &p)); err != nil {
+					t.Error(err)
+				}
+				got := slices.ContainsFunc(p.FleetOperations, func(raw json.RawMessage) bool { return agentView[agentOperation](raw).Name == "approval_ask" })
+				if got != c.want {
+					t.Errorf("autoMerge %s, access %s: the writer has approval_ask %t", c.autoMerge, c.access, got)
+				}
+				return errors.New("rolled back")
+			})
+		}
+		_ = write(worker, func(q *Request) error {
+			head := strings.Repeat("1", 40)
+			for action, version := range map[contract.ApprovalAction]*string{"money": &head, "live-deploy": nil} {
+				var refused *HTTPError
+				if _, err := approvalAsk(q, &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: action, What: "A change.", Where: "live", Version: version}); !errors.As(err, &refused) || refused.Code != 403 {
+					t.Errorf("a writer asked for %s: %v", action, err)
+				}
+			}
+			bound, err := agentBoundArguments(q, "approval_ask", map[string]json.RawMessage{"executionId": jsonBytes("another")}, run)
+			if own, _ := jsonText(bound["executionId"]); err != nil || own != run {
+				t.Errorf("a writer asks as %q, %v", own, err)
+			}
+			return errors.New("rolled back")
+		})
 		owner := func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }
 		merges := func(want int) (last contract.PublishingCommandPayload) {
 			t.Helper()
@@ -4411,7 +4447,7 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("asked again after Not now: %+v, %v", same, err)
 		}
 		var old string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", *card.QuestionId).Scan(&old); err != nil || old != "withdrawn" {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,addressed_to) FROM question WHERE id=$1", *card.QuestionId).Scan(&old); err != nil || old != "withdrawn "+testOwnerEmail {
 			t.Errorf("the card of the old commit is %s, %v", old, err)
 		}
 		merges(0)
