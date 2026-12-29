@@ -495,7 +495,9 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		q.person, q.hubFleet = owner, outside.hubFleet
 		sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session.SessionId, RequestId: ptr("waits"), Text: ptr("Invented.")}, "", asks(q, fleetWake))
 		q.person, q.hubFleet = nil, nil
-		if err == nil && sent.execution == nil {
+		if sent.execution != nil {
+			t.Error("the message did not wait behind the run")
+		} else if err == nil {
 			if _, err = q.tx.Exec(q.ctx(), "UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1", run); err == nil {
 				err = agentPromoteOnly(q, session.SessionId)
 			}
