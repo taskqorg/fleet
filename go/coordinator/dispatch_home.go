@@ -305,7 +305,7 @@ func capacityCode(code RefusalCode) bool {
 func sandboxProbeWait(host string, p *contract.AntigravitySandboxProbe) string {
 	text := "sandbox write: unknown"
 	switch {
-	case p.Unknown() && strings.TrimPrefix(deref(p.Detail), contract.AntigravityLegacySandboxPrefix) == contract.AntigravityQuotaStop:
+	case (p.Unknown() || p.Measuring()) && sandboxQuotaStop(p):
 		return "sandbox write: not measured, Antigravity quota on " + host + " is used up"
 	case p.Measuring():
 		text = "sandbox write: measuring"
@@ -341,7 +341,7 @@ func capacityRefusal(cause, skipped string) bool {
 	case RefusalHostPreparation:
 		return strings.HasPrefix(skipped, "Waiting for project readiness verification") || strings.HasPrefix(skipped, readinessNotReady)
 	case RefusalHostAntigravitySandboxMeasuring:
-		return strings.HasPrefix(skipped, "sandbox write: measuring")
+		return strings.HasPrefix(skipped, "sandbox write: measuring") || strings.HasPrefix(skipped, "sandbox write: not measured, Antigravity quota on ")
 	}
 	if def, ok := LookupRefusalCause(code); ok && def.Class == ClassIntendedSetting {
 		return true

@@ -102,6 +102,21 @@ func TestContinuationPlace(t *testing.T) {
 		if got := sandboxProbeWait(host, probe); got != "sandbox write: unknown since 15 December 13:40 UTC: a trusted path is a link" {
 			t.Errorf("the wait of an unknown probe reads %q", got)
 		}
+		wantQuota := "sandbox write: not measured, Antigravity quota on " + host + " is used up"
+		for _, detail := range []string{contract.AntigravityQuotaStop, "provider rejected the turn because quota was reached"} {
+			for _, prefix := range []string{"", contract.AntigravityLegacySandboxPrefix} {
+				for _, state := range []contract.ReadinessProbeState{contract.ReadinessProbeStateNotMeasured, contract.ReadinessProbeStateUnknown} {
+					if got := sandboxProbeWait(host, &contract.AntigravitySandboxProbe{State: ptr(state), Since: probe.Since, Detail: ptr(prefix + detail)}); got != wantQuota || !capacityRefusal(antigravitySandboxMeasuringCause(host), got) {
+						t.Errorf("quota stop (%s, %q) reads %q", state, prefix+detail, got)
+					}
+				}
+			}
+		}
+		for _, state := range []contract.ReadinessProbeState{contract.ReadinessProbeStatePassed, contract.ReadinessProbeStateFailed} {
+			if got := sandboxProbeWait(host, &contract.AntigravitySandboxProbe{State: ptr(state), Detail: ptr(contract.AntigravityQuotaStop)}); got != "" {
+				t.Errorf("%s probe reads %q, want empty", state, got)
+			}
+		}
 	})
 
 	// The owner's goal of 13 December 2026: work goes on when a subscription is paused, used up or ended.
