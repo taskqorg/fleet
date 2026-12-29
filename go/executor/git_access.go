@@ -179,20 +179,6 @@ func gitApply(c *exec.Cmd, vars []string) {
 	if len(c.Args) == 0 || c.Args[0] != "git" {
 		return // a run's process, not the executor's own Git
 	}
-	var at []string // the repository c works in
-	for i, arg := range c.Args {
-		if arg == "-C" && i+1 < len(c.Args) {
-			at = append(at, arg, c.Args[i+1])
-		} else if strings.HasPrefix(arg, "--git-dir=") {
-			at = append(at, arg)
-		}
-	}
-	settings := hardenedGit(append(at, gitTransportSettings...)...).Cmd
-	settings.Dir = c.Dir
-	if err := checkGitTransport(settings); err != nil {
-		c.Err = err // c does not start
-		return
-	}
 	for _, v := range vars {
 		if key, ok := strings.CutPrefix(v, gitReadMark); ok {
 			useGitRead(c, key)
@@ -200,25 +186,6 @@ func gitApply(c *exec.Cmd, vars []string) {
 		}
 	}
 	limitGit(c)
-}
-
-// gitTransportSettings: the arguments that list the settings of a checkout which change how Git reaches a remote.
-var gitTransportSettings = []string{"config", "--name-only", "--get-regexp",
-	`^(url\.|https?\.|credential\.|hook\.|core\.(gitproxy|sshcommand|alternaterefscommand|askpass)$|gc\.recentobjectshook$|remote\.(https://|ssh://|git@|.*\.(proxy|vcs|uploadpack|receivepack)$))`}
-
-// checkGitTransport runs c, a gitTransportSettings listing, and refuses a checkout that has any; the error names one.
-func checkGitTransport(c *exec.Cmd) error {
-	out, err := boundedOutput(c, probeWait)
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 { // none is set
-		return nil
-	}
-	name, _, _ := strings.Cut(string(out), "\n")
-	section, _, _ := strings.Cut(name, ".")
-	if err != nil || section == "" {
-		return errors.New("the Git configuration of the checkout could not be read")
-	}
-	code := contract.CheckoutSetting + section + "-" + name[strings.LastIndex(name, ".")+1:]
-	return errors.New(code + ": " + contract.CheckoutSettingStep(code))
 }
 
 // gitProtocols: how the executor's own Git reaches a remote; the tests add file.
