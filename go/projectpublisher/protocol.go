@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	Repo                = "taskqorg/fleet"
+	Owner               = "taskqorg"
+	Repo                = Owner + "/fleet"
 	Host                = "github.com"
 	RepoID              = 1450484391
 	Mode                = "github_app"
@@ -142,6 +143,7 @@ const (
 )
 
 type Operation struct {
+	Repo                 string                             `json:",omitempty"` // empty: Fleet's
 	CI                   *contract.PublishingCommandPayload `json:",omitempty"`
 	TaskID               string                             `json:",omitempty"`
 	RetirementStep       string                             `json:",omitempty"`

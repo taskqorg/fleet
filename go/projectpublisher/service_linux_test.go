@@ -35,7 +35,7 @@ func eachCallerHasItsOperations(t *testing.T) {
 		{coordinator, http.MethodPost, "/operation", true}, {executor, http.MethodPost, "/operation", false}, {stranger, http.MethodPost, "/operation", false},
 		{executor, http.MethodPost, "/push", true}, {coordinator, http.MethodPost, "/push", false}, {stranger, http.MethodPost, "/push", false},
 		{executor, http.MethodPost, "/ci/dispatch", true}, {stranger, http.MethodPost, "/ci/dispatch", false},
-		{stranger, http.MethodGet, "/readiness", false},
+		{stranger, http.MethodGet, "/readiness", false}, {executor, http.MethodGet, "/readiness?repo=invented/other", false},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(fence))
 		w := httptest.NewRecorder()
@@ -50,6 +50,13 @@ func eachCallerHasItsOperations(t *testing.T) {
 }
 
 func earlierWriterCannotPush(t *testing.T) {
+	// Another repository of the App's organization has the ordinary operations; a name outside it has none.
+	for repo, admitted := range map[string]bool{"": true, Repo: true, Owner + "/invented": true, "invented/other": false,
+		Owner + "/..": false, Owner + "/a/b": false, Owner + "/": false} {
+		if got := validOperation(Operation{Action: "status", Repo: repo, Branch: "fleet/invented", Base: "main"}); got != admitted {
+			t.Errorf("repository %q: admitted %t", repo, got)
+		}
+	}
 	p := &publisher{tickets: make(map[string]pushTicket)}
 	const task = "invented-task"
 	op := Operation{Action: "publish_draft", Branch: "fleet/invented-writer", TaskID: task}

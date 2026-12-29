@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var fleetRepository = repository{RepoID, Repo}
+
 // Own test O6: publishing never overwrites, deletes or merges a commit that it was not given.
 func TestPublishing(t *testing.T) {
 	t.Run("close", closeDeletesOnlyItsBranch)
@@ -32,14 +34,14 @@ func readyNeedsReviewOfHead(t *testing.T) {
 		return fmt.Sprintf(`{"state":%q,"description":"Pass","targetUrl":"https://fleet.invalid/results/a","createdAt":"2026-12-25T11:10:17Z","creator":{"__typename":%q,"login":%q}}`, state, kind, login)
 	}
 	passed := status("SUCCESS", "Bot", Slug)
-	g := github{token: token{value: "invented", verified: now, expires: now.Add(time.Hour)}}
+	g := github{token: token{repo: fleetRepository, value: "invented", verified: now, expires: now.Add(time.Hour)}}
 	g.installation = &installation{cached: g.token, do: func(r *http.Request) (*http.Response, error) {
 		body := "{}"
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + repoPath + "/pulls/42":
+		case "GET " + "/repos/" + Repo + "/pulls/42":
 			body = fmt.Sprintf(`{"node_id":"PR_fixture","number":42,"html_url":"https://github.com/%s/pull/42","draft":true,"state":"open","user":{"login":%q},"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"ref":"main","repo":%s}}`,
 				Repo, Actor, head, branch, repository, repository)
-		case "POST " + repoPath + "/statuses/" + head:
+		case "POST " + "/repos/" + Repo + "/statuses/" + head:
 			writes = append(writes, "review")
 			if !drop {
 				statuses = passed
@@ -121,23 +123,23 @@ func leaseAndMergeHead(t *testing.T) {
 	author, headRepo, draft, queueEntry := Actor, repository, true, "null"
 	live, edits := bodyMarkdown, 0
 	now := time.Now()
-	g := github{token: token{value: "invented", verified: now, expires: now.Add(time.Hour)}}
+	g := github{token: token{repo: fleetRepository, value: "invented", verified: now, expires: now.Add(time.Hour)}}
 	g.installation = &installation{cached: g.token, do: func(r *http.Request) (*http.Response, error) {
 		body := "[]"
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + repoPath + "/pulls/42", "GET " + repoPath + "/pulls":
+		case "GET " + "/repos/" + Repo + "/pulls/42", "GET " + "/repos/" + Repo + "/pulls":
 			body = fmt.Sprintf(`{"node_id":"PR_fixture","number":42,"html_url":"https://github.com/%s/pull/42","body":%q,"draft":%t,"state":"open","user":{"login":%q},"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"ref":"main","repo":%s}}`,
 				Repo, live, draft, author, head, branch, headRepo, repository)
-			if r.URL.Path == repoPath+"/pulls" {
+			if r.URL.Path == "/repos/"+Repo+"/pulls" {
 				body = "[" + body + "]"
 			}
-		case "PATCH " + repoPath + "/pulls/42":
+		case "PATCH " + "/repos/" + Repo + "/pulls/42":
 			var sent struct{ Body string }
 			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 				t.Fatal(err)
 			}
 			live, edits, body = sent.Body, edits+1, "{}"
-		case "GET " + repoPath + "/git/ref/heads/" + branch:
+		case "GET " + "/repos/" + Repo + "/git/ref/heads/" + branch:
 			body = fmt.Sprintf(`{"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"}}`, branch, head)
 		case "POST /graphql":
 			query, _ := io.ReadAll(r.Body)

@@ -36,26 +36,34 @@ func faultIsNotRefusal(t *testing.T) {
 	if !InconclusiveReason("publisher-provider-rate-limited") || InconclusiveReason("publisher-app-visibility-unverified") {
 		t.Error("InconclusiveReason misclassifies")
 	}
-	// The publisher asks once, for Fleet's repository alone, and refuses a token that opens anything else.
-	fleet, other := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo), `{"id":7,"full_name":"invented/other"}`
+	// The publisher asks once, for the one repository it serves, and refuses a token that opens anything else.
+	fleet, other := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo), `{"id":7,"full_name":"taskqorg/invented"}`
 	for _, c := range []struct {
+		repo               string
 		status             int
 		repositories, want string
 	}{
-		{201, `[` + fleet + `]`, ""},
-		{201, `[` + fleet + `,` + other + `]`, "publisher-repository-scope-unverified"},
-		{201, `[` + other + `]`, "publisher-repository-scope-unverified"},
-		{201, `null`, "publisher-repository-scope-unverified"},
-		{422, `null`, "publisher-repository-token-unverified"},
-		{502, `null`, "publisher-provider-http-502"},
+		{"", 201, `[` + fleet + `]`, ""},
+		{"", 201, `[` + fleet + `,` + other + `]`, "publisher-repository-scope-unverified"},
+		{"", 201, `[` + other + `]`, "publisher-repository-scope-unverified"},
+		{"taskqorg/invented", 201, `[` + other + `]`, ""},
+		{"taskqorg/invented", 201, `[` + fleet + `]`, "publisher-repository-scope-unverified"},
+		{"", 201, `null`, "publisher-repository-scope-unverified"},
+		{"", 422, `null`, "publisher-repository-token-unverified"},
+		{"", 502, `null`, "publisher-provider-http-502"},
 	} {
 		now, calls := time.Now(), 0
-		i := installation{id: 9, do: func(r *http.Request) (*http.Response, error) {
+		i := installation{repo: c.repo, id: 9, do: func(r *http.Request) (*http.Response, error) {
 			var asked struct {
-				Repositories []int64 `json:"repository_ids"`
+				IDs   []int64  `json:"repository_ids"`
+				Names []string `json:"repositories"`
 			}
-			if calls++; json.NewDecoder(r.Body).Decode(&asked) != nil || fmt.Sprint(asked.Repositories) != fmt.Sprint([]int64{RepoID}) {
-				t.Errorf("asked for the repositories %v", asked.Repositories)
+			want := fmt.Sprint([]int64{RepoID}, []string{})
+			if c.repo != "" {
+				want = fmt.Sprint([]int64{}, []string{"invented"})
+			}
+			if calls++; json.NewDecoder(r.Body).Decode(&asked) != nil || fmt.Sprint(asked.IDs, asked.Names) != want {
+				t.Errorf("asked for the repositories %v %v, want %s", asked.IDs, asked.Names, want)
 			}
 			body := fmt.Sprintf(`{"token":"invented","expires_at":%q,"permissions":{"contents":"write"},"repositories":%s}`, now.Add(time.Hour).Format(time.RFC3339), c.repositories)
 			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -65,8 +73,8 @@ func faultIsNotRefusal(t *testing.T) {
 		if err != nil {
 			reason = err.Error()
 		}
-		if reason != c.want || (issued.value == "") != (c.want != "") || calls != 1 {
-			t.Errorf("HTTP %d with %s: %q after %d calls, want %q", c.status, c.repositories, reason, calls, c.want)
+		if reason != c.want || (issued.value == "" || issued.repo.ID == 0) != (c.want != "") || calls != 1 {
+			t.Errorf("%s: HTTP %d with %s: %q after %d calls, want %q", c.repo, c.status, c.repositories, reason, calls, c.want)
 		}
 	}
 }
