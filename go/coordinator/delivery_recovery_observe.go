@@ -72,7 +72,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		return o, nil
 	}
 	checked, err := observeGitHubRecoveryChecks(ctx, target, read, o)
-	if projectpublisher.Required(target.ref) && target.worker.BaseBranch == "main" {
+	if projectpublisher.Own(target.ref) && target.worker.BaseBranch == "main" {
 		// Checks are shared across workflow events on the same SHA. Observe the PR
 		// attempt even when a newer manual run reports green for the same job names.
 		fromRuns, runErr := observeFleetWorkflowRecovery(ctx, target, read, o, err)
@@ -94,7 +94,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if err != nil || checked.check != "" || len(checked.cancelledChecks) > 0 || checked.running {
 		return checked, err
 	}
-	if !(projectpublisher.Required(target.ref) && w.BaseBranch == "main") {
+	if !(projectpublisher.Own(target.ref) && w.BaseBranch == "main") {
 		// Fleet's own rule above also proves that no workflow run exists.
 		checked.missingCI = missingRequiredCI(w, checked, pullStartedAt, "/checks")
 	}
@@ -273,7 +273,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 				latest = check
 			}
 		}
-		if name.Context == "go" && projectpublisher.Required(target.ref) {
+		if name.Context == "go" && projectpublisher.Own(target.ref) {
 			// GitHub creates the go check only when its parts have ended. An older go beside a running part is a rerun.
 			if since, running := ciGoPartsRunning(checks.Runs, o.head); running {
 				o.requiredCIObserved, o.running = true, true
@@ -322,7 +322,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		o.firstLine = firstString(o.firstLine, latest.Conclusion)
 	}
 	if o.check != "" {
-		if projectpublisher.Required(target.ref) {
+		if projectpublisher.Own(target.ref) {
 			o.cancelledChecks = cancelled
 		}
 		return o, nil

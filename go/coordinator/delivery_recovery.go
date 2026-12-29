@@ -408,7 +408,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	}); err != nil {
 		return err
 	}
-	if pending && !projectpublisher.Required(target.ref) {
+	if pending && !projectpublisher.Own(target.ref) {
 		return recordDeliveryRecoverySkip(ctx, a, target, "", "pending-work-at-poll")
 	}
 	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
@@ -769,7 +769,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	var previous deliveryRecoveryAdmission
 	var githubFailedHead string
-	fleetMain := project == "fleet" && projectpublisher.Required(target.ref) && w.BaseBranch == "main"
+	fleetMain := project == "fleet" && projectpublisher.Own(target.ref) && w.BaseBranch == "main"
 	if work.code == deliveryCheckFailed && (fleetMain || o.missingCI != nil) && contract.ValidPublishingSHA(o.head) {
 		// A ready Fleet PR head gets one automatic CI wake, independent of the diagnostic or workflow run.
 		// In every project a head whose required CI never started gets one, whichever checks are missing.

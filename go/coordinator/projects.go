@@ -172,7 +172,7 @@ func projectDeclaresFleetRepo(raw json.RawMessage) bool {
 		return false
 	}
 	for _, r := range repos {
-		if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok && projectpublisher.Required(ref) {
+		if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok && projectpublisher.Own(ref) {
 			return true
 		}
 	}

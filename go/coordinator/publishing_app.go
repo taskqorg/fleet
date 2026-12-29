@@ -99,7 +99,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 				Lease            string `json:"lease,omitempty"`
 				Number           int64  `json:"number,omitempty"`
 			}{b.CommandId, g.request, b.AgentToolKey, g.op.Action, g.op.Branch, g.op.Head, draftRebase, g.op.Lease, g.op.Number}
-			return audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: ptr("fleet")})
+			return audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: &g.project})
 		}
 		return nil
 	})

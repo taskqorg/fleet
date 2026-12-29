@@ -111,9 +111,14 @@ func Serves(project string, ref contract.RepoRef) bool {
 	return Required(ref) && servedFor(ref) == project
 }
 
+// Own: this is Fleet's own repository. Rules that come from its settings on GitHub and from its CI workflow ask this:
+// branches without merge commits, and the reading and rerun of its CI runs. Another repository of the App does not
+// inherit them.
+func Own(ref contract.RepoRef) bool { return Required(ref) && strings.EqualFold(ref.Slug, Repo) }
+
 // OperationRepo: how an Operation names a repository of the App.
 func OperationRepo(ref contract.RepoRef) string {
-	if strings.EqualFold(ref.Slug, Repo) {
+	if Own(ref) {
 		return ""
 	}
 	return ref.Slug

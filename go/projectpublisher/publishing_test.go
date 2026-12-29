@@ -50,6 +50,12 @@ func repositoryServesItsOwnProject(t *testing.T) {
 	if fleet, other := OperationRepo(ref("github", Host, "TaskqOrg/Fleet")), OperationRepo(ref("github", Host, Owner+"/other")); fleet != "" || other != Owner+"/other" {
 		t.Errorf("an operation names Fleet's repository %q and another one %q", fleet, other)
 	}
+	other := ref("github", Host, Owner+"/other")
+	served[other.Slug] = "other"
+	defer delete(served, other.Slug)
+	if !Serves("other", other) || Serves("fleet", other) || Own(other) || !Own(ref("github", Host, Repo)) {
+		t.Error("a second repository belongs to its own project and inherits no rule of Fleet's own repository")
+	}
 }
 
 // A review is recorded only for the current head of the PR, and only a passing review by the publisher makes it ready.
