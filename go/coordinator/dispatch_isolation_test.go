@@ -561,6 +561,16 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 				t.Errorf("%s names %q, want %q", name, got, signed)
 			}
 		}
+		// A run that answers with its person's authority is named too; the row keeps the person.
+		q.person, q.agent = owner, "execution:"+run
+		err = audit(q, "question:record-answer", "state", "open", "answered", auditExtra{})
+		byRun, err2 := actingAs(q)
+		q.agent = ""
+		chosen, err3 = (&unsealedDesign{}).reply(q, row, true)
+		q.person = nil
+		if err := errors.Join(err, err2, err3); err != nil || byRun == "Owner" || chosen.Owner != byRun || deref(chosen.RightsOf) != testOwnerEmail {
+			t.Errorf("a design that run %q chose names %q with the rights of %q, %v", byRun, chosen.Owner, deref(chosen.RightsOf), err)
+		}
 		return errors.New("rolled back")
 	})
 	// A message of it that waits behind that run keeps the session for the run it starts later.
@@ -748,6 +758,32 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	done, err := typed.ProjectHostReadinessDone(e.ctx, db.ProjectHostReadinessDoneParams{ProjectIds: []string{bare}, HostIds: []string{host}})
 	if err != nil || len(done) != 1 || deref(done[0].ExecutionID) != finished {
 		t.Fatalf("last finished check of the host: %+v, want %s, err %v", done, finished, err)
+	}
+	last := db.ProjectHostPreparationLatestRow(done[0])
+	timedOut := last
+	timedOut.ReadinessData = []byte(`{"checks":[{"check":"project-readiness","target":"","status":"failed"}]}`)
+	if !readinessFinished(last) || readinessFinished(jobs[0]) || readinessFinished(timedOut) {
+		t.Fatal("only the finished check spares the read of an older one")
+	}
+	// The open check holds the answer for the settings it was queued with, and for no others.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		in, err := readReadinessInputs(q, nowMs())
+		for _, changed := range []bool{false, true} {
+			settings := projectSettingsOf(q, bare)
+			if changed {
+				settings["cleanup"] = json.RawMessage(`{"invented":"other"}`)
+			}
+			r, readErr := projectReadinessOf(q, in, bare, settings)
+			if err = errors.Join(err, readErr); err != nil {
+				return err
+			}
+			if r.wave == changed {
+				t.Errorf("settings changed %t: the open check counts %t", changed, r.wave)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// A held host is checked daily while nothing waits, whatever another host could do; a waiting start finds its
 	// 31 minutes old check due at once. The gate calls the other host free, yet no start gets there.
