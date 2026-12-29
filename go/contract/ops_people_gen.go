@@ -2407,11 +2407,13 @@ func (v *ListMembershipRequest) Validate() error {
 // MeReply: email, name and grantsVersion are null without a person (agent-only stand).
 type MeReply struct {
 	ChangeLogRetentionDays int64    `json:"changeLogRetentionDays"`
+	ChangesGroups          *bool    `json:"changesGroups,omitempty"`
 	Email                  *string  `json:"email"`
 	GrantsVersion          *string  `json:"grantsVersion"`
 	ManagesPeople          *bool    `json:"managesPeople,omitempty"`
 	Name                   *string  `json:"name"`
 	Owner                  bool     `json:"owner"`
+	ReadsGroups            *bool    `json:"readsGroups,omitempty"`
 	Roles                  []string `json:"roles"`
 }
 

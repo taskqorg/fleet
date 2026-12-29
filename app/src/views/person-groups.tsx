@@ -26,6 +26,9 @@ export function GroupChoices(props: { groups: PersonGroupSummary[]; value: strin
 }
 
 export function PersonGroups() {
+  const me = useOp('me', {});
+  /** An agent login reads groups and changes none; the coordinator refuses it too. */
+  const changes = () => me.data?.changesGroups === true;
   const read = useOp('person_groups', {});
   const [, go] = useLocation();
   const search = useSearch();
@@ -83,8 +86,8 @@ export function PersonGroups() {
     }
   };
   return <div class="stack" data-ui="person-groups">
-    <DetailSection title="Person groups" action={<Button label="New group" icon="plus" kind="primary" returnKey="new-person-group"
-      disabledReason={busy() ? 'Working' : undefined} onClick={e => open('create', e)} />}>
+    <DetailSection title="Person groups" action={changes() ? <Button label="New group" icon="plus" kind="primary" returnKey="new-person-group"
+      disabledReason={busy() ? 'Working' : undefined} onClick={e => open('create', e)} /> : undefined}>
       <Show when={groups().length}>
         <Choice wrapLabels label="Person groups" options={choiceOptions(groups())} value={selected()?.id ?? ''}
           onChange={id => { if (!busy()) select(id); }} />
@@ -109,10 +112,10 @@ export function PersonGroups() {
       return <>
         <div class="dsec-h">
           <h2 class="detail-title grow">{group().name}</h2>
-          <Button label="Rename group" icon="pencil" iconOnly disabledReason={working()} onClick={e => open('rename', e, group().name)} />
+          <Show when={changes()}><Button label="Rename group" icon="pencil" iconOnly disabledReason={working()} onClick={e => open('rename', e, group().name)} /></Show>
         </div>
-        <DetailSection title="Members" count={group().members.length} action={<Button label="Add member" icon="plus" returnKey="group-add-member"
-          disabledReason={working() ?? (!available().length ? 'All roster people are members' : undefined)} onClick={e => open('member', e)} />}>
+        <DetailSection title="Members" count={group().members.length} action={changes() ? <Button label="Add member" icon="plus" returnKey="group-add-member"
+          disabledReason={working() ?? (!available().length ? 'All roster people are members' : undefined)} onClick={e => open('member', e)} /> : undefined}>
           <Show when={editor() === 'member'}>
             <div class="res-bar">
               <PickMenu label="Choose a person" icon="shield" value={value()} onChange={setValue}
@@ -123,8 +126,8 @@ export function PersonGroups() {
             </div>
           </Show>
           <For each={group().members}>{member =>
-            <KvRow label={member.name} meta={member.email} value={<Button icon="x" iconOnly kind="quiet"
-              label={'Remove ' + member.name} disabledReason={working()} onClick={e => open('remove', e, member.email)} />} />
+            <KvRow label={member.name} meta={member.email} value={<Show when={changes()}><Button icon="x" iconOnly kind="quiet"
+              label={'Remove ' + member.name} disabledReason={working()} onClick={e => open('remove', e, member.email)} /></Show>} />
           }</For>
           <Show when={editor() === 'remove'}>
             <div class="res-bar">
@@ -136,7 +139,7 @@ export function PersonGroups() {
           </Show>
         </DetailSection>
         <Show when={used()} fallback={
-          <Show when={editor() === 'delete'} fallback={<Button label="Delete group" kind="danger" disabledReason={working()} onClick={e => open('delete', e)} />}>
+          <Show when={editor() === 'delete'} fallback={<Show when={changes()}><Button label="Delete group" kind="danger" disabledReason={working()} onClick={e => open('delete', e)} /></Show>}>
             <div class="res-bar">
               <span>Delete {group().name}?</span>
               <Button label="Delete group" kind="danger" busy={busy()}
@@ -150,7 +153,7 @@ export function PersonGroups() {
             <Show when={group().grants.length}><KvRow label="Resource grants" value={<span>{group().grants.map(g =>
               g.projectId.toUpperCase() + ' · ' + resourceKind(g.kind) + ' ' + g.level).join(', ')}</span>} /></Show>
             <Show when={group().connectors.length}><KvRow label="Connectors" value={<span>{group().connectors.join(', ')}</span>} /></Show>
-            <p class="muted">Remove these assignments before deleting the group.</p>
+            <Show when={changes()}><p class="muted">Remove these assignments before deleting the group.</p></Show>
           </DetailSection>
         </Show>
         <Show when={group().id} keyed>{id => <GroupHistory id={id} />}</Show>

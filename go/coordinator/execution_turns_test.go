@@ -8505,6 +8505,43 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='signed-bot'")
+			// Whoever person_groups gives a group reads its history too, and no other group's. The people list's own audit
+			// stays the owner's, and a machine login changes no group.
+			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('near','Invented near'),('foreign','Invented foreign')")
+			lifecycleSQL(t, e, "INSERT INTO project_person_group(project_id,group_id) VALUES ($1,'near'),('elsewhere','foreign')", project)
+			write(func(q *Request) error {
+				q.person = person
+				return errors.Join(auditPersonGroup(q, "near", "name", nil, "Invented near"), auditPersonGroup(q, "foreign", "name", nil, "Invented foreign"),
+					audit(q, "people", "invented", nil, true, auditExtra{}))
+			})
+			agents := &Person{Email: "site-agents", AccessCommonName: "invented.access", Roles: []string{"operator", "architect"}, Grants: []personGrant{{Kind: "*"}}}
+			for _, c := range []struct {
+				who  *Person
+				sees []string
+			}{
+				{person, []string{"person-group:near", "person-group:foreign", "people"}},
+				{agents, []string{"person-group:near", "person-group:foreign"}},
+				{&Person{Email: "architect@invented.test", Roles: []string{"architect"}, Grants: []personGrant{{"project", project}}}, []string{"person-group:near"}},
+				{&Person{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}, nil},
+			} {
+				for _, target := range []string{"person-group:near", "person-group:foreign", "people"} {
+					for _, body := range []doc{{"target": target}, {"limit": 100}} { // the target alone, and among all changes
+						reply, err := e.app.runOp(&Request{app: e.app, person: c.who}, "setting_changes", jsonBytes(body), nil)
+						if got := strings.Contains(string(jsonBytes(reply)), `"target":"`+target+`"`); err != nil || got != slices.Contains(c.sees, target) {
+							t.Errorf("%s reads the history of %s with %v: %t, %v", c.who.Email, target, body, got, err)
+						}
+					}
+				}
+			}
+			for op, body := range map[string]doc{"person_group_change": {"action": "rename", "group": "near", "name": "Changed"},
+				"project_person_groups_change": {"projectId": project, "add": []string{}, "remove": []string{"near"}}} {
+				_, err := e.app.runOp(&Request{app: e.app, person: agents}, op, jsonBytes(body), nil)
+				if err == nil || !strings.Contains(err.Error(), "cannot change the access of people") {
+					t.Errorf("%s by a machine login: %v", op, err)
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM project_person_group WHERE group_id IN ('near','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id IN ('near','foreign')")
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,review_task_id,works_for_bot_id,spend_bot_id) VALUES
 				('signed-1','agent_run','succeeded',$1,'codex',$2,'signed-task',NULL,'signed-bot',NULL),

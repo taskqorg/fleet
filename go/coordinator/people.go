@@ -301,13 +301,21 @@ func init() {
 	// setting_changes: the audit of settings, newest first, optionally of one target (host:<id>, people, ...).
 	op("setting_changes", func(q *Request, r *contract.SettingChangesRequest) (contract.SettingChangesReply, error) {
 		// The people list is the owner's: its audit (with service-token client IDs) is not shown to architects or site-agents.
-		owner := q.person.Owner
+		// A person group's audit goes to whoever person_groups gives the group.
+		owner, target := q.person.Owner, deref(r.Target)
+		var groups []string
+		if !owner && (target == "" || strings.HasPrefix(target, personGroupTarget)) {
+			var err error
+			if groups, err = groupAuditTargets(q); err != nil {
+				return contract.SettingChangesReply{}, err
+			}
+		}
 		var given any
 		if r.Limit != nil {
 			given = *r.Limit
 		}
 		limit := pageLimit(given, 100)
-		rs, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: deref(r.Target), Owner: owner, Before: r.Before, Lim: int32(limit + 1)})
+		rs, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: target, Owner: owner, Groups: groups, Before: r.Before, Lim: int32(limit + 1)})
 		out := contract.SettingChangesReply{Changes: []map[string]json.RawMessage{}}
 		var acts []contract.HistoryEntry
 		for i, row := range rs {
@@ -566,5 +574,6 @@ func meReply(q *Request) contract.MeReply {
 		roles = []string{}
 	}
 	g := grantsVersion(p)
-	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, ManagesPeople: ptr(fullAccess(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
+	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, ManagesPeople: ptr(fullAccess(p)),
+		ReadsGroups: ptr(canManagePersonGroups(p)), ChangesGroups: ptr(canChangePersonGroups(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
 }

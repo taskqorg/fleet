@@ -34,6 +34,16 @@ func requireGroupManager(q *Request) error {
 	return nil
 }
 
+// canChangePersonGroups: a machine login reads groups as an agent does and changes none (closedToAgents).
+func canChangePersonGroups(p *Person) bool { return canManagePersonGroups(p) && !p.machine() }
+
+func requireGroupEditor(q *Request) error {
+	if err := requireGroupManager(q); err != nil || canChangePersonGroups(q.person) {
+		return err
+	}
+	return closed("change the access of people")
+}
+
 func groupProjectVisible(q *Request, id string) bool {
 	return mayAccessProjectID(q.person, id) &&
 		(q.hubFleet == nil || outsideAgentsAllowed(projectSettingsOf(q, id)))
@@ -66,9 +76,24 @@ func requireManageableGroup(q *Request, group db.PersonGroup) (contract.PersonGr
 	return refs, err
 }
 
+const personGroupTarget = "person-group:"
+
+// groupAuditTargets: the audit targets of the groups that person_groups gives the caller; none without its authority.
+func groupAuditTargets(q *Request) ([]string, error) {
+	if !canManagePersonGroups(q.person) {
+		return nil, nil
+	}
+	read, err := personGroups(q, nil)
+	targets := make([]string, len(read.Groups))
+	for i, group := range read.Groups {
+		targets[i] = personGroupTarget + group.Id
+	}
+	return targets, err
+}
+
 func auditPersonGroup(q *Request, id, field string, before, after any) error {
 	return unscopedNoVal(q, func() error {
-		return audit(q, "person-group:"+id, field, before, after, auditExtra{})
+		return audit(q, personGroupTarget+id, field, before, after, auditExtra{})
 	})
 }
 
@@ -148,7 +173,7 @@ func personGroups(q *Request, _ *contract.PersonGroupsRequest) (contract.PersonG
 
 func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contract.PersonGroupChangeReply, error) {
 	var out contract.PersonGroupChangeReply
-	if err := requireGroupManager(q); err != nil {
+	if err := requireGroupEditor(q); err != nil {
 		return out, err
 	}
 	ctx, d := q.ctx(), q.db()
@@ -326,6 +351,9 @@ func projectPersonGroupsChange(q *Request, r *contract.ProjectPersonGroupsChange
 	if err != nil {
 		return out, err
 	}
+	if err := requireGroupEditor(q); err != nil {
+		return out, err
+	}
 	add, err := groupIDs(q, r.Add)
 	if err != nil {
 		return out, err
@@ -366,7 +394,7 @@ func projectPersonGroupsChange(q *Request, r *contract.ProjectPersonGroupsChange
 			return out, err
 		}
 		if n != 0 {
-			if err := audit(q, "person-group:"+id, "project:"+project, true, false, auditExtra{ProjectID: &project}); err != nil {
+			if err := audit(q, personGroupTarget+id, "project:"+project, true, false, auditExtra{ProjectID: &project}); err != nil {
 				return out, err
 			}
 		}
@@ -377,7 +405,7 @@ func projectPersonGroupsChange(q *Request, r *contract.ProjectPersonGroupsChange
 			return out, err
 		}
 		if n != 0 {
-			if err := audit(q, "person-group:"+id, "project:"+project, false, true, auditExtra{ProjectID: &project}); err != nil {
+			if err := audit(q, personGroupTarget+id, "project:"+project, false, true, auditExtra{ProjectID: &project}); err != nil {
 				return out, err
 			}
 		}
