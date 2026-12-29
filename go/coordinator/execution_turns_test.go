@@ -2802,6 +2802,8 @@ func TestSQLRules(t *testing.T) {
 		retain(installed)
 		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
 		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		nextRelease := installed
+		nextRelease.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.114"}}
 		hour := now.Truncate(time.Hour).Add(2 * time.Hour) // the next full hour can be within the five minutes that skip a look
 		for _, look := range []struct {
 			name string
@@ -2811,8 +2813,9 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"first of the hour", installed, hour, true},
 			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
-			{"rolled back", rolledBack, hour.Add(12 * time.Minute), true},
-			{"installed again", installed, hour.Add(18 * time.Minute), true},
+			{"the hosts run the next release", nextRelease, hour.Add(12 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(18 * time.Minute), true},
+			{"installed again", installed, hour.Add(24 * time.Minute), true},
 			{"the next hour", installed, hour.Add(time.Hour), true},
 		} {
 			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
