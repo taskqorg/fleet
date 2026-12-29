@@ -333,14 +333,18 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
-  const request = createMemo(() => ({ ...p.request(), inspect: true }));
+export function HistoryFeed(p: { request: () => Req | null; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean) => JSX.Element; empty?: () => JSX.Element }) {
+  const request = createMemo(() => {
+    const scope = p.request();
+    return scope ? { ...scope, inspect: true } : null;
+  });
   const paged = useOpPages('history_view', request, {
     opts: { cancelUnused: p.trackReturns },
     page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: (before, first) => ({ before, ...first?.period }), key: e => String(e.seq),
     tail: (first, kept) => {
       const cursor = first.next!;
       const request = p.request();
+      if (!request) return null;
       if (!request.eventTime && !/[\p{L}\p{N}\p{M}]/u.test(request.query ?? '') && !request.conditions?.length) {
         return kept[0].seq < cursor ? null : kept.filter(e => (e.firstSeq ?? e.seq) < cursor);
       }
@@ -352,14 +356,19 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
       return before(kept[0].at, kept[0].seq) ? null : kept.filter(e => before(e.firstAt, e.firstSeq ?? e.seq));
     },
   });
-  const displayed = createMemo<{ generation: number; rows: readonly Entry[] }>(previous => {
+  const displayed = createMemo<{ generation: number; rows: readonly Entry[]; days: boolean }>(previous => {
     const { state, generation } = access.value;
-    const retained = p.trackReturns && previous?.generation === generation && !readAccessLost(paged.first.status) ? previous.rows : [];
-    return { generation, rows: state === 'open' && !readAccessLost(paged.first.status) ? paged.first.data ? paged.pages.rows : retained : [] };
+    const retained = p.trackReturns && previous?.generation === generation ? previous : undefined;
+    const data = paged.first.data, bounds = data?.period ?? request();
+    const days = bounds?.since == null || (bounds.until ?? Date.now()) - bounds.since > historyDay;
+    return {
+      generation, days: !data && retained ? retained.days : days,
+      rows: state === 'open' && !readAccessLost(paged.first.status) ? data ? paged.pages.rows : retained?.rows ?? [] : [],
+    };
   });
   const rows = () => displayed().rows;
   const scoped = scopedCard(() => {
-    const r = p.request();
+    const r = p.request() ?? {};
     const params = new URLSearchParams();
     for (const key of OBJECT_KEYS) if (r[key]) params.set(key, r[key]!);
     if (r.section) params.set('section', r.section);
@@ -368,17 +377,14 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
     if (r.projectIds?.length === 1) params.append('condition', tokenFor({ field: 'project', value: r.projectIds[0], label: r.projectIds[0] }));
     return params;
   });
-  const days = () => {
-    const bounds = paged.first.data?.period ?? request();
-    return bounds.since == null || (bounds.until ?? Date.now()) - bounds.since > 86_400_000;
-  };
+  const days = () => displayed().days;
   return <>
-    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data)}
+    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data, () => !!paged.first.error)}
     <div hidden={p.obscured} class="history-feed-body"><Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
       <Show when={!paged.first.error || paged.first.data && !readAccessLost(paged.first.status)} fallback={<ErrorBanner text={`History did not load: ${paged.first.error}`} onRetry={() => paged.first.reload()} />}>
         <Show when={rows().length > 0} fallback={p.empty?.() ?? <Empty text="Nothing has happened here yet." />}>
           <InfiniteList pages={paged.pages} label={p.label} endLabel="Older entries">
-            <ul class="live-list" data-ui="history-list" aria-busy={paged.first.data ? undefined : 'true'}>
+            <ul class="live-list" data-ui="history-list" aria-busy={p.busy || !paged.first.data ? 'true' : undefined}>
               <HistoryRows entries={rows()} inside={p.inside} days={days()} trackReturns={p.trackReturns}
                 card={{ ...(p.card ?? scoped), preload: paged.pages.more }} />
             </ul>
@@ -540,6 +546,7 @@ export function History() {
   const [calendarDraft, setCalendarDraft] = createSignal<{ range?: HistoryRange }>();
   const [settledDraft, setSettledDraft] = createSignal<{ range?: HistoryRange }>();
   const [draftRowCount, setDraftRowCount] = createSignal<() => number | undefined>();
+  const [draftRowsReady, setDraftRowsReady] = createSignal(false);
   createEffect(calendarDraft, draft => {
     if (!draft) { setSettledDraft(undefined); return; }
     const timer = setTimeout(() => setSettledDraft(draft), 120);
@@ -550,6 +557,9 @@ export function History() {
   let head: HTMLElement | undefined;
   let calendarScroll: number | undefined;
   const previewCalendar = (draft?: { range?: HistoryRange }) => {
+    const current = period();
+    if (draft && draft.range?.since === current?.since && draft.range?.until === current?.until) draft = undefined;
+    if (!draft && !calendarDraft()) return;
     const pane = head?.closest<HTMLElement>('.work-route');
     if (draft && calendarScroll === undefined) calendarScroll = pane?.scrollTop;
     setCalendarDraft(draft);
@@ -609,11 +619,16 @@ export function History() {
     const { since, until, ...rest } = filter();
     return { ...rest, ...reading.range };
   });
-  const summary = useOp('history_summary', () => {
-    if (calendarDraft() && !calendarRead()) return null;
-    return { filter: draftFilter() ?? filter() };
+  const committedSummary = useOp('history_summary', () => ({ filter: filter() }), { cancelUnused: true, revalidate: true });
+  const draftSummary = useOp('history_summary', () => {
+    const bounds = draftFilter();
+    return bounds ? { filter: bounds } : null;
   }, { cancelUnused: true, revalidate: true });
-  const draftRequest = (): Req => ({ ...draftFilter(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) });
+  const summary = () => calendarDraft() ? draftSummary : committedSummary;
+  const draftRequest = (): Req | null => {
+    const bounds = draftFilter();
+    return bounds ? { ...bounds, eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) } : null;
+  };
   const prefix = createMemo(() => typed().prefix.trim() || undefined);
   const suggestions = useOp('history_suggestions', () => {
     const chosen = selectedField();
@@ -640,7 +655,7 @@ export function History() {
     const pin = pane && (pane.scrollTop > 0 || pane.querySelector('[data-ui=history-list] .history-event-card'));
     setPeriodClock({ now, pinnedSince: !absolute() && pin ? old?.since : undefined });
     if (!moving) {
-      summary.reload();
+      committedSummary.reload();
       suggestions.reload();
     }
   };
@@ -907,11 +922,13 @@ export function History() {
     around: at => changeAddress(params => aroundEvent(params, at)),
   };
 
-  const validSummary = () => access.value.state === 'open' && (!calendarDraft() || calendarRead()) &&
-    !summary.error && !summary.awaitingReply && !summary.stale ? summary.data : null;
+  const validSummary = () => {
+    const read = summary();
+    return access.value.state === 'open' && !read.error && !read.awaitingReply && !read.stale ? read.data : null;
+  };
   const intervals = createMemo<{ generation: number; bins?: Ops['history_summary']['reply']['intervals'] }>(previous => {
     const { state, generation } = access.value;
-    if (state !== 'open' || readAccessLost(summary.status)) return { generation };
+    if (state !== 'open' || readAccessLost(summary().status)) return { generation };
     const data = validSummary();
     return { generation, bins: data ? data.intervals : previous?.generation === generation ? previous.bins : undefined };
   });
@@ -923,11 +940,11 @@ export function History() {
     return data.intervals.slice(bins.first, bins.last + 1).reduce(
       (sum, bin) => ({ events: sum.events + bin.events, errors: sum.errors + bin.errors }), { events: 0, errors: 0 });
   });
-  const counting = () => totals() ? plural(totals()!.events, 'event') : summary.error ? 'Event count unavailable' : 'Counting events…';
+  const counting = () => totals() ? plural(totals()!.events, 'event') : summary().error ? 'Event count unavailable' : 'Counting events…';
   const chartRange = () => calendarDraft() ? calendarDraft()!.range ?? (validSummary()?.period as HistoryRange | undefined) : absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
     ? { since: validSummary()!.period!.since!, until: validSummary()!.period!.until! } : period());
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={!!calendarDraft()} leading={(rowCount) => {
+    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount) => {
       const visibleRows = () => calendarDraft() ? draftRowCount()?.() : rowCount();
       const editingActions = () => {
         const t = editing();
@@ -964,15 +981,14 @@ export function History() {
       <Button label="Clear filters" onClick={() => clear(true)} />
     </>} />} />
     <Show when={calendarDraft()}>
-      <Show when={calendarRead()} fallback={<Skeleton rows={8} />}>
-        <HistoryFeed request={draftRequest} label="History preview" trackReturns card={card}
-          leading={count => {
-            setDraftRowCount(() => count);
-            onCleanup(() => setDraftRowCount(undefined));
-            return undefined;
-          }}
-          empty={() => <Empty text="No matching events" />} />
-      </Show>
+      <HistoryFeed request={draftRequest} label="History preview" trackReturns card={card} obscured={!draftRowsReady()} busy={!calendarRead()}
+        leading={(count, first, failed) => {
+          setDraftRowCount(() => count);
+          createEffect(() => !!first() || failed(), ready => { if (ready) setDraftRowsReady(true); });
+          onCleanup(() => { setDraftRowCount(undefined); setDraftRowsReady(false); });
+          return undefined;
+        }}
+        empty={() => <Empty text="No matching events" />} />
     </Show>
   </div>;
 }

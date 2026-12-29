@@ -383,13 +383,14 @@
     .history-scale-start .btn { height: 20px; padding: 0; font-size: 11px; }
     .history-scale-start .icon { display: none; }
     .history-scale-ruler { --cell: 35px; }
-    .history-scale-stop .btn, .history-scale-start .btn { position: relative; }
-    .history-scale-stop .btn::before, .history-scale-start .btn::before {
-      position: absolute; inset-inline: 0; inset-block-start: 0; min-block-size: var(--size-hit-phone);
-      min-inline-size: var(--size-hit-phone); content: "";
-    }
   }
   @media (max-width: 690px), (pointer: coarse) {
+    .history-scale-stop .btn, .history-scale-start .btn, .history-reset .btn { position: relative; }
+    .history-scale-stop .btn::before, .history-scale-start .btn::before, .history-reset .btn::before {
+      position: absolute; inline-size: var(--size-hit-phone); block-size: var(--size-hit-phone); content: "";
+    }
+    .history-scale-stop .btn::before, .history-scale-start .btn::before { inset-inline-start: 0; inset-block-end: 2px; }
+    .history-reset .btn::before { inset-inline-end: 0; inset-block-start: 50%; translate: 0 -50%; }
     .history-calendar .btn, .history-calendar-days button, .history-calendar-inputs input { min-block-size: var(--size-hit-phone); }
     .history-calendar .btn { min-inline-size: var(--size-hit-phone); }
   }
