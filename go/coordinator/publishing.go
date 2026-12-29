@@ -398,7 +398,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 		var ciHosts []string
 		ciPolicy := publishingCIPolicy(s, r.ID, ref)
 		restricted := envHosts[r.ID]
-		appReady := projectpublisher.Required(ref) && projectID == "fleet" && publishingAppHostReady(q, online)
+		appReady := projectpublisher.Serves(projectID, ref) && publishingAppHostReady(q, online)
 		for _, h := range online {
 			if len(restricted) > 0 && !restricted[h.id] {
 				continue
@@ -410,7 +410,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 				ciHosts = append(ciHosts, h.id)
 			}
 			if publishingHostHasRoute(h.caps, ref, h.id, appReady) &&
-				(!projectpublisher.Required(ref) || projectID == "fleet") &&
+				(!projectpublisher.Required(ref) || projectpublisher.Serves(projectID, ref)) &&
 				(publishingRemoteAppSource(h.id, ref) || publishingMediatorRank(h, ref) < publishingLoginFailed) {
 				eligible = append(eligible, h.id)
 			}
@@ -1854,7 +1854,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	} else if deref(p.hostID) != "" {
 		requireHost = *p.hostID
 	}
-	if app && (projectID != "fleet" || (requireHost != "" && requireHost != projectpublisher.Executor)) {
+	if app && (!projectpublisher.Serves(projectID, chosenRef) || (requireHost != "" && requireHost != projectpublisher.Executor)) {
 		return "", "", "", fail(409, "Repository GitHub App publishing requires an eligible PDS18 execution")
 	}
 	hostIDs := make([]string, 0, len(online))
@@ -2023,11 +2023,8 @@ func checkCurrentPublishingSession(q *Request, projectID, task, session string) 
 
 // The caller holds the task lifecycle lock through admission of the new writer.
 func fenceFreshWriterPublishing(q *Request, project, task string) error {
-	if project != "fleet" {
-		return nil
-	}
 	for _, repo := range projectRepoSpecs(q, project) {
-		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && projectpublisher.Required(ref) {
+		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && projectpublisher.Serves(project, ref) {
 			if q.app.fenceTaskPublishing != nil {
 				return q.app.fenceTaskPublishing(q.ctx(), task)
 			}

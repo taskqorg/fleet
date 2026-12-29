@@ -169,7 +169,7 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string, automatic 
 	ref, ok := forgeSelectedRepoRef(settings.runSettings, *e.HostID)
 	frozenRef, pinned := forgeSelectedRepoRef(frozen, *e.HostID)
 	if !ok || !pinned || frozenRef != ref || prefix != frozenPrefix ||
-		(projectpublisher.Required(ref) && projectID != "fleet") ||
+		projectpublisher.Required(ref) && !projectpublisher.Serves(projectID, ref) ||
 		frozen.Execution == nil || !frozen.Execution.Forge ||
 		prefix == "gh-readonly-queue" || strings.HasPrefix(prefix, "gh-readonly-queue/") {
 		return result, fail(403, "Execution repository or branch grant changed")

@@ -70,7 +70,7 @@ func cloudflareTokenEnds(ctx context.Context, a *App) error {
 	end, endErr := cloudflareAPITokenEnd(ctx, *cf)
 	if end != nil && end.Sub(now) <= serviceGrantRenewBefore {
 		problems = append(problems, Problem{Cause: cloudflareAPIEndCause, RefreshText: true,
-			Text: fmt.Sprintf("Fleet's own Cloudflare API token ends on %s. Without it Fleet cannot admit people or extend service tokens. The owner renews it: a new token with the same permissions in the file that FLEET_CLOUDFLARE_ACCESS_API_TOKEN_FILE names.", end.UTC().Format(time.DateOnly))})
+			Text: fmt.Sprintf("Fleet's own Cloudflare API token ends on %s. Without it Fleet cannot admit people or extend service tokens. The owner renews it: a new user token with the same permissions in the file that FLEET_CLOUDFLARE_ACCESS_API_TOKEN_FILE names.", end.UTC().Format(time.DateOnly))})
 	}
 	err = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		for _, x := range extended {
@@ -83,18 +83,13 @@ func cloudflareTokenEnds(ctx context.Context, a *App) error {
 	return errors.Join(err, cloudflareUnread(ctx, endErr))
 }
 
-// cloudflareAPITokenEnd asks Cloudflare about the token that asks: it belongs to the account or to a user. nil: no end.
+// cloudflareAPITokenEnd asks Cloudflare about the token that asks. It belongs to a user, not to the account. nil: no end.
 func cloudflareAPITokenEnd(ctx context.Context, cf cloudflareAccountAPI) (*time.Time, error) {
 	var token struct {
 		ExpiresOn *time.Time `json:"expires_on"`
 	}
-	account := strings.TrimSuffix(cf.base, "/access")
-	cf.base = account
-	err := cf.call(ctx, http.MethodGet, "/tokens/verify", nil, "a readable end of its own", &token)
-	if cloudflareUnread(ctx, err) != nil {
-		cf.base = strings.TrimSuffix(account, "/accounts/"+cf.account)
-		err = cf.call(ctx, http.MethodGet, "/user/tokens/verify", nil, "a readable end of its own", &token)
-	}
+	cf.base = strings.TrimSuffix(cf.base, "/accounts/"+cf.account+"/access")
+	err := cf.call(ctx, http.MethodGet, "/user/tokens/verify", nil, "a readable end of its own", &token)
 	return token.ExpiresOn, err
 }
 
