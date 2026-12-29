@@ -132,9 +132,12 @@ try {
       parentExecutionId: 'fixture-caller', attempt: 12, cost: [{ value: 12.34, currency: 'USD', basis: 'estimated' }, { value: 3.21, currency: 'EUR', basis: 'estimated' }] };
     const gap = { ...ran, id: 'fixture-gap', kind: 'host_job', state: 'failed', problem: 'preparation failed: readiness-check-failed: podman podman-missing', harness: null, model: null,
       cpuMs: null, peakMemoryBytes: null, tokens: null, calls: null, failedCalls: null, parentExecutionId: null, attempt: null, cost: [] };
+    // Grouped calls are not runs: a caller's row shows the caller's mark alone, a connection's row none. A stopped call leaves its chip neutral.
+    const calls = { ...gap, id: 'calls:pds18/fixture-caller', kind: 'tool_run', state: 'succeeded', problem: null, calls: 3, failedCalls: 0, parentExecutionId: 'fixture-caller' };
+    const conn = { ...calls, id: 'calls:/conn:telegram', state: 'running', endedAt: null, problem: 'unknown:caller-cancelled' };
     await page.route('**/api/ops/executions_runners', async route => {
       const response = await route.fetch(), json = await response.json();
-      await route.fulfill({ response, json: { ...json, runs: [ran, gap] } });
+      await route.fulfill({ response, json: { ...json, runs: [ran, gap, calls, conn] } });
     });
     await page.route('**/api/ops/entity_refs', async route => {
       const response = await route.fetch(), json = await response.json(), refs: { id?: string }[] = route.request().postDataJSON().refs;
@@ -156,7 +159,8 @@ try {
       const mark = page.locator('.runner-rows > .vl-row').nth(1).locator('[data-ui=entity-code][data-state]');
       await mark.waitFor();
       const places = await page.locator('.runner-rows .tstrip').evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(b => `${Math.round(b.left)}-${Math.round(b.right)}`));
-      assert.deepEqual({ places, gap: await mark.getAttribute('data-state') }, { places: places.map(() => places[0]), gap: 'succeeded' }, `Runners at ${width} px`);
+      const grouped = await page.locator('.runner-rows > .vl-row').evaluateAll(all => all.slice(2).map(e => [e.querySelectorAll('.tt [data-ui=entity-code]').length, e.querySelectorAll('.tt .chip.t-danger').length]));
+      assert.deepEqual({ places, grouped, gap: await mark.getAttribute('data-state') }, { places: places.map(() => places[0]), grouped: [[1, 0], [0, 0]], gap: 'succeeded' }, `Runners at ${width} px`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
