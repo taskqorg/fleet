@@ -5262,9 +5262,11 @@ func TestSQLRules(t *testing.T) {
 		// Grouped calls, read live and then from the summed hours: a call that its caller stopped is not a failed call and
 		// never names the cause of another one. A finished call without an end time is no call of today.
 		for _, call := range [][2]string{{"mixed", "step:bad-request"}, {"mixed", "unknown:caller-cancelled"}, {"stopped", "unknown:caller-cancelled"},
-			{"uncoded", ""}, {"uncoded", "unknown:caller-cancelled"}, {"endless", "step:bad-request"}} {
+			{"uncoded", ""}, {"uncoded", "unknown:caller-cancelled"}, {"endless", "step:bad-request"},
+			{"refused", ""}, {"refused", "step:query-refused"}, {"denied", "step:not-granted"}} {
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,problem,directed_by,ended_at,data)
-				VALUES($1,'tool_run','failed',nullif($2,''),$3,CASE WHEN $4::text<>'endless' THEN now()-interval '2 hours' END,jsonb_build_object('connection',$4::text))`, newID(), call[1], testOwnerEmail, call[0])
+				VALUES($1,'tool_run','failed',nullif($2,''),$3,CASE WHEN $4::text<>'endless' THEN now()-interval '2 hours' END,jsonb_build_object('connection',$4::text,
+				'status',CASE $4::text WHEN 'refused' THEN 404 WHEN 'denied' THEN 403 END,'errorClass',CASE WHEN $4::text IN ('refused','denied') AND $2::text<>'' THEN 'caller' END))`, newID(), call[1], testOwnerEmail, call[0])
 		}
 		for _, source := range []string{"live", "summed"} {
 			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { spend, err = executionsRunners(q, nil); return err }); err != nil {
@@ -5276,6 +5278,10 @@ func TestSQLRules(t *testing.T) {
 			}
 			if mixed, stopped := got["calls:/conn:mixed"], got["calls:/conn:stopped"]; mixed != "failed 1 step:bad-request" || stopped != "succeeded 0 unknown:caller-cancelled" {
 				t.Errorf("%s calls: mixed %q, stopped %q", source, mixed, stopped)
+			}
+			// Refused for what was asked, and refused for a lost grant.
+			if refused, denied := got["calls:/conn:refused"], got["calls:/conn:denied"]; refused != "succeeded 0 step:query-refused" || denied != "failed 1 step:not-granted" {
+				t.Errorf("%s calls: refused %q, denied %q", source, refused, denied)
 			}
 			if uncoded, endless := got["calls:/conn:uncoded"], got["calls:/conn:endless"]; uncoded != "failed 1 " || endless != "" {
 				t.Errorf("%s calls: uncoded %q, endless %q", source, uncoded, endless)
