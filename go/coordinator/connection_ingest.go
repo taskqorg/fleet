@@ -377,6 +377,7 @@ type callData struct {
 	AgentConnectionID       *string                `json:"agentConnectionId,omitempty"`
 	McpSessionID            *string                `json:"mcpSessionId,omitempty"`
 	ClientClaim             *string                `json:"clientClaim,omitempty"`
+	Subagent                *string                `json:"subagent,omitempty"`
 	DirectorAccessRevokedAt json.RawMessage        `json:"directorAccessRevokedAt,omitempty"`
 }
 
