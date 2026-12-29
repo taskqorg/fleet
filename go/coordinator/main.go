@@ -89,6 +89,7 @@ type App struct {
 	routeTestCh         chan struct{}
 	taskStallWake       chan struct{}
 	triggerCoverage     atomic.Pointer[triggerPassCoverage]
+	readinessPassAt     atomic.Int64 // unix ms of the last committed readiness pass; 0: none since the start
 
 	hostPollListener *hostPollListener
 	sitePasses       sitePasses
