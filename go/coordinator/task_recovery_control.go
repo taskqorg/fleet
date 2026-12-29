@@ -219,13 +219,10 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "complete_with_gap":
 		var plan deliveredGap
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
-		if err == nil && unseenGap(plan.gap) {
+		if err == nil && (unseenGap(plan.gap) || plan.kind == gapRequiredOriginal) { // the check's report can lie behind the missing original
 			plan.events, waits, err = unseenEvents(q, t, &contract.TaskSettleResultRequest{NotOccurred: r.NotOccurred}, plan.gap)
 		} else if err == nil && len(r.NotOccurred) > 0 {
 			err = fail(409, "notOccurred belongs to a check that reported missing_fixture or expired_observation_window")
-		}
-		if err == nil && len(plan.events) > 0 && !gapAutoAcceptance(q, t, plan.delivery) {
-			err = fail(409, "A rule brings back only an accepted result, and Fleet does not accept this one itself. Give nextLookAt instead of rule.")
 		}
 		if err != nil || waits {
 			break

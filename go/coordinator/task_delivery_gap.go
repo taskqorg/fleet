@@ -262,6 +262,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		return recordDeliveredGap(q, t, plan)
 	}
+	if len(plan.events) > 0 && !autoAccept {
+		return errUnwatchedEvent
+	}
 	if t.State == db.TaskStateFailed || autoAccept {
 		if plan.kind == gapRequiredOriginal {
 			plan.detail += " The task is complete. If the originals are still needed, track the missing evidence in a follow-up for this head."
@@ -279,6 +282,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			rejected, err := deliveryRejectedEarlier(q, t.ID, "", plan.delivery) // a rejected result stays rejected
 			if err != nil {
 				return err
+			}
+			if len(plan.events) > 0 && (missing || rejected) {
+				return errUnwatchedEvent
 			}
 			if !missing && !rejected {
 				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap"}

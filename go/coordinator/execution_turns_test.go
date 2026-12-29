@@ -7128,6 +7128,31 @@ func TestSQLRules(t *testing.T) {
 								}
 								events = []contract.TaskUnseenEvent{{Event: full, Rule: ptr(diskCapacityRule)}}
 							}
+							if r.name == "failure lifted by a pass of another login" && r.want == 200 {
+								// Complete evidence: Fleet's own look renews the offer. It leaves the Problem that brings the task back, before and after the date.
+								events = []contract.TaskUnseenEvent{{Event: full, NextLookAt: ptr(time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339))}}
+								if err := accept(""); err != nil || accepted.AcceptedAt != nil {
+									return fmt.Errorf("a date closed the task: %v", err)
+								}
+								for _, phase := range []string{"snoozed", "new"} {
+									if err := unscopedNoVal(q, func() error {
+										if err := exec(q, "UPDATE problem SET phase=$2 WHERE cause=$1 AND state='open'", taskRecoveryCause(task, "delivery"), phase); err != nil {
+											return err
+										}
+										if step, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task}); err != nil || step != "delivered result settled" {
+											return fmt.Errorf("Fleet's look: %q, %v", step, err)
+										}
+										p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task, "delivery"))
+										if err == nil && p.Phase != phase {
+											err = fmt.Errorf("the look moved it to %s", p.Phase)
+										}
+										return err
+									}); err != nil {
+										return fmt.Errorf("the Problem that brings the task back, %s: %w", phase, err)
+									}
+								}
+								events = []contract.TaskUnseenEvent{}
+							}
 							code, err := 200, accept(r.departure)
 							if errors.As(err, &denied) {
 								code = denied.Code

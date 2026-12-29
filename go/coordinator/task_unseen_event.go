@@ -34,6 +34,9 @@ func (w watchedEvent) text() string {
 	return "not yet occurred: " + w.Event + " (when a Problem of rule " + w.Rule + " opens, a worker gets one follow-up task)"
 }
 
+// errUnwatchedEvent: the task would close without an acceptance record, and only that record keeps an event.
+var errUnwatchedEvent = fail(409, "A rule brings back only a result that Fleet accepts, and it does not accept this one itself. Give nextLookAt instead of rule.")
+
 // unseenGap: the check could not see an event that has not happened yet, so its task closes only with that event watched.
 func unseenGap(gap contract.LiveCheckGap) bool {
 	return gap == contract.LiveCheckGapMissingFixture || gap == contract.LiveCheckGapExpiredObservationWindow
@@ -65,7 +68,7 @@ func unseenEvents(q *Request, t db.Task, r *contract.TaskSettleResultRequest, ga
 		case event != "" && slices.Contains(eventRules, deref(x.Rule)):
 			watch = append(watch, watchedEvent{Event: event, Rule: *x.Rule})
 		case event != "" && deref(x.Rule) == "" && look != "" && e != nil && t.AcceptedAt == nil:
-			facts := &contract.WaitFacts{Condition: truncateRunes("Not yet occurred: "+event, 80), NextAction: ptr("Look again, then accept or repair"), ReviewAt: &look}
+			facts := &contract.WaitFacts{Condition: truncateRunes(notYetOccurred+event, 80), NextAction: ptr("Look again, then accept or repair"), ReviewAt: &look}
 			if err := checkWaitFacts(facts); err != nil {
 				return nil, false, err
 			}
@@ -87,10 +90,28 @@ func unseenEvents(q *Request, t db.Task, r *contract.TaskSettleResultRequest, ga
 	return watch, waits, nil
 }
 
+const notYetOccurred = "Not yet occurred: "
+
+// closeSettledDelivery closes the delivery Problem of a task whose result waits for a decision. While the task waits for
+// a named event the Problem stays, also after the date: it is what brings the task back to its bot.
+func closeSettledDelivery(q *Request, taskID string) error {
+	waits, err := q.db().TaskLiveWaits(q.ctx(), []string{taskID})
+	if err != nil {
+		return err
+	}
+	for _, w := range waits {
+		var stated contract.TaskWait
+		if err := lenientDecode(w.Question, &stated); err != nil || stated.Facts != nil && strings.HasPrefix(stated.Facts.Condition, notYetOccurred) {
+			return err
+		}
+	}
+	return problemClose(q, taskRecoveryCause(taskID, "delivery"))
+}
+
 // lookAgain brings the task back at the look, as any dated wait comes back: its delivery Problem is snoozed until then
 // (ProblemsExpireSnoozed). The snooze is Fleet's: one that a bot writes ends as soon as nothing else is under way.
 func lookAgain(q *Request, t db.Task, e *agentExecution, event string, at time.Time) error {
-	note := "Not yet occurred: " + event + ". Look at the installed result again, then accept it or have it repaired."
+	note := notYetOccurred + event + ". Look at the installed result again, then accept it or have it repaired."
 	rows, err := q.db().OpenDeliveryVerificationBlockers(q.ctx(), t.ID)
 	p, open := taskDeliveryRecoveryBlocker(rows)
 	if err == nil && !open {
