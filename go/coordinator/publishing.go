@@ -2237,6 +2237,9 @@ func startFleetRelease(q *Request, authorize func(context.Context, projectpublis
 		return out, fail(403, "Starting Fleet's release requires full access")
 	}
 	if q.hubFleet != nil {
+		if q.hubProject != ciProject {
+			return out, fail(403, "Fleet's release starts only in the project "+ciProject)
+		}
 		if err := q.app.store.Read(q.ctx(), q, q.hubFleet.authorizeWrite); err != nil {
 			return out, err
 		}
@@ -2248,12 +2251,25 @@ func startFleetRelease(q *Request, authorize func(context.Context, projectpublis
 			err = out.Validate()
 		}
 	}
+	record := func(q *Request, result any) error {
+		return audit(q, "publishing:"+projectpublisher.Repo, "release_start", nil, result, auditExtra{ProjectID: ptr(ciProject)})
+	}
 	if err != nil {
-		return out, fail(502, "The start of Fleet's release is not confirmed: "+err.Error()+". Read the runs of release.yml before another call")
+		// The publisher's own error is a refusal before the start, or says that the start is not confirmed. Without its answer nobody knows.
+		if reply.Error != "" && !strings.HasPrefix(reply.Error, projectpublisher.ReleaseUnconfirmed) {
+			return out, fail(502, "Fleet's release was not started: "+err.Error())
+		}
+		text := "The start of Fleet's release is not confirmed: " + err.Error() + ". Read the runs of release.yml before another call"
+		if failed := q.app.store.Write(ctx, q, nil, func(q *Request) error {
+			return record(q, map[string]string{"state": "unconfirmed", "error": err.Error()})
+		}); failed != nil {
+			text += ". This call could not be recorded: " + failed.Error()
+		}
+		return out, fail(502, text)
 	}
 	return out, q.app.store.Write(ctx, q, nil, func(q *Request) error {
-		if out.State == contract.PublishingReleaseStartStateStarted {
-			if err := audit(q, "publishing:"+projectpublisher.Repo, "release_start", nil, out, auditExtra{ProjectID: ptr(ciProject)}); err != nil {
+		if out.State == contract.PublishingReleaseStartStateStarted || out.State == contract.PublishingReleaseStartStatePaused { // a paused start has its run too
+			if err := record(q, out); err != nil {
 				return err
 			}
 		}

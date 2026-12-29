@@ -5,13 +5,16 @@
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
 # Every host's fleet-update installs it by itself. Least privilege: each job gets only what it writes.
 name: release
+# A run that Fleet's App starts respects the pause: its title tells the App so (go/projectpublisher, startRelease). Without a
+# value GitHub gives a run its usual title.
+run-name: ${{ github.actor == 'taskqorg-fleet-publisher[bot]' && vars.FLEET_RELEASE_PAUSE && 'release (paused)' || '' }}
 on:
   push:
     branches: [main]
   # Recovery for missed or failed runs.
   schedule:
     - cron: '6,26,46 * * * *'
-  # Urgent release, including while paused. Empty means the head of main.
+  # By hand at GitHub: an urgent release, including while paused. Empty means the head of main.
   workflow_dispatch:
     inputs:
       sha:
@@ -45,7 +48,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PAUSE: ${{ github.event_name != 'workflow_dispatch' && vars.FLEET_RELEASE_PAUSE || '' }}
+      PAUSE: ${{ (github.event_name != 'workflow_dispatch' || github.actor == 'taskqorg-fleet-publisher[bot]') && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
     steps:
       # Keep the step name for delivery_history, which reads its interval from GitHub.

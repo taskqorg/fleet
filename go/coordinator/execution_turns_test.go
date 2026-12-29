@@ -2273,9 +2273,34 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
-		var starts int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='release_start' AND project_id='fleet' AND value->>'runId'='9'`).Scan(&starts); err != nil || starts != 1 {
-			t.Errorf("recorded starts of Fleet's release: %d, %v", starts, err)
+		for _, c := range []struct{ result, refused, broken, project, says string }{
+			{refused: "publisher_actions_write_missing", says: "was not started"},
+			{refused: projectpublisher.ReleaseUnconfirmed + ": invented", says: "is not confirmed"},
+			{broken: "invented silence", says: "is not confirmed"},
+			{result: `{"state":"paused","release":"v1.2.3","runId":10}`},
+			{result: `{"state":"waiting","release":"v1.2.3","runId":11}`},
+			{project: "specq", says: "only in the project fleet"},
+		} {
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			if c.project != "" {
+				q.hubProject, q.hubFleet = c.project, &hubFleetCall{}
+			}
+			_, err := startFleetRelease(q, func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error) {
+				if c.project != "" {
+					t.Errorf("Fleet's release was asked for in the project %s", c.project)
+				}
+				if said := c.refused + c.broken; said != "" {
+					return projectpublisher.Reply{Error: c.refused}, errors.New(said)
+				}
+				return projectpublisher.Reply{Result: json.RawMessage(c.result)}, nil
+			})
+			if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+				t.Errorf("Fleet's release, %+v: %v", c, err)
+			}
+		}
+		var starts string // the start above, the two unknown ones and the paused one; no refusal and no waiting run
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(value->>'state', ' ' ORDER BY value->>'state') FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='release_start' AND project_id='fleet'`).Scan(&starts); err != nil || starts != "paused started unconfirmed unconfirmed" {
+			t.Errorf("recorded starts of Fleet's release: %s, %v", starts, err)
 		}
 		for i, r := range runs { // a project that a bot creates takes only what a new project needs
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()

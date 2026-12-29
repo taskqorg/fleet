@@ -92,7 +92,7 @@
       "errors": [403, 502],
       "auth": "person",
       "agent": "tool",
-      "description": "Start Fleet's own release of the head of main. It takes no input. state: started with its GitHub run, waiting with the run that an earlier call started and that has not begun, or nothing when main is the newest release. A started run can still publish nothing, for example when only documents changed. Full access only. After an unconfirmed answer read the runs before another call."
+      "description": "Start Fleet's own release of the head of main. It takes no input. state: started with its GitHub run, waiting with the run that an earlier call started and that has not begun, paused when releases are paused and its run publishes nothing, or nothing when main is the newest release. A started run can still publish nothing, for example when only documents changed. Full access only. The error says whether nothing was started or whether that is not confirmed; then read the runs before another call."
     },
     "publishing_cancel_merge_request": {
       "read": false,
@@ -656,7 +656,7 @@
         "branchAbsent": {"type": "boolean"}
       }
     },
-    "PublishingReleaseStartState": {"type": "string", "enum": ["started", "waiting", "nothing"]},
+    "PublishingReleaseStartState": {"type": "string", "enum": ["started", "waiting", "paused", "nothing"]},
     "PublishingReleaseStartRequest": {"type": "object", "unevaluatedProperties": false, "properties": {}},
     "PublishingReleaseStartReply": {
       "type": "object",

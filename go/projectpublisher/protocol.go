@@ -38,6 +38,8 @@ const (
 	RepublishDraft      = "republish_draft"
 	EditBody            = "edit_body"
 	StartRelease        = "start_release"
+	// ReleaseUnconfirmed begins the error of a start whose outcome at GitHub is unknown. Every other error of the publisher means that nothing was started.
+	ReleaseUnconfirmed  = "publisher-release-unconfirmed"
 	FenceRecovery       = "fence_recovery"
 	FenceTaskPushes     = "fence_task_pushes"
 	ResolveMergeTarget  = "resolve_merge_target"

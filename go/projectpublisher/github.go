@@ -524,6 +524,9 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 // releaseNowLabel makes the batch that holds the request an immediate release (deploy/release-urgency.sh).
 const releaseNowLabel = "release:now"
 
+// releasePausedTitle is the title that release.yml gives a run of the App while FLEET_RELEASE_PAUSE is set.
+const releasePausedTitle = "release (paused)"
+
 // startRelease starts Fleet's release workflow on main and answers its run. It starts none while main is the newest
 // release, or while a run that this function started still waits: that run takes the head of main when its turn comes. Two
 // starts at the same moment are harmless, because the runs go one after another and the second finds nothing new.
@@ -558,6 +561,7 @@ func (g github) startRelease(ctx context.Context) (map[string]any, error) {
 			URL    string `json:"html_url"`
 			Status string `json:"status"`
 			Branch string `json:"head_branch"`
+			Title  string `json:"display_title"`
 			Actor  struct {
 				Login string `json:"login"`
 			} `json:"actor"`
@@ -569,6 +573,9 @@ func (g github) startRelease(ctx context.Context) (map[string]any, error) {
 	for _, r := range runs.Runs {
 		if r.Actor.Login == Actor && r.Branch == "main" && slices.Contains([]string{"queued", "pending", "waiting", "requested"}, r.Status) {
 			out["state"], out["runId"], out["url"] = "waiting", r.ID, r.URL
+			if r.Title == releasePausedTitle {
+				out["state"] = "paused"
+			}
 			return out, nil
 		}
 	}
@@ -576,13 +583,24 @@ func (g github) startRelease(ctx context.Context) (map[string]any, error) {
 		ID  int64  `json:"workflow_run_id"`
 		URL string `json:"html_url"`
 	}
-	if err := g.rest(ctx, http.MethodPost, workflow+"/dispatches", map[string]any{"ref": "main", "return_run_details": true}, &run); err != nil {
-		return nil, err // never repeated here: GitHub may have started the run
+	err := g.rest(ctx, http.MethodPost, workflow+"/dispatches", map[string]any{"ref": "main", "return_run_details": true}, &run)
+	if err == nil && run.ID == 0 {
+		err = errors.New("publisher-provider-reply-invalid")
 	}
-	if run.ID == 0 {
-		return nil, errors.New("publisher-provider-reply-invalid")
+	if err != nil {
+		if e := err.Error(); strings.HasPrefix(e, "publisher-provider-http-4") && e != "publisher-provider-http-408" || e == "publisher-provider-rate-limited" {
+			return nil, err // GitHub refused the start
+		}
+		return nil, fmt.Errorf("%s: %w", ReleaseUnconfirmed, err) // never repeated here: GitHub may have started the run
 	}
 	out["state"], out["runId"], out["url"] = "started", run.ID, run.URL
+	// The App may not read the variable FLEET_RELEASE_PAUSE. The run reads it, says so in its title and publishes nothing.
+	var started struct {
+		Title string `json:"display_title"`
+	}
+	if g.rest(ctx, http.MethodGet, g.repoPath()+"/actions/runs/"+strconv.FormatInt(run.ID, 10), nil, &started) == nil && started.Title == releasePausedTitle {
+		out["state"] = "paused"
+	}
 	return out, nil
 }
 
