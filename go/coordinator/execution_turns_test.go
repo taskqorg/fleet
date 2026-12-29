@@ -5797,6 +5797,7 @@ func TestSQLRules(t *testing.T) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(acceptance_evidence#>>'{events,0,rule}','') FROM task WHERE id=$1", task).Scan(&watched); err != nil || watched != diskCapacityRule {
 					t.Errorf("%s: the closed task watches %q, %v", c.name, watched, err)
 				}
+				lifecycleSQL(t, e, "UPDATE task SET acceptance_evidence=acceptance_evidence-'events' WHERE id=$1", task) // other tests raise this rule
 			}
 			var state, problemState string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem).Scan(&state, &problemState); err != nil {
