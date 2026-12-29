@@ -19,7 +19,13 @@ import (
 
 func init() {
 	op("fplan_get", fplanGet)
-	op("fplan_apply", fplanApply)
+	op("fplan_apply", func(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyReply, error) {
+		out, err := fplanApply(q, r)
+		if err == nil {
+			out.Plan, err = signPlan(q, out.Plan)
+		}
+		return out, err
+	})
 }
 
 type fplanEvidence struct {
@@ -121,9 +127,48 @@ func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, 
 		if err := addFplanTrackerPreview(q, anchor, plan, view); err != nil {
 			return reply, err
 		}
-		reply.Plans = append(reply.Plans, jsonBytes(view))
+		signed, err := signPlan(q, jsonBytes(view))
+		if err != nil {
+			return reply, err
+		}
+		reply.Plans = append(reply.Plans, signed)
 	}
 	return reply, nil
+}
+
+// signPlan names who recorded, reported and checked in a plan or a view of its revisions. The stored snapshots keep the
+// actor, which the check of the verifier compares.
+func signPlan(q *Request, plan json.RawMessage) (json.RawMessage, error) {
+	var doc any
+	if err := json.Unmarshal(plan, &doc); err != nil {
+		return nil, err
+	}
+	var stored []*string
+	var put []func()
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, x := range v {
+				walk(x)
+			}
+		case map[string]any:
+			for key, x := range v {
+				if by, ok := x.(string); ok && slices.Contains([]string{"recordedBy", "reportedBy", "actor"}, key) {
+					stored, put = append(stored, &by), append(put, func() { v[key] = by })
+				}
+				walk(x)
+			}
+		}
+	}
+	walk(doc)
+	if err := signText(q, stored...); err != nil {
+		return nil, err
+	}
+	for _, f := range put {
+		f()
+	}
+	return jsonBytes(doc), nil
 }
 
 func fplanApply(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyReply, error) {

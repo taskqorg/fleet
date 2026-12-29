@@ -674,8 +674,17 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	if len(rows) == 0 {
 		return contract.BotRunRecord{}, errNotFound
 	}
+	senders, err := botRunSenders(q, rows[:1])
+	if err != nil {
+		return contract.BotRunRecord{}, err
+	}
+	signed := func(taskIDs []string) contract.BotRunRecord {
+		run := botRunRowToContract(rows[0], taskIDs)
+		run.SentBy = senders[0]
+		return run
+	}
 	if rows[0].ExecutionID == "" {
-		return botRunRowToContract(rows[0], nil), nil
+		return signed(nil), nil
 	}
 	links, err := q.db().BotTasksByRunIDs(q.ctx(), []string{id})
 	if err != nil {
@@ -685,7 +694,21 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	for _, l := range links {
 		taskIDs = append(taskIDs, l.TaskID)
 	}
-	return botRunRowToContract(rows[0], taskIDs), nil
+	return signed(taskIDs), nil
+}
+
+// botRunSenders: the signature of who asked for each run: the run or the outside session that did, else the stored sender.
+func botRunSenders(q *Request, rows []db.BotRunsListRow) ([]*string, error) {
+	entries, out := make([]contract.HistoryEntry, len(rows)), make([]*string, len(rows))
+	for i, row := range rows {
+		sender := senderOf(row.SentBy, row.TraceActor)
+		entries[i] = contract.HistoryEntry{Actor: &sender, At: float64(row.CreatedAt.Time.UnixMilli())}
+	}
+	err := resolveHistoryActors(q, entries)
+	for i, e := range entries {
+		out[i] = nonEmpty(e.Actor)
+	}
+	return out, err
 }
 
 // botWakeProvenance is captured on admission and carried through queued turns.
@@ -1206,20 +1229,17 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 			linkedByRun[l.ExecutionID] = append(linkedByRun[l.ExecutionID], l.TaskID)
 		}
 	}
-	var senders []contract.HistoryEntry
-	for _, row := range rows {
+	senders, err := botRunSenders(q, rows)
+	if err != nil {
+		return out, err
+	}
+	for i, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		sender := senderOf(row.SentBy, row.TraceActor)
-		out.Runs = append(out.Runs, botRunRowToContract(row, linkedByRun[row.ID]))
-		senders = append(senders, contract.HistoryEntry{Actor: &sender, At: float64(row.CreatedAt.Time.UnixMilli())})
-	}
-	if err := resolveHistoryActors(q, senders); err != nil {
-		return out, err
-	}
-	for i, sender := range senders {
-		out.Runs[i].SentBy = nonEmpty(sender.Actor)
+		run := botRunRowToContract(row, linkedByRun[row.ID])
+		run.SentBy = senders[i]
+		out.Runs = append(out.Runs, run)
 	}
 	if out.HasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]

@@ -29,9 +29,9 @@ func init() {
 	op("access_server_add", accessServerAdd)
 	op("access_server_check", accessServerCheck)
 	op("access_grants", accessGrants)
-	op("access_grant_ask", accessGrantAsk)
-	op("access_grant_check", accessGrantCheck)
-	op("access_grant_revoke", accessGrantRevoke)
+	op("access_grant_ask", signedGrant(accessGrantAsk))
+	op("access_grant_check", signedGrant(accessGrantCheck))
+	op("access_grant_revoke", signedGrant(accessGrantRevoke))
 	op("access_grant_people", accessGrantPeople)
 }
 
@@ -277,6 +277,24 @@ func accessRecipe(g accessGrant, via string) []string {
 		probe += ", an empty write works, read-only tables and hidden columns are refused"
 	}
 	return append(out, probe, "Credentials stay on PDS18 (fleet secrets); only fingerprints are stored")
+}
+
+// signedGrant: an operation whose reply is one grant, which names who asked for it by signature.
+func signedGrant[R any](f func(*Request, *R) (contract.AccessGrantView, error)) func(*Request, *R) (contract.AccessGrantView, error) {
+	return func(q *Request, r *R) (contract.AccessGrantView, error) {
+		view, err := f(q, r)
+		if err == nil {
+			err = signGrant(q, &view)
+		}
+		return view, err
+	}
+}
+
+func signGrant(q *Request, view *contract.AccessGrantView) error {
+	asked := "access-grant:" + view.Id
+	names, err := outsideActs(q, nil, []string{asked}, &view.AskedBy)
+	view.AskedBy = *personOr(&view.AskedBy, names, asked+" asked")
+	return err
 }
 
 func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
