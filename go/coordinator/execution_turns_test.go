@@ -1633,6 +1633,12 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE project_id='specq' AND title='Invented task from a trigger' AND expected_outcome='Invented outcome'`).Scan(&made); err != nil || made != 1 || !taskRun.Sent || deref(taskRun.Trigger.Settings.TaskProject) != "specq" {
 			t.Errorf("a trigger with a task project makes one task: %d tasks, sent %v, %+v, %v", made, taskRun.Sent, taskRun.Trigger.Settings, err)
 		}
+		// Saved last by a run, it makes that run's task: held, with the run as its creator.
+		lifecycleSQL(t, e, `UPDATE audit_log SET actor='execution:invented-saver' WHERE target='trigger:'||$1 AND field='revision'`, tasker["id"])
+		e.opInto(t, "trigger_run", doc{"id": tasker["id"]}, e.ownerHeaders(), &taskRun)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE title='Invented task from a trigger' AND pause_reason='held' AND created_by_execution_id='invented-saver'`).Scan(&made); err != nil || made != 1 {
+			t.Errorf("a trigger a run saved makes a held task of that run: %d, %v", made, err)
+		}
 		armed := db.Trigger{Enabled: true, WhenKind: "at", NextAt: &onceAt}
 		slot, early := triggerDue(armed, onceAt.Add(-time.Second))
 		_, late := triggerDue(armed, onceAt.Add(6*time.Hour)) // Fleet stood still over the time

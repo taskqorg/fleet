@@ -1135,6 +1135,9 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 			st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = t.Fires+1, &now, 0, nil
 		}
 		changed, err := q.db().TriggerState(q.ctx(), st)
+		if err == nil && changed == 0 && sent && t.TaskProjectID != nil {
+			return fail(409, "Trigger changed while it fired") // the task made in this transaction goes with it
+		}
 		if err != nil || changed == 0 {
 			return err
 		}
@@ -1164,13 +1167,22 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 
 // triggerTask: a due trigger with a task project creates one task there and wakes nobody. The task carries the name
 // of the target's director, whose right to the project triggerCheck has just checked; it is created in the
-// transaction that marks the trigger as served, so one firing makes one task.
+// transaction that marks the trigger as served, so one firing makes one task. When a run saved the trigger last,
+// the task is that run's, as with task_create: it is held for a person's release and stays work of the run's bot.
 func triggerTask(q *Request, t db.Trigger, dir *Person) error {
+	saver, err := triggerSaver(q, t.ID)
+	if err != nil {
+		return err
+	}
+	by, held := "fleet", false
+	if len(saver) > 0 && strings.HasPrefix(saver[0], "execution:") {
+		by, held = saver[0], true
+	}
 	original := q.person
 	q.person = dir
 	defer func() { q.person = original }()
-	_, err := createTask(q, newTask{ProjectID: t.TaskProjectID, Title: t.Name, ExpectedOutcome: &t.Text,
-		CompletionRequirements: json.RawMessage(`{"visualImpact":"unknown"}`), CreatedBy: "fleet", DirectedBy: dir.Email})
+	_, err = createTask(q, newTask{ProjectID: t.TaskProjectID, Title: t.Name, ExpectedOutcome: &t.Text,
+		CompletionRequirements: json.RawMessage(`{"visualImpact":"unknown"}`), CreatedBy: by, DirectedBy: dir.Email, Held: held})
 	return err
 }
 
