@@ -199,6 +199,9 @@ func TestAuthority(t *testing.T) {
 	for name, want := range map[string]bool{"person_groups": true, "project_person_groups": true, "person_group_change": false, "project_person_groups_change": false} {
 		check(name+" offered on the hub", slices.ContainsFunc(hubFleetTools(owner, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == name }), want)
 	}
+	for _, p := range []*Person{owner, architect} {
+		check("person_settings_set offered on the hub to "+p.Email, slices.ContainsFunc(hubFleetTools(p, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == "person_settings_set" }), p.Owner)
+	}
 	// project_context takes no argument in a run, so the refusal names what the run can do.
 	_, several := focusProjectOf(&Request{person: owner}, &agentFocus{ProjectIDs: json.RawMessage(`["a","b"]`)}, "", false)
 	check("a focus of two projects names the way on", several != nil && strings.Contains(several.Error(), "focus_set"), true)
