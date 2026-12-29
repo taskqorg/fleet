@@ -405,6 +405,7 @@ var hubSummaryReads = []struct{ name, focus string }{
 	{"balance_summary", ""},
 	{"delivery_status", "projectIds"},
 	{"daily_summary_view", ""},
+	{"publishing_status", "projectId"},
 }
 
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
@@ -420,7 +421,11 @@ func hubSummaryTool(name string, op contract.Operation, projects []string) mcpse
 	delete(props, "projectIds")
 	props["projectId"] = jsonBytes(hubProjectProp(projects))
 	description := op.Description
-	if name == liveIndicesOperation {
+	switch name {
+	case "publishing_status":
+		delete(props, "excludeProjectIds")
+		description = "Publishing status of a granted project's pull or merge requests: stage, checks, review, merge readiness, release and landing. Give taskId for the requests of one task. Read it before problem_recover."
+	case liveIndicesOperation:
 		delete(props, "excludeProjectIds")
 		triad := recOf(props["triad"])
 		triad["default"] = json.RawMessage("true")
