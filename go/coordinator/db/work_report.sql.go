@@ -352,7 +352,7 @@ WITH lost AS MATERIALIZED (
 ), decisions AS MATERIALIZED (
   SELECT r.id, r.execution_id, r.at, r.winner IS NULL AS refused, lead(r.at) OVER (PARTITION BY r.execution_id ORDER BY r.id) AS next_at
   FROM route_decision r
-  WHERE r.at >= $1::pg_catalog.timestamptz - interval '7 days' AND r.at < $2::pg_catalog.timestamptz
+  WHERE r.at >= $1::pg_catalog.timestamptz - interval '2 days' AND r.at < $2::pg_catalog.timestamptz
     AND ($3::text IS NULL OR r.project_id = $3::text)
 ), ended AS MATERIALIZED (
   SELECT d.id, d.at, coalesce(d.next_at, e.started_at, e.ended_at, CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.updated_at END, now()) AS until
@@ -396,7 +396,7 @@ type WorkReportReliabilityRow struct {
 // the time until it started. stopped_minutes: the minutes in which at least one run waited because no host admitted it, from
 // a decision without a winner to the next decision, the start or the end of the run; overlapping waits count once (each adds
 // what lies after the waits that began before it). stopped_reason: the latest text of the cause with the most waiting time.
-// A wait whose last decision is over 7 days older than the window is not found. Materialized steps go by key (S2a).
+// A wait whose last decision is over 2 days older than the window is not found. Materialized steps go by key (S2a).
 func (q *Queries) WorkReportReliability(ctx context.Context, arg WorkReportReliabilityParams) (WorkReportReliabilityRow, error) {
 	row := q.db.QueryRow(ctx, workReportReliability, arg.WinFrom, arg.WinTo, arg.ProjectID)
 	var i WorkReportReliabilityRow
