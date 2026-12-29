@@ -15,29 +15,6 @@ const LIFE: Record<Entry['outcome'], Life> = {
   ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep',
 };
 
-const WRITE_TOKENS = new Set([
-  'create', 'update', 'delete', 'remove', 'add', 'save', 'send', 'ask', 'reply', 'start', 'stop', 'kill',
-  'cancel', 'close', 'merge', 'publish', 'mark', 'rerun', 'cleanup', 'record', 'attach', 'command',
-  'withdraw', 'rename', 'fork', 'resume', 'transition', 'done', 'report', 'request', 'write', 'edit',
-  'set', 'put', 'post', 'patch', 'approve', 'reject', 'dismiss', 'resolve', 'reopen', 'hold', 'release',
-  'snooze', 'pause', 'assign',
-]);
-const READ_SUFFIXES = new Set([
-  'get', 'list', 'status', 'search', 'history', 'schema', 'query', 'read', 'logs', 'state', 'timers',
-  'count', 'view', 'check', 'capabilities', 'projects', 'issues', 'events', 'comments', 'apps',
-  'stacktrace', 'presets', 'handoffs', 'context', 'indices', 'series', 'expand', 'time', 'diagnose',
-  'catalogue', 'questions', 'grants', 'summary', 'detail', 'details', 'info', 'health', 'metrics',
-  'stats', 'diff',
-]);
-
-function isReadOnlyTool(tool: string): boolean {
-  const name = tool.split(' · ')[0].trim().toLowerCase();
-  const tokens = name.split(/[^a-z0-9]+/).filter(Boolean);
-  if (!tokens.length) return true;
-  if (tokens.some(t => WRITE_TOKENS.has(t))) return false;
-  return READ_SUFFIXES.has(tokens[tokens.length - 1]);
-}
-
 function failedText(e: Entry): string {
   const reason = failedReason(e) || (e.verb !== 'failed' ? e.verb : '');
   return reason ? `Failed · ${reason}` : 'Failed';
@@ -55,12 +32,8 @@ function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName;
     return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
   }
   if (e.kind === 'call') {
-    const toolLabel = entryTitle(e);
-    const rawTool = typeof e.detail?.tool === 'string' && e.detail.tool ? e.detail.tool : toolLabel;
-    if (isReadOnlyTool(rawTool)) {
-      return { row: 1, tone: 'read', icon: 'terminal' };
-    }
-    return { row: 2, tone: 'change', icon: 'terminal', statusText: e.verb ? `Changed · ${e.verb}` : 'Changed' };
+    if (e.detail?.reads === true) return { row: 1, tone: 'read', icon: 'terminal' };
+    return { row: 2, tone: 'change', icon: 'terminal', statusText: e.detail?.reads === false ? `Changed · ${e.verb}` : e.verb };
   }
   if (e.kind === 'task' && (e.verb === 'completed' || e.outcome === 'ok')) {
     return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${e.verb}` };

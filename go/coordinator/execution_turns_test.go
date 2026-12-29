@@ -8293,7 +8293,7 @@ func TestSQLRules(t *testing.T) {
 			write(func(q *Request) error {
 				return insertHubToolRun(q, &as, "ms_1a2bcdef.signature", "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
 			})
-			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+whom+`"`) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+whom+`"`) || !strings.Contains(string(jsonBytes(reply)), `"reads":true`) {
 				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
 			}
 		}
@@ -8497,6 +8497,49 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
 				}
 			}
+			// Every move and every host job is signed: Fleet's own also where it borrows a person's rights, the owner's by him.
+			lifecycleSQL(t, e, `INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')`, project)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state) SELECT 'signed-ask-'||n,'operator_decision',$1,'Invented','fleet','open' FROM generate_series(1,2) n`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) SELECT 'signed-job-'||n,'host_job','succeeded',$1,$2,now(),now(),
+				jsonb_build_object('startedBy',jsonb_build_array(CASE n WHEN 1 THEN 'fleet:host-job' ELSE 'execution:signed-1' END)) FROM generate_series(1,2) n`, project, testOwnerEmail)
+			write(func(q *Request) error {
+				if err := questionsWithdraw(q, []string{"signed-ask-1"}); err != nil {
+					return err
+				}
+				if err := pinsAsOwner(q); err != nil || q.person.Email != person.Email {
+					return errors.Join(err, errors.New("the qualification does not act as the owner"))
+				}
+				if _, err := experimentTransition(q, "signed-lab", experimentEvent{To: "running"}); err != nil {
+					return err
+				}
+				_, err := questionTransition(q, "signed-ask-2", questionEvent{To: "withdrawn"})
+				return err
+			})
+			write(func(q *Request) error {
+				q.person = person
+				return experimentsStop(q, []string{"signed-lab"}, "invented")
+			})
+			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			signedBy, act, name := map[string]string{}, "", (*string)(nil)
+			if _, err := pgx.ForEachRow(rows, []any{&act, &name}, func() error { signedBy[act] = deref(name); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			for act, want := range map[string]string{"experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
+				"question:signed-ask-2 withdrawn": "fleet", "execution:signed-job-1 finished": "fleet:host-job", "execution:signed-job-2 finished": "execution:signed-1"} {
+				if signedBy[act] != want {
+					t.Errorf("%s is signed %q, want %q", act, signedBy[act], want)
+				}
+			}
+			// What a call did is told by the table that declares its tool, never by its name.
+			for tool, want := range map[string]string{"thread_entries": "read", "my_access": "read", "connection_tools": "read", "run_jobs": "read", "web_search": "read", "bugsink_issues": "read", "youtrack_issue_get": "read",
+				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", "get_updates": "change", "sql_query": "read", "server_logs": "read", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {
+				if reads, known := callReads(tool); known != (want != "") || known && reads != (want == "read") {
+					t.Errorf("a call of %s reads %v, known %v, want %q", tool, reads, known, want)
+				}
+			}
 			// A message that a run wrote is that run's, though the row keeps the person whose rights it has.
 			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('signed-talk',$1,$2)", project, testOwnerEmail)
 			lifecycleSQL(t, e, `UPDATE execution SET session_id='signed-talk', data='{"traceActor":"execution:signed-1"}' WHERE id='signed-2'`)
@@ -8520,7 +8563,7 @@ func TestSQLRules(t *testing.T) {
 			// The references of a screen take one read for all runs and one for all results.
 			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state)
 				SELECT 'signed-result-'||n,$1,'prod','h'||n,1,'text/plain','invented.md','signed-1','stored' FROM generate_series(1,2) n`, project)
-			refs := func(want int, ids ...string) (calls uint32) {
+			refs := func(as *Request, want int, ids ...string) (calls uint32) {
 				ctx, span := obs.Start(e.ctx, "refs", obs.KindInternal)
 				var r contract.EntityRefsRequest
 				for _, id := range ids {
@@ -8530,7 +8573,7 @@ func TestSQLRules(t *testing.T) {
 					}
 					r.Refs = append(r.Refs, contract.EntityCardRequest{Kind: &kind, Id: &id})
 				}
-				if err := e.app.store.Read(ctx, nil, func(q *Request) error {
+				if err := e.app.store.Read(ctx, as, func(q *Request) error {
 					got, err := entityRefs(q, &r)
 					if err == nil && len(got.Items) != want {
 						t.Errorf("references to %v: %s", ids, jsonBytes(got))
@@ -8544,8 +8587,43 @@ func TestSQLRules(t *testing.T) {
 				}
 				return *span.PgCalls
 			}
-			if few, many := refs(2, "signed-1", "signed-result-1"), refs(5, "signed-1", "signed-2", "signed-3", "signed-none", "signed-result-1", "signed-result-2"); many != few {
+			if few, many := refs(nil, 2, "signed-1", "signed-result-1"), refs(nil, 5, "signed-1", "signed-2", "signed-3", "signed-none", "signed-result-1", "signed-result-2"); many != few {
 				t.Errorf("two references took %d database calls, six took %d", few, many)
+			}
+			// The batch keeps the rights: nothing of another project, and a Lab run only for an architect.
+			lifecycleSQL(t, e, "INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')", project)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,experiment_id) VALUES ('signed-trial','pipeline_run','succeeded',$1,'signed-lab')", project)
+			for _, c := range []struct {
+				role, project string
+				want          int
+			}{{"architect", project, 3}, {"operator", project, 2}, {"architect", "desiign", 0}} {
+				refs(&Request{app: e.app, person: &Person{Email: "reader@trial.test", Roles: []string{c.role}, Grants: []personGrant{{Kind: "project", ID: c.project}}}}, c.want, "signed-1", "signed-result-1", "signed-trial")
+			}
+			// A run outside a bot's conversation leaves the bot list of open pages alone.
+			var cursor int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by,bot_id) VALUES ('signed-bot-talk',$1,$2,'signed-bot')", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id) VALUES ('signed-own','agent_run','succeeded',$1,'signed-bot-talk'),
+				('signed-other','agent_run','succeeded',$1,'signed-talk'),('signed-job','host_job','succeeded',$1,NULL)`, project)
+			reread := map[string]bool{}
+			for held := true; held; { // a running transaction of the app holds the feed back for a moment
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					cs, _, _, waits, err := since(q.ctx(), q.tx, cursor, 500)
+					held = waits
+					for _, c := range cs {
+						if c.Kind == "execution" && strings.HasPrefix(c.Id, "signed-") {
+							reread[c.Id] = slices.Contains(c.Touches, "bot_list")
+						}
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !maps.Equal(reread, map[string]bool{"signed-own": true, "signed-other": false, "signed-job": false}) {
+				t.Errorf("runs that make a page read the bot list again: %v", reread)
 			}
 			for actor, want := range map[string]string{"execution:signed-1": "Cx " + code + " for InvPM", testOwnerEmail: strings.TrimPrefix(whom, " for "), deliveryActor: "Fleet", "operator": "unnamed", "": "Author unavailable"} {
 				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {

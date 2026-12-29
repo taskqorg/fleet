@@ -697,11 +697,13 @@ func pinsHeadState(ctx context.Context, a *App, sha string) (state *pinsQualifyS
 }
 
 // pinsAsOwner: the owner approved the procedure (2026-11-26); the experiment is requested and read in their name.
+// Fleet starts and ends it, so the name is borrowed for the rest of the request.
 func pinsAsOwner(q *Request) error {
 	owner := q.peopleSnapshot().person(ownerEmail(q))
 	if owner == nil {
 		return fmt.Errorf("pins qualification: no owner")
 	}
+	borrowsPerson(q)
 	q.person = owner
 	return nil
 }

@@ -330,20 +330,24 @@ func openDependency(q *Request, id string) (bool, error) {
 	return unscoped(q, func() (bool, error) { return q.db().TaskHasOpenDependency(q.ctx(), id) })
 }
 
-// taskMove writes the move under the name of who made it. A run and an outside session name every transaction of their
-// call; the owner's and Fleet's own transactions carry no name (scopeOf), so History would sign their moves by nobody.
-func taskMove(q *Request, set db.TaskSetStateParams) (int64, error) {
+// signedMove writes a move of a task, an experiment or a question under the name of who made it. A run and an outside
+// session name every transaction of their call; the owner's and Fleet's own transactions carry no name (scopeOf), so
+// History would sign their moves by nobody. A person whose rights Fleet only borrows did not make the move.
+func signedMove(q *Request, move func() error) error {
 	if named, _ := q.ctx().Value(actorKey{}).(string); named != "" {
-		return q.db().TaskSetState(q.ctx(), set)
+		return move()
 	}
-	if err := q.db().TxSetActor(q.ctx(), actor(q, "fleet")); err != nil {
-		return 0, err
+	by := actor(q, "fleet")
+	if q.borrowedPerson {
+		by = firstString(q.asker, "fleet")
 	}
-	changed, err := q.db().TaskSetState(q.ctx(), set)
-	if err != nil {
-		return 0, err
+	if err := q.db().TxSetActor(q.ctx(), by); err != nil {
+		return err
 	}
-	return changed, q.db().TxSetActor(q.ctx(), "")
+	if err := move(); err != nil {
+		return err
+	}
+	return q.db().TxSetActor(q.ctx(), "")
 }
 
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
@@ -492,7 +496,8 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			return "", err
 		}
 	}
-	changed, err := taskMove(q, set)
+	var changed int64
+	err = signedMove(q, func() (err error) { changed, err = q.db().TaskSetState(q.ctx(), set); return })
 	if err != nil {
 		return "", err
 	}

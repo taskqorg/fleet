@@ -7,6 +7,10 @@
 -- snapshot, unless an earlier statement already took it, so a running xid of another database is still listed with its database (stream.go, since).
 SELECT count(*) FROM pg_catalog.pg_stat_activity;
 
+-- name: StreamBotSessions :many
+-- Which of these conversations are a bot's.
+SELECT id FROM session WHERE id = ANY(@sessions::text[]) AND bot_id IS NOT NULL;
+
 -- name: StreamChangeXid :one
 SELECT xid::text FROM change WHERE seq=$1;
 
