@@ -3045,6 +3045,13 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		action.GapRefusalReason = strPtr(jsonPathString(data, "gapRefusalReason"))
 		return action
 	}
+	wakeAction := func(wake db.TaskWake) *contract.TaskNextAction {
+		action := makeAction(contract.TaskNextActionKindReconcile, "coordinator", wake.ID, "Fleet reconciles the retained fact against current work.")
+		action.Attempts = ptr(int64(wake.Attempts))
+		action.NextAttemptAt = ptr(wake.NextAttemptAt.UTC().Format(time.RFC3339))
+		action.Error = strPtr(firstString(deref(wake.WaitReason), deref(wake.LastError)))
+		return action
+	}
 	if t.State == db.TaskStateFailed {
 		problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, "delivery"))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -3053,7 +3060,13 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if err == nil && jsonPathString(problem.Data, "gapRefusalReason") != "" {
 			return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
 		}
-		return nil, nil
+	}
+	if taskEnded(t) { // its open wake still switches off a merge
+		wake, err := q.db().TaskWakeGet(q.ctx(), "task:"+t.ID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && wake.Disposition != nil {
+			return nil, nil
+		}
+		return wakeAction(wake), err
 	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
 	if !openTask[string(t.State)] {
@@ -3197,11 +3210,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL, "The required delivery and live verification are confirmed."), nil
 	}
 	if wake.ID != "" {
-		action := makeAction(contract.TaskNextActionKindReconcile, "coordinator", wake.ID, "Fleet reconciles the retained fact against current work.")
-		action.Attempts = ptr(int64(wake.Attempts))
-		action.NextAttemptAt = ptr(wake.NextAttemptAt.UTC().Format(time.RFC3339))
-		action.Error = strPtr(firstString(deref(wake.WaitReason), deref(wake.LastError)))
-		return action, nil
+		return wakeAction(wake), nil
 	}
 	if t.State == db.TaskStateQueued {
 		return makeAction(contract.TaskNextActionKindDispatch, "coordinator", t.ID, "A suitable worker and its prerequisites become available."), nil
