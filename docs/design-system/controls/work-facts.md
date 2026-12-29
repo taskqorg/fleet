@@ -10,6 +10,7 @@
 |---|---|---|---|
 | Attempts | `×N` | none | "N attempts" (a list may name them: "N failed starts", "Attempt N of its task") |
 | Agent | the agent's [harness mark](harness-counts.md) | the mark | the agent's name |
+| Who acted | on an event, in place of the agent: the [signature](../../contracts/signature.md) on one line, without the task code that the title already shows | the agent's mark | the signature as text |
 | Time | the wait for the person when the item waits (since its oldest open question), else the time in work since the first attempt started ([OR-2](number.md#rules-kept-here)) | hourglass, else clock | the exact start; for the time in work also the latest attempt and "`<State>` since", each as an exact time |
 
 The latest attempt and the time in the current state are not on the row: they are in the tooltip of the time in work and in the item's detail. A row with no time in work shows the time since the latest attempt instead (a failing worker slot, repeat icon), else the time in its state (a finished task, `Completed for` in the tooltip). A list whose time is another fact passes it as `time`, still last: a result's Created age, an ended run's duration, a conversation's last activity. The item's state itself is the row's state icon on the left ([OR-22](data-list.md#rules-kept-here)).

@@ -6,7 +6,7 @@ import { type IconName, type Family, type StateOf, type StateDef, type Tone, typ
 import { isSubmitEnter } from '../keys.ts';
 import { exact } from '../format.ts';
 
-import { Icon, Button, SearchBox, focusOnMount, AgeChip, HarnessMark } from './primitives.tsx';
+import { Icon, Button, SearchBox, focusOnMount, AgeChip, HarnessMark, Signature, type SignatureParts } from './primitives.tsx';
 import { ContextMenu, type MenuItem } from './overlays.tsx';
 
 /* ---------- Filter bar: search with query syntax, applied-filter chips and the list's controls (§4, OR-31, OR-36) ---------- */
@@ -495,6 +495,9 @@ export type WorkFactsProps = {
   state?: { label: string; at: number };
   /** The agent: its mark, the name in the tooltip. */
   agent?: Harness | null;
+  /** Who acted, in place of the agent's mark (an event); code: the task code that the row's title already shows. */
+  by?: SignatureParts;
+  code?: string;
   /** A time the row shows in place of the work facts' own (an ended run's duration); still the last fact. */
   time?: JSX.Element;
   /** Server clock minus local clock, for ages read from the server. */
@@ -528,6 +531,7 @@ export function WorkFacts(p: WorkFactsProps) {
           aria-label={nTip()}>×{n().toLocaleString('en')}</span>
       </Show>
       <Show when={p.agent && p.agent in harnesses}><HarnessMark h={p.agent!} /></Show>
+      <Show when={p.by}>{by => <Signature by={by()} code={p.code} />}</Show>
       <Show when={!p.time} fallback={p.time}>
         <Show when={fin(p.waitAt)} fallback={
           <Show when={fin(p.workAt)} fallback={

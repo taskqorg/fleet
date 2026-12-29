@@ -1862,6 +1862,7 @@ type HistoryEntry struct {
 	Section      HistorySection             `json:"section"`
 	Seq          int64                      `json:"seq"`
 	SessionId    *string                    `json:"sessionId"`
+	Signature    *Signature                 `json:"signature,omitempty"`
 	Subject      string                     `json:"subject"`
 	TaskId       *string                    `json:"taskId"`
 	Title        string                     `json:"title"`
@@ -1878,6 +1879,11 @@ func (v *HistoryEntry) Validate() error {
 	}
 	if err := Check(&v.Section, "section"); err != nil {
 		return err
+	}
+	if v.Signature != nil {
+		if err := Check(v.Signature, "signature"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -3224,6 +3230,19 @@ type SearchRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SearchRequest) Validate() error {
+	return nil
+}
+
+// Signature: Who acted (docs/contracts/signature.md): agent is the harness whose icon stands for the product, work what the actor is, whom the person, bot or Fleet it works for; work or whom is empty when the actor has no such part. text is the same in words.
+type Signature struct {
+	Agent *string `json:"agent"`
+	Text  string  `json:"text"`
+	Whom  string  `json:"whom"`
+	Work  string  `json:"work"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *Signature) Validate() error {
 	return nil
 }
 

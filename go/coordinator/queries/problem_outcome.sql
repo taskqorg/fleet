@@ -148,6 +148,7 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.w
 RETURNING p.id, p.seq, p.project_id;
 
 -- name: ProblemWorkRuns :many
--- The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
-SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_runs(p) e WHERE e.id = lower(m[1]) AND NOT run_over(e) AND e.id <> @caller::text)::bool AS waits
+-- The runs, by id, that a Problem's work names, and whether it can wait for them, by the one definition of a wait: a run that its bot
+-- started and that is not over, or the live run of the task that it recovers.
+SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind = 'run' AND w.ref = lower(m[1]) AND w.ref <> @caller::text)::bool AS waits
 FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = @id::text;

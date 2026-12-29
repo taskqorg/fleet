@@ -54,14 +54,10 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, startWa
 	}
 	if out.State != "delivered" {
 		reason := deref(scheduledWait(t))
-		if t.State == db.TaskStatePaused {
+		if t.State == db.TaskStatePaused && (reason == "" || t.HoldReason != nil) {
+			reason = "Paused: " + pauseWhy(t)
 			if t.HeldBy != nil || deref(t.PauseReason) == "held" {
-				reason = firstString(reason, "Held")
-				if heldFromForge(t) {
-					reason = "Held: " + deref(t.HoldReason)
-				}
-			} else {
-				reason = firstString(reason, deref(t.PauseReason), "Paused")
+				reason = "Held: " + pauseWhy(t)
 			}
 		}
 		if out.State == "waiting" {

@@ -149,6 +149,9 @@ func githubAppReads(t *testing.T) {
 	tooWide.Store(true)
 	repository("invented-coordinator", "taskqorg", "example", "github-app-permission-mismatch")
 	tooWide.Store(false)
+	mintDown.Store(true)
+	repository("invented-coordinator", "taskqorg", "example", "provider-unreachable") // the host tries again; the key is not at fault
+	mintDown.Store(false)
 	mints.Store(0)
 	check("", 1, 1)
 	check("", 1, 2)

@@ -451,10 +451,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const showPausedWork = () => !!pausedWork() || !!t()?.pausedRunStop;
   const outcomeReason = () => {
     const task = t()!;
-    const reason = task.outcome?.reason ?? undefined;
     if (task.deliveredResult && task.outcome?.state !== 'delivered') return;
-    if (showPausedWork() && (reason === 'Paused' || reason === 'Held')) return;
-    return reason;
+    return task.outcome?.reason ?? undefined;
   };
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
   const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());

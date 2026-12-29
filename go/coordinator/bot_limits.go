@@ -52,12 +52,13 @@ func botRead(name string, args json.RawMessage) bool {
 	return contract.Operations[name].Read || slices.Contains(generalBotReads, name) || name == "project_readiness" && jsonPathString(args, "mode") == "status"
 }
 
-// readsPastFocus: a read of the Fleet duty bot that names a project within its director's grants. Focus is a filter that
-// the bot itself can move there with focus_set, so it does not refuse the read. execution_status is left out: whose
-// session it may read is a rule of ownership, not of focus.
+// readsPastFocus: a read of the Fleet duty bot or of a PM that names a project within its director's grants. Focus is a
+// filter that the run itself can move there with focus_set (projectSetCheck asks the same grant), so it does not refuse
+// the read. A viewer's PM cannot call focus_set, so its focus stays. execution_status is left out: whose session it may
+// read is a rule of ownership, not of focus.
 func readsPastFocus(profile string, director *Person, name string, args json.RawMessage) bool {
 	project := jsonPathString(args, "projectId")
-	return profile == fleetOpsProfileID && project != "" && name != "execution_status" && botRead(name, args) && mayAccessProjectID(director, project)
+	return (profile == fleetOpsProfileID || profile == "pm" && !isViewer(director)) && project != "" && name != "execution_status" && botRead(name, args) && mayAccessProjectID(director, project)
 }
 
 // bindGeneralBot sets what a general bot's call reaches. A read reaches every project of the director. A write keeps to

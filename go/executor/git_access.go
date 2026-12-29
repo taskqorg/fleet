@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"fleet/contract"
 )
@@ -101,6 +102,10 @@ func gitEnv(project contract.ProjectContext, repo *contract.ProjectRepo, dir str
 		return v, nil
 	}
 	name := *repo.Connection
+	if name == contract.FleetGitConnection {
+		read, err := gitReadAccess(project, str0(repo.Remote))
+		return append(v, read), err
+	}
 	if name == "" || !onlyBytes(name, func(b byte) bool { return alnum(b) || b == '-' || b == '_' }) {
 		return nil, errors.New("connection-invalid")
 	}
@@ -170,6 +175,11 @@ func gitApply(c *exec.Cmd, vars []string) {
 		"GIT_CONFIG_KEY_1=core.fsmonitor", "GIT_CONFIG_VALUE_1=false",
 		"GIT_CONFIG_KEY_2=core.fsync", "GIT_CONFIG_VALUE_2="+gitFsync)
 	setEnvKV(c, vars...)
+	for _, v := range vars {
+		if key, ok := strings.CutPrefix(v, gitReadMark); ok {
+			useGitRead(c, key)
+		}
+	}
 }
 
 // removeConnection deletes <dir>/<name> (deploy key and its files) after the last project using it was archived. The
