@@ -418,15 +418,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		said, _ := reply["waitReason"].(string)
 		return id, said
 	}
-	declare(400, "invented-misspelling")
+	declare(400, "tool:git")        // no executor reports it, so installing it would change nothing
+	declare(400, "delivery_status") // no check run can get it
 	if _, said := declare(200, "problem_get"); strings.Contains(said, "Missing capability") {
 		t.Errorf("a role can run the check, yet the task says %q", said)
 	}
-	if _, said := declare(200, "delivery_status"); !strings.Contains(said, "Missing capability delivery_status: The worker role") {
-		t.Errorf("the worker lacks the read, the task says %q", said)
-	}
-	probed, said := declare(200, "tool:invented-probe")
-	const lacksProbe = "Missing capability tool:invented-probe: no host has this tool. Problems duty installs it"
+	probed, said := declare(200, "tool:podman")
+	const lacksProbe = "Missing capability tool:podman: no host has this tool. Problems duty installs it"
 	if !strings.Contains(said, lacksProbe) {
 		t.Errorf("at creation the task says %q, want %q", said, lacksProbe)
 	}
@@ -443,7 +441,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	}
 	step("no host has the declared tool", 0, lacksProbe, "")
 	gapProblem(1)
-	report(contract.ReadinessProbeStatePassed, "node", "browser", "invented-probe")
+	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("a host has the declared tool", 1, "", "")
 	gapProblem(0)
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, run) // frees the slot

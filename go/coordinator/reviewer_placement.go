@@ -471,12 +471,7 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			skipCandidate(c, RefusalPlacementTaskCapability, "placement:task:"+t.ID+taskCapabilityCause, deref(t.Code)+": "+strings.TrimSuffix(gap, "."))
 			return []*candidate{c}, nil
 		}
-		e.hostTools = nil
-		for _, name := range taskRequiredCapabilities(t) {
-			if tool, ok := strings.CutPrefix(name, hostToolCapability); ok {
-				e.hostTools = append(e.hostTools, tool)
-			}
-		}
+		e.hostTools = taskHostTools(t)
 	}
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
 		out, err := a.rankCandidates(q, e, k)

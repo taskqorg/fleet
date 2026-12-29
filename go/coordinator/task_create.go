@@ -121,7 +121,7 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 	if crErr != nil {
 		return none, fail(400, "Expected completionRequirements as a JSON object")
 	}
-	if err := checkRequiredCapabilities(taskRequiredCapabilities(db.Task{CompletionRequirements: cr})); err != nil {
+	if err := checkRequiredCapabilities(db.Task{CompletionRequirements: cr}); err != nil {
 		return none, err
 	}
 

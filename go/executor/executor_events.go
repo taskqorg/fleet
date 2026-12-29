@@ -289,7 +289,7 @@ func capabilities(browserReady bool, versions []contract.HarnessVersion) []strin
 	if v := ffmpegVersion(); v != "" {
 		c = append(c, contract.FfmpegCapability(v))
 	}
-	for _, tool := range []string{"node", "pnpm", "podman"} {
+	for _, tool := range contract.HostTools {
 		if _, err := exec.LookPath(tool); err == nil {
 			c = append(c, contract.ToolCapability(tool))
 		}
