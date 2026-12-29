@@ -1144,7 +1144,7 @@ func agentMay(p *Person, name string) bool {
 func agentTools(p *Person, designer bool) []string {
 	out := []string{}
 	for n := range operations {
-		if designer && !contract.FleetDesignerAgentTool(n) || closedToAgents[n] != "" || n == forgeHygieneOp {
+		if designer && !contract.FleetDesignerAgentTool(n) || closedToAgents[n] != "" || n == forgeHygieneOp || n == releaseStartOp {
 			continue
 		}
 		if agentTable(n) || agentMay(p, n) {

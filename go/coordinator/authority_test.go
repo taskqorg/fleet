@@ -209,12 +209,18 @@ func TestAuthority(t *testing.T) {
 		{"the owner's run", owner, false, capacitySet, true},
 		{"an operator's run", operator, false, capacitySet, false},
 		{"the owner's run", owner, false, forgeHygieneOp, false},
+		{"the owner's run", owner, false, releaseStartOp, false},
 	} {
 		check(c.tool+" offered to "+c.name, slices.Contains(agentTools(c.person, c.designer), c.tool), c.want)
 	}
 
 	for name, want := range map[string]bool{"person_groups": true, "project_person_groups": true, "person_group_change": false, "project_person_groups_change": false} {
 		check(name+" offered on the hub", slices.ContainsFunc(hubFleetTools(owner, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == name }), want)
+	}
+	for _, p := range []*Person{owner, operator} {
+		for _, served := range []string{ciProject, project} { // only Fleet's own project holds Fleet's release
+			check(releaseStartOp+" offered on the hub to "+p.Email+" for "+served, slices.ContainsFunc(hubFleetTools(p, []string{served}), func(tool mcpserve.Tool) bool { return tool.Name == releaseStartOp }), fullAccess(p) && served == ciProject)
+		}
 	}
 	for _, p := range []*Person{owner, architect} {
 		check("person_settings_set offered on the hub to "+p.Email, slices.ContainsFunc(hubFleetTools(p, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == "person_settings_set" }), p.Owner)

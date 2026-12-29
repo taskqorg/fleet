@@ -893,6 +893,33 @@ func (q *Queries) AuditTriggerSaver(ctx context.Context, triggerID string) (stri
 	return actor, err
 }
 
+const changeFirstRunStart = `-- name: ChangeFirstRunStart :one
+WITH receipts AS MATERIALIZED (
+ SELECT a.seq, a.publishing_number, coalesce(nullif(a.value->>'sourceExecutionId',''), a.value->>'executionId') AS source_id
+ FROM audit_log a
+ WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text) AND a.value->>'branch' = $3::text
+   AND a.field IN ('publish_draft', 'publish_draft_superseded') AND coalesce(a.value->>'error', '') = ''
+)
+SELECT e.started_at::timestamptz AS started_at
+FROM receipts r JOIN execution e ON e.id = r.source_id
+WHERE e.started_at IS NOT NULL AND r.publishing_number = (SELECT publishing_number FROM receipts ORDER BY seq DESC LIMIT 1)
+ORDER BY r.seq LIMIT 1
+`
+
+type ChangeFirstRunStartParams struct {
+	ProjectID string
+	Target    string
+	Branch    string
+}
+
+// When the run started that first published the newest change of a branch.
+func (q *Queries) ChangeFirstRunStart(ctx context.Context, arg ChangeFirstRunStartParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, changeFirstRunStart, arg.ProjectID, arg.Target, arg.Branch)
+	var started_at pgtype.Timestamptz
+	err := row.Scan(&started_at)
+	return started_at, err
+}
+
 const changeMergeStop = `-- name: ChangeMergeStop :one
 WITH reason AS (
  SELECT greatest(

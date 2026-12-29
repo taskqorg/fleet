@@ -86,6 +86,14 @@
       "agent": "tool",
       "description": "Close an unmerged GitHub pull request or GitLab merge request. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Closed to agents."
     },
+    "publishing_release_start": {
+      "read": false,
+      "long": true,
+      "errors": [403, 502],
+      "auth": "person",
+      "agent": "tool",
+      "description": "Start Fleet's own release of the head of main now. This is also the way for a repair of something broken that has no Problem, or whose Problem the repairing run itself found; mark_ready with releaseNow serves an older Problem. It takes no input. state: started with its GitHub run, waiting with the run that an earlier call started and that has not begun, paused when releases are paused and its run publishes nothing, or nothing when main is the newest release. A started run can still publish nothing, for example when only documents changed. Full access only. The error says whether nothing was started or whether that is not confirmed; then read the runs before another call."
+    },
     "publishing_cancel_merge_request": {
       "read": false,
       "long": true,
@@ -646,6 +654,19 @@
         "state": {"const": "CLOSED", "type": "string"},
         "alreadyClosed": {"type": "boolean"},
         "branchAbsent": {"type": "boolean"}
+      }
+    },
+    "PublishingReleaseStartState": {"type": "string", "enum": ["started", "waiting", "paused", "nothing"]},
+    "PublishingReleaseStartRequest": {"type": "object", "unevaluatedProperties": false, "properties": {}},
+    "PublishingReleaseStartReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "release"],
+      "properties": {
+        "state": {"$ref": "#/$defs/PublishingReleaseStartState"},
+        "release": {"type": "string", "description": "The newest published release when the call was answered."},
+        "runId": {"type": "integer"},
+        "url": {"type": "string"}
       }
     },
     "PublishingCancelMergeRequestRequest": {

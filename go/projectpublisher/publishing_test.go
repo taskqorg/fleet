@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,75 @@ func TestPublishing(t *testing.T) {
 	t.Run("provider fault", faultIsNotRefusal)
 	t.Run("rerun follows the workflow of main", rerunFollowsTheWorkflowOfMain)
 	t.Run("a repository serves its own project", repositoryServesItsOwnProject)
+	t.Run("release start", releaseStartsOnce)
+}
+
+// Fleet's release starts on main, once: not without a change, and not while a run of the App already waits.
+func releaseStartsOnce(t *testing.T) {
+	run := func(actor, status, title string) string {
+		return fmt.Sprintf(`{"id":7,"html_url":"https://github.com/invented/7","status":%q,"head_branch":"main","display_title":%q,"actor":{"login":%q}}`, status, title, actor)
+	}
+	for _, c := range []struct {
+		name, ahead, runs, right, state string
+		answer, started                 int
+		fails                           string
+	}{
+		{"main is the newest release", "0", "", "write", "nothing", 200, 0, ""},
+		{"nothing waits", "3", "", "write", "started", 200, 1, ""},
+		{"releases are paused", "3", "", "write", "paused", 200, 1, ""},
+		{"a run of the App waits", "3", run("invented-person", "queued", "") + "," + run(Actor, "pending", ""), "write", "waiting", 200, 0, ""},
+		{"a paused run of the App waits", "3", run(Actor, "pending", releasePausedTitle), "write", "paused", 200, 0, ""},
+		{"a run of the App has begun", "3", run(Actor, "in_progress", ""), "write", "started", 200, 1, ""},
+		{"GitHub does not answer", "3", "", "write", "", 502, 1, ReleaseUnconfirmed + ": publisher-provider-http-502"},
+		{"GitHub refuses", "3", "", "write", "", 403, 1, "publisher-provider-http-403"},
+		{"no count", "null", "", "write", "", 200, 0, "publisher-provider-reply-invalid"},
+		{"no right", "3", "", "read", "", 200, 0, "publisher_actions_write_missing"},
+	} {
+		started := 0
+		now := time.Now()
+		g := github{token: token{repo: fleetRepository, value: "invented", verified: now, expires: now.Add(time.Hour), permissions: map[string]string{"actions": c.right}}}
+		g.installation = &installation{cached: g.token, do: func(r *http.Request) (*http.Response, error) {
+			code, body := 200, ""
+			switch r.Method + " " + r.URL.Path {
+			case "GET /repos/" + Repo + "/releases/latest":
+				body = `{"tag_name":"v1.2.3"}`
+			case "GET /repos/" + Repo + "/compare/v1.2.3...main":
+				body = `{"ahead_by":` + c.ahead + `}`
+			case "GET /repos/" + Repo + "/actions/workflows/release.yml/runs":
+				body = `{"workflow_runs":[` + c.runs + `]}`
+			case "POST /repos/" + Repo + "/actions/workflows/release.yml/dispatches":
+				sent, _ := io.ReadAll(r.Body)
+				if string(sent) != `{"ref":"main","return_run_details":true}` {
+					t.Errorf("%s: sent %s", c.name, sent)
+				}
+				started, code, body = started+1, c.answer, `{"workflow_run_id":9,"html_url":"https://github.com/invented/9"}`
+			case "GET /repos/" + Repo + "/actions/runs/9":
+				body = `{"display_title":"Merge pull request #1"}`
+				if c.state == "paused" {
+					body = `{"display_title":"` + releasePausedTitle + `"}`
+				}
+			default:
+				t.Errorf("%s: unexpected %s %s", c.name, r.Method, r.URL.Path)
+			}
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}}
+		out, err := g.startRelease(t.Context())
+		want := any(nil)
+		if c.runs != "" && c.started == 0 {
+			want = int64(7)
+		} else if c.started == 1 {
+			want = int64(9)
+		}
+		if started != c.started || (err == nil) != (c.fails == "") || err != nil && err.Error() != c.fails || err == nil && (out["state"] != c.state || out["runId"] != want || out["release"] != "v1.2.3") {
+			t.Errorf("%s: %v, %v, %d started", c.name, out, err, started)
+		}
+	}
+	// The run of the App reads the pause itself; the publisher knows it by the title.
+	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
+	pause := "github.actor == '" + Actor + "'"
+	if err != nil || strings.Count(string(workflow), pause) != 2 || !strings.Contains(string(workflow), "'"+releasePausedTitle+"'") {
+		t.Errorf("release.yml does not name a paused run of the App: %v", err)
+	}
 }
 
 // Fleet's App publishes a repository for one project alone. Another project that names it in its settings gets nothing.
@@ -108,7 +178,7 @@ func readyNeedsReviewOfHead(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
-	ready := Operation{Action: "mark_ready", Branch: branch, Number: 42, Base: "main"}
+	ready := Operation{Action: "mark_ready", Branch: branch, Number: 42, Base: "main", ReleaseNow: true}
 	review := Operation{Action: "record_code_review", Branch: branch, Number: 42, Base: "main", Head: strings.Repeat("b", 40), Description: "Pass", TargetURL: "https://fleet.invalid/results/a"}
 	for name, reviews := range map[string]string{
 		"no review":               "null",
@@ -149,7 +219,7 @@ func readyNeedsReviewOfHead(t *testing.T) {
 			t.Fatalf("%s: %v", op.Action, err)
 		}
 	}
-	if fmt.Sprint(writes) != "[review ready]" {
+	if fmt.Sprint(writes) != "[review ready POST /repos/"+Repo+"/issues/42/labels]" {
 		t.Fatalf("writes %v", writes)
 	}
 }

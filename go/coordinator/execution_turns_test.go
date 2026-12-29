@@ -2257,6 +2257,51 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s is no write operation", name)
 			}
 		}
+		// Fleet's own release: a person with full access starts it, and the start is recorded with its run.
+		for _, r := range runs {
+			for _, p := range []*Person{e.app.peopleSnapshot().person(testOwnerEmail), {Email: "limited@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: "fleet"}}}} {
+				q, asked := scopedRequest(e.ctx, e.app, p), []projectpublisher.Operation{}
+				if r.run != "" {
+					q.agent = "execution:" + r.run
+				}
+				out, err := startFleetRelease(q, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+					asked = append(asked, op)
+					return projectpublisher.Reply{Result: json.RawMessage(`{"state":"started","release":"v1.2.3","runId":9,"url":"https://github.com/invented/9","appId":1,"installationId":2}`)}, nil
+				})
+				if may := r.run == "" && p.Owner; may != (err == nil) || may != (len(asked) == 1) || may && (asked[0] != projectpublisher.Operation{Action: projectpublisher.StartRelease, Base: "main"} || deref(out.Url) == "") {
+					t.Errorf("Fleet's release started by %s for %s: %v, %v, asked %v", r.name, p.Email, out, err, asked)
+				}
+			}
+		}
+		for _, c := range []struct{ result, refused, broken, project, says string }{
+			{refused: "publisher_actions_write_missing", says: "was not started"},
+			{refused: projectpublisher.ReleaseUnconfirmed + ": invented", says: "is not confirmed"},
+			{broken: "invented silence", says: "is not confirmed"},
+			{result: `{"state":"paused","release":"v1.2.3","runId":10}`},
+			{result: `{"state":"waiting","release":"v1.2.3","runId":11}`},
+			{project: "specq", says: "only in the project fleet"},
+		} {
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			if c.project != "" {
+				q.hubProject, q.hubFleet = c.project, &hubFleetCall{}
+			}
+			_, err := startFleetRelease(q, func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error) {
+				if c.project != "" {
+					t.Errorf("Fleet's release was asked for in the project %s", c.project)
+				}
+				if said := c.refused + c.broken; said != "" {
+					return projectpublisher.Reply{Error: c.refused}, errors.New(said)
+				}
+				return projectpublisher.Reply{Result: json.RawMessage(c.result)}, nil
+			})
+			if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+				t.Errorf("Fleet's release, %+v: %v", c, err)
+			}
+		}
+		var starts string // the start above, the two unknown ones and the paused one; no refusal and no waiting run
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(value->>'state', ' ' ORDER BY value->>'state') FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='release_start' AND project_id='fleet'`).Scan(&starts); err != nil || starts != "paused started unconfirmed unconfirmed" {
+			t.Errorf("recorded starts of Fleet's release: %s, %v", starts, err)
+		}
 		for i, r := range runs { // a project that a bot creates takes only what a new project needs
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
 			if r.run != "" {
@@ -5589,6 +5634,36 @@ func TestSQLRules(t *testing.T) {
 			}
 			receipt("publish_draft", run)
 			receipt("request_merge", run)
+			if trigger == "cancel" { // release:now is for a break that was known before the change was written
+				lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '1 hour' WHERE id=$1", run)
+				for _, c := range []struct{ state, age, branch, says string }{
+					{"open", "2 hours", "fleet/" + sid, ""},
+					{"open", "1 minute", "fleet/" + sid, "is younger than the run that wrote this change"},
+					{"closed", "2 hours", "fleet/" + sid, "is closed"},
+					{"open", "2 hours", "fleet/unknown", "no record of the run"},
+					{"", "", "fleet/" + sid, "takes the number of the open Problem"},
+				} {
+					code := "the outage"
+					if c.state != "" {
+						var seq int64
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `INSERT INTO problem(id,cause,source,text,data,state,phase,phase_at,opened_at,closed_at,project_id)
+							VALUES($1,$1,'direct','Invented','{}',$2,'new',now(),now()-$3::text::interval,CASE WHEN $2='closed' THEN now() END,$4) RETURNING seq`, newID(), c.state, c.age, project).Scan(&seq); err != nil {
+							t.Fatal(err)
+						}
+						code = problemCode(seq)
+					}
+					write(func(q *Request) error {
+						err := checkReleaseNow(q, &Person{Email: testOwnerEmail, Owner: true}, project, repo, c.branch, code)
+						if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) {
+							t.Errorf("release now, Problem %+v: %v", c, err)
+						}
+						if err := checkReleaseNow(q, &Person{Email: "limited@example.test"}, project, repo, c.branch, code); err == nil || c.state != "" && !strings.Contains(err.Error(), "There is no Problem") {
+							t.Errorf("release now for a Problem that the person may not see: %v", err)
+						}
+						return nil
+					})
+				}
+			}
 			if trigger == "hold" { // the cancel of a held task gives no new reason: a person may have set a merge since
 				lifecycleSQL(t, e, "UPDATE task SET state='queued' WHERE id=$1", task)
 				change("hold")

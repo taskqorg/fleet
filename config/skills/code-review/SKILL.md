@@ -104,7 +104,7 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
 
 5. **Record and finish via `project-publishing`**
    - `record_code_review` with `requestId`, `expectedHeadSha` (40-char lowercase SHA), `artifactId` (the independent reviewer's stored artifact ID for that head), and single-line `description` (`<= 140` bytes, e.g. `"medium, 0 findings fixed"`).
-   - `mark_ready` with `requestId` and `expectedHeadSha` to mark the PR/MR ready for review.
+   - `mark_ready` with `requestId` and `expectedHeadSha` to mark the PR/MR ready for review. In Fleet's own repository, add `releaseNow: "P-123"` only when the change repairs that open Problem, the Problem is older than your work, and the repair cannot wait: its merge is then released at once.
    - `request_merge` with `requestId` and `expectedHeadSha` to enable auto-merge / merge-when-pipeline-succeeds / enter the merge queue (when `integration.autoMerge` is granted). A run that works for a bot asks nobody for this and calls it once `status` shows the required checks of that head green.
    - Without that grant, wait in your turn until `status` shows the checks of that head green, because nobody asks later for you. Then call `approval_ask` (`action: "live-deploy"`, `version`: that head) instead. The owner's yes makes Fleet merge it. After "Not now", leave the change open and ask again only for a new head.
    - `status` to confirm `isDraft: false`, `code-review` success on `headSha`, and active auto-merge or merge queue state.

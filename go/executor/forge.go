@@ -435,6 +435,7 @@ var publishingTools = []any{
 			"properties": M{
 				"requestId":         M{"type": "string"},
 				"expectedHeadSha":   M{"type": "string"},
+				"releaseNow":        M{"type": "string", "pattern": "^P-[1-9][0-9]{0,11}$", "description": "Only Fleet's own repository: the number of the open Problem that this change repairs, as P-123. Puts the label release:now on the request, so its merge is released at once. The Problem must be older than the run that first published this change. If there is no Problem, or this work found it, leave the field out and say in your report that a person with full access must call publishing_release_start after the merge. Repeat the call to add the label to a request that is already ready."},
 				"sourceExecutionId": M{"type": "string"},
 			},
 		},
@@ -486,6 +487,7 @@ type publishingArgs struct {
 	Title                 *string `json:"title"`
 	Body                  *string `json:"body"`
 	Replaces              *string `json:"replaces"`
+	ReleaseNow            *string `json:"releaseNow"`
 	ExpectedHeadSha       *string `json:"expectedHeadSha"`
 	ArtifactId            *string `json:"artifactId"`
 	PackArtifactId        *string `json:"packArtifactId"`
@@ -2778,7 +2780,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		"publish_draft":        {"requestId": true, "title": true, "body": true, "replaces": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true, "packArtifactId": true},
 		"status":               {"expectedHeadSha": true},
 		"record_code_review":   {"requestId": true, "expectedHeadSha": true, "artifactId": true, "description": true, "sourceExecutionId": true},
-		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
+		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "releaseNow": true, "sourceExecutionId": true},
 		"request_merge":        {"requestId": true, "expectedHeadSha": true, "mergeMethod": true, "sourceExecutionId": true},
 		"cancel_merge_request": {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
 	}
@@ -2814,6 +2816,11 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		}
 	}
 	ctx := typed[forgeContext](context)
+	if a.ReleaseNow != nil {
+		if ref, ok := ctx.resolvedRef(); !ok || !projectpublisher.Own(ref) {
+			return nil, errors.New("releaseNow works only in Fleet's own repository; nothing was changed. Call mark_ready without it")
+		}
+	}
 	out, err := executePublishingAction(ctx, name, a)
 	if err != nil {
 		return nil, err

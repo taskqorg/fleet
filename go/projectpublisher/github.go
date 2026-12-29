@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -491,6 +492,13 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 			err = g.graph(ctx, `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}`, map[string]any{"id": pr.ID}, nil)
 		}
 		out["requested"], out["alreadyReady"], out["isDraft"] = true, !s.IsDraft, false
+		if err == nil && op.ReleaseNow {
+			err = g.rest(ctx, http.MethodPost, g.repoPath()+"/issues/"+strconv.FormatInt(pr.Number, 10)+"/labels", map[string]any{"labels": []string{releaseNowLabel}}, nil)
+			if err != nil {
+				return nil, fmt.Errorf("the request is ready, but its label %s is not confirmed; repeat the call: %w", releaseNowLabel, err)
+			}
+			out["releaseNow"] = true
+		}
 	case EditBody:
 		if pr.User.Login != Actor || pr.Body == nil || s.autoMerge() || s.MergeQueueEntry != nil {
 			return nil, errors.New("only a description that Fleet wrote can be changed, before its merge is requested; nothing was changed")
@@ -511,6 +519,89 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		out["alreadyInactive"], out["cancelled"], out["autoMergeEnabled"] = !active, active, false
 	}
 	return out, err
+}
+
+// releaseNowLabel makes the batch that holds the request an immediate release (deploy/release-urgency.sh).
+const releaseNowLabel = "release:now"
+
+// releasePausedTitle is the title that release.yml gives a run of the App while FLEET_RELEASE_PAUSE is set.
+const releasePausedTitle = "release (paused)"
+
+// startRelease starts Fleet's release workflow on main and answers its run. It starts none while main is the newest
+// release, or while a run that this function started still waits: that run takes the head of main when its turn comes. Two
+// starts at the same moment are harmless, because the runs go one after another and the second finds nothing new.
+func (g github) startRelease(ctx context.Context) (map[string]any, error) {
+	if g.token.permissions["actions"] != "write" {
+		return nil, errors.New("publisher_actions_write_missing")
+	}
+	var latest struct {
+		Tag string `json:"tag_name"`
+	}
+	if err := g.rest(ctx, http.MethodGet, g.repoPath()+"/releases/latest", nil, &latest); err != nil {
+		return nil, err
+	}
+	var main struct {
+		Ahead *int `json:"ahead_by"`
+	}
+	// The second page has the count without the changed files.
+	if err := g.rest(ctx, http.MethodGet, g.repoPath()+"/compare/"+url.PathEscape(latest.Tag)+"...main?per_page=1&page=2", nil, &main); err != nil {
+		return nil, err
+	}
+	if main.Ahead == nil {
+		return nil, errors.New("publisher-provider-reply-invalid")
+	}
+	out := map[string]any{"state": "nothing", "release": latest.Tag}
+	if *main.Ahead == 0 {
+		return out, nil
+	}
+	workflow := g.repoPath() + "/actions/workflows/release.yml"
+	var runs struct {
+		Runs []struct {
+			ID     int64  `json:"id"`
+			URL    string `json:"html_url"`
+			Status string `json:"status"`
+			Branch string `json:"head_branch"`
+			Title  string `json:"display_title"`
+			Actor  struct {
+				Login string `json:"login"`
+			} `json:"actor"`
+		} `json:"workflow_runs"`
+	}
+	if err := g.rest(ctx, http.MethodGet, workflow+"/runs?event=workflow_dispatch&per_page=20", nil, &runs); err != nil {
+		return nil, err
+	}
+	for _, r := range runs.Runs {
+		if r.Actor.Login == Actor && r.Branch == "main" && slices.Contains([]string{"queued", "pending", "waiting", "requested"}, r.Status) {
+			out["state"], out["runId"], out["url"] = "waiting", r.ID, r.URL
+			if r.Title == releasePausedTitle {
+				out["state"] = "paused"
+			}
+			return out, nil
+		}
+	}
+	var run struct {
+		ID  int64  `json:"workflow_run_id"`
+		URL string `json:"html_url"`
+	}
+	err := g.rest(ctx, http.MethodPost, workflow+"/dispatches", map[string]any{"ref": "main", "return_run_details": true}, &run)
+	if err == nil && run.ID == 0 {
+		err = errors.New("publisher-provider-reply-invalid")
+	}
+	if err != nil {
+		if e := err.Error(); strings.HasPrefix(e, "publisher-provider-http-4") && e != "publisher-provider-http-408" || e == "publisher-provider-rate-limited" {
+			return nil, err // GitHub refused the start
+		}
+		return nil, fmt.Errorf("%s: %w", ReleaseUnconfirmed, err) // never repeated here: GitHub may have started the run
+	}
+	out["state"], out["runId"], out["url"] = "started", run.ID, run.URL
+	// The App may not read the variable FLEET_RELEASE_PAUSE. The run reads it, says so in its title and publishes nothing.
+	var started struct {
+		Title string `json:"display_title"`
+	}
+	if g.rest(ctx, http.MethodGet, g.repoPath()+"/actions/runs/"+strconv.FormatInt(run.ID, 10), nil, &started) == nil && started.Title == releasePausedTitle {
+		out["state"] = "paused"
+	}
+	return out, nil
 }
 
 // editBody: GitHub cannot make the write conditional on the text that was read, so the write follows the read at once
