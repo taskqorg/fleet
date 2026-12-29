@@ -1281,8 +1281,19 @@ func TestSQLRules(t *testing.T) {
 			must(exec(q, "UPDATE execution SET state='succeeded',problem=NULL,host_id='outcome-host',started_at=now()-interval '1 hour' WHERE id=$1", with))
 			must(exec(q, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
 				VALUES ('release-teardown',$1,$2,'outcome-host','teardown','completed','{"payload":{"releaseWorkspace":true}}')`, with, sid))
-			must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
-				VALUES ('release-teardown',false,$1,$2,1000000,'teardown',now(),'{"data":{"removed":false,"reason":"no-worktree"}}')`, with, sid))
+			for n, c := range []struct {
+				command, detail string
+				gone            bool
+			}{{"other-teardown", "", false}, {"release-teardown", "directory-kept", false}, {"release-teardown", "", true}} {
+				seq := 1000000 + n
+				must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
+					VALUES ($1,false,$2,$3,$4,'teardown',now(),$5)`, fmt.Sprintf("event:%s:%s-%d", with, c.command, seq), with, sid, seq,
+					string(jsonBytes(doc{"data": doc{"removed": false, "reason": "no-worktree", "detail": c.detail}}))))
+				gone, err := q.db().DispWorktreeRemoved(q.ctx(), db.DispWorktreeRemovedParams{SessionID: sid, ReportedBy: with, HostID: "outcome-host"})
+				if must(err); gone != c.gone {
+					t.Errorf("no worktree at %s, detail %q: directory gone %v", c.command, c.detail, gone)
+				}
+			}
 			startNext("start after the session's directory was released", "Fleet context handoff (native_reset)", "whose worktree was removed")
 			return errors.New("rolled back")
 		})

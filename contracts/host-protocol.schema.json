@@ -2952,7 +2952,7 @@
           "type": "string"
         },
         "detail": {
-          "$comment": "which ownership check failed, with reason worktree-ownership-unknown",
+          "$comment": "which ownership check failed, with reason worktree-ownership-unknown; directory-kept, with reason no-worktree, when a release left the workspace directory",
           "type": "string"
         },
         "evidence": {
