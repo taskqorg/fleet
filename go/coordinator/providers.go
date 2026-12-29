@@ -382,7 +382,7 @@ const providersJSON = `
     "path": "/v1/responses",
     "unit": "tokens",
     "charge": "reported",
-    "usageFields": {"input": "usage.input_tokens", "output": "usage.output_tokens", "cacheRead": "usage.input_tokens_details.cached_tokens", "reasoning": "usage.output_tokens_details.reasoning_tokens", "model": "model", "inputHasCacheRead": true, "outputHasReasoning": true},
+    "usageFields": {"input": "usage.input_tokens", "output": "usage.output_tokens", "cacheRead": "usage.input_tokens_details.cached_tokens", "cacheWrite": "usage.input_tokens_details.cache_write_tokens", "reasoning": "usage.output_tokens_details.reasoning_tokens", "model": "model", "inputHasCacheRead": true, "outputHasReasoning": true},
     "usageField": "usage.total_tokens",
     "idempotent": false,
     "description": "Create a model response (Responses API, nonstreaming). Body {model, input, instructions?, max_output_tokens?, tools?, reasoning?, text?}.",
