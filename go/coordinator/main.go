@@ -584,7 +584,7 @@ type Request struct {
 	hubProject       string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	hubSpanProjects  []string // an outside agent's span reads: the projects the hub allows it (spanFilter)
 	botHome          string   // a general bot's write: the one project whose rows it reaches (requestDatabaseScope)
-	botReads         bool     // a general bot's read: any project of its director, whatever project the run is in
+	botReads         bool     // a general bot's read, or one past the focus (readsPastFocus): any project of its director, whatever project the run is in
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool
@@ -835,6 +835,9 @@ func (a *App) authorize(q *Request) error {
 	q.person, err = a.resolveAccess(q.ctx(), p.Email)
 	if err != nil {
 		return err
+	}
+	if p.AccessCommonName != "" && strings.EqualFold(p.AccessCommonName, email) {
+		setHTTPSpanAttr(q.ctx(), "fleet.site_pass", a.sitePasses.known(h.Get("Cf-Access-Jwt-Assertion")))
 	}
 	if q.person.MachineProjects != nil {
 		if !strings.EqualFold(q.person.AccessCommonName, email) {

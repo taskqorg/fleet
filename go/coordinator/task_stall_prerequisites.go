@@ -221,16 +221,29 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" {
 		return none, err
 	}
+	deliveredAt, _ := time.Parse(time.RFC3339Nano, installed.DeliveredAt)
+	var failedAt int64 // the start of the latest run, when it saw the installed change and reported a plain failure
 	if check != "" {
 		verifiedAt, err := taskDeliveryMilestone(q, t, check, installed)
 		if err != nil || verifiedAt != nil {
 			return none, err
 		}
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if latest.Outcome == "failed" {
+			e, err := executionMaybe(q, latest.ID)
+			if err != nil {
+				return none, err
+			}
+			if e != nil && e.Report != nil && e.Report.LiveCheckGap == nil && e.CreatedAt > deliveredAt.UnixMilli() {
+				failedAt = e.CreatedAt
+			}
+		}
 	}
 	var evidenceAt *time.Time
-	var deliveredAt time.Time
 	if check == "" {
-		deliveredAt, _ = time.Parse(time.RFC3339Nano, installed.DeliveredAt)
 		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Earlier: true})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err
@@ -245,6 +258,9 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	for _, schedule := range schedules {
 		if !observationMatchesInstalledChange(schedule, installed) {
 			continue
+		}
+		if failedAt > 0 && schedule.LastFireAt != nil && failedAt >= schedule.LastFireAt.UnixMilli() {
+			return none, nil // The observation ran and failed: the failure is repaired now, not after the next slot.
 		}
 		if check == "" && evidenceAt != nil {
 			since := deliveredAt

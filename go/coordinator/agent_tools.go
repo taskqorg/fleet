@@ -568,6 +568,9 @@ func init() {
 			if err != nil {
 				return err
 			}
+			if rpc.Method == "tools/call" && readsPastFocus(profile.ID, q.person, rpc.Params.Name, rpc.Params.Arguments) {
+				q.botReads = true
+			}
 			return bindAgentProject(q, row, sessionTask, sessionProject)
 		}
 		if name := rpc.Params.Name; rpc.Method == "tools/call" && !agentTable(name) {
