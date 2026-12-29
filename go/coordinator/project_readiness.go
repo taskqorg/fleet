@@ -1149,7 +1149,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	report.access = projectSiteSetup(q, pid, site, in.online, in.now)
-	if site.Config != nil && site.Config.Mode == contract.AgentSiteAccessModeWeb && len(site.Config.Targets) == 0 {
+	if config := ambientSiteAccess(pid, site.Config); config != nil && config.Mode == contract.AgentSiteAccessModeWeb && len(config.Targets) == 0 {
 		i := readinessNew(contract.ProjectReadinessItemKindSite, "Site", "")
 		readinessMissing(&i, "Fleet owner", "Declare the site target")
 		global(i, "")
