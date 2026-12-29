@@ -46,9 +46,14 @@ export function Schedule(props: { project?: string }) {
   const today = useView('trigger_overview', () => openRow() ? { period: utcDay(0) } : null, USE_QUIET);
   const yesterday = useView('trigger_overview', () => openRow() ? { period: utcDay(1) } : null, USE_QUIET);
   const usage = (read: typeof week, id: string) => read.data?.rows.find(t => t.id === id)?.usage;
+  let root: HTMLElement | undefined;
   const act = (r: Row, name: string, call: () => Promise<unknown>) => {
     setBusy(r.id + name); setFailure('');
-    call().catch(e => setFailure(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(''); setAsked(''); read.reload(); });
+    // After the reread the open row can stand in another group (a paused one moves to the end): it comes into view.
+    call().catch(e => setFailure(e instanceof Error ? e.message : String(e))).finally(() => {
+      setBusy(''); setAsked('');
+      void read.refresh().catch(() => {}).then(() => requestAnimationFrame(() => root?.querySelector('.lr-in[aria-expanded=true]')?.scrollIntoView({ block: 'nearest' })));
+    });
   };
   // A trigger opens in its row: what it used, where it leads, and its acts for a reader who may change it; its time
   // is changed where it is set, behind Open. Any other row opens what it is about, a late one its open Problem.
@@ -115,7 +120,7 @@ export function Schedule(props: { project?: string }) {
       r.evidence && !/^https?:/.test(r.evidence) ? r.evidence : ''].filter(Boolean).join(' · ');
   };
   return (
-    <div class="live" data-ui="schedule">
+    <div class="live" data-ui="schedule" ref={el => { root = el; }}>
       <Show when={props.project === undefined}><div class="fbar">
         <div class="fbar-line">
           <PickMenu label="Project" icon="folder-open" value={project()} options={projects()}
@@ -130,6 +135,7 @@ export function Schedule(props: { project?: string }) {
               <For each={week.data!.waitingBots}>{bot =>
                 <LiveRow kind="event" layout="work" state="waiting" stateLabel="Paused" title={`${bot.botName} is paused`}
                   workStatus={`${bot.requests.length} ${bot.requests.length === 1 ? 'request waits' : 'requests wait'}`}
+                  facts={<span class="row-facts"><Icon name={openRow() === 'bot:' + bot.botCode ? 'chevron-down' : 'chevron-right'} /></span>}
                   expanded={openRow() === 'bot:' + bot.botCode} onOpen={() => setOpenRow(openRow() === 'bot:' + bot.botCode ? '' : 'bot:' + bot.botCode)}
                   details={openRow() === 'bot:' + bot.botCode ? <div class="stack-pad">
                     {/* A request can be a long message: each is its own paragraph. */}
