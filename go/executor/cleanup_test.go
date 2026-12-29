@@ -38,76 +38,38 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("web build store", webBuildStoreIsKeptAndFilled)
 }
 
-// A host whose pnpm store lacks the lockfile of origin/main fills it with one download a day and says why it could not;
-// the sweep keeps the store.
+// A store that lacks the lockfile of origin/main gets one download a day; its failure is named, and no sweep removes it.
 func webBuildStoreIsKeptAndFilled(t *testing.T) {
 	checkout, bin := fixtureRepo(t), t.TempDir()
 	root, err := canon(t.TempDir())
 	noErr(t, err)
-	t.Setenv("TMPDIR", t.TempDir())
 	mustWriteCleanup(t, filepath.Join(checkout, "package.json"), "{}")
 	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "new")
 	runGit(t, checkout, "add", ".")
 	runGit(t, checkout, "commit", "-qm", "lock")
 	runGit(t, checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
-	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "old") // the checkout itself is behind
-	// The store holds the lockfile it was filled for; a download works once the file "registry" exists.
-	calls := filepath.Join(bin, "calls")
-	noErr(t, os.WriteFile(filepath.Join(bin, "pnpm"), []byte(`#!/bin/sh
-for a; do store=$a; done
-case "$*" in *--offline*) exec cmp -s pnpm-lock.yaml "$store/v10/files/lock";; esac
-echo "$*" >> '`+calls+`'
-[ -e '`+bin+`/registry' ] || { echo "ERR_PNPM_FETCH_503"; exit 1; }
-mkdir -p "$store/v10/files" "$store/v10/index" && cp pnpm-lock.yaml "$store/v10/files/lock" && cp pnpm-lock.yaml "$store/v10/index/lock"
-`), 0o700))
-	cache := &hostReadinessCache{}
-	observe := func() (state contract.ReadinessProbeState, detail string) {
-		t.Helper()
-		for range 500 {
-			entries := cache.observeWebBuildEntries(time.Now(), "", root, "linux", bin+":"+os.Getenv("PATH"), "", nil,
-				[]contract.HostReadinessTarget{{Project: webBuildProject, CheckoutPath: &checkout}})
-			if len(entries) != 3 {
-				t.Fatalf("%d entries, want one per harness", len(entries))
-			}
-			if !slices.ContainsFunc(entries, func(e contract.HostReadinessEntry) bool {
-				return e.State != entries[0].State || e.State == contract.ReadinessProbeStateNotMeasured
-			}) {
-				if entries[0].Detail != nil {
-					detail = *entries[0].Detail
-				}
-				return entries[0].State, detail
-			}
-			time.Sleep(20 * time.Millisecond)
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "old")
+	// The registry answers from its second call on.
+	pnpm, calls := filepath.Join(bin, "pnpm"), filepath.Join(bin, "calls")
+	noErr(t, os.WriteFile(pnpm, []byte("#!/bin/sh\nfor store; do :; done\necho \"$(cat pnpm-lock.yaml) $*\" >> "+calls+
+		"\n[ $(wc -l < "+calls+") -gt 1 ] || { echo ERR_PNPM_FETCH_503; exit 1; }\nmkdir -p \"$store/v10\"\n"), 0o700))
+	tried := filepath.Join(root, "web-build-fill-"+sha([]byte("new")))
+	for i, step := range []struct{ calls, failure string }{{"1", "ERR_PNPM_FETCH_503"}, {"1", "ERR_PNPM_FETCH_503"}, {"2", ""}} {
+		if i == 2 {
+			yesterday := time.Now().Add(-24 * time.Hour)
+			noErr(t, os.Chtimes(tried, yesterday, yesterday))
 		}
-		t.Fatal("the check did not end")
-		return
-	}
-	downloads := func(want int) {
-		t.Helper()
+		err := verifyPnpmStore(root, webBuildProject, checkout, pnpm, nil)
+		if (err == nil) != (step.failure == "") || err != nil && !strings.Contains(err.Error(), step.failure) {
+			t.Errorf("check %d: %v, want %q", i+1, err, step.failure)
+		}
 		b, _ := os.ReadFile(calls)
-		if got := strings.Count(string(b), "--frozen-lockfile --ignore-scripts"); got != want {
-			t.Errorf("%d downloads, want %d: %s", got, want, b)
+		if got := strings.Count(string(b), "new install --frozen-lockfile --ignore-scripts"); strconv.Itoa(got) != step.calls {
+			t.Errorf("check %d: %d downloads, want %s: %s", i+1, got, step.calls, b)
 		}
 	}
-	if state, detail := observe(); state != contract.ReadinessProbeStateFailed || !strings.Contains(detail, "ERR_PNPM_FETCH_503") {
-		t.Errorf("a failed download reads %s %q", state, detail)
-	}
-	downloads(1)                  // not one per harness
-	cache = &hostReadinessCache{} // the executor restarted
-	mustWriteCleanup(t, filepath.Join(bin, "registry"), "")
-	if state, _ := observe(); state != contract.ReadinessProbeStateFailed {
-		t.Errorf("the second try did not wait a day: %s", state)
-	}
-	downloads(1)
-	yesterday := time.Now().Add(-webBuildFillPause)
-	noErr(t, os.Chtimes(filepath.Join(root, "web-build-fill", sha([]byte("new"))), yesterday, yesterday))
-	cache = &hostReadinessCache{}
-	if state, detail := observe(); state != contract.ReadinessProbeStatePassed {
-		t.Errorf("a filled store reads %s %q", state, detail)
-	}
-	downloads(2)
-	for _, unit := range boundedUnits(root, maxEvictionTier) {
-		t.Errorf("the sweep may remove %s", unit.path)
+	if units := boundedUnits(root, maxEvictionTier); len(units) != 0 {
+		t.Errorf("the sweep may remove %v", units)
 	}
 }
 

@@ -21,8 +21,8 @@ import (
 
 // boundedDir: one cache folder of the per-project cache root <root>/go-cache/<sha256(project)> (projectCacheEnv). The
 // bound is the host's free-space reserve (contract.HostDiskReserve), not a size: the sweeper evicts the oldest units,
-// lowest tier first, until the reserve is back. Adding a cache means adding one entry here. The pnpm store has none: a
-// host without it takes no interface task (readiness_poll.go, web-build), and it holds little (about 150 MB for Fleet).
+// lowest tier first, until the reserve is back. Adding a cache means adding one entry here.
+// pnpm-store has none: a host without it takes no interface task (web-build in readiness_poll.go).
 type boundedDir struct {
 	sub       string        // folder under the project cache root, the ledger category
 	owner     string        // the tool that owns and refills it

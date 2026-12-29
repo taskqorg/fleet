@@ -122,7 +122,7 @@ Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed som
 
 ### Bounded directories and the free-space reserve
 
-One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier, whether it needs the project idle and how recently used units it keeps. Adding a cache means adding one entry. The one folder without an entry is `pnpm-store`: the sweep leaves it alone at every tier, because a host without it takes no interface task (`web-build`, [execution and dispatch](../contracts/execution-and-dispatch.md)) and it holds little (135 to 149 MB for Fleet in December 2026). The sweep still frees all folders of the table.
+One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier, whether it needs the project idle and how recently used units it keeps. Adding a cache means adding one entry. Only `pnpm-store` has none: every sweep leaves it alone, because a host without it takes no interface task ([`web-build`](../contracts/execution-and-dispatch.md)). It held 135 to 149 MB for Fleet in December 2026.
 
 | Tier | Entries | Evicted |
 |---|---|---|

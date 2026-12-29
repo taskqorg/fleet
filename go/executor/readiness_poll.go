@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,9 +22,7 @@ import (
 )
 
 const (
-	readinessRecheck  = 10 * time.Minute
-	webBuildFillPause = 24 * time.Hour  // at most one download per lockfile within it
-	webBuildFillWait  = 5 * time.Minute // the longest download
+	readinessRecheck = 10 * time.Minute
 
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
@@ -40,10 +39,6 @@ const (
 )
 
 var errCheckoutMissing = errors.New("checkout directory does not exist")
-
-// webBuildProject: the project whose placement reads the web-build entry (taskNeedsWebBuild in go/coordinator). Only its
-// store is filled by the check.
-const webBuildProject = "fleet"
 
 type worktreeProbeKey struct {
 	project, checkout, harness, account string
@@ -74,7 +69,6 @@ type hostReadinessCache struct {
 	targets       []contract.HostReadinessTarget
 	slots         map[worktreeProbeKey]*worktreeProbeSlot
 	webBuildSlots map[webBuildProbeKey]*worktreeProbeSlot
-	webBuildFill  sync.Mutex                  // one store check at a time where a failed one downloads
 	browser       map[string]browserGrantSlot // project -> its grant as last read
 	probeFn       func(sessions, checkoutPath string) error
 }
@@ -373,34 +367,41 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// webBuildFile reads a dependency file as a new run gets it: from the checkout's origin/main, which runs start from. The
-// checkout's own branch may be weeks older. A checkout without that ref gives its own file.
+// webBuildFile reads a file of the checkout's origin/main, which new runs start from; the checkout's own branch may be
+// weeks older. A checkout without that ref gives its own file.
 func webBuildFile(checkout, name string) ([]byte, error) {
-	if _, err := boundedOutput(hardenedGit("-C", checkout, "rev-parse", "--verify", "--quiet", "origin/main^{commit}").Cmd, probeWait); err != nil {
+	b, err := boundedOutput(hardenedGit("-C", checkout, "show", "origin/main:"+name).Cmd, probeWait)
+	if err != nil {
 		return os.ReadFile(filepath.Join(checkout, name))
 	}
-	return boundedOutput(hardenedGit("-C", checkout, "show", "origin/main:"+name).Cmd, probeWait)
+	return b, nil
 }
 
-// verifyPnpmStore runs pnpm install --offline --frozen-lockfile --ignore-scripts in a temporary directory holding
-// package.json, pnpm-lock.yaml and optional pnpm-workspace.yaml of webBuildFile, to verify that at least one reachable
-// offline store satisfies the lockfile. When none does, fill (nil: no download) may fill one from there.
-func verifyPnpmStore(checkout, pnpmPath string, storeDirs []string, fill func(dir string) error) error {
+func copyWebBuildFile(checkout, name, dir string) error {
+	b, err := webBuildFile(checkout, name)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, name), b, 0o600)
+}
+
+// verifyOfflinePnpmStore runs pnpm install --offline --frozen-lockfile --ignore-scripts in a
+// temporary directory holding package.json, pnpm-lock.yaml and optional pnpm-workspace.yaml of
+// webBuildFile to verify that at least one reachable offline store satisfies the lockfile. For
+// webBuildProject a failed check downloads the packages (fillPnpmStore).
+func verifyPnpmStore(root, project, checkout, pnpmPath string, storeDirs []string) error {
 	tmp, err := os.MkdirTemp("", "fleet-web-build-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	for _, name := range []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"} {
-		b, err := webBuildFile(checkout, name)
-		if err == nil {
-			err = os.WriteFile(filepath.Join(tmp, name), b, 0o600)
-		}
-		if err != nil && name != "pnpm-workspace.yaml" {
+	for _, name := range []string{"package.json", "pnpm-lock.yaml"} {
+		if err := copyWebBuildFile(checkout, name, tmp); err != nil {
 			return err
 		}
 	}
-	lastErr := errors.New("no offline pnpm store available")
+	_ = copyWebBuildFile(checkout, "pnpm-workspace.yaml", tmp)
+	var lastErr error
 	for _, store := range storeDirs {
 		ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 		c := cleanCmdContext(ctx, pnpmPath, "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--store-dir", store)
@@ -412,64 +413,57 @@ func verifyPnpmStore(checkout, pnpmPath string, storeDirs []string, fill func(di
 		}
 		lastErr = err
 	}
-	if fill == nil {
-		return lastErr
+	if project == webBuildProject {
+		return fillPnpmStore(root, pnpmPath, tmp)
 	}
-	if err := os.RemoveAll(filepath.Join(tmp, "node_modules")); err != nil {
-		return err
+	if lastErr == nil {
+		return errors.New("no offline pnpm store available")
 	}
-	return fill(tmp)
+	return lastErr
 }
 
-// fillProjectPnpmStore downloads the packages of dir's lockfile into the project's own pnpm store. It does less than a
-// run's own pnpm install --frozen-lockfile: no package script, no .pnpmfile.cjs and no other pnpm version runs. The
-// stamp <root>/web-build-fill/<lockfile digest> allows one try per webBuildFillPause, also over executor restarts, and
-// keeps the outcome, which is the error of the checks until the next try.
-func fillProjectPnpmStore(root, project, pnpmPath, dir string) error {
+// webBuildProject: the one project whose placement reads the web-build entry (taskNeedsWebBuild in go/coordinator).
+const webBuildProject = "fleet"
+
+var webBuildFill sync.Mutex
+
+// fillPnpmStore downloads the packages of dir's lockfile into the project's own pnpm store: a run's pnpm install
+// --frozen-lockfile, but it runs no package script, no pnpmfile and no other pnpm version. The file web-build-fill-<lockfile
+// digest> allows one try a day, also over restarts, and keeps the outcome for the readiness entry.
+func fillPnpmStore(root, pnpmPath, dir string) error {
+	webBuildFill.Lock()
+	defer webBuildFill.Unlock()
 	lock, err := fileSHA256(filepath.Join(dir, "pnpm-lock.yaml"))
 	if err != nil {
 		return err
 	}
-	stamp := filepath.Join(root, "web-build-fill", lock)
-	if st, err := os.Stat(stamp); err == nil && time.Since(st.ModTime()) < webBuildFillPause {
-		outcome, err := os.ReadFile(stamp)
-		if err != nil {
-			return err
-		}
+	tried := filepath.Join(root, "web-build-fill-"+lock)
+	if st, err := os.Stat(tried); err == nil && time.Since(st.ModTime()) < 24*time.Hour {
+		outcome, _ := os.ReadFile(tried)
 		return errors.New(string(outcome))
 	}
-	cache, err := projectCacheRoot(root, project)
+	cache, err := projectCacheRoot(root, webBuildProject)
 	if err != nil {
 		return err
 	}
 	store := filepath.Join(cache, "pnpm-store")
-	if err := os.Mkdir(store, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+	if _, err := os.Lstat(store); err == nil && !realDirectory(store) {
+		return errors.New("the project's pnpm store is not a directory") // a run can write there
 	}
-	if !realDirectory(store) {
-		return errors.New("the project's pnpm store is not a directory")
-	}
-	if err := os.MkdirAll(filepath.Dir(stamp), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(stamp, []byte("the last download did not end"), 0o600); err != nil {
+	if err := os.WriteFile(tried, []byte("today's download did not end"), 0o600); err != nil {
 		return err
 	}
 	var out bytes.Buffer
 	c := cleanCmd(pnpmPath, "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
-		"--config.manage-package-manager-versions=false", "--store-dir", store)
+		"--config.manage-package-manager-versions=false", "--config.pm-on-fail=error", "--store-dir", store) // pnpm 10, 11 and later
 	c.Dir, c.Stdout, c.Stderr = dir, &out, &out
-	failed := boundedRunContext(context.Background(), c.Cmd, webBuildFillWait)
-	outcome := "the last download ended well, but the store does not satisfy the lockfile"
-	if failed != nil {
+	outcome := "today's download ended well"
+	if err = boundedRunContext(context.Background(), c.Cmd, 5*time.Minute); err != nil {
 		said := strings.Join(strings.Fields(contract.RedactSecrets(out.String())), " ")
-		if len(said) > toolErrorMax {
-			said = strings.ToValidUTF8(said[len(said)-toolErrorMax:], "")
-		}
-		outcome = strings.TrimSpace("the last download failed: " + failed.Error() + " " + said)
-		failed = errors.New(outcome)
+		err = fmt.Errorf("today's download failed: %w: %s", err, strings.ToValidUTF8(said[max(0, len(said)-toolErrorMax):], ""))
+		outcome = err.Error()
 	}
-	return errors.Join(failed, os.WriteFile(stamp, []byte(outcome), 0o600))
+	return errors.Join(err, os.WriteFile(tried, []byte(outcome), 0o600))
 }
 
 // readyWebBuildWorkspaces returns exact workspace target keys ("workspace:<session>" or
@@ -521,7 +515,7 @@ func readyWebBuildWorkspaces(sessions, lockHash string) []string {
 
 // observeWebBuildEntries reports per-(project, checkout, harness) offline pnpm web-build readiness
 // for pnpm projects bound to this host: whether pnpm is reachable inside the harness sandbox and
-// a reachable offline pnpm store satisfies pnpm-lock.yaml of the checkout's origin/main (webBuildFile).
+// a reachable offline pnpm store satisfies the checkout's pnpm-lock.yaml.
 func (c *hostReadinessCache) observeWebBuildEntries(
 	now time.Time,
 	sessions, dataDir, goos, pathEnv, home string,
@@ -644,20 +638,8 @@ func (c *hostReadinessCache) observeWebBuildProbe(
 		slot.busy = true
 		epoch := slot.epoch
 		dirsCopy := slices.Clone(storeDirs)
-		var fill func(dir string) error
-		if key.project == webBuildProject {
-			fill = func(dir string) error { return fillProjectPnpmStore(dataDir, key.project, pnpmPath, dir) }
-		}
 		errtrack.Go("readiness.web-build", func() {
-			if fill != nil {
-				c.webBuildFill.Lock()
-				defer c.webBuildFill.Unlock()
-				// Another harness's check may have filled the project's store since the listing.
-				if dir := filepath.Join(projectCacheDirPath(dataDir, key.project), "pnpm-store"); pnpmStorePopulated(dir) && !slices.Contains(dirsCopy, dir) {
-					dirsCopy = append(dirsCopy, dir)
-				}
-			}
-			err := verifyPnpmStore(key.checkout, pnpmPath, dirsCopy, fill)
+			err := verifyPnpmStore(dataDir, key.project, key.checkout, pnpmPath, dirsCopy)
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			slot.busy = false
@@ -669,7 +651,7 @@ func (c *hostReadinessCache) observeWebBuildProbe(
 			if err != nil {
 				slot.state = contract.ReadinessProbeStateFailed
 				slot.detail = "offline pnpm store does not satisfy pnpm-lock.yaml for " + key.project
-				if fill != nil {
+				if key.project == webBuildProject {
 					slot.detail += ": " + err.Error()
 				}
 			} else {
