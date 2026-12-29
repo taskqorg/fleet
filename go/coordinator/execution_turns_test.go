@@ -1897,7 +1897,7 @@ func TestSQLRules(t *testing.T) {
 			call(otherRun, "trigger_save", update, 403)
 			call(botRun, "trigger_save", update, 200)
 			snapshot := call("", "trigger_revision_get", contract.TriggerRevisionGetRequest{Id: trigger, Revision: 2}, 200).(contract.TriggerRevisionGetReply)
-			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun || !strings.HasSuffix(deref(p.AuthorName), " Invented") {
+			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun || deref(p.AuthorName) != "Invented" {
 				t.Fatalf("trigger history lost the revision: %+v", snapshot)
 			}
 			restored := call("", "trigger_save", contract.TriggerSaveRequest{Id: trigger, BaseRevision: 2, RestoreRevision: ptr(int64(1))}, 200).(contract.TriggerSaveReply)
