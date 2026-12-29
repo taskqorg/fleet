@@ -123,19 +123,20 @@ func TestRouteState(t *testing.T) {
 	})
 
 	t.Run("readiness repeat", func(t *testing.T) {
-		gate := func(hosts map[string]string, second bool) readinessGate {
-			return readinessGate{ReadyAt: 1, Hosts: hosts, Recheck: second}
-		}
+		// Whether the other host can take the work is placement's answer: then no start waits.
 		for name, c := range map[string]struct {
-			gate readinessGate
-			want bool
+			hold         string
+			second, wait bool
+			want         bool
 		}{
-			"another host takes the work":       {gate(map[string]string{"a": "no podman", "b": ""}, false), false},
-			"every host is held":                {gate(map[string]string{"a": "no podman", "b": "no checkout"}, false), true},
-			"the free host is offline":          {gate(map[string]string{"a": "no podman", "b": "no checkout", "c": ""}, false), true},
-			"a refusal waits for a second look": {gate(map[string]string{"a": "", "b": ""}, true), true},
+			"held, another host takes the work":              {hold: "no podman", want: false},
+			"held, placement excludes the other host":        {hold: "no podman", wait: true, want: true},
+			"held, the other host is paused or has no quota": {hold: "no podman", wait: true, want: true},
+			"free, a start waits for another cause":          {wait: true, want: false},
+			"a refusal waits for its second look":            {second: true, want: true},
 		} {
-			if got := c.gate.recheckSoon("a", []string{"a", "b"}); got != c.want {
+			gate := readinessGate{ReadyAt: 1, Hosts: map[string]string{"a": c.hold, "b": ""}, Recheck: c.second}
+			if got := gate.recheckSoon("a", c.wait); got != c.want {
 				t.Errorf("%s: checked again soon %t, want %t", name, got, c.want)
 			}
 		}
