@@ -1088,8 +1088,8 @@ func TestSQLRules(t *testing.T) {
 			update("a run that brings nothing", 400, contract.ProblemUpdateRequest{Work: ptr("run " + w)})
 		}
 		// The run of the task that the Problem recovers is its wait whoever opened the conversation; a finished one, and a run of another task, is not.
-		recovered, live, other, foreign := newID(), newID(), newID(), newID()
-		for task, run := range map[string]string{recovered: live, other: foreign} {
+		recovered, live, unrelated, foreign := newID(), newID(), newID(), newID()
+		for task, run := range map[string]string{recovered: live, unrelated: foreign} {
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES ($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,task_id,directed_by,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,now(),'{}')", run, project, task, testOwnerEmail)
 		}
@@ -1098,7 +1098,7 @@ func TestSQLRules(t *testing.T) {
 		update("the live run of another task", 400, contract.ProblemUpdateRequest{Work: ptr("run " + foreign)})
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=ANY($1)", []string{live, foreign})
 		update("the finished run of its own task", 400, contract.ProblemUpdateRequest{Work: ptr("run " + live)})
-		lifecycleSQL(t, e, "UPDATE task SET state='cancelled',state_at=now() WHERE id=ANY($1)", []string{recovered, other})
+		lifecycleSQL(t, e, "UPDATE task SET state='cancelled',state_at=now() WHERE id=ANY($1)", []string{recovered, unrelated})
 		lifecycleSQL(t, e, "UPDATE problem SET source='direct',data='{}' WHERE id=$1", item)
 		update("a run of its own", 200, contract.ProblemUpdateRequest{Work: ptr("run " + child)})
 		finish(with, "succeeded", "")
@@ -3260,7 +3260,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		// One question that the run may not withdraw keeps none of the others; alone, it is refused by name.
 		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state) VALUES ('ask-mine','operator_decision',$1,'Invented',$2,'open'),('ask-others','operator_decision',$1,'Invented','fleet','open')", project, "execution:"+handed.run)
-		if out, err := e.app.runOp(asBot, "questions_withdraw", jsonBytes(doc{"ids": []string{"ask-others", "ask-mine"}, "reason": "Answered elsewhere"}), nil); err != nil || js(out) != `{"withdrawn":["ask-mine"],"skipped":[{"id":"ask-others","state":"open"}]}` {
+		if out, err := e.app.runOp(asBot, "questions_withdraw", jsonBytes(doc{"ids": []string{"ask-others", "ask-mine"}, "reason": "Answered elsewhere"}), nil); err != nil || js(out) != `{"skipped":[{"id":"ask-others","state":"open"}],"withdrawn":["ask-mine"]}` {
 			t.Errorf("withdraw one of two: %s, %v", js(out), err)
 		}
 		refusedBot("the bot withdraws the question of another", "questions_withdraw", doc{"ids": []string{"ask-others"}, "reason": "Invented"}, 403, "ask-others")
