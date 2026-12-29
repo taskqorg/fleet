@@ -169,7 +169,8 @@ func sweepKeepsSessionsInUse(t *testing.T) {
 	}
 }
 
-// A checkout only old commands name does not hide the host total; one a current definition names still does.
+// A declared folder that is not a Git checkout counts with its files and does not hide the host total; one that
+// cannot be read still does, by name.
 func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	root, err := canon(t.TempDir())
 	noErr(t, err)
@@ -178,26 +179,30 @@ func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	noErr(t, exec.Command("git", "init", "-q", live).Run())
 	e := &executor{db: journal(t), root: t.TempDir(), sessions: t.TempDir(), host: "h"}
 	e.cleanupDB = e.db
-	for _, path := range []string{live, old} {
+	own := filepath.Join(e.root, "checkouts", "own") // an earlier checkout in the executor's own directory
+	noErr(t, exec.Command("git", "init", "-q", own).Run())
+	for _, path := range []string{live, old, own} {
 		_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES(?1,json_object('payload',json_object('projectId',?1,'project',
 			json_object('environments',json_array(json_object('hostId','h','checkoutPath',?1))))),1)`, path)
 		noErr(t, err)
 	}
-	for _, c := range []struct {
-		targets []string
-		gap     string
-	}{{nil, old + ": not a usable Git checkout"}, {[]string{live}, ""}, {[]string{live, old}, old + ": not a usable Git checkout"}} {
-		var targets []contract.HostReadinessTarget
-		for _, path := range c.targets {
-			targets = append(targets, contract.HostReadinessTarget{Project: path, CheckoutPath: &path})
-		}
-		e.readinessCache.setTargets(targets)
+	check := func(gap string, oldCounts bool) {
+		t.Helper()
 		scan := newDiskFileScan()
-		_, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
-		if n == 0 || complete != (c.gap == "") || scan.gap != c.gap {
-			t.Errorf("targets %v: %d bytes, complete %t, gap %q", c.targets, n, complete, scan.gap)
+		projects, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
+		if derefInt64(projects[live].BaseCheckouts) == 0 || derefInt64(projects[own].BaseCheckouts) == 0 || complete != (gap == "") || scan.gap != gap || (derefInt64(projects[old].BaseCheckouts) > 0) != oldCounts {
+			t.Errorf("%d bytes, complete %t, gap %q, projects %+v", n, complete, scan.gap, projects)
 		}
 	}
+	check("", false)
+	noErr(t, os.WriteFile(filepath.Join(old, "left"), []byte("left"), 0o600))
+	check("", true)
+	if os.Geteuid() == 0 {
+		return // root reads every folder
+	}
+	noErr(t, os.Chmod(old, 0))
+	t.Cleanup(func() { _ = os.Chmod(old, 0o700) })
+	check(old+": permission denied", false)
 }
 
 func preparingSessionIsBusy(t *testing.T) {
