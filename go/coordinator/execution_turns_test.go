@@ -8591,8 +8591,8 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("two references took %d database calls, six took %d", few, many)
 			}
 			// The batch keeps the rights: nothing of another project, and a Lab run only for an architect.
-			lifecycleSQL(t, e, "INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')", project)
-			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,experiment_id) VALUES ('signed-trial','pipeline_run','succeeded',$1,'signed-lab')", project)
+			lifecycleSQL(t, e, "INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-ref-lab',$1,'single','invented')", project)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,experiment_id) VALUES ('signed-trial','pipeline_run','succeeded',$1,'signed-ref-lab')", project)
 			for _, c := range []struct {
 				role, project string
 				want          int
