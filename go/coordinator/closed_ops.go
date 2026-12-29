@@ -52,9 +52,9 @@ var closedToAgents = func() map[string]string {
 		{"remove anything for good", `host_project_remove`},
 		// "widening its own rights".
 		{"widen its own rights", `access_server_add connections_set_access connections_set_tools definition_create definition_save`},
-		// No words of the owner found.
+		// No words of the owner found. After youtrack_project_disconnect only a person can connect the project again.
 		{"widen its own rights", `connections_set_intake connections_set_limits definition_add_skill definition_publish
-			definition_take_repository transport_authorize`},
+			definition_take_repository transport_authorize youtrack_project_disconnect`},
 	} {
 		for _, name := range strings.Fields(line.names) {
 			out[name] = line.what

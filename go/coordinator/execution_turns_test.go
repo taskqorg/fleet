@@ -4112,7 +4112,7 @@ func TestSQLRules(t *testing.T) {
 		refusedBot("the bot works on a Problem that a person took", "problem_update", doc{"id": paused.problem, "note": "Mine"}, 409, "holds this Problem")
 		refusedBot("the bot hands the same Problem up again", "problem_escalate", doc{"id": handed.problem, "kind": "coordinator", "text": "Again"}, 409, "already")
 		for name, open := range map[string]bool{"task_delivery_check_request": true, "task_retry": true, "session_start": true, "task_create": true, "task_release": true,
-			"message_send": true, "price_add": true, "access_onboard": false, "youtrack_project_connect": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
+			"message_send": true, "price_add": true, "access_onboard": false, "youtrack_project_connect": false, "youtrack_project_disconnect": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
 			if err := agentMayCall(asBot, name); (err == nil) != open {
 				t.Errorf("%s for a bot: %v, want open %v", name, err, open)
 			}
