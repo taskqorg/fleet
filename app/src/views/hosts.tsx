@@ -30,7 +30,6 @@ import { Humans } from './humans.tsx';
 import { Access } from './access.tsx';
 import { AgentGaps } from './agent-gaps.tsx';
 import { Problems } from './problems.tsx';
-import { Triggers } from './triggers.tsx';
 import { restorePane } from '../route-return.ts';
 import { FINDING, SystemIdle, SystemReadiness, expectedHostOffline, hostFailures, hostProblemFacts, hostProblemTitle } from './system-idle.tsx';
 import { modelsText, useCompatProfiles } from './accounts.tsx';
@@ -43,7 +42,7 @@ import { HostDiskCapacity } from './host-disk-capacity.tsx';
 import { HostStorage } from './host-footprint.tsx';
 import { profileGaps, type CompatAccount } from '../compat.ts';
 
-export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'people' | 'access' | 'agents' | 'problems' | 'triggers';
+export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'people' | 'access' | 'agents' | 'problems';
 
 const INFRA_PINS = 'infrastructure';
 const INFRA_TREE_GROUPS = 'infrastructure:tree';
@@ -56,7 +55,6 @@ const NAV_ACCESS_ID = 'nav:access';
 const NAV_SPEND_ID = 'nav:spend';
 const NAV_AGENTS_ID = 'nav:agents';
 const NAV_PROBLEMS_ID = 'nav:problems';
-const NAV_TRIGGERS_ID = 'nav:triggers';
 const DAY = 864e5;
 
 const ms = (s: string) => timeOf(s, 0);
@@ -139,18 +137,6 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   let stopRestore: (() => void) | undefined;
   let focusFrame = 0;
   onCleanup(() => { cancelAnimationFrame(focusFrame); stopRestore?.(); });
-
-  function closeTriggers() {
-    setQ('');
-    go('/system');
-    stopRestore?.();
-    cancelAnimationFrame(focusFrame);
-    focusFrame = requestAnimationFrame(() => {
-      if (!treePanel || section() !== 'hosts' || props.id) return;
-      treeHandle.current?.scrollToKey(NAV_TRIGGERS_ID, 'center');
-      stopRestore = restorePane(treePanel, { panes: [], focus: `[data-node-id="${NAV_TRIGGERS_ID}"]` });
-    });
-  }
 
   let hostReturn: { focus: string; top: number } | undefined;
   createEffect(() => [section(), props.id] as const, ([sec, id]) => {
@@ -335,7 +321,6 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       // Runners and Spend are roots without children: a click opens their page; no state slot (open item of PR 844).
       // Agents (board drafts/agent-garden): what agents could not do and what fixes it; a root without children.
       { id: NAV_AGENTS_ID, label: 'Agents', icon: 'bot', root: true, href: '/agent-gaps', searchText: 'agents gaps failures findings tools sandbox' },
-      { id: NAV_TRIGGERS_ID, label: 'Triggers', icon: 'repeat', root: true, href: '/system/triggers', searchText: 'triggers schedules automation timer' },
       { id: NAV_RUNNERS_ID, label: 'Runners', icon: 'play', root: true, href: '/runners', searchText: 'runners executions ci' },
       { id: 'nav:balancing', label: 'Balancing', icon: 'sliders-horizontal', root: true, href: '/system/balancing' },
       { id: NAV_SPEND_ID, label: 'Spend', icon: 'chart-no-axes-column', root: true, href: '/spend', searchText: 'spend cost money',
@@ -349,7 +334,6 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
     if (sec === 'runners') return NAV_RUNNERS_ID;
     if (sec === 'agents') return NAV_AGENTS_ID;
     if (sec === 'problems') return NAV_PROBLEMS_ID;
-    if (sec === 'triggers') return NAV_TRIGGERS_ID;
     if (sec === 'access') return NAV_ACCESS_ID;
     if (sec === 'keys') return props.id ? `key:${props.id}` : ROOT_KEYS_ID;
     if (sec === 'limits') return props.id ? `account:${props.id}` : ROOT_ACCOUNTS_ID;
@@ -465,7 +449,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   // The work area: Runners, Limits and People are pages of their own; a host, account or connection is an item.
   const detailKey = createMemo(() => {
     const sec = section();
-    if (sec === 'runners' || sec === 'access' || sec === 'triggers') return sec;
+    if (sec === 'runners' || sec === 'access') return sec;
     if (sec === 'people') return `people:${props.id ?? ''}`;
     if (sec === 'limits') return props.id ? `account:${props.id}` : 'limits';
     if (sec === 'keys') return props.id ? `key:${props.id}` : undefined;
@@ -482,7 +466,6 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       detail={
         detailKey() !== undefined ? (
           <Switch>
-            <Match when={section() === 'triggers'}><Triggers onClose={closeTriggers} /></Match>
             <Match when={section() === 'runners'}><Runners onClose={() => go('/hosts')} /></Match>
             <Match when={section() === 'access'}><Access onOpen={(path, opener) => go(path, { retainSource: true, opener })} /></Match>
             <Match when={section() === 'people'}><Humans id={props.id} /></Match>

@@ -13,5 +13,3 @@
 * **Internal passes:** one line with their count; they are not listed.
 
 **Data.** `schedule_view` (the rows Fleet holds) and `schedule_outside` (the rows read where they run). `trigger_overview` gives the use and the paused bots: the last 7 days beside the page, never waited for; today and yesterday when a row is opened. None is polled by the page.
-
-**Not built yet.** The removal of System › Triggers.

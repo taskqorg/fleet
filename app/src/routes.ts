@@ -48,6 +48,8 @@ const LIBRARY: readonly (readonly [earlier: string, target: string])[] = [
   // The removed Personal Lab's addresses open Lab.
   ['/personal-lab', '/lab'],
   ['/lab/mine', '/lab'],
+  // System › Triggers moved into the Schedule section.
+  ['/system/triggers', '/schedule'],
 ];
 
 // Project codes (D17): the address bar names a project by its code, the views and the server by its id. Filled from

@@ -23,7 +23,7 @@ Unchanged defaults: no limits (no minimum interval, no trigger count cap); the s
 
 Owner decision, 2026-12-09 (T-FLT-771). Pause switches off every automation of the bot. This includes every saved rule targeting it or any of its conversations, including rules the bot saved itself, and every built-in automatic wake. A person can still write to the bot or use Run now. An already running turn finishes. Stop remains a separate control.
 
-Fleet keeps requests addressed to a paused bot by another agent or by Fleet, including blocker questions, child results and assigned Problems. The bot screen and System › Triggers show how many requests are waiting and identify them. The sender continues through the existing request flow.
+Fleet keeps requests addressed to a paused bot by another agent or by Fleet, including blocker questions, child results and assigned Problems. The bot screen and the Schedule section show how many requests are waiting and identify them. The sender continues through the existing request flow.
 
 On resume, the bot receives one message about current state and waiting requests. Changes observed during the pause do not replay individually.
 
@@ -83,8 +83,8 @@ The source of a message is `source: trigger` plus `payload.triggerId`, not a req
 
 ## Monitoring
 
-System › Triggers reads `trigger_overview` across the live bot and conversation targets visible to the caller under
-the same project and target access rules as scoped trigger reads. It shows schedule, last fire and evidence. A paused
+`trigger_overview` reads across the live bot and conversation targets visible to the caller under
+the same project and target access rules as scoped trigger reads. It gives schedule, last fire and evidence; the Schedule section reads the use and the paused bots from it (owner decision, 2026-12-29: System › Triggers moved there). A paused
 trigger or bot reads Paused. Manual triggers read Manual. Missing or stale scheduler observations read Unknown.
 
 - **Overdue:** a timed check is still due three pass intervals after its due time, and a scheduler pass observed
@@ -134,7 +134,7 @@ The trigger monitor reads the outcome from the task's own records. Two hours aft
 
 ## Automation accounting
 
-Owner decision, 2026-12-09 (T-FLT-772). Keep every automation visible on the existing trigger surfaces. System › Triggers pairs each rule's reporting-period run count, no-action count and share, model API time and subscription-equivalent USD with its Enable switch and the last setter. The switch uses the existing target authority and revision check. A person who turns a rule off keeps it off across agent saves. Disabling ends automatic admission by the next scheduler pass and leaves already started turns intact. Run now remains explicit.
+Owner decision, 2026-12-09 (T-FLT-772). Keep every automation visible on the existing trigger surfaces. The Schedule section (System › Triggers until 2026-12-29) shows each rule's run count, no-action count and share, model API time and subscription-equivalent USD for today, yesterday and the last 7 days, beside its switch (Pause, Resume) and the last setter. The switch uses the existing target authority and revision check. A person who turns a rule off keeps it off across agent saves. Disabling ends automatic admission by the next scheduler pass and leaves already started turns intact. Run now remains explicit.
 
 A completed automation run has no action when it succeeded without a recorded state change or a message to a person. An agent re-saving the rule that woke it does not count. Scheduler checks without a run are separate. Historical runs without a retained verdict, API duration or complete subscription valuation show the affected figure as unknown.
 
