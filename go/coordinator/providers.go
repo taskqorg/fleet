@@ -255,6 +255,7 @@ const providersJSON = `
   "tools": {
    "web_search": {
     "method": "POST",
+    "reads": true,
     "path": "/search",
     "unit": "credits",
     "charge": "reported",
@@ -320,6 +321,7 @@ const providersJSON = `
    },
    "web_extract": {
     "method": "POST",
+    "reads": true,
     "path": "/extract",
     "unit": "credits",
     "charge": "reported",
@@ -441,6 +443,7 @@ const providersJSON = `
   "tools": {
    "system_one": {
     "method": "POST",
+    "reads": true,
     "path": "/v1/systemone",
     "unit": "input_tokens",
     "charge": "reported",
@@ -1554,8 +1557,8 @@ const providersJSON = `
   "keyPath": "/bot",
   "instructions": "Telegram Bot API of Fleet's Telegram channel (docs/designs/fleet-telegram.md). The coordinator's channel polls and sends; agents talk to people through their Fleet sessions, not through these tools. Replies are {ok, result} or {ok: false, description, parameters.retry_after}.",
   "tools": {
-   "get_me": {"method": "POST", "path": "/getMe", "unit": "calls", "charge": "free", "idempotent": true, "description": "The bot's own user: id, username, first_name.", "inputSchema": {"type": "object", "properties": {}}},
-   "get_updates": {"method": "POST", "path": "/getUpdates", "unit": "calls", "charge": "free", "idempotent": true, "description": "Long-poll the bot's updates from offset (confirms every update below it).", "inputSchema": {"type": "object", "properties": {"offset": {"type": "integer"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "timeout": {"type": "integer", "minimum": 0, "maximum": 25}, "allowed_updates": {"type": "array", "items": {"type": "string"}}}}},
+   "get_me": {"method": "POST", "reads": true, "path": "/getMe", "unit": "calls", "charge": "free", "idempotent": true, "description": "The bot's own user: id, username, first_name.", "inputSchema": {"type": "object", "properties": {}}},
+   "get_updates": {"method": "POST", "reads": true, "path": "/getUpdates", "unit": "calls", "charge": "free", "idempotent": true, "description": "Long-poll the bot's updates from offset (confirms every update below it).", "inputSchema": {"type": "object", "properties": {"offset": {"type": "integer"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "timeout": {"type": "integer", "minimum": 0, "maximum": 25}, "allowed_updates": {"type": "array", "items": {"type": "string"}}}}},
    "send_message": {"forbiddenIsCall": true, "method": "POST", "path": "/sendMessage", "unit": "calls", "charge": "free", "idempotent": false, "description": "Send a text message to a chat (message_thread_id for a forum topic).", "inputSchema": {"type": "object", "required": ["chat_id", "text"], "properties": {"chat_id": {"type": "integer"}, "message_thread_id": {"type": "integer"}, "text": {"type": "string"}, "parse_mode": {"type": "string"}, "reply_parameters": {"type": "object"}, "reply_markup": {"type": "object"}, "link_preview_options": {"type": "object"}}}},
    "send_photo": {"forbiddenIsCall": true, "method": "POST", "path": "/sendPhoto", "file": "upload", "unit": "calls", "charge": "free", "idempotent": false, "description": "Send a protected photo in a private chat.", "inputSchema": {"type": "object", "required": ["chat_id", "caption", "path"], "properties": {"chat_id": {"type": "integer"}, "caption": {"type": "string"}, "parse_mode": {"type": "string"}, "reply_markup": {"type": "object"}, "message_id": {"type": "integer"}, "path": {"type": "string"}}}},
    "send_document": {"coordinatorRequires": "send_message", "serviceActor": "coordinator", "forbiddenIsCall": true, "method": "POST", "path": "/sendDocument", "file": "upload", "unit": "calls", "charge": "free", "idempotent": false, "description": "Send a protected document in a private chat.", "inputSchema": {"type": "object", "required": ["chat_id", "caption", "path"], "properties": {"chat_id": {"type": "integer"}, "caption": {"type": "string"}, "parse_mode": {"type": "string"}, "reply_markup": {"type": "object"}, "message_id": {"type": "integer"}, "path": {"type": "string"}}}},
