@@ -229,6 +229,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 					failed = "ls-remote-deadline"
 					probeErr = err
+				case g.Err != nil:
+					failed = g.Err.Error()
 				default:
 					failed = "git-unavailable"
 					probeErr = err
