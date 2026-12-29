@@ -297,26 +297,33 @@ func waitReasonIgnoring(q *Request, id, ignoreQuestionID string) (string, error)
 	return "", nil
 }
 
-func openDependency(q *Request, id string) (bool, error) {
-	return unscoped(q, func() (bool, error) { return q.db().TaskHasOpenDependency(q.ctx(), id) })
-}
-
-// taskSetPausedWaitReason names a new wait reason on a paused or held task and keeps the pause, its reason and the
-// holder; the task's state does not change (DESIGN_RULES.md S5: task state is written here only).
-func taskSetPausedWaitReason(q *Request, t db.Task, reason string) error {
-	if t.State != db.TaskStatePaused {
-		return fail(409, "Task is not paused")
+// taskSetHoldReason writes why a paused or held task waits. Its state and holder stay; an fplan hold keeps its gate, and a
+// stop on the forge keeps the sentence that says who stopped the change.
+func taskSetHoldReason(q *Request, t db.Task, why string) error {
+	why = strings.TrimSpace(why)
+	if t.State != db.TaskStatePaused || deref(t.HoldReason) == holdReasonFplan || why == holdReasonFplan {
+		return fail(409, "holdReason without an action needs a paused task, and neither replaces nor sets fplan")
+	}
+	if heldFromForge(t) {
+		why = strings.TrimSpace(deref(t.HoldReason) + " " + why)
+	}
+	if err := taskTextLimit("holdReason", why); err != nil {
+		return err
 	}
 	changed, err := q.db().TaskSetState(q.ctx(), db.TaskSetStateParams{ID: t.ID, State: t.State, FromState: t.State,
-		WaitReason: &reason, StateBeforePause: t.StateBeforePause, PauseReason: t.PauseReason,
-		HeldBy: t.HeldBy, HeldByName: t.HeldByName, HoldReason: t.HoldReason})
+		WaitReason: t.WaitReason, StateBeforePause: t.StateBeforePause, PauseReason: t.PauseReason,
+		HeldBy: t.HeldBy, HeldByName: t.HeldByName, HoldReason: strPtr(why)})
 	if err != nil {
 		return err
 	}
 	if changed != 1 {
 		return fail(409, "Task state changed concurrently")
 	}
-	return nil
+	return audit(q, "task:"+t.ID, "holdReason", t.HoldReason, why, auditExtra{ProjectID: t.ProjectID})
+}
+
+func openDependency(q *Request, id string) (bool, error) {
+	return unscoped(q, func() (bool, error) { return q.db().TaskHasOpenDependency(q.ctx(), id) })
 }
 
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
@@ -410,8 +417,13 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && !mayDecideTask(q, t.ID) {
 		return "", fail(403, "Somebody else stopped this change on the forge: "+firstString(deref(t.HoldReason), forgeStopRelease))
 	}
-	if trigger == "hold" && !fromForge && reason != "" && reason != holdReasonFplan {
-		return "", fail(400, "Expected reason fplan")
+	if (trigger == "pause" || trigger == "hold") && !fromForge {
+		if reason = strings.TrimSpace(reason); trigger == "pause" && reason == holdReasonFplan {
+			return "", fail(400, "fplan is a hold: use task_hold")
+		}
+		if err := taskTextLimit("reason", reason); err != nil {
+			return "", err
+		}
 	}
 	to := rule.to
 	if to == "previous" && t.StateBeforePause != nil {
@@ -444,14 +456,13 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		set.WaitReason = strPtr(reason)
 	}
 	if trigger == "pause" || trigger == "hold" {
-		set.StateBeforePause = &t.State
+		set.StateBeforePause, set.HoldReason = &t.State, strPtr(reason)
 		if finishingOutside(t) {
 			set.WaitReason = t.WaitReason
 		}
 	}
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
-		set.HoldReason = strPtr(reason)
 		if fromForge {
 			set.HeldBy, set.HeldByName = &by, &byName
 		} else if set.HeldBy, set.HeldByName, err = taskHolder(q); err != nil {
@@ -561,6 +572,14 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 // transition clears both with pause_reason (TaskSetState).
 // holdReasonFplan: the named hold gate for the agreement round (task-lifecycle.md#agreement-outcomes).
 const holdReasonFplan = "fplan"
+
+// pauseWhy: why a paused task stands still. Any other text than fplan is what its holder wrote: shown, never a gate.
+func pauseWhy(t db.Task) string {
+	if deref(t.HoldReason) == holdReasonFplan {
+		return "waits for the owner's agreement round (fplan)"
+	}
+	return firstString(deref(t.HoldReason), "no reason given")
+}
 
 func taskHolder(q *Request) (*string, *string, error) {
 	if eid := strings.TrimPrefix(q.agent, "execution:"); eid != "" {
@@ -2768,7 +2787,7 @@ type newTask struct {
 	CompletionRequirements                                  json.RawMessage
 	DependsOn                                               []string
 	RequireVisualImpact                                     bool       // public Fleet intake requires the caller to classify scope
-	HoldReason                                              string     // fplan: Held for the owner's agreement round (fleet-pm-agent.md §4)
+	HoldReason                                              string     // fplan, or why it is held and what ends that (fleet-pm-agent.md §4)
 	NotBefore                                               *time.Time // scheduled start (task-lifecycle.md Scheduled start)
 	RepositoryID                                            *string    // project repository of the work; nil is the primary one
 	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
@@ -2924,8 +2943,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		v.Held = true
 	}
 	var heldBy, heldByName *string
-	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
-		return "", fail(400, "Expected held with holdReason fplan")
+	if v.HoldReason = strings.TrimSpace(v.HoldReason); v.HoldReason != "" && !v.Held {
+		return "", fail(400, "holdReason needs held")
+	}
+	if err := taskTextLimit("holdReason", v.HoldReason); err != nil {
+		return "", err
 	}
 	if v.Held {
 		var err error
@@ -3967,6 +3989,13 @@ func init() {
 		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
 			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
 		}
+		if r.HoldReason != nil && r.Action == nil {
+			if err := taskSetHoldReason(q, t, *r.HoldReason); err != nil {
+				return none, err
+			}
+		} else if r.HoldReason != nil && *r.Action != "pause" {
+			return none, fail(400, "holdReason goes with pause or without an action")
+		}
 
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
@@ -3977,7 +4006,7 @@ func init() {
 				if err := cancelTaskExpected(q, id, r.ExpectedPausedRuns); err != nil {
 					return none, err
 				}
-			} else if _, err := taskTransition(q, id, trig, ""); err != nil {
+			} else if _, err := taskTransition(q, id, trig, deref(r.HoldReason)); err != nil {
 				return none, err
 			}
 			if trig == "resume" { // runs may have ended, a decision been withdrawn, or a linked PR delivered while paused
