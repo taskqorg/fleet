@@ -3,6 +3,8 @@ package main
 // Local MCP ownership extends the existing execution journal, never the task scheduler.
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -731,6 +733,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 		observedStatus.Store(status)
 		if !closing.Load() {
 			unexpectedExit.Store(true)
+			child.proc.Ending(errors.New("the MCP server ended by itself"))
 			child.control.Close()
 			child.in.Close()
 			child.out.Close()
@@ -740,6 +743,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 	})
 	defer func() {
 		closing.Store(true)
+		child.proc.Ending(cmp.Or(resultErr, context.Canceled))
 		child.control.Close() // The sole private status writer exits with its guardian; descendants never inherit it.
 		<-statusDone
 		child.status.Close()
