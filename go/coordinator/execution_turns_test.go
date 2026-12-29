@@ -3565,6 +3565,51 @@ func TestSQLRules(t *testing.T) {
 		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
 			t.Errorf("hand up after the repair: %v", err)
 		}
+		// The run woken because nobody took the hand-up may close it with a proof, until a person takes it.
+		untaken := add("direct", "problem:invented:untaken", "")
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',held_by='bot:paused-bot',held_at=now(),held_need='Invented' WHERE id=$1", untaken.problem)
+		end := doc{"id": untaken.problem, "close": "nothing-to-do", "note": "The fault is gone"}
+		refusedBot("no wake for this hand-up", "problem_update", end, 409, "handed up")
+		lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('wakeProblems',jsonb_build_object($2::text,'untaken')) WHERE id=$1`, handed.run, untaken.problem)
+		refusedBot("no proof", "problem_update", end, 400, "with proof")
+		end["proof"] = doc{"version": "invented", "check": "Invented", "evidence": "Invented"}
+		lifecycleSQL(t, e, "UPDATE problem SET held_by='person' WHERE id=$1", untaken.problem)
+		refusedBot("a person took it", "problem_update", end, 409, "holds this Problem")
+		lifecycleSQL(t, e, "UPDATE problem SET held_by='bot:paused-bot' WHERE id=$1", untaken.problem)
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(end), nil); err != nil {
+			t.Errorf("the bot closes a hand-up that nobody took: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET data=data-'wakeProblems' WHERE id=$1", handed.run)
+		// The watch of a route Problem ends once: at another cause, or at a failed test while nothing open is linked.
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data) VALUES ('route-watch','problem:route:invented','route-health','Invented','{"routeCause":"host-checkout"}')`)
+		for _, c := range []struct {
+			name, work, cause string
+			tested            time.Duration
+			ends              bool
+		}{
+			{"no test since the watch began", "", "host-checkout", -time.Hour, false},
+			{"the awaited test failed", "", "host-checkout", time.Hour, true},
+			{"the same failure while the repair is open", repair, "host-checkout", time.Hour, false},
+			{"the same failure while the repair is paused", repair, "host-checkout", time.Hour, false},
+			{"another cause while the repair is open", repair, "host-remote", -time.Hour, true},
+		} {
+			lifecycleSQL(t, e, "UPDATE problem SET phase='watching',phase_at=now(),wake_reason=NULL,work=$1 WHERE id='route-watch'", c.work)
+			if strings.HasSuffix(c.name, "paused") {
+				lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='waiting',wait_reason=NULL WHERE id=$1", paused.task)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				for _, want := range []bool{c.ends, false} {
+					if ended, err := routeWatchEnds(q, "problem:route:invented", []string{c.cause}, ptr(time.Now().Add(c.tested))); err != nil || ended != want {
+						t.Errorf("%s: the watch ended %v, want %v: %v", c.name, ended, want, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',state_before_pause=NULL,wait_reason='awaiting recovery' WHERE id=$1", paused.task)
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id='route-watch' AND $1<>''", repair)
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", handed.run)
 		woken := func(name string, want bool) {
 			t.Helper()

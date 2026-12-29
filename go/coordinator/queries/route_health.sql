@@ -53,3 +53,7 @@ SELECT seq, held_at, owner_bot_id FROM problem WHERE cause = @cause::text AND st
 -- name: RouteProblemTriggersDue :exec
 -- The bot's problem trigger is due now: a new route Problem wakes it at once, not at its next interval.
 UPDATE trigger SET next_at = now() WHERE bot_id = @bot_id::text AND enabled AND when_kind = 'every' AND 'problem' = ANY(if_changed);
+
+-- name: RouteWatchEnd :exec
+-- A watch on a route Problem ends before its term (routeWatchEnds), like one whose term ended with events (ProblemsExpireWatching).
+UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now() WHERE id = @id::text;
