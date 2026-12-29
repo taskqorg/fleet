@@ -8,6 +8,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { callStatus, capital, failedReason, historyPath, historyText, historyTitle, InspectHistoryEvent, liveHistoryPath, runFailureReason, runVerb, shownTaskCode, taskWord, useEventRowAnchor } from './history.tsx';
 import { useHostName } from '../host-names.ts';
+import { useLocation } from '../router.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
 const lanes = ['Read', 'Change', 'Finished', 'Waiting', 'Failed'];
@@ -158,8 +159,8 @@ export function LiveFeedSection(p: {
   entries: readonly Entry[];
   wall: boolean;
   relatedTaskId?: string;
-  onOpen: (href: string, opener?: HTMLButtonElement) => void;
 }) {
+  const [, go] = useLocation();
   const hostName = useHostName();
   const [chosenSeq, setChosenSeq] = createSignal<number | null>(null);
   const items = createMemo(() => p.entries.slice(0, 20).map((entry, idx) => ({
@@ -261,7 +262,10 @@ export function LiveFeedSection(p: {
         };
         const status = () => p.wall ? isRead() ? undefined : item().statusText : eventStatus(item());
         const around = (facet?: NonNullable<Entry['filters']>[number]) => {
-          p.onOpen(liveHistoryPath(e().at, facet), rowButton(e().seq));
+          const { at, seq } = e();
+          go(liveHistoryPath(at, facet), {
+            retainSource: true, opener: rowButton(seq), state: { historyEvent: { at, seq } },
+          });
         };
         return <LiveRow kind="event" layout="work"
           cls={['compact', 'vertical', isRead() ? 'read' : '', chosen() ? 'chosen' : ''].filter(Boolean).join(' ')}

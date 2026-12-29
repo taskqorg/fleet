@@ -111,6 +111,7 @@ try {
     // A recorded SQL failure opens the shared card first. Its condition uses the
     // stored SQLSTATE, and Back restores the selected row and its focus.
     const failedRow = page.locator('.feedgd .lrow', { hasText: 'fixture_column' }).locator('button.lr-in');
+    const eventKey = await failedRow.getAttribute('data-live-return');
     await failedRow.press('Enter');
     assert.equal(new URL(page.url()).pathname, '/live');
     const card = page.getByRole('article', { name: 'Event details' });
@@ -125,6 +126,8 @@ try {
     assert.equal(Number(params.get('since')), at - 300_000);
     assert.equal(Number(params.get('until')), at + 300_000);
     assert.deepEqual(JSON.parse(params.get('condition')!).slice(0, 2), ['sqlState', '42703']);
+    await page.waitForFunction(key => document.activeElement?.closest('[data-ui=history-list]') &&
+      document.activeElement.getAttribute('data-live-return') === key, eventKey);
     await page.goBack();
     await card.waitFor();
     await page.waitForFunction(() => document.activeElement?.matches('.feedgd button[aria-expanded=true]'));

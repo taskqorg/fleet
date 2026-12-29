@@ -621,7 +621,11 @@ export function History() {
   });
   const calendarRead = () => settledDraft() === calendarDraft() ? settledDraft() : undefined;
   const [timeReset, setTimeReset] = createSignal(0);
-  const [eventFocus, setEventFocus] = createSignal<{ at: number; seq: number; search: string; waiting: HTMLButtonElement }>();
+  const fromLive = history.state?.historyEvent;
+  const [eventFocus, setEventFocus] = createSignal<{ at: number; seq: number; search: string; waiting?: HTMLButtonElement } | undefined>(
+    Number.isFinite(fromLive?.at) && Number.isSafeInteger(fromLive?.seq)
+      ? { at: fromLive.at, seq: fromLive.seq, search: untrack(q).toString() } : undefined,
+  );
   let head: HTMLElement | undefined;
   let calendarScroll: number | undefined;
   const previewCalendar = (draft?: { range?: HistoryRange }) => {
@@ -1036,7 +1040,12 @@ export function History() {
         if (target.search !== search) { setEventFocus(undefined); return; }
         if (!settled || more && loading) return;
         const frame = requestAnimationFrame(() => {
-          if (document.activeElement !== target.waiting) { setEventFocus(undefined); return; }
+          const pane = head?.closest('.work-route:not([inert])');
+          const focused = document.activeElement;
+          if (!pane || (target.waiting ? focused !== target.waiting : focused !== pane && focused !== document.body)) {
+            setEventFocus(undefined);
+            return;
+          }
           if (more) { pages.more(); return; }
           setEventFocus(undefined);
           const list = head?.parentElement?.querySelector('.history-feed-body:not([hidden]) [data-ui=history-list]');

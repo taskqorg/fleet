@@ -1444,7 +1444,6 @@ export function Live(props: { wall: boolean }) {
                 entries={events()}
                 wall={props.wall}
                 relatedTaskId={relatedCurrentTask()?.id}
-                onOpen={(href, opener) => go(href, { retainSource: true, opener })}
               />
             </Show>
           </Show>
