@@ -815,7 +815,11 @@ func (ctx forgeContext) gitApart() (_ forgeContext, done func(), _ error) {
 	if err != nil {
 		return ctx, nil, errors.New("the Git folder of the checkout is unknown")
 	}
-	ctx.Workdir, err = gitFolderApart(folder)
+	data := "" // the publishing server of a run does not get FLEET_DATA_DIR; the journal is in the data folder
+	if ctx.Journal != "" {
+		data = filepath.Dir(ctx.Journal)
+	}
+	ctx.Workdir, err = gitFolderApart(data, folder)
 	return ctx, func() { _ = removeTree(ctx.Workdir) }, err
 }
 
@@ -1750,7 +1754,7 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 				base := firstStr(pr.BaseRefName, ctx.Base)
 				return contract.MergePermissionError(reply.StatusCode, base, a.mergePermission(ctx, base))
 			case http.StatusMethodNotAllowed, http.StatusConflict, http.StatusUnprocessableEntity:
-				return fmt.Errorf("%s GitLab HTTP %d (merge state %s, pipeline %s). Nothing was merged or set to merge. Wait until status shows the head mergeable, then request the merge again",
+				return fmt.Errorf("%s GitLab HTTP %d (merge state %s, pipeline %s). This call merged nothing and set nothing to merge. An earlier request may have done so: read status first. If the change is still open, wait until its head is mergeable, then request the merge again",
 					contract.PublishingMergeRefused, reply.StatusCode, firstStr(pr.MergeStateStatus, "unknown"), firstStr(pr.ChecksState, "unknown"))
 			}
 		}

@@ -859,6 +859,8 @@ func init() {
 	op("problem_talk", problemTalkOp)
 }
 
+var problemCodePattern = regexp.MustCompile(`^P-[1-9][0-9]{0,11}$`)
+
 func problemCode(seq int64) string { return "P-" + strconv.FormatInt(seq, 10) }
 
 // problemFind: a problem by id, code (P-12) or open cause.

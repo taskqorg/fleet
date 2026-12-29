@@ -42,6 +42,8 @@ var homeRawInfraCauses = map[string]bool{
 	"preparation":    true,
 	"unreported":     true,
 	"agent-crashed":  true,
+
+	"host-forge-login": true,
 }
 
 const homeRows = 200

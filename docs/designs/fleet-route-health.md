@@ -16,8 +16,9 @@ A route with no row is `healthy`. An observation that proves nothing changes not
 
 | Input | Effect |
 |---|---|
-| A run got its agent started (its start receipt, or its confirmed end) | The route is `healthy`, proven by `run`. A run that began before the route fell says nothing. |
-| A run failed before its agent started with a host cause (`host-checkout`, `host-setting`, `host-remote`, `host-not-ready`, `host-files`, `preparation`) | `healthy` → `suspect`; the same cause again → `down`. A different cause replaces the stored one. |
+| A run succeeded (its confirmed end) | The route is `healthy`, proven by `run`. A run that began before the route fell says nothing. |
+| A run only started, was cancelled, or failed after its agent started (for example `nothing_delivered`) | Nothing. A started run can still be lost, and an agent that answered without a result says nothing about the host. |
+| A run failed before its agent started with a host cause (`host-checkout`, `host-setting`, `host-remote`, `host-forge-login`, `host-not-ready`, `host-files`, `preparation`) | `healthy` → `suspect`; the same cause again → `down`. A different cause replaces the stored one. |
 | A run its host lost (`abandoned`) | A failure like the one above. The lost run keeps its unknown outcome; recovery of the task does not change. |
 | A route test passed | `healthy`, proven by `test`. |
 | A route test failed | `down`. |
@@ -27,13 +28,13 @@ Every state change writes an audit entry.
 
 ## No start without origin
 
-A run that is to begin from origin and cannot fetch does not start (FLT-118: no answer from the forge means no start). The executor tries a failed fetch once more after 5 s, then ends the start before the agent with `readiness-check-failed: remote fetch-failed: <git's reason>`, cause `host-remote`: the task waits, another host is tried and the route is tested. Two failures have their own code in front instead: `git-read-refused`, a refusal by Fleet or GitHub, which every host gets, so the run fails with its reason and the route keeps its state; and `checkout-layout`, a checkout that borrows the objects of another clone or keeps its refs as a reftable, cause `host-setting`. A fetch that no longer finds the default branch on origin is a failed fetch. This holds for the default branch, an `origin/<branch>` base, a review head that is not in the checkout, the base a review is compared with and Fleet `main` of a recovery review. Code: `go/executor/worktree.go`.
+A run that is to begin from origin and cannot fetch does not start (FLT-118: no answer from the forge means no start). The executor tries a failed fetch once more after 5 s, then ends the start before the agent with `readiness-check-failed: remote fetch-failed: <git's reason>`, cause `host-remote`: the task waits, another host is tried and the route is tested. Two failures have their own code in front instead: `git-read-refused`, a refusal by Fleet or GitHub, which every host gets, so the run fails with its reason and the route keeps its state; and `checkout-layout`, a checkout that borrows the objects of another clone, keeps its refs as a reftable, has a link in place of a folder of its objects or refs, or names another repository as its origin, cause `host-setting`. A Git read that something before Fleet answered, such as the sign-in of its public address, is `git-read-blocked`, cause `host-remote`: another host may still reach Fleet. A fetch that no longer finds the default branch on origin is a failed fetch. This holds for the default branch, an `origin/<branch>` base, a review head that is not in the checkout, the base a review is compared with and Fleet `main` of a recovery review. Code: `go/executor/worktree.go`.
 
-*   A conversation with read access, or a run without a checkout, takes the local copy of a new worktree's base instead. Its instructions and its conversation page name the commit and its age. A review's freshness and comparison base have no local substitute.
+*   A conversation with read access, or a run without a checkout, takes the local copy of a new worktree's base instead when the fetch failed; a refused read or an unusable checkout stops it. Its instructions and its conversation page name the commit and its age. A review's freshness and comparison base have no local substitute.
 *   A worktree the conversation already has, and the branch it already has, are used as they are.
 *   A review head that the checkout already holds starts: it is the exact code that was asked for.
 *   A checkout with no `origin` remote, in a project that names no repository remote, starts from `HEAD`.
-*   The Git process that fetches or pushes works in a temporary Git folder that shares only the objects and the refs of the checkout: no setting of the checkout takes part.
+*   The Git process that fetches works in a temporary Git folder that shares only the objects and the refs of the checkout: no setting of the checkout takes part.
 *   The checkout must be a full clone, as Fleet makes it: a fetch asks for no missing object, so it fails in a partial clone.
 
 ## The test
@@ -56,13 +57,13 @@ A route that no test can answer for (no project or no project settings, a host t
 1.  The first failed test is followed at once by one safe repair and a second test: the job reads readiness afresh, runs `git worktree prune`, and fetches. Fleet touches no key, login, money or access.
 2.  A second failure opens one Problem (source `route-health`) that names the host, agent kind, account, project, the cause and the last test. Routes of one host with the same failed check on the same repository share it, and so do all routes that cannot write the host's folder for worktrees. The duty bot's Problem trigger is made due at once, so it wakes also when no work waits.
 3.  When the duty bot's own run waits on a route that is `down`, the Problem goes to the coordinator's list.
-4.  The Problem closes only when no route names it, so only on a passing test or a run that started (or when its host is removed).
+4.  The Problem closes only when no route names it, so only on a passing test or a run that succeeded (or when its host is removed).
 
 A route that fails again within 30 minutes of a passing test goes `down` and gets its Problem at once, with both facts. Tests still run, but a passing one opens it only after those 30 minutes: it does not flip.
 
 ## Placement
 
-Placement skips a `down` route and nothing else; there are no shares. A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout` or `host-remote` fault: such a route does not skip it, and its start does not prove the route. A run that only reads may start on the local copy ([below](#no-start-without-origin)), so its start does not prove such a route either. When no route is eligible the run waits with cause `route:<host>:down`. The ordinary dispatch stall Problem is not opened for that cause: the route's Problem owns it.
+Placement skips a `down` route and nothing else; there are no shares. A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout`, `host-setting`, `host-remote` or `host-forge-login` fault: such a route does not skip it, and its success does not prove the route. A run that only reads may start on the local copy ([above](#no-start-without-origin)) and needs no forge login, so its success does not prove such a route either. When no route is eligible the run waits with cause `route:<host>:down`. The ordinary dispatch stall Problem is not opened for that cause: the route's Problem owns it.
 
 ## The page
 

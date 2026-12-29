@@ -49,7 +49,14 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(m.Run())
+	data, err := os.MkdirTemp("", "fleet-test-data-") // never the data folder of an executor on this host
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("FLEET_DATA_DIR", data)
+	code := m.Run()
+	os.RemoveAll(data)
+	os.Exit(code)
 }
 
 func mcpFixture() {

@@ -73,11 +73,6 @@ func routeFetch(run func(*exec.Cmd) error, top string, project contract.ProjectC
 	if repo == nil {
 		return "HEAD", "checkout repository binding is missing"
 	}
-	if want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); ok {
-		if err := verifyCheckoutOriginWith(run, top, want); err != nil {
-			return "HEAD", err.Error()
-		}
-	}
 	if err := gitFetchBaseWith(run, top, project, repo, false, branch); err != nil {
 		return "HEAD", err.Error()
 	}

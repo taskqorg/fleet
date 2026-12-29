@@ -787,6 +787,7 @@ type hubToolOutcome struct {
 	connection     string
 	projectID      *string
 	taskID         *string
+	asked          string // a failed call: the code it asked for (hubAskedCode)
 	status         int64
 	outcome        contract.CallOutcome
 	errorCode      *string
@@ -817,6 +818,16 @@ func (out *hubToolOutcome) settle(callErr error) {
 			out.status = 200
 		}
 	}
+}
+
+// hubAskedCode: the Fleet code a call named, such as P-12 or T-FLT-42; any other argument is never recorded.
+func hubAskedCode(args json.RawMessage) string {
+	for _, key := range []string{"id", "taskId", "sessionId"} {
+		if v := strings.ToUpper(jsonPathString(args, key)); v != "" && (codePattern.FindString(v) == v || problemCodePattern.MatchString(v)) {
+			return v
+		}
+	}
+	return ""
 }
 
 func (out *hubToolOutcome) observeGateway(line contract.CallLine) {
@@ -870,7 +881,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if out.connection == "" {
 		out.connection = "agent-hub"
 	}
-	out.settle(callErr)
+	if out.settle(callErr); callErr != nil {
+		out.asked = hubAskedCode(rawArgs)
+	}
 	if out.decision.Version == 0 || (callErr != nil && out.decision.Outcome == obs.DecisionOK) {
 		if callErr == nil {
 			out.decision = obs.HTTPDecision(http.StatusOK, nil)
@@ -1010,6 +1023,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Subagent:           optStr(statedName(auth.subagent)),
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
+		Asked:              out.asked,
 	}
 	if deref(out.projectID) != "" {
 		decision := out.decision

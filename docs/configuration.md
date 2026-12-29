@@ -211,7 +211,7 @@ The adapter creates a clean temporary browser context, closes service-worker tar
 
 `screenshot` captures an active granted loopback preview or an HTTPS site whose exact origin has the owner's capture opt-in. Pass a unique Playwright `selector` to capture an element. Capture waits for fonts and disables CSS and Web Animations. Loopback previews still require a fresh browser after a production request, including a request initiated by a preview.
 
-Decision 1B (T-FLT-1110, 2026-12-16) opts in only the `cs` grant for `https://dev-next.cyprus.bz`, which holds a copy of real data. See [site access grants](contracts/managed-browser.md#site-access-grants).
+The project setting `agentSiteAccess.screenshots` is that opt-in. See [site access grants](contracts/managed-browser.md#site-access-grants).
 
 The result contains `path`, `width` and `height` in PNG pixels. An opted-in site screenshot also returns `possiblePersonalData: true`. Pass the returned run-private path directly to `artifact_save` before the execution ends. Fleet marks the stored site screenshot as possibly containing personal data and limits artifact transfers to the source project. `close` cleans the browser profile. Execution cleanup removes the staged files.
 

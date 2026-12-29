@@ -378,6 +378,15 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 	if err := (githubAdapter{}).pushBranch(push, contract.RepoRef{Slug: "invented/project"}, ""); err != nil || runGit(t, remote, "rev-parse", "fleet/fixture") != head {
 		t.Errorf("the push did not arrive: %v", err)
 	}
+	t.Setenv("FLEET_DATA_DIR", os.DevNull) // the publishing server of a run knows the data folder by the journal only
+	push.Journal, push.Branch = filepath.Join(dir, "journal.sqlite"), "fleet/second"
+	if err := (githubAdapter{}).pushBranch(push, contract.RepoRef{Slug: "invented/project"}, ""); err != nil || runGit(t, remote, "rev-parse", "fleet/second") != head {
+		t.Errorf("the push of a publishing server did not arrive: %v", err)
+	}
+	t.Setenv("FLEET_DATA_DIR", dir)
+	if left, _ := filepath.Glob(filepath.Join(dir, "shell-guard", "captures", "*")); len(left) > 0 {
+		t.Errorf("a push left %v", left)
+	}
 	if err := fetchStaleBaseRef(forgeContext{Workdir: top, Home: dir, Remote: "ext::" + command}, "main"); err == nil {
 		t.Error("a base refresh used another protocol")
 	}
