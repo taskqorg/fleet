@@ -147,7 +147,7 @@ A task whose text names an absolute path that exists on one platform only is pla
 
 ### Host overload
 
-Linux memory readings respect cgroup v2 limits. Total memory is capped by the smallest visible limit. Free memory is capped by the smallest remaining headroom in the cgroup hierarchy.
+Linux memory readings respect cgroup v2 limits. Total memory is capped by the smallest visible limit. Free memory is capped by the smallest remaining headroom in the cgroup hierarchy. The inactive page cache of a cgroup (`inactive_file`) counts as headroom, because the kernel drops it before it kills.
 
 New placement reserves 2 GiB for the run and for each assigned run that started less than 5 minutes before the reading. It keeps the greater of 10% of total memory and 3 GiB free after reservations, and 1 GiB more while the host swaps memory in both directions at the swap-thrash threshold. Admission also refuses a fresh reading with one-minute load above 1.25 times the CPU count or memory PSI `some avg10` at or above 5%. A new sample reevaluates the refusal. Missing pressure fields are unknown. Swap occupancy is diagnostic. Paging alone refuses nothing: a host can page while no work waits for memory.
 

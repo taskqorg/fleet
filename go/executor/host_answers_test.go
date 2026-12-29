@@ -32,6 +32,16 @@ func TestHostKeepsAnswering(t *testing.T) {
 	t.Run("heartbeat", heartbeatTakesNoCommands)
 	t.Run("hung remote", readinessDoesNotWaitForGit)
 	t.Run("spans of an outage", spansSurviveAnOutage)
+	t.Run("free memory under a limit", headroomCountsInactiveCache)
+}
+
+func headroomCountsInactiveCache(t *testing.T) {
+	dir := t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(dir, "memory.current"), []byte("5000\n"), 0o600))
+	noErr(t, os.WriteFile(filepath.Join(dir, "memory.stat"), []byte("anon 1000\ninactive_file 3000\nactive_file 1000\n"), 0o600))
+	if free, ok := cgroupHeadroom(dir, 6000); free != 4000 || !ok {
+		t.Fatalf("free %v %v, want 4000: only the inactive page cache counts as free", free, ok)
+	}
 }
 
 func hungCommandEnds(t *testing.T) {

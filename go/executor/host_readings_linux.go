@@ -46,11 +46,11 @@ func memory() (free, total float64, ok bool) {
 			limit := cgroupMemoryBytes(dir, "memory.max")
 			if limit >= 0 {
 				total = min(total, limit)
-				if current := cgroupMemoryBytes(dir, "memory.current"); current >= 0 {
-					free = min(free, max(0, limit-current))
-				} else {
+				headroom, ok := cgroupHeadroom(dir, limit)
+				if !ok {
 					return 0, 0, false
 				}
+				free = min(free, headroom)
 			}
 			if dir == root {
 				break

@@ -75,6 +75,29 @@ func observeCapacity(root, slice string, hostFree uint64, at time.Time) (capacit
 	return s, nil
 }
 
+// inactiveFile is the page cache of a cgroup that the kernel takes back first, in bytes.
+func inactiveFile(dir string) (uint64, bool) {
+	stat, _ := os.ReadFile(filepath.Join(dir, "memory.stat"))
+	for row := range strings.SplitSeq(string(stat), "\n") {
+		if v, ok := strings.CutPrefix(row, "inactive_file "); ok {
+			n, err := strconv.ParseUint(v, 10, 63)
+			return n, err == nil
+		}
+	}
+	return 0, false
+}
+
+// cgroupHeadroom is what a cgroup can still take below its limit. Its inactive page cache counts as free: at the limit
+// the kernel drops it before it kills. MemAvailable counts the host's cache the same way.
+func cgroupHeadroom(dir string, limit float64) (float64, bool) {
+	charged, err := readPhaseBytes(dir, "memory.current")
+	if err != nil {
+		return 0, false
+	}
+	cache, _ := inactiveFile(dir)
+	return max(0, limit-float64(charged-min(cache, charged))), true
+}
+
 // workBudgetLine is the shadow reading at a scoped worker launch
 // (docs/contracts/execution-and-dispatch.md, shared phase admission). It reserves
 // and delays nothing. The slice's inactive file cache is reported beside the
@@ -89,11 +112,8 @@ func workBudgetLine(root, slice, execution string, hostFree float64, hostOK bool
 		return line + " unknown: " + err.Error()
 	}
 	inactive := "unknown"
-	stat, _ := os.ReadFile(filepath.Join(slice, "memory.stat"))
-	for row := range strings.SplitSeq(string(stat), "\n") {
-		if v, ok := strings.CutPrefix(row, "inactive_file "); ok {
-			inactive = v
-		}
+	if n, ok := inactiveFile(slice); ok {
+		inactive = strconv.FormatUint(n, 10)
 	}
 	return fmt.Sprintf("%s freeBytes=%d limitedBy=%s sliceInactiveFileBytes=%s", line, s.Free, s.LimitedBy, inactive)
 }
