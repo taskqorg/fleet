@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"fleet/contract"
@@ -43,70 +44,68 @@ func (m *placementMemory) reserved(host string, observedAt int64) (assigned, can
 	return assigned, placementStartBytes
 }
 
+// hostRefusal: one check of a host's room that refused. A decision keeps all of them; the first is the route's reason.
+// Memory and disk are in bytes. A figure that does not exist is absent.
+type hostRefusal struct {
+	code  RefusalCode
+	cause string
+	Check string   `json:"check"`
+	Text  string   `json:"text"`
+	Value *float64 `json:"value,omitempty"`
+	Limit *float64 `json:"limit,omitempty"`
+}
+
 // wait applies memory reservations and active pressure to every placement route. The disk is asked before it
 // (diskBudgetWait). A host that is full in an old reading refuses even the task approved for recovery.
-func (m *placementMemory) wait(host string, load *hostLoadObservation, now, active, slots int64) string {
+func (m *placementMemory) wait(host string, load *hostLoadObservation, now, active, slots int64) (out []hostRefusal) {
 	if !load.hasPlacementObservation() {
-		return host + " is waiting for its first load observation"
+		return []hostRefusal{{Check: "reading", Text: host + " is waiting for its first load observation"}}
 	}
-	stale := load.placementObservationStale(now)
-	if stale {
-		switch {
-		case slots <= 0:
-			return host + " observation is stale and its concurrency limit is unknown"
-		case slotsFull(active, slots, nil, nil):
-			return fmt.Sprintf("%s observation is stale and its concurrency limit is reached (%d/%d active)", host, active, slots)
+	unknown, short := host+" cannot check memory reservations (free memory is unknown)", host+" cannot admit a new start ("
+	if load.placementObservationStale(now) {
+		unknown, short = host+" observation is stale and free memory is unknown", host+" cannot admit a new start using the stale observation ("
+		if slots <= 0 {
+			out = append(out, hostRefusal{Check: "slots", Text: host + " observation is stale and its concurrency limit is unknown"})
+		} else if slotsFull(active, slots, nil, nil) {
+			out = append(out, hostRefusal{Check: "slots", Text: fmt.Sprintf("%s observation is stale and its concurrency limit is reached (%d/%d active)", host, active, slots),
+				Value: ptr(float64(active)), Limit: ptr(float64(slots))})
 		}
 	}
 	assigned, candidate := m.reserved(host, load.memorySampleAt(now))
-	hasMemory := load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0
-	if stale {
-		if !hasMemory {
-			return host + " observation is stale and free memory is unknown"
-		}
-		if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
-			return host + " cannot admit a new start using the stale observation (" + reason + ")"
-		}
-		if reason := load.activePressure(now); reason != "" {
-			return host + " is overloaded (" + reason + ")"
-		}
-		return ""
+	if load.MemFree == nil || load.MemTotal == nil || *load.MemTotal <= 0 {
+		out = append(out, hostRefusal{Check: "memory", Text: unknown})
+	} else if r := hostMemoryReservation(load, assigned, candidate); r != nil {
+		r.Text = short + r.Text + ")"
+		out = append(out, *r)
 	}
-	if !hasMemory {
-		return host + " cannot check memory reservations (free memory is unknown)"
+	for _, r := range load.activePressure(now) {
+		r.Text = host + " is overloaded (" + r.Text + ")"
+		out = append(out, r)
 	}
-	if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
-		return host + " cannot admit a new start (" + reason + ")"
-	}
-	if reason := load.activePressure(now); reason != "" {
-		return host + " is overloaded (" + reason + ")"
-	}
-	return ""
+	return out
 }
 
-type hostRefusal struct {
-	code        RefusalCode
-	cause, text string
-}
-
-// hostRoom says why the host has no room for one more: disk, then memory, load and pressure, then slots; nil when it has.
-// The caller counts queued scripts when it spreads work, leaves the disk out for a run that may start on a full one, and
-// names the task: the one approved for recovery may take one slot over the limit.
-func (k *dispatchContext) hostRoom(host string, now, queued int64, skipDisk bool, taskID *string) *hostRefusal {
+// hostRoom says why the host has no room for one more: disk, then memory, load and pressure, then slots; empty when it
+// has. The caller counts queued scripts when it spreads work, leaves the disk out for a run that may start on a full one,
+// and names the task: the one approved for recovery may take one slot over the limit.
+func (k *dispatchContext) hostRoom(host string, now, queued int64, skipDisk bool, taskID *string) (out []hostRefusal) {
+	add := func(code RefusalCode, suffix string, refused ...hostRefusal) {
+		for _, r := range refused {
+			r.code, r.cause = code, "host:"+host+suffix
+			out = append(out, r)
+		}
+	}
 	h, load, active := k.hosts[host], k.loads[host], k.running[host]+queued
 	if !skipDisk {
-		if reason := k.diskBudgetWait(host, now); reason != "" {
-			return &hostRefusal{RefusalHostDiskBudget, "host:" + host + ":disk_budget", reason}
-		}
+		add(RefusalHostDiskBudget, ":disk_budget", k.diskBudgetWait(host, now)...)
 	}
 	slots := hostConcurrencyLimit(h, load, now)
-	if reason := k.memory.wait(host, load, now, active, slots); reason != "" {
-		return &hostRefusal{RefusalHostOverloaded, "host:" + host + ":overloaded", reason}
+	add(RefusalHostOverloaded, ":overloaded", k.memory.wait(host, load, now, active, slots)...)
+	if slotsFull(active, slots, h.RescueTaskID, taskID) && !slices.ContainsFunc(out, func(r hostRefusal) bool { return r.Check == "slots" }) {
+		add(RefusalHostConcurrency, ":concurrency", hostRefusal{Check: "slots", Text: fmt.Sprintf("%s is at concurrency limit (%d/%d active)", host, active, slots),
+			Value: ptr(float64(active)), Limit: ptr(float64(slots))})
 	}
-	if slotsFull(active, slots, h.RescueTaskID, taskID) {
-		return &hostRefusal{RefusalHostConcurrency, "host:" + host + ":concurrency", fmt.Sprintf("%s is at concurrency limit (%d/%d active)", host, active, slots)}
-	}
-	return nil
+	return out
 }
 
 func (load *hostLoadObservation) placementObservationStale(now int64) bool {
@@ -152,6 +151,15 @@ func (r oomRetry) excludes(host string) bool { return host == r.Host && !r.SameH
 
 func (r oomRetry) allows(host string, load *hostLoadObservation, now int64) bool {
 	return !r.excludes(host) && !load.placementObservationStale(now) && load.MemFree != nil && *load.MemFree > r.Free
+}
+
+func (r oomRetry) refusal(host string, load *hostLoadObservation) hostRefusal {
+	out := hostRefusal{code: RefusalHostOverloaded, cause: "host:" + host + ":overloaded", Check: "memory after out of memory",
+		Text: host + " cannot provide a larger free-memory budget after the OOM"}
+	if !r.excludes(host) && load != nil {
+		out.Value, out.Limit = load.MemFree, &r.Free
+	}
+	return out
 }
 
 func (r oomRetry) noRouteReason() string {

@@ -115,12 +115,12 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if !allowed {
 				continue
 			}
-			if r := k.hostRoom(id, now, queued[id], false, nil); r != nil {
-				switch r.code {
+			if refused := k.hostRoom(id, now, queued[id], false, nil); len(refused) > 0 {
+				switch refused[0].code {
 				case RefusalHostDiskBudget:
-					diskWait = cmp.Or(diskWait, r.scriptWait())
+					diskWait = cmp.Or(diskWait, refused[0].scriptWait())
 				case RefusalHostOverloaded:
-					memoryWait = cmp.Or(memoryWait, r.scriptWait())
+					memoryWait = cmp.Or(memoryWait, refused[0].scriptWait())
 				}
 				continue
 			}
@@ -150,11 +150,11 @@ type scriptPlacementWait string
 
 func (w scriptPlacementWait) Error() string { return string(w) }
 
-func (r *hostRefusal) scriptWait() scriptPlacementWait {
+func (r hostRefusal) scriptWait() scriptPlacementWait {
 	if r.code == RefusalHostDiskBudget {
-		return scriptPlacementWait("disk_budget: " + r.text)
+		return scriptPlacementWait("disk_budget: " + r.Text)
 	}
-	return scriptPlacementWait(r.text)
+	return scriptPlacementWait(r.Text)
 }
 
 func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, error) {
@@ -173,8 +173,8 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 	}
 	// The pinned and default routes bypass general overload screening, but count toward memory reservations.
 	// checkScriptHost has counted the slots.
-	if r := k.hostRoom(hostID, nowMs(), 0, false, nil); r != nil && r.code != RefusalHostConcurrency {
-		return "", r.scriptWait()
+	if refused := k.hostRoom(hostID, nowMs(), 0, false, nil); len(refused) > 0 && refused[0].code != RefusalHostConcurrency {
+		return "", refused[0].scriptWait()
 	}
 	return hostID, nil
 }

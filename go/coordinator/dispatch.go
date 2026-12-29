@@ -381,6 +381,7 @@ type candidate struct {
 	Host               string                 `json:"host"`
 	Skipped            string                 `json:"skipped,omitempty"`
 	Cause              string                 `json:"cause,omitempty"`
+	Refusals           []hostRefusal          `json:"refusals,omitempty"` // every check of the host's room that refused; Skipped and Cause are the first
 	Warnings           []string               `json:"warnings"`
 	Loan               *candidateLoan         `json:"loan,omitempty"`
 	Stop               bool                   `json:"stop,omitempty"`
@@ -2189,12 +2190,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
+			c.Refusals = k.hostRoom(id, limitNow, 0, diskExempt, e.TaskID)
 			if x.OOMRetry != nil && !x.OOMRetry.allows(id, k.loads[id], limitNow) {
-				skip(RefusalHostOverloaded, id+" cannot provide a larger free-memory budget after the OOM", "host:"+id+":overloaded")
-				continue
+				c.Refusals = slices.Insert(c.Refusals, 0, x.OOMRetry.refusal(id, k.loads[id]))
 			}
-			if r := k.hostRoom(id, limitNow, 0, diskExempt, e.TaskID); r != nil {
-				skip(r.code, r.text, r.cause)
+			if len(c.Refusals) > 0 {
+				first := c.Refusals[0]
+				skip(first.code, first.Text, first.cause)
 				continue
 			}
 			if weightHeadroom {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -168,10 +169,11 @@ func TestPlacement(t *testing.T) {
 	refusal := func(host string, load *hostLoadObservation, active int64) string {
 		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}, running: map[string]int64{host: active},
 			hosts: map[string]dispatchHost{host: {ID: host, MaxConcurrent: ptr(int64(24)), RescueTaskID: ptr("rescue")}}}
-		if r := k.hostRoom(host, now, 0, false, ptr("rescue")); r != nil {
-			return r.text
+		refused := k.hostRoom(host, now, 0, false, ptr("rescue"))
+		if len(refused) == 0 {
+			return ""
 		}
-		return ""
+		return refused[0].Text
 	}
 	for _, c := range []struct {
 		name   string
@@ -209,6 +211,29 @@ func TestPlacement(t *testing.T) {
 	check("a host with room for less than one run is overloaded", hostOverloaded("h", hostLoadFromContract(load(4*gb, 500*gb), now), now), false)
 	check("a host under pressure is overloaded", hostOverloaded("h", hostLoadFromContract(paging(15*gb, 11.73, 26, 0, 0), now), now), true)
 	check("a host with an old reading is overloaded", hostOverloaded("h", hostLoadFromContract(load(0, 0), now-hostLoadStaleMs), now), false)
+	// The record of a refusal keeps every check that refused, with the value and the limit; a figure that nobody read is absent.
+	everything := paging(1*gb, 36, 26, 0, 0)
+	everything.DiskFree = ptr(20 * gb)
+	for want, l := range map[string]*contract.HostLoad{
+		"disk 20000000000 50000000000, memory -1147483648 3221225472, load 36 30, pressure 26 5, slots 25 24": everything,
+		"memory - -, slots 25 24": {Cpus: ptr(int64(24))},
+	} {
+		k := &dispatchContext{loads: map[string]*hostLoadObservation{"h": hostLoadFromContract(l, now)}, running: map[string]int64{"h": 24},
+			hosts: map[string]dispatchHost{"h": {ID: "h", MaxConcurrent: ptr(int64(24))}}}
+		var got []string
+		figure := func(v *float64) string {
+			if v == nil {
+				return "-"
+			}
+			return fmt.Sprintf("%.0f", *v)
+		}
+		for _, r := range k.hostRoom("h", now, 1, false, nil) {
+			got = append(got, r.Check+" "+figure(r.Value)+" "+figure(r.Limit))
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("recorded reasons %q, want %q", strings.Join(got, ", "), want)
+		}
+	}
 	// After running out of memory the run needs a fresh reading above the one at the failure; the failed host only when a
 	// person asked for it.
 	for _, c := range []struct {
@@ -414,13 +439,13 @@ func TestPlacement(t *testing.T) {
 		// Resource guards and stale-metric guards still hold under the default cap of 6.
 		eight := int64(8)
 		highLoad := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(12.0), MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
-		check("overloaded 8-CPU host refuses even below default cap", (&placementMemory{}).wait("h", highLoad, now, 2, 6) != "", true)
+		check("overloaded 8-CPU host refuses even below default cap", len((&placementMemory{}).wait("h", highLoad, now, 2, 6)) > 0, true)
 		lowMem := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(1.0), MemFree: ptr(2 * gb), MemTotal: ptr(30 * gb)}
-		check("low-memory host refuses even below default cap", (&placementMemory{}).wait("h", lowMem, now, 2, 6) != "", true)
-		check("host without first load observation still waits", (&placementMemory{}).wait("h", nil, now, 0, 0) != "", true)
+		check("low-memory host refuses even below default cap", len((&placementMemory{}).wait("h", lowMem, now, 2, 6)) > 0, true)
+		check("host without first load observation still waits", len((&placementMemory{}).wait("h", nil, now, 0, 0)) > 0, true)
 		staleUncapped := &hostLoadObservation{UpdatedAt: now - hostLoadStaleMs, Cpus: &eight, MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
 		staleSlots := hostConcurrencyLimit(dispatchHost{ID: "h"}, staleUncapped, now)
-		check("stale uncapped host refuses even below 6 active", (&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots) != "", true)
+		check("stale uncapped host refuses even below 6 active", len((&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots)) > 0, true)
 	})
 
 	// A poll waits for the dispatch pass that it asked for, not for the requests that came later.
