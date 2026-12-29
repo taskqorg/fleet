@@ -582,13 +582,14 @@ type Request struct {
 	borrowedPerson   bool      // person is a name Fleet acts in, not the one who asks (borrowsPerson)
 	asker            string    // the actor whose act Fleet carries out here, when it is not the caller (asks)
 	hubFleet         *hubFleetCall
-	hubProject       string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
-	hubReader        *Person  // the person of an outside agent's read before that boundary narrows them (refreshRequestAccess)
-	hubRows          bool     // an outside agent's read of the project's rows only (refreshRequestAccess)
-	hubFleetOwn      bool     // an outside agent's call for Fleet's own Problems, for a person with full access only (refreshRequestAccess)
-	hubSpanProjects  []string // an outside agent's span reads: the projects the hub allows it (spanFilter)
-	botHome          string   // a general bot's write: the one project whose rows it reaches (requestDatabaseScope)
-	botReads         bool     // a general bot's read, or one past the focus (readsPastFocus): any project of its director, whatever project the run is in
+	hubProject       string             // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	hubReader        *Person            // the person of an outside agent's read before that boundary narrows them (refreshRequestAccess)
+	hubRows          bool               // an outside agent's read of the project's rows only (refreshRequestAccess)
+	hubFleetOwn      bool               // an outside agent's call for Fleet's own Problems, for a person with full access only (refreshRequestAccess)
+	bots             map[string]botFull // the bots a list read has read already (readBotFull); nil: no reuse
+	hubSpanProjects  []string           // an outside agent's span reads: the projects the hub allows it (spanFilter)
+	botHome          string             // a general bot's write: the one project whose rows it reaches (requestDatabaseScope)
+	botReads         bool               // a general bot's read, or one past the focus (readsPastFocus): any project of its director, whatever project the run is in
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool
@@ -596,12 +597,12 @@ type Request struct {
 	// unknownEmail: the email Access signed in for a person Fleet does not know, set only for boot (bootUnknownAllowed).
 	unknownEmail string
 	body         json.RawMessage
-	bodyReadAt   time.Time            // a host span batch: its body is here (timeSpanBody)
-	accessSplit  bool                 // live gateway confirmation sampled before the Access read transaction
-	taskYoutrack *taskYoutrackLink    // verified before the task_create write transaction
+	bodyReadAt   time.Time             // a host span batch: its body is here (timeSpanBody)
+	accessSplit  bool                  // live gateway confirmation sampled before the Access read transaction
+	taskYoutrack *taskYoutrackLink     // verified before the task_create write transaction
 	waitingBatch *waitingRecoveryBatch // set-based read snapshot for problems_list.waiting
-	reviewLive   *reviewLiveHead      // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
-	reviewQuota  *reviewQuotaSnapshot // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
+	reviewLive   *reviewLiveHead       // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
+	reviewQuota  *reviewQuotaSnapshot  // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
 	tx           pgx.Tx
 	streams      map[string]streamResult // read-only memo of streamText, set by thread_blocks only
 	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
