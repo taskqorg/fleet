@@ -321,6 +321,17 @@ func syncAllowed(dir string, roots, forbidden []string) string {
 // starts, so the coordinator requeues it, tries another host and tests the route (docs/designs/fleet-route-health.md).
 const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 
+// refusedRead: Fleet or GitHub refused the read, which every host meets.
+var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
+
+// remoteFailure names the host as the cause of a failed read, unless the read was refused.
+func remoteFailure(text string) error {
+	if refusedRead.MatchString(text) {
+		return errors.New(text)
+	}
+	return errors.New(remoteReadinessFailure + text)
+}
+
 // fetchRetryPause: a failed fetch for a run is tried once more after it, so a short outage does not refuse the start.
 var fetchRetryPause = func() { time.Sleep(5 * time.Second) }
 
@@ -471,7 +482,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	}
 	access, err := gitEnv(project, primary, connectionsDir())
 	if err != nil {
-		return errors.New(remoteReadinessFailure + "git access for origin/" + branch + ": " + err.Error())
+		return remoteFailure("git access for origin/" + branch + ": " + err.Error())
 	}
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
 	var se bytes.Buffer
@@ -485,11 +496,13 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	err = fetch()
 	if err != nil && !gitObjectDamage(se.String()) {
 		fetchRetryPause()
-		err = fetch()
+		if access, err = gitEnv(project, primary, connectionsDir()); err == nil { // a refused token is replaced
+			err = fetch()
+		}
 	}
 	if err != nil {
 		if !gitObjectDamage(se.String()) {
-			return errors.New(remoteReadinessFailure + "git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
+			return remoteFailure("git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
 		}
 		// A local ref names a missing or corrupt object: bring the branch in through a scratch repository that reads
 		// neither, then set only its remote-tracking ref, as the plain fetch would have.
@@ -550,7 +563,7 @@ func fetchCommit(top string, project contract.ProjectContext, boundRepo *contrac
 	c.Env = append(c.Env, ceiling)
 	if c.Run() != nil {
 		if fetchErr != nil {
-			return errors.New(remoteReadinessFailure + "review-head-unreachable: fetching origin failed and commit " + sha + " is not in the checkout: " + fetchErr.Error())
+			return remoteFailure("review-head-unreachable: fetching origin failed and commit " + sha + " is not in the checkout: " + fetchErr.Error())
 		}
 		return errors.New("review-head-unreachable: commit " + sha + " is not on origin; push it before requesting the review")
 	}
@@ -979,7 +992,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			if b, e := gitFetchBase(top, project, boundRepo, explicit, startBranch(project, boundRepo)); e == nil {
 				base = b
 			} else {
-				refused := errors.New(remoteReadinessFailure + e.Error())
+				refused := remoteFailure(e.Error())
 				if localCopy == nil {
 					err = refused
 					return
