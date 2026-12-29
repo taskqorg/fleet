@@ -152,10 +152,11 @@ func leftoversFinding(h string, s inventorySummary) (contract.Finding, bool) {
 	return f, true
 }
 
-// cleanupStateRules: leftovers, personal-output, cleanup-failing and run-frequency over Postgres.
-func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) {
-	var out []contract.Finding
-	err := a.store.Read(ctx, nil, func(q *Request) error {
+// cleanupStateRules: leftovers, personal-output, cleanup-failing and run-frequency over Postgres. holders is what holds
+// each host's volume (diskHolders), for the text of its disk-capacity Problem.
+func cleanupStateRules(ctx context.Context, a *App) (out []contract.Finding, holders map[string]string, err error) {
+	holders = map[string]string{}
+	err = a.store.Read(ctx, nil, func(q *Request) error {
 		personalFailures, err := q.db().RulesPersonalScriptFailures(q.ctx())
 		if err != nil {
 			return err
@@ -174,6 +175,7 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				continue
 			}
 			h := r.HostID
+			holders[h] = diskHolders(s.Disk)
 			if s.BudgetSwept && s.freshAllocation(nowMs()) {
 				host, err := liveHost(q, h)
 				if err != nil {
@@ -238,7 +240,7 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 		out = append(out, frequencyFindings...)
 		return nil
 	})
-	return out, err
+	return out, holders, err
 }
 
 func init() {

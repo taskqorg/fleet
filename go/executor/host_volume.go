@@ -135,39 +135,44 @@ func finishUrgentSweep(gen int64) {
 	}
 }
 
-// urgentTier: the escalation of the urgent sweep. A pass runs at tier; the next pass raises it by one tier (build, then
-// path, then modules) when the last raise is an hour old. Reset when pressure ends.
+// urgentTier: the last urgent sweep of the episode. The next one goes one tier deeper (build, then path, then modules).
+// Reset when pressure ends.
 type urgentTier struct {
 	tier int
 	at   time.Time
+	free float64 // free bytes when that sweep started
 }
 
 const urgentEscalationEvery = time.Hour
 
-// next: the tier of this pass.
-func (u *urgentTier) next(now time.Time) int {
+// next: the tier of the sweep that is due now. A sweep removes all that may go at its tier, so a repeat finds nothing
+// new until units have aged or more space is gone: it waits an hour, or until free space fell by HostDiskFloorBytes.
+func (u *urgentTier) next(now time.Time, free float64) (tier int, due bool) {
 	switch {
 	case u.at.IsZero():
-		u.at = now
-	case now.Sub(u.at) >= urgentEscalationEvery && u.tier < maxEvictionTier:
-		u.tier++
-		u.at = now
+	case now.Sub(u.at) >= urgentEscalationEvery || u.free-free >= contract.HostDiskFloorBytes:
+		u.tier = min(u.tier+1, maxEvictionTier)
+	default:
+		return u.tier, false
 	}
-	return u.tier
+	u.at, u.free = now, free
+	return u.tier, true
 }
 
 // Perform one urgent pass when free space falls below the reserve (twice the refusal floor, before placement refuses).
-// While pressure lasts every pass sweeps again, one tier deeper at most once an hour, unless a sweep still runs; the
-// hourly pass continues as usual. A failed read leaves pressure unknown.
+// While pressure lasts the sweep repeats when urgentTier.next says so, unless a sweep still runs; the hourly pass
+// continues as usual. A failed read leaves pressure unknown.
 func (e *executor) placementDisk(read func() (*float64, *float64), sweep func(gen int64, tier int)) (*float64, *float64) {
 	free, total := read()
 	if contract.HostDiskReclaim(free, total) && (!e.diskPressured || !e.sweeping.Load()) {
-		gen := currentUrgentGen()
-		if !e.diskPressured {
-			gen = startUrgentEpisode()
+		if tier, due := e.urgent.next(time.Now(), *free); due {
+			gen := currentUrgentGen()
+			if !e.diskPressured {
+				gen = startUrgentEpisode()
+			}
+			sweep(gen, tier)
+			free, total = read()
 		}
-		sweep(gen, e.urgent.next(time.Now()))
-		free, total = read()
 	}
 	e.diskPressured = contract.HostDiskReclaim(free, total)
 	if !e.diskPressured {

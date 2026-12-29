@@ -34,6 +34,34 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
+	t.Run("urgent sweep", urgentSweepWaitsForAChange)
+}
+
+// Below the reserve a sweep that did not restore it repeats after an hour or after a further loss, not on every pass.
+func urgentSweepWaitsForAChange(t *testing.T) {
+	const gb = 1e9
+	e, free, tiers := &executor{}, 150*gb, []int{}
+	for _, step := range []struct {
+		name   string
+		change func()
+		want   []int // tiers of all sweeps so far
+	}{
+		{"low", func() {}, []int{0}},
+		{"an hour later", func() { e.urgent.at = e.urgent.at.Add(-urgentEscalationEvery) }, []int{0, 1}},
+		{"29 GB less", func() { free -= 29 * gb }, []int{0, 1}},
+		{"30 GB less", func() { free -= gb }, []int{0, 1, 2}},
+		{"restored", func() { free = 250 * gb }, []int{0, 1, 2}},
+		{"low again", func() { free = 150 * gb }, []int{0, 1, 2, 0}},
+	} {
+		step.change()
+		for range 3 {
+			e.placementDisk(func() (*float64, *float64) { return new(free), new(2000 * gb) },
+				func(_ int64, tier int) { tiers = append(tiers, tier) })
+		}
+		if !slices.Equal(tiers, step.want) {
+			t.Errorf("%s: sweeps at tiers %v, want %v", step.name, tiers, step.want)
+		}
+	}
 }
 
 // fstrim runs where it is found and permitted; where it is missing or refused the ledger has the reason, and a call
