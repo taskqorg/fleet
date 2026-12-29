@@ -393,7 +393,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req | null; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean, pages: Pages<Entry>) => JSX.Element; empty?: () => JSX.Element }) {
+export function HistoryFeed(p: { request: () => Req | null; label: string; periodEnd?: number; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean, pages: Pages<Entry>) => JSX.Element; empty?: () => JSX.Element }) {
   const request = createMemo(() => {
     const scope = p.request();
     return scope ? { ...scope, inspect: true } : null;
@@ -420,7 +420,8 @@ export function HistoryFeed(p: { request: () => Req | null; label: string; insid
     const { state, generation } = access.value;
     const retained = p.trackReturns && previous?.generation === generation ? previous : undefined;
     const data = paged.first.data, bounds = data?.period ?? request();
-    const days = bounds?.since == null || (bounds.until ?? Date.now()) - bounds.since >= historyDay;
+    // Rolling reads omit until to admit new arrivals. Use the displayed end for the day headings.
+    const days = bounds?.since == null || (bounds.until ?? p.periodEnd ?? Date.now()) - bounds.since >= historyDay + 1000;
     return {
       generation, days: !data && retained ? retained.days : days,
       rows: state === 'open' && !readAccessLost(paged.first.status) ? data ? paged.pages.rows : retained?.rows ?? [] : [],
@@ -1025,7 +1026,7 @@ export function History() {
   const chartRange = () => calendarDraft() ? calendarDraft()!.range ?? (validSummary()?.period as HistoryRange | undefined) : absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
     ? { since: validSummary()!.period!.since!, until: validSummary()!.period!.until! } : period());
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount, first, failed, pages) => {
+    <HistoryFeed request={request} label="History" periodEnd={period()?.until} trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount, first, failed, pages) => {
       createEffect(() => {
         const target = eventFocus();
         if (!target) return;
