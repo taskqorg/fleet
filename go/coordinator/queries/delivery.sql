@@ -100,6 +100,7 @@ SELECT p.task_id,p.repo,p.host,p.number,p.head_sha,p.branch FROM publications p 
 -- name: DeliveryTaskMergeHistory :many
 -- Fleet's history outlives the recent closed-PR read. Select historical merges named
 -- by a waiting task, its retained proof, an exact-head review or the replacement publication.
+-- Only a selected merge looks up its release, by a finished tag that the index serves under row security.
 WITH waiting AS (
  SELECT t.id,t.project_id,t.completion_requirements,t.result_destination,d.proof
  FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id
@@ -112,10 +113,10 @@ WITH waiting AS (
  WHERE split_part(a.target,':',1)='forge' AND a.field='code-review' AND a.value->>'repo'='taskqorg/fleet'
  ORDER BY a.value->>'headSha',a.seq DESC
 )
-SELECT p.payload AS pull, r.payload AS release,
+SELECT p.payload AS pull, (SELECT r.payload FROM delivery_release r
+  WHERE r.tag=(SELECT p.payload->>'release') AND r.project_id=p.project_id AND r.tombstoned_at IS NULL) AS release,
  coalesce(nullif(current_change.branch,''),nullif(a.branch,''),linked.proof->>'branch','')::text AS branch
 FROM delivery_pr p
-LEFT JOIN delivery_release r ON r.tag=p.payload->>'release' AND r.project_id=p.project_id AND r.tombstoned_at IS NULL
 LEFT JOIN refs a ON a.head=p.payload->>'headSha'
 LEFT JOIN LATERAL (
  SELECT c.value->>'branch' AS branch FROM jsonb_array_elements(sqlc.arg(replacements)::jsonb) AS c(value)
