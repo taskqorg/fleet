@@ -2617,7 +2617,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   }
   .schedule-group h2 span { margin-inline-start: var(--space-1); }
   .schedule-group[aria-label="Needs a look"] h2 { color: var(--attention-fg); }
-  .schedule-failed { color: var(--danger-fg); }
+  .schedule-failed, .schedule .btn.schedule-failed { color: var(--danger-fg); }
   .schedule-late { color: var(--attention-fg); }
   .schedule-unknown, .schedule-paused { color: var(--fg-muted); }
   .schedule-row, .schedule-run, .schedule-draft, .schedule-days button {
@@ -2653,6 +2653,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .schedule-name strong { font-weight: var(--font-weight-medium); }
   .schedule-target small, .schedule-result time, .schedule small:not([class]) { color: var(--fg-muted); }
   .schedule-result .schedule-completed { color: var(--success-fg); font-weight: var(--font-weight-medium); }
+  .schedule-completed .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); vertical-align: -2px; }
   .schedule-result time { margin-inline-start: var(--space-2); font-size: var(--font-size-sm); }
   .schedule-detail, .schedule-run-detail, .schedule-waiting {
     min-inline-size: 0;
