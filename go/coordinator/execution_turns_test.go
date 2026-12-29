@@ -7630,6 +7630,37 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("an earlier call reads %q, want %q", deref(entry.Actor), want)
 				}
 			}
+			// A failed call says why, and names the code it asked for to a reader who may see what the code names.
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('asked-here','problem:invented:asked-here','direct',$1,'Invented','{}'),('asked-away','problem:invented:asked-away','direct','elsewhere','Invented','{}')`, project)
+			codeOf := func(id string) (code string) {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT 'P-' || seq FROM problem WHERE id=$1", id).Scan(&code); err != nil {
+					t.Fatal(err)
+				}
+				return code
+			}
+			here, away := codeOf("asked-here"), codeOf("asked-away")
+			for _, asked := range []string{here, away, "Invented words, " + here} {
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, third, "task_get", jsonBytes(doc{"projectId": project, "taskId": asked})); rpcErr != nil || !res.IsError {
+					t.Fatal(asked, rpcErr, res.Content)
+				}
+			}
+			_, site := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 3}, e.ownerHeaders())
+			narrow, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, "history_view", jsonBytes(doc{"projectId": project, "limit": 3}))
+			for name, c := range map[string]struct {
+				reply any
+				want  []string // newest first
+			}{"every project": {site, []string{"", away, here}}, "one project": {narrow.result, []string{"", "", here}}} {
+				var got contract.HistoryViewReply
+				if json.Unmarshal(jsonBytes(c.reply), &got) != nil || err != nil || len(got.Entries) != 3 {
+					t.Fatalf("failed calls for a reader of %s: %v %s", name, err, jsonBytes(c.reply))
+				}
+				for i, want := range c.want {
+					if detail := jsonBytes(got.Entries[i].Detail); jsonPathString(detail, "asked") != want || jsonPathString(detail, "status") != "404" {
+						t.Errorf("failed call %d for a reader of %s, want %q: %s", i, name, want, detail)
+					}
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('asked-here','asked-away')")
 			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+unnamed+`"`) {
 				t.Errorf("a task's entry from before the title: %s", jsonBytes(reply))
 			}

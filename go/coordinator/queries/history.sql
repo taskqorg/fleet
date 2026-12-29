@@ -64,6 +64,15 @@ WHERE a.seq = ANY(@seqs::bigint[])
           ELSE coalesce(a.detail->>'harness', e.harness, 'Agent') || ' run'
        END);
 
+-- name: HistoryFailedCalls :many
+-- Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
+-- nothing visible is told only to a caller who sees every project.
+SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
+  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
+FROM execution e WHERE e.id = ANY(@ids::text[]);
+
 -- name: HistoryOutsideSessions :many
 SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY(@ids::text[]);
 

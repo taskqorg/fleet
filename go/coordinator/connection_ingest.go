@@ -374,6 +374,7 @@ type callData struct {
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
 	HubTaskID               *string                `json:"hubTaskId,omitempty"`
+	Asked                   string                 `json:"asked,omitempty"` // a failed Hub call: the code it asked for (hubAskedCode)
 	AgentConnectionID       *string                `json:"agentConnectionId,omitempty"`
 	McpSessionID            *string                `json:"mcpSessionId,omitempty"`
 	ClientClaim             *string                `json:"clientClaim,omitempty"`
