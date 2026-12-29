@@ -597,9 +597,18 @@ func reconcileProblemSet(q *Request, source string, held []db.ProblemsOpenOfRow,
 }
 
 // problemsSync: the full current set of one source (rules, delivery, grants): new causes open; an open cause absent
-// for problemCleanRuns runs in a row closes; a present one resets its miss count.
+// for problemCleanRuns runs in a row closes, one of the rules only after problemQuiet; a present one resets its miss count.
 func problemsSync(q *Request, source string, current []Problem) error {
 	return problemsSyncExcept(q, source, current, nil)
+}
+
+// problemQuietWhy ends the reason of a close after problemQuiet. ProblemTypicalClear knows by it that the opening includes that time.
+const problemQuietWhy = " has not reported it for 30 minutes."
+
+// problemClearing: the cause is gone and the Problem closes when it stays away (SQL: misses >= 2). It wakes no bot, unless it
+// is critical, and is not on the coordinator's list.
+func problemClearing(p db.Problem) bool {
+	return p.State == "open" && int(p.Misses) >= problemCleanRuns
 }
 
 // A held cause has no current observation. Break the sequence of clean passes.
@@ -636,6 +645,15 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			if err != nil {
 				return err
 			}
+			if int(h.Misses) >= problemCleanRuns {
+				if failed, err := q.db().ProblemRepairFailed(q.ctx(), h.ID); err == nil {
+					if err := problemHistory(q, failed.Seq, failed.ProjectID, "phase", "watching", "new", "The reading is back after the repair ended"); err != nil {
+						return err
+					}
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey, Severity: ptr(p.severity()),
 				DataOnlyWhenSnoozed: !p.RefreshData,
@@ -666,13 +684,17 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			}
 			continue
 		}
-		if int(h.Misses)+1 >= problemCleanRuns {
-			if err := problemsClear(q, []string{h.ID}, source+" no longer reports it."); err != nil {
+		clean, why := int(h.Misses)+1 >= problemCleanRuns, source+" no longer reports it."
+		if source == "rules" { // a reading near its limit crosses it again and again
+			clean, why = clean && time.Since(h.SeenAt) >= problemQuiet, source+problemQuietWhy
+		}
+		if clean {
+			if err := problemsClear(q, []string{h.ID}, why); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: h.Misses + 1}); err != nil {
+		if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: min(h.Misses+1, int32(problemCleanRuns))}); err != nil {
 			return err
 		}
 	}
@@ -2372,6 +2394,8 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			what = "problem back"
 		case "watch-expired":
 			what = "problem watch expired with new events"
+		case "repair-failed":
+			what = "the repair did not hold, its reading is back: problem"
 		case "snooze-expired":
 			what = "problem snooze expired"
 		case "severity-regressed":

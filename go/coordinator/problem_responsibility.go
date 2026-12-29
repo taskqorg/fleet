@@ -103,6 +103,10 @@ func applyProblemResponsibility(q *Request, p db.Problem, evidence db.ProblemRes
 	case "snoozed":
 		view.Exits = append(view.Exits, contract.ProblemWaitExit{Kind: "snooze", Deadline: formatTimePtr(p.SnoozedUntil)})
 	}
+	if problemClearing(p) {
+		closes := p.SeenAt.Add(problemQuiet)
+		view.Exits = append(view.Exits, contract.ProblemWaitExit{Kind: "watch", Deadline: formatTimePtr(&closes)})
+	}
 	view.Next = problemNextActor(p, evidence.Holder, hiddenWait, *view)
 	return nil
 }
@@ -135,7 +139,7 @@ func problemNextActor(p db.Problem, holder string, hiddenWait bool, view contrac
 	switch {
 	case questionActor != "":
 		return questionActor
-	case p.Phase == "watching" || p.Phase == "snoozed" && p.SnoozedUntil != nil:
+	case p.Phase == "watching" || p.Phase == "snoozed" && p.SnoozedUntil != nil || problemClearing(p):
 		return "observation"
 	case view.CoordinatorHold || holder == "coordinator":
 		return "coordinator"

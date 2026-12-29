@@ -91,6 +91,7 @@ func waitingRunsShareOneCard(t *testing.T, e *testCoordEnv) {
 
 	cards := func() string {
 		t.Helper()
+		lifecycleSQL(t, e, "UPDATE problem SET seen_at=now()-interval '30 minutes' WHERE source='rules'") // problemQuiet is over
 		if err := rulesPass(e.ctx, e.app); err != nil {
 			t.Fatal(err)
 		}

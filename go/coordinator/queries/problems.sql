@@ -30,6 +30,14 @@ UPDATE problem SET work = @work::text, phase = 'watching', phase_at = now(), wak
  note = CASE WHEN note = '' THEN @note::text ELSE note END
 WHERE id = @id AND state = 'open' AND trim(work) = '';
 
+-- name: ProblemRepairFailed :one
+-- A watched Problem whose cause returned while it was clearing (problemClearing) goes back to New when the watch rests on a
+-- repair that is over: its work names something, and nothing in it is still under way. A watch on a finding expects a short return.
+UPDATE problem p SET phase = 'new', phase_at = now(), quiet_wakes = 0, wake_reason = 'repair-failed'
+WHERE p.id = @id AND p.state = 'open' AND p.phase = 'watching' AND p.misses >= 2 AND trim(p.work) <> ''
+ AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+RETURNING p.seq, p.project_id;
+
 -- name: ProblemReopen :exec
 -- Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
 -- only if severity gets worse, the linked task closed, or a non-task fix closed as fixed regresses (D3).
@@ -140,7 +148,9 @@ UPDATE problem SET
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
-   END,
+   END
+   -- Back while it was clearing: the time to act on it starts again, once per opening.
+   || CASE WHEN misses >= 2 AND phase = 'new' AND coalesce((data->>'readerMovedAt')::timestamptz < phase_at, true) THEN jsonb_build_object('readerMovedAt', now()) ELSE '{}'::jsonb END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
@@ -207,7 +217,7 @@ SELECT id, cause, misses, target_kind, target_id, defect_class, seen_at FROM pro
 ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data, seen_at FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
 
 -- name: ProblemsSlow :many
 -- The open slowness cards. What the database does names other projects' work, so a card of a project is left out.
@@ -332,7 +342,7 @@ SELECT cause,
  coalesce(data->>'reason', '')::text AS reason,
  (data ? 'projectCounts')::bool AS has_project_counts
 FROM problem
-WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
+WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch' AND misses < 2
   AND (
     sqlc.narg(project_id)::text IS NULL
     OR NOT (data ? 'projectCounts')
@@ -383,7 +393,7 @@ WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
 
 -- name: ProblemsCriticalDue :many
 SELECT p.* FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
+WHERE p.state = 'open' AND p.misses < 2 AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL
      -- A person-only stage: the owner bot is kept but nobody acts until the person answers.
@@ -461,7 +471,7 @@ SELECT p.*,
 FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL AND p.held_at IS NULL
+WHERE p.state = 'open' AND p.misses < 2 AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL AND p.held_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
   AND NOT (
     p.source = 'task-recovery'
@@ -580,7 +590,7 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT min(GREATEST(
      CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
      coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
-   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new' AND p.held_at IS NULL
+   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.misses < 2 AND p.phase = 'new' AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    -- A Problem waiting on a person's answer is not waiting on the bot.
    AND p.stall_stage IS DISTINCT FROM 'owner'
@@ -589,7 +599,7 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  b.wakes_failing,
  CASE WHEN b.wakes_failing THEN (SELECT e.problem FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.state = 'failed' ORDER BY e.ended_at DESC NULLS LAST LIMIT 1) ELSE '' END::text AS last_failure,
- (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.held_at IS NULL
+ (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.misses < 2 AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
@@ -719,7 +729,7 @@ UPDATE problem SET text = @text,
 
 -- name: ProblemsWakePending :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
- AND (severity = 'critical' OR wake_reason <> 'filter-wait')
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait' AND misses < 2) -- a clearing one waits (problemClearing)
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -738,7 +748,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
- AND (severity = 'critical' OR wake_reason <> 'filter-wait')
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait' AND misses < 2) -- a clearing one waits (problemClearing)
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -937,14 +947,14 @@ WHERE id = @id AND state = 'open' AND source = 'connection-health'
 SELECT p.* FROM problem p LEFT JOIN question ended ON ended.id = p.question_id
   AND (p.phase = 'escalated' OR ended.holds_work)
   AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
-WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR (p.phase = 'escalated' AND ended.id IS NOT NULL))
+WHERE p.state = 'open' AND p.misses < 2 AND (p.phase IN ('new', 'working', 'stuck') OR (p.phase = 'escalated' AND ended.id IS NOT NULL))
   AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
-  AND GREATEST(p.phase_at, coalesce(ended.answered_at, ended.updated_at), @started::timestamptz) <= @before::timestamptz
+  AND GREATEST(p.phase_at, (p.data->>'readerMovedAt')::timestamptz, coalesce(ended.answered_at, ended.updated_at), @started::timestamptz) <= @before::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= @before::timestamptz
   -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.

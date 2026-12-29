@@ -24,8 +24,12 @@ export function formatUtcDeadline(iso?: string | null): string | undefined {
   return `${dd} ${mon}, ${hh}:${mm} UTC`;
 }
 
+/** The cause is gone: Fleet closes the Problem at its watch deadline when it stays away. */
+const clearing = (p: ProblemRow) => p.responsibility?.next === 'observation' && p.phase !== 'watching' && p.phase !== 'snoozed';
+
 export function problemGroupKey(p: ProblemRow): ProblemGroupKey {
   if (p.phase === 'snoozed') return 'snoozed';
+  if (clearing(p)) return 'open';
   const needsYou = !!p.ownerPaused
     || (p.responsibility ? p.responsibility.next === 'owner' : p.phase === 'escalated');
   if (needsYou) return 'needs_you';
@@ -70,7 +74,7 @@ export function problemResponsibilityChip(
       return { text: `Next · ${actor ?? 'Question recipient'}`, tone: 'neutral' };
     }
     case 'observation':
-      return { text: 'Next · Scheduled check', tone: 'neutral' };
+      return { text: clearing(p) ? 'Watching until cleared' : 'Next · Scheduled check', tone: 'neutral' };
     case 'dependency':
       return { text: 'Next · Dependency', tone: 'neutral' };
     case 'run':
@@ -101,7 +105,7 @@ export function problemNextStepLabel(p: ProblemRow, confirmed = true): string {
     case 'question_recipient':
       return questionRecipientName(r.exits) ?? 'Question recipient';
     case 'observation':
-      return 'Scheduled check';
+      return clearing(p) ? 'Watching until cleared' : 'Scheduled check';
     case 'dependency':
       return 'Dependency';
     case 'run':

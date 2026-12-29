@@ -62,7 +62,8 @@ var (
 	liveSwapGrowth      = 0.1 // of the capacity within Live's hour: at that pace an empty swap is full in a working day
 	telemetryStale      = 3 * time.Minute
 	ruleDroppedFor      = 10 * time.Minute
-	problemCleanRuns    = 2 // problems.cleanRuns
+	problemCleanRuns    = 2                // problems.cleanRuns
+	problemQuiet        = 30 * time.Minute // a cause of the rules or the reader watch stays away this long before its Problem closes
 )
 
 var (
