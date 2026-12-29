@@ -75,6 +75,15 @@
     },
     {
       "capability": "image-generation",
+      "description": "One image from a brief with the image tool built into Codex, on the ChatGPT subscription; an agent run, so it starts and works slower than one API call.",
+      "id": "image-subscription",
+      "name": "Subscription image",
+      "pipeline": "image-subscription.json",
+      "scope": "shared",
+      "status": "experimental"
+    },
+    {
+      "capability": "image-generation",
       "description": "The earlier name of image-quick.",
       "id": "image-brief",
       "name": "Image brief generation",

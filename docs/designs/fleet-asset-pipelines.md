@@ -182,7 +182,7 @@ One cut, no read-only period (R3.1).
     ```
 
     The baseline variant's `arguments` override for `gen` copies AssetQ's `model.meshy-prop.v1` settings (model, topology, 3000 triangles, PBR, 2K textures) as recorded in the seed pull request; other variants change them. The submit is never retried (connections Q1).
-*   **`image-brief`** (UC12): an `agent` step (a profile with an image tool) or an `api` step `google-ai generate_content`, followed by `scripts/lab/image-check.sh`. Two variants of one pipeline.
+*   **`image-brief`** (UC12): an `agent` step (a profile with an image tool) or an `api` step `google-ai generate_content`, followed by `scripts/lab/image-check.sh`. As built, the `api` step is `image-brief`, which the methods `image-quick` and `image-detailed` run with their own model, and the `agent` step is `image-subscription` (profile `codex-image`, the image tool built into Codex).
 *   **Example checks** for the crate seed: triangles within the example's target and tolerance (written in the example); one component; dimensions within the reference's ratio; UV and base colour present; four renders exist. On inputs alone none of these files exist, so at least one check fails, as Lab requires.
 *   **Retry cost.** "Retry cell" reruns the whole pipeline, so retrying a trial whose Mac step failed submits to Meshy again and is charged again. `infra:` trials are excluded from comparison but their `tool_run` rows count toward `credits` budgets, and the matrix shows their spend. The owner sees this before retrying; step-level resume is not built.
 *   **Done when:** a UC2 `ab` experiment (two Meshy settings as `arguments` overrides, owner repeats) completes on the crate seed with script scores and an owner `pick_best`.

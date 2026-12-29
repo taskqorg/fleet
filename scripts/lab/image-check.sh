@@ -1,16 +1,23 @@
 #!/bin/sh
-# Decodes the first image of a Gemini generateContent reply (FLEET_INPUT_DIR/gen/output.json, inlineData) to
-# $FLEET_OUTPUT_DIR/image.<ext> and writes image.json {width, height, alpha, profile, media_type}, read with ffprobe,
+# Decodes the picture of step gen, the first image of a Gemini generateContent reply (gen/output.json, inlineData) or
+# the PNG an agent saved (gen/image.png), to $FLEET_OUTPUT_DIR/image.<ext> and writes image.json {width, height, alpha, profile, media_type}, read with ffprobe,
 # for the example's checks (docs/designs/fleet-asset-pipelines.md §4).
 set -eu
 out=$FLEET_OUTPUT_DIR
 python3 -I - "$FLEET_INPUT_DIR/gen/output.json" "$out" <<'PYTHON'
 import base64, json, pathlib, subprocess, sys
 reply, out = json.load(open(sys.argv[1])), pathlib.Path(sys.argv[2])
-parts = [p for c in reply.get('candidates', []) for p in c.get('content', {}).get('parts', []) if 'inlineData' in p]
-if not parts:
-    sys.exit('the reply has no image')
-d = parts[0]['inlineData']
+saved = pathlib.Path(sys.argv[1]).with_name('image.png')
+if saved.exists():
+    data = saved.read_bytes()
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        sys.exit('gen/image.png is not a PNG')
+    d = {'mimeType': 'image/png', 'data': base64.b64encode(data)}
+else:
+    parts = [p for c in reply.get('candidates', []) for p in c.get('content', {}).get('parts', []) if 'inlineData' in p]
+    if not parts:
+        sys.exit('the reply has no image')
+    d = parts[0]['inlineData']
 ext = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp'}.get(d['mimeType'])
 if ext is None:
     sys.exit('unsupported image media type')

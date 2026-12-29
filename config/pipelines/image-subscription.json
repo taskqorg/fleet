@@ -1,0 +1,17 @@
+{
+  "id": "image-subscription",
+  "steps": [
+    {
+      "id": "gen",
+      "kind": "agent",
+      "profile": "codex-image",
+      "prompt": "Make one image with your built-in image generation tool from this brief:\n\n${example.prompt}\n\nCopy the generated PNG from where the tool saved it to $FLEET_OUTPUT_DIR/image.png, then write $FLEET_OUTPUT_DIR/output.json as {\"image\": \"image.png\"}."
+    },
+    {
+      "command": "\"$FLEET_LAB_SCRIPTS\"/image-check.sh",
+      "id": "check",
+      "kind": "script"
+    }
+  ],
+  "version": 2
+}
