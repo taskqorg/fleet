@@ -256,10 +256,10 @@ func historyActorsAsked(q *Request, actor *string) []string {
 }
 
 // messageLine: the first line of a message that says something, without the credential shapes that Fleet knows. A
-// password in plain words is not one.
+// password in plain words is not one. A row shows its whole sentence, so the line is short.
 func messageLine(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(contract.RedactSecrets(text)), "\n")
-	return truncateRunes(strings.TrimSpace(line), historyTitleStored)
+	return truncateRunes(strings.TrimSpace(line), 160)
 }
 
 // historyObjects puts the id in the place of a code: a task, conversation, bot or experiment can be asked for by either.
