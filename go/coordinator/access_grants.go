@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
 	"slices"
@@ -32,7 +33,7 @@ func init() {
 	op("access_grant_ask", signedGrant(accessGrantAsk))
 	op("access_grant_check", signedGrant(accessGrantCheck))
 	op("access_grant_revoke", signedGrant(accessGrantRevoke))
-	op("access_grant_people", accessGrantPeople)
+	op("access_grant_people", signedGrant(accessGrantPeople))
 }
 
 var (
@@ -284,16 +285,22 @@ func signedGrant[R any](f func(*Request, *R) (contract.AccessGrantView, error)) 
 	return func(q *Request, r *R) (contract.AccessGrantView, error) {
 		view, err := f(q, r)
 		if err == nil {
-			err = signGrant(q, &view)
+			err = signGrants(q, map[string]*string{view.Id: &view.AskedBy})
 		}
 		return view, err
 	}
 }
 
-func signGrant(q *Request, view *contract.AccessGrantView) error {
-	asked := "access-grant:" + view.Id
-	names, err := outsideActs(q, nil, []string{asked}, &view.AskedBy)
-	view.AskedBy = *personOr(&view.AskedBy, names, asked+" asked")
+// signGrants puts the signature of who asked in place of each stored name, by the grant's id: one read for all of them.
+func signGrants(q *Request, askedBy map[string]*string) error {
+	var subjects []string
+	for id := range askedBy {
+		subjects = append(subjects, "access-grant:"+id)
+	}
+	names, err := outsideActs(q, nil, subjects, slices.Collect(maps.Values(askedBy))...)
+	for id, by := range askedBy {
+		*by = *personOr(by, names, "access-grant:"+id+" asked")
+	}
 	return err
 }
 
@@ -669,6 +676,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	out.Table = []contract.AccessTableRow{}
 	serving := map[string]*hubServing{} // by project, read once
 	var projectGrants map[string][]accessGrant
+	askedBy := map[string]*string{}
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		var view contract.AccessGrantRead
@@ -680,6 +688,9 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 			}
 			if err != nil {
 				return out, err
+			}
+			if view.AskedBy != nil {
+				askedBy[g.ID] = view.AskedBy
 			}
 			if accessGrantLive(g) {
 				for _, person := range full.Effective {
@@ -719,6 +730,9 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		}
 		out.Grants = append(out.Grants, view)
 		used[g.ServerID] = true
+	}
+	if err := signGrants(q, askedBy); err != nil {
+		return out, err
 	}
 	enroll := ""
 	for _, s := range servers {

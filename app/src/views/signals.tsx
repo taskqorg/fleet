@@ -91,6 +91,19 @@ function waitEnd(row: ProblemRow): [string, string] | undefined {
   return day ? ['Watch until', day] : undefined;
 }
 
+// WaitLine and ReturnEnd: when a watch, a snooze or a coordinator hold ends, the same on every Problem card.
+function WaitLine(p: { row: ProblemRow }) {
+  return <Show when={waitEnd(p.row)} keyed>{end => <div class="av-line info"><span>{end[0]}</span><span>{end[1]}</span></div>}</Show>;
+}
+
+function ReturnEnd(p: { row: ProblemRow; owner: string }) {
+  return <Show when={p.row.responsibility?.exits?.some(e => e.kind === 'give_back')}>
+    <span class="ic" aria-hidden="true"><Icon name="undo-2" /></span>
+    <span>Ends on return to {p.owner}</span>
+    {' · '}
+  </Show>;
+}
+
 function firstNoteLine(note: string | null | undefined) {
   if (!note) return '';
   return note.split('\n')[0].trim();
@@ -117,7 +130,6 @@ function SignalChildRow(p: DisclosureMemory & {
   const decision = () => p.row.linkedDecision ?? (problem().questionId ? p.decisions?.get(problem().questionId!) : undefined);
   const next = () => problemNextStepLabel(problem(), p.confirmed);
   const wait = () => waitEnd(problem());
-  const givesBack = () => problem().responsibility?.exits?.some(e => e.kind === 'give_back');
   const endText = () => {
     if (p.kind === 'question') {
       return decision()?.eligibility === 'eligible'
@@ -159,7 +171,7 @@ function SignalChildRow(p: DisclosureMemory & {
       </div>
     </div>
     <div class="av-line info"><span>Last action</span><span>{problemConfirmedActionLabel(problem(), p.confirmed)}</span></div>
-    <Show when={wait()} keyed>{end => <div class="av-line info"><span>{end[0]}</span><span>{end[1]}</span></div>}</Show>
+    <WaitLine row={problem()} />
     <div class="low">
       <Disclosure cls="unit" summary={<><LiveChevron /><span>Report excerpt</span><span class="end" /></>}>
         <p class="excerpt">{problem().text}</p>
@@ -170,11 +182,7 @@ function SignalChildRow(p: DisclosureMemory & {
         </Disclosure>
       </Show>
       <span class="return">
-        <Show when={givesBack()}>
-          <span class="ic" aria-hidden="true"><Icon name="undo-2" /></span>
-          <span>Ends on return to {owner()}</span>
-          {' · '}
-        </Show>
+        <ReturnEnd row={problem()} owner={owner()} />
         <SignalLink href={problemPath(problem().code)} returnKey={key() + ':problem'}>{problem().code}</SignalLink>
       </span>
     </div>
@@ -304,6 +312,7 @@ export function Signals(p: DisclosureMemory & {
           </div>
         </div>
         <div class="av-line info"><span>Last action</span><span>{problemConfirmedActionLabel(problem, confirmed())}</span></div>
+        <WaitLine row={problem} />
         <div class="low">
           <Disclosure cls="unit" summary={<><LiveChevron /><span>Report excerpt</span><span class="end" /></>}>
             <p class="excerpt">{problem.text}</p>
@@ -314,6 +323,7 @@ export function Signals(p: DisclosureMemory & {
             </Disclosure>
           </Show>
           <span class="return">
+            <ReturnEnd row={problem} owner={owner} />
             <SignalLink href={problemPath(problem.code)} returnKey={key + ':problem'}>Open {problem.code}</SignalLink>
           </span>
         </div>

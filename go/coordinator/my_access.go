@@ -34,12 +34,9 @@ func accessGrantAudience(q *Request, g accessGrant, via string) (contract.Access
 // so the owner's access table checks hub serving without resolving anyone again.
 func accessGrantAudienceOf(q *Request, g accessGrant, via string, resolved map[string]*Person) (contract.AccessGrantView, error) {
 	view := accessGrantView(g, via)
-	err := signGrant(q, &view)
-	if err != nil {
-		return view, err
-	}
 	source := grantAccessSource(g, q.person)
 	view.Source = &source
+	var err error
 	if view.Audience, err = groupSummaries(q, g.Groups); err != nil {
 		return view, err
 	}

@@ -119,7 +119,10 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 			decides := (operator || bot != "" && !assignedRecoveryBot(q, p, bot)) && checkHumanAcceptance(q, t, "", true) == nil
 			err = previewTaskRecoveryOffer(q, t, latest, decides)
 		case "complete_with_gap":
-			_, err = planRecoveryDeliveredGapFor(q, t, cache)
+			var plan deliveredGap
+			if plan, err = planRecoveryDeliveredGapFor(q, t, cache); err == nil && unseenGap(plan.gap) {
+				item.Reason = ptr(unseenRefusal().Error())
+			}
 		case "supersede":
 			if sourceID == "" || prURL == "" {
 				item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
