@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -196,15 +195,11 @@ func checkDependencyRecovery(q *Request, blocker string) error {
 	if err != nil {
 		return fail(409, "The predecessor has no verified installation time")
 	}
-	observations, err := taskCheckObservations(q, t, pr, proof.VerificationKey, landed)
-	if err != nil {
-		return err
+	failed, err := installedCheckFailed(q, t, pr, proof.VerificationKey, landed)
+	if err == nil && failed {
+		err = fail(409, "A confirmed live check reported a regression for the installed predecessor")
 	}
-	decisive := slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
-	if latest := latestTaskProof(decisive); !latest.at.IsZero() && latest.verdict == "not_yet_proven" {
-		return fail(409, "A confirmed live check reported a regression for the installed predecessor")
-	}
-	return nil
+	return err
 }
 
 func editTaskDependency(q *Request, t db.Task, blocker, replacement, reason string) error {

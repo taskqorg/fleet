@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"time"
 
 	"fleet/contract"
@@ -181,7 +182,7 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 		return taskProofObservation{verdict: "not_yet_proven", reason: wait.Reason}, nil
 	}
 	if requirement == "" {
-		return taskProofObservation{verdict: "proven"}, nil
+		return taskProofObservation{verdict: "not_checked", reason: "No live check is configured for this task."}, nil
 	}
 	if retained.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
 		return pending, nil
@@ -209,6 +210,18 @@ func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key st
 		return pending, nil
 	}
 	return latestTaskProof(observations), nil
+}
+
+// installedCheckFailed: the last check that ran on this installation reported a wrong result. A later check that could
+// not run does not lift it.
+func installedCheckFailed(q *Request, t db.Task, pr deliveryMergedPR, key string, installed time.Time) (bool, error) {
+	observations, err := taskCheckObservations(q, t, pr, key, installed)
+	if err != nil {
+		return false, err
+	}
+	decisive := slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
+	latest := latestTaskProof(decisive)
+	return !latest.at.IsZero() && latest.verdict == "not_yet_proven", nil
 }
 
 // taskCheckObservations reads the recognized execution and external checks for an installation.

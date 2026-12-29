@@ -5446,6 +5446,103 @@ func TestSQLRules(t *testing.T) {
 						}
 					}
 				}
+				// An independent agent accepts a visual result by comparing stored screenshots of the installed version with
+				// the approved design. A departure, a failed check and a missing design stay with a person.
+				if c.impact == "visual" && (offer.HumanOnly || human) {
+					fresh, stale := newID(), newID()
+					for id, at := range map[string]time.Time{fresh: now.Add(-10 * time.Minute), stale: now.Add(-40 * time.Minute)} {
+						lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,task_id,state,created_at)
+							VALUES($1,$2,'prod',$3,1,'image/png','installed.png',$4,'stored',$5)`, id, project, strings.Repeat("e", 64), task, at)
+					}
+					owner := e.app.peopleSnapshot().person(testOwnerEmail)
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
+						Grants: []personGrant{{Kind: "project", ID: project}}}
+					ok := 200
+					if human {
+						ok = 403
+					}
+					for _, r := range []struct {
+						name, agent, design, shot, departure, prepare string
+						person                                        *Person
+						want                                          int
+					}{
+						{name: "outside agent", person: owner, want: ok},
+						{name: "machine login", person: machine, want: ok},
+						{name: "the author", person: owner, agent: "execution:" + publisher, want: 403},
+						{name: "picture older than the installation", person: owner, shot: stale, want: min(ok+209, 409)},
+						{name: "another design", person: owner, design: "Q-FLT-0", want: min(ok+209, 409)},
+						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
+						{name: "failed check", person: owner, prepare: `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
+							SELECT r.verification_key,r.task_id,r.project_id,x.id,now() FROM task_delivery_result r JOIN execution x ON x.task_id=r.task_id
+							WHERE r.task_id=$1 AND x.data->'report'->>'outcome'='failed'`, want: map[bool]int{true: 403, false: ok}[c.contradicted]},
+						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
+					} {
+						undo := errors.New("rollback visual review")
+						q := scopedRequest(e.ctx, e.app, r.person)
+						if q.agent = r.agent; r.agent == "" && r.person == owner {
+							q.hubFleet, q.hubProject = &hubFleetCall{}, project
+						}
+						err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
+							if r.prepare != "" {
+								if err := exec(q, r.prepare, task); err != nil {
+									return err
+								}
+							}
+							accept := func(departure string) error {
+								_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: &contract.TaskVisualReview{
+									Design: firstString(r.design, choice), Screenshots: []string{firstString(r.shot, fresh)}, Seen: "The card matches.",
+									Unproven: "The phone layout.", Departure: strPtr(departure)}}, false)
+								return err
+							}
+							code, err := 200, accept(r.departure)
+							var denied *HTTPError
+							if errors.As(err, &denied) {
+								code = denied.Code
+							} else if err != nil {
+								return err
+							}
+							row, loadErr := taskLoad(q, task)
+							if loadErr != nil {
+								return loadErr
+							}
+							if code != r.want || (row.State == db.TaskStateCompleted) != (code == 200 && r.departure == "") {
+								return fmt.Errorf("HTTP %d, want %d, task %s: %v", code, r.want, row.State, err)
+							}
+							if code != 200 {
+								return undo
+							}
+							if r.departure != "" {
+								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || deliveredDecision(q, row, nil).Owner == "coordinator" {
+									return fmt.Errorf("the departure is not with the owner: %+v", view)
+								}
+								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
+									return fmt.Errorf("an agent overrode a departure: %v", err)
+								}
+								return undo
+							}
+							var stored storedTaskAcceptance
+							if err := json.Unmarshal(row.AcceptanceEvidence, &stored); err != nil {
+								return err
+							}
+							checked := strings.Join(stored.Checked, "\n")
+							if stored.Actor != r.person.Email || stored.AutomaticBy != nil || !strings.Contains(checked, choice) && !strings.Contains(checked, "approved design Q-") ||
+								!strings.Contains(checked, "The card matches.") || !strings.Contains(stored.Gap, "The phone layout.") {
+								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
+							}
+							facts, err := taskOutcomes(q, []string{task})
+							if err == nil && check == "" && deref(facts[task].Proof) != "not_checked" {
+								err = fmt.Errorf("a task without a live check reads %q", deref(facts[task].Proof))
+							}
+							if err != nil {
+								return err
+							}
+							return undo
+						})
+						if !errors.Is(err, undo) {
+							t.Errorf("visual review by %s: %v", r.name, err)
+						}
+					}
+				}
 				if c.impact == "visual" && !c.reported && !c.contradicted {
 					lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id=$1", choice)
 					call(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultID}, 409)
