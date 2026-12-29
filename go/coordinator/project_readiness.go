@@ -359,13 +359,12 @@ func readinessAnswers(raw []byte) contract.Readiness {
 
 // readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories,
 // connections and checkouts. A check that timed out as a whole is no check (the query keeps the one before it), and a
-// restart voids none: keepProof ends a proof by its age.
-func readinessHostJobs(in *readinessInputs, stored *readinessStored, settings rawObject, cfg preparationSettings) (map[string]*readinessJobs, bool) {
+// restart voids none: keepProof ends a proof by its age. rows hold the checks of the current settings only.
+func readinessHostJobs(in *readinessInputs, rows []db.ProjectHostPreparationLatestRow, cfg preparationSettings) (map[string]*readinessJobs, bool) {
 	out, wave := map[string]*readinessJobs{}, false
-	for _, row := range slices.Concat(stored.latest, stored.done) {
+	for _, row := range rows {
 		host := deref(row.HostID)
-		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) ||
-			row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
+		if row.Kind != "readiness" && !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) {
 			continue
 		}
 		online := slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
@@ -1026,6 +1025,13 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		}
 		saved = got[pid]
 	}
+	// A check queued with other settings answers nothing below: compared once here, not by each reader.
+	current := func(rows []db.ProjectHostPreparationLatestRow) []db.ProjectHostPreparationLatestRow {
+		return slices.DeleteFunc(slices.Clone(rows), func(row db.ProjectHostPreparationLatestRow) bool {
+			return row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings)
+		})
+	}
+	latest := current(saved.latest)
 	var stored readinessGate
 	if saved.gate != nil {
 		if err := json.Unmarshal(saved.gate, &stored); err != nil {
@@ -1065,8 +1071,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	jobs := map[string]*readinessJobs{}
-	if prep.primaryRepo() != nil {
-		jobs, report.wave = readinessHostJobs(in, saved, settings, prep)
+	if repo := prep.primaryRepo(); repo != nil && deref(repo.Remote) != "" {
+		jobs, report.wave = readinessHostJobs(in, slices.Concat(latest, current(saved.done)), prep)
 	}
 	only := balanceOnly(settings)
 	site := agentView[siteAccessProject](settings)
@@ -1186,7 +1192,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		items = append(items, hosts[best].Items...)
 	}
 
-	policies, held := readinessPipelinePolicies(in, cfg, settings, saved.latest)
+	policies, held := readinessPipelinePolicies(in, cfg, settings, latest)
 	items = append(items, policies...)
 	report.pipelineHeld = held
 
