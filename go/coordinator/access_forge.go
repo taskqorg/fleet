@@ -164,7 +164,8 @@ func forgeLoginItem(provider, forgeHost string, need map[string]bool, projects [
 		w := strings.Join(hosts, ", ")
 		it.Where = &w
 	}
-	cli := "gh auth login --hostname " + forgeHost
+	// gh 2.108 asks for an expiring login by default; the executor reads `gh auth token` under a time limit, which can cut a renewal and lose it.
+	cli := "gh auth login --no-expiring --hostname " + forgeHost
 	if provider == "gitlab" {
 		cli = "glab auth login --hostname " + forgeHost
 	}
