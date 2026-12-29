@@ -6927,6 +6927,9 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
 				}
 			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
+				t.Errorf("the creator of an outside task on its page: %s", jsonBytes(reply))
+			}
 			// A title the session states names all it did, its subagent's call too; it cannot add a person of its own.
 			as := *auth
 			as.subagent = "reviewer"

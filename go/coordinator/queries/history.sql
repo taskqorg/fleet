@@ -61,3 +61,9 @@ SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY(@ids:
 -- name: HistorySessionTitles :many
 SELECT DISTINCT ON (target) target, (value #>> '{}')::text AS title FROM audit_log
 WHERE target = ANY(@targets::text[]) AND field = 'title' ORDER BY target, seq DESC;
+
+-- name: HistoryOutsideActs :many
+-- The newest act of each kind that an outside session did to these tasks and their questions.
+SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor FROM activity
+WHERE task_id = ANY(@task_ids::text[]) AND kind IN ('task', 'question') AND actor LIKE 'agent-connection:%'
+ORDER BY subject, verb, seq DESC;
