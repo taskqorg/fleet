@@ -2,7 +2,7 @@
 
 Every place that names who acted shows one short signature. A person who reads it knows at a glance which agent it is, what it works on and for whom.
 
-The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. Tasks, questions, conversations, Problems, access grants, project apps, the Lab, bots, triggers, definitions, connections and the balance shares show the text form: who created, held, accepted, asked, answered, checked, wrote, decided or changed. The replies carry it instead of the stored login; the login stays in the row, where rights read it. Where an agent reads a message or an answer as a record (`session_get`, `queue_list`, `questions`), `rightsOf` beside the signature says whose rights it has: a text of Fleet is never that person's own word. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. So is whoever chose a design's pictures. `Not built:` the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
+The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. Tasks, questions, conversations, Problems, access grants, project apps, the Lab, bots, triggers, definitions, connections and the balance shares show the text form: who created, held, accepted, asked, answered, checked, wrote, decided or changed. The replies carry it instead of the stored login; the login stays in the row, where rights read it. Where an agent reads a message or an answer as a record (`session_get`, `queue_list`, `questions`, `question_history`, `approval_ask`, `design_unsealed_get`), `rightsOf` beside the signature says whose rights it has: a text of Fleet is never that person's own word. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. So is whoever chose a design's pictures. `Not built:` the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
 
 ## Form
 
@@ -38,7 +38,7 @@ Three parts in one order: **agent · work · for whom**.
 8. **The name is a label, the record is the proof.** Title, machine and an outside session's product are stated by the session. The connection, the session's number, model, host and time stay in Fleet's record and are never part of a signature. No right and no routing reads a signature; they read the record.
 9. **Outside Fleet a signature comes with its record**, as a link or as a second line with the record's id.
 10. **A bare person's name** means only that the action came under that person's own sign-in. A sign-in that several share names no person: it reads `unnamed`.
-11. **All parts are on the row.** A row whose title starts with the run's task code shows the icon, the `/2` if any and "for whom" beside the title, and does not print the code twice.
+11. **All parts are on the row.** A row whose title starts with the run's task code, alone or after its conversation's code (`C-FLT-1 · T-FLT-2 Title`), shows the icon, the `/2` if any and "for whom" beside the title, and does not print the code twice.
 12. **A renamed bot** changes no signature of its earlier runs: a run keeps the name its bot had when the run started.
 
 In text one ASCII space separates the words, and no word is empty or holds a space:

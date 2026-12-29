@@ -462,7 +462,7 @@ BEGIN
    WHEN r.target ~ '^problem:P-[0-9]+$' AND r.field IN ('open', 'close') THEN 'problem'
    WHEN namespace = 'session' AND r.field = 'archivedAt' THEN 'conversation'
    WHEN r.target LIKE 'host:%' AND r.field IN ('release', 'update') THEN 'release'
-   WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
+   WHEN r.target = 'people' OR namespace IN ('person', 'person-group', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
      OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
    WHEN namespace IN ('definition', 'project', 'trigger', 'connection', 'budget', 'deleted-account', 'deleted-connection', 'apps-edge')
      OR (namespace = 'project-app' AND r.field = 'settings')
@@ -477,7 +477,9 @@ BEGIN
   v := 'changed'; o := 'info'; sec := CASE WHEN k = 'task' THEN 'work' ELSE 'system' END;
   subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field || CASE WHEN r.field = 'live_check_attached' THEN ':' || r.id ELSE '' END;
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
-   'value', CASE WHEN r.field = 'review-replan' THEN jsonb_build_object('Change', left(r.value->>'Change', 500), 'Dropped', r.value->'Dropped', 'DroppedTotal', r.value->'DroppedTotal', 'FollowUps', r.value->'FollowUps')
+   -- A forge's record is long; its row needs the change it is about.
+   'value', CASE WHEN namespace = 'publishing' THEN jsonb_build_object('number', r.value->'number', 'title', left(r.value->>'title', 300))
+     WHEN r.field = 'review-replan' THEN jsonb_build_object('Change', left(r.value->>'Change', 500), 'Dropped', r.value->'Dropped', 'DroppedTotal', r.value->'DroppedTotal', 'FollowUps', r.value->'FollowUps')
      WHEN length(r.value::text) <= 2000 THEN r.value END));
   IF k = 'task' THEN
    v := CASE r.field WHEN 'edited' THEN 'edited' WHEN 'holdReason' THEN 'reason changed' WHEN 'dependency' THEN 'dependency changed'

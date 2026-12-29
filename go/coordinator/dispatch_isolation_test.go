@@ -523,6 +523,44 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		if got := senders(q); err != nil || !slices.Equal(got, []string{"Fleet/" + testOwnerEmail, signed}) {
 			t.Errorf("session_get names the sender of a first start and who answered %q, %v", got, err)
 		}
+		// So do the replies that carry a decision: an answer that an agent gave never reads as the person's own word.
+		scope := approvalScope{RequestID: "record", Action: "live-deploy", What: "Invented"}
+		_, err = q.tx.Exec(q.ctx(), `INSERT INTO question(id,kind,project_id,session_id,request_id,text,asked_by,state,answer,answered_by,answered_at,data)
+			VALUES ('record-answer','operator_decision',$1,$2,'record','Invented',$3,'answered',$4,$3,now(),$5::text::jsonb)`,
+			project, session.SessionId, testOwnerEmail, approvalYes, string(jsonBytes(doc{"approval": scope})))
+		q.person, q.hubFleet = owner, outside.hubFleet
+		err = errors.Join(err, audit(q, "question:record-answer", "state", nil, "asked", auditExtra{}),
+			audit(q, "question:record-answer", "state", nil, "answered", auditExtra{}))
+		q.hubFleet = nil
+		row, err2 := q.db().TaskQuestion(q.ctx(), "record-answer")
+		approval, err3 := requestApproval(q, agentExecution{SessionID: session.SessionId}, project, scope)
+		sealed, err4 := (&designSeal{}).reply(q, row)
+		chosen, err5 := (&unsealedDesign{}).reply(q, row, true)
+		q.body = jsonBytes(doc{"projectId": project, "requestId": "record", "text": "Invented"})
+		asked, err6 := operations["question_ask"].h(q)
+		q.body = jsonBytes(doc{"projectId": project})
+		history, err7 := operations["question_history"].h(q)
+		q.person, q.body = nil, nil
+		if err := errors.Join(err, err2, err3, err4, err5, err6, err7); err != nil {
+			t.Error(err)
+			return err
+		}
+		questions := history.(contract.QuestionHistoryReply).Questions
+		at := slices.IndexFunc(questions, func(v contract.ProjectQuestion) bool { return v.Id == "record-answer" })
+		if at < 0 {
+			t.Fatal("question_history lacks the question")
+		}
+		for i, v := range []contract.ProjectQuestion{asked.(contract.QuestionAskReply), questions[at]} {
+			if got := v.Actor + "/" + deref(v.AnsweredBy) + "/" + deref(v.RightsOf); got != "Session for Owner/"+signed {
+				t.Errorf("question reply %d names %q", i, got)
+			}
+		}
+		for name, got := range map[string]string{"approval_ask": deref(approval.AnsweredBy) + "/" + deref(approval.RightsOf),
+			"design_review_get": deref(sealed.Owner) + "/" + deref(sealed.RightsOf), "design_unsealed_get": chosen.Owner + "/" + deref(chosen.RightsOf)} {
+			if got != signed {
+				t.Errorf("%s names %q, want %q", name, got, signed)
+			}
+		}
 		return errors.New("rolled back")
 	})
 	// A message of it that waits behind that run keeps the session for the run it starts later.

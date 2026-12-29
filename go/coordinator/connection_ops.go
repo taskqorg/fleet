@@ -28,10 +28,10 @@ func init() {
 		out, err := connectionsKeyAdd(q, r)
 		return replyAs[contract.ConnectionsKeyAddReply](out, err)
 	})
-	op("connections_key_request", func(q *Request, r *contract.ConnectionsKeyRequestRequest) (contract.ConnectionsKeyRequestReply, error) {
+	op("connections_key_request", signedQuestion(func(q *Request, r *contract.ConnectionsKeyRequestRequest) (contract.ConnectionsKeyRequestReply, error) {
 		out, err := connectionsKeyRequest(q, r)
 		return replyAs[contract.ConnectionsKeyRequestReply](out, err)
-	})
+	}))
 	op("connections_delete", connectionsDelete)
 	op("connections_key_state", func(q *Request, r *contract.ConnectionsKeyStateRequest) (contract.ConnectionsKeyStateReply, error) {
 		out, err := connectionsKeyState(q, r)

@@ -55,7 +55,7 @@ func designRecord(row db.Question) (*designSeal, error) {
 	return d.Offer, nil
 }
 
-func (s *designSeal) reply(row db.Question) contract.DesignOfferReply {
+func (s *designSeal) reply(q *Request, row db.Question) (contract.DesignOfferReply, error) {
 	state := string(row.State)
 	var selected *string
 	if row.State == db.QuestionStateAnswered {
@@ -65,7 +65,8 @@ func (s *designSeal) reply(row db.Question) contract.DesignOfferReply {
 			selected = row.Answer
 		}
 	}
-	return contract.DesignOfferReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID), ExecutionId: deref(row.ExecutionID), Repository: s.Request.Repository, Options: s.Request.Options, WalkArtifactId: s.Request.WalkArtifactId, Digest: s.Digest, State: state, Owner: row.AnsweredBy, Selected: selected}
+	owner, err := answererOf(q, row.ID, deref(row.AnsweredBy))
+	return contract.DesignOfferReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID), ExecutionId: deref(row.ExecutionID), Repository: s.Request.Repository, Options: s.Request.Options, WalkArtifactId: s.Request.WalkArtifactId, Digest: s.Digest, State: state, Owner: strPtr(owner), RightsOf: rightsOf(deref(row.AnsweredBy)), Selected: selected}, err
 }
 
 // designEvidence checks identical case coverage, the full matrix, and original ids before resolving any bytes.
@@ -281,7 +282,10 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 		if s == nil || string(jsonBytes(s.Request)) != string(jsonBytes(r)) {
 			return out, fail(409, "Request ID already identifies a different design offer")
 		}
-		reply := s.reply(prior)
+		reply, err := s.reply(q, prior)
+		if err != nil {
+			return out, err
+		}
 		latest, err := q.db().LatestDesignOffer(q.ctx(), &e.TaskID)
 		if err != nil {
 			return out, err
@@ -369,7 +373,7 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 	if err != nil {
 		return out, err
 	}
-	return seal.reply(row), nil
+	return seal.reply(q, row)
 }
 
 func designTaskSummary(title, outcome string) string {
@@ -524,7 +528,10 @@ func getDesignReview(q *Request, r *contract.DesignReviewGetRequest) (contract.D
 	if digest != s.Digest {
 		return nil, fail(409, "Retained design evidence has changed")
 	}
-	reply := s.reply(row)
+	reply, err := s.reply(q, row)
+	if err != nil {
+		return nil, err
+	}
 	switch t.State {
 	case db.TaskStatePaused, db.TaskStateCancelled, db.TaskStateFailed:
 		reply.State, reply.Selected = "inactive", nil
