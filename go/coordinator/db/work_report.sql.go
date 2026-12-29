@@ -128,8 +128,9 @@ SELECT c.started_at::pg_catalog.timestamptz AS started_at, (c.system_actor IS NO
   c.repricing::bool AS cost_repricing, (c.cost_unpriced > 0)::bool AS cost_partial
 FROM calls c
 JOIN execution e ON e.id = c.execution_id
-LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
+LEFT JOIN LATERAL (SELECT x.task_id FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
+LEFT JOIN LATERAL (SELECT x.id, x.state, x.wait_reason FROM task x
+  WHERE x.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
 ORDER BY c.started_at, e.id
 `
 
@@ -156,7 +157,7 @@ type WorkReportPaidCallsRow struct {
 
 // The tool calls started in [win_from, win_to) that cost money or whose cost is not fully known, with the current state of
 // their task. own: Fleet's own calls (system activity). The connection predicate is that of execution_spend_connection_spend.
-// The materialized step finishes the window's calls first: joined at once, the read took 2.4 s under row security (S2a).
+// The materialized step finishes the window's calls first (S2a); session and task are read by key, as in WorkReportRuns.
 func (q *Queries) WorkReportPaidCalls(ctx context.Context, arg WorkReportPaidCallsParams) ([]WorkReportPaidCallsRow, error) {
 	rows, err := q.db.Query(ctx, workReportPaidCalls, arg.ProjectID, arg.WinFrom, arg.WinTo)
 	if err != nil {
@@ -509,8 +510,9 @@ SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS start
 FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
-LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
+LEFT JOIN LATERAL (SELECT x.task_id, x.code, x.title FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
+LEFT JOIN LATERAL (SELECT x.id, x.code, x.title, x.state, x.wait_reason FROM task x
+  WHERE x.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND ($1::text IS NULL OR e.project_id = $1::text)
   AND e.started_at >= $2::pg_catalog.timestamptz
@@ -563,7 +565,8 @@ type WorkReportRunsRow struct {
 // One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
 // no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
 // which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
-// The reply groups them.
+// The reply groups them. LIMIT 1 keeps session and task a read by key: row security hides their size from the planner, and a
+// plain join read both whole for every run (3.0 s for 1,556 runs).
 func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) ([]WorkReportRunsRow, error) {
 	rows, err := q.db.Query(ctx, workReportRuns, arg.ProjectID, arg.WinFrom, arg.WinTo)
 	if err != nil {
