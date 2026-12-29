@@ -15,17 +15,19 @@ Not built: a trial that starts from an old commit (`fixture` is stored and not r
 
 ## Cards
 
-Source: 14 runs of 26 December and 4 of 29 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own, the price is Fleet's list price for work that a subscription covered. A pair such as 18/18 gives the counts of the Claude judge and of the Codex judge. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
+The code task (T-FLT-1433): short host checks reserve no memory, and a question to the owner about host access closes once the project is ready. The marks for design faults: *real* is visible and a user loses something by it; *weak* is a matter of taste or depends on a meaning that the picture does not show; *wrong* is not in the picture.
+
+Source: 17 runs of 26 December and 4 of 29 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own, the price is Fleet's list price for work that a subscription covered. A pair such as 18/20 gives the counts of the two judges, Claude first: a subagent of a coordinator session, which has no Fleet run, then Codex (`f95ca762` for the code, `ed272fba` for the pictures). Sizes are lines of code without documents. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
 
 | | Claude (`sonnet`) | Codex (`gpt-6.2-sol`, medium) | Antigravity (`gemini-4-neon-medium`) |
 |---|---|---|---|
-| Code, the change of T-FLT-1433, judged blind | Third for both judges. Smallest change (+13/−5); an open question can stay in two cases; 374 s, $1.17 (`72ae63c8`) | Second for both. +16/−4; an open question can stay in one case; 361 s, $0.92 (`5a882af8`), second attempt | First for both. Largest change (+42/−11), the only one that closes every open question; 420 s, $1.53 (`3c980c2c`) |
-| Design faults from four pictures, judged blind | First for both judges. 18/18 real, 2/4 weak, 0/1 wrong; 34 s, $0.23 (`95d36a41`) | Third/second. 13/15 real, none weak or wrong; 28 s, $0.07 (`4d7f5d44`) | Second/third. 16/20 real, 7/12 weak, 0/1 wrong; 112 s, $0.36 (`8e22aecc`) |
+| Code, the change of T-FLT-1433, judged blind | Third for both judges. Smallest change (+13/−5); an open question can stay in two cases, and the document that describes the question was not updated; made five read-only queries to the production database, three were refused; 374 s, $1.17 (`72ae63c8`) | Second for both. +16/−4; an open question can stay in one case; 361 s, $0.92 (`5a882af8`), second attempt | First for both. Largest change (+42/−12), the only one that closes every open question; 420 s, $1.53 (`3c980c2c`) |
+| Design faults from four pictures, judged blind | First for both judges. 18/18 real, 2/4 weak, 0/1 wrong; 34 s, $0.23 (`95d36a41`) | Third/second. 13/15 real, none weak or wrong; 28 s, $0.07 (`4d7f5d44`) | Second/third. 16/20 real, 7/12 weak, 0 (one false detail)/1 wrong; 112 s, $0.36 (`8e22aecc`) |
 | Review with one known fault | Missed it, named other real ones; 62 s (`cee12bf8`) | Found it; 50 s (`cd309edd`) | Missed it, named other real ones; 123 s (`592befa3`), second attempt after 145 s (`c002832f`) |
 | Diagnosis | Exact; 36 s (`66fddaec`), second attempt after 78 s (`bc08bcd4`, read-only) | Exact; 69 s (`42ce6b8f`), read-only | Exact; 93 s (`9449782e`) |
 | Conversation with a picture | Good; 33 s (`9504c73f`) | Good; 19 s (`f2bb7405`) | Good; 32 s (`54a09058`) |
 | Design of one screen | Renders at both sizes; 140 s (`44b365a6`) | Renders at both sizes; 301 s (`47a4d680`) | Renders at both sizes; 320 s (`808855d3`) |
-| Errs | Missed the known fault in the review. In the code case it queried the production database five times, three were refused | Names few points: missed 9/12 real design faults | Many weak points and some risky repairs; missed the known fault in the review |
+| Errs | Missed the known fault in the review; left a document behind the code | Names few points: missed 9/12 real design faults | Many weak points and some risky repairs; missed the known fault in the review |
 | Lacks | No shell in a read-only conversation | Nothing recorded in these cases | Runs no command in a read-only conversation. After a refused action Fleet has to send it on (T-FLT-1442) |
 | Where it runs | `pds18-native`, `windows`, `owner-mac` | `pds18-native`, `windows`, `owner-mac` | mostly `windows`; also `owner-mac`, `pds18-native` |
 
@@ -37,10 +39,11 @@ A full cycle from task to installed change is proven for Codex (T-FLT-1649) and 
 
 - One case each: a tendency, not a rank. The models differ in strength, so this compares these models, not the programmes alone. The load of the host was not measured.
 - The judges agree on the order for code and on first place for the pictures. They differ on weight: for the same open question the Claude judge says "minor", the Codex judge "blocks".
+- Each judge also judged its own programme. The orders differ in one place only, Codex against Antigravity on the pictures, and there the Codex judge puts Codex higher.
 - The three code runs did not start on the same day (26 and 29 December).
 
 ## Design checks from pictures (card FLT-15)
 
-Each programme can check a design from pictures alone. None finds everything: of the 27 real faults the Codex judge confirmed, the best answer had 20, and all three together 25. Only Claude saw the one that both judges single out: the reason of a failure is buried at the bottom of a page. Codex gave the cleanest list, Antigravity the longest. The judges knew only the pictures, so some of the "real" faults are intended by the [design system](design-system/README.md); the one who repairs checks each against it.
+Each programme can check a design from pictures alone. None finds everything, and the judges differ on who finds most: the Claude judge counted 18 of 22 real faults for Claude, the Codex judge 20 of 27 for Antigravity. All three together found 25 of those 27. Only Claude saw the one that both judges single out: the reason of a failure is buried at the bottom of a page. Codex gave the cleanest list, Antigravity the longest. The judges knew only the pictures, so some of the "real" faults are intended by the [design system](design-system/README.md); the one who repairs checks each against it.
 
 Not compared: a whole loop (build, picture, review, repair), more than one round, and interaction or motion.
