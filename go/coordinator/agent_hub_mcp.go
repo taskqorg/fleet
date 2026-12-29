@@ -407,6 +407,7 @@ var hubSummaryReads = []struct{ name, focus string }{
 	{"delivery_status", "projectIds"},
 	{"daily_summary_view", ""},
 	{"schedule_view", "projectId"},
+	{"schedule_outside", "projectId"},
 	{"publishing_status", "projectId"},
 	{"search", "projectIds"},
 	{"thread_search", ""},

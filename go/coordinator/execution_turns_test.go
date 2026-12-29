@@ -4342,6 +4342,10 @@ func TestSQLRules(t *testing.T) {
 			}
 			// The schedule has the same bounds: a snooze of Fleet's own Problem shows to full access under fleet only, and
 			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody. Fleet's own daily jobs show as its own Problems do.
+			// What runs outside Fleet reads through the hub too, never a server's timers: those are not one project's.
+			if got, err := call("schedule_outside", ""); err != nil || strings.Contains(got, `"timer:`) || strings.Contains(got, `"server:`) {
+				t.Errorf("schedule_outside under %s for %s: %v %s", c.project, c.reader.Email, err, got)
+			}
 			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, `"job:daily-summary"`) != c.sees || strings.Contains(got, "No summary was sent yet.") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
