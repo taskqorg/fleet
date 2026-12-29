@@ -769,6 +769,7 @@
         "sessions": { "type": "array", "items": { "$ref": "#/$defs/HostInventorySession" } },
         "disk": { "$ref": "#/$defs/HostDisk" },
         "allocatedBytes": { "type": "integer", "minimum": 0 },
+        "allocationGap": { "$comment": "without allocatedBytes: the first root the census could not measure and why", "type": "string" },
         "footprint": { "$ref": "#/$defs/HostInventoryFootprint" },
         "budgetSwept": { "type": "boolean" },
         "diskSessionBytes": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },

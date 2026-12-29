@@ -2490,6 +2490,7 @@ type HostsDiskReply struct {
 	At             *int64                        `json:"at,omitempty"`
 	BudgetBytes    *int64                        `json:"budgetBytes,omitempty"`
 	Coverage       string                        `json:"coverage"`
+	CoverageDetail *string                       `json:"coverageDetail,omitempty"`
 	CoverageReason *HostDiskCoverageReason       `json:"coverageReason,omitempty"`
 	Host           *DiskFootprintBytes           `json:"host,omitempty"`
 	HostId         string                        `json:"hostId"`

@@ -165,6 +165,7 @@
       "hostId": {"type": "string"}, "at": {"type": "integer", "$comment": "Saved inventory time in Unix milliseconds"},
       "coverage": {"type": "string", "enum": ["unknown", "partial", "complete"]},
       "coverageReason": {"$ref": "#/$defs/HostDiskCoverageReason"},
+      "coverageDetail": {"type": "string", "$comment": "incomplete_census, full system access: the first root the host could not measure and why"},
       "budgetBytes": {"type": "integer", "minimum": 1},
       "allocatedBytes": {"type": "integer", "minimum": 0},
       "host": {"$ref": "#/$defs/DiskFootprintBytes"}, "shared": {"$ref": "#/$defs/DiskFootprintBytes"},
