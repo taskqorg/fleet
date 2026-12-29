@@ -6128,8 +6128,8 @@ func TestSQLRules(t *testing.T) {
 							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
 							}
-							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail {
-								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail || deref(accepted.AcceptedBy) != shown {
+								return fmt.Errorf("an outside agent's acceptance is shown as %q by %q", shown, deref(accepted.AcceptedBy))
 							}
 							if r.passed != "" {
 								return undo

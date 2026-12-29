@@ -219,6 +219,35 @@ func signedAs(q *Request, actor string, at float64) (*contract.Signature, error)
 	return e[0].Signature, err
 }
 
+// answererOf: the signature of who answered the question whose row names by; "" for nobody.
+func answererOf(q *Request, question, by string) (string, error) {
+	acts, err := outsideActs(q, nil, []string{question})
+	if err != nil {
+		return "", err
+	}
+	if name := deref(personOr(&by, acts, "question:"+question+" answered")); name != by {
+		return name, nil
+	}
+	s, err := signedAs(q, by, 0)
+	if err != nil || s == nil {
+		return "", err
+	}
+	return s.Text, nil
+}
+
+// accepterOf: who accepted the task, for a reply: the signature, or the address of a person who did it themselves. The
+// row keeps the login, which acts of an outside session share with its person; rights and counts read the row.
+func accepterOf(q *Request, task string, by *string, acts map[string]string) (*string, error) {
+	if name := personOr(by, acts, "task:"+task+" completed"); name != by {
+		return name, nil
+	}
+	s, err := signedAs(q, deref(by), 0)
+	if err != nil || s == nil || s.Work == "" { // only a person signs without a work part
+		return by, err
+	}
+	return &s.Text, nil
+}
+
 // signature: the one the session had at the time of the act (0: now). An act older than the session's first signature reads
 // the title of its time.
 func (s outsideSession) signature(q *Request, stated []db.SessionStatedRow, at float64) contract.Signature {

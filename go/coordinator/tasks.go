@@ -3576,8 +3576,14 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		return none, err
 	}
 	d.CreatedBy = personOr(d.CreatedBy, acts, "task:"+id+" created")
-	if e := d.AcceptanceEvidence; e != nil {
-		e.Actor = deref(personOr(&e.Actor, acts, "task:"+id+" completed"))
+	if d.AcceptedBy, err = accepterOf(q, id, t.AcceptedBy, acts); err != nil {
+		return none, err
+	}
+	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) {
+		if deref(e.AutomaticBy) == e.Actor {
+			e.AutomaticBy = d.AcceptedBy
+		}
+		e.Actor = deref(d.AcceptedBy)
 	}
 	told, err := q.db().TaskRemainderTold(q.ctx(), "task:"+id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -4281,7 +4287,7 @@ func init() {
 		}
 		var ofPeople []string
 		for _, t := range rs {
-			if strings.Contains(deref(t.Task.CreatedBy), "@") {
+			if strings.Contains(deref(t.Task.CreatedBy)+deref(t.Task.AcceptedBy), "@") {
 				ofPeople = append(ofPeople, t.Task.ID)
 			}
 		}
@@ -4293,6 +4299,9 @@ func init() {
 		for _, t := range rs {
 			item := taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions)
 			item.CreatedBy = personOr(item.CreatedBy, acts, "task:"+item.Id+" created")
+			if item.AcceptedBy, err = accepterOf(q, item.Id, item.AcceptedBy, acts); err != nil {
+				return contract.TaskListReply{}, err
+			}
 			tasks = append(tasks, item)
 		}
 		return contract.TaskListReply{Tasks: tasks}, nil
