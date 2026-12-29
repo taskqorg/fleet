@@ -7109,8 +7109,7 @@ func TestSQLRules(t *testing.T) {
 							t.Errorf("the second check %s: %v", r.name, err)
 						}
 					}
-					// Before any check, the look is the latest run. The check and the wake after a closed Problem go to the builder.
-					lifecycleSQL(t, e, "UPDATE execution SET tombstoned_at=now() WHERE id IN ($1,$2)", gap, seen)
+					// Without an admitted check, a look is the latest run. The check and the wake after a closed Problem go to the builder.
 					for _, wake := range []bool{false, true} {
 						undo := errors.New("undo")
 						if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -7120,22 +7119,25 @@ func TestSQLRules(t *testing.T) {
 									return err
 								}
 							}
+							if err := exec(q, looked("succeeded"), task, again); err != nil {
+								return err
+							}
 							row, err := taskLoad(q, task)
 							if err != nil {
 								return err
 							}
 							latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
-							if err != nil || latest.ID != look {
+							if err != nil || latest.ID != again {
 								return fmt.Errorf("the latest run is %q, want the look (%w)", latest.ID, err)
 							}
 							var said string
 							if wake {
 								said, _, err = deliverProblemWake(q, now, db.TaskWake{ID: "problem-task:invented-" + task + ":0:" + task,
-									SourceID: "invented-" + task, TaskID: &task, CreatedAt: now.Add(-15 * time.Minute)})
+									SourceID: "invented-" + task, TaskID: &task, CreatedAt: now.Add(-5 * time.Minute)})
 							} else {
 								var run *agentExecution
 								var proof db.TaskDeliveryResult
-								if run, err = executionMaybe(q, look); err == nil {
+								if run, err = executionMaybe(q, again); err == nil {
 									proof, err = q.db().TaskDeliveryProof(q.ctx(), task)
 								}
 								if err == nil {
@@ -7146,7 +7148,7 @@ func TestSQLRules(t *testing.T) {
 								return err
 							}
 							next, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
-							if err != nil || next.ID == look || deref(next.SessionID) != sid {
+							if err != nil || next.ID == again || next.ID == seen || deref(next.SessionID) != sid {
 								return fmt.Errorf("the work went on in %q as %q, want the builder's %q: %s (%w)", deref(next.SessionID), next.ID, sid, said, err)
 							}
 							return undo
@@ -7154,7 +7156,6 @@ func TestSQLRules(t *testing.T) {
 							t.Errorf("work after a look, wake %t: %v", wake, err)
 						}
 					}
-					lifecycleSQL(t, e, "UPDATE execution SET tombstoned_at=NULL WHERE id IN ($1,$2)", gap, seen)
 					if offer = request(); offer.HumanOnly || offer.ExecutionID != publisher {
 						t.Fatalf("the passed check left the task without its result: %+v", offer)
 					}
