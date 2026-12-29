@@ -60,6 +60,7 @@ type deliveredGap struct {
 	detail     string
 	kind       string
 	autoAccept bool
+	events     []watchedEvent
 }
 
 const (
@@ -255,7 +256,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: plan.detail,
+			gapDetail: plan.detail, events: plan.events,
 		}); err != nil {
 			return err
 		}
@@ -286,7 +287,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 					return err
 				}
 				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor),
-					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail}),
+					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail, Events: plan.events}),
 				}); err != nil {
 					return err
 				}

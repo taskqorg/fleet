@@ -5760,7 +5760,44 @@ func TestSQLRules(t *testing.T) {
 			if c.answer == "" {
 				continue
 			}
-			code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}, e.ownerHeaders())
+			answer := doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}
+			// The check saw no event: the gap closes nothing before the event is named, waits for a date, then has a rule.
+			if c.answer == complete {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", answer, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply["message"]), "nextLookAt") {
+					t.Errorf("%s: an unseen event closed without a word about it: %d %v", c.name, code, reply["message"])
+				}
+				look := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+				answer["notOccurred"] = []doc{{"event": "A disk runs full.", "nextLookAt": look}}
+				code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", answer, e.ownerHeaders())
+				back := func() (got string) {
+					t.Helper()
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+						t.Fatal(c.name, err)
+					}
+					// Fleet writes the snooze: one of a bot would end at the next pass (ProblemsIdle).
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT concat_ws(' ',t.state,p.state,p.phase,coalesce(p.wake_reason,'quiet'),p.note LIKE '%A disk runs full.%',
+						(SELECT a.actor FROM audit_log a WHERE a.target='problem:P-'||p.seq AND a.field IN ('phase','snoozedUntil') ORDER BY a.seq DESC LIMIT 1))
+						FROM task t,problem p WHERE t.id=$1 AND p.id=$2`, task, problem).Scan(&got); err != nil {
+						t.Fatal(c.name, err)
+					}
+					return got
+				}
+				if got := back(); code != 200 || got != "waiting open snoozed quiet t fleet" {
+					t.Errorf("%s: a wait for a date: %d %v, %s", c.name, code, reply["message"], got)
+				}
+				lifecycleSQL(t, e, "UPDATE problem SET snoozed_until=now() WHERE id=$1", problem)
+				if got := back(); got != "waiting open new snooze-expired t fleet" {
+					t.Errorf("%s: the date passed and nobody gets the task: %s", c.name, got)
+				}
+				answer["notOccurred"] = []doc{{"event": "A disk runs full.", "rule": diskCapacityRule}}
+			}
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", answer, e.ownerHeaders())
+			if c.answer == complete {
+				var watched string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(acceptance_evidence#>>'{events,0,rule}','') FROM task WHERE id=$1", task).Scan(&watched); err != nil || watched != diskCapacityRule {
+					t.Errorf("%s: the closed task watches %q, %v", c.name, watched, err)
+				}
+			}
 			var state, problemState string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem).Scan(&state, &problemState); err != nil {
 				t.Fatal(c.name, err)
@@ -7078,12 +7115,15 @@ func TestSQLRules(t *testing.T) {
 								if err := accept(""); !errors.As(err, &denied) || denied.Code != 409 || !strings.Contains(denied.Msg, "nextLookAt") {
 									return fmt.Errorf("an unchecked part closed without a word about events: %v", err)
 								}
-								events = []contract.TaskUnseenEvent{{Event: full, NextLookAt: ptr("2027-01-05T10:00:00Z")}}
+								events = []contract.TaskUnseenEvent{{Event: full, NextLookAt: ptr(time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339))}}
 								if err := accept(""); err != nil || accepted.AcceptedAt != nil {
 									return fmt.Errorf("an event without a rule closed the task: %v", err)
 								}
 								if waits, err := q.db().TaskLiveWaits(q.ctx(), []string{task}); err != nil || len(waits) != 1 || !strings.Contains(string(waits[0].Question), full) {
 									return fmt.Errorf("the open task does not say what it waits for: %v, %v", waits, err)
+								}
+								if p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task, "delivery")); err != nil || p.Phase != "snoozed" || p.SnoozedUntil == nil || !strings.Contains(p.Note, full) {
+									return fmt.Errorf("nothing brings the task back at the look: %+v, %v", p, err)
 								}
 								events = []contract.TaskUnseenEvent{{Event: full, Rule: ptr(diskCapacityRule)}}
 							}
