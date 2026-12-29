@@ -248,7 +248,7 @@ func routeCheckLine(c contract.ReadinessCheck) string {
 }
 
 func routeCheckCause(c contract.ReadinessCheck) string {
-	if strings.HasPrefix(deref(c.Reason), contract.CheckoutSetting) {
+	if contract.CheckoutSettingStep(deref(c.Reason)) != "" {
 		return "host-setting"
 	}
 	if deref(c.Reason) == "forge-actor-auth-unready" {

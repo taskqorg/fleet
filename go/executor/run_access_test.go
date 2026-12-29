@@ -506,6 +506,13 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.GitReadRefused+": ") {
 		t.Errorf("a readiness check of a refused read: %s", got)
 	}
+	refused.Checks = append(refused.Checks[:0], check("push", "main", "push-check-failed"), check("remote", "main", contract.CheckoutLayout+": Replace it"))
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.CheckoutLayout+": ") {
+		t.Errorf("a readiness check of a checkout that cannot be used: %s", got)
+	}
+	if err := remoteFailure("git fetch failed for origin/my-checkout-layout: no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+		t.Errorf("the name of a branch was taken for a cause: %v", err)
+	}
 }
 
 func installPathsAreDenied(t *testing.T) {
