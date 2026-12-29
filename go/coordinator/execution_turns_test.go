@@ -9554,6 +9554,18 @@ func TestSQLRules(t *testing.T) {
 				if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), starter, "pipeline_run", jsonBytes(doc{"projectId": project, "requestId": "hub-run-3", "methodId": "coding-task", "query": "Invented", "taskId": 7})); err == nil || !strings.Contains(err.Error(), "as text") {
 					t.Errorf("a run for a task named by a number: %v", err)
 				}
+				// A run costs money: its refusal advises no other project, as a read's does.
+				lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('hub-elsewhere','desiign','Invented','in_progress')")
+				for tool, advises := range map[string]bool{"pipeline_run": false, "task_get": true} {
+					body := doc{"projectId": project, "taskId": "hub-elsewhere"}
+					if !advises {
+						body["requestId"], body["methodId"], body["query"] = "hub-run-4", "coding-task", "Invented"
+					}
+					if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, starter.sessionID, tool, jsonBytes(body)); rpcErr != nil || !res.IsError || !strings.Contains(strings.ToLower(res.Content[0].Text), "found") || strings.Contains(res.Content[0].Text, "ask again") != advises {
+						t.Errorf("%s for a task of another project: %v %+v", tool, rpcErr, res.Content)
+					}
+				}
+				lifecycleSQL(t, e, "DELETE FROM task WHERE id='hub-elsewhere'")
 				lifecycleSQL(t, e, "UPDATE artifact SET required=true WHERE id='hub-picture'")
 				write(func(q *Request) error {
 					progress, err := q.db().TaskRecoveryProgress(q.ctx(), &task)
@@ -10644,10 +10656,6 @@ func TestSQLRules(t *testing.T) {
 				"task_get hubrow-desiign": "Not found" + elsewhere, "fplan_get hubrow-desiign": "Not found" + elsewhere,
 				"task_get " + code: "Not found" + elsewhere, "problem_get hubrow-elsewhere": "Not found", "problem_get hubrow-none": "Not found", "problem_get P-999999999": "Not found",
 			})
-			// A run costs money: its refusal advises no other project.
-			if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "ms_sought.signature", "pipeline_run", jsonBytes(doc{"projectId": project, "taskId": code, "requestId": "sought-run", "methodId": "coding-task", "query": "Invented"})); rpcErr != nil || !res.IsError || !strings.HasSuffix(res.Content[0].Text, "no task "+code+" was found") {
-				t.Errorf("a run for a task of another project: %v %+v", rpcErr, res.Content)
-			}
 			// The right to read a message is asked at each read: with a project taken from the person, or the message deleted, its
 			// entries are gone from the page and from the hub.
 			page := func() string {
