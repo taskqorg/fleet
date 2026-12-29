@@ -26,7 +26,6 @@
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/doc_recognize.py finish --from classify",
       "description": "normalises the first pass",
-      "host": "owner-mac",
       "id": "first",
       "kind": "script"
     },
@@ -52,7 +51,6 @@
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/doc_recognize.py finish --from extract --merge classify",
       "description": "merges both passes into output.json",
-      "host": "owner-mac",
       "id": "result",
       "kind": "script"
     }
