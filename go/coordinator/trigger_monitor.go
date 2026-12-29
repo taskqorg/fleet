@@ -343,6 +343,7 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 					return err
 				}
 				if failed != nil && failed.Text != "" {
+					failed.Data = map[string]int32{"scheduleRevision": t.Revision}
 					current = append(current, *failed)
 				} else if failed != nil {
 					running[failed.Cause] = true
@@ -354,7 +355,8 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 			}
 			if failed := deref(t.LastError); t.Op != "" && t.Enabled && failed != "" && !strings.HasPrefix(failed, triggerWaits) {
 				current = append(current, Problem{Cause: "problem:trigger:failed:" + t.ID, Rule: "failed", ProjectID: deref(t.ProjectID),
-					Text: t.Name + ". The last call of " + t.Op + " failed: " + failed, RefreshText: true})
+					Text: t.Name + ". The last call of " + t.Op + " failed: " + failed, RefreshText: true,
+					Data: map[string]int32{"scheduleRevision": t.Revision}})
 			}
 			switch state {
 			case "unknown":
@@ -367,6 +369,7 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 				current = append(current, Problem{
 					Cause: "problem:trigger:" + string(state) + ":" + t.ID, Rule: string(state),
 					ProjectID: deref(t.ProjectID), Text: name + ". " + evidence, RefreshText: true,
+					Data: map[string]int32{"scheduleRevision": t.Revision},
 				})
 			}
 		}

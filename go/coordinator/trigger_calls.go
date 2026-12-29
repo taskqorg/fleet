@@ -351,12 +351,13 @@ func triggerCall(ctx context.Context, a *App, id string, now time.Time, manual b
 			return nil // written on the entry; not one audit line per try
 		}
 		result := struct {
-			Op     string `json:"op"`
-			As     string `json:"as"`
-			Manual bool   `json:"manual,omitempty"`
-			Error  string `json:"error,omitempty"`
-			Reply  string `json:"reply,omitempty"`
-		}{Op: t.Op, As: firstString(saver, "fleet"), Manual: manual}
+			Op               string `json:"op"`
+			ScheduleRevision int32  `json:"scheduleRevision"`
+			As               string `json:"as"`
+			Manual           bool   `json:"manual,omitempty"`
+			Error            string `json:"error,omitempty"`
+			Reply            string `json:"reply,omitempty"`
+		}{Op: t.Op, ScheduleRevision: t.Revision, As: firstString(saver, "fleet"), Manual: manual}
 		if callErr != nil {
 			result.Error = callErr.Error()
 		} else if reply := string(jsonBytes(out)); len(reply) <= 2000 {

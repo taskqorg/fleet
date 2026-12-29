@@ -42,6 +42,8 @@ for the evidence and close each browser after the check.
 
 ### Consistency and zoom review
 
+Check [row and form behaviour](../../../docs/design-system/patterns/app-shell.md#row-and-form-behaviour) across every affected entry point. Include the [interaction review](../fdesign/SKILL.md#interaction-review) in Fleet preview and implementation comparisons.
+
 Apply [Owner Rules](../../../docs/design-system/owner-rules.md) to previews and implementation reviews, including small changes.
 
 1. Designer and reviewer apply [OR-49](../../../docs/design-system/owner-rules.md#rules) to each repeated block. The reviewer checks the closest screen and component, field and action mapping, matched-data measurements, exceptions and unchanged consumers against the retained evidence. For host resources verify CPU, RAM and disk all retain history, units, time alignment, severity and gaps.
