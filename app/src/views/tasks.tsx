@@ -654,7 +654,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               {pid => <EntityCode code={pid()} id={pid()} kind="project" />}
             </Show>
             <span class="grow" />
-            <Show when={conversation()}>{sid => <Button label="Open session" icon="messages-square" onClick={() => go(`/conversations/${encodeURIComponent(sid())}`)} />}</Show>
+            <Show when={conversation()}>{sid => <Button label="Open session" icon="messages-square" iconOnly={matchMedia('(max-width: 600px)').matches} onClick={() => go(`/conversations/${encodeURIComponent(sid())}`)} />}</Show>
             <Button label={pins.has(props.id) ? 'Unpin' : 'Pin'} icon={pins.has(props.id) ? 'pin-off' : 'pin'} iconOnly pressed={pins.has(props.id)} onClick={() => pins.toggle(props.id)} />
             <Show when={t()!.canControl === true && !tDoc.restored && !tDoc.error}><Show
               when={t()!.state === 'paused'}

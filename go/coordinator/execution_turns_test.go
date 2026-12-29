@@ -2683,6 +2683,9 @@ func TestSQLRules(t *testing.T) {
 			if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": "fplan"}, e.ownerHeaders()); code != 409 {
 				t.Errorf("a text became the gate: %d", code)
 			}
+			if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": strings.Repeat("x", 501)}, e.ownerHeaders()); code != map[int]int{200: 400, 409: 409}[c.code] {
+				t.Errorf("a text of 501 characters: %d", code)
+			}
 			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
 				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
 			}
@@ -4115,9 +4118,11 @@ func TestSQLRules(t *testing.T) {
 			if got != "paused" || runs != 1 || by != "anna on GitHub" || !strings.Contains(reason, repo+"#7: anna set it to draft at ") {
 				t.Errorf("a draft of a person: task %s by %q (%s), %d runs", got, by, reason, runs)
 			}
-			if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "holdReason": "Ends when anna is done"}, e.ownerHeaders()); code != 200 ||
-				reply["holdReason"] != reason+" Ends when anna is done" || reply["heldBy"] != "github:anna" && reply["heldBy"] != "gitlab:anna" {
-				t.Errorf("a text added to the stop: %d %v", code, reply)
+			for _, note := range []string{"Ends when ana is done", "Ends when anna is done"} { // the second corrects the first
+				if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "holdReason": note}, e.ownerHeaders()); code != 200 ||
+					reply["holdReason"] != reason+". Note: "+note || reply["heldBy"] != "github:anna" && reply["heldBy"] != "gitlab:anna" {
+					t.Errorf("a note on the stop: %d %v", code, reply)
+				}
 			}
 			ready := func() error {
 				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
