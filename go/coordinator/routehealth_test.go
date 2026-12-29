@@ -122,6 +122,33 @@ func TestRouteState(t *testing.T) {
 		}
 	})
 
+	t.Run("readiness repeat", func(t *testing.T) {
+		// Whether the other host can take the work is placement's answer: then no start waits.
+		for name, c := range map[string]struct {
+			hold         string
+			second, wait bool
+			want         bool
+		}{
+			"held, another host takes the work":              {hold: "no podman", want: false},
+			"held, placement excludes the other host":        {hold: "no podman", wait: true, want: true},
+			"held, the other host is paused or has no quota": {hold: "no podman", wait: true, want: true},
+			"free, a start waits for another cause":          {wait: true, want: false},
+			"a refusal waits for its second look":            {second: true, want: true},
+		} {
+			gate := readinessGate{ReadyAt: 1, Hosts: map[string]string{"a": c.hold, "b": ""}, Recheck: c.second}
+			if got := gate.recheckSoon("a", c.wait); got != c.want {
+				t.Errorf("%s: checked again soon %t, want %t", name, got, c.want)
+			}
+		}
+		for reason, unread := range map[string]bool{"unknown: rules" + contract.ForgeRepositoryVisible: true, "unknown: API read timed out": false} {
+			r := contract.Readiness{Checks: []contract.ReadinessCheck{{Check: "forge-merge", Status: contract.CheckStatusUnknown, Reason: &reason}}}
+			row := db.ProjectHostPreparationLatestRow{ExecutionState: db.ExecutionStateFailed, ReadinessData: jsonBytes(r)}
+			if r.HostPasses() != unread || readinessForgeUnknown(row) == unread {
+				t.Errorf("%s: host passes %t, repeated %t", reason, r.HostPasses(), readinessForgeUnknown(row))
+			}
+		}
+	})
+
 	t.Run("placement", func(t *testing.T) {
 		k := routeKey{host: "a", kind: "claude", project: "app"}
 		for _, c := range []struct {

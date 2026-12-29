@@ -48,7 +48,9 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 	case "answered":
 		err = q.db().QuestionAnswer(q.ctx(), db.QuestionAnswerParams{ID: id, Answer: ev.Answer, AnsweredBy: ev.AnsweredBy, AnsweredAt: ev.AnsweredAt, AnsweredNow: ev.AnsweredNow})
 	case "withdrawn":
-		err = q.db().QuestionWithdraw(q.ctx(), db.QuestionWithdrawParams{ID: id, Withdrawal: ev.Withdrawal})
+		err = signedMove(q, func() error {
+			return q.db().QuestionWithdraw(q.ctx(), db.QuestionWithdrawParams{ID: id, Withdrawal: ev.Withdrawal})
+		})
 	}
 	if err == nil { // an access card's answer moves its grant (access_grants.go)
 		err = accessQuestionEnded(q, id, ev)
@@ -138,7 +140,8 @@ func questionsWithdraw(q *Request, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	withdrawn, err := q.db().QuestionsWithdrawOpen(q.ctx(), ids)
+	var withdrawn []string
+	err := signedMove(q, func() (err error) { withdrawn, err = q.db().QuestionsWithdrawOpen(q.ctx(), ids); return })
 	if err != nil || len(withdrawn) == 0 {
 		return err
 	}
