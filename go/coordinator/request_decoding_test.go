@@ -178,6 +178,9 @@ func TestRequestDecoding(t *testing.T) {
 		noLongest := false // the store refuses the read of the longest runs, and that one alone
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch sql, _ := io.ReadAll(r.Body); {
+			case strings.Contains(string(sql), "'fleet.questions.read'"):
+				_, _ = io.WriteString(w, `{"Name":"projects_view","Calls":199,"P95":953}
+{"Name":"nav_counts","Calls":199,"P95":90}`)
 			case strings.Contains(string(sql), "AS Longest") && noLongest:
 				w.WriteHeader(400)
 			case strings.Contains(string(sql), "AS Longest"):
@@ -191,6 +194,13 @@ func TestRequestDecoding(t *testing.T) {
 		}))
 		defer up.Close()
 		spanStore = &obs.ClickHouse{URL: up.URL}
+		// Few calls open no Problem. An open one clears without calls or within budget, and stays while they are slow.
+		found, judged, err := inboxReadBudgetFindings(ctx)
+		for name, clean := range map[string]bool{"home_view": true, "nav_counts": true, "projects_view": false} {
+			if err != nil || len(found) != 0 || judged[inboxReadBudgetPrefix+name] != clean {
+				t.Errorf("read budget of %s with few calls: %v, %v, %v; want clean %v", name, found, judged, err, clean)
+			}
+		}
 		for _, c := range []struct {
 			pass    string
 			running bool

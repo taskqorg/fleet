@@ -1012,7 +1012,7 @@
 .chart-details .dv-focus{flex-wrap:wrap;white-space:normal}
 .chart-details .dv-focus>*{overflow:visible}
 .chart-details .dv-subject a{display:inline-flex;align-items:center;min-height:2rem;margin-inline-end:var(--space-2)}
-.chart-details .disclosure:has(> .dt-summary), .dt-report .disclosure { display: block; }
+.disclosure:has(> .dt-summary), .dt-report .disclosure { display: block; }
 .dt-summary, .dt-report .disclosure > summary {
   display: flex;
   flex-wrap: wrap;

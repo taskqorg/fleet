@@ -329,6 +329,8 @@ func footprintReply(q *Request, out contract.HostsDiskReply, inv *inventorySumma
 	if all {
 		if out.Coverage == "complete" {
 			out.AllocatedBytes = inv.AllocatedBytes
+		} else if inv.AllocatedBytes == nil && inv.AllocationGap != "" {
+			out.CoverageDetail = &inv.AllocationGap
 		}
 		out.Host = new(f.total())
 		out.Shared = new(f.Shared)

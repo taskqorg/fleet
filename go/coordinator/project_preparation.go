@@ -853,8 +853,8 @@ func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject
 }
 
 // retryUnknownForgeReadiness queues the placement readiness check again on each host where the last one ended only
-// because the forge could not be read, once its pause has passed. It looks in every dispatch pass
-// (FLEET_DISPATCH_FALLBACK_MS), keeps its state in the stored checks alone, so it survives a restart, and re-reads the
+// because the forge could not be read, once its pause has passed. The readiness pass calls it every minute, as
+// the shortest pause is five. It keeps its state in the stored checks alone, so it survives a restart, and re-reads the
 // latest check under the DISPATCH lock before it queues, so a host never has two open checks of one project.
 func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 	var projects []string

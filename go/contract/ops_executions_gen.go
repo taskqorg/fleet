@@ -50,6 +50,7 @@ type CiJob struct {
 	Hosted     bool     `json:"hosted"`
 	Id         int64    `json:"id"`
 	Name       string   `json:"name"`
+	RunAttempt *int64   `json:"runAttempt,omitempty"`
 	RunId      int64    `json:"runId"`
 	Runner     string   `json:"runner"`
 	RunnerName *string  `json:"runnerName"`
@@ -2489,6 +2490,7 @@ type HostsDiskReply struct {
 	At             *int64                        `json:"at,omitempty"`
 	BudgetBytes    *int64                        `json:"budgetBytes,omitempty"`
 	Coverage       string                        `json:"coverage"`
+	CoverageDetail *string                       `json:"coverageDetail,omitempty"`
 	CoverageReason *HostDiskCoverageReason       `json:"coverageReason,omitempty"`
 	Host           *DiskFootprintBytes           `json:"host,omitempty"`
 	HostId         string                        `json:"hostId"`

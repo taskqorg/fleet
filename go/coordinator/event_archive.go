@@ -135,7 +135,9 @@ func eventArchiveSummary(kind string, raw []byte) []byte {
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		every(ctx, "payload-storage", time.Second, func(ctx context.Context) error {
+		// Each run reads past the quota and usage rows of the last 72 hours, about 100,000. No reader waits for its
+		// result. 64 rows every 10 seconds are 23,040 an hour, about twice the busiest hours measured (2026-12-27: 11,800).
+		every(ctx, "payload-storage", 10*time.Second, func(ctx context.Context) error {
 			return payloadStoragePass(ctx, a)
 		})
 	})

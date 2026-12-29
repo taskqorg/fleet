@@ -32,6 +32,7 @@ import { LiveFeedSection } from './live-feed.tsx';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { ChartDetails } from '../../../packages/ui/src/controls/chart-details.tsx';
 import { LiveDeliveryDetails } from './live-delivery-details.tsx';
+import { LiveDeliveryTests } from './live-delivery-tests.tsx';
 import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
@@ -903,6 +904,7 @@ export function Live(props: { wall: boolean }) {
     const routes = routeUnknown() ? 'Routes unconfirmed' : routeFailures() ? `${routeFailures()} routes need attention` : '';
     return [ci && (ciUnconfirmed() ? ci : `CI · ${ci}`), routes].filter(Boolean).join(' · ') || 'CI & routes';
   };
+  const [testReportJob, setTestReportJob] = createSignal<number>();
   const failedCiMatrix = createMemo(() => {
     const jobs = ciOp.data?.failedJobs ?? [];
     const cols = [...new Set(jobs.map(j => j.name))].sort();
@@ -1331,7 +1333,7 @@ export function Live(props: { wall: boolean }) {
                       </div>
                       <Disclosure cls="unit" summary={<><LiveChevron /><span>Job details</span><span class="end" /></>}>
                         <div class="av-detail">
-                          <For each={ciOp.data?.failedJobs ?? []} keyed={j => j.id}>{job =>
+                          <For each={ciOp.data?.failedJobs ?? []} keyed={j => j.id}>{job => <>
                             <div class="av-line">
                               <span>{job().workflow} · {job().name} ({job().runner})</span>
                               <span class="mono">
@@ -1340,9 +1342,17 @@ export function Live(props: { wall: boolean }) {
                                   {' · '}
                                   <a href={job().url} target="_blank" rel="noopener noreferrer">Open job</a>
                                 </Show>
+                                <Show when={!props.wall && job().name === 'go-test' && job().runAttempt}>
+                                  {' '}
+                                  <Button kind="quiet" label="Test report" name={`Test report, run ${job().runId}, attempt ${job().runAttempt}`} expanded={testReportJob() === job().id}
+                                    onClick={() => setTestReportJob(open => open === job().id ? undefined : job().id)} />
+                                </Show>
                               </span>
                             </div>
-                          }</For>
+                            <Show when={testReportJob() === job().id && job().runAttempt}>{attempt =>
+                              <LiveDeliveryTests run={job().runId} attempt={attempt()} existingJobUrl={job().url} haveActions={false} opened />
+                            }</Show>
+                          </>}</For>
                         </div>
                       </Disclosure>
                     </Disclosure>
