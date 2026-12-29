@@ -2,6 +2,8 @@
 # git, with https://github.com served from the bare repository beside this folder. Only commands that talk to a remote
 # get the rewrite: the executor refuses to publish from a checkout whose configuration rewrites URLs.
 here=$(dirname "$0")
+# That repository is a folder, so a list of allowed protocols gets file too.
+[ -z "$GIT_ALLOW_PROTOCOL" ] || GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file"
 for a in "$@"; do
   case "$a" in
     push|fetch|ls-remote|clone)
