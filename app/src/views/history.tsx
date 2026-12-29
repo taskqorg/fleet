@@ -13,6 +13,7 @@ import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
+import { REFUSALS } from '../live-stall.ts';
 import { problemPath, problemTitle } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
@@ -60,6 +61,13 @@ export function failedReason(e: Entry): string {
 function stopReason(e: Entry): string {
   const why = e.kind === 'task' || e.kind === 'release' || e.kind === 'delivery' || e.kind === 'run' ? e.detail?.reason : undefined;
   return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
+}
+/** Why a run found no place, as its row says it: without the refusals of each host where the first sentence names what the
+ *  run waits for, a host that is full, busy or away. Any other first sentence can be about one host only (this work needs
+ *  Linux), while the run waits for another, so the row keeps the whole text. */
+function placementReason(e: Entry): string {
+  const whole = stopReason(e), first = whole.split(REFUSALS)[0];
+  return e.verb === 'not placed' && /cannot admit|overloaded|concurrency limit|busy|offline|is down for/.test(first) ? first : whole;
 }
 export const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
 
@@ -131,7 +139,7 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
     if (e.verb === 'placed' || e.verb === 'not placed') {
-      const why = stopReason(e), agent = [harnesses[harness ?? '']?.label ?? harness, agentLabel(typeof e.detail?.model === 'string' ? e.detail.model : undefined)].filter(Boolean).join(' ');
+      const why = placementReason(e), agent = [harnesses[harness ?? '']?.label ?? harness, agentLabel(typeof e.detail?.model === 'string' ? e.detail.model : undefined)].filter(Boolean).join(' ');
       return `${what} ${e.verb}${e.hostId ? ` on ${hostName(e.hostId)}` : ''}${agent && ` with ${agent}`}${why && `: ${why}`}`;
     }
     return `${e.title || (harness ? `${harness} run` : 'Run')} ${runVerb(e, hostName)}`;
@@ -190,7 +198,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} tip={placementReason(e) !== stopReason(e) ? stopReason(e) : undefined} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
         facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(e.title)} />} />
     </>;
   }}</For>;
