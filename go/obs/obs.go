@@ -341,7 +341,7 @@ func Valid(s *Span) bool {
 	s.Attrs = nil
 	hasDecision := validDecisionAttrs(in)
 	for k, v := range in {
-		if strings.HasPrefix(k, decisionPrefix) &&
+		if strings.HasPrefix(k, DecisionPrefix) &&
 			(!hasDecision || k != decisionVersionAttr && k != decisionOutcomeAttr && k != decisionReasonAttr) {
 			continue
 		}
