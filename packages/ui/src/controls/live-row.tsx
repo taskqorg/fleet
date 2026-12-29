@@ -23,9 +23,7 @@ export type LiveRowProps = (
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
   | { kind: 'route'; tone: Tone; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
-  | { kind: 'event'; layout?: 'sentence'; at: number; state: Life; text: string;
-      /** The whole text, where the sentence gives only its first part. */
-      tip?: string }
+  | { kind: 'event'; layout?: 'sentence'; at: number; state: Life; text: string }
   | { kind: 'event'; layout: 'work'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: JSX.Element }
 ) & {
   /** The dot and the right-hand fact in the danger tone. */
@@ -87,7 +85,7 @@ export function LiveRow(p: LiveRowProps) {
         {activity => <span class="lr-activity" data-tip={activity()}><Icon name={activity() === 'Busy' ? 'activity' : 'circle-check'} label={activity()} /></span>}
       </Show>
     </>;
-    return <><StateDot state={r.trouble ? 'failed' : r.state} bare row /><span class="lr-main lr-text" data-tip={r.tip}>{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
+    return <><StateDot state={r.trouble ? 'failed' : r.state} bare row /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
   return (
     <li class={['lrow', `t-${tone()}`, p.cls ?? ''].filter(Boolean)} data-kind={p.kind} data-group={p.group} data-tone={p.toneAttr} data-cause-sep={p.causeSep ? '' : undefined} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">

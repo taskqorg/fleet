@@ -13,7 +13,7 @@
 | Delivery | disclosure, state dot, pull request [entity code](entity-card.md) and title | visible stage and its age |
 | Runner | state dot, runner name | jobs running and minutes today, in mono |
 | Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |
-| Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title; where the words give only the first part of a reason, the tooltip has the whole (`tip`, [OR-20](../owner-rules.md)) | [work facts](work-facts.md): `×N` repeats and who acted, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
+| Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and who acted, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
 
 ### Work and event rows
 
