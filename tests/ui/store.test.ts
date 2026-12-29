@@ -146,7 +146,7 @@ test('feed IDs delivered while a snapshot is in flight are reconciled once after
       contents: "export { createPages } from './packages/ui/src/pages.ts'; export { createRoot, createSignal, flush } from 'solid-js';" } });
     const { createPages, createRoot, createSignal, flush } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'));
     const from = (newest: number) => { const rows = Array.from({ length: Math.min(50, newest) }, (_, i) => newest - i); return { rows, next: newest > 50 ? newest - 49 : null }; };
-    let hold: Promise<void> | undefined;
+    let hold: Promise<unknown> | undefined;
     await createRoot(async (dispose: () => void) => {
       const [first, setFirst] = createSignal(from(100));
       const pages = createPages({ first, fetch: async (c: number) => { await hold; return from(c - 1); }, key: String, range: (n: number) => [n, n] });
