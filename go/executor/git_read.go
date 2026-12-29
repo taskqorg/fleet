@@ -28,8 +28,6 @@ const (
 	// gitReadHelper answers Git from file descriptor 3, one line for each question, and tells descriptor 4 of a login that
 	// GitHub refused.
 	gitReadHelper = `!f() { case "$1" in get) read -r p <&3 && echo username=x-access-token && echo "password=$p" ;; erase) echo x >&4 ;; esac; }; f`
-	// gitTransportSettings: settings of a checkout that change how Git reaches the remote.
-	gitTransportSettings = `^(url\.|https?\.|core\.(gitproxy|alternaterefscommand|askpass)$|gc\.recentobjectshook$|remote\.(https://|ssh://|git@|.*\.proxy$))`
 )
 
 // gitReadToken is the kept token of one project and repository.
@@ -127,30 +125,12 @@ func askGitRead(request contract.GitReadRequest) (_ contract.GitReadReply, again
 	return contract.GitReadReply{}, false, fmt.Errorf("git-read-refused: HTTP %d %s", resp.StatusCode, reply.Message)
 }
 
-// useGitRead gives c, a Git process of the executor, the kept token, after a check of the transport settings of the
-// checkout; c does not start when there are any. It uses https only, no submodules and no other credential helper.
+// useGitRead gives c, a Git process of the executor, the kept token. It uses https only.
 func useGitRead(c *exec.Cmd, key string) {
 	unsetEnv(c, strings.TrimSuffix(gitReadMark, "="))
-	setEnvKV(c, "GIT_ALLOW_PROTOCOL=https", "GIT_CONFIG_COUNT=8", "GIT_CONFIG_KEY_3=credential.helper", "GIT_CONFIG_VALUE_3=",
-		"GIT_CONFIG_KEY_4=credential.https://github.com.helper", "GIT_CONFIG_VALUE_4="+gitReadHelper,
-		"GIT_CONFIG_KEY_5=url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_5=git@github.com:",
-		"GIT_CONFIG_KEY_6=url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_6=ssh://git@github.com/",
-		"GIT_CONFIG_KEY_7=fetch.recurseSubmodules", "GIT_CONFIG_VALUE_7=false")
-	var at []string // the repository c works in
-	for i, arg := range c.Args {
-		if arg == "-C" && i+1 < len(c.Args) {
-			at = append(at, arg, c.Args[i+1])
-		} else if strings.HasPrefix(arg, "--git-dir=") {
-			at = append(at, arg)
-		}
-	}
-	settings := hardenedGit(append(at, "config", "--name-only", "--get-regexp", gitTransportSettings)...).Cmd
-	settings.Dir = c.Dir
-	_, err := boundedOutput(settings, probeWait)
-	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 { // 1: none is set
-		c.Err = errors.New("checkout-transport-settings: remove the http, url and proxy settings from the checkout's Git configuration")
-		return
-	}
+	limitGit(c, "-c", "credential.https://github.com.helper="+gitReadHelper,
+		"-c", "url.https://github.com/.insteadOf=git@github.com:", "-c", "url.https://github.com/.insteadOf=ssh://git@github.com/")
+	setEnvKV(c, "GIT_ALLOW_PROTOCOL=https")
 	r, w, err := os.Pipe()
 	if err != nil {
 		c.Err = err
