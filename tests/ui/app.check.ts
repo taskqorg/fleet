@@ -177,6 +177,24 @@ try {
     await mine.reload();
     await checks(mine, true).waitFor();
     await checks(await liveOf(OWNER), true).waitFor();
+    // Live is pinned like any section, from a menu the rail never clips: the pin survives a reload and focus stays in the rail.
+    const live = (group: string) => mine.locator(`nav.rail .rail-g${group} [data-id="live"] a`);
+    const onLive = () => mine.waitForFunction(() => document.activeElement?.closest('nav.rail .rail-g:not(.pinned) [data-id="live"]'));
+    await live(':not(.pinned)').press('Shift+F10');
+    await mine.keyboard.press('Escape');
+    await onLive();
+    await live(':not(.pinned)').press('Shift+F10');
+    const pinSaved = mine.waitForResponse(r => r.url().endsWith('/person_settings_set') && r.ok());
+    await mine.getByRole('menuitem', { name: 'Pin', exact: true }).click();
+    await onLive();
+    await pinSaved;
+    await mine.reload();
+    await live('.pinned').waitFor();
+    await mine.getByRole('button', { name: 'Collapse navigation' }).click();
+    await live('.pinned').press('Shift+F10');
+    await mine.getByRole('menuitem', { name: 'Unpin', exact: true }).click();
+    await onLive();
+    assert.equal(await live('.pinned').count(), 0);
     const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
     const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
@@ -217,7 +235,7 @@ try {
     const failedRuns = page.getByRole('list', { name: 'Bot runs' }).getByRole('listitem');
     await failedRuns.first().waitFor();
     assert.equal(await failedRuns.count(), 1, 'a failed run older than the first page is found');
-    console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text and saved choices passed');
+    console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text, saved choices and the Live pin passed');
   } finally {
     await browser.close();
   }

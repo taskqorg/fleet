@@ -5,7 +5,7 @@ import { Input, Popover, PopoverContent, PopoverTrigger } from '@ui-sdk/solid';
 import { type IconName, type Family, type StateDef, type Tone, states, actions } from '../registry.ts';
 import { matchSearch, searchFields } from '../search.ts';
 import { isSubmitEnter } from '../keys.ts';
-import { Icon, Button, StateBadge, Ago, SearchBox, focusOnMount } from './primitives.tsx';
+import { Icon, Button, StateBadge, Ago, SearchBox, focusOnMount, popoverAttr, type PopoverElement } from './primitives.tsx';
 import { useReorder } from './reorder.tsx';
 
 /* ---------- Focus: one project multi-select for the whole app, with presets and ignore (OR-34, controls/focus-control.md) ---------- */
@@ -268,16 +268,25 @@ function NavCounter(p: { c: NavCount }) {
     </Show>
   );
 }
+/** An item's menu, in the top layer beside its row: the scrolling rail, expanded or collapsed, never clips it. */
+function RailMenu(p: { label: string; children: JSX.Element }) {
+  let el!: HTMLSpanElement;
+  onSettled(() => {
+    (el as unknown as PopoverElement).showPopover({ source: el.parentElement! });
+    el.querySelector('button')?.focus();
+  });
+  return <span ref={e => { el = e; }} {...popoverAttr('manual')} class="menu rail-menu item" role="menu" aria-label={p.label}>{p.children}</span>;
+}
+
 export function NavRail(p: {
   items: NavItem[]; current: string; onGo: (id: string) => void;
   /** The person's pinned ids in their order; onPins gets the whole new list (pin, unpin, reorder). */ pinned: string[]; onPins: (ids: string[]) => void;
-  /** A section that stays above the pinned group. */ first?: string;
   /** Collapsed to icons. */ mini?: boolean; /** Product link (app shell). */ head?: JSX.Element; /** The current user block, at the bottom. */ foot?: JSX.Element;
   /** The Pinned zone above the user block (RailPinned), when the person turned it on. */ zone?: JSX.Element;
   /** The person's Pinned-zone switch, offered in every item's context menu (nav-rail.md, Pinned). */ pinnedZone?: { on: boolean; set: (on: boolean) => void };
 }) {
   // Ids of sections that no longer exist are dropped here, so they never take a position and leave on the next save.
-  const pinned = createMemo(() => p.pinned.filter(id => id !== p.first && p.items.some(i => i.id === id)));
+  const pinned = createMemo(() => p.pinned.filter(id => p.items.some(i => i.id === id)));
   const [menu, setMenu] = createSignal<string | null>(null);
   let navRef: HTMLElement | undefined;
 
@@ -300,11 +309,11 @@ export function NavRail(p: {
     };
   });
 
-  // An unpinned item leaves the pinned group and loses its pin button: focus goes to the same item's link in its group.
-  const toggle = (id: string, inPinned = false) => {
-    const cur = pinned(), unpin = cur.includes(id);
-    p.onPins(unpin ? cur.filter(x => x !== id) : [...cur, id]);
-    if (inPinned || unpin) focusItem(id, false);
+  // A menu item or an unpinned copy goes away with the change: focus goes to the item's link in the list of all sections.
+  const toggle = (id: string) => {
+    const cur = pinned();
+    p.onPins(cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]);
+    focusItem(id, false);
   };
   // Pinned sections reorder by drag (reorder.tsx; owner 26 Nov: no Move up / Move down).
   let pinnedRef: HTMLUListElement | undefined;
@@ -324,7 +333,7 @@ export function NavRail(p: {
         data-id={id}
         class={['nav-i', { cur: id === p.current, pinned: isPinned() }]}
         {...(inPinned ? reorder.item(id) : {})}
-        onContextMenu={e => { if (id === p.first && !p.pinnedZone) return; e.preventDefault(); setMenu(menuKey()); }}
+        onContextMenu={e => { e.preventDefault(); setMenu(menuKey()); }}
       >
         <a
           href={`#/${id}`}
@@ -333,8 +342,8 @@ export function NavRail(p: {
           aria-description={inPinned ? 'Space to reorder' : undefined}
           onClick={e => { e.preventDefault(); p.onGo(id); }}
           onKeyDown={e => {
-            if (id !== p.first && e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(id, inPinned); }
-            else if ((id !== p.first || p.pinnedZone) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) { e.preventDefault(); setMenu(menuKey()); }
+            if (e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(id); }
+            else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); setMenu(menuKey()); }
           }}
         >
           <span data-tip={it().label} data-tip-narrow class="nav-ic"><Icon name={it().icon} /></span>
@@ -351,40 +360,35 @@ export function NavRail(p: {
             aria-pressed="true"
             aria-label={`Unpin ${it().label}`}
             data-tip="Unpin"
-            onClick={() => toggle(id, inPinned)}
+            onClick={() => toggle(id)}
           >
             <Icon name="pin" />
           </button>
         </Show>
         <Show when={menu() === menuKey()}>
-          <span class="menu rail-menu" role="menu" aria-label={it().label}>
-            <Show when={id !== p.first}>
-              <button type="button" role="menuitem" ref={focusOnMount} onClick={act(() => toggle(id, inPinned))}>
-                <Icon name={idx() < 0 ? 'pin' : 'pin-off'} />{idx() < 0 ? 'Pin' : 'Unpin'}
-              </button>
-            </Show>
+          <RailMenu label={it().label}>
+            <button type="button" role="menuitem" onClick={act(() => toggle(id))}>
+              <Icon name={idx() < 0 ? 'pin' : 'pin-off'} />{idx() < 0 ? 'Pin' : 'Unpin'}
+            </button>
             <Show when={p.pinnedZone} keyed>
               {b => (
-                <button type="button" role="menuitem" ref={id === p.first ? focusOnMount : undefined} onClick={act(() => b.set(!b.on))}>
+                <button type="button" role="menuitem" onClick={act(() => { b.set(!b.on); focusItem(id, inPinned); })}>
                   <Icon name={b.on ? 'pin-off' : 'pin'} />{b.on ? 'Hide pinned in navigation' : 'Show pinned in navigation'}
                 </button>
               )}
             </Show>
-          </span>
+          </RailMenu>
         </Show>
       </li>
     );
   };
 
-  const first = createMemo(() => p.items.find(i => i.id === p.first));
-  const sections = createMemo(() => p.items.filter(i => i.id !== p.first));
-  const groups = createMemo(() => [...new Set(sections().map(i => i.group))]);
+  const groups = createMemo(() => [...new Set(p.items.map(i => i.group))]);
   const pins = createMemo(() => reorder.order().map(id => p.items.find(i => i.id === id)).filter((x): x is NavItem => !!x));
 
   return (
     <nav class={['rail', { mini: !!p.mini }]} data-ui="nav-rail" aria-label="Sections" ref={el => { navRef = el; }}>
       <Show when={p.head} keyed>{h => <div class="rail-head">{h}</div>}</Show>
-      <Show when={first()}>{item => <ul class="rail-g" aria-label="Dashboard">{renderItem(item, false)}</ul>}</Show>
       <Show when={pins().length > 0}>
         <ul class="rail-g pinned" aria-label="Pinned" ref={el => { pinnedRef = el; }}>
           <For each={pins()} keyed={i => i.id}>{i => renderItem(i, true)}</For>
@@ -395,7 +399,7 @@ export function NavRail(p: {
         {g => (
           <ul class="rail-g" aria-label={g ?? 'All sections'}>
             <Show when={g}><li class="rail-h">{g}</li></Show>
-            <For each={sections().filter(i => i.group === g)} keyed={i => i.id}>{i => renderItem(i, false)}</For>
+            <For each={p.items.filter(i => i.group === g)} keyed={i => i.id}>{i => renderItem(i, false)}</For>
           </ul>
         )}
       </For>

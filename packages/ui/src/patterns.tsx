@@ -409,7 +409,6 @@ export function AppShell(p: {
         <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
         <NavRail
           items={p.nav}
-          first="live"
           pinned={pinned()}
           current={p.current}
           onGo={p.onGo}

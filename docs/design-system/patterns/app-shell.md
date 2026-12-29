@@ -5,7 +5,7 @@
 **Job.** Gives every page the same three columns (OR-24) under one shell header (OR-43), so the person always knows where they are, what they watch and where the attention is.
 
 **Composition, left to right.**
-* *Navigation:* the [navigation rail](../controls/nav-rail.md) of workspace sections (OR-46). Its product logo opens Live. Questions carries the in-focus open count. Live comes first, then the pinned sections; the current user block ends it. At phone width the bottom bar replaces it (below).
+* *Navigation:* the [navigation rail](../controls/nav-rail.md) of workspace sections (OR-46). Its product logo opens Live. Questions carries the in-focus open count. The pinned sections come first, then all the sections with Live at their head; the current user block ends it. At phone width the bottom bar replaces it (below).
 * *Shell header* (OR-43): one row over everything right of the navigation, described below.
 * *Control column,* `size-ctl` wide: the catalogue of the current section. See [list and detail](list-detail.md).
 * *Work area:* the opened item, or the whole page for a section with no catalogue (Live, History).

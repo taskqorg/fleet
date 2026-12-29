@@ -7,7 +7,7 @@
 **Anatomy.** A left column of width `size-rail`, from top to bottom:
 0. The head: the Fleet mark and name ([D23](../decisions.md#2026-11-11-d23-name-and-mark)) and the "N need you" chip. The collapse button, the search icon and the focus chip are not here: they sit in the shell header beside the rail (OR-42, OR-43, [app shell](../patterns/app-shell.md)).
 1. The pinned group, in the order the person set.
-2. The eight sections in their fixed order, with no group headings. Every other screen belongs to one of them and highlights it while open (OR-57): Tasks, Results and Delivery are Projects, Bots and the definitions are Library, Hosts, Runners, keys, Spend and People are System.
+2. The eight sections in their fixed order, Live first and History next, with no group headings. Live has no place of its own: it is pinned and unpinned like any section, and the logo opens it either way. Every other screen belongs to one of them and highlights it while open (OR-57): Tasks, Results and Delivery are Projects, Bots and the definitions are Library, Hosts, Runners, keys, Spend and People are System.
 3. When the person turns it on, the Pinned zone (**Pinned** below), at the bottom above the user block.
 4. At the bottom, the current user block ([board](../board/screens/shell.bl)): the update strip when a newer app is ready, then the avatar and name, then the version (**Version** below). A click (or right-click) on the person opens a short menu with Versions and Logout, the Cloudflare Access logout (OR-42). The avatar is the person's initial on the `selected` surface in `fg`: the same in every state, theme and width, with no dot or tone.
 
@@ -15,7 +15,7 @@ Each item has a registry icon (OR-3), a name, an optional counter (**Counters** 
 
 **Behaviour.**
 * No button appears on hover (OR-37, owner 2026-11-26: no exceptions). Pin and Unpin are in the item's menu (right-click, the context-menu key or Shift+F10) and on `p`. Pinning adds the item to the pinned group and keeps it in its own group, where its pin is always shown, pressed; a click on it unpins. Unpin from either place.
-* Right-click (or the context-menu key, Shift+F10) on any item opens a short menu: Pin or Unpin, and the Pinned zone's switch.
+* Right-click (or the context-menu key, Shift+F10) on any item opens a short menu: Pin or Unpin, and the Pinned zone's switch. The menu lies above the page, so the rail never clips it, expanded or collapsed. After Pin or Unpin focus goes to the item in the list of all sections; after Escape it returns to the item the menu opened on.
 * Drag a pinned item to reorder the pinned group; by keyboard, Space grabs it, the arrows move it, Space drops (the same `useReorder` as the **Pinned** zone below).
 * Pins and their order are a person setting (`pins` in `person_settings_get`/`person_settings_set`) and are restored on every device.
 * A section opens with its list as the person left it: sort, grouping, filters and search (`lastViews`, a person setting kept per section as its list path; the open item and checked rows are not kept, so a deleted item never traps the section). It is saved when the person leaves the section or the tab hides. Clicking the current section from an open item returns to that list. Spotlight's section jumps do the same.
