@@ -315,11 +315,11 @@ func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackPro
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if err := agentMayConnectYoutrack(q, saved, b); err != nil {
-		return err
-	}
 	if exists && r.AgentHandoff == nil {
 		b.AgentHandoff = saved.AgentHandoff // an omitted setting keeps the binding's value
+	}
+	if err := agentMayConnectYoutrack(q, saved, b); err != nil {
+		return err
 	}
 	*agentHandoff = b.AgentHandoff
 	changed := exists && (saved.Disconnected || !youtrackSameBinding(saved, b))

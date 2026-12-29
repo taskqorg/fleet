@@ -223,6 +223,7 @@ func TestWhatARunMayHold(t *testing.T) {
 			{"an agent connects first", "execution:invented", db.YoutrackBinding{}, bound, true},
 			{"an agent names another person", "execution:invented", bound, db.YoutrackBinding{ID: "b", ReviewerUserID: "1-1", ReviewerPerson: "other@example.invalid"}, true},
 			{"an agent names another reviewer", "execution:invented", bound, db.YoutrackBinding{ID: "b", ReviewerUserID: "1-2", ReviewerPerson: bound.ReviewerPerson}, true},
+			{"an agent turns the handoff on", "execution:invented", bound, db.YoutrackBinding{ID: "b", ReviewerUserID: "1-1", ReviewerPerson: bound.ReviewerPerson, AgentHandoff: true}, true},
 			{"a person connects first", "", db.YoutrackBinding{}, bound, false},
 		} {
 			if err := agentMayConnectYoutrack(&Request{agent: c.agent}, c.saved, c.next); (err != nil) != c.refused {

@@ -76,7 +76,7 @@ func byAgent(q *Request) bool { return q.agent != "" || q.hubFleet != nil }
 // the owner named. The holder, the pause, the thresholds and every other field stay with a person.
 var agentAccountFields = []string{"accountId", "plan", "monthlyFeeUsd"}
 
-// installationWide: open to agents, but they change the whole installation, so a bot bound to one project does not call them.
+// installationWide: open to agents, but they change the whole installation, so a general bot (generalBotProfiles) does not call them.
 var installationWide = []string{"account_update", "balance_set", "balance_undo", "connections_set_intake", "connections_set_limits"}
 
 // agentMayCall is asked at the one gate of every operation (authorizeOp).
@@ -91,12 +91,18 @@ func agentMayCall(q *Request, name string) error {
 }
 
 // agentMayConnectYoutrack: a binding gives its YouTrack reviewer the rights of a Fleet person ("the access of people", 2026-12-25).
-// A person makes the first connection and names both; an agent changes or reconnects it with the same two.
+// A person makes the first connection and names both; an agent changes or reconnects it with the same two,
+// and does not turn on agentHandoff, with which agents' own assignments start tasks.
 func agentMayConnectYoutrack(q *Request, saved, next db.YoutrackBinding) error {
-	if !byAgent(q) || saved.ID != "" && saved.ReviewerUserID == next.ReviewerUserID && saved.ReviewerPerson == next.ReviewerPerson {
+	switch {
+	case !byAgent(q):
 		return nil
+	case saved.ID == "" || saved.ReviewerUserID != next.ReviewerUserID || saved.ReviewerPerson != next.ReviewerPerson:
+		return closed("change the access of people: a person names the YouTrack reviewer and whose rights the tasks get")
+	case next.AgentHandoff && !saved.AgentHandoff:
+		return closed("widen its own rights: a person turns agentHandoff on")
 	}
-	return closed("change the access of people: a person names the YouTrack reviewer and whose rights the tasks get")
+	return nil
 }
 
 // withheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question of

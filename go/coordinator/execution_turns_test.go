@@ -4126,7 +4126,7 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s for a bot: %v, want open %v", name, err, open)
 			}
 			if err := agentMayCall(&Request{agent: asBot.agent, botHome: "desiign"}, name); slices.Contains(installationWide, name) && err == nil {
-				t.Errorf("%s is open to a bot of one project", name)
+				t.Errorf("%s is open to a general bot", name)
 			}
 		}
 		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "note": "More evidence"}), nil); err != nil {
