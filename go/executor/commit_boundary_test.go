@@ -353,11 +353,12 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 	top, dir := fixtureRepo(t), t.TempDir()
 	remote, ran, base := filepath.Join(dir, "remote"), filepath.Join(dir, "ran"), filepath.Join(top, ".git", "refs", "remotes", "origin", "main")
 	runGit(t, top, "clone", "-q", "--bare", top, remote)
+	runGit(t, remote, "config", "receive.autogc", "false") // its own maintenance would be in the trace below
 	head, command := runGit(t, top, "rev-parse", "HEAD"), "touch "+ran
 	real, err := exec.LookPath("git")
 	noErr(t, err)
 	for name, text := range map[string]string{"invented/id_ed25519": "invented", "known_hosts": "invented",
-		"bin/git": "#!/bin/sh\nGIT_TRACE='" + filepath.Join(dir, "trace") + "' exec '" + real + "' -c 'url." + remote + ".insteadOf=" + url + "' \"$@\"\n"} {
+		"bin/git": "#!/bin/sh\nexport GIT_TRACE='" + filepath.Join(dir, "trace") + "'\nexec '" + real + "' -c 'url." + remote + ".insteadOf=" + url + "' \"$@\"\n"} {
 		mustWriteCleanup(t, filepath.Join(dir, name), text)
 	}
 	noErr(t, os.Chmod(filepath.Join(dir, "bin", "git"), 0o700))
