@@ -27,9 +27,12 @@ var hubUnboundOps = []string{"project_list", "project_create"}
 // The person settings operations, narrowed on the hub to the owner's own GitHub login (hubGithubLogin).
 var hubLoginOps = []string{"person_settings_get", "person_settings_set"}
 
+// The people of this Fleet, narrowed on the hub to the owner's own agent and the projects the hub serves (hubPeople).
+const hubPeopleOp = "people_list"
+
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
-	"project_update", "project_readiness", "access_grant_ask",
+	"project_update", "project_readiness", "access_grant_ask", "access_grant_check",
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"task_delivery_check", "task_delivery_check_request",
 	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
@@ -44,7 +47,7 @@ var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId",
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
@@ -73,7 +76,8 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 	if person.Owner {
 		tools = append(tools, mcpserve.Tool{Name: "person_settings_get", Description: "Read the GitHub login in the owner's Fleet settings.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)},
 			mcpserve.Tool{Name: "person_settings_set", Description: "Set the GitHub login in the owner's Fleet settings; an empty text clears it. History names the owner by it.",
-				InputSchema: json.RawMessage(`{"type":"object","properties":{"githubLogin":{"type":"string"}},"required":["githubLogin"],"additionalProperties":false}`)})
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"githubLogin":{"type":"string"}},"required":["githubLogin"],"additionalProperties":false}`)},
+			mcpserve.Tool{Name: hubPeopleOp, Description: "People of this Fleet: name, email, roles and own project grants, only for projects that are open to outside agents.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
 	}
 	if len(projects) == 0 {
 		return tools
@@ -127,6 +131,10 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		description := op.Description
 		if name == "task_create" {
 			description += " Use task_release to start work."
+		}
+		if name == "access_grant_check" {
+			delete(props, "provision")
+			description = "Tests a ready grant again (grant: its id): read must work, write must fail for a read grant. It gives no right. The test runs in the background; read the result with access_grants."
 		}
 		if name == "question_ask" {
 			description = "Record an agreement round on the fplan anchor (projectId, taskId, fplanRound: true, requestId and text)."
@@ -201,6 +209,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	ctx = context.WithValue(ctx, actorKey{}, call.session())
 	if slices.Contains(hubLoginOps, name) {
 		return a.hubGithubLogin(ctx, r, call, name, body)
+	}
+	if name == hubPeopleOp {
+		return a.hubPeople(ctx, r, call, body)
 	}
 	project := body.text("projectId")
 	if slices.Contains(hubUnboundOps, name) {
@@ -280,6 +291,41 @@ func (a *App) hubGithubLogin(ctx context.Context, r *http.Request, call *hubFlee
 	}
 	settings, _ := out.(contract.PersonSettings)
 	return hubToolOutcome{result: map[string]string{"githubLogin": deref(settings.GithubLogin)}}, nil
+}
+
+// hubPeople: the owner's outside agent reads who is in this Fleet. The roster names every project, also those closed to
+// outside agents: their grants are left out, and the management view (manage) is refused.
+func (a *App) hubPeople(ctx context.Context, r *http.Request, call *hubFleetCall, body rawObject) (hubToolOutcome, error) {
+	if !call.auth.person.Owner || len(body) > 0 {
+		return hubToolOutcome{}, fail(403, "Only the owner's outside agent reads the people of this Fleet, without arguments")
+	}
+	full, err := a.runOp(&Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}, hubPeopleOp, jsonBytes(body), nil)
+	if err != nil {
+		return hubToolOutcome{}, err
+	}
+	var allowed []agentHubProject
+	err = a.store.Read(ctx, nil, func(q *Request) (err error) {
+		allowed, err = agentHubAllowedProjects(q, call.auth.person)
+		return err
+	})
+	out, _ := full.(contract.PeopleListReply)
+	for _, person := range out.People {
+		var grants []personGrant
+		_ = json.Unmarshal(person["grants"], &grants) // null for a person without grants
+		person["grants"] = jsonBytes(hubPeopleGrants(grants, allowed))
+	}
+	return hubToolOutcome{result: map[string]any{"people": out.People}}, err
+}
+
+// hubPeopleGrants: the grants of a person that name every project or one that the hub serves.
+func hubPeopleGrants(grants []personGrant, served []agentHubProject) []personGrant {
+	out := []personGrant{}
+	for _, g := range grants {
+		if g.Kind == "*" || g.Kind == "project" && (g.ID == "*" || slices.ContainsFunc(served, func(p agentHubProject) bool { return p.ID == g.ID })) {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // hubProjectList: project_list narrowed to the projects the hub serves, short enough for one reply, with the guides an
