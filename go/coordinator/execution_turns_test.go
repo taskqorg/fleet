@@ -9566,6 +9566,23 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 				lifecycleSQL(t, e, "DELETE FROM task WHERE id='hub-elsewhere'")
+				// A required file is progress of the task from a step of its own pipeline, whose runs have no task, and none from a hub run.
+				lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,task_id) VALUES ('own-step','pipeline_step','succeeded',$1,$2)", project, task)
+				for parent, want := range map[string]int{run.Id: 0, "own-step": 1} {
+					lifecycleSQL(t, e, "UPDATE execution SET parent_execution_id=$1 WHERE id='hub-picture'", parent)
+					lifecycleSQL(t, e, "UPDATE artifact SET required=true WHERE id='hub-picture'")
+					write(func(q *Request) error {
+						progress, err := q.db().TaskRecoveryProgress(q.ctx(), &task)
+						facts, err2 := q.db().TaskRunFacts(q.ctx(), task)
+						if len(progress) != want || len(facts) != want {
+							t.Errorf("a required file of a run under %s: %v %v, want %d of each", parent, progress, facts, want)
+						}
+						return errors.Join(err, err2)
+					})
+				}
+				lifecycleSQL(t, e, "UPDATE artifact SET required=false WHERE id='hub-picture'")
+				lifecycleSQL(t, e, "UPDATE execution SET parent_execution_id=NULL WHERE id='hub-picture'")
+				lifecycleSQL(t, e, "DELETE FROM execution WHERE id='own-step'")
 				lifecycleSQL(t, e, "DELETE FROM pipeline_work WHERE run_id=$1", run.Id)
 				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',ended_at=now() WHERE id=$1", run.Id)
 			}
