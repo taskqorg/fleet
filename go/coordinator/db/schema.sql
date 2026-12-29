@@ -820,7 +820,8 @@ CREATE TABLE execution_observation (
   "system_actor" text,
   "bot_id" text,
   "app_id" text,
-  "telemetry_wall_ms" bigint
+  "telemetry_wall_ms" bigint,
+  "review_task_id" text
 );
 CREATE TABLE execution_problem_payload (
   "execution_id" text NOT NULL,

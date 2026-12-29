@@ -1262,6 +1262,7 @@ type ExecutionObservation struct {
 	BotID             *string
 	AppID             *string
 	TelemetryWallMs   *int64
+	ReviewTaskID      *string
 }
 
 type ExecutionProblemPayload struct {
