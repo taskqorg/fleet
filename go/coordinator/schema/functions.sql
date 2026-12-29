@@ -2085,20 +2085,23 @@ WITH RECURSIVE
   JOIN session d ON d.task_id = st.id
  ),
  spawned_runs AS MATERIALIZED (
+  -- By key for each row, as del_seed: a plain join reads the whole execution table once per branch.
   SELECT st.id AS task_id, e.id
   FROM spawned_task_ids st
-  JOIN execution e ON e.task_id = st.id
+  CROSS JOIN LATERAL (SELECT id FROM execution WHERE task_id = st.id OFFSET 0) e
   UNION
   SELECT ss.task_id, e.id
   FROM spawned_sessions ss
-  JOIN execution e ON e.task_id IS NULL AND e.session_id = ss.session_id
+  CROSS JOIN LATERAL (SELECT id, task_id FROM execution WHERE session_id = ss.session_id OFFSET 0) e
+  WHERE e.task_id IS NULL
  ),
  spawned_execs AS (
   SELECT task_id, id AS exec_id FROM spawned_runs
   UNION
   SELECT sr.task_id, e.id AS exec_id
   FROM spawned_runs sr
-  JOIN execution e ON e.kind = 'tool_run' AND e.parent_execution_id = sr.id
+  CROSS JOIN LATERAL (SELECT id, kind FROM execution WHERE parent_execution_id = sr.id OFFSET 0) e
+  WHERE e.kind = 'tool_run'
  ),
  classified AS (
   SELECT 'spawned_task'::text AS scope, task_id AS scope_key, exec_id AS leaf_id FROM spawned_execs
