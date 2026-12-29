@@ -25,6 +25,14 @@ SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setti
  AND (xid, seq) > (CAST(@xid::text AS xid8), @seq::bigint)
  ORDER BY xid, seq LIMIT @lim::int;
 
+-- name: StreamChangesWatched :many
+-- The rows of StreamChangesAfter up to (to_xid, to_seq) that a trigger condition of these kinds can match: the others
+-- never wake, and reading them left a trigger hours behind the log. An execution row with an empty signal is not one.
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
+ WHERE (xid, seq) > (CAST(@xid::text AS xid8), @seq::bigint) AND (xid, seq) <= (CAST(@to_xid::text AS xid8), @to_seq::bigint)
+ AND kind = ANY(@kinds::text[]) AND (kind <> 'execution' OR execution_watch_signal IS DISTINCT FROM '')
+ ORDER BY xid, seq LIMIT @lim::int;
+
 -- name: StreamChangesHeld :one
 -- Committed change rows still wait behind a running transaction of this database.
 SELECT EXISTS(SELECT 1 FROM change WHERE xid >= (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x

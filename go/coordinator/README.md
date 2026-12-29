@@ -159,7 +159,7 @@ The three independent fixed-header reads use one ordered batch under the same pr
 
 ## Invariants
 
-- [`trigger_delivery.go`](trigger_delivery.go) records delivery-stage entries with the saved snapshot and matches the watched project, request URL and stage. Shadow triggers retain would-send evidence without changing live cursors or admitting turns.
+- [`trigger_delivery.go`](trigger_delivery.go) records delivery-stage entries with the saved snapshot and matches the watched project, request URL and stage. Shadow triggers retain would-send evidence, beside the signal feed's events of their project, without changing live cursors or admitting turns.
 
 - `agent_liveness.go` checks confirmed native agent turns that their hosts still report active. It uses saved native events, rechecks under the execution lock, and requests the existing host stop without cancelling queued work. Confirmed repeated bot launch failures use one Problem per bot. Change triggers and queued automatic wakes check the failed execution's bot ownership, while independent wakes keep their usual admission and successful native launch or Problem closure clears suppression.
 

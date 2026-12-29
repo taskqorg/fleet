@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -526,6 +527,7 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	conditionChanged := !slices.Equal(current.IfChanged, s.IfChanged) ||
 		!bytes.Equal(jsonBytes(deliveryWatchOf(current)), jsonBytes(s.DeliveryWatch))
 	shadow := s.Shadow != nil && *s.Shadow
+	activated := exists && current.Shadow && !shadow && s.Enabled
 	if !exists || current.Enabled != s.Enabled || current.Shadow != shadow || current.WhenKind != string(s.When) || ms(current.EveryMs) != ms(s.EveryMs) ||
 		current.DailyTime != deref(s.DailyTime) || current.DailyZone != deref(s.DailyZone) || conditionChanged {
 		effectiveSince, nextAt = now, nil
@@ -533,7 +535,8 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 			next := now.Add(time.Duration(*s.EveryMs) * time.Millisecond)
 			nextAt = &next
 		}
-		if !exists || (s.Enabled && !current.Enabled) || conditionChanged {
+		// A rule leaving shadow starts from here: what the shadow only observed, or did not reach, wakes nobody.
+		if !exists || (s.Enabled && !current.Enabled) || conditionChanged || activated {
 			if cursor, err = head(q.ctx(), q.tx); err != nil {
 				return none, err
 			}
@@ -566,6 +569,16 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		// Keep the last pre-history revision before its settings leave the live row.
 		if err := q.db().TriggerRevisionInsert(q.ctx(), db.TriggerRevisionInsertParams{
 			TriggerID: in.id, Revision: current.Revision, Settings: jsonBytes(triggerSettingsOf(current)),
+		}); err != nil {
+			return none, err
+		}
+	}
+	if activated {
+		// The position the live rule starts from, kept beside the shadow records it ends.
+		revision := int32(in.baseRevision + 1)
+		if err := q.db().TriggerLogShadow(q.ctx(), db.TriggerLogShadowParams{
+			TriggerID: in.id, RequestID: "live:" + fmt.Sprint(revision), ProjectID: in.target.projectID,
+			Cause: ptr(string(jsonBytes([]triggerShadowMatch{{Seq: cursor, Text: "live from this position"}}))), TriggerRevision: &revision, BotID: botID,
 		}); err != nil {
 			return none, err
 		}
@@ -1476,7 +1489,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 	var shadow []triggerShadowMatch
 	parts, seen := []threadPart{}, map[string]bool{}
 	for {
-		page, next, resync, _, err := since(q.ctx(), q.tx, cursor, 500)
+		page, next, resync, err := triggerPage(q.ctx(), q.tx, cursor, t.IfChanged, triggerPageRows)
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
@@ -1580,6 +1593,13 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		// again at its next pass for the rest.
 		break
 	}
+	if t.Shadow {
+		events, err := triggerShadowFeed(q, t, dir, watchProject, t.ChangeCursor, cursor, own, children, shadow)
+		if err != nil {
+			return nil, t.ChangeCursor, t.LimitsSignaled, err
+		}
+		shadow = append(shadow, events...)
+	}
 	if t.Shadow && len(shadow) > 0 {
 		if err := q.db().TriggerLogShadow(q.ctx(), db.TriggerLogShadowParams{
 			TriggerID: t.ID, RequestID: "shadow:" + fmt.Sprint(t.Revision) + ":" + fmt.Sprint(cursor), ProjectID: t.ProjectID,
@@ -1625,11 +1645,139 @@ func listsQuestions(b *botFull, t db.Trigger) bool {
 	return b != nil && b.Settings.Duty != nil && b.Settings.Duty.Problems != nil && t.Enabled && slices.Contains(t.IfChanged, "problem")
 }
 
+// triggerShadowMatch: with a text, a message the rule would send; with an episode, a work event of the signal feed,
+// whether or not the rule would wake on it.
 type triggerShadowMatch struct {
-	Seq    int64   `json:"seq,omitempty"`
-	At     *string `json:"at,omitempty"`
-	Thread string  `json:"thread,omitempty"`
-	Text   string  `json:"text"`
+	Seq         int64                      `json:"seq,omitempty"`
+	At          *string                    `json:"at,omitempty"`
+	Thread      string                     `json:"thread,omitempty"`
+	Text        string                     `json:"text,omitempty"`
+	Episode     string                     `json:"episode,omitempty"`
+	Channel     contract.SignalChannelName `json:"channel,omitempty"`
+	Consequence contract.SignalConsequence `json:"consequence,omitempty"`
+	Cause       string                     `json:"cause,omitempty"`
+	Woke        bool                       `json:"woke,omitempty"`
+	Own         bool                       `json:"own,omitempty"` // the target's own run, which never wakes it
+}
+
+const triggerPageRows = 500
+
+// triggerPage: since() for a trigger. It reads only the rows the condition can match, so a busy log does not outrun
+// the pass, and a page that reaches the end moves the cursor to the head, so a quiet rule's cursor is never pruned.
+func triggerPage(ctx context.Context, tx pgx.Tx, cursor int64, kinds []string, limit int) (out []change, next int64, resync bool, err error) {
+	d := db.New(tx)
+	if err = d.StreamActivityCopy(ctx); err != nil {
+		return nil, cursor, false, err
+	}
+	xid := "0"
+	if cursor > 0 {
+		if xid, err = d.StreamChangeXid(ctx, cursor); errors.Is(err, pgx.ErrNoRows) {
+			next, err = head(ctx, tx)
+			return nil, next, true, err
+		} else if err != nil {
+			return nil, cursor, false, err
+		}
+	}
+	to, err := head(ctx, tx)
+	if err != nil || to == 0 || to == cursor {
+		return nil, cursor, false, err
+	}
+	toXid, err := d.StreamChangeXid(ctx, to)
+	if err != nil {
+		return nil, cursor, false, err
+	}
+	// The horizon may read older than at the last pass; a cursor never goes back, or its changes would wake twice.
+	if cursor > 0 {
+		at, errAt := strconv.ParseUint(xid, 10, 64)
+		end, errEnd := strconv.ParseUint(toXid, 10, 64)
+		if err := errors.Join(errAt, errEnd); err != nil || end < at || end == at && to < cursor {
+			return nil, cursor, false, err
+		}
+	}
+	rows, err := d.StreamChangesWatched(ctx, db.StreamChangesWatchedParams{Xid: xid, Seq: cursor, ToXid: toXid, ToSeq: to,
+		Kinds: kinds, Lim: int32(limit)})
+	if err != nil {
+		return nil, cursor, false, err
+	}
+	for _, r := range rows {
+		out = append(out, changeOf(db.StreamChangesFirstRow(r)))
+	}
+	next = to
+	if len(out) == limit {
+		next = out[limit-1].Seq
+	}
+	return out, next, false, nil
+}
+
+// triggerShadowFeed: the signal feed's events between two positions of a shadow rule, in its project, marked with what
+// the rule would do. The comparison over a day then reads one record: what the feed showed and what would have woken.
+func triggerShadowFeed(q *Request, t db.Trigger, dir *Person, watchProject *string, from, to int64, own, children map[string]bool,
+	matched []triggerShadowMatch) ([]triggerShadowMatch, error) {
+	project := deref(t.ProjectID)
+	if from == to || !mayAccessProjectID(dir, project) || watchProject != nil && *watchProject != project {
+		return nil, nil
+	}
+	d, ctx := q.db(), q.ctx()
+	position := func(seq int64) (uint64, error) {
+		text, err := d.StreamChangeXid(ctx, seq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil // pruned; the resync entry says so
+		} else if err != nil {
+			return 0, err
+		}
+		return strconv.ParseUint(text, 10, 64)
+	}
+	fromXid, err := position(from)
+	if err != nil {
+		return nil, err
+	}
+	toXid, err := position(to)
+	if err != nil {
+		return nil, err
+	}
+	if from > 0 && fromXid == 0 {
+		return nil, nil
+	}
+	woke := map[int64]bool{}
+	for _, m := range matched {
+		woke[m.Seq] = true
+	}
+	var out []triggerShadowMatch
+	for {
+		rows, err := d.SignalEvents(ctx, db.SignalEventsParams{Xid: strconv.FormatUint(fromXid, 10), Seq: from, Lim: signalMaxLimit})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			xid, err := strconv.ParseUint(row.XidText, 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			if xid > toXid || xid == toXid && row.Seq > to {
+				return out, nil
+			}
+			fromXid, from = xid, row.Seq
+			if deref(row.ProjectID) != project || row.Kind == "execution" && deref(row.TaskID) == "" && deref(row.SessionID) != "" {
+				continue // another project, or a person's conversation
+			}
+			var o signalObserved
+			if len(row.WorkSnapshot) > 0 {
+				if err := json.Unmarshal(row.WorkSnapshot, &o); err != nil {
+					return nil, err
+				}
+			}
+			e := signalEvent(row.Kind, row.ID, row.WorkState, row.WorkObservation, deref(row.TaskID), project, o)
+			if e.Consequence == contract.SignalConsequenceProgress {
+				continue
+			}
+			out = append(out, triggerShadowMatch{Seq: row.Seq, At: formatTimeOpt(&row.At), Episode: e.Episode, Channel: e.Channel,
+				Consequence: e.Consequence, Cause: deref(e.Cause), Woke: woke[row.Seq],
+				Own: row.Kind == "execution" && (own["execution:"+row.ID] || row.SessionID != nil && children[*row.SessionID])})
+		}
+		if len(rows) < signalMaxLimit {
+			return out, nil
+		}
+	}
 }
 
 var errArchivedRecipient = errors.New("recipient conversation is archived")
