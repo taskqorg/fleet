@@ -321,6 +321,7 @@ func TestInstall(t *testing.T) {
 	t.Run("agent program", harnessMustRun)
 	t.Run("tool pin", badToolPinDoesNotHoldTheRelease)
 	t.Run("running worker", runningWorkerKeepsItsRelease)
+	t.Run("design capture", designCaptureKeepsItsTools)
 	t.Run("stopped coordinator", stoppedCoordinatorTakesAReleaseAndRollsBack)
 }
 
@@ -448,6 +449,39 @@ func writableOnCleanup(t *testing.T, dir string) {
 			return nil
 		})
 	})
+}
+
+// Risk: a tool update removes the tools of the installed design capture, and every capture is refused.
+func designCaptureKeepsItsTools(t *testing.T) {
+	f := newFixture(t)
+	f.u.captureDir = t.TempDir()
+	record := filepath.Join(f.u.captureDir, "current", "deploy", "design-verifier", "host-payload.json")
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	used, old := filepath.Join(f.root, "tools", "node", "used"), filepath.Join(f.root, "tools", "node", "old")
+	for _, c := range []struct {
+		record string
+		stays  bool
+	}{
+		{"", true}, // absent
+		{`{"pins":{`, true},
+		{`{"pins":{"node":"used","chromium":"c"}}`, true},
+		{`{"pins":{"node":"used","chromium":"c","playwright":"p"}}`, false},
+	} {
+		if err := errors.Join(os.MkdirAll(used, 0o755), os.MkdirAll(old, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		if c.record != "" {
+			if err := os.WriteFile(record, []byte(c.record), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.u.pruneHarnesses(f.p)
+		if !exists(used) || exists(old) != c.stays {
+			t.Errorf("record %q: the capture's tool is there: %t; another old tool is there: %t, want %t", c.record, exists(used), exists(old), c.stays)
+		}
+	}
 }
 
 func runningWorkerKeepsItsRelease(t *testing.T) {
