@@ -155,7 +155,7 @@ Repository questions require inspection of the selected repository. Task search 
 | `task_release` | `paused` + `held` | back to the state held from: `queued`, `waiting`, or `in_progress` after a stop on the forge |
 | `task_release` | `paused` + null | 409 "Paused by a person: resume it" |
 | UI resume (`task_update {action: resume}`) | `paused` + `held` | same as release |
-| `task_cancel` | any open state | `cancelled` (existing trigger) |
+| `task_cancel` (optional `reason`) | any open state | `cancelled` (existing trigger); `hold_reason` holds why |
 
 *   Why not a new state: `paused` already keeps the previous state, is skipped by `settleTask()`, and has every transition needed. A new state would touch `taskStates`, `openTask`, `taskTransitions`, the dispatch queries, sort order and every UI state map with no difference in behaviour.
 *   **Views.** `pause_reason` is returned as `pauseReason` by `taskListCols`, `taskGet` and `taskRecord`. `taskWhere()` accepts `held` as a state value: `held` becomes `t.state='paused' AND t.pause_reason='held'`, `paused` becomes `t.state='paused' AND t.pause_reason IS DISTINCT FROM 'held'`. State counts return `held` as its own key. `packages/view-url/view-url.ts` `TASK_STATES` gains `held`.

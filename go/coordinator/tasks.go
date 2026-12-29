@@ -465,6 +465,9 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			set.WaitReason = t.WaitReason
 		}
 	}
+	if trigger == "cancel" {
+		set.HoldReason = strPtr(reason) // History keeps it (fleet_activity)
+	}
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
 		if fromForge {
@@ -672,13 +675,19 @@ func taskStateAllowsWork(state db.TaskState, err error) error {
 
 var errProblemTaskIdle = fail(409, "No open Problem is linked to this task")
 
-func cancelTask(q *Request, id string) error {
-	return cancelTaskExpected(q, id, nil)
+func cancelTask(q *Request, id, reason string) error {
+	return cancelTaskExpected(q, id, reason, nil)
 }
 
 var errChangedStopScope = fail(409, "The task or its active runs changed. Refresh before stopping work.")
 
-func cancelTaskExpected(q *Request, id string, expectedPausedRuns *int64) error {
+func cancelTaskExpected(q *Request, id, reason string, expectedPausedRuns *int64) error {
+	if reason = strings.TrimSpace(reason); reason == holdReasonFplan {
+		return fail(400, "fplan is a hold: use task_hold")
+	}
+	if err := taskTextLimit("holdReason", reason); err != nil {
+		return err
+	}
 	// Dispatch uses the same fence before claims and promotions. Admitted turns
 	// hold the task row until they commit, so the sweep includes them.
 	if err := acquireTxLock(q, DISPATCH); err != nil {
@@ -700,7 +709,7 @@ func cancelTaskExpected(q *Request, id string, expectedPausedRuns *int64) error 
 			return errChangedStopScope
 		}
 	}
-	if _, err := taskTransition(q, id, "cancel", ""); err != nil {
+	if _, err := taskTransition(q, id, "cancel", reason); err != nil {
 		return err
 	}
 	// The scoped transition above checked the operator's authority. The
@@ -3182,7 +3191,7 @@ func retireProblemTaskID(q *Request, id, reason string) error {
 	if err := refreshProblemTaskBrief(q, code); err != nil {
 		return err
 	}
-	if err := cancelTask(q, id); err != nil {
+	if err := cancelTask(q, id, reason); err != nil {
 		return err
 	}
 	return audit(q, "task:"+id, "cancel_reason", nil, reason, auditExtra{ProjectID: t.ProjectID})
@@ -4030,7 +4039,7 @@ func init() {
 				return none, fail(400, "Unknown task action")
 			}
 			if trig == "cancel" {
-				if err := cancelTaskExpected(q, id, r.ExpectedPausedRuns); err != nil {
+				if err := cancelTaskExpected(q, id, deref(r.Reason), r.ExpectedPausedRuns); err != nil {
 					return none, err
 				}
 			} else if _, err := taskTransition(q, id, trig, deref(r.HoldReason)); err != nil {
@@ -4053,7 +4062,7 @@ func init() {
 				return none, err
 			}
 		}
-		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.Reason != nil {
+		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.Reason != nil && deref(r.Action) != "cancel" {
 			if err := resolveTaskDependency(q, t, deref(r.WaiveDependencyId), deref(r.ReplaceDependencyId), deref(r.Reason)); err != nil {
 				return none, err
 			}
@@ -4192,7 +4201,7 @@ func init() {
 				}
 			}
 			if x.trig == "cancel" {
-				if err := cancelTask(q, r.TaskId); err != nil {
+				if err := cancelTask(q, r.TaskId, deref(r.Reason)); err != nil {
 					return contract.TaskDetail{}, err
 				}
 			} else if to, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
