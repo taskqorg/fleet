@@ -5,7 +5,7 @@ import type { JSX } from '@solidjs/web';
 import { closeWork, hasWorkOrigin, useLocation, useTalkContext } from '../router.ts';
 import { closeStallTask } from '../stall-recovery.tsx';
 import {
-  ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
+  ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, CopyButton, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, TaskRepositoryFact, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
@@ -574,7 +574,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
         <Show when={task().liveCheckAttestations?.length}>
           <DetailSection title="Live checks made outside Fleet">
             <For each={task().liveCheckAttestations}>{a =>
-              <p>{`${a.recordedBy}: ${a.outcome}${a.complete ? '' : ' (incomplete)'}, ${a.counted ? 'counted as proof' : 'not counted'}. Checked ${a.checkedAt ?? 'at an unknown time'} on ${a.installedVersion}: ${a.observed}`}</p>
+              <p><CopyButton label={`Copy record id: ${a.id}`} value={a.id} iconOnly /> {`${a.recordedBy}: ${a.outcome}${a.complete ? '' : ' (incomplete)'}, ${a.counted ? 'counted as proof' : 'not counted'}. Checked ${a.checkedAt ?? 'at an unknown time'} on ${a.installedVersion}: ${a.observed}`}</p>
             }</For>
           </DetailSection>
         </Show>

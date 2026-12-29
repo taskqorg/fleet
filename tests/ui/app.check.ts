@@ -215,6 +215,16 @@ try {
     const reader = await (await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': 'reader@trial.test' } })).newPage();
     await reader.goto(url);
     await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
+    // Every live check made outside Fleet offers the record id that the acceptance record names, each its own.
+    seed.sql(`INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by)
+      SELECT 'fixture-record-'||n,'fixture-installed','fleet','affirmative',true,'Seen.','v1.2.3',now(),${lit(OWNER)} FROM generate_series(1,2) n`);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(`${origin}/tasks/fixture-installed`);
+    for (const id of ['fixture-record-1', 'fixture-record-2']) {
+      await page.getByRole('button', { name: `Copy record id: ${id}`, exact: true }).click();
+      await page.getByRole('status').filter({ hasText: `record id: ${id} copied` }).waitFor({ state: 'attached' });
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), id, 'a live check copies its own record id');
+    }
     // A bot whose one failed run is older than the 50 runs its page loads first, with newer shadow wakes, which are no problem.
     seed.sql(`INSERT INTO bot(id,project_id,director,revision) VALUES('fixture-bot','fleet',${lit(OWNER)},1);
       INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES('fixture-bot',1,'Fixture bot','Watch the fixture','coding-worker','','');

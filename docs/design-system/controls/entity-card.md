@@ -89,7 +89,7 @@ Not covered, by decision:
 * The author avatar of the GitHub card: Fleet does not keep pull request authors in the delivery pass; the Delivery detail shows the author from history.
 * Pull request checks beyond the stage: the stage already says PR checks, Checks failed, Queue checks or Queue failed; a check list would need a GitHub read per card.
 * Needs-you and problem rows: their text names hosts and harnesses as words, not codes; they open their item already.
-* Price ids (Resources) and other ids that name no entity: a `CopyButton`.
+* Price ids (Resources), the record id of a live check made outside Fleet (task detail) and other ids that name no entity: a `CopyButton`.
 
 **Keyboard.** Tab reaches the reference; Enter or Space opens the card pinned and moves focus to Open; Tab moves through the actions; Escape, Tab past the last action, Shift+Tab before the first and Open close it and return focus to the reference. A pointer open (peek or click) leaves focus where it was.
 
