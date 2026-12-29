@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"fleet/contract"
@@ -134,6 +135,18 @@ type hubFleetCall struct {
 	started   time.Time
 }
 
+const outsideSessionPrefix = "agent-connection:"
+
+// session names the outside session of a call: its connection and the number Fleet issued to it, without the signature.
+// It is recorded beside the person and decides no right: actor(q) stays the person, whom authority checks compare.
+func (c *hubFleetCall) session() string {
+	name := outsideSessionPrefix + c.auth.connID
+	if number, _, _ := strings.Cut(c.sessionID, "."); number != "" {
+		name += "/" + number
+	}
+	return name
+}
+
 // The browser handler receives its ordinary input. The separate project binding
 // also restricts id-based lookups and applies the hub's project opt-out.
 func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hubFleetCall, name string, args json.RawMessage) (hubToolOutcome, error) {
@@ -147,6 +160,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	if name == "question_ask" && string(body["fplanRound"]) != "true" {
 		return hubToolOutcome{}, fail(400, "Outside agents use question_ask for agreement rounds")
 	}
+	ctx = context.WithValue(ctx, actorKey{}, call.session())
 	project := body.text("projectId")
 	if slices.Contains(hubUnboundOps, name) {
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}

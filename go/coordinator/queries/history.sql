@@ -54,3 +54,6 @@ WHERE a.seq = ANY(@seqs::bigint[])
           WHEN 'host_job' THEN 'Host job'
           ELSE coalesce(a.detail->>'harness', e.harness, 'Agent') || ' run'
        END);
+
+-- name: HistoryOutsideSessions :many
+SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY(@ids::text[]);

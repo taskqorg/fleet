@@ -117,6 +117,36 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 	return title, err
 }
 
+const historyOutsideSessions = `-- name: HistoryOutsideSessions :many
+SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY($1::text[])
+`
+
+type HistoryOutsideSessionsRow struct {
+	ID          string
+	PersonEmail string
+	ClientClaim string
+}
+
+func (q *Queries) HistoryOutsideSessions(ctx context.Context, ids []string) ([]HistoryOutsideSessionsRow, error) {
+	rows, err := q.db.Query(ctx, historyOutsideSessions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryOutsideSessionsRow
+	for rows.Next() {
+		var i HistoryOutsideSessionsRow
+		if err := rows.Scan(&i.ID, &i.PersonEmail, &i.ClientClaim); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyRunTitles = `-- name: HistoryRunTitles :many
 SELECT a.seq, left(CASE
   WHEN a.experiment_id IS NOT NULL THEN coalesce(coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial', 'Trial')
