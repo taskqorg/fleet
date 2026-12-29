@@ -891,7 +891,7 @@ export function Live(props: { wall: boolean }) {
   const ciIssues = () => ciUnknown() || !!offlineCI() || !!waitingCI() ||
     !!ciOp.data?.problems.length || !!failedCI() || !!ciOp.data?.runsUncounted;
   const checksLabel = () => {
-    if (checksOpen()) return 'CI & routes';
+    if (checksOpen()) return 'CI & where agents can work';
     const problems = ciOp.data?.problems.length ?? 0;
     const ci = ciUnconfirmed() ? 'CI unconfirmed' : [
       failedCI() ? `${failedCI()} failed` : '',
@@ -902,7 +902,7 @@ export function Live(props: { wall: boolean }) {
       ciUnknown() ? 'runners unconfirmed' : '',
     ].filter(Boolean).join(' · ');
     const routes = routeUnknown() ? 'Routes unconfirmed' : routeFailures() ? `${routeFailures()} routes need attention` : '';
-    return [ci && (ciUnconfirmed() ? ci : `CI · ${ci}`), routes].filter(Boolean).join(' · ') || 'CI & routes';
+    return [ci && (ciUnconfirmed() ? ci : `CI · ${ci}`), routes].filter(Boolean).join(' · ') || 'CI & where agents can work';
   };
   const [testReportJob, setTestReportJob] = createSignal<number>();
   const failedCiMatrix = createMemo(() => {
@@ -1374,7 +1374,7 @@ export function Live(props: { wall: boolean }) {
                       <For each={ciOp.data?.problems ?? []}>{issue => <p>{issue}</p>}</For>
                     </div>
                   </Disclosure>
-                  <Disclosure cls="unit" summary={<><LiveChevron /><span>Agent routes</span><span class="end">{routeSummaryShort()}</span></>}>
+                  <Disclosure cls="unit" summary={<><LiveChevron /><span>Where agents can work</span><span class="end">{routeSummaryShort()}</span></>}>
                     <div class="av-detail">
                       <Show when={routesOp.error}><ErrorBanner text="Route health could not be confirmed." onRetry={props.wall ? undefined : routesOp.reload} /></Show>
                       <Show when={routes().length}>

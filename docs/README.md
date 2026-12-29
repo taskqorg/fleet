@@ -52,6 +52,7 @@
 | Code mode | [designs/fleet-code-mode.md](designs/fleet-code-mode.md) | The `code` and `poll` executor MCP tools: JavaScript with Fleet tools and connections as functions, for every harness; profile `codeMode`. | none |
 | Orchestration | [orchestration.md](orchestration.md) | Coordination semantics over executions. | none |
 | Allocation and balancing | [work-allocation.md](work-allocation.md) | Where and on what new work runs: hosts, subscriptions, model classes; intake, project pins, preferences, `balance_*` operations, the System Balancing screen. | none |
+| Agent programmes compared | [agent-programmes.md](agent-programmes.md) | How to compare Claude, Codex and Antigravity on one real task, and a card for each. | none |
 | Balancing screen | [design-system/pages/balancing.md](design-system/pages/balancing.md) | Ordinary coding order and allocation controls. | none |
 | Configuration | [configuration.md](configuration.md) | Where settings live and resolve: project settings and defaults, project setup and readiness, capabilities and pipelines, host settings. | none |
 | Deployment | [deployment.md](deployment.md) | Physical responsibility boundaries and hosts. | none |

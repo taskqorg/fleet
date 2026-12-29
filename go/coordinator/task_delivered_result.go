@@ -20,6 +20,8 @@ type deliveredTaskResult struct {
 	Summary     string    `json:"summary"`
 	At          time.Time `json:"at"`
 	PausedProof string    `json:"pausedProof,omitempty"` // marks a historical offer
+	Departure   string    `json:"departure,omitempty"`   // from the approved design, as an agent reported it: a person decides
+	DepartureOf string    `json:"departureOf,omitempty"` // the installed change it was seen on
 }
 
 var errResumeBeforeAcceptance = fail(409, "The task is paused. Resume first.")
@@ -54,6 +56,7 @@ type acceptanceBasis struct {
 	resultID    string
 	gap         bool // the close records a verification gap
 	gapDetail   string
+	reviewed    []string // the design, conditions and findings of an agent's acceptance
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -76,6 +79,7 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 	if b.policy != "" {
 		out.Checked = append(out.Checked, "policy "+b.policy)
 	}
+	out.Checked = append(out.Checked, b.reviewed...)
 	if len(out.Checked) == 0 {
 		out.Checked = append(out.Checked, "nothing")
 	}
@@ -173,6 +177,83 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 	return judge, err
 }
 
+type visualReviewSubject struct {
+	design     db.Question // no ID: a person decides
+	conditions string
+	change     string // the installed change that a departure belongs to
+	checked    bool   // the task's live check passed on this installation
+}
+
+func (s visualReviewSubject) name() string { return firstString(deref(s.design.Code), s.design.ID) }
+
+func installedChangeRef(pr deliveryMergedPR) string { return pr.URL + "@" + pr.MergeSHA }
+
+// visualReviewOf: the approved design that an independent agent compares the installed result with, and the project's
+// conditions (integration.visualAcceptance, visualConditions). A person decides without such a design, when an execution
+// chose it, after a reported departure or a failed check, and when the project or the task asks for a person.
+func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visualReviewSubject, _ error) {
+	view := acceptancePolicyView(t)
+	if view.err != nil || !view.visual || view.human || offer.Departure != "" || offer.FailedCheckExecutionID != "" {
+		return none, nil
+	}
+	project := deliveryPolicyForProject(q, deref(t.ProjectID))
+	if project.visualByPerson {
+		return none, nil
+	}
+	_, pr, installed, err := retainedTaskInstallation(q, t, nil)
+	if err != nil || !installed {
+		return none, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
+	if err != nil {
+		return none, nil
+	}
+	verdict, err := installedCheckVerdict(q, t, pr, at)
+	if err != nil || verdict == "not_yet_proven" {
+		return none, err
+	}
+	design, err := designSelection(q, t)
+	if err != nil || !hasDesignSelection(design) || strings.HasPrefix(deref(design.AnsweredBy), "execution:") {
+		return none, err
+	}
+	if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
+		return none, err
+	}
+	return visualReviewSubject{design: design, conditions: project.visualConditions, change: installedChangeRef(pr), checked: verdict == "proven"}, nil
+}
+
+// checkVisualReview answers what an agent's acceptance of a visual result records: the design, the conditions it was made
+// under, what the agent checked and what nobody did (task-lifecycle.md, visual acceptance).
+func checkVisualReview(q *Request, t db.Task, offer deliveredTaskResult, r *contract.TaskVisualReview) (s visualReviewSubject, out []string, err error) {
+	gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
+	if err != nil {
+		return s, nil, err
+	}
+	if s, err = visualReviewOf(q, t, offer); err != nil || s.design.ID == "" && r == nil && !gap {
+		return s, nil, err
+	}
+	if s.design.ID == "" {
+		return s, nil, fail(403, "A person must decide this visual result: the project or the task asks for one, or it has no approved design or a failed check.")
+	}
+	if (gap || r != nil) && !mayEditProject(q) {
+		return s, nil, fail(403, "An independent project operator must review the visual result.")
+	}
+	if r == nil && gap || r != nil && (strings.TrimSpace(r.Checked) == "" || gap && strings.TrimSpace(r.NotChecked) == "") {
+		return s, nil, fail(409, "The evidence is incomplete. Give visualReview: what you checked against "+s.name()+" and what was not checked.")
+	}
+	out = []string{"approved design " + s.name() + ", chosen by " + deref(s.design.AnsweredBy), "conditions: " + s.conditions}
+	if r != nil {
+		out = append(out, "checked: "+r.Checked)
+		if r.NotChecked != "" {
+			out = append(out, "not checked: "+r.NotChecked)
+		}
+	}
+	if !s.checked {
+		out = append(out, "live check: not checked")
+	}
+	return s, out, nil
+}
+
 // deliveredDecision names who decides the offered result and what they check first. It grants nothing:
 // task_accept and task_reopen check the actor and the evidence again.
 func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts) *contract.TaskNextAction {
@@ -180,11 +261,17 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 	if !ok {
 		return nil
 	}
-	person := offer.HumanOnly || taskRequiresHuman(t)
+	person := offer.HumanOnly || offer.Departure != "" || taskRequiresHuman(t) || visualByPerson(q, t)
 	if !person {
 		// Evidence that cannot be read is incomplete, as for canSettle; task_get still answers.
 		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
 		person = gap || err != nil
+	}
+	if review, err := visualReviewOf(q, t, offer); err == nil && review.design.ID != "" {
+		return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: "coordinator", Reference: offer.ResultID,
+			ReleaseCondition: "An independent agent compares the installed version with approved design " + review.name() + ", chosen by " +
+				deref(review.design.AnsweredBy) + ", and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
+				"It reports a departure there, and a person decides it. Conditions of this project: " + review.conditions}
 	}
 	owner, actor := "coordinator", "An independent authorized reviewer"
 	if person {
@@ -210,13 +297,23 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
 		canSettle = mayJudgeNoChange(q, t)
 	}
-	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == "" && checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData) == nil
+	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == "" && checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData) == nil &&
+		(offer.Departure == "" || answersInPerson(q))
 	var humanOnly *bool
 	if offer.HumanOnly {
 		humanOnly = ptr(true)
 	}
+	summary := offer.Summary
+	if designImpactOf(t.CompletionRequirements) == "visual" {
+		if design, err := designSelection(q, t); err == nil && hasDesignSelection(design) {
+			summary += "\n\nApproved design " + visualReviewSubject{design: design}.name() + ", chosen by " + deref(design.AnsweredBy) + "."
+		}
+	}
+	if offer.Departure != "" {
+		summary += "\n\nDeparture from the approved design: " + offer.Departure
+	}
 	return &contract.TaskDeliveredResult{
-		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
+		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: summary,
 		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: canSettle, HumanOnly: humanOnly,
 	}
 }
@@ -253,6 +350,13 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 	}
 	offer := deliveredTaskResult{questionData: data, ResultID: newID(), ExecutionID: executionID,
 		OfferedBy: askedBy, Summary: summary, At: time.Now().UTC()}
+	if before.Departure != "" {
+		if _, pr, _, err := retainedTaskInstallation(q, t, nil); err != nil {
+			return err
+		} else if installedChangeRef(pr) == before.DepartureOf {
+			offer.Departure, offer.DepartureOf = before.Departure, before.DepartureOf
+		}
+	}
 	if exists && before.ExecutionID == executionID && sameOffer(before.questionData, data) {
 		offer = before
 	} else if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: taskID, Result: jsonBytes(offer)}); err != nil {
@@ -320,10 +424,38 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
-	if err := checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData); err != nil {
+	if r.VisualReview != nil && (reopen || answersInPerson(q)) {
+		return empty, fail(400, "visualReview belongs to an agent's task_accept")
+	}
+	if offer.Departure != "" && !answersInPerson(q) {
+		return empty, fail(403, "A person must decide the reported departure from the approved design.")
+	}
+	var reviewed []string
+	if !reopen && !answersInPerson(q) {
+		review, record, err := checkVisualReview(q, t, offer, r.VisualReview)
+		if err != nil {
+			return empty, err
+		}
+		reviewed = record
+		if r.VisualReview != nil && strings.TrimSpace(deref(r.VisualReview.Departure)) != "" {
+			by := actor(q, q.person.Email)
+			if q.hubFleet != nil {
+				by = "an outside agent of " + by
+			}
+			offer.Departure = strings.TrimSpace(*r.VisualReview.Departure) + " (reported by " + by + "; " + strings.Join(reviewed, "; ") + ")"
+			offer.DepartureOf = review.change
+			if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID, Result: jsonBytes(offer)}); err != nil {
+				return empty, err
+			}
+			if err := audit(q, "task:"+t.ID, "design_departure", nil, offer.Departure, auditExtra{ProjectID: t.ProjectID}); err != nil {
+				return empty, err
+			}
+			return taskDetail(q, t.ID)
+		}
+	} else if err := checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData); err != nil {
 		return empty, err
 	}
-	if offer.HumanOnly && !reopen && (offer.Delivery == nil || !mayAcceptInstalledGap(q, t, *offer.Delivery)) {
+	if offer.HumanOnly && !reopen && reviewed == nil && (offer.Delivery == nil || !mayAcceptInstalledGap(q, t, *offer.Delivery)) {
 		return empty, fail(403, "An independent project operator must decide this offer. Only the Fleet owner can waive minor-UI evidence.")
 	}
 	if reopen {
@@ -379,11 +511,18 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if offer.HumanOnly {
 		basis.gap, basis.gapDetail = true, offer.InstalledGap
 	}
+	if basis.reviewed = reviewed; r.VisualReview != nil && r.VisualReview.NotChecked != "" {
+		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Not checked by the accepting agent: "+r.VisualReview.NotChecked)
+	}
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
 	}
 	if offer.HumanOnly {
-		if err := recordDeliveredGap(q, t, deliveredGap{delivery: *selected.delivery, kind: "human_acceptance", detail: offer.InstalledGap}); err != nil {
+		kind := "human_acceptance"
+		if reviewed != nil && !answersInPerson(q) {
+			kind = "agent_review"
+		}
+		if err := recordDeliveredGap(q, t, deliveredGap{delivery: *selected.delivery, kind: kind, detail: basis.gapDetail}); err != nil {
 			return empty, err
 		}
 	}

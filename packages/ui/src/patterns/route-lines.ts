@@ -2,7 +2,7 @@
 // has only passed its test, `host · kind · account · project` with `state · cause · tested · next test · what happens now`,
 // and a count for the routes a run proved. Untried routes retain their names. Every fact is route_health_list's stored
 // row: only a route proven by a run or a passing test is shown as healthy, and only a run's proof is shown as good.
-import { causeText, clock } from '../format.ts';
+import { causeText, moment } from '../format.ts';
 import type { Tone } from '../states.ts';
 
 export type RouteRow = { host: string; agentKind: string; account: string; project: string; state: string; lastCause: string; detail: string; provenBy: string; note: string; lastTestAt?: string | null; nextTestAt?: string | null };
@@ -24,9 +24,9 @@ export const routeTrouble = (r: RouteRow, names: RouteNames = {}): string =>
   [`${[r.agentKind, r.account && (names.account?.(r.account) ?? 'unnamed account'), r.project && (names.project?.(r.project) ?? r.project)].filter(Boolean).join(' · ')} is ${r.state}`, causeOfRoute(r)].filter(Boolean).join(': ');
 
 /** The lines: down, suspect, passed a test only, then the counts; empty when Fleet observed no route.
- *  offset: the coordinator's clock minus the viewer's, so the times read on the viewer's clock. */
+ *  offset: the coordinator's clock minus the viewer's, so the times read on the viewer's clock, with the day when it is not today. */
 export function routeLines(rows: readonly RouteRow[], now: number, offset: number, names: RouteNames = {}): RouteLine[] {
-  const at = (t: string) => clock(Date.parse(t) - offset).slice(0, 5);
+  const at = (t: string) => moment(Date.parse(t) - offset, now - offset);
   const shown = rows.filter(r => r.state !== 'healthy' || r.provenBy !== 'run')
     .sort((a, b) => (ORDER[a.state] ?? 3) - (ORDER[b.state] ?? 3) || a.host.localeCompare(b.host));
   const out: RouteLine[] = shown.map(r => {

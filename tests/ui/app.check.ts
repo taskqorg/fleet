@@ -2,6 +2,7 @@
 // typed text and focus through a live update, starts from the shell worker and takes a new release from the network.
 // Live's failed figure counts a failed agent run and not a readiness check that reported a gap, and only a task with an
 // open question that waits for a person says "Waiting for you", also without an addressee or after its delivery.
+// A bot's failed run shows on its page however old it is.
 // Just now names a failed call's or run's stored reason in words. In work stays readable with text at 200 %. A saved Live
 // choice survives a reload, and other people see neither it nor another project's work.
 // CI runs it on every change. Run: node tests/ui/app.check.ts
@@ -161,6 +162,22 @@ try {
     const reader = await (await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': 'reader@trial.test' } })).newPage();
     await reader.goto(url);
     await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
+    // A bot whose one failed run is older than the 50 runs its page loads first, with newer shadow wakes, which are no problem.
+    seed.sql(`INSERT INTO bot(id,project_id,director,revision) VALUES('fixture-bot','fleet',${lit(OWNER)},1);
+      INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES('fixture-bot',1,'Fixture bot','Watch the fixture','coding-worker','','');
+      INSERT INTO session(id,project_id,actor,title,bot_id) VALUES('fixture-bot-session','fleet',${lit(OWNER)},'Bot conversation','fixture-bot');
+      INSERT INTO execution(id,kind,state,project_id,session_id,bot_id,host_id,harness,problem,started_at,ended_at,data)
+        SELECT 'fixture-bot-run-'||n,'agent_run',CASE n WHEN 60 THEN 'failed' ELSE 'succeeded' END::execution_state,'fleet','fixture-bot-session','fixture-bot','pds18','codex',
+          CASE n WHEN 60 THEN 'preparation failed: fixture' END,now()-n*interval '1 hour',now()-n*interval '1 hour','{}'::jsonb FROM generate_series(1,60) n;
+      INSERT INTO trigger_log(trigger_id,request_id,project_id,reason,cause,bot_id) SELECT 'fixture-trigger','shadow-'||n,'fleet','shadow','trigger','fixture-bot' FROM generate_series(1,4) n`);
+    await page.goto(`${origin}/library/bots/fixture-bot`);
+    const runProblems = page.locator('[data-ui=detail-section]').filter({ has: page.getByRole('heading', { name: /^Run problems/ }) });
+    await runProblems.waitFor();
+    assert.equal(await runProblems.locator('[data-ui=problem-row]').count(), 1, 'run problems show the old failure and no shadow wake');
+    await page.goto(`${origin}/library/bots/fixture-bot?tab=runs&runQuery=state:failed`);
+    const failedRuns = page.getByRole('list', { name: 'Bot runs' }).getByRole('listitem');
+    await failedRuns.first().waitFor();
+    assert.equal(await failedRuns.count(), 1, 'a failed run older than the first page is found');
     console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text and saved choices passed');
   } finally {
     await browser.close();
