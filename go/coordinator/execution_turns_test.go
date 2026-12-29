@@ -10006,6 +10006,45 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// Two readings of 29 December 2026: a usage read at 10:38:00 UTC, then a run's "allowed" without a percent at 10:40:41.
+	// The Access page showed "weekly-fable 87% left".
+	t.Run("reading without a percent", func(t *testing.T) {
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,payload) VALUES('percent','Percent',$1,'claude','{}')`, testOwnerEmail)
+		reset := nowMs() + 6*24*hourMs
+		for _, c := range []struct {
+			name, project, limit string
+			readings             []doc
+		}{
+			{"usage read", "", "weekly 49% left", []doc{{"pct": 51, "period": "weekly", "resetsAt": reset}, {"pct": 13, "model": "fable", "period": "weekly-fable", "resetsAt": reset}}},
+			{"run", "fleet", "weekly 49% left", []doc{{"period": "weekly", "status": "allowed", "resetsAt": reset + 26}}},
+			{"next window", "fleet", "weekly-fable 87% left", []doc{{"period": "weekly", "status": "allowed", "resetsAt": reset + 7*24*hourMs}}},
+		} {
+			id := newID()
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,account_id) VALUES($1,'host_job','succeeded','percent')", id)
+			lifecycleSQL(t, e, `INSERT INTO event(id,delta,execution_id,project_id,event_seq,type,at,payload) VALUES($1,false,$2,nullif($3,''),1,'limit_reading',now(),$4)`,
+				newID(), id, c.project, string(jsonBytes(doc{"data": doc{"readings": c.readings}})))
+			var access contract.AccessStatusReply
+			e.opInto(t, "access_status", doc{}, e.ownerHeaders(), &access)
+			for _, it := range access.Items {
+				if it.Id == "account:percent" && (it.Limit == nil || it.Limit.Text != c.limit) {
+					t.Errorf("%s: Access shows %s, want %s", c.name, jsonBytes(it.Limit), c.limit)
+				}
+			}
+			var limits contract.SubscriptionLimitsReply
+			e.opInto(t, "subscription_limits", doc{}, e.ownerHeaders(), &limits)
+			for _, s := range limits.Subscriptions {
+				if s.Id != "percent" {
+					continue
+				}
+				for _, p := range s.Periods {
+					if want := strings.HasPrefix(c.limit, "weekly "); p.Period == "weekly" && ((p.Left != nil) != want || want && *p.Left != 49) {
+						t.Errorf("%s: subscription_limits weekly %s", c.name, jsonBytes(p))
+					}
+				}
+			}
+		}
+	})
+
 	t.Run("delivery check after installed repair", func(t *testing.T) {
 		// Other SQL scenarios leave pending placements that reserve memory on a newly eligible host.
 		checkDeliveryRepairWake(t, openTestCoordinator(t, false))

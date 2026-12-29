@@ -270,6 +270,24 @@ type limitAccount struct {
 	lowPct      *float64
 }
 
+// limitUsed: the percent used by the newest reading. One that only says the provider admits work keeps the newest
+// percent of the same window (ArtLimitReadings does the same); a reading of another window or a refusal keeps none.
+func limitUsed(obs []limitObs) *float64 {
+	last := obs[len(obs)-1]
+	if last.pct != nil || deref(last.status) != "allowed" || last.resetsAt == nil {
+		return last.pct
+	}
+	for _, x := range slices.Backward(obs) {
+		if x.pct != nil {
+			if x.resetsAt != nil && max(*x.resetsAt, *last.resetsAt)-min(*x.resetsAt, *last.resetsAt) < time.Minute.Milliseconds() {
+				return x.pct
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 // limitPeriods: the periods of one subscription with their history and projection.
 func limitPeriods(a limitAccount, hist map[string][]limitObs, o limitOptions) []contract.LimitPeriod {
 	names := make([]string, 0, len(hist))
@@ -293,8 +311,8 @@ func limitPeriods(a limitAccount, hist map[string][]limitObs, o limitOptions) []
 		}
 		// A reading whose period has ended is unknown: the percent no longer holds.
 		expired := last.resetsAt != nil && *last.resetsAt <= o.now
-		if last.pct != nil && !expired {
-			pct, left := *last.pct, 100-*last.pct
+		if used := limitUsed(obs); used != nil && !expired {
+			pct, left := *used, 100-*used
 			p.Pct, p.Left = &pct, &left
 			p.Low = a.lowPct != nil && left < *a.lowPct
 			p.Pace = limitPace(p.Pct, last.resetsAt, plen, o)
