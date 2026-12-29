@@ -10,7 +10,8 @@ import (
 )
 
 // startFreshCheckoutAt pins a start-fresh worker's repository (failing if the requested repo is no longer configured
-// in live project settings or the dispatch snapshot) and worktree base ref to origin/<baseBranch>.
+// in live project settings or the dispatch snapshot) and worktree base ref to origin/<baseBranch>. session_start records
+// "main" for every fresh writer: it stands for the default branch of the repository the run starts in.
 func startFreshCheckoutAt(q *Request, projectID string, p *contract.StartPayload, baseBranch, startRepo string) error {
 	if startRepo != "" && q != nil && projectID != "" {
 		foundLive := false
@@ -68,6 +69,10 @@ func startFreshCheckoutAt(q *Request, projectID string, p *contract.StartPayload
 		}
 	}
 	if baseBranch != "" {
+		var repos []contract.ProjectRepo
+		if baseBranch == "main" && json.Unmarshal(p.Project["repos"], &repos) == nil && len(repos) > 0 {
+			baseBranch = firstString(deref(repos[0].DefaultBranch), baseBranch)
+		}
 		var wt contract.ProjectWorktree
 		_ = json.Unmarshal(p.Project["worktree"], &wt)
 		ref := "origin/" + baseBranch
