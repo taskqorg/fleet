@@ -60,14 +60,14 @@ func (q *Queries) EntCardConversation(ctx context.Context, id string) (EntCardCo
 	return i, err
 }
 
-const entCardExecution = `-- name: EntCardExecution :one
+const entCardExecution = `-- name: EntCardExecution :many
 SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.project_id, e.task_id, e.session_id, e.experiment_id, e.host_id, e.harness, e.model, e.problem,
  e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code,
  -- who acted, as an act stores it: the outside session of a call, else the agent run itself
  (CASE WHEN e.data->>'agentConnectionId'<>'' THEN 'agent-connection:'||(e.data->>'agentConnectionId')||coalesce('/'||nullif(split_part(e.data->>'mcpSessionId','.',1),''),'')
    WHEN e.kind='agent_run' THEN 'execution:'||e.id ELSE '' END)::text AS actor
  FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
- LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=$1
+ LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=ANY($1::text[])
 `
 
 type EntCardExecutionRow struct {
@@ -92,31 +92,44 @@ type EntCardExecutionRow struct {
 	Actor          string
 }
 
-func (q *Queries) EntCardExecution(ctx context.Context, id string) (EntCardExecutionRow, error) {
-	row := q.db.QueryRow(ctx, entCardExecution, id)
-	var i EntCardExecutionRow
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.State,
-		&i.ProjectID,
-		&i.TaskID,
-		&i.SessionID,
-		&i.ExperimentID,
-		&i.HostID,
-		&i.Harness,
-		&i.Model,
-		&i.Problem,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.UpdatedAt,
-		&i.TaskCode,
-		&i.TaskTitle,
-		&i.SessionCode,
-		&i.ExperimentCode,
-		&i.Actor,
-	)
-	return i, err
+func (q *Queries) EntCardExecution(ctx context.Context, ids []string) ([]EntCardExecutionRow, error) {
+	rows, err := q.db.Query(ctx, entCardExecution, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EntCardExecutionRow
+	for rows.Next() {
+		var i EntCardExecutionRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.State,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.SessionID,
+			&i.ExperimentID,
+			&i.HostID,
+			&i.Harness,
+			&i.Model,
+			&i.Problem,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.UpdatedAt,
+			&i.TaskCode,
+			&i.TaskTitle,
+			&i.SessionCode,
+			&i.ExperimentCode,
+			&i.Actor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const entCardExperiment = `-- name: EntCardExperiment :one
@@ -237,12 +250,11 @@ func (q *Queries) EntCardQuestion(ctx context.Context, arg EntCardQuestionParams
 	return i, err
 }
 
-const entCardResult = `-- name: EntCardResult :one
+const entCardResult = `-- name: EntCardResult :many
 SELECT a.id, a.code, a.name, a.state, a.project_id, a.media_type, a.size, a.content_hash, a.created_at, t.code AS task_code,
  coalesce((SELECT p.id FROM artifact p WHERE p.execution_id=a.execution_id AND p.derived_from_artifact_id=a.id AND p.state='stored' AND p.role IN ('thumbnail','poster')
   ORDER BY p.role='thumbnail' DESC, p.seq DESC LIMIT 1),'')::text AS preview_id
- FROM artifact a LEFT JOIN task t ON t.id=coalesce(a.task_id,(SELECT e.task_id FROM execution e WHERE e.id=a.execution_id)) WHERE a.id= $1 OR a.legacy_id= $1
- LIMIT 1
+ FROM artifact a LEFT JOIN task t ON t.id=coalesce(a.task_id,(SELECT e.task_id FROM execution e WHERE e.id=a.execution_id)) WHERE a.id=ANY($1::text[])
 `
 
 type EntCardResultRow struct {
@@ -259,25 +271,38 @@ type EntCardResultRow struct {
 	PreviewID   string
 }
 
-// A result by its id or the id of the legacy record it replaced; preview_id is its newest stored preview (its thumbnail,
+// Results by their ids; preview_id is its newest stored preview (its thumbnail,
 // else a video's poster), the picture its card shows, as ThreadStoredArtifacts picks it.
-func (q *Queries) EntCardResult(ctx context.Context, id string) (EntCardResultRow, error) {
-	row := q.db.QueryRow(ctx, entCardResult, id)
-	var i EntCardResultRow
-	err := row.Scan(
-		&i.ID,
-		&i.Code,
-		&i.Name,
-		&i.State,
-		&i.ProjectID,
-		&i.MediaType,
-		&i.Size,
-		&i.ContentHash,
-		&i.CreatedAt,
-		&i.TaskCode,
-		&i.PreviewID,
-	)
-	return i, err
+func (q *Queries) EntCardResult(ctx context.Context, ids []string) ([]EntCardResultRow, error) {
+	rows, err := q.db.Query(ctx, entCardResult, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EntCardResultRow
+	for rows.Next() {
+		var i EntCardResultRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Name,
+			&i.State,
+			&i.ProjectID,
+			&i.MediaType,
+			&i.Size,
+			&i.ContentHash,
+			&i.CreatedAt,
+			&i.TaskCode,
+			&i.PreviewID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const entCardTask = `-- name: EntCardTask :one

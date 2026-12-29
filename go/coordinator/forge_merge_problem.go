@@ -189,6 +189,18 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 				return "", err
 			}
 		}
+		// The approved merge may have waited long for its host: a review can have failed since the owner's yes.
+		if id, ok := strings.CutPrefix(request, ownerMergeRequest); ok {
+			card, err := q.db().TaskQuestion(q.ctx(), id)
+			if err != nil {
+				return "", err
+			}
+			if refusal, err := failedReviewRefusal(q, deref(card.TaskID), b.HeadSha); err != nil {
+				return "", err
+			} else if refusal != "" {
+				return "", fail(409, refusal)
+			}
+		}
 		code, err := openMergePermissionCode(q, project, d)
 		if err != nil {
 			return "", err
