@@ -1,4 +1,4 @@
-import type { BotListItem, BotRunRecord, BotRunState, BotTaskRecord } from '../../contracts/generated/ops-bots.ts';
+import type { BotListItem, BotRunRecord, BotRunsRequest, BotRunState, BotTaskRecord } from '../../contracts/generated/ops-bots.ts';
 import { states, type StateOf } from '../../packages/ui/src/states.ts';
 import type { AvatarPicture, AvatarState } from '../../packages/ui/src/controls/avatar.tsx';
 import { exact, timeOf } from '../../packages/ui/src/format.ts';
@@ -37,6 +37,16 @@ export function filterBotRuns(runs: readonly BotRunRecord[], filter: BotRunFilte
     case 'queued': return runs.filter(r => r.state === 'queued');
     case 'failed': return runs.filter(r => r.state === 'failed');
     case 'unconfirmed': return runs.filter(r => r.observation === 'unconfirmed');
+  }
+}
+
+/** The request fields of a run search that is one typed state; other searches read the loaded runs. */
+export function serverRunFilter(query: string): Pick<BotRunsRequest, 'state' | 'observation' | 'quiet'> | undefined {
+  const state = /^state:(\w+)$/i.exec(query.trim())?.[1].toLowerCase();
+  switch (state) {
+    case 'failed': case 'skipped': case 'queued': return { state };
+    case 'quiet': return { quiet: true };
+    case 'unconfirmed': return { observation: 'unconfirmed' };
   }
 }
 
