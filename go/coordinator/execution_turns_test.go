@@ -5716,6 +5716,42 @@ func TestSQLRules(t *testing.T) {
 					(!strings.Contains(offer.Summary, head) || !strings.Contains(offer.Summary, pr.ReleaseTarget) || offer.InstalledGap == "") {
 					t.Fatalf("gap offer for %v: %+v", wantGap, offer)
 				}
+				if offer.HumanOnly {
+					// Each release of Fleet changes the version the hosts run: the same result keeps its id and time. Another
+					// installation of the change is a new result, and the acceptance of the old one is refused.
+					undo := errors.New("undo")
+					person := e.app.peopleSnapshot().person(testOwnerEmail)
+					err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, person), []string{GLOBAL}, func(q *Request) error {
+						next := *offer.Delivery
+						offered := func() (deliveredTaskResult, error) {
+							row, err := taskLoad(q, task)
+							if err == nil {
+								err = retainInstalledHumanOffer(q, row, next, offer.InstalledGap, deliveryActor)
+							}
+							if err == nil {
+								row, err = taskLoad(q, task)
+							}
+							result, _ := deliveredTaskResultOf(row)
+							return result, err
+						}
+						next.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.43"}, {Target: "pds18-native", Version: "1.261229.37"}}
+						if same, err := offered(); err != nil || same.ResultID != offer.ResultID || !same.At.Equal(offer.At) {
+							return fmt.Errorf("after a release: result %s at %s, want %s at %s (%v)", same.ResultID, same.At, offer.ResultID, offer.At, err)
+						}
+						next.ReleaseTarget = strings.Repeat("d", 40)
+						if other, err := offered(); err != nil || other.ResultID == offer.ResultID {
+							return fmt.Errorf("another installed revision kept the result %s (%v)", other.ResultID, err)
+						}
+						var stale *HTTPError
+						if _, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false); !errors.As(err, &stale) || stale.Code != 409 {
+							return fmt.Errorf("the old result was accepted: %v", err)
+						}
+						return undo
+					})
+					if !errors.Is(err, undo) {
+						t.Fatalf("%s: %v", c.name, err)
+					}
+				}
 				if c.contradicted {
 					stale := offer.ResultID
 					readback := newID()
