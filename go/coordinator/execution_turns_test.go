@@ -7109,7 +7109,8 @@ func TestSQLRules(t *testing.T) {
 							t.Errorf("the second check %s: %v", r.name, err)
 						}
 					}
-					// Without an admitted check, a look is the latest run. The check and the wake after a closed Problem go to the builder.
+					// Without a passed check, a look is the latest run. The check and the wake after a closed Problem go to the builder,
+					// whichever of the two sessions of a second check that did not answer sorts first.
 					for _, wake := range []bool{false, true} {
 						undo := errors.New("undo")
 						if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -7118,6 +7119,9 @@ func TestSQLRules(t *testing.T) {
 								if err := exec(q, change, task); err != nil {
 									return err
 								}
+							}
+							if err := exec(q, "UPDATE execution SET data='{}' WHERE id=$1", seen); err != nil {
+								return err
 							}
 							if err := exec(q, looked("succeeded"), task, again); err != nil {
 								return err
