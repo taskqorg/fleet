@@ -1332,6 +1332,22 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 					return fmt.Errorf("script without a host beside %d running and 1 preparing: %q, %v; want %q", running, got, err, want)
 				}
 			}
+			// Too little memory matters only when the project names its hosts; a full disk always does.
+			k.running, k.projectPlacement = nil, map[string]contract.BalanceOnly{"named": {Hosts: []string{host}}}
+			for _, c := range []struct {
+				project    string
+				free, disk float64
+				want       string
+			}{
+				{"named", 0, 500e9, host + " cannot admit a new start ("}, {"", 0, 500e9, ""},
+				{"named", 48e9, 0, "disk_budget: free disk 0.0 GB"}, {"", 0, 0, "disk_budget: free disk 0.0 GB"},
+			} {
+				k.loads[host] = &hostLoadObservation{UpdatedAt: nowMs(), MemFree: &c.free, MemTotal: ptr(64e9), DiskFree: &c.disk, DiskTotal: ptr(1000e9)}
+				got, err := scriptHost(q, k, c.project, testOwnerEmail)
+				if c.want == "" && (err != nil || got != q.app.hostID) || c.want != "" && (err == nil || !strings.HasPrefix(err.Error(), c.want)) {
+					return fmt.Errorf("script of project %q beside %.0f bytes of memory and %.0f of disk: %q, %v; want %q", c.project, c.free, c.disk, got, err, c.want)
+				}
+			}
 			k.hosts[host] = dispatchHost{ID: host, MaxConcurrent: ptr(int64(1))}
 			for running, want := range map[int64]bool{0: false, 1: true} {
 				k.running = map[string]int64{host: running}
