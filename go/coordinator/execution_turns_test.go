@@ -4173,8 +4173,8 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("History under %s for %s of a conversation without a project: %v %s", c.project, c.reader.Email, err, jsonBytes(out.result))
 			}
 			// The schedule has the same bounds: a snooze of Fleet's own Problem shows to full access under fleet only, and
-			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody.
-			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") {
+			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody. Fleet's own daily jobs show as its own Problems do.
+			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, `"job:daily-summary"`) != c.sees {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
 			list, err := call("problems_list", "")

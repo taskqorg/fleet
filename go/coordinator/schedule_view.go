@@ -96,6 +96,50 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		}
 		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
 	}
+	// Fleet's own daily jobs have no project. They are rows here until they become entries (docs/designs/fleet-triggers.md).
+	// The last run comes from what the job itself stored, never from the pass clock, which a release resets.
+	if q.hubFleetOwn || deref(r.ProjectId) == "" && fullAccess(q.person) {
+		summary := contract.ScheduleRow{Id: "job:daily-summary", Group: contract.ScheduleGroupNotify, Name: "Daily summary",
+			Does: "Sends the owner the day's summary in Telegram", When: fmt.Sprintf("Every day %02d:00, the owner's time zone", dailySummaryHour),
+			State: contract.ScheduleStateUnknown, Evidence: ptr("No summary was sent yet.")}
+		if email := ownerEmail(q); email != "" {
+			settings, err := personSettings(q, email)
+			if err != nil {
+				return out, err
+			}
+			_, sentAt, err := dailySummaryLastSent(q, email)
+			if err != nil {
+				return out, err
+			}
+			_, slot := dailySummarySlotAt(now, dailySummaryLocation(settings))
+			if now.Before(slot) {
+				slot = slot.AddDate(0, 0, -1)
+			}
+			summary.NextAt = formatTimeOpt(ptr(slot.AddDate(0, 0, 1)))
+			if !sentAt.IsZero() {
+				summary.LastAt, summary.State, summary.Evidence = formatTimeOpt(&sentAt), contract.ScheduleStateOk, nil
+				if sentAt.Before(slot) {
+					summary.State, summary.Evidence = contract.ScheduleStateLate, ptr("Not sent since its last time; quiet hours move it.")
+				}
+			}
+		}
+		out.Rows = append(out.Rows, summary)
+		for _, job := range [][3]string{
+			{"price-refresh", "Price refresh", "Reads the providers' prices; a changed price waits in a Problem"},
+			{"paid-check", "Paid use check", "Keeps one Problem per service whose billed use lacks an amount or a price"},
+		} {
+			period, ok := passIntervals.Load(job[0])
+			if !ok { // registered in production only
+				continue
+			}
+			row := contract.ScheduleRow{Id: "job:" + job[0], Group: contract.ScheduleGroupRepeating, Name: job[1], Does: job[2], When: "Every day",
+				State: contract.ScheduleStateUnknown, Evidence: ptr("This job stores nothing that shows it ran.")}
+			if since, running, ok := passSince(job[0]); ok && !running {
+				row.NextAt = formatTimeOpt(ptr(now.Add(period.(time.Duration) - since)))
+			}
+			out.Rows = append(out.Rows, row)
+		}
+	}
 	return out, signText(q, setters...)
 }
 
