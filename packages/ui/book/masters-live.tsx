@@ -106,14 +106,14 @@ export const MASTERS_LIVE: MasterSpec[] = [
       <span class="live-focus muted">{slot('focus', 'focus: all projects')}</span>
       <time class="live-clock mono">{slot('clock', '22:47')}</time>
     </header> },
-  // One item of the rail: the first (Live), current or not.
+  // One item of the rail: Live, current or not.
   { name: 'Nav item', axes: { state: ['default', 'current'] }, w: 196, pick: '.nav-i', texts: ['count'],
     render: v => <NavRail items={[{ ...NAV_SLOTS[0]!, count: { n: 2, tone: 'neutral', label: 'need you' } }, ...NAV_SLOTS.slice(1)]} current={v.state === 'current' ? 'live' : 'conversations'}
       onGo={() => {}} pinned={[]} onPins={() => {}} /> },
   // The current section is a property, so a screen of any section shows its own item current.
   { name: 'Nav rail', w: 220, texts: ['count', 'count', 'count', 'avatar'],
     axes: { current: ['live', 'history', 'conversations', 'questions', 'projects', 'lab', 'library', 'system'] },
-    render: v => <NavRail items={NAV_SLOTS} first="live" current={v.current} onGo={() => {}} pinned={[]} onPins={() => {}} head={railHead} foot={railFoot} /> },
+    render: v => <NavRail items={NAV_SLOTS} current={v.current} onGo={() => {}} pinned={[]} onPins={() => {}} head={railHead} foot={railFoot} /> },
   // One tab of the bottom bar: the first (Live), current or not.
   { name: 'Tab item', axes: { state: ['default', 'current'] }, pick: '.tab-i',
     render: v => <div class="bm-phone"><style>{PHONE}</style><BottomBar items={NAV_SLOTS} tabs={barTabs} current={v.state === 'current' ? 'live' : 'conversations'} onGo={() => {}} /></div> },

@@ -1,6 +1,6 @@
 # Fleet entry and former Home actions
 
-[Live](live.md) is the dashboard and the first navigation item. The first screen shows fleet status, load, work and hosts. The shell provides Talk and the focus control. Questions is a primary tab on phones.
+[Live](live.md) is the dashboard and the first of the sections in the navigation. The first screen shows fleet status, load, work and hosts. The shell provides Talk and the focus control. Questions is a primary tab on phones.
 
 ## Legacy links
 
