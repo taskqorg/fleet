@@ -53,7 +53,7 @@ Every item leaves the pass with one of these outcomes. A note alone is none.
 | Handed up | `problem_escalate`, as below |
 | Nothing to do | `problem_update` with `close: nothing-to-do` and the reason in `note` |
 
-A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for in `work`: recover the task, link an open one or hand the Problem up. A live run of a recovery Problem's own task counts by itself: leave it out of `work` and do not hand the Problem up for it. If a call answers that your run is over (409), stop.
+A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for in `work`: recover the task, link an open one or hand the Problem up. A live run of a recovery Problem's own task counts by itself, named in `work` or not: do not hand the Problem up for it. If a call answers that your run is over (409), stop.
 
 ## Hand up
 

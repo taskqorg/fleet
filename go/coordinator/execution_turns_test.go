@@ -1087,6 +1087,19 @@ func TestSQLRules(t *testing.T) {
 		for _, w := range []string{with, investigation, first} {
 			update("a run that brings nothing", 400, contract.ProblemUpdateRequest{Work: ptr("run " + w)})
 		}
+		// The run of the task that the Problem recovers is its wait whoever opened the conversation; a finished one, and a run of another task, is not.
+		recovered, live, other, foreign := newID(), newID(), newID(), newID()
+		for task, run := range map[string]string{recovered: live, other: foreign} {
+			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES ($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,task_id,directed_by,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,now(),'{}')", run, project, task, testOwnerEmail)
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET source='task-recovery',data=jsonb_build_object('taskId',$2::text) WHERE id=$1", item, recovered)
+		update("the live run of its own task", 200, contract.ProblemUpdateRequest{Work: ptr("run " + live)})
+		update("the live run of another task", 400, contract.ProblemUpdateRequest{Work: ptr("run " + foreign)})
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=ANY($1)", []string{live, foreign})
+		update("the finished run of its own task", 400, contract.ProblemUpdateRequest{Work: ptr("run " + live)})
+		lifecycleSQL(t, e, "UPDATE task SET state='cancelled',state_at=now() WHERE id=ANY($1)", []string{recovered, other})
+		lifecycleSQL(t, e, "UPDATE problem SET source='direct',data='{}' WHERE id=$1", item)
 		update("a run of its own", 200, contract.ProblemUpdateRequest{Work: ptr("run " + child)})
 		finish(with, "succeeded", "")
 		listed("Which way?", true) // two runs left it unanswered
@@ -2066,8 +2079,8 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
-	// The Fleet duty bot reads a project that its director may reach, whatever the session focus holds. Its writes, a
-	// project outside the director's grants and every other profile stay refused.
+	// The Fleet duty bot and a PM read a project that their director may reach, whatever the session focus holds: focus_set gives
+	// the same run the same projects. Writes, a project outside the director's grants and every other profile stay refused.
 	t.Run("reads past the focus", func(t *testing.T) {
 		reads := resourceReadsEnabled
 		resourceReadsEnabled = true
@@ -2079,13 +2092,19 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"fleet-ops", "project_detail", "desiign", 200}, {"fleet-ops", "project_detail", "cs", 404},
 			{"fleet-ops", "project_update", "desiign", 403}, {"codex-researcher", "project_detail", "desiign", 403},
+			{"pm", "project_detail", "desiign", 200}, {"pm", "project_detail", "cs", 404}, {"pm", "project_update", "desiign", 403},
+			{"pm", "focus_set", "desiign", 200}, {"pm", "focus_set", "cs", 404},
 		} {
+			args := doc{"projectId": c.project}
+			if c.tool == "focus_set" {
+				args = doc{"projectIds": []string{c.project}}
+			}
 			session, run, command := newID(), newID(), newID()
 			lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,subject,project_id,payload) VALUES ($1,'member@trial.test',$1,'desiign','{"focus":{"projectIds":["specq"]}}')`, session)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,host_id,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,'desiign','focus-host',now(),jsonb_build_object('agentConfig',jsonb_build_object('id',$3::text)))`, run, session, c.profile)
 			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES ($1,$2,'focus-host','start','started','{}')`, command, run)
 			code, reply := e.callJSON(t, "POST", contract.RouteAgentTools.Path, doc{"hostId": "focus-host", "commandId": command, "executionId": run,
-				"request": doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": c.tool, "arguments": doc{"projectId": c.project}}}}, bearer)
+				"request": doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": c.tool, "arguments": args}}}, bearer)
 			if text := js(reply); code != c.code || code == 200 && (strings.Contains(text, `"isError":true`) || !strings.Contains(text, "desiign")) {
 				t.Errorf("%s of %s by %s: %d, want %d: %.300s", c.tool, c.project, c.profile, code, c.code, text)
 			}
@@ -3239,6 +3258,13 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: %v, want %d %q", name, err, code, words)
 			}
 		}
+		// One question that the run may not withdraw keeps none of the others; alone, it is refused by name.
+		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state) VALUES ('ask-mine','operator_decision',$1,'Invented',$2,'open'),('ask-others','operator_decision',$1,'Invented','fleet','open')", project, "execution:"+handed.run)
+		if out, err := e.app.runOp(asBot, "questions_withdraw", jsonBytes(doc{"ids": []string{"ask-others", "ask-mine"}, "reason": "Answered elsewhere"}), nil); err != nil || js(out) != `{"withdrawn":["ask-mine"],"skipped":[{"id":"ask-others","state":"open"}]}` {
+			t.Errorf("withdraw one of two: %s, %v", js(out), err)
+		}
+		refusedBot("the bot withdraws the question of another", "questions_withdraw", doc{"ids": []string{"ask-others"}, "reason": "Invented"}, 403, "ask-others")
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id IN ('ask-mine','ask-others')")
 		refusedBot("the bot closes its hand-up", "problem_update", doc{"id": handed.problem, "close": "fixed", "note": "Invented"}, 409, "handed up")
 		for name, body := range map[string]doc{"watches": {"phase": "watching"}, "snoozes": {"phase": "snoozed", "snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}, "sets a wait for": {"snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}} {
 			body["id"] = handed.problem

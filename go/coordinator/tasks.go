@@ -4330,6 +4330,7 @@ func init() {
 		if len(r.Ids) == 0 || len(r.Ids) > 1000 {
 			return out, fail(400, "Expected 1 to 1000 ids")
 		}
+		var refused []string
 		for _, id := range r.Ids {
 			if !idOK(id) {
 				return out, fail(400, "Expected question ids")
@@ -4358,8 +4359,10 @@ func init() {
 			if err != nil {
 				return out, err
 			}
-			if !allowed {
-				return out, fail(403, "Question withdrawal is outside the caller’s authority")
+			if !allowed { // the others of the call are still withdrawn
+				refused = append(refused, id)
+				out.Skipped = append(out.Skipped, contract.QuestionSkipped{Id: id, State: string(row.State)})
+				continue
 			}
 			by, at := actor(q, "operator"), nowMs()
 			w := struct { // as lab_rating_withdraw records it
@@ -4374,6 +4377,9 @@ func init() {
 				return out, err
 			}
 			out.Withdrawn = append(out.Withdrawn, id)
+		}
+		if len(refused) > 0 && len(out.Withdrawn) == 0 {
+			return out, fail(403, "Question withdrawal is outside the caller’s authority: "+strings.Join(refused, ", "))
 		}
 		publish(q)
 		return out, nil
