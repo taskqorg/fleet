@@ -259,10 +259,11 @@ func callingBot(q *Request) (workingBot, error) {
 	return bot, err
 }
 
-// agentMaySaveProject compares the settings with their defaults filled in, as Fleet applies them. No agent changes the
-// merge and acceptance grant or the approvals: that widens its own rights. A bot's run keeps to botProjectSettings.
+// agentMaySaveProject compares the settings with their defaults filled in, as Fleet applies them. Only a signed-in person
+// changes the merge and acceptance grant or the approvals: for an agent, or a service login such as site-agents that agents
+// share, that widens its own rights. A bot's run keeps to botProjectSettings.
 func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
-	if !byAgent(q) {
+	if answersInPerson(q) {
 		return nil
 	}
 	caller, err := callingBot(q)
@@ -320,7 +321,7 @@ func agentMaySaveProject(q *Request, before, after json.RawMessage) error {
 // run creates takes only botProjectSettings and what a new project needs to work. A dropped setting stays at its default
 // and is named in left, except auto-merge: its default is on, so it is written off. A person sets the rest.
 func agentProjectStart(q *Request, bundle rawObject) (left []string, err error) {
-	if !byAgent(q) {
+	if answersInPerson(q) {
 		return nil, nil
 	}
 	caller, err := callingBot(q)

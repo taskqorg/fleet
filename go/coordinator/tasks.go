@@ -4543,6 +4543,8 @@ type deliveryProjectPolicy struct {
 	repos                map[string]bool
 	autoAccept           bool
 	autoAcceptConfigured bool
+	visualByAgent        bool // an independent agent accepts a visible result against its approved design
+	visualConditions     string
 }
 
 type taskCompletionReq struct {
@@ -4646,9 +4648,11 @@ func deliveryPolicyForProject(q *Request, projectID string) deliveryProjectPolic
 			Host   string `json:"host"`
 		} `json:"repos"`
 		Integration struct {
-			Mode       string `json:"mode"`
-			AutoMerge  bool   `json:"autoMerge"`
-			AutoAccept *bool  `json:"autoAccept"`
+			Mode             string `json:"mode"`
+			AutoMerge        bool   `json:"autoMerge"`
+			AutoAccept       *bool  `json:"autoAccept"`
+			VisualAcceptance string `json:"visualAcceptance"`
+			VisualConditions string `json:"visualConditions"`
 		} `json:"integration"`
 	}
 	jsonRoundTrip(raw, &settings)
@@ -4659,6 +4663,7 @@ func deliveryPolicyForProject(q *Request, projectID string) deliveryProjectPolic
 			out.repos[strings.ToLower("github.com/"+m[1]+"/"+m[2])] = true
 		}
 	}
+	out.visualByAgent, out.visualConditions = settings.Integration.VisualAcceptance == "agent", settings.Integration.VisualConditions
 	out.autoAccept = settings.Integration.Mode == "pr" && settings.Integration.AutoMerge
 	if settings.Integration.AutoAccept != nil {
 		out.autoAccept = *settings.Integration.AutoAccept

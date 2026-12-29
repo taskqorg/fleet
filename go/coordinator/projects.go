@@ -124,7 +124,8 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	"worktree": {"envMode": "worktree", "baseRef": null, "startFromOrigin": true, "branchPrefix": "fleet", "linkPaths": [], "sharedDirectories": []},
 	"scripts": {"setup": null, "teardown": null, "check": null}, "setupStart": "wait",
 	"execution": {"tools": [], "forge": false, "profiles": [], "environment": null},
-	"integration": {"fplanSummary": "auto", "mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
+	"integration": {"fplanSummary": "auto", "mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase",
+		"visualAcceptance": "agent", "visualConditions": "Matches the approved design. Deviations go to the owner."},
 	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
 	"errors": {"bugsink": [], "ignore": []},
 	"presets": [], "data": "internal", "outsideAgents": null, "outsideConnections": [], "risks": {}, "approvals": {}, "taskRunBudget": 15}`), &d); err != nil {
@@ -142,7 +143,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 
 var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "outsideConnections", "risks", "approvals", "taskRunBudget"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
-var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "integration.branchUpdateMethod": {"rebase", "merge"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
+var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "integration.branchUpdateMethod": {"rebase", "merge"}, "integration.visualAcceptance": {"agent", "person"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
 // jsType: a JSON value's type as a setting's default and value compare (lists are objects).
 func jsType(v json.RawMessage) string {
@@ -227,7 +228,7 @@ func identityCheck(what string, in map[string]json.RawMessage) error {
 func projectSettings(p any) (rawObject, []string, error) {
 	unknown := []string{}
 	bad := func(k string) error {
-		if k == "execution.profiles" || k == "errors.bugsink" || k == "errors.ignore" || k == "data" || k == "outsideAgents" || k == "outsideConnections" || k == "risks" || k == "approvals" || k == "taskRunBudget" {
+		if k == "execution.profiles" || k == "errors.bugsink" || k == "errors.ignore" || k == "data" || k == "outsideAgents" || k == "outsideConnections" || k == "risks" || k == "approvals" || k == "taskRunBudget" || strings.HasPrefix(k, "integration.visual") {
 			return fail(400, "Invalid project setting "+k)
 		}
 		return fail(500, "Invalid project setting "+k)
@@ -463,6 +464,11 @@ func projectSettings(p any) (rawObject, []string, error) {
 					var days int64
 					if err := json.Unmarshal(y, &days); err != nil || days < 0 || days > 3650 {
 						return nil, nil, bad("integration.staleBaseDays")
+					}
+				}
+				if k == "integration" && x == "visualConditions" {
+					if s, ok := jsonString(y); !ok || strings.TrimSpace(s) == "" || utf8.RuneCountInString(s) > 2000 {
+						return nil, nil, bad("integration.visualConditions")
 					}
 				}
 				if k == "integration" && x == "fplanSummary" {

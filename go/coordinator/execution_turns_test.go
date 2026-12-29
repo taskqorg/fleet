@@ -5604,44 +5604,30 @@ func TestSQLRules(t *testing.T) {
 						}
 					}
 				}
-				// An independent agent accepts a visual result by comparing stored screenshots of the installed version with
-				// the approved design. A departure, a failed check and a missing design stay with a person.
+				// An independent agent accepts a visual result against its approved design, under the project's conditions, and
+				// says what was not checked. A departure, a failed check and a missing design stay with a person.
 				if c.impact == "visual" && (offer.HumanOnly || human) {
-					pictures := map[string]string{}
-					for name, age := range map[string]time.Duration{"fresh": 10, "stale": 40, "uploaded": 10, "other": 10} {
-						pictures[name] = newID()
-						of := &task
-						if name == "uploaded" || name == "other" {
-							of = nil
-						}
-						lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,task_id,state,created_at)
-							VALUES($1,$2,'prod',$3,1,'image/png','installed.png',$4,'stored',$5)`, pictures[name], project, strings.Repeat("e", 64), of, now.Add(-age*time.Minute))
-					}
-					lifecycleSQL(t, e, `INSERT INTO upload(id,person,project_id,received,payload,artifact_id) VALUES($1,'uploader@example.invalid',$2,1,'{}',$3)`, newID(), project, pictures["uploaded"])
-					elsewhere, otherTask := newID(), newID()
-					lifecycleSQL(t, e, "INSERT INTO task(id,title,project_id) VALUES($1,'Invented',$2)", otherTask, project)
-					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", elsewhere, otherTask, project, director)
-					lifecycleSQL(t, e, "UPDATE artifact SET session_id=$2 WHERE id=$1", pictures["other"], elsewhere)
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
 					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
-					ok, mismatch := 200, 409
-					if human || c.contradicted { // the readback that failed had no verification admission
-						ok, mismatch = 403, 403
+					ok := 200
+					if human {
+						ok = 403
+					}
+					setting := func(key, value string) string {
+						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
 					for _, r := range []struct {
-						name, agent, design, shot, departure, unproven, prepare string
-						person                                                  *Person
-						want                                                    int
+						name, agent, departure, unsaid, prepare, conditions string
+						person                                              *Person
+						want                                                int
 					}{
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
-						{name: "uploaded picture", person: owner, shot: "uploaded", want: ok},
 						{name: "the author", person: owner, agent: "execution:" + publisher, want: 403},
-						{name: "picture older than the installation", person: owner, shot: "stale", want: mismatch},
-						{name: "picture of another task", person: owner, shot: "other", want: mismatch},
-						{name: "another design", person: owner, design: "Q-FLT-0", want: mismatch},
-						{name: "live check left out", person: owner, unproven: "The phone layout.", want: mismatch},
+						{name: "nothing said to be unchecked", person: owner, unsaid: "yes", want: map[bool]int{true: 403, false: 409}[human]},
+						{name: "the project's own conditions", person: owner, prepare: setting("visualConditions", "Compare the phone layout."), conditions: "Compare the phone layout.", want: ok},
+						{name: "a project that wants a person", person: owner, prepare: setting("visualAcceptance", "person"), want: 403},
 						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
 						{name: "design chosen by an execution", person: owner, prepare: `UPDATE question SET answered_by='execution:'||(data->>'designBuildExecution')
 							WHERE task_id=$1 AND data ? 'designUnsealedSelection'`, want: 403},
@@ -5656,16 +5642,24 @@ func TestSQLRules(t *testing.T) {
 						}
 						err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
 							if r.prepare != "" {
-								if err := exec(q, r.prepare, task); err != nil {
+								if err := unscopedNoVal(q, func() error { return exec(q, r.prepare, task) }); err != nil {
 									return err
 								}
 							}
-							accept := func(departure string) error {
-								_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: &contract.TaskVisualReview{
-									Design: firstString(r.design, choice), Screenshots: []string{pictures[firstString(r.shot, "fresh")]}, Seen: "The card matches.",
-									Unproven: firstString(r.unproven, "No live check passed; the phone layout."), Departure: strPtr(departure)}}, false)
+							var accepted contract.TaskDetail
+							accept := func(departure string) (err error) {
+								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
+								if r.unsaid != "" {
+									review.NotChecked = " "
+								}
+								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
 								return err
 							}
+							before, err := taskLoad(q, task)
+							if err != nil {
+								return err
+							}
+							next := deliveredDecision(q, before, nil)
 							code, err := 200, accept(r.departure)
 							var denied *HTTPError
 							if errors.As(err, &denied) {
@@ -5683,8 +5677,12 @@ func TestSQLRules(t *testing.T) {
 							if code != 200 {
 								return undo
 							}
+							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
+							if !strings.HasSuffix(next.ReleaseCondition, conditions) || next.Owner != "coordinator" {
+								return fmt.Errorf("the agent does not read the conditions before it accepts: %+v", next)
+							}
 							if r.departure != "" {
-								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || deliveredDecision(q, row, nil).Owner == "coordinator" {
+								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
 									return fmt.Errorf("the departure is not with the owner: %+v", view)
 								}
 								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
@@ -5706,11 +5704,16 @@ func TestSQLRules(t *testing.T) {
 								return err
 							}
 							checked := strings.Join(stored.Checked, "\n")
-							if stored.Actor != r.person.Email || stored.AutomaticBy != nil || !strings.Contains(checked, choice) && !strings.Contains(checked, "approved design Q-") ||
-								!strings.Contains(checked, "The card matches.") || !strings.Contains(stored.Gap, "the phone layout.") ||
-								(r.shot == "uploaded") != strings.Contains(checked, "uploaded by uploader@example.invalid") ||
-								(r.person == owner) != (deref(stored.Via) == "agent-connection:invented (Mac)") {
+							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", "live check: not checked"} {
+								if !strings.Contains(checked, said) {
+									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
+								}
+							}
+							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
+							}
+							if shown := accepted.AcceptanceEvidence.Actor; (r.person == owner) == (shown == testOwnerEmail) {
+								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
 							}
 							var gap string
 							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||

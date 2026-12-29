@@ -186,7 +186,7 @@ func externalCaptureRefusal(a db.TaskLiveCheckAttestation, s liveCheckSubject, r
 		return "The original observation belongs to a different live-check requirement."
 	case f.InstallationGap != "":
 		return "The original observation could not verify installation: " + f.InstallationGap
-	case f.CapturedAt == nil || a.CheckedAt == nil || !a.CheckedAt.Equal(*f.CapturedAt):
+	case f.CapturedAt == nil || a.CheckedAt == nil || !a.CheckedAt.Truncate(time.Second).Equal(f.CapturedAt.Truncate(time.Second)):
 		return "The reported check time does not match the original observation."
 	case !validCommitSHA(f.InstalledSHA) || f.InstalledVersion == "":
 		return "The original observation has no verified installed revision."

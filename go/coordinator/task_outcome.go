@@ -212,15 +212,9 @@ func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key st
 	return latestTaskProof(observations), nil
 }
 
-// installedCheckVerdict: the last verdict that a check of this installation recorded, "" when none did. Every failed report
-// counts, also of a run without a verification admission and of a check attached from outside; only a passing check of the
-// task's current live check lifts it. A check that could not run records no verdict.
+// installedCheckVerdict: the last verdict that a check of this installation recorded, "" when none did. A check that could
+// not run records none, so it does not cover an earlier failure; a failed check attached from outside counts too.
 func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed time.Time) (string, error) {
-	at := pgtype.Timestamptz{Time: installed, Valid: true}
-	failures, err := q.db().TaskInstalledCheckFailures(q.ctx(), db.TaskInstalledCheckFailuresParams{TaskID: t.ID, InstalledAt: at})
-	if err != nil {
-		return "", err
-	}
 	var observations []taskProofObservation
 	if check, err := taskLiveCheck(t); err != nil {
 		return "", err
@@ -229,10 +223,20 @@ func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed
 			return "", err
 		}
 	}
-	observations = slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
-	for _, f := range failures {
-		observations = append(observations, taskProofObservation{id: f.ID, at: f.ObservedAt.Time, verdict: "not_yet_proven"})
+	attached, err := q.db().TaskLiveCheckAttestations(q.ctx(), t.ID)
+	if err != nil {
+		return "", err
 	}
+	for _, a := range attached {
+		at := a.RecordedAt
+		if a.CheckedAt != nil {
+			at = *a.CheckedAt
+		}
+		if a.Outcome == "failed" && !at.Before(installed) {
+			observations = append(observations, taskProofObservation{id: a.ID, at: at, verdict: "not_yet_proven"})
+		}
+	}
+	observations = slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
 	if len(observations) == 0 {
 		return "", nil
 	}

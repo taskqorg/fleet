@@ -10,8 +10,6 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-
-	"github.com/jackc/pgx/v5"
 )
 
 type deliveredTaskResult struct {
@@ -58,7 +56,7 @@ type acceptanceBasis struct {
 	resultID    string
 	gap         bool // the close records a verification gap
 	gapDetail   string
-	reviewed    []string // what an agent's visual review records
+	reviewed    []string // the design, conditions and findings of an agent's acceptance
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -85,25 +83,10 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 	if len(out.Checked) == 0 {
 		out.Checked = append(out.Checked, "nothing")
 	}
-	if q != nil {
-		out.Via = strPtr(outsideConnection(q))
-	}
 	if !decided { // nobody, person or agent, asked for this acceptance
 		out.AutomaticBy = strPtr(firstString(b.policy, by))
 	}
 	return out
-}
-
-// outsideConnection names the connection of an outside agent, whose actor is the person that it works for; "" for others.
-func outsideConnection(q *Request) string {
-	if q.hubFleet == nil || q.hubFleet.auth == nil {
-		return ""
-	}
-	name := "agent-connection:" + q.hubFleet.auth.connID
-	if label := q.hubFleet.auth.label; label != "" {
-		name += " (" + label + ")"
-	}
-	return name
 }
 
 func taskAcceptanceEvidenceFor(t db.Task) *contract.TaskAcceptanceEvidence {
@@ -195,21 +178,26 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 }
 
 type visualReviewSubject struct {
-	design    db.Question // no ID: a person decides
-	installed time.Time
-	change    string // the installed change that a departure belongs to
-	checked   bool   // the task's live check passed on this installation
+	design     db.Question // no ID: a person decides
+	conditions string
+	change     string // the installed change that a departure belongs to
+	checked    bool   // the task's live check passed on this installation
 }
 
 func (s visualReviewSubject) name() string { return firstString(deref(s.design.Code), s.design.ID) }
 
 func installedChangeRef(pr deliveryMergedPR) string { return pr.URL + "@" + pr.MergeSHA }
 
-// visualReviewOf: what an independent agent compares the installed result with. A person decides without an approved
-// design, when an execution chose it, after a reported departure or a failed check, and when the task asks for a person.
+// visualReviewOf: the approved design that an independent agent compares the installed result with, and the project's
+// conditions (integration.visualAcceptance, visualConditions). A person decides without such a design, when an execution
+// chose it, after a reported departure or a failed check, and when the project or the task asks for a person.
 func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visualReviewSubject, _ error) {
 	view := acceptancePolicyView(t)
 	if view.err != nil || !view.visual || view.human || offer.Departure != "" || offer.FailedCheckExecutionID != "" {
+		return none, nil
+	}
+	project := deliveryPolicyForProject(q, deref(t.ProjectID))
+	if !project.visualByAgent {
 		return none, nil
 	}
 	_, pr, installed, err := retainedTaskInstallation(q, t, nil)
@@ -231,87 +219,39 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
 		return none, err
 	}
-	return visualReviewSubject{design: design, installed: at, change: installedChangeRef(pr), checked: verdict == "proven"}, nil
+	return visualReviewSubject{design: design, conditions: project.visualConditions, change: installedChangeRef(pr), checked: verdict == "proven"}, nil
 }
 
-// checkVisualReview answers what the acceptance records of an agent's comparison of the installed version with the
-// approved design (task-lifecycle.md, visual acceptance).
+// checkVisualReview answers what an agent's acceptance of a visual result records: the design, the conditions it was made
+// under, what the agent checked and what nobody did (task-lifecycle.md, visual acceptance).
 func checkVisualReview(q *Request, t db.Task, offer deliveredTaskResult, r *contract.TaskVisualReview) (s visualReviewSubject, out []string, err error) {
-	if !mayEditProject(q) || !mayDecideTask(q, t.ID) {
-		return s, nil, fail(403, "An independent project operator must review the visual result.")
+	gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
+	if err != nil {
+		return s, nil, err
 	}
-	if s, err = visualReviewOf(q, t, offer); err != nil {
+	if s, err = visualReviewOf(q, t, offer); err != nil || s.design.ID == "" && r == nil && !gap {
 		return s, nil, err
 	}
 	if s.design.ID == "" {
-		return s, nil, fail(403, "A person must decide this visual result: it has no approved design to compare with, a reported departure or a failed check.")
+		return s, nil, fail(403, "A person must decide this visual result: the project or the task asks for one, or it has no approved design or a failed check.")
 	}
-	if r.Design != s.design.ID && r.Design != deref(s.design.Code) {
-		return s, nil, fail(409, "The approved design of this task is "+s.name()+". Compare the installed version with it.")
+	if (gap || r != nil) && !mayEditProject(q) {
+		return s, nil, fail(403, "An independent project operator must review the visual result.")
 	}
-	if strings.TrimSpace(r.Seen) == "" || len(r.Screenshots) == 0 {
-		return s, nil, fail(400, "Name the stored screenshots of the installed version and say what they show.")
+	if r == nil && gap || r != nil && (strings.TrimSpace(r.Checked) == "" || gap && strings.TrimSpace(r.NotChecked) == "") {
+		return s, nil, fail(409, "The evidence is incomplete. Give visualReview: what you checked against "+s.name()+" and what was not checked.")
 	}
-	if deref(r.Departure) == "" && !s.checked && !strings.Contains(strings.ToLower(r.Unproven), "live check") {
-		return s, nil, fail(409, "No live check passed on this installation. Say so in unproven, with the words \"live check\" and what it leaves open.")
-	}
-	var shots []string
-	for _, id := range r.Screenshots {
-		shot, err := installedScreenshot(q, t, id, s.installed)
-		if err != nil {
-			return s, nil, err
+	out = []string{"approved design " + s.name() + ", chosen by " + deref(s.design.AnsweredBy), "conditions: " + s.conditions}
+	if r != nil {
+		out = append(out, "checked: "+r.Checked)
+		if r.NotChecked != "" {
+			out = append(out, "not checked: "+r.NotChecked)
 		}
-		shots = append(shots, shot)
 	}
-	out = []string{"approved design " + s.name() + ", chosen by " + deref(s.design.AnsweredBy),
-		"screenshots of the installed version " + strings.Join(shots, ", "), "seen: " + r.Seen}
-	if r.Unproven != "" {
-		out = append(out, "left unproven: "+r.Unproven)
+	if !s.checked {
+		out = append(out, "live check: not checked")
 	}
 	return s, out, nil
-}
-
-// installedScreenshot names a stored picture made after the installation. A picture of another task is refused; one that
-// belongs to no task is named with its uploader.
-func installedScreenshot(q *Request, t db.Task, id string, installed time.Time) (string, error) {
-	refused := fail(409, "Screenshot "+id+" is not a stored picture of this task or project made after the installation.")
-	a, err := q.db().ArtByID(q.ctx(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", refused
-	}
-	if err != nil {
-		return "", err
-	}
-	if a.State != "stored" || a.DeletedAt != nil || a.Role == "thumbnail" || !strings.HasPrefix(a.MediaType, "image/") ||
-		deref(a.ProjectID) != deref(t.ProjectID) || !a.CreatedAt.After(installed) {
-		return "", refused
-	}
-	name, task := firstString(deref(a.Code), a.ID), deref(a.TaskID)
-	if task == "" && deref(a.ExecutionID) != "" {
-		e, err := getExecution(q, *a.ExecutionID)
-		if err != nil {
-			return "", err
-		}
-		task = e.TaskID
-	}
-	if task == "" && deref(a.SessionID) != "" {
-		s, err := sessionByID(q, *a.SessionID)
-		if err != nil {
-			return "", err
-		}
-		task = firstString(s.TaskID, s.ReviewTaskID)
-	}
-	if task == t.ID {
-		return name, nil
-	}
-	if task != "" {
-		return "", refused
-	}
-	by, err := unscoped(q, func() (string, error) { return q.db().UploadPerson(q.ctx(), a.ID) })
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-	return name + " (uploaded by " + firstString(by, deref(a.ExecutionID), "an unrecorded uploader") + ")", nil
 }
 
 // deliveredDecision names who decides the offered result and what they check first. It grants nothing:
@@ -327,13 +267,14 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
 		person = gap || err != nil
 	}
+	if review, err := visualReviewOf(q, t, offer); err == nil && review.design.ID != "" {
+		return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: "coordinator", Reference: offer.ResultID,
+			ReleaseCondition: "An independent agent compares the installed version with approved design " + review.name() +
+				" and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
+				"It reports a departure there, and a person decides it. Conditions of this project: " + review.conditions}
+	}
 	owner, actor := "coordinator", "An independent authorized reviewer"
 	if person {
-		if review, err := visualReviewOf(q, t, offer); err == nil && review.design.ID != "" {
-			return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: owner, Reference: offer.ResultID,
-				ReleaseCondition: "An independent agent compares stored screenshots of the installed version with approved design " +
-					review.name() + " and accepts with visualReview, or reports a departure there. A person decides a departure."}
-		}
 		owner, actor = firstString(ownerEmail(q), "coordinator"), "An independent authorized person"
 	}
 	release := actor + " checks the offered result and accepts or reopens it."
@@ -465,17 +406,25 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
+	if r.VisualReview != nil && (reopen || answersInPerson(q)) {
+		return empty, fail(400, "visualReview belongs to an agent's task_accept")
+	}
+	if offer.Departure != "" && !answersInPerson(q) {
+		return empty, fail(403, "A person must decide the reported departure from the approved design.")
+	}
 	var reviewed []string
-	var review visualReviewSubject
-	if r.VisualReview != nil {
-		if reopen {
-			return empty, fail(400, "visualReview belongs to task_accept")
-		}
-		if review, reviewed, err = checkVisualReview(q, t, offer, r.VisualReview); err != nil {
+	if !reopen && !answersInPerson(q) {
+		review, record, err := checkVisualReview(q, t, offer, r.VisualReview)
+		if err != nil {
 			return empty, err
 		}
-		if departure := strings.TrimSpace(deref(r.VisualReview.Departure)); departure != "" {
-			offer.Departure = departure + " (reported by " + firstString(outsideConnection(q), actor(q, q.person.Email)) + "; " + strings.Join(reviewed, "; ") + ")"
+		reviewed = record
+		if r.VisualReview != nil && strings.TrimSpace(deref(r.VisualReview.Departure)) != "" {
+			by := actor(q, q.person.Email)
+			if q.hubFleet != nil {
+				by = "an outside agent of " + by
+			}
+			offer.Departure = strings.TrimSpace(*r.VisualReview.Departure) + " (reported by " + by + "; " + strings.Join(reviewed, "; ") + ")"
 			offer.DepartureOf = review.change
 			if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID, Result: jsonBytes(offer)}); err != nil {
 				return empty, err
@@ -485,8 +434,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 			}
 			return taskDetail(q, t.ID)
 		}
-	} else if offer.Departure != "" && !answersInPerson(q) {
-		return empty, fail(403, "A person must decide the reported departure from the approved design.")
 	} else if err := checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData); err != nil {
 		return empty, err
 	}
@@ -546,8 +493,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if offer.HumanOnly {
 		basis.gap, basis.gapDetail = true, offer.InstalledGap
 	}
-	if basis.reviewed = reviewed; reviewed != nil && r.VisualReview.Unproven != "" {
-		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Left unproven by the visual review: "+r.VisualReview.Unproven)
+	if basis.reviewed = reviewed; r.VisualReview != nil && r.VisualReview.NotChecked != "" {
+		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Not checked by the accepting agent: "+r.VisualReview.NotChecked)
 	}
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
