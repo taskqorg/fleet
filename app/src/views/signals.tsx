@@ -37,9 +37,9 @@ function problemTitle(row: ProblemRow) {
     return [typeof project === 'string' && project, seen.operation, seen.codes.join(' / ')].filter(Boolean).join(' · ');
   }
   const raw = (row.impact?.symptom || row.text).split('\n')[0].trim();
-  const bugsinkReopen = raw.match(/^Reopened: this error issue was closed here as fixed, but it is still unresolved in Bugsink project ([^\s]+).*?(?:\(issue ([^)]+)\))?/i);
+  const bugsinkReopen = raw.match(/^Reopened: this error issue was closed here as [\w-]+, but it is still unresolved(?: in Bugsink project (\S+))?/i);
   if (bugsinkReopen) {
-    return bugsinkReopen[2] ? `${bugsinkReopen[1]} · issue ${bugsinkReopen[2]}` : `${bugsinkReopen[1]} · reopened error`;
+    return bugsinkReopen[1] ? `${bugsinkReopen[1]} · reopened error` : 'Reopened error';
   }
   const title = row.cause ? raw.replaceAll(row.cause, problemCategory(row)) : raw;
   return title && !/^[\w-]+(?::[^\s]+)+$/.test(title) ? title : problemCategory(row);

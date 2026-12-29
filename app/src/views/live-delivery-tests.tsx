@@ -100,7 +100,7 @@ function SampleTree(p: { samples: DeliveryTestGroupSample[]; group: string }) {
   return <Branch />;
 }
 
-export function LiveDeliveryTests(p: { run: number; attempt: number; existingJobUrl?: string; haveActions: boolean; children: JSX.Element }) {
+export function LiveDeliveryTests(p: { run: number; attempt: number; existingJobUrl?: string; haveActions: boolean; opened?: boolean; children?: JSX.Element }) {
   const [selected, select] = createSignal<DeliveryTestComparison>();
   const reportRead = useOp('delivery_test_report', () => ({ run: p.run, attempt: p.attempt }), { revalidate: true });
   const report = () => current(reportRead);
@@ -116,6 +116,9 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
   };
   const unavailable = () => reportRead.error || groupRead.status === 404 || groupRead.status === 403;
   const hasReport = () => report()?.tests != null || report()?.phases?.length || report()?.state === 'partial';
+  // A failed job is opened for its failing tests: they lead the recorded ones.
+  const failed = (test: DeliveryTestComparison) => test.outcome === 'fail';
+  const recorded = () => report()?.tests?.toSorted((a, b) => Number(failed(b)) - Number(failed(a))) ?? [];
   const phases = () => report()?.phases ?? [];
   const sourceLink = () => {
     const r = report();
@@ -138,7 +141,7 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
     select(undefined);
     requestAnimationFrame(() => {
       if (scroll) scroll.card.scrollTop = scroll.top;
-      opener?.focus({ preventScroll: true });
+      opener?.focus({ preventScroll: scroll != null });
     });
   }
   return <>
@@ -149,6 +152,9 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
       </div>
     </Show>
     <Show when={!unavailable()} fallback={<p class="muted" role="status">CI test report unavailable.</p>}>
+      <Show when={p.opened && (!report() || report()?.state === 'missing')}>
+        <p class="muted" role="status">{report() ? 'No test report is stored for this attempt.' : 'Loading test report…'}</p>
+      </Show>
       <Show when={report()?.state === 'ambiguous'}><p class="muted">Multiple go-test jobs. Test report unavailable.</p></Show>
       <Show when={report()?.state === 'reused'}>
         <p class="muted">Tests reused. <Show when={sourceLink()} fallback="Original attempt unavailable.">{url =>
@@ -157,7 +163,7 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
       </Show>
       <Show when={report()?.state === 'cancelled' && !hasReport()}><p class="muted">Tests cancelled. Report unavailable.</p></Show>
       <Show when={hasReport()}>
-        <Disclosure summary={<>
+        <Disclosure open={p.opened} summary={<>
           <FoldLabel><strong>Tests</strong></FoldLabel>
           <span class="muted">{report()?.state === 'partial' ? 'Partial report' :
             report()?.state === 'cancelled' ? 'Cancelled · partial' :
@@ -196,9 +202,9 @@ export function LiveDeliveryTests(p: { run: number; attempt: number; existingJob
                 </section>
               </Show>
               <Show when={report()?.tests?.length}>
-                <Disclosure summary={<FoldLabel>Recorded tests</FoldLabel>}>
+                <Disclosure open={recorded().some(failed)} summary={<FoldLabel>Recorded tests</FoldLabel>}>
                   <div class="dt-grid"><MeasureHead comparable={report()?.tests?.some(test => test.median != null) ?? false} /></div>
-                  <ul class="dt-ranks"><For each={report()?.tests}>{test =>
+                  <ul class="dt-ranks"><For each={recorded()}>{test =>
                     <li>
                       <div>
                         <Button kind="quiet" icon="chevron-right" label={test.test} name={`${test.test}, open group ${test.group}, repeat ${test.repeat}`} onClick={event => open(test, event)} />
