@@ -121,6 +121,9 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 	if crErr != nil {
 		return none, fail(400, "Expected completionRequirements as a JSON object")
 	}
+	if err := checkRequiredCapabilities(db.Task{CompletionRequirements: cr}); err != nil {
+		return none, err
+	}
 
 	// A target named only inside completionRequirements counts as named: it is checked like the field.
 	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(cr))

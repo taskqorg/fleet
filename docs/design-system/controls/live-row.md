@@ -19,7 +19,7 @@
 
 The target for In work and Just now shares `LiveRow`, [`StateDot`](state-badge.md#dot-and-word), [`WorkFacts`](work-facts.md) and [`AgeChip`](number.md#rules-kept-here). Place state first (OR-22), followed by the quiet entity code when available and the subject title. Keep attempts or repeats and the harness mark before the trailing tabular time. Align the trailing time to the right across rows (OR-64). The task time is elapsed work or waiting time, while the event time is age since the event. Keep their distinct accessible names and the state, count and harness labels.
 
-Use the same left edge as the title for detail, action and actor beneath it. Create the second line only when it has content. Keep the action or event verb out of the title. Wrap long titles within their own space so facts stay aligned. When the row as a whole reflows at narrow widths, keep the order and time alignment within its facts line (OR-66).
+Use the same left edge as the title for detail, action and actor beneath it. Create the second line only when it has content. Keep the action or event verb out of the title. A failed event reads `Failed` and, when its stored code is known, the reason in a few words (`Failed · query refused: unknown column`, `Failed · nothing delivered`); an unknown code reads only `Failed`. Wrap long titles within their own space so facts stay aligned. When the row as a whole reflows at narrow widths, keep the order and time alignment within its facts line (OR-66).
 
 Not built: consistent title, detail and fact alignment in both Live lists.
 
