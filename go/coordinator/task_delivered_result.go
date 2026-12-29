@@ -166,8 +166,12 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 		return true, nil
 	}
 	missing, err := taskSiteProofMissing(q, t, executionID)
-	if err != nil || missing || offer.Delivery != nil {
+	if err != nil || missing {
 		return missing, err
+	}
+	// A pass that counts for the task can still leave a failure to whoever attached it.
+	if last, _, _, err := currentInstalledCheck(q, t); err != nil || last.verdict == "not_yet_proven" || offer.Delivery != nil {
+		return last.verdict == "not_yet_proven", err
 	}
 	check, err := taskLiveCheck(t)
 	if err != nil || check == "" {
@@ -201,16 +205,8 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	if project.visualByPerson {
 		return none, nil
 	}
-	_, pr, installed, err := retainedTaskInstallation(q, t, nil)
-	if err != nil || !installed {
-		return none, err
-	}
-	at, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
-	if err != nil {
-		return none, nil
-	}
-	check, err := installedCheckVerdict(q, t, pr, at)
-	if err != nil || check.verdict == "not_yet_proven" {
+	check, pr, installed, err := currentInstalledCheck(q, t)
+	if err != nil || !installed || check.verdict == "not_yet_proven" {
 		return none, err
 	}
 	design, err := designSelection(q, t)

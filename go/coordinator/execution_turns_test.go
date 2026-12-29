@@ -5819,11 +5819,26 @@ func TestSQLRules(t *testing.T) {
 									return err
 								}
 							}
+							offer := offer
+							if r.passed != "" { // the attached pass completes the evidence: Fleet offers the result again
+								if _, err := requestAcceptanceWithDelivery(q, acceptTask{ID: task, Title: c.name, ProjectID: strPtr(project)}, nil, nil, testOwnerEmail, nil); err != nil {
+									return err
+								}
+								row, err := taskLoad(q, task)
+								if err != nil {
+									return err
+								}
+								if offer, _ = deliveredTaskResultOf(row); offer.HumanOnly {
+									return fmt.Errorf("the attached pass did not complete the evidence: %+v", offer)
+								}
+							}
 							var accepted contract.TaskDetail
 							accept := func(departure string) (err error) {
 								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
 								if r.unsaid != "" {
 									review.NotChecked = " "
+								} else if r.passed != "" && r.want != 200 {
+									review = nil // complete evidence needs none
 								}
 								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
 								return err
@@ -5893,6 +5908,9 @@ func TestSQLRules(t *testing.T) {
 							}
 							if shown := accepted.AcceptanceEvidence.Actor; hub != strings.HasPrefix(shown, "outside agent session, for ") || shown == testOwnerEmail {
 								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							}
+							if r.passed != "" {
+								return undo
 							}
 							var gap string
 							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||

@@ -272,6 +272,20 @@ func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed
 	return last, nil
 }
 
+// currentInstalledCheck: installedCheckVerdict of the installation that the task retains now.
+func currentInstalledCheck(q *Request, t db.Task) (none taskProofObservation, _ deliveryMergedPR, installed bool, _ error) {
+	_, pr, installed, err := retainedTaskInstallation(q, t, nil)
+	if err != nil || !installed {
+		return none, pr, false, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
+	if err != nil {
+		return none, pr, false, nil
+	}
+	check, err := installedCheckVerdict(q, t, pr, at)
+	return check, pr, true, err
+}
+
 // taskCheckObservations reads the recognized execution and external checks for an installation.
 func taskCheckObservations(q *Request, t db.Task, pr deliveryMergedPR, key string, installed time.Time) ([]taskProofObservation, error) {
 	checks, err := q.db().TaskOutcomeChecks(q.ctx(), db.TaskOutcomeChecksParams{
