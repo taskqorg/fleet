@@ -39,8 +39,8 @@ SELECT d.id::text AS id,
         AND NOT EXISTS (SELECT 1 FROM artifact_copy p WHERE p.store_id = c.store_id AND p.state = 'purge_pending')
     )))::bool AS outputs_stored
 FROM unnest(@ids::text[]) AS d(id)
--- Resolve the named records before joining full tables under row-level security. Their ids are CASE: PostgreSQL gives
--- coalesce() to no index there, and read every execution for each reviewer's session.
+-- Resolve the named records before joining full tables under row-level security. There coalesce() or substr() in a
+-- condition keeps it from every index, so a CASE of plain columns or a step of its own (OFFSET 0) chooses the id.
 LEFT JOIN LATERAL (
   SELECT id, project_id, task_id, subject, archived_at, created_by_execution_id,
          parent_execution_id, pipeline_run_id, bot_id, tombstoned_at, payload
@@ -61,12 +61,11 @@ LEFT JOIN LATERAL (
   WHERE e.kind = 'agent_run'
   ORDER BY e.seq DESC LIMIT 1
 ) latest_task ON s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
-LEFT JOIN LATERAL (
-  SELECT id, accepted_at, state FROM task WHERE id = CASE WHEN s.task_id IS NOT NULL THEN s.task_id
-    WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6)
-    WHEN latest_task.task_id IS NOT NULL THEN latest_task.task_id ELSE parent.task_id END
-  LIMIT 1
-) t ON true
+CROSS JOIN LATERAL (
+  SELECT coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END,
+    latest_task.task_id, parent.task_id) AS id OFFSET 0
+) named_task
+LEFT JOIN LATERAL (SELECT id, accepted_at, state FROM task WHERE id = named_task.id LIMIT 1) t ON true
 ORDER BY d.id COLLATE "C";
 
 -- name: InventoryDiskRuns :many
