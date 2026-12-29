@@ -4,7 +4,7 @@
 -- what the caller sees. A Problem gives its code, never its words.
 SELECT 'task'::text AS kind, t.id::text AS id, coalesce(t.code, '')::text AS code, coalesce(t.project_id, '')::text AS project_id,
        t.title::text AS title, t.not_before::timestamptz AS due_at, coalesce(t.created_by, '')::text AS set_by
-FROM task t WHERE task_scheduled(t.state, t.not_before, now())
+FROM task t WHERE t.state IN ('queued', 'waiting') AND t.not_before > now()
 UNION ALL
 SELECT 'problem'::text, p.id::text, ('P-' || p.seq)::text, coalesce(p.project_id, '')::text, ''::text, p.snoozed_until::timestamptz, ''::text
 FROM problem p WHERE p.state = 'open' AND p.phase = 'snoozed' AND p.snoozed_until > now()

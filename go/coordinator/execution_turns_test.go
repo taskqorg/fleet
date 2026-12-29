@@ -4120,9 +4120,9 @@ func TestSQLRules(t *testing.T) {
 			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,snoozed_until) VALUES ('hub-snoozed','problem:signal:hub-snoozed','direct',NULL,'Harmless','{}','snoozed',now()+interval '1 day'),
 			('hub-snoozed-fleet','problem:signal:hub-snoozed-fleet','direct','fleet','Harmless','{}','snoozed',now()+interval '1 day')`)
-		lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,revision,name,text,when_kind,enabled) VALUES ('hub-talk-wake','hub-talk',1,'Invented','Invented','manual',true)`)
 		lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,group_key) VALUES ('release','changed','info','system','host:hub-own','hub-own'),('settings','changed','info','system','host:hub-setting','hub-setting')`)
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,title) VALUES ('hub-talk','nobody@invented.test','Talk outside projects')`)
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,revision,name,text,when_kind,enabled) VALUES ('hub-talk-wake','hub-talk',1,'Invented','Invented','manual',true)`)
 		for _, c := range []struct {
 			reader  *Person
 			project string
