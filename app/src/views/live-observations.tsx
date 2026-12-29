@@ -11,13 +11,17 @@ function freeShare(free: number | undefined | null, total: number | undefined | 
   return finite(free) && finite(total) && total > 0 && free >= 0 && free <= total ? free / total : undefined;
 }
 export const percent = (value?: number) => value == null ? '–' : `${Math.round(value)}%`;
-export const diskFreePercent = (value?: number) => value != null && value > 0 && value < .5 ? '<1%' : percent(value);
+export const diskUsedPercent = (value?: number) => value != null && value > 0 && value < .5 ? '<1%' : percent(value);
+const loadTone = (value?: number) => (value ?? 0) >= 95 ? 'danger' as const : (value ?? 0) >= 80 ? 'attention' as const : undefined;
+/** The pressure of one hour: CPU and RAM by their peak, disk as the coordinator judged the reading (diskLevel). */
+export const liveLevel = (column: Resource, point: LiveHostInterval) => column !== 'Disk' ? loadTone(selectedValue(column, point)?.value) :
+  point.diskSeverity === 'danger' || point.diskSeverity === 'attention' ? point.diskSeverity : undefined;
 export const selectedValue = (column: Resource, point: LiveHostInterval) => column === 'CPU' ? point.cpuLoadPct : column === 'RAM' ? point.ramUsedPct : point.diskFreeBytes;
-export const liveDiskPercent = (point: LiveHostInterval) => diskPercent(point.diskFreeBytes?.value, point.diskTotalBytes);
+export const liveDiskPercent = (point: LiveHostInterval) => diskUsed(point.diskFreeBytes?.value, point.diskTotalBytes);
 
-function diskPercent(free?: number, total?: number) {
+function diskUsed(free?: number, total?: number) {
   const share = freeShare(free, total);
-  return share == null ? undefined : 100 * share;
+  return share == null ? undefined : 100 * (1 - share);
 }
 
 export function LiveHostResources(p: {
@@ -86,8 +90,8 @@ export function LiveHostResources(p: {
       const formatted = () => {
         if (name !== 'Disk') return percent(shown());
         const { free, total } = currentDisk();
-        const share = diskPercent(free, total);
-        return share == null && free != null ? bytes(free).text : diskFreePercent(share);
+        // Without the capacity the used share is unknown; the free bytes stay in the tip and the expanded row.
+        return diskUsedPercent(diskUsed(free, total));
       };
       const samples = () => p.hourly?.points.map(point => {
         const sample = selectedValue(name, point);
@@ -95,18 +99,19 @@ export function LiveHostResources(p: {
         return {
           value: reading ?? null,
           unplotted: name === 'Disk' && reading == null && sample ? bytes(sample.value).text + ' free · share unavailable' : undefined,
+          level: liveLevel(name, point),
           reason: sample ? [name === 'Disk' && reading != null ? bytes(sample.value).text + ' free' : '',
             `${sample.observedMinutes} of ${point.expectedMinutes} observed minutes`].filter(Boolean).join(' · ') : undefined,
         };
       });
       const warning = () => name === 'Disk' ? p.host.diskCapacity?.stale ? undefined :
         p.host.diskCapacity?.warning === 'failure' ? 'danger' : p.host.diskCapacity?.warning === 'warning' ? 'attention' : undefined
-        : (shown() ?? 0) >= 95 ? 'danger' : (shown() ?? 0) >= 80 ? 'attention' : undefined;
+        : loadTone(shown());
       return <div class="live-resource" data-tone={warning()}>
-        <span class="live-resource-label">{name === 'Disk' ? 'Disk free' : name}</span>
-        <LiveHourlyBars label={`${hostLabel(p.host)} ${name === 'Disk' ? 'disk free' : name}`} cursor={p.cursor}
+        <span class="live-resource-label">{name === 'Disk' ? 'Disk used' : name}</span>
+        <LiveHourlyBars label={`${hostLabel(p.host)} ${name === 'Disk' ? 'disk used' : name}`} cursor={p.cursor}
           samples={samples()} onInspect={p.onInspect && ((hour, preview) => p.onInspect?.(name, hour, preview))}
-          scale={liveBarScales[name]} markResourcePeaks format={name === 'Disk' ? diskFreePercent : percent} />
+          scale={liveBarScales[name]} markResourcePeaks format={name === 'Disk' ? diskUsedPercent : percent} />
         <strong class="mono" data-tip={name === 'Disk' ? diskText() : undefined}>{formatted()}</strong>
       </div>;
     }}</For>

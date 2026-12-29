@@ -37,7 +37,7 @@ import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import { LiveHostResources, percent, diskFreePercent, liveDiskPercent, selectedValue, type Resource } from './live-observations.tsx';
+import { LiveHostResources, percent, diskUsedPercent, liveDiskPercent, liveLevel, selectedValue, type Resource } from './live-observations.tsx';
 import { failedWork, liveIntake } from '../live-history.ts';
 import { useHostName } from '../host-names.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
@@ -404,18 +404,20 @@ export function Live(props: { wall: boolean }) {
     if (hour !== hourCursor.selected || !(hour >= end - chartHours() * 3_600_000 && hour < end)) return;
     const point = stale() ? undefined : hourly()?.points.find(entry => entry.fromMs === hour);
     const observed = point && metric !== 'Starts' ? selectedValue(metric, point) : undefined;
-    const label = metric === 'Starts' ? metric : metric === 'Disk' ? 'Disk min free' : metric + ' peak';
+    const label = metric === 'Starts' ? metric : metric === 'Disk' ? 'Disk used' : metric + ' peak';
     const diskShare = metric === 'Disk' && point ? liveDiskPercent(point) : undefined;
     const value = metric === 'Starts' ? point?.starts : observed &&
-      (metric === 'Disk' ? [diskShare == null ? '' : diskFreePercent(diskShare), bytes(observed.value).text].filter(Boolean).join(' · ')
+      (metric === 'Disk' ? [diskShare == null ? 'unavailable' : diskUsedPercent(diskShare), bytes(observed.value).text + ' free'].join(' · ')
         : percent(observed.value));
     const coverage = metric === 'Starts'
       ? point?.outsideStarts ? ` · ${point.outsideStarts} outside Focus` : ''
       : observed && point && observed.observedMinutes < point.expectedMinutes
         ? ` · ${observed.observedMinutes}/${point.expectedMinutes} min` : '';
+    const level = point && observed && metric !== 'Starts' ? liveLevel(metric, point) : undefined;
+    const warned = level ? level === 'danger' ? ' · Critical' : ' · Warning' : '';
     return {
       title: `${hostName(hostId)} · ${utcDayLabel(new Date(hour))} ${utcClock(hour)}`,
-      text: `${label} ${value ?? 'unavailable'}${coverage}`,
+      text: `${label} ${value ?? 'unavailable'}${warned}${coverage}`,
     };
   });
   const deliveryHistory = useOp('live_delivery_history', () => Number.isFinite(chartEnd())

@@ -54,7 +54,7 @@ export function HostCapacity(p: {
   return <DataTable label="Host capacity" cls="host-capacity" keepColumns head={<tr>
     <th scope="col">{p.heading ?? 'Host'}</th><th scope="col">Slots</th>
     <For each={harnessColumns}>{harness => <th scope="col"><HarnessMark h={harness} /></th>}</For>
-    <th scope="col" aria-label="Starts in the last 60 minutes">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk free</span></th>
+    <th scope="col" aria-label="Starts in the last 60 minutes">Starts</th><th scope="col" class="metrics-head"><span>CPU</span><span>RAM</span><span>Disk used</span></th>
   </tr>}>
     <tr class="capacity-total">
       <th scope="row" aria-label="Total" />

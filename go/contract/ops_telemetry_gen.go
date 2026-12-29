@@ -718,6 +718,7 @@ func (v *LiveHostHourly) Validate() error {
 type LiveHostInterval struct {
 	CpuLoadPct             *LiveHostExtremum `json:"cpuLoadPct,omitempty"`
 	DiskFreeBytes          *LiveHostExtremum `json:"diskFreeBytes,omitempty"`
+	DiskSeverity           *string           `json:"diskSeverity,omitempty"`
 	DiskSource             *string           `json:"diskSource,omitempty"`
 	DiskTotalBytes         *float64          `json:"diskTotalBytes,omitempty"`
 	ExpectedMinutes        int64             `json:"expectedMinutes"`
