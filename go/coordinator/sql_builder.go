@@ -1553,6 +1553,9 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 	for _, k := range r.ExcludeKinds {
 		c = append(c, "NOT ("+kind(k)+")")
 	}
+	for _, v := range r.ExcludeVerbs {
+		c = append(c, "verb <> "+arg(v))
+	}
 	if len(r.ProjectIds) > 0 {
 		ids, none := projectSplit(r.ProjectIds)
 		var or []string

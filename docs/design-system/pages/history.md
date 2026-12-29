@@ -15,7 +15,7 @@
 **Elsewhere.**
 * [Time](time.md) opens from History and shows how long finished tasks took.
 * A task's History tab is this list scoped to the task (`taskId`); a row opens its conversation.
-* Live's Just now is its newest 5 entries in the focus, repeats folded and without the starts of runs, which have their own rows there; the heading opens this page.
+* Live's Just now is its newest 20 entries in the focus (5 on the wall), repeats folded and without the starts of runs, which have their own rows there; the heading opens this page.
 * Lab: the History view chip opens `/history?section=lab`. With nothing selected, Lab's detail pane shows the newest 8 entries, repeats folded, under Waiting for you, and the heading opens the same page.
 * Phone: History is the third tab of the bottom bar, and Projects moves to More.
 

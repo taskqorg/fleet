@@ -8468,7 +8468,7 @@ func TestSQLRules(t *testing.T) {
 			titled, step := code+" Invented signed task", "finished invented step preview"
 			for want, body := range map[string]doc{
 				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, step, "started " + titled}, "\n"):                                         {"excludeKinds": hold, "limit": 6},
-				strings.Join([]string{"merge admitted " + titled + " · invented#7", step, "started " + titled}, "\n"):                                                                                                 {"excludeKinds": []string{"task", "problem"}, "limit": 3},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", step, "finished " + titled}, "\n"):                                                                                                {"excludeKinds": []string{"task", "problem"}, "excludeVerbs": []string{"started"}, "limit": 3},
 				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                                                                  {"kinds": []string{"problem"}},
 				strings.Join([]string{"acceptance refused " + titled + " · No proof", "dependency changed " + titled + " · Done elsewhere", "reason changed " + titled + " · Later words", "edited " + titled}, "\n"): {"kinds": hold, "limit": 4},
 				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk"},
