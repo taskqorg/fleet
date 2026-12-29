@@ -6007,6 +6007,26 @@ func TestSQLRules(t *testing.T) {
 		if got := projectCost(ids[1]) + " " + projectCost(ids[len(ids)-1]); got != "1.4 4" {
 			t.Errorf("the project's prepared costs are %s, want 1.4 4", got)
 		}
+		// Analytics takes a run's provider from its connection, else from its account's record, whether or not it also prices the runs.
+		lifecycleSQL(t, e, "INSERT INTO api_connection(id,name,provider,payload) VALUES('connection:invented-api','invented-api','invented-provider','{}')")
+		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"connection":"invented-api"}' WHERE id=$1`, ids[0])
+		lifecycleSQL(t, e, "UPDATE execution SET account_id='connection:invented-api' WHERE id=$1", ids[3])
+		for want, measures := range map[string][]string{"2 0.6": {"executions", "cost"}, "2 0.0": {"executions"}} {
+			var reply contract.AnalyticsQueryReply
+			e.opInto(t, "analytics_query", doc{"window": doc{"from": time.Now().AddDate(0, 0, -3).UnixMilli(), "to": time.Now().UnixMilli()}, "dimensions": []string{"provider", "day"},
+				"filters": doc{"provider": []string{"invented-provider"}}, "measures": measures}, e.ownerHeaders(), &reply)
+			var runs, cost float64
+			for _, row := range reply.Rows {
+				runs += valueOr(row.Measures["executions"].Value)
+				for _, c := range row.Cost {
+					cost += valueOr(c.Value)
+				}
+			}
+			if got := fmt.Sprintf("%.0f %.1f", runs, cost); got != want {
+				t.Errorf("runs and cost of the invented provider with %v: %s, want %s", measures, got, want)
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id='connection:invented-api'")
 		// The daily vulnerability check of main has one Problem, on the coordinator's list.
 		at := now.UTC()
 		run := func(id int64, ago time.Duration, branch, status, conclusion string) dhRun {
