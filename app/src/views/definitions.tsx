@@ -864,7 +864,7 @@ function CatalogueMethods() {
             icon="clock"
             label="Time / cost"
             meta={a.wallMsMedian == null ? 'Time unavailable' : <><Num m={msMeasured(a.wallMsMedian, 'measured')} kind="duration" /> · {a.durationSamples == null ? 'pipeline usage window' : `${a.durationSamples} samples`}</>}
-            value={a.cost ? spendText(a.cost) : 'Cost unavailable'}
+            value={a.cost ? `${spendText(a.cost)} per trial` : 'Cost unavailable'}
           />
           <KvRow icon="folder-open" label="Recommended for" meta={m.recommendedFor.join(', ') || 'None'} />
           {a.state && <p class="muted">{a.state} · {a.stopReason ?? ''} · {a.failedCells ?? 0} failed · {a.excludedCells ?? 0} excluded</p>}

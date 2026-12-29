@@ -8331,6 +8331,43 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: %s, want %s (%v)", c.name, got, c.want, err)
 			}
 		}
+		// Both costs of a method are per trial and name their basis; a trial without a price makes the compared one a lower bound.
+		method := labMethod{Pipeline: "invented.json"}
+		lab := &labExperiment{PrimaryEvaluator: ptr("human:quality:metric"), Examples: []labPin{{ID: "a"}, {ID: "b"}}, Variants: []labVariant{{Label: "v", ConfigRef: methodDigest(method)}}}
+		usd := func(basis contract.ResourceBasis, value float64) []contract.CostFigure {
+			return []contract.CostFigure{{Basis: basis, Currency: ptr("USD"), Value: &value}}
+		}
+		for _, c := range []struct {
+			second []contract.CostFigure
+			want   string
+		}{
+			{usd(contract.ResourceBasisSubscription, 0.5), "{0 0.5} subscription, compared {0 0.5}"},
+			{usd(contract.ResourceBasisMeasured, 0.5), "{0.25 0.25} measured, compared {0.25 0.25}"},
+			{usd(contract.ResourceBasisEstimated, 0.5), "{0.25 0.25} estimated, compared {0.25 0.25}"},
+			{nil, "unavailable, compared {0 0.25} at least"},
+		} {
+			read := &experimentRead{costs: map[string][]contract.CostFigure{"a": usd(contract.ResourceBasisSubscription, 0.5), "b": c.second}}
+			scored := []scoredTrial{}
+			for _, id := range []string{"a", "b"} {
+				read.trials = append(read.trials, &labRun{ID: id, State: "succeeded", Cell: &labCell{Example: id, Variant: "v"}})
+				scored = append(scored, scoredTrial{trial: read.trials[len(read.trials)-1], example: id, score: labScore{Value: json.RawMessage("1")}})
+			}
+			ev := &catalogueEvidence{exps: []evidenceExperiment{{db.CatalogueExperimentsRow{ID: "x", State: "done", Repeats: 1}, lab}}, reads: map[string]*experimentRead{"x": read}}
+			a, err := methodAssessment(nil, ev, method)
+			got := a.CostBasis
+			if a.Cost != nil {
+				got = fmt.Sprint(*a.Cost, " ", got)
+			}
+			var compared contract.MethodEvidence
+			evidenceFigures(&compared, scored, read.costs)
+			got += fmt.Sprint(", compared ", *compared.Cost)
+			if compared.CostAtLeast != nil {
+				got += " at least"
+			}
+			if err != nil || got != c.want {
+				t.Errorf("cost %q, want %q (%v)", got, c.want, err)
+			}
+		}
 	})
 
 	t.Run("youtrack cards", func(t *testing.T) {
