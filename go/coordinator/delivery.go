@@ -84,6 +84,9 @@ type deliveryMergedPR struct {
 	ReleaseTarget     string                  `json:"releaseTarget,omitempty"`
 	ObservedOn        []taskDeliveryHostProof `json:"-"`
 	RollbackConfirmed bool                    `json:"rollbackConfirmed,omitempty"`
+	GitLabFailedJob   string                  `json:"gitLabFailedJob,omitempty"`
+	gitLabSeen        bool                    // this pass read the deployment of the merge
+	gitLabRolledBack  bool
 	ReleaseCovered    bool                    `json:"releaseCovered,omitempty"`
 	InstalledOn       []taskDeliveryHostProof `json:"installedOn,omitempty"`
 	GitLab            *gitLabInstallation     `json:"gitLabInstallation,omitempty"`

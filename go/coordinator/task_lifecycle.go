@@ -2957,6 +2957,9 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 		case "missing_result", "result", recoveryContinuationBlocked:
 			resolved = append(resolved, decision.ID)
 		case "delivery":
+			if pr.GitLabFailedJob != "" {
+				continue
+			}
 			if !pr.Delivered {
 				resolved = append(resolved, decision.ID)
 				continue
@@ -3119,7 +3122,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if err != nil {
 			return nil, err
 		}
-		if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) {
+		if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && pr.GitLabFailedJob == "" {
 			return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL,
 				"The GitLab deploy pipeline confirms installation of the linked merge request."), nil
 		}

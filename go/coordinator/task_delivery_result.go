@@ -175,7 +175,7 @@ func prepareTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, 
 			pr.RollbackConfirmed = true
 		}
 		if old.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.MergeSHA == pr.MergeSHA {
-			if confirmedRolloutRollback(old, pr.ObservedOn) {
+			if confirmedRolloutRollback(old, pr.ObservedOn) || old.GitLab != nil && pr.gitLabRolledBack {
 				// A qualified replacement is itself new rollout evidence.
 				if !pr.Delivered {
 					pr.RollbackConfirmed = true
@@ -186,6 +186,9 @@ func prepareTaskDeliveryObservation(q *Request, t db.Task, pr deliveryMergedPR, 
 				pr = old
 			}
 		}
+	}
+	if !pr.gitLabSeen && !pr.Delivered && pr.URL == old.URL && pr.MergeSHA == old.MergeSHA {
+		pr.GitLabFailedJob = old.GitLabFailedJob // An unread deployment does not clear a seen failure.
 	}
 	if pr.URL == incoming.URL && pr.HeadSHA == incoming.HeadSHA && pr.MergeSHA == incoming.MergeSHA && len(incoming.ChangedFiles) > 0 {
 		pr.ChangedFiles = incoming.ChangedFiles
@@ -2483,6 +2486,10 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 				"Fleet could not verify delivery for the linked changes. Inspect the pull request and installation evidence.")
 		}
 		if pr.Stage == string(contract.DeliveryStageInstalling) && gitLabMerge(pr) {
+			if pr.GitLabFailedJob != "" {
+				return "GitLab deployment failed", time.Time{}, deliveredTaskDecision(q, t, e,
+					"The GitLab deploy job for the merged commit failed: "+pr.GitLabFailedJob)
+			}
 			return "waiting for GitLab CI installation", time.Time{}, errors.Join(
 				closeTaskRecoveryKind(q, t.ID, "delivery"), closeTaskRecoveryKind(q, t.ID, "stalled"),
 			)
