@@ -3236,7 +3236,7 @@ func TestSQLRules(t *testing.T) {
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": handed.problem, "note": "On it"}, e.ownerHeaders()); code != 200 {
 			t.Errorf("take a hand-up: %d %v", code, reply)
 		}
-		holder("taken from the bot", handed.problem, testOwnerEmail)
+		holder("taken from the bot", handed.problem, testOwnerEmail+"/changed") // a recorded wake: a held Problem delivers none
 		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+testOwnerEmail) || !strings.HasSuffix(reason, ": Restart the invented service") {
 			t.Errorf("taken from the bot: %q", reason)
 		}
