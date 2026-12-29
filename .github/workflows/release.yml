@@ -16,6 +16,10 @@ on:
       sha:
         description: Commit on main to release (empty for the head of main)
         required: false
+      web:
+        description: Release only when nothing but the web changed (release-now.yml)
+        type: boolean
+        default: false
 # Serialize allocation and publication. Every request keeps its place; one whose commit is released by then ends in the gate.
 concurrency:
   group: release
@@ -46,6 +50,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PAUSE: ${{ endsWith(github.actor, '[bot]') && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
+      WEB: ${{ inputs.web }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,6 +99,7 @@ jobs:
               [ "$kind" != ui ] || ui=true
             fi
           fi
+          [ "$WEB" != true ] || [ "$ui" = true ] || skip "Server changes wait too: the web goes with them"
           echo "ui=$ui" >> "$GITHUB_OUTPUT"
           # Host pacing class of the batch (docs/designs/fleet-host-updates.md section 7): immediate or normal.
           urgency=normal

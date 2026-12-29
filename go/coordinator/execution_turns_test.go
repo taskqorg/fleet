@@ -6929,6 +6929,7 @@ func TestSQLRules(t *testing.T) {
 			name    string
 			merges  []merged
 			run     *dhRun
+			older   *dhRun
 			qualify string // the conclusion of the run's job
 			bad     string // the open Problem of an installation
 			down    bool   // GitHub does not answer
@@ -6944,6 +6945,7 @@ func TestSQLRules(t *testing.T) {
 			{name: "a tool that did not update", merges: []merged{merge(time.Minute, waited, false)}, bad: "failed (managed CLI invented)"},
 			{name: "another run is on its way", merges: []merged{merge(3*time.Hour, waited, false)}, run: &dhRun{Branch: "main", Event: dispatch, Status: "queued", CreatedAt: ago(time.Minute)}, overdue: true},
 			{name: "a run has just failed", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended(dispatch, "", "failure", 15*time.Minute))},
+			{name: "a run for the web alone after one that failed", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended(dispatch, "", "success", 5*time.Minute)), older: ptr(ended(dispatch, "", "failure", 15*time.Minute))},
 			{name: "a run failed a while ago", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended(dispatch, "", "failure", 25*time.Minute)), starts: true},
 			{name: "a run has just ended and its release is not read yet", merges: []merged{merge(3*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 0)), overdue: true},
 			{name: "a run found nothing to release", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
@@ -6983,7 +6985,11 @@ func TestSQLRules(t *testing.T) {
 				case tool == "run_jobs":
 					reply = doc{"jobs": []doc{{"name": "gate", "conclusion": "success"}, {"name": "qualify", "conclusion": c.qualify}}}
 				case c.run != nil && slices.Contains(kv, c.run.Event) && slices.Contains(kv, c.run.CreatedAt[:10]):
-					reply = doc{"workflow_runs": []dhRun{*c.run}}
+					runs := []dhRun{*c.run}
+					if c.older != nil {
+						runs = append(runs, *c.older)
+					}
+					reply = doc{"workflow_runs": runs}
 				}
 				return json.Unmarshal(jsonBytes(reply), into)
 			}
