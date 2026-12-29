@@ -8486,6 +8486,40 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("History of the signed task for %v: %s", c.body, jsonBytes(body))
 				}
 			}
+			// A run under way, a Problem of the task and one admitted merge are entries too, each of a kind the reader can leave out.
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,started_at) VALUES ('signed-4','agent_run','running',$1,'codex',$2,'signed-task',now())", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('shown','problem:invented:shown','direct',$1,'Invented wait: secret host','{"taskId":"signed-task","stallKind":"handoff","reason":"secret host"}')`, project)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), "shown")
+				b := &contract.PublishingHostRecord{Repo: "invented", Number: 7}
+				entry, merr := mergeEntry(q, project, "signed-task", b)
+				return errors.Join(err, merr, problemHistory(q, p.Seq, p.ProjectID, "open", nil, "new", p.Text), problemHistory(q, p.Seq, p.ProjectID, "close", nil, "nothing-to-do", ""),
+					problemHistory(q, p.Seq, p.ProjectID, "open", "cleared", "back", p.Text), audit(q, mergeRequestBinding(project, b), "merge_admitted", nil, nil, entry),
+					audit(q, mergeReceiptBinding(project, "invented", b), "merge_admitted", nil, nil, entry))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wait := codeOf("shown") + " Invented wait: the hand-over waits."
+			titled := code + " Invented signed task"
+			for want, body := range map[string]doc{
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, "started " + titled}, "\n"): {"excludeKinds": hold, "limit": 5},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "started " + titled}, "\n"):                                                         {"excludeKinds": []string{"task", "problem"}, "limit": 2},
+				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                    {"kinds": []string{"problem"}},
+			} {
+				body["taskId"] = "signed-task"
+				var got contract.HistoryViewReply
+				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders())
+				_ = json.Unmarshal(jsonBytes(reply), &got)
+				var words []string
+				for _, x := range got.Entries {
+					words = append(words, x.Verb+" "+x.Title)
+				}
+				if strings.Join(words, "\n") != want {
+					t.Errorf("History for %v:\n%s\nwant:\n%s", body, strings.Join(words, "\n"), want)
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id='signed-4'")
 		}()
 		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
 		// projects or of a question to them elsewhere, and no request for a secret.

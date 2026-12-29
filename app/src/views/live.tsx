@@ -969,8 +969,9 @@ export function Live(props: { wall: boolean }) {
       color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
       pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
   };
-  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', fold: true, limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
-  const events = createMemo(() => recent.data?.entries ?? []);
+  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', fold: true, limit: 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
+  // Runs under way have their own rows above.
+  const events = createMemo(() => (recent.data?.entries ?? []).filter(e => e.verb !== 'started'));
   const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
     e.outcome === 'ok' && !!e.title && e.detail?.executionKind !== 'host_job');
   // Feeds are previews of their latest FEED rows, no toggle (OR-30, OR-65): the heading opens the full list where one exists.
