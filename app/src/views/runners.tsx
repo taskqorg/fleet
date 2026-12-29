@@ -97,9 +97,10 @@ export function Runners(props: { onClose?: () => void } = {}) {
                             e.preventDefault();
                             go(href, { retainSource: true, opener: e.currentTarget });
                           }}>{title}</a> : <span class="title">{title}</span>}
-                          {!conn && <EntityCode id={r.id} kind="execution" shownState={state() === r.state ? undefined : state()} />}
-                          {r.parentExecutionId && <EntityCode id={r.parentExecutionId} kind="execution" />}
-                          {r.problem && <span class={['chip', { 't-danger': state() !== 'succeeded' }]} data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
+                          {/* A row of grouped calls is not a run, so it has no mark; its caller has one. A connection's row spans callers: none. */}
+                          {r.kind !== 'tool_run' && <EntityCode id={r.id} kind="execution" shownState={state() === r.state ? undefined : state()} />}
+                          {!conn && r.parentExecutionId && <EntityCode id={r.parentExecutionId} kind="execution" />}
+                          {r.problem && <span class={['chip', { 't-danger': state() !== 'succeeded' && cause(r.problem).id !== 'stopped' }]} data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
                         </span>
                         <TimeStrip from={from()} to={now()} start={start()} end={end()} now={now()} state={state()} label={`${state()}, started ${age(start(), now()).long}`} />
                         <span class="rz">
