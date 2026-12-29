@@ -195,7 +195,7 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 	}
 	ctes = append(ctes,
 		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, needWorkRole, wantCalls, system != nil && (*system == contract.SystemActivityInclude || *system == contract.SystemActivityOnly)), strings.Join(baseConds, " AND ")),
-		fmt.Sprintf(`leaves AS MATERIALIZED (
+		fmt.Sprintf(`leaves AS (
  SELECT l.*, %s%s
  FROM base_leaves l%s
 )`,
@@ -317,7 +317,7 @@ const (
 )
 
 // analyticsDimExpr maps every contract AnalyticsDimension to its nullable PostgreSQL expression
-// over the materialized leaves CTE alias `l` (sourced strictly from typed execution/join columns).
+// over the leaves CTE alias `l` (sourced strictly from typed execution/join columns).
 // Balancing groups only its shipped role profiles. The recovery class reference
 // distinguishes stronger recovery turns from ordinary turns of coding-worker.
 const analyticsWorkRole contract.AnalyticsDimension = "work_role"
@@ -355,6 +355,8 @@ var analyticsDimExpr = map[contract.AnalyticsDimension]string{
 }
 
 // analyticsBaseLeavesSelect builds the column projection over `execution e` + `execution_totals t` + `conn_meta`,
+// each connection found by a subquery in its own column: a question that asks for neither cost nor provider then drops
+// every column it does not read (`leaves` is not MATERIALIZED), and never unpacks `data`, tens of KB a run,
 // skipping agent definition JSONB parsing and tool_calls jsonb_each unless requested.
 func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCalls bool) string {
 	source := "execution"
@@ -425,7 +427,8 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   ` + catExpr + workRole + `
   e.harness,
   coalesce(t.model, e.model) AS model,
-  coalesce(cm_conn.provider, cm_acc.provider, nullif(e.data->>'provider', ''), CASE e.harness WHEN 'codex' THEN 'openai' WHEN 'claude' THEN 'anthropic' WHEN 'antigravity' THEN 'google' END) AS provider,
+  coalesce((SELECT c.provider FROM conn_meta c WHERE c.id = 'connection:' || nullif(e.data->>'connection', '')),
+   (SELECT c.provider FROM conn_meta c WHERE c.id = e.account_id), nullif(e.data->>'provider', ''), CASE e.harness WHEN 'codex' THEN 'openai' WHEN 'claude' THEN 'anthropic' WHEN 'antigravity' THEN 'google' END) AS provider,
   e.account_id,
   e.host_id,
   nullif(e.data->>'connection', '') AS connection,
@@ -439,7 +442,7 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   e.ended_at,
   coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
   (` + hasTotals + `) AS has_totals,
-  (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND cm_acc.id IS NULL)) AS is_sub,
+  (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND NOT EXISTS (SELECT FROM conn_meta c WHERE c.id = e.account_id))) AS is_sub,
   t.tokens_input,
   coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
   t.tokens_reasoning,
@@ -501,9 +504,7 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   END AS conn_amount,
   ` + callsExpr + `
  FROM ` + source + ` e
- LEFT JOIN execution_totals t ON t.execution_id = e.id` + catJoin + `
- LEFT JOIN conn_meta cm_conn ON e.data ? 'connection' AND nullif(e.data->>'connection', '') IS NOT NULL AND cm_conn.id = 'connection:' || (e.data->>'connection')
- LEFT JOIN conn_meta cm_acc ON e.account_id IS NOT NULL AND cm_acc.id = e.account_id`
+ LEFT JOIN execution_totals t ON t.execution_id = e.id` + catJoin
 }
 
 // analyticsLeafCostCTEs assumes a `leaves` CTE is in scope and prices every leaf (fleet_spend_items) BEFORE any outer
