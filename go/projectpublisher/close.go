@@ -280,7 +280,7 @@ func (t retirementTarget) closureActor(ctx context.Context, observed retirementR
 	}
 	nodes := reply.Data.Node.TimelineItems.Nodes
 	if len(reply.Errors) > 0 || reply.Data.Node.ID != observed.node || len(nodes) != 1 ||
-		nodes[0].Type != "ClosedEvent" || !nodes[0].CreatedAt.Equal(observed.closedAt) {
+		nodes[0].Type != "ClosedEvent" || !closeEventOf(nodes[0].CreatedAt, observed.closedAt) {
 		return "", refusedRetirement("current closure event could not be attributed")
 	}
 	login := nodes[0].Actor.Login
@@ -288,6 +288,12 @@ func (t retirementTarget) closureActor(ctx context.Context, observed retirementR
 		login += "[bot]"
 	}
 	return login, nil
+}
+
+// closeEventOf: GitHub often stamps the close event one second after the pull request's own closing time.
+func closeEventOf(event, closed time.Time) bool {
+	late := event.Sub(closed)
+	return late >= 0 && late <= 2*time.Second
 }
 
 // githubAppClosureActor reads who closed the pull request from its events: the App's pull request permission covers them,
@@ -317,7 +323,7 @@ func (t retirementTarget) githubAppClosureActor(ctx context.Context, observed re
 			break
 		}
 	}
-	if last.Event != "closed" || !last.CreatedAt.Equal(observed.closedAt) || last.Actor.Login == "" {
+	if last.Event != "closed" || !closeEventOf(last.CreatedAt, observed.closedAt) || last.Actor.Login == "" {
 		return "", closureActorPending
 	}
 	// The events name the closer. The pull request read rechecks the repository, source, head and closure.

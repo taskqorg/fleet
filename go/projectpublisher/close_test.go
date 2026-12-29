@@ -67,7 +67,7 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 					defaultBranch = "main"
 				}
 				absent, moved, deleteFails := false, tc.moved, tc.resumeOK || tc.moveOnResume
-				const closedAt = "2026-12-07T21:00:00Z"
+				const closedAt, eventAt = "2026-12-07T21:00:00Z", "2026-12-07T21:00:01Z" // GitHub's event is often a second later
 				retirement := contract.PublishingRetirementReply{State: "new"}
 				checkpoint := func(req contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
 					switch req.Checkpoint {
@@ -99,11 +99,11 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 					case path == "/graphql":
 						return closeTestJSON(out, map[string]any{"data": map[string]any{"node": map[string]any{
 							"id": "invented-node", "timelineItems": map[string]any{"nodes": []any{
-								map[string]any{"__typename": "ClosedEvent", "createdAt": closedAt, "actor": map[string]any{"login": closer}},
+								map[string]any{"__typename": "ClosedEvent", "createdAt": eventAt, "actor": map[string]any{"login": closer}},
 							}}}}})
 					case app && path == repo+"/issues/42/events?per_page=100&page=1":
 						return closeTestJSON(out, []any{map[string]any{"event": "labeled"},
-							map[string]any{"event": "closed", "created_at": closedAt, "actor": map[string]any{"login": closer, "type": "Bot"}}})
+							map[string]any{"event": "closed", "created_at": eventAt, "actor": map[string]any{"login": closer, "type": "Bot"}}})
 					case path == repo:
 						return closeTestJSON(out, map[string]any{"id": 12, "default_branch": defaultBranch})
 					case path == repo+request:
