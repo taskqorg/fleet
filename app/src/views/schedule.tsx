@@ -99,7 +99,8 @@ export function Schedule(props: { project?: string }) {
     const look = (r: Row) => r.state === 'failed' || r.state === 'late';
     // One place per row: what needs a look first, then the two closed groups, then the row's own group.
     const place = (r: Row) => look(r) ? 'look' : r.system ? 'system' : r.state === 'paused' ? 'paused' : r.group;
-    return GROUPS.map(g => ({ ...g, rows: shown.filter(r => place(r) === g.id) }));
+    const due = (r: Row) => r.nextAt ? Date.parse(r.nextAt) : Number.MAX_SAFE_INTEGER; // Next reads by time: the soonest first
+    return GROUPS.map(g => ({ ...g, rows: shown.filter(r => place(r) === g.id).sort((a, b) => g.id === 'next' ? due(a) - due(b) : 0) }));
   });
   // The facts never wrap, so they stay short: the state in words and the project.
   const facts = (r: Row) => <span class="row-facts">

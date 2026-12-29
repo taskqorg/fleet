@@ -36,7 +36,7 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 	var setters []*string
 	for _, tr := range triggers {
 		t := tr.Trigger
-		if !listed(deref(t.ProjectID), false) {
+		if !listed(deref(t.ProjectID), false) && !(t.TaskProjectID != nil && listed(*t.TaskProjectID, false)) { // or it creates its task there
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)
