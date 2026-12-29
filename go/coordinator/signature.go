@@ -224,7 +224,7 @@ func signedAs(q *Request, actor string, at float64) (*contract.Signature, error)
 // senderOf: who sent the message that started a run. sentBy keeps the person whose rights it has; a run that wrote it is in
 // traceActor. What Fleet sends itself, for example a trigger, stays Fleet's.
 func senderOf(sentBy, traceActor string) string {
-	if sentBy != "Fleet" && strings.HasPrefix(traceActor, "execution:") {
+	if !strings.EqualFold(sentBy, "Fleet") && strings.HasPrefix(traceActor, "execution:") {
 		return traceActor
 	}
 	return sentBy
