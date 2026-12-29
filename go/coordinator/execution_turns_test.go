@@ -7349,6 +7349,15 @@ func TestSQLRules(t *testing.T) {
 			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": task, "title": "Invented outside task, edited"})); err != nil {
 				t.Fatal(err)
 			}
+			// The status answers for the project of the call only.
+			if out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "publishing_status", jsonBytes(doc{"projectId": project, "taskId": task})); err != nil {
+				t.Errorf("publishing_status on the hub: %v", err)
+			} else if got, ok := out.result.(contract.PublishingStatusReply); !ok || slices.ContainsFunc(got.Capabilities, func(c contract.PublishingCapability) bool { return c.ProjectId != project }) {
+				t.Errorf("publishing_status on the hub: %s", jsonBytes(out.result))
+			}
+			if slices.Contains(hubFleetOps, "task_live_check_attach") {
+				t.Error("an outside session must not attach evidence for its own work")
+			}
 			var creator, by, behalf, shown string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.created_by, a.actor, a.on_behalf_of, h.actor FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='edited'
 				JOIN activity h ON h.subject='task:'||t.id AND h.verb='created' WHERE t.id=$1`, task).Scan(&creator, &by, &behalf, &shown); err != nil ||

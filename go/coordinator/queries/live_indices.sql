@@ -618,7 +618,8 @@ WITH relevant AS MATERIALIZED (
                      AND q.answer='rejected' AND q.tombstoned_at IS NULL)
           THEN 'failed'
         WHEN e.ended_at <= site.landed THEN 'delivered'
-        WHEN t.state = 'completed' AND e.ended_at <= coalesce(t.accepted_at, t.state_at)
+        -- The run that finishes a task ends just after the acceptance it causes, so its start decides.
+        WHEN t.state = 'completed' AND least(e.started_at, e.ended_at) <= coalesce(t.accepted_at, t.state_at)
           AND NOT EXISTS (SELECT 1 FROM task_site_release sr WHERE sr.task_id=t.id
                            AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(sr.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
                            AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(sr.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[]))))
@@ -650,7 +651,7 @@ WITH relevant AS MATERIALIZED (
     SELECT hour_at, r.category, r.project_id,
            CASE WHEN r.observation = 'confirmed' AND r.ended_at >= r.started_at AND r.ended_at <= hour_at + interval '1 hour' AND r.started_at >= hour_at THEN r.usd END AS known,
            r.category = 'unattributed' AND r.completed AND r.timing_complete
-             AND r.ended_at > r.site_at AND r.ended_at <= r.done_at AS post_site,
+             AND r.ended_at > r.site_at AND least(r.started_at, r.ended_at) <= r.done_at AS post_site,
            r.billed,
            r.priced IS NOT TRUE AS incomplete_pricing,
            (r.ended_at IS NULL OR r.ended_at > hour_at + interval '1 hour'
