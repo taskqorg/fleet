@@ -6956,7 +6956,26 @@ func TestSQLRules(t *testing.T) {
 			return nil
 		})
 
-		record(2, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": time.Now()})
+		// Work that ran after its check loses the confirmation: the item and the summary say why until it is checked again.
+		checked := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,directed_by,started_at,ended_at,data)
+			VALUES('cards-rerun','agent_run','succeeded','confirmed',$1,$2,$3,$4,$4,'{}')`, project, work, testOwnerEmail, checked.Add(time.Hour))
+		for i, c := range []struct {
+			at           time.Time
+			status, want string
+		}{
+			{checked, "awaiting_work", "A work task ran again after the check of 2 January, 03:04 UTC"},
+			{time.Now(), "confirmed", ""},
+		} {
+			record(2+i, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": c.at})
+			view := call("fplan_get", doc{"taskId": anchor}, 200)["plans"].([]any)[0].(map[string]any)
+			item := view["current"].(map[string]any)["items"].([]any)[0].(map[string]any)
+			summary, _ := view["summaryPreview"].(map[string]any)["always"].(string)
+			if reason, _ := item["statusReason"].(string); item["status"] != c.status || reason != c.want ||
+				!strings.Contains(summary, c.status+strings.TrimSuffix(" · "+c.want, " · ")+" · [work task]") {
+				t.Errorf("work checked at %s shows %v and %q", c.at, item, summary)
+			}
+		}
 		accept(link(16, doc{"youtrackFollowUp": true}), person, acceptanceBasis{})
 		settle()
 		check("the plan is confirmed", 16, true, 2, clean)
