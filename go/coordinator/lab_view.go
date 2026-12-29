@@ -77,7 +77,7 @@ func labView(q *Request, r *contract.LabViewRequest) (contract.LabViewReply, err
 	// The empty detail pane's history (docs/designs/fleet-history.md): Lab's newest entries without messages and placements, the full list on
 	// History.
 	lab := contract.HistorySection("lab")
-	h, err := historyView(q, &contract.HistoryViewRequest{Section: &lab, Limit: ptr(int64(labHistoryShown)), Fold: ptr(true), ExcludeVerbs: []string{"wrote", "placed", "not placed"}, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
+	h, err := historyView(q, &contract.HistoryViewRequest{Inspect: ptr(true), Section: &lab, Limit: ptr(int64(labHistoryShown)), Fold: ptr(true), ExcludeVerbs: []string{"wrote", "placed", "not placed"}, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
 	out.History = h.Entries
 	return out, err
 }

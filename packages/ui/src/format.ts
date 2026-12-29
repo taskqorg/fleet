@@ -24,10 +24,12 @@ export function timeOf(t: string | number | null | undefined, missing: number | 
   return Number.isFinite(v) ? v : missing;
 }
 
-/** Exact local time, for tooltips: "12 Nov 2026 10:42". */
-export function exact(t: number): string {
+/** Exact local time for tooltips, or milliseconds for event details. */
+export function exact(t: number, milliseconds = false): string {
   const d = new Date(t);
-  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const precise = milliseconds ? `:${pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}` : '';
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${milliseconds ? '· ' : d.getFullYear() + ' '}${time}${precise}`;
 }
 
 /** Exact UTC time of a recorded observation: "27 Nov 2026 11:57 UTC". */

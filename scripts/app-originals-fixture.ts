@@ -105,7 +105,7 @@ const taskResponses = [
     { items: [{ ref: 0, ...taskEntity }, { ref: 1, ...conversationEntity }] }),
   response('entity_refs', { refs: [projectRef, taskRef, conversationRef] },
     { items: [{ ref: 0, ...projectEntity }, { ref: 1, ...taskEntity }, { ref: 2, ...conversationEntity }] }),
-  response('history_view', { taskId: task }, { entries: [], nextCursor: null, scopeTitle: taskTitle }),
+  response('history_view', { taskId: task, inspect: true }, { entries: [], nextCursor: null, scopeTitle: taskTitle }),
 ] satisfies FixtureResponse[];
 
 const conversationPath = '/conversations/' + session;
@@ -385,7 +385,7 @@ const historyLabEntry: HistoryEntry = {
   subject: 'experiment:fixture-experiment', title: 'Synthetic experiment',
 };
 const historyRead = (request: Ops['history_view']['request'], entries: HistoryEntry[]) =>
-  response('history_view', request, { entries, nextCursor: null, scopeTitle: null }, true);
+  response('history_view', { ...request, inspect: true }, { entries, nextCursor: null, scopeTitle: null }, true);
 const historyCount = (filter: Ops['history_summary']['request']['filter'], events: number, errors: number) =>
   response('history_summary', { filter }, { events, errors, intervals: [] });
 const historyBase = { timezone: 'UTC', since: clock - 300_000 };
