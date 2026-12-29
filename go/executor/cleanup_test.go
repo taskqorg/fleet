@@ -575,7 +575,11 @@ func teardownSavesSource(t *testing.T) {
 		crash     func(session, w string)
 	}{
 		{"before the removal, asked again", false, func(session, _ string) { dehydrate(session) }},
-		{"folder gone, still registered", false, func(_, w string) { noErr(t, os.RemoveAll(w)) }},
+		{"folder gone, still registered, swept", false, func(_, w string) {
+			mustWriteCleanup(t, filepath.Join(filepath.Dir(w), ".sweep-worktree-1", "worktree", "left"), "")
+			noErr(t, os.RemoveAll(w))
+			e.sweepWorktreeRegistrations([]string{e.sessions}, []knownRepository{{common: filepath.Join(top, ".git")}})
+		}},
 		{"halfway through the restore", true, func(_, w string) {
 			runGit(t, top, "worktree", "lock", "--reason", "initializing", w)
 			noErr(t, os.Remove(filepath.Join(w, "tracked")))
@@ -596,6 +600,9 @@ func teardownSavesSource(t *testing.T) {
 		tc.crash(session, w)
 		if got := launch(session); got != "A  added\n?? new" {
 			t.Errorf("crash %s: launch %q", tc.name, got)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, ".sweep-worktree-*")); len(left) != 0 {
+			t.Errorf("crash %s: %v stays", tc.name, left)
 		}
 	}
 	// A workspace without a worktree goes with its session directory, unless another workspace of it still has one.
