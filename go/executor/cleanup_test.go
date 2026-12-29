@@ -575,9 +575,11 @@ func teardownSavesSource(t *testing.T) {
 		crash     func(session, w string)
 	}{
 		{"before the removal, asked again", false, func(session, _ string) { dehydrate(session) }},
-		{"halfway through the removal", false, func(_, w string) { noErr(t, os.Remove(filepath.Join(w, "tracked"))) }},
 		{"folder gone, still registered", false, func(_, w string) { noErr(t, os.RemoveAll(w)) }},
-		{"halfway through the restore", true, func(_, w string) { noErr(t, os.Remove(filepath.Join(w, "tracked"))) }},
+		{"halfway through the restore", true, func(_, w string) {
+			runGit(t, top, "worktree", "lock", "--reason", "initializing", w)
+			noErr(t, os.Remove(filepath.Join(w, "tracked")))
+		}},
 	} {
 		session := fmt.Sprintf("0a1b2c3d-1234-4234-a234-0123456789a%d", i)
 		dir := e.commandDir(session, "")

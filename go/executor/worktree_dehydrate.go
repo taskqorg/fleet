@@ -50,6 +50,11 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 	ref := "refs/fleet-kept/" + session
 	private := privateGitPathExists(dir)
 	branch := "refs/heads/" + contract.SessionBranch(project, session)
+	path := filepath.Join(dir, dehydratedWorktreeFile)
+	// A marker beside a whole folder is of a removal that never began. A folder still being restored waits for its launch.
+	if marker, err := readDehydratedWorktree(dir); err != nil || marker != nil && (marker.Restoring || os.Remove(path) != nil) {
+		return refusedTeardown("dehydrate-marker-unverified")
+	}
 	if private {
 		var err error
 		worktreeRepo, err = privateWorktreeGit(w)
@@ -119,7 +124,6 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 		return refusedTeardown("source-unverified")
 	}
 	// The marker must survive interruption after Git removes the worktree.
-	path := filepath.Join(dir, dehydratedWorktreeFile)
 	marker := dehydratedWorktree{Repo: top, Commit: commit}
 	if err := writeDehydratedMarker(dir, path, marker); err != nil {
 		return refusedTeardown("dehydrate-marker-unverified")
@@ -138,18 +142,36 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 		_ = os.Remove(path)
 		return refusedTeardown("dehydrate-journal-unverified")
 	}
-	size := treeSize(w)
-	if hardenedGit("-C", worktreeRepo, "worktree", "remove", "--force", "--", w).Run() != nil {
+	if clearDehydratedWorktree(dir, w, top) != nil {
 		return refusedTeardown("worktree-remove-failed")
 	}
-	ledger := cleanupLedger{dirs: 1, bytes: size}
-	defer ledger.record("dehydrate")
-	if private {
-		if ledger.removeDir(worktreeRepo) != nil || os.Remove(privateGitSourcePath(w)) != nil {
-			return refusedTeardown("worktree-remove-failed")
-		}
-	}
 	return contract.Teardown{Removed: true, KeptRef: &ref, Dehydrated: new(true)}
+}
+
+// clearDehydratedWorktree removes a worktree that its marker's snapshot holds. The rename takes the folder away in one
+// step, so a crash leaves a whole folder or none; the next launch repeats the rest.
+func clearDehydratedWorktree(dir, w, top string) error {
+	var ledger cleanupLedger
+	defer func() { ledger.record("dehydrate") }()
+	gone, err := os.MkdirTemp(dir, ".sweep-worktree-")
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(w, filepath.Join(gone, "worktree")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(err, os.Remove(gone))
+	}
+	if privateGitPathExists(dir) {
+		if err := ledger.removeDir(filepath.Join(dir, privateGitName)); err != nil {
+			return err
+		}
+	} else {
+		// Twice, because an interrupted "worktree add" leaves its lock. A registration that stays refuses the next launch.
+		_ = hardenedGit("-C", top, "worktree", "remove", "--force", "--force", "--", w).Run()
+	}
+	if err := os.Remove(privateGitSourcePath(w)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return ledger.removeDir(gone)
 }
 
 func dehydrateStatus(w string, command []string) ([]byte, error) {
