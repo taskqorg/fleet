@@ -666,9 +666,13 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 		if err != nil {
 			return contract.LabTrialRecord{}, err
 		}
+		var paidTokens *int64
+		if res.PaidTokens != nil {
+			paidTokens = res.PaidTokens.Total
+		}
 		v := contract.LabTrialRecord{Id: t.ID, Cell: cell, State: contract.ExecutionState(t.State), Observation: contract.PipelineObservation(t.Observation), Problem: trialProblem(t),
 			Comparable: comparable(t), StartedAt: labNull(t.StartedAt), FinishedAt: labNull(t.FinishedAt), DurationMs: t.DurationMs,
-			Spend: contract.LabTrialSpend{Calls: &calls, Credits: &credit, Tokens: res.Tokens.Total, Basis: &basis}, Cost: trialCosts,
+			Spend: contract.LabTrialSpend{Calls: &calls, Credits: &credit, Tokens: res.Tokens.Total, PaidTokens: paidTokens, Basis: &basis}, Cost: trialCosts,
 			Confounders: contract.LabConfounders{Hosts: uniq(hosts), Harnesses: uniq(harnesses), Models: uniq(models), WebRoute: web}, Scores: mine, PlanSummary: planSummary(t.run.entries())}
 		if wait := t.run.placementWait(); wait != nil {
 			v.State, v.WaitDetail = contract.ExecutionStateWaiting, viewerPlacementWait(q, *wait)

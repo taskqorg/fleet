@@ -234,6 +234,7 @@ type leaderboardAcc struct {
 	failedTrials       int64
 	durationsMs        []float64
 	tokensTotal        int64
+	paidTokens         int64 // of tool calls
 	cost            *contract.SpendMoney
 	costPriced         int
 	costUnpriced       int
@@ -409,6 +410,7 @@ func int64OrZero(v *int64) int64 {
 
 type trialSpendAcc struct {
 	tokensTotal  int64
+	paidTokens   int64 // of tool calls
 	cost      *contract.SpendMoney
 	costPriced   int
 	costUnpriced int
@@ -668,9 +670,11 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 				continue
 			}
 			ts := ensureTrialSpend(trialID)
-			if sp.Kind == "agent_run" || sp.Kind == "child_agent" || sp.TokensInput != nil || sp.TokensOutput != nil {
-				ts.tokensTotal += int64OrZero(sp.TokensInput) + int64OrZero(sp.TokensOutput) + int64OrZero(sp.TokensCacheRead) + int64OrZero(sp.TokensCacheWrite)
+			tokens := &ts.tokensTotal
+			if sp.Kind == "tool_run" {
+				tokens = &ts.paidTokens
 			}
+			*tokens += int64OrZero(sp.TokensInput) + int64OrZero(sp.TokensOutput) + int64OrZero(sp.TokensCacheRead) + int64OrZero(sp.TokensCacheWrite)
 			if sp.HasSpend {
 				if len(sp.Payload) > 0 {
 					figs, err := decodeCostFigures(sp.Payload)
@@ -708,9 +712,9 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 		model, profile := labTrialModelAndProfile(leavesByTrial[tr.ID], variant)
 
 		ts := spendByTrial[tr.ID]
-		var trialTokens int64
+		var trialTokens, trialPaid int64
 		if ts != nil {
-			trialTokens = ts.tokensTotal
+			trialTokens, trialPaid = ts.tokensTotal, ts.paidTokens
 		}
 		trialDur, hasDur := labTrialDurationMs(tr)
 
@@ -783,6 +787,7 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 				acc.durationsMs = append(acc.durationsMs, trialDur)
 			}
 			acc.tokensTotal += trialTokens
+			acc.paidTokens += trialPaid
 			if ts != nil {
 				acc.cost = addSpend(acc.cost, ts.cost)
 				acc.costPriced += ts.costPriced
@@ -830,6 +835,9 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 		if acc.costPriced > 0 && acc.costUnpriced == 0 {
 			costPtr = acc.cost
 			costBasis = string(weakestBasis(acc.costBases...))
+		}
+		if acc.tokensTotal == 0 { // paid calls only; the two kinds are never added
+			acc.tokensTotal = acc.paidTokens
 		}
 		out.Entries = append(out.Entries, contract.LabLeaderboardEntry{
 			UseCaseId:          acc.key.useCaseID,

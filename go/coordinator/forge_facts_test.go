@@ -209,7 +209,7 @@ func TestForgeRepliesToFacts(t *testing.T) {
 		}
 		receipts := []db.ChangeStopHistoryRow{receipt("mark_ready", "05:53:46.35"), receipt("request_merge", "05:53:54.29")}
 		github := forgeChange{"fleet", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/fleet"}, 2594}
-		shared := forgeChange{"canary", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/fleet-canary"}, 2594}
+		shared := forgeChange{"other", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/other"}, 2594}
 		gitlab := forgeChange{"web", contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.test", Slug: "g/web"}, 7}
 		const byPerson = "alexkirs took it out of the merge queue at 2026-12-23 05:55:43 UTC; alexkirs set it to draft at 2026-12-23 05:56:11 UTC"
 		// Fleet acts through the person's account: only its receipts tell the two apart.

@@ -217,20 +217,20 @@ func liveFlowPoints(rows []db.LiveFlowByReasonRow) []contract.LiveFlowPoint {
 }
 
 type liveSpend struct {
-	usd                              float64 // list price of all of it: the base of the ratios, never shown as money
-	billed                           float64 // the part of usd paid through provider keys
+	subscription                     float64 // at list price: the base of the ratios
+	billed                           float64 // paid through provider keys, never added to it
 	priced, unpriced, turns, noTurns int64
 }
 
 func (s *liveSpend) add(row db.LiveIndexSpendRow) {
 	s.include(liveSpend{
-		usd: row.KnownUsd, billed: row.BilledUsd, priced: row.PricedRuns, unpriced: row.UnpricedRuns,
+		subscription: row.KnownUsd - row.BilledUsd, billed: row.BilledUsd, priced: row.PricedRuns, unpriced: row.UnpricedRuns,
 		turns: row.Turns, noTurns: row.RunsMissingTurns,
 	})
 }
 
 func (s *liveSpend) include(other liveSpend) {
-	s.usd += other.usd
+	s.subscription += other.subscription
 	s.billed += other.billed
 	s.priced += other.priced
 	s.unpriced += other.unpriced
@@ -242,7 +242,7 @@ func (s liveSpend) subtotal() *contract.SpendMoney {
 	if s.priced == 0 {
 		return nil
 	}
-	return &contract.SpendMoney{BilledUsd: s.billed, SubscriptionUsd: s.usd - s.billed}
+	return &contract.SpendMoney{BilledUsd: s.billed, SubscriptionUsd: s.subscription}
 }
 
 type liveCostWindow struct {
@@ -255,7 +255,7 @@ func (w liveCostWindow) costPerResult() *float64 {
 	if w.total.unpriced > 0 && w.total.priced == 0 {
 		return nil
 	}
-	return liveRatio(w.total.usd, float64(w.tasks+w.requests))
+	return liveRatio(w.total.subscription, float64(w.tasks+w.requests))
 }
 
 func liveRatio(n, d float64) *float64 {
@@ -313,10 +313,10 @@ func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []
 		}
 		perResult := current.costPerResult()
 		if results := float64(current.tasks + current.requests); perResult != nil {
-			p.CostPerResult = &contract.SpendMoney{BilledUsd: current.total.billed / results, SubscriptionUsd: (current.total.usd - current.total.billed) / results}
+			p.CostPerResult = &contract.SpendMoney{BilledUsd: current.total.billed / results, SubscriptionUsd: *perResult}
 		}
 		if current.total.unpriced == 0 {
-			p.BotSpendShare = liveRatio(current.bot.usd, current.total.usd)
+			p.BotSpendShare = liveRatio(current.bot.subscription, current.total.subscription)
 		}
 		if current.total.noTurns == 0 {
 			p.TurnsPerResult = liveRatio(float64(current.total.turns), float64(current.tasks+current.requests))
@@ -373,7 +373,7 @@ func liveStepPrice(current, basket map[string]liveSpend) *float64 {
 			return nil
 		}
 		turns := basket[profile].turns
-		weightedUSD += g.usd / float64(g.turns) * float64(turns)
+		weightedUSD += g.subscription / float64(g.turns) * float64(turns)
 		totalTurns += turns
 	}
 	return liveRatio(weightedUSD, float64(totalTurns))

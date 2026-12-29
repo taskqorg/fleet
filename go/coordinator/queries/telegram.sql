@@ -508,16 +508,20 @@ WHERE question.id = @id AND (question.state='open' OR @localize_answered::boolea
 -- Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
 -- edit(id) stays inline: worked out in a materialized step, the planner (row security makes it expect a handful of
 -- histories) compared every card with every history, 3.4 s in production (2026-12-25).
-WITH sent_cards AS MATERIALIZED (
+WITH history_outbox AS MATERIALIZED (
+  SELECT id, state, telegram_message_id, text, chat_id
+  FROM telegram_outbox
+  WHERE starts_with(id, 'qend:') OR starts_with(id, 'qlog:')
+),
+-- A card whose ':delivered' history exists is finished: without this its reply was looked up again in every pass.
+sent_cards AS MATERIALIZED (
   SELECT o.id, o.chat_id, o.telegram_message_id, split_part(o.id, ':', 2) AS question_id
   FROM telegram_outbox o
   WHERE o.state = 'sent' AND o.telegram_message_id IS NOT NULL
     AND (starts_with(o.id, 'q:') OR starts_with(o.id, 'qp:') OR starts_with(o.id, 'qn:'))
-),
-history_outbox AS MATERIALIZED (
-  SELECT id, state, telegram_message_id, text, chat_id
-  FROM telegram_outbox
-  WHERE starts_with(id, 'qend:') OR starts_with(id, 'qlog:')
+    AND NOT ((CASE WHEN starts_with(o.id, 'q:') THEN 'qend:' || substr(o.id, 3)
+      WHEN starts_with(o.id, 'qp:') THEN 'qlog:' || substr(o.id, 4)
+      ELSE 'qend:' || o.id END || ':delivered') = ANY (SELECT id FROM history_outbox))
 ),
 -- Histories that still say the answer waits, under the id without its variant suffix: one equality to hash,
 -- where an IN over the five ids compared every card with every history.
@@ -544,7 +548,8 @@ CROSS JOIN LATERAL (VALUES (base_history.id ||
 LEFT JOIN history_outbox prior_history ON prior_history.id = history.id
 -- Keep the original message ID when repairing acknowledged private history.
 CROSS JOIN LATERAL (VALUES (CASE
-  WHEN q.state='answered'
+  -- Seven days bound the reply lookup: the latest reply so far began 7 hours after its answer.
+  WHEN q.state='answered' AND q.answered_at >= now() - interval '7 days'
     AND EXISTS (SELECT 1 FROM waiting_history w
       WHERE w.base_id=base_history.id AND w.chat_id=o.chat_id AND w.telegram_message_id=o.telegram_message_id)
     -- OFFSET 0 keeps the message lookup first, by its sessions: joined freely, every run was read per answered card.

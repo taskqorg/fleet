@@ -914,23 +914,21 @@ func (q *Queries) ArtMarkRequired(ctx context.Context, arg ArtMarkRequiredParams
 	return err
 }
 
-const artMarkResult = `-- name: ArtMarkResult :one
+const artMarkResult = `-- name: ArtMarkResult :exec
 UPDATE artifact SET task_id=coalesce(task_id,$1::text),summary=coalesce(summary,$2::text)
-WHERE id= $3 RETURNING content_hash
+WHERE id= $3
 `
 
 type ArtMarkResultParams struct {
 	TaskID  *string
-	Summary string
+	Summary *string
 	ID      string
 }
 
 // A run's result file carries the run's task and one line that names it; a task or a line it already has stays.
-func (q *Queries) ArtMarkResult(ctx context.Context, arg ArtMarkResultParams) (string, error) {
-	row := q.db.QueryRow(ctx, artMarkResult, arg.TaskID, arg.Summary, arg.ID)
-	var content_hash string
-	err := row.Scan(&content_hash)
-	return content_hash, err
+func (q *Queries) ArtMarkResult(ctx context.Context, arg ArtMarkResultParams) error {
+	_, err := q.db.Exec(ctx, artMarkResult, arg.TaskID, arg.Summary, arg.ID)
+	return err
 }
 
 const artOfContent = `-- name: ArtOfContent :many
@@ -1043,6 +1041,36 @@ func (q *Queries) ArtOfExecution(ctx context.Context, arg ArtOfExecutionParams) 
 			&i.UseCaseID,
 			&i.Summary,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const artOriginals = `-- name: ArtOriginals :many
+SELECT id,content_hash FROM artifact WHERE id=ANY($1::text[]) AND role='original'
+`
+
+type ArtOriginalsRow struct {
+	ID          string
+	ContentHash string
+}
+
+// Of these artifacts the originals: no thumbnail, no diagnostic.
+func (q *Queries) ArtOriginals(ctx context.Context, ids []string) ([]ArtOriginalsRow, error) {
+	rows, err := q.db.Query(ctx, artOriginals, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ArtOriginalsRow
+	for rows.Next() {
+		var i ArtOriginalsRow
+		if err := rows.Scan(&i.ID, &i.ContentHash); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

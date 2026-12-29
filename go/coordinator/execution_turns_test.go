@@ -1118,7 +1118,9 @@ func TestSQLRules(t *testing.T) {
 			// A host that the project's placement excludes comes first, and the refusal names the reason of the other host.
 			excluded := &candidate{Host: "invented-excluded"}
 			skipCandidate(excluded, RefusalPlacementOnlyHost, "placement:only:host", "Project placement excludes invented-excluded")
-			first = append([]*candidate{excluded}, first...)
+			elsewhere := &candidate{Host: "invented-elsewhere"} // so does a host without an environment for the project
+			skipCandidate(elsewhere, RefusalHostReviewCheckout, missingProjectEnvironmentCause(elsewhere.Host), "invented-elsewhere has no environment")
+			first = append([]*candidate{excluded, elsewhere}, first...)
 			reason, err := reviewSessionRefusal(q, &dispatchExecution{Dispatch: &dispatchSpec{Reviewer: reviewCodex}}, "", k, first)
 			if err != nil || !strings.Contains(reason, "First ruled out, "+home+": ") || !strings.Contains(reason, "/Users/invented/instruction.md") {
 				t.Errorf("the refusal of a review: %q, %v", reason, err)
@@ -4249,6 +4251,15 @@ func TestSQLRules(t *testing.T) {
 			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, `"job:daily-summary"`) != c.sees || strings.Contains(got, "No summary was sent yet.") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
+			// Entries outside Fleet: a source that cannot be read is one row, never nothing; server timers are for full access only.
+			outside, err := e.app.runOp(&Request{app: e.app, r: request.WithContext(e.ctx), person: c.reader}, "schedule_outside", []byte(`{}`), nil)
+			if text := string(jsonBytes(outside)); err != nil || !strings.Contains(text, "GitHub could not be read") || strings.Contains(text, "full access only") != (c.reader == limitedPerson) || strings.Contains(text, `"timer:`) {
+				t.Errorf("schedule_outside for %s: %v %s", c.reader.Email, err, text)
+			}
+			byRun, err := e.app.runOp(&Request{app: e.app, r: request.WithContext(e.ctx), person: c.reader, agent: "execution:invented"}, "schedule_outside", []byte(`{}`), nil)
+			if text := string(jsonBytes(byRun)); err != nil || !strings.Contains(text, "with server_timers") || strings.Contains(text, `"timer:`) {
+				t.Errorf("schedule_outside for an agent run of %s: %v %s", c.reader.Email, err, text)
+			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
 				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
@@ -6471,6 +6482,24 @@ func TestSQLRules(t *testing.T) {
 		if got := projectCost(ids[1]) + " " + projectCost(ids[len(ids)-1]); got != "1.4 4" {
 			t.Errorf("the project's prepared costs are %s, want 1.4 4", got)
 		}
+		// Tokens paid per use stand beside a run's, never added to them; alone they are the summary's tokens.
+		paid := newID()
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,started_at) VALUES($1,'tool_run','succeeded',$2,now())", paid, project)
+		lifecycleSQL(t, e, "INSERT INTO execution_totals(execution_id,project_id,model,tokens_input,tokens_output,billing_basis) VALUES($1,$2,'gpt-5.4-nano',30,12,'metered')", paid, project)
+		for want, leaves := range map[string][]string{"200000 42": {ids[3], paid}, "42 0": {paid}} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				sums, err := summarizeResourceQuery(q, slices.Repeat([]string{"x"}, len(leaves)), slices.Repeat([]string{"x"}, len(leaves)), leaves)
+				s := sums["x\x00x"]
+				if got := fmt.Sprintf("%d %d", valueOr(s.Tokens.Total), valueOr(valueOr(s.PaidTokens).Total)); got != want {
+					t.Errorf("tokens and paid tokens are %s, want %s", got, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id=$1", paid)
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", paid)
 		// Analytics takes a run's provider from its connection, else from its account's record, whether or not it also prices the runs.
 		lifecycleSQL(t, e, "INSERT INTO api_connection(id,name,provider,payload) VALUES('connection:invented-api','invented-api','invented-provider','{}')")
 		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"connection":"invented-api"}' WHERE id=$1`, ids[0])
@@ -10170,10 +10199,10 @@ func TestSQLRules(t *testing.T) {
 				{"deleted-account:" + uuid, "account", "invented-account", "deleted", "Account invented-account removed"},
 				{"host:invented-host", "harnesses", doc{"claude": doc{"allowed": true}, "codex": doc{"allowed": false}}, doc{"claude": doc{"allowed": true}, "codex": doc{"allowed": true}}, "Host invented-host agents changed: codex allowed"},
 				{"host:invented-host", "release", "1.2", "1.3", "Host invented-host updated from 1.2 to 1.3"}, {"host:invented-host", "maxConcurrent", 3, nil, "Host invented-host run limit removed"},
-				{installationBalanceTarget, capacityField, doc{"loadPerCpu": 2}, doc{"loadPerCpu": 2, "freeMemoryGiB": 5}, "balancing capacity numbers changed: free memory that stays 3 to 5 GiB"},
-				{installationBalanceTarget, "harnessPreferences.codex", nil, doc{"value": "prefer", "setBy": testOwnerEmail, "setAt": 1}, "balancing preference for codex changed: normal to prefer"},
-				{installationBalanceTarget, "harnessPreferences.claude", doc{"value": "avoid", "setBy": testOwnerEmail, "setAt": 1}, nil, "balancing preference for claude changed: avoid to normal"},
-				{installationBalanceTarget, "weights", nil, []int{4, 6, 0}, "balancing shares changed: none to codex 4, antigravity 6"},
+				{installationBalanceTarget, capacityField, doc{"loadPerCpu": 2}, doc{"loadPerCpu": 2, "freeMemoryGiB": 5}, "Balancing capacity numbers changed: free memory that stays 3 to 5 GiB"},
+				{installationBalanceTarget, "harnessPreferences.codex", nil, doc{"value": "prefer", "setBy": testOwnerEmail, "setAt": 1}, "Balancing preference for codex changed: normal to prefer"},
+				{installationBalanceTarget, "harnessPreferences.claude", doc{"value": "avoid", "setBy": testOwnerEmail, "setAt": 1}, nil, "Balancing preference for claude changed: avoid to normal"},
+				{installationBalanceTarget, "weights", nil, []int{4, 6, 0}, "Balancing shares changed: none to codex 4, antigravity 6"},
 				{"account:" + uuid, "intake", "all", "paused", "Account intake changed from all to paused"}, {"access-grant:grant:" + uuid, "state", "asked", "provisioning", "Access grant being set up"},
 				{"person-group:" + uuid, "member:" + testOwnerEmail, false, true, "Group Readers member Owner added"}, {"person-group:" + uuid, "project:fin", true, false, "Group Readers no longer has project fin"},
 				{"publishing:invented/repo", "mark_ready", nil, doc{"number": 7, "title": "Draft: Invented", "body": strings.Repeat("x", 3000)}, "Invented · invented/repo#7 marked ready"},
