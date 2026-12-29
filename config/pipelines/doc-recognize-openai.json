@@ -27,6 +27,7 @@
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/doc_recognize.py finish --from call",
       "description": "normalises the answer into output.json",
+      "host": "owner-mac",
       "id": "result",
       "kind": "script"
     }
