@@ -353,11 +353,12 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 	top, dir := fixtureRepo(t), t.TempDir()
 	remote, ran, base := filepath.Join(dir, "remote"), filepath.Join(dir, "ran"), filepath.Join(top, ".git", "refs", "remotes", "origin", "main")
 	runGit(t, top, "clone", "-q", "--bare", top, remote)
+	runGit(t, remote, "config", "receive.autogc", "false") // its own maintenance would be in the trace below
 	head, command := runGit(t, top, "rev-parse", "HEAD"), "touch "+ran
 	real, err := exec.LookPath("git")
 	noErr(t, err)
 	for name, text := range map[string]string{"invented/id_ed25519": "invented", "known_hosts": "invented",
-		"bin/git": "#!/bin/sh\nexec '" + real + "' -c 'url." + remote + ".insteadOf=" + url + "' \"$@\"\n"} {
+		"bin/git": "#!/bin/sh\nexport GIT_TRACE='" + filepath.Join(dir, "trace") + "'\nexec '" + real + "' -c 'url." + remote + ".insteadOf=" + url + "' \"$@\"\n"} {
 		mustWriteCleanup(t, filepath.Join(dir, name), text)
 	}
 	noErr(t, os.Chmod(filepath.Join(dir, "bin", "git"), 0o700))
@@ -377,6 +378,11 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 	push := forgeContext{Workdir: top, Home: dir, Store: dir, Branch: "fleet/fixture", pushSource: head}
 	if err := (githubAdapter{}).pushBranch(push, contract.RepoRef{Slug: "invented/project"}, ""); err != nil || runGit(t, remote, "rev-parse", "fleet/fixture") != head {
 		t.Errorf("the push did not arrive: %v", err)
+	}
+	trace, err := os.ReadFile(filepath.Join(dir, "trace"))
+	noErr(t, err)
+	if text := string(trace); !strings.Contains(text, "fetch") || strings.Contains(text, "maintenance run") || strings.Contains(text, "gc --auto") {
+		t.Errorf("a login or a push started Git's automatic maintenance, or the trace is empty:\n%s", text)
 	}
 	t.Setenv("FLEET_DATA_DIR", os.DevNull) // the publishing server of a run knows the data folder by the journal only
 	push.Journal, push.Branch = filepath.Join(dir, "journal.sqlite"), "fleet/second"

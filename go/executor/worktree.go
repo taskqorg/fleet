@@ -582,6 +582,7 @@ func fetchTempDir() (string, error) {
 
 // gitFolderApart makes the empty folder apart a bare Git folder with links to the objects and the refs of the Git folder
 // of a checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
+// Git's automatic maintenance is off in it: from here it would not see the HEAD, index and reflogs of the worktrees.
 func gitFolderApart(apart, folder string) error {
 	for i, name := range []string{"objects/info/alternates", "reftable", "objects", "objects/pack", "refs", "refs/remotes", "refs/remotes/origin"} {
 		if st, err := os.Lstat(filepath.Join(folder, name)); err == nil && (i < 2 || st.Mode()&os.ModeSymlink != 0) {
@@ -591,6 +592,9 @@ func gitFolderApart(apart, folder string) error {
 	out, err := hardenedGit("init", "--quiet", "--bare", "--template=", apart).CombinedOutput()
 	if err != nil {
 		return errors.New("the temporary Git folder was not made: " + gitFailureReason(err, string(out)))
+	}
+	for _, off := range [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}} {
+		err = errors.Join(err, hardenedGit("config", "--file", filepath.Join(apart, "config"), off[0], off[1]).Run())
 	}
 	for _, shared := range []string{"objects", "refs", "packed-refs", "shallow"} {
 		err = errors.Join(err, os.RemoveAll(filepath.Join(apart, shared)), os.Symlink(filepath.Join(folder, shared), filepath.Join(apart, shared)))
