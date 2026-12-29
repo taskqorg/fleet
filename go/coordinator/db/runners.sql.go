@@ -253,7 +253,7 @@ WITH summed AS (
   CASE WHEN s.execution_id IS NULL OR s.stale OR s.payload IS NOT NULL THEN 1 ELSE s.cost_unpriced END AS unpriced
  FROM execution e LEFT JOIN execution p ON p.id=e.parent_execution_id
  LEFT JOIN execution_totals x ON x.execution_id=e.id LEFT JOIN execution_spend s ON s.execution_id=e.id
- WHERE (e.ended_at >= $1::timestamptz OR e.ended_at IS NULL) AND e.kind='tool_run'
+ WHERE (e.ended_at >= $1::timestamptz OR e.ended_at IS NULL AND e.state IN ('preparing','running','waiting')) AND e.kind='tool_run'
  UNION ALL
  SELECT e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
   'succeeded',NULL,NULL,e.parent_execution_id,NULL,false,e.started_at,e.ended_at,e.wall_ms,
@@ -273,7 +273,8 @@ costs AS (
 )
 SELECT r.host, r.caller, sum(r.calls)::bigint AS calls, sum(r.failed)::bigint AS failed, bool_or(r.running)::boolean AS running,
  min(r.started_min)::timestamptz AS started_at, max(r.ended_max)::timestamptz AS ended_at, coalesce(sum(r.wall_ms), -1)::bigint AS wall_ms,
- coalesce((array_agg(r.problem ORDER BY r.problem_seq DESC NULLS LAST) FILTER (WHERE r.problem IS NOT NULL))[1], '')::text AS problem,
+ coalesce(CASE WHEN sum(r.failed) > 0 THEN (array_agg(r.problem ORDER BY r.problem_seq DESC) FILTER (WHERE r.problem_seq IS NOT NULL))[1]
+  ELSE (array_agg(r.problem ORDER BY r.problem_seq DESC NULLS LAST) FILTER (WHERE r.problem IS NOT NULL))[1] END, '')::text AS problem,
  coalesce((array_agg(r.session_id ORDER BY r.last_seq DESC))[1], '')::text AS session_id,
  coalesce((array_agg(r.task_id ORDER BY r.last_seq DESC))[1], '')::text AS task_id,
  coalesce((SELECT t.title FROM task t WHERE t.id = (array_agg(r.task_id ORDER BY r.last_seq DESC))[1]), '')::text AS title,
@@ -308,7 +309,9 @@ type RunnerCallGroupsRow struct {
 // task, else the connection. Closed hours come from runner_call_hour (by when the calls ended); the hours the pass has
 // not summed yet, the current hour and active calls are read live from execution. Cost per currency and basis comes
 // from execution_spend, priced once per call; a stale or multi-currency spend row counts as unpriced here.
-// A call that its caller stopped is not a failed call; its problem is given only when no call of the group failed.
+// A finished call without an end time is old and in no hour: it is left out.
+// A call that its caller stopped is not a failed call; its problem is given only when no call of the group failed. Failed
+// calls without a problem leave the group without one.
 func (q *Queries) RunnerCallGroups(ctx context.Context, liveFrom pgtype.Timestamptz) ([]RunnerCallGroupsRow, error) {
 	rows, err := q.db.Query(ctx, runnerCallGroups, liveFrom)
 	if err != nil {
