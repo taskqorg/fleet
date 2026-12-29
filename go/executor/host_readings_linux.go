@@ -47,7 +47,7 @@ func memory() (free, total float64, ok bool) {
 			if limit >= 0 {
 				total = min(total, limit)
 				if current := cgroupMemoryBytes(dir, "memory.current"); current >= 0 {
-					free = min(free, max(0, limit-current))
+					free = min(free, max(0, limit-current+cgroupInactiveFile(dir)))
 				} else {
 					return 0, 0, false
 				}
@@ -68,6 +68,19 @@ func cgroupMemoryBytes(dir, name string) float64 {
 		return -1 // missing or unlimited
 	}
 	return float64(value)
+}
+
+// cgroupInactiveFile is the file cache the kernel gives back first, before it kills
+// anything in the group. memory.current counts it as used.
+func cgroupInactiveFile(dir string) float64 {
+	data, _ := os.ReadFile(filepath.Join(dir, "memory.stat"))
+	for line := range strings.Lines(string(data)) {
+		if v, ok := strings.CutPrefix(line, "inactive_file "); ok {
+			n, _ := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			return float64(n)
+		}
+	}
+	return 0
 }
 
 func (previous *hostMemoryActivity) placement(out *contract.HostLoad) {
