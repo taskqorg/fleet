@@ -6886,29 +6886,35 @@ func TestSQLRules(t *testing.T) {
 		// found to hold nothing. Two hours without a release open a Problem, a pause on purpose aside.
 		at = time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 		ago := func(d time.Duration) string { return at.Add(-d).Format(time.RFC3339) }
-		task, sid := newID(), newID()
-		lifecycleTask(t, e, task, sid, newID(), "succeeded")
+		task, source := newID(), newID()
+		lifecycleTask(t, e, task, newID(), source, "succeeded")
 		lifecycleSQL(t, e, "UPDATE task SET result_destination='PR' WHERE id=$1", task)
-		deliveryMu.Lock()
-		repos, stateFile := deliveryLast.repos, pds18StateFile
-		deliveryMu.Unlock()
-		setRepos := func(r map[string]*deliveryRepo) { deliveryMu.Lock(); deliveryLast.repos = r; deliveryMu.Unlock() }
-		t.Cleanup(func() { setRepos(repos); pds18StateFile = stateFile })
+		stateFile := pds18StateFile
+		t.Cleanup(func() { pds18StateFile = stateFile })
 		pds18StateFile = filepath.Join(t.TempDir(), "state.json")
 		if err := os.WriteFile(pds18StateFile, []byte(`{"hostId":"invented-server"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		merge := func(age time.Duration, branch string, atOnce bool) deliveryMergedPR {
-			return deliveryMergedPR{Branch: branch, MergedAt: ago(age), Stage: "releasing", AtOnce: atOnce}
+		type merged struct {
+			age            time.Duration
+			waited, atOnce bool
 		}
-		waited := "fleet/" + sid
+		merge := func(age time.Duration, by string, atOnce bool) merged { return merged{age, by == "a task", atOnce} }
+		const waited, own = "a task", "nobody"
+		var crowd []merged // more closed requests than one page of GitHub's list, all after the last release
+		for i := range 60 {
+			crowd = append(crowd, merge(time.Duration(i)*time.Minute, own, false))
+		}
 		ended := func(event, title, conclusion string, age time.Duration) dhRun {
-			return dhRun{ID: 5, Branch: "main", Event: event, Title: title, Status: "completed", Conclusion: &conclusion, CreatedAt: ago(age), UpdatedAt: ago(age - time.Minute)}
+			run := dhRun{ID: 5, Branch: "main", Event: event, Title: title, Status: "completed", Conclusion: &conclusion, CreatedAt: ago(age), UpdatedAt: ago(age - time.Minute)}
+			run.Actor.Login = projectpublisher.Actor
+			return run
 		}
+		byHand := func(r dhRun) dhRun { r.Actor.Login = "invented"; return r }
 		dispatch := "workflow_dispatch"
 		for _, c := range []struct {
 			name    string
-			merges  []deliveryMergedPR
+			merges  []merged
 			run     *dhRun
 			qualify string // the conclusion of the run's job
 			bad     string // the open Problem of an installation
@@ -6917,24 +6923,42 @@ func TestSQLRules(t *testing.T) {
 			overdue bool
 			says    string // the entry's line
 		}{
-			{name: "nobody waits", merges: []deliveryMergedPR{merge(5*time.Hour, "fix/invented", false)}, says: "Nobody waits for a merged change. 1 other goes along with the next release, the oldest merged 28 Dec 07:00 UTC."},
-			{name: "the hour runs", merges: []deliveryMergedPR{merge(50*time.Minute, waited, false), merge(5*time.Hour, "fix/invented", false)}, says: "gathering into one version until 12:10 UTC"},
-			{name: "the hour is over", merges: []deliveryMergedPR{merge(time.Minute, waited, false), merge(61*time.Minute, waited, false)}, starts: true, says: "2 merged changes that somebody waits for: due"},
-			{name: "a label", merges: []deliveryMergedPR{merge(time.Minute, "fix/invented", true)}, starts: true},
-			{name: "after a bad installation", merges: []deliveryMergedPR{merge(time.Minute, waited, false)}, bad: "refused (unhealthy)", starts: true, says: "until an installation is clean"},
-			{name: "a tool that did not update", merges: []deliveryMergedPR{merge(time.Minute, waited, false)}, bad: "failed (managed CLI invented)"},
-			{name: "another run is on its way", merges: []deliveryMergedPR{merge(3*time.Hour, waited, false)}, run: &dhRun{Branch: "main", Event: "push", Status: "queued", CreatedAt: ago(time.Minute)}, overdue: true},
-			{name: "a run has just failed", merges: []deliveryMergedPR{merge(time.Minute, "fix/invented", true)}, run: ptr(ended("push", "", "failure", 15*time.Minute))},
-			{name: "a run failed a while ago", merges: []deliveryMergedPR{merge(time.Minute, "fix/invented", true)}, run: ptr(ended("push", "", "failure", 25*time.Minute)), starts: true},
-			{name: "a run has just ended and its release is not read yet", merges: []deliveryMergedPR{merge(3*time.Hour, waited, false)}, run: ptr(ended("push", "", "success", 0)), overdue: true},
-			{name: "a run found nothing to release", merges: []deliveryMergedPR{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
-			{name: "a merge after that run", merges: []deliveryMergedPR{merge(4*time.Hour, waited, false), merge(50*time.Minute, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
-			{name: "a run gave way to a workflow change", merges: []deliveryMergedPR{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "success", starts: true, overdue: true},
-			{name: "paused on purpose", merges: []deliveryMergedPR{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, projectpublisher.ReleasePausedTitle, "success", 30*time.Minute))},
-			{name: "the pause is tried again", merges: []deliveryMergedPR{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, projectpublisher.ReleasePausedTitle, "success", 90*time.Minute)), starts: true},
-			{name: "GitHub does not answer", merges: []deliveryMergedPR{merge(4*time.Hour, waited, false)}, down: true},
+			{name: "nobody waits", merges: []merged{merge(5*time.Hour, own, false)}, says: "Nobody waits for a merged change. 1 other goes along with the next release, the oldest merged 28 Dec 07:00 UTC."},
+			{name: "the hour runs", merges: []merged{merge(50*time.Minute, waited, false), merge(5*time.Hour, own, false)}, says: "gathering into one version until 12:10 UTC"},
+			{name: "the hour is over", merges: []merged{merge(time.Minute, waited, false), merge(61*time.Minute, waited, false)}, starts: true, says: "2 merged changes that somebody waits for: due"},
+			{name: "a label", merges: []merged{merge(time.Minute, own, true)}, starts: true},
+			{name: "after a bad installation", merges: []merged{merge(time.Minute, waited, false)}, bad: "refused (unhealthy)", starts: true, says: "until an installation is clean"},
+			{name: "a tool that did not update", merges: []merged{merge(time.Minute, waited, false)}, bad: "failed (managed CLI invented)"},
+			{name: "another run is on its way", merges: []merged{merge(3*time.Hour, waited, false)}, run: &dhRun{Branch: "main", Event: "push", Status: "queued", CreatedAt: ago(time.Minute)}, overdue: true},
+			{name: "a run has just failed", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended("push", "", "failure", 15*time.Minute))},
+			{name: "a run failed a while ago", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended("push", "", "failure", 25*time.Minute)), starts: true},
+			{name: "a run has just ended and its release is not read yet", merges: []merged{merge(3*time.Hour, waited, false)}, run: ptr(ended("push", "", "success", 0)), overdue: true},
+			{name: "a run found nothing to release", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
+			{name: "a merge after that run", merges: []merged{merge(4*time.Hour, waited, false), merge(50*time.Minute, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
+			{name: "a run gave way to a workflow change", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "success", starts: true, overdue: true},
+			{name: "paused on purpose", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, projectpublisher.ReleasePausedTitle, "success", 30*time.Minute))},
+			{name: "the pause is tried again", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, projectpublisher.ReleasePausedTitle, "success", 90*time.Minute)), starts: true},
+			{name: "sixty merges after the one that is waited for", merges: append(crowd, merge(3*time.Hour, waited, false)), starts: true, overdue: true, says: "1 merged change that somebody waits for: due for a release. 60 others go along"},
+			{name: "a start by hand of an older commit", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(byHand(ended(dispatch, "", "success", 3*time.Hour))), qualify: "skipped", starts: true, overdue: true},
+			{name: "GitHub does not answer", merges: []merged{merge(4*time.Hour, waited, false)}, down: true},
 		} {
-			setRepos(map[string]*deliveryRepo{githubPublicRepo: {delivered: c.merges, checkedAt: at.Add(-30 * time.Second)}})
+			lifecycleSQL(t, e, "DELETE FROM delivery_pr WHERE project_id='fleet'")
+			for i, m := range c.merges {
+				number := int64(990001 + i)
+				lifecycleSQL(t, e, "INSERT INTO delivery_pr(id,number,payload,project_id) VALUES('delivery-pr:'||$1::bigint,$1::bigint,$2::text::jsonb,'fleet')", number,
+					string(jsonBytes(contract.DeliveryPr{Number: number, Merged: ago(m.age), AtOnce: ptr(m.atOnce)})))
+				if m.waited {
+					lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES($1,'invented',$2,'publish_draft','fleet',$3::text::jsonb)", newID(), "publishing:"+githubPublicRepo,
+						string(jsonBytes(doc{"number": number, "sourceExecutionId": source})))
+				}
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				st, err := dhStateOf(q)
+				st.RefreshedAt = ago(30 * time.Second)
+				return cmp.Or(err, dhSave(q, st))
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if c.bad != "" {
 				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,state,phase,phase_at) VALUES('invented-install','update:invented-server:1.2.3','direct',$1,'{}','open','new',now())`, c.bad)
 			}
@@ -6969,13 +6993,14 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !c.down {
-				err := watchReleaseRuns(e.ctx, e.app, at, read, map[string][]dhRun{}, []ghRelease{{Tag: "v67", Published: ago(6 * time.Hour)}}, nil)
+				err := watchWaitingRelease(e.ctx, e.app, at, read, map[string][]dhRun{})
 				var open int
 				if serr := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem p WHERE cause='problem:release-waits' AND state='open' AND problem_waiting_since(p) IS NOT NULL").Scan(&open); err != nil || serr != nil || (open == 1) != c.overdue {
 					t.Errorf("%s: %d Problems of a waiting release, %v, %v; want one %t", c.name, open, err, serr, c.overdue)
 				}
 			}
 			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='invented-install' OR cause='problem:release-waits'")
+			lifecycleSQL(t, e, "DELETE FROM audit_log WHERE project_id='fleet' AND target=$1 AND actor='invented'", "publishing:"+githubPublicRepo)
 		}
 	})
 

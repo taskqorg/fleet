@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -29,41 +30,34 @@ type releaseMerge struct {
 	atOnce bool // its label says so: release:now or security
 }
 
-// releaseQueue: the merges of Fleet's repository that no release contains.
+// releaseQueue: the merges of Fleet's repository that no release contains, from the recorded delivery history. The last
+// delivery read (deliveryLast) does not serve here: it holds one page of closed requests, which an hour can overflow.
 type releaseQueue struct {
 	waited     []releaseMerge // an open task waits for the installation, or the label says at once; oldest first
-	riding     []releaseMerge // nobody waits: they go with the next release; oldest first
-	readAt     time.Time      // when GitHub was read
+	riding     []releaseMerge // nobody waits: they go along with the next release; oldest first
+	readAt     time.Time      // the start of the history pass that read GitHub
 	badInstall bool           // the last installation of the server was refused, rolled back or failed
 }
 
 func readReleaseQueue(q *Request) (releaseQueue, error) {
 	var out releaseQueue
-	deliveryMu.Lock()
-	repo := deliveryLast.repos[githubPublicRepo]
-	deliveryMu.Unlock()
-	if repo == nil {
+	state, err := q.db().DeliveryHistoryState(q.ctx())
+	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
 	}
-	out.readAt = repo.checkedAt
-	var branches []string
-	for _, pr := range repo.delivered {
-		if pr.Stage == string(contract.DeliveryStageReleasing) {
-			branches = append(branches, pr.Branch)
-		}
-	}
-	tasks, err := branchTasks(q, branches)
 	if err != nil {
 		return out, err
 	}
-	for _, pr := range repo.delivered {
-		if pr.Stage != string(contract.DeliveryStageReleasing) {
-			continue
-		}
-		m := releaseMerge{forgeTime(pr.MergedAt), pr.AtOnce}
+	out.readAt = forgeTime(state.RefreshedAt)
+	merges, err := q.db().UnreleasedMerges(q.ctx(), db.UnreleasedMergesParams{ProjectID: ciProject, Target: "publishing:" + githubPublicRepo})
+	if err != nil {
+		return out, err
+	}
+	for _, row := range merges {
+		m := releaseMerge{forgeTime(row.Merged), row.AtOnce}
 		waits := m.atOnce
-		if id := tasks[branchSession(pr.Branch)]; !waits && id != "" {
-			t, err := q.db().TaskGet(q.ctx(), id)
+		if !waits && row.TaskID != "" {
+			t, err := q.db().TaskGet(q.ctx(), row.TaskID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return out, err
 			}
@@ -78,9 +72,6 @@ func readReleaseQueue(q *Request) (releaseQueue, error) {
 		} else {
 			out.riding = append(out.riding, m)
 		}
-	}
-	for _, list := range [][]releaseMerge{out.waited, out.riding} {
-		slices.SortFunc(list, func(a, b releaseMerge) int { return a.at.Compare(b.at) })
 	}
 	if host := pds18Host(); host != "" {
 		out.badInstall, err = q.db().ProblemBadInstall(q.ctx(), "update:"+host+":")
@@ -138,7 +129,7 @@ type releaseRuns struct {
 	busy   bool      // one has not finished
 	last   dhRun     // finished last
 	paused time.Time // the newest start that the pause stopped
-	looked time.Time // the newest start that found nothing to release
+	looked time.Time // the newest start by Fleet that found nothing to release
 }
 
 func readReleaseRuns(read func(any, string, ...string) error, days map[string][]dhRun, now time.Time) (releaseRuns, error) {
@@ -163,7 +154,7 @@ func readReleaseRuns(read func(any, string, ...string) error, days map[string][]
 		}
 		if r.Title == projectpublisher.ReleasePausedTitle {
 			out.paused = later(out.paused, forgeTime(r.CreatedAt))
-		} else if deref(r.Conclusion) == "success" && r.CreatedAt > started.CreatedAt {
+		} else if r.Actor.Login == projectpublisher.Actor && deref(r.Conclusion) == "success" && r.CreatedAt > started.CreatedAt {
 			started = r
 		}
 	}
@@ -232,20 +223,30 @@ func releaseLook(q *Request, now time.Time, read func(any, string, ...string) er
 
 // watchWaitingRelease keeps one Problem while a merge that somebody waits for has had no release for two hours. It covers
 // what the entry cannot report itself: the entry is paused, deleted or looks and starts nothing. A pause on purpose
-// moves the start of the two hours; failed runs have their own Problem.
-func watchWaitingRelease(q *Request, now time.Time, runs releaseRuns, failing bool) error {
-	queue, err := readReleaseQueue(q)
+// moves the start of the two hours; failed runs have their own Problem. It runs after the history pass has stored what it read.
+func watchWaitingRelease(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error, days map[string][]dhRun) error {
+	runs, err := readReleaseRuns(read, days, now)
 	if err != nil {
-		return err
+		return fmt.Errorf("release runs: %w", err)
 	}
-	queue = queue.after(runs.looked)
-	var current []Problem
-	if !failing && len(queue.waited) > 0 && now.Sub(later(queue.waited[0].at, runs.paused)) >= releaseOverdue {
-		current = []Problem{{Cause: "problem:release-waits", ProjectID: ciProject, RefreshText: true, Unowned: true,
-			Text: fmt.Sprintf("No release has taken %s since %s. See the entry \"Fleet release\" in Schedule; publishing_release_start starts one now.",
-				counted(len(queue.waited), "merged change that somebody waits for", "merged changes that somebody waits for"), queue.waited[0].at.UTC().Format("2 Jan 15:04 UTC"))}}
-	}
-	return problemsSync(q, "release-waits", current)
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		queue, err := readReleaseQueue(q)
+		if err != nil {
+			return err
+		}
+		failing, err := q.db().ProblemIsOpen(q.ctx(), "problem:release-runs")
+		if err != nil {
+			return err
+		}
+		queue = queue.after(runs.looked)
+		var current []Problem
+		if !failing && len(queue.waited) > 0 && now.Sub(later(queue.waited[0].at, runs.paused)) >= releaseOverdue {
+			current = []Problem{{Cause: "problem:release-waits", ProjectID: ciProject, RefreshText: true, Unowned: true,
+				Text: fmt.Sprintf("No release has taken %s since %s. See the entry \"Fleet release\" in Schedule; publishing_release_start starts one now.",
+					counted(len(queue.waited), "merged change that somebody waits for", "merged changes that somebody waits for"), queue.waited[0].at.UTC().Format("2 Jan 15:04 UTC"))}}
+		}
+		return problemsSync(q, "release-waits", current)
+	})
 }
 
 // githubFleetRead reads Fleet's own repository through the github connection, as the delivery history does.

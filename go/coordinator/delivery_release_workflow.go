@@ -122,7 +122,7 @@ func releaseRunsOfDay(read func(any, string, ...string) error, days map[string][
 // watchReleaseRuns keeps one Problem, on the coordinator's list: since the newest published release, two or more release
 // runs failed. One failure is usually gone with the next run. A cancelled run was replaced by a newer one, and a
 // successful run that published nothing (paused, superseded, no runtime change) brings no repair to production either:
-// neither counts, and only a published release closes the Problem. It also watches the merges that wait (watchWaitingRelease).
+// neither counts, and only a published release closes the Problem.
 func watchReleaseRuns(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error, days map[string][]dhRun, rels []ghRelease, prs []contract.DeliveryPr) error {
 	var last ghRelease
 	for _, r := range rels {
@@ -146,15 +146,6 @@ func watchReleaseRuns(ctx context.Context, a *App, now time.Time, read func(any,
 				failed = append(failed, r)
 			}
 		}
-	}
-	looked, err := readReleaseRuns(read, days, now)
-	if err != nil {
-		return fmt.Errorf("release runs: %w", err)
-	}
-	if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return watchWaitingRelease(q, now, looked, len(failed) > 1)
-	}); err != nil {
-		return err
 	}
 	const cause = "problem:release-runs"
 	if len(failed) < 2 {

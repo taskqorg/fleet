@@ -319,6 +319,9 @@ type dhRun struct {
 	UpdatedAt  string  `json:"updated_at"`
 	URL        string  `json:"html_url"`
 	Title      string  `json:"display_title"`
+	Actor      struct {
+		Login string `json:"login"`
+	} `json:"actor"`
 }
 
 func deliveryHistoryPass(ctx context.Context, a *App) error {
@@ -645,6 +648,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			r.PrCiRunId, r.PrCiAttempt, r.PrCiUrl = nil, nil, nil
 		}
 		r.Title, r.Url, r.HeadSha, r.MergeSha, r.Opened, r.Merged = p.Title, p.URL, p.Head.SHA, p.MergeSHA, p.CreatedAt, *p.MergedAt
+		if r.AtOnce = nil; p.releasesAtOnce() {
+			r.AtOnce = ptr(true)
+		}
 		if p.User.Login != "" {
 			r.Author = ptr(p.User.Login)
 		}
@@ -830,17 +836,21 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 		return nil
 	})
-	if err != nil || !check {
+	if err != nil {
 		return err
 	}
+	waits := watchWaitingRelease(ctx, a, now, read, releaseDays)
+	if !check {
+		return waits
+	}
 	// Its own transaction: a failed check must not undo the records just read; it counts as done only when it ran.
-	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+	return errors.Join(waits, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if _, err := deliveryCheck(q, prs, runList, now, site.pendingFrom(now, st.InstallsFrom)); err != nil {
 			return err
 		}
 		st.CheckedRelease, st.CheckedAt = newest, now.Format(time.RFC3339)
 		return dhSave(q, st)
-	})
+	}))
 }
 
 // vulnWorkflow: the daily vulnerability check of main. No change waits for it, so a failed run reaches nobody by itself.
