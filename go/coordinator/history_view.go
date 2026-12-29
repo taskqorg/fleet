@@ -24,6 +24,7 @@ import (
 func init() {
 	op("history_view", historyView)
 	op("history_summary", historySummary)
+	op("history_suggestions", historySuggestions)
 }
 
 const historyLimit, historyMaxLimit = 50, 200
@@ -62,6 +63,8 @@ func historyReadAccess(q *Request, r *contract.HistoryViewRequest) (historyAcces
 func historySummary(q *Request, r *contract.HistorySummaryRequest) (contract.HistorySummaryReply, error) {
 	out := contract.HistorySummaryReply{Intervals: []contract.HistoryInterval{}}
 	filter := r.Filter
+	match := newHistoryMatch(&filter, false)
+	out.Period = match.period
 	if filter.Since != nil && filter.Until != nil {
 		if *filter.Until <= *filter.Since {
 			return out, fail(400, "until must be after since")
@@ -72,22 +75,47 @@ func historySummary(q *Request, r *contract.HistorySummaryRequest) (contract.His
 	if err != nil {
 		return out, err
 	}
-	sql, args := sqlHistorySummary(&filter, access.owner, access.roster, access.groups, access.actors)
-	rows, err := q.tx.Query(q.ctx(), sql, args...)
-	if err != nil {
-		return out, err
-	}
-	var bucket int
-	var count contract.HistoryInterval
-	_, err = pgx.ForEachRow(rows, []any{&bucket, &count.Events, &count.Errors}, func() error {
-		out.Events += count.Events
-		out.Errors += count.Errors
-		if bucket >= 0 {
-			out.Intervals[bucket] = count
+	var matched []int64
+	releases := historyReadsHostReleases(q)
+	if match.active() {
+		matched = []int64{}
+		if err := walkHistoryMatches(q, &filter, access, releases, match, 0, func(row historyStored, _ []historyValue) bool {
+			matched = append(matched, row.e.Seq)
+			return true
+		}); err != nil {
+			return out, err
 		}
-		return nil
-	})
+	}
+	sql, args := sqlHistorySummary(&filter, access.owner, access.roster, releases, access.groups, access.actors, matched)
+	read := func() error {
+		rows, err := q.tx.Query(q.ctx(), sql, args...)
+		if err != nil {
+			return err
+		}
+		var bucket int
+		var count contract.HistoryInterval
+		_, err = pgx.ForEachRow(rows, []any{&bucket, &count.Events, &count.Errors}, func() error {
+			out.Events += count.Events
+			out.Errors += count.Errors
+			if bucket >= 0 {
+				out.Intervals[bucket] = count
+			}
+			return nil
+		})
+		return err
+	}
+	if releases {
+		err = unscopedNoVal(q, read)
+	} else {
+		err = read()
+	}
 	return out, err
+}
+
+// Host releases have no project. The Fleet Hub includes them for a reader
+// with full access; names and details still use the caller's ordinary scope.
+func historyReadsHostReleases(q *Request) bool {
+	return q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
 }
 
 // historyStage times one stage of the request twice: a Server-Timing phase on the response and a child span of the
@@ -104,6 +132,13 @@ const historyRaw = 4
 
 func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryViewReply, error) {
 	out := contract.HistoryViewReply{Entries: []contract.HistoryEntry{}}
+	filter := *r
+	r = &filter
+	match := newHistoryMatch(r, false)
+	out.Period = match.period
+	if out.Period != nil && r.Since != nil && r.Until != nil && *r.Since >= *r.Until {
+		return out, fail(400, "until must be after since")
+	}
 	access, err := historyReadAccess(q, r)
 	if err != nil {
 		return out, err
@@ -136,75 +171,25 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	// A host's release belongs to no project: the hub reads it under project fleet, for a person with full access. The wider
 	// row scope holds for this one query.
-	releases := q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
-	sql, args := sqlHistoryPage(r, before, raw, access.owner, access.roster, releases, access.groups, access.actors)
-	type stored struct {
-		e     contract.HistoryEntry
-		group string
-	}
-	readPage := func() ([]stored, error) {
-		rows, err := q.tx.Query(q.ctx(), sql, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s stored, err error) {
-			var detail []byte
-			var text *string
-			if err = row.Scan(&s.e.Seq, &s.e.At, &s.e.Kind, &s.e.Verb, &s.e.Outcome, &s.e.Section, &s.e.Subject, &s.e.Title, &s.e.Actor,
-				&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail, &text); err == nil && len(detail) > 0 {
-				err = json.Unmarshal(detail, &s.e.Detail)
-			}
-			if text != nil {
-				s.e.Detail = map[string]json.RawMessage{"text": jsonBytes(messageLine(*text))}
-			}
-			return s, err
+	releases := historyReadsHostReleases(q)
+	var all []historyStored
+	if match.active() {
+		err = walkHistoryMatches(q, r, access, releases, match, before, func(row historyStored, _ []historyValue) bool {
+			all = append(all, row)
+			return len(all) < raw
 		})
-	}
-	donePage := historyStage(q, "page") // query and row scan
-	var all []stored
-	if releases {
-		all, err = unscoped(q, readPage)
 	} else {
-		all, err = readPage()
+		sql, args := sqlHistoryPage(r, before, raw, access.owner, access.roster, releases, access.groups, access.actors)
+		all, err = readHistoryRows(q, releases, sql, args)
+		if err == nil {
+			err = prepareHistoryRows(q, all, fold && valueOr(r.FoldCalls))
+		}
 	}
-	donePage(err)
 	if err != nil {
 		return out, err
 	}
-	for i := range all {
-		s := &all[i]
-		if (s.e.Verb == "placed" || s.e.Verb == "not placed") && scopeOf(q.person) != nil {
-			delete(s.e.Detail, "reason") // it names hosts, accounts and limits of others: the route alone, as in route_decisions
-		}
-		if jsonGiven(s.e.Detail["agentConnectionId"]) {
-			var tool string
-			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
-				s.e.Title = contract.Vocabulary.Glossary["externalAgent"].Label + " · " + tool
-				var d string
-				if json.Unmarshal(s.e.Detail["detail"], &d) == nil && d != "" && strings.HasPrefix(tool, "youtrack_") {
-					s.e.Title += " · " + d
-				}
-			}
-			if reads, known := callReads(tool); known {
-				s.e.Detail["reads"] = jsonBytes(reads)
-			}
-			if fold && valueOr(r.FoldCalls) && s.e.Outcome != "failed" { // equal calls of one session are repeats; each failure stays a row
-				if session, ok := outsideSessionOf(s.e); ok {
-					s.group = session.titleTarget() + " " + s.e.Title
-				}
-			}
-		}
-		s.e.FirstAt, s.e.N = s.e.At, 1
-	}
-	if object && len(all) == 0 && out.ScopeTitle == nil {
+	if object && len(all) == 0 && out.ScopeTitle == nil && !match.active() {
 		return out, fail(400, "Nothing that you can read has this id. Give the code, such as T-FLT-42, or the exact id")
-	}
-	read := make([]*contract.HistoryEntry, len(all))
-	for i := range all {
-		read[i] = &all[i].e
-	}
-	if err := wordHistory(q, read); err != nil {
-		return out, err
 	}
 	doneFold := phase(q.ctx(), "fold")
 	// Consume a contiguous prefix so the cursor always leaves the next unseen group on the next page.
@@ -260,19 +245,93 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		out.NextCursor = &cursor
 	}
 	doneFold()
-	for i := range out.Entries {
-		out.Entries[i].ActorId = historyActorID(q, out.Entries[i].Actor) // the signature takes the actor's place below
+	if !match.active() {
+		err = presentHistoryEntries(q, out.Entries)
 	}
-	if err := resolveHistoryActors(q, out.Entries); err != nil {
-		return out, err
+	return out, err
+}
+
+type historyStored struct {
+	e     contract.HistoryEntry
+	group string
+}
+
+func readHistoryRows(q *Request, releases bool, sql string, args []any) ([]historyStored, error) {
+	readPage := func() ([]historyStored, error) {
+		rows, err := q.tx.Query(q.ctx(), sql, args...)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s historyStored, err error) {
+			var detail []byte
+			var text *string
+			if err = row.Scan(&s.e.Seq, &s.e.At, &s.e.Kind, &s.e.Verb, &s.e.Outcome, &s.e.Section, &s.e.Subject, &s.e.Title, &s.e.Actor,
+				&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail, &text); err == nil && len(detail) > 0 {
+				err = json.Unmarshal(detail, &s.e.Detail)
+			}
+			if text != nil {
+				s.e.Detail = map[string]json.RawMessage{"text": jsonBytes(messageLine(*text))}
+			}
+			return s, err
+		})
 	}
-	if err := resolveHistoryRunTitles(q, out.Entries); err != nil {
-		return out, err
+	donePage := historyStage(q, "page") // query and row scan
+	var all []historyStored
+	var err error
+	if releases {
+		all, err = unscoped(q, readPage)
+	} else {
+		all, err = readPage()
 	}
-	if err := resolveHistoryFailedCalls(q, out.Entries); err != nil {
-		return out, err
+	donePage(err)
+	return all, err
+}
+
+func prepareHistoryRows(q *Request, all []historyStored, foldCalls bool) error {
+	limited := scopeOf(q.person) != nil
+	for i := range all {
+		s := &all[i]
+		if (s.e.Verb == "placed" || s.e.Verb == "not placed") && limited {
+			delete(s.e.Detail, "reason") // it names hosts, accounts and limits of others: the route alone, as in route_decisions
+		}
+		if jsonGiven(s.e.Detail["agentConnectionId"]) {
+			var tool string
+			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
+				s.e.Title = contract.Vocabulary.Glossary["externalAgent"].Label + " · " + tool
+				var d string
+				if json.Unmarshal(s.e.Detail["detail"], &d) == nil && d != "" && strings.HasPrefix(tool, "youtrack_") {
+					s.e.Title += " · " + d
+				}
+			}
+			if reads, known := callReads(tool); known {
+				s.e.Detail["reads"] = jsonBytes(reads)
+			}
+			if foldCalls && s.e.Outcome != "failed" { // equal calls of one session are repeats; each failure stays a row
+				if session, ok := outsideSessionOf(s.e); ok {
+					s.group = session.titleTarget() + " " + s.e.Title
+				}
+			}
+		}
+		s.e.FirstAt, s.e.N = s.e.At, 1
 	}
-	return out, nil
+	read := make([]*contract.HistoryEntry, len(all))
+	for i := range all {
+		read[i] = &all[i].e
+	}
+	return wordHistory(q, read)
+}
+
+func presentHistoryEntries(q *Request, entries []contract.HistoryEntry) error {
+	for i := range entries {
+		entries[i].ActorId = historyActorID(q, entries[i].Actor) // the signature takes the actor's place below
+	}
+	if err := resolveHistoryActors(q, entries); err != nil {
+		return err
+	}
+	if err := resolveHistoryRunTitles(q, entries); err != nil {
+		return err
+	}
+	return resolveHistoryFailedCalls(q, entries)
 }
 
 // historyActorID: the stored actor as a reader gets it and the actor filter takes it. A person is the name in their
@@ -493,7 +552,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 		}
 	}
 	outside := map[string]db.HistoryOutsideSessionsRow{}
-	var stated []db.SessionStatedRow
+	stated := map[string][]db.SessionStatedRow{}
 	if len(connections) > 0 {
 		done := historyStage(q, "outside_sessions")
 		// A project member sees who acted in it, as with the person's name before; the connection row itself is private.
@@ -505,7 +564,10 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			for _, row := range rows {
 				outside[row.ID] = row
 			}
-			stated, err = q.db().SessionStated(q.ctx(), targets)
+			history, err := q.db().SessionStated(q.ctx(), targets)
+			for _, row := range history {
+				stated[row.Target] = append(stated[row.Target], row)
+			}
 			return err
 		})
 		done(err)
@@ -521,7 +583,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			if known := outside[session.connection]; session.email == "" { // a call states its own
 				session.claim, session.email = known.ClientClaim, known.PersonEmail
 			}
-			s = session.signature(q, stated, e.At)
+			s = session.signature(q, stated[session.titleTarget()], e.At)
 		} else if id := historyExecutionActorID(*e); id != "" {
 			s = executionSignature(q, executions[id])
 		} else if id := historyBotActorID(*e); id != "" {
@@ -689,11 +751,13 @@ func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry)
 	case "failed":
 		if g.failed == 0 { // the row says how the worst run ended: the newest such run signs it
 			entry.Subject, entry.Actor = e.Subject, e.Actor
+			entry.ActorId, entry.Signature = e.ActorId, e.Signature
 		}
 		g.failed++
 	case "stopped":
 		if g.failed+g.stopped == 0 {
 			entry.Subject, entry.Actor = e.Subject, e.Actor
+			entry.ActorId, entry.Signature = e.ActorId, e.Signature
 		}
 		g.stopped++
 	case "ok":

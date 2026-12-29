@@ -1925,6 +1925,20 @@ func (v *GroupPerson) Validate() error {
 	return nil
 }
 
+type HistoryCondition struct {
+	Exclude *bool        `json:"exclude,omitempty"`
+	Field   HistoryField `json:"field"`
+	Value   string       `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HistoryCondition) Validate() error {
+	if err := Check(&v.Field, "field"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // HistoryEntry: One activity entry (docs/designs/fleet-history.md); at and firstAt in ms. n > 1: n entries folded by group; seq and at are the newest's.
 type HistoryEntry struct {
 	Actor        *string                    `json:"actor"`
@@ -1967,6 +1981,33 @@ func (v *HistoryEntry) Validate() error {
 		}
 	}
 	return nil
+}
+
+type HistoryField string
+
+const (
+	HistoryFieldKind      HistoryField = "kind"
+	HistoryFieldAgent     HistoryField = "agent"
+	HistoryFieldWork      HistoryField = "work"
+	HistoryFieldWhom      HistoryField = "whom"
+	HistoryFieldProject   HistoryField = "project"
+	HistoryFieldHost      HistoryField = "host"
+	HistoryFieldOperation HistoryField = "operation"
+	HistoryFieldOutcome   HistoryField = "outcome"
+	HistoryFieldSession   HistoryField = "session"
+)
+
+// HistoryFieldValues lists every HistoryField in schema order.
+var HistoryFieldValues = []HistoryField{HistoryFieldKind, HistoryFieldAgent, HistoryFieldWork, HistoryFieldWhom, HistoryFieldProject, HistoryFieldHost, HistoryFieldOperation, HistoryFieldOutcome, HistoryFieldSession}
+
+// Valid: v is one of the schema's values.
+func (v HistoryField) Valid() bool {
+	for _, x := range HistoryFieldValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 type HistoryInterval struct {
@@ -2032,6 +2073,16 @@ func (v HistoryOutcome) Valid() bool {
 	return false
 }
 
+type HistoryPeriod struct {
+	Since *int64 `json:"since,omitempty"`
+	Until *int64 `json:"until,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HistoryPeriod) Validate() error {
+	return nil
+}
+
 // HistorySection: work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.
 type HistorySection string
 
@@ -2054,10 +2105,68 @@ func (v HistorySection) Valid() bool {
 	return false
 }
 
+type HistorySuggestion struct {
+	Count     int64        `json:"count"`
+	EventHost *string      `json:"eventHost,omitempty"`
+	Field     HistoryField `json:"field"`
+	Label     string       `json:"label"`
+	LastAt    *float64     `json:"lastAt,omitempty"`
+	Value     string       `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HistorySuggestion) Validate() error {
+	if err := Check(&v.Field, "field"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type HistorySuggestionsReply struct {
+	Period      HistoryPeriod       `json:"period"`
+	Suggestions []HistorySuggestion `json:"suggestions"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HistorySuggestionsReply) Validate() error {
+	if err := Check(&v.Period, "period"); err != nil {
+		return err
+	}
+	if v.Suggestions == nil {
+		return Missing("suggestions")
+	}
+	for i := range v.Suggestions {
+		if err := Check(&v.Suggestions[i], "suggestions"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HistorySuggestionsRequest struct {
+	Field  *HistoryField      `json:"field,omitempty"`
+	Filter HistoryViewRequest `json:"filter"`
+	Prefix *string            `json:"prefix,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HistorySuggestionsRequest) Validate() error {
+	if v.Field != nil {
+		if err := Check(v.Field, "field"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Filter, "filter"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type HistorySummaryReply struct {
 	Errors    int64             `json:"errors"`
 	Events    int64             `json:"events"`
 	Intervals []HistoryInterval `json:"intervals"`
+	Period    *HistoryPeriod    `json:"period,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2067,6 +2176,11 @@ func (v *HistorySummaryReply) Validate() error {
 	}
 	for i := range v.Intervals {
 		if err := Check(&v.Intervals[i], "intervals"); err != nil {
+			return err
+		}
+	}
+	if v.Period != nil {
+		if err := Check(v.Period, "period"); err != nil {
 			return err
 		}
 	}
@@ -2088,6 +2202,7 @@ func (v *HistorySummaryRequest) Validate() error {
 type HistoryViewReply struct {
 	Entries    []HistoryEntry `json:"entries"`
 	NextCursor *int64         `json:"nextCursor"`
+	Period     *HistoryPeriod `json:"period,omitempty"`
 	ScopeTitle *string        `json:"scopeTitle"`
 }
 
@@ -2101,34 +2216,47 @@ func (v *HistoryViewReply) Validate() error {
 			return err
 		}
 	}
+	if v.Period != nil {
+		if err := Check(v.Period, "period"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 type HistoryViewRequest struct {
-	Actor             *string         `json:"actor,omitempty"`
-	Before            *int64          `json:"before,omitempty"`
-	BotId             *string         `json:"botId,omitempty"`
-	ExcludeKinds      []HistoryKind   `json:"excludeKinds,omitempty"`
-	ExcludeProjectIds []string        `json:"excludeProjectIds,omitempty"`
-	ExcludeVerbs      []string        `json:"excludeVerbs,omitempty"`
-	ExperimentId      *string         `json:"experimentId,omitempty"`
-	Fold              *bool           `json:"fold,omitempty"`
-	FoldCalls         *bool           `json:"foldCalls,omitempty"`
-	HostId            *string         `json:"hostId,omitempty"`
-	Kinds             []HistoryKind   `json:"kinds,omitempty"`
-	Limit             *int64          `json:"limit,omitempty"`
-	Outcome           *HistoryOutcome `json:"outcome,omitempty"`
-	ProjectIds        []string        `json:"projectIds,omitempty"`
-	Section           *HistorySection `json:"section,omitempty"`
-	SessionId         *string         `json:"sessionId,omitempty"`
-	Since             *int64          `json:"since,omitempty"`
-	TaskId            *string         `json:"taskId,omitempty"`
-	Until             *int64          `json:"until,omitempty"`
-	Verbs             []string        `json:"verbs,omitempty"`
+	Actor             *string            `json:"actor,omitempty"`
+	Before            *int64             `json:"before,omitempty"`
+	BotId             *string            `json:"botId,omitempty"`
+	Conditions        []HistoryCondition `json:"conditions,omitempty"`
+	ExcludeKinds      []HistoryKind      `json:"excludeKinds,omitempty"`
+	ExcludeProjectIds []string           `json:"excludeProjectIds,omitempty"`
+	ExcludeVerbs      []string           `json:"excludeVerbs,omitempty"`
+	ExperimentId      *string            `json:"experimentId,omitempty"`
+	Fold              *bool              `json:"fold,omitempty"`
+	FoldCalls         *bool              `json:"foldCalls,omitempty"`
+	HostId            *string            `json:"hostId,omitempty"`
+	Kinds             []HistoryKind      `json:"kinds,omitempty"`
+	Limit             *int64             `json:"limit,omitempty"`
+	Outcome           *HistoryOutcome    `json:"outcome,omitempty"`
+	ProjectIds        []string           `json:"projectIds,omitempty"`
+	Query             *string            `json:"query,omitempty"`
+	Section           *HistorySection    `json:"section,omitempty"`
+	SessionId         *string            `json:"sessionId,omitempty"`
+	Since             *int64             `json:"since,omitempty"`
+	TaskId            *string            `json:"taskId,omitempty"`
+	Timezone          *string            `json:"timezone,omitempty"`
+	Until             *int64             `json:"until,omitempty"`
+	Verbs             []string           `json:"verbs,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HistoryViewRequest) Validate() error {
+	for i := range v.Conditions {
+		if err := Check(&v.Conditions[i], "conditions"); err != nil {
+			return err
+		}
+	}
 	for i := range v.ExcludeKinds {
 		if err := Check(&v.ExcludeKinds[i], "excludeKinds"); err != nil {
 			return err
@@ -3524,8 +3652,9 @@ func init() {
 		"boot":                            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The app's start in one request: who you are (me), your settings and the change stream's cursor, so the page opens after one round trip. A person signed in through Access whom Fleet does not know gets person unknown with their email, not a 403.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"daily_summary_view":              {Read: true, Long: false, Errors: []int{403}, Auth: "owner", Agent: "tool", Description: "Daily owner summary shared by Home and Telegram: at most three oldest open owner-only actions with overflow count, degraded computers or accounts with onset, tasks delivered since the last summary with unproven live-check marks, and lost or stopped tasks.", View: true, Changes: []string{"task", "execution", "host", "managed-account", "question", "problem", "bot", "setting-change", "delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}")},
 		"focus_set":                       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Set a session's focus: projectIds (list in your grants) or \"*\"; with one project it is the default projectId of task_create and session_start, and task_page lists only the focus. Focus does not bind a repository checkout; use session_transition with projectId for that. Configure focus for the user’s intended granted project before project context reads", InputSchema: json.RawMessage("{\"$comment\":\"projectIds: a list of project ids in the caller's grants, or \\\"*\\\".\",\"additionalProperties\":true,\"properties\":{\"projectIds\":{},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"projectIds\"],\"type\":\"object\"}")},
-		"history_summary":                 {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Count visible History events and failures and group them into time intervals. Call separately from page refresh.", View: true, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"filter\":{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor, as an entry's actorId gives it: a person's email, a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person.\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"excludeKinds\":{\"$comment\":\"Leave these kinds out, for example problem.\",\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"excludeVerbs\":{\"$comment\":\"Leave entries with these verbs out: started leaves runs under way out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"fold\":{\"$comment\":\"Fold repeats into one entry with n. Off: every event is its own entry.\",\"type\":\"boolean\"},\"foldCalls\":{\"$comment\":\"With fold: equal neighbouring calls of one outside session fold too. Live leaves it out and shows every call.\",\"type\":\"boolean\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned, after folding with fold (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"since\":{\"$comment\":\"Only entries at or after this time, in ms.\",\"type\":\"integer\"},\"taskId\":{\"type\":\"string\"},\"until\":{\"$comment\":\"Only entries before this time, in ms.\",\"type\":\"integer\"},\"verbs\":{\"$comment\":\"Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}},\"required\":[\"filter\"],\"type\":\"object\"}")},
-		"history_view":                    {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read Fleet history newest first. Event types are run (started and ended; placed or not placed: where Fleet put it, or why it found no place), call (External agents: Hub calls only), task, question, lab, settings, access, delivery (also merges admitted and refused), release, problem (opened, returned, closed) and conversation (archived, opened again). Scope by section (work, lab, system), projectIds ('-': outside projects) or one object (taskId, sessionId, botId, experimentId: the id or the code, such as T-FLT-42; hostId). Filter by event type (kinds, excludeKinds), verbs, excludeVerbs, actor (an event's actorId), result (outcome) and time (since, until). A task's pause is kind task with verb paused: its reason is detail.reason, and detail.held says whether it is a hold; the resume is the move with detail.from paused. Each entry is one event. With fold true, repeats become one entry with their count n and oldest firstAt: completed turns of one task or taskless session across the page, with the worst outcome; Lab trials by experiment; other repeats when consecutive. Page older entries with before set to nextCursor", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor, as an entry's actorId gives it: a person's email, a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person.\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"excludeKinds\":{\"$comment\":\"Leave these kinds out, for example problem.\",\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"excludeVerbs\":{\"$comment\":\"Leave entries with these verbs out: started leaves runs under way out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"fold\":{\"$comment\":\"Fold repeats into one entry with n. Off: every event is its own entry.\",\"type\":\"boolean\"},\"foldCalls\":{\"$comment\":\"With fold: equal neighbouring calls of one outside session fold too. Live leaves it out and shows every call.\",\"type\":\"boolean\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned, after folding with fold (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"since\":{\"$comment\":\"Only entries at or after this time, in ms.\",\"type\":\"integer\"},\"taskId\":{\"type\":\"string\"},\"until\":{\"$comment\":\"Only entries before this time, in ms.\",\"type\":\"integer\"},\"verbs\":{\"$comment\":\"Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
+		"history_suggestions":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Suggest visible event filter values with counts from the matching History events. Without a prefix, return at most 40 values of each field, ranked by event count.", View: true, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"field\":{\"enum\":[\"kind\",\"agent\",\"work\",\"whom\",\"project\",\"host\",\"operation\",\"outcome\",\"session\"],\"type\":\"string\"},\"filter\":{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor, as an entry's actorId gives it: a person's email, a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person.\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"conditions\":{\"$comment\":\"Positive values of one field are alternatives. Different fields and exclusions apply together.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"exclude\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"kind\",\"agent\",\"work\",\"whom\",\"project\",\"host\",\"operation\",\"outcome\",\"session\"],\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"field\",\"value\"],\"type\":\"object\"},\"type\":\"array\"},\"excludeKinds\":{\"$comment\":\"Leave these kinds out, for example problem.\",\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"excludeVerbs\":{\"$comment\":\"Leave entries with these verbs out: started leaves runs under way out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"fold\":{\"$comment\":\"Fold repeats into one entry with n. Off: every event is its own entry.\",\"type\":\"boolean\"},\"foldCalls\":{\"$comment\":\"With fold: equal neighbouring calls of one outside session fold too. Live leaves it out and shows every call.\",\"type\":\"boolean\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned, after folding with fold (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"query\":{\"$comment\":\"All case-insensitive words must occur in the visible row.\",\"type\":\"string\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"since\":{\"$comment\":\"Only entries at or after this time, in ms.\",\"type\":\"integer\"},\"taskId\":{\"type\":\"string\"},\"timezone\":{\"$comment\":\"IANA time zone for matching the row's clock and date. Defaults to UTC.\",\"type\":\"string\"},\"until\":{\"$comment\":\"Only entries before this time, in ms.\",\"type\":\"integer\"},\"verbs\":{\"$comment\":\"Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"prefix\":{\"type\":\"string\"}},\"required\":[\"filter\"],\"type\":\"object\"}")},
+		"history_summary":                 {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Count visible History events and failures and group them into time intervals. Call separately from page refresh.", View: true, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"filter\":{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor, as an entry's actorId gives it: a person's email, a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person.\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"conditions\":{\"$comment\":\"Positive values of one field are alternatives. Different fields and exclusions apply together.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"exclude\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"kind\",\"agent\",\"work\",\"whom\",\"project\",\"host\",\"operation\",\"outcome\",\"session\"],\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"field\",\"value\"],\"type\":\"object\"},\"type\":\"array\"},\"excludeKinds\":{\"$comment\":\"Leave these kinds out, for example problem.\",\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"excludeVerbs\":{\"$comment\":\"Leave entries with these verbs out: started leaves runs under way out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"fold\":{\"$comment\":\"Fold repeats into one entry with n. Off: every event is its own entry.\",\"type\":\"boolean\"},\"foldCalls\":{\"$comment\":\"With fold: equal neighbouring calls of one outside session fold too. Live leaves it out and shows every call.\",\"type\":\"boolean\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned, after folding with fold (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"query\":{\"$comment\":\"All case-insensitive words must occur in the visible row.\",\"type\":\"string\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"since\":{\"$comment\":\"Only entries at or after this time, in ms.\",\"type\":\"integer\"},\"taskId\":{\"type\":\"string\"},\"timezone\":{\"$comment\":\"IANA time zone for matching the row's clock and date. Defaults to UTC.\",\"type\":\"string\"},\"until\":{\"$comment\":\"Only entries before this time, in ms.\",\"type\":\"integer\"},\"verbs\":{\"$comment\":\"Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}},\"required\":[\"filter\"],\"type\":\"object\"}")},
+		"history_view":                    {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read Fleet history newest first. Event types are run (started and ended; placed or not placed: where Fleet put it, or why it found no place), call (External agents: Hub calls only), task, question, lab, settings, access, delivery (also merges admitted and refused), release, problem (opened, returned, closed) and conversation (archived, opened again). Scope by section (work, lab, system), projectIds ('-': outside projects) or one object (taskId, sessionId, botId, experimentId: the id or the code, such as T-FLT-42; hostId). Filter by event type (kinds, excludeKinds), verbs, excludeVerbs, actor (an event's actorId), result (outcome) and time (since, until). A task's pause is kind task with verb paused: its reason is detail.reason, and detail.held says whether it is a hold; the resume is the move with detail.from paused. Each entry is one event. With fold true, repeats become one entry with their count n and oldest firstAt: completed turns of one task or taskless session across the page, with the worst outcome; Lab trials by experiment; other repeats when consecutive. Page older entries with before set to nextCursor", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor, as an entry's actorId gives it: a person's email, a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person.\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"conditions\":{\"$comment\":\"Positive values of one field are alternatives. Different fields and exclusions apply together.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"exclude\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"kind\",\"agent\",\"work\",\"whom\",\"project\",\"host\",\"operation\",\"outcome\",\"session\"],\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"field\",\"value\"],\"type\":\"object\"},\"type\":\"array\"},\"excludeKinds\":{\"$comment\":\"Leave these kinds out, for example problem.\",\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"excludeVerbs\":{\"$comment\":\"Leave entries with these verbs out: started leaves runs under way out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"fold\":{\"$comment\":\"Fold repeats into one entry with n. Off: every event is its own entry.\",\"type\":\"boolean\"},\"foldCalls\":{\"$comment\":\"With fold: equal neighbouring calls of one outside session fold too. Live leaves it out and shows every call.\",\"type\":\"boolean\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\",\"problem\",\"conversation\",\"call\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned, after folding with fold (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"query\":{\"$comment\":\"All case-insensitive words must occur in the visible row.\",\"type\":\"string\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"since\":{\"$comment\":\"Only entries at or after this time, in ms.\",\"type\":\"integer\"},\"taskId\":{\"type\":\"string\"},\"timezone\":{\"$comment\":\"IANA time zone for matching the row's clock and date. Defaults to UTC.\",\"type\":\"string\"},\"until\":{\"$comment\":\"Only entries before this time, in ms.\",\"type\":\"integer\"},\"verbs\":{\"$comment\":\"Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"home_view":                       {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Your Home screen in one read (projectIds or excludeProjectIds: the focus, '-' is work outside projects; dayStart: your local midnight in ms, default UTC): the active and failed sessions (up to 200, newest activity first) with the plain cause of each failed one, the open questions for people, the blockers grouped by cause and host (failed runs that need a look and the coordinator's problem questions), problems (total: every open problem in the projects you may read; phases: per phase its count n and oldestOpenedAt, the oldest one's opening time in ms; open: only the blockers that need a look), the bots, and the counts of the pulse and the quiet summary (sessions done today, and done, merged and failed since your last Home visit). It counts on the server and returns no finished sessions or runs.", View: true, Changes: []string{"session", "execution", "question", "bot", "setting-change", "delivery:delivery-state:", "task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dayStart\":{\"$comment\":\"ms: the start of the caller's day, which doneToday counts from; default the UTC midnight.\",\"minimum\":0,\"type\":\"integer\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"list_membership":                 {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "At most 1000 ids and one or two lists.", Changes: []string{"task", "session", "execution", "question", "delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"$comment\":\"At most 1000 ids and one or two lists.\",\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"lists\":{\"items\":{\"$comment\":\"name: tasks or sessions.\",\"additionalProperties\":true,\"properties\":{\"filter\":{\"$comment\":\"The filter of the list's own page operation (task_page or sessions_list); the coordinator refuses a field that list does not take.\",\"type\":\"object\"},\"group\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"sort\":{\"$comment\":\"as the list's own page operation: task_page or sessions_list group and sort\",\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"ids\",\"lists\"],\"type\":\"object\"}")},
 		"me":                              {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The calling person: email, name, roles, owner flag and grants version", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
