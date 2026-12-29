@@ -34,6 +34,7 @@ var homeRawInfraCauses = map[string]bool{
 	"download-cut":   true,
 	"unregistered":   true,
 	"host-checkout":  true,
+	"host-setting":   true,
 	"host-remote":    true,
 	"host-not-ready": true,
 	"host-files":     true,

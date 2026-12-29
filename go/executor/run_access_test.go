@@ -475,7 +475,7 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	}
 
 	runGit(t, top, "config", "http.proxy", "http://127.0.0.1:1")
-	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err == nil || !strings.Contains(err.Error(), "checkout-transport-settings") || out != "" {
+	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err == nil || !strings.HasPrefix(err.Error(), "checkout-setting-http-proxy: Remove the Git setting http.proxy ") || out != "" {
 		t.Errorf("a checkout with a proxy got the login: %v", err)
 	}
 	runGit(t, top, "config", "--unset", "http.proxy")
@@ -488,6 +488,14 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	status.Store(http.StatusForbidden)
 	if _, err := gitEnv(project, repo, ""); err == nil || !strings.Contains(err.Error(), "invented reason") || asked.Load() != 5 {
 		t.Errorf("refusal: %v after %d requests", err, asked.Load())
+	}
+	project.Repos = []contract.ProjectRepo{*repo}
+	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.GitReadRefused+": ") {
+		t.Errorf("a run told of a refused read: %v", err)
+	}
+	refused := contract.Readiness{Checks: []contract.ReadinessCheck{check("remote", "main", contract.GitReadRefused+": HTTP 403")}}
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.GitReadRefused+": ") {
+		t.Errorf("a readiness check of a refused read: %s", got)
 	}
 }
 

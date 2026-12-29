@@ -206,13 +206,19 @@ func gitApply(c *exec.Cmd, vars []string) {
 var gitTransportSettings = []string{"config", "--name-only", "--get-regexp",
 	`^(url\.|https?\.|credential\.|hook\.|core\.(gitproxy|sshcommand|alternaterefscommand|askpass)$|gc\.recentobjectshook$|remote\.(https://|ssh://|git@|.*\.(proxy|vcs|uploadpack|receivepack)$))`}
 
-// checkGitTransport runs c, a gitTransportSettings listing, and refuses a checkout that has any.
+// checkGitTransport runs c, a gitTransportSettings listing, and refuses a checkout that has any; the error names one.
 func checkGitTransport(c *exec.Cmd) error {
-	_, err := boundedOutput(c, probeWait)
-	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 { // 1: none is set
-		return errors.New("checkout-transport-settings: the checkout's Git configuration must not set url, http, credential, hook, proxy or command settings of a remote")
+	out, err := boundedOutput(c, probeWait)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 { // none is set
+		return nil
 	}
-	return nil
+	name, _, _ := strings.Cut(string(out), "\n")
+	section, _, _ := strings.Cut(name, ".")
+	if err != nil || section == "" {
+		return errors.New("the Git configuration of the checkout could not be read")
+	}
+	code := contract.CheckoutSetting + section + "-" + name[strings.LastIndex(name, ".")+1:]
+	return errors.New(code + ": " + contract.CheckoutSettingStep(code))
 }
 
 // gitProtocols: how the executor's own Git reaches a remote; the tests add file.
