@@ -40,7 +40,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   when `includeText` is explicitly `true`. The dedicated `read` operation still returns rendered
   page text. DAM production calls follow the fixed-result contract below.
   `click` and `fill` answer `target-not-found` after five seconds when the selector matches nothing. The page stays
-  open.
+  open: read it, then wait or correct the selector.
 - Fleet executions with browser access can opt into `request_outcomes` for one exact granted origin.
   Use `{"action":"start","origin":"<granted origin>"}` before opening the browser, then
   `{"action":"read"}` to drain completed observations. Close the browser to end capture and clear
