@@ -23,9 +23,72 @@ import (
 
 func init() {
 	op("history_view", historyView)
+	op("history_summary", historySummary)
 }
 
 const historyLimit, historyMaxLimit = 50, 200
+const historyIntervals = 60
+
+type historyAccess struct {
+	owner, roster bool
+	groups        []string
+	actors        []string
+}
+
+func historyReadAccess(q *Request, r *contract.HistoryViewRequest) (historyAccess, error) {
+	access := historyAccess{
+		owner:  q.person != nil && q.person.Owner && q.hubReader == nil,
+		roster: fullAccess(q.person),
+		actors: historyActorsAsked(q, r.Actor),
+	}
+	if slices.Contains(r.ProjectIds, "") {
+		return access, fail(400, "projectIds: an empty id; '-' is work outside projects")
+	}
+	if err := historyObjects(q, r); err != nil {
+		return access, err
+	}
+	readsGroups := (len(r.Kinds) == 0 || slices.Contains(r.Kinds, contract.HistoryKindAccess)) &&
+		!slices.Contains(r.ExcludeKinds, contract.HistoryKindAccess)
+	if !access.owner && readsGroups {
+		var err error
+		access.groups, err = groupAuditTargets(q)
+		if err != nil {
+			return access, err
+		}
+	}
+	return access, nil
+}
+
+func historySummary(q *Request, r *contract.HistorySummaryRequest) (contract.HistorySummaryReply, error) {
+	out := contract.HistorySummaryReply{Intervals: []contract.HistoryInterval{}}
+	filter := r.Filter
+	if filter.Since != nil && filter.Until != nil {
+		if *filter.Until <= *filter.Since {
+			return out, fail(400, "until must be after since")
+		}
+		out.Intervals = make([]contract.HistoryInterval, historyIntervals)
+	}
+	access, err := historyReadAccess(q, &filter)
+	if err != nil {
+		return out, err
+	}
+	sql, args := sqlHistorySummary(&filter, access.owner, access.roster, access.groups, access.actors)
+	rows, err := q.tx.Query(q.ctx(), sql, args...)
+	if err != nil {
+		return out, err
+	}
+	var bucket int
+	var count contract.HistoryInterval
+	_, err = pgx.ForEachRow(rows, []any{&bucket, &count.Events, &count.Errors}, func() error {
+		out.Events += count.Events
+		out.Errors += count.Errors
+		if bucket >= 0 {
+			out.Intervals[bucket] = count
+		}
+		return nil
+	})
+	return out, err
+}
 
 // historyStage times one stage of the request twice: a Server-Timing phase on the response and a child span of the
 // request's trace (so telemetry_trace attributes a slow call afterwards). Fixed names only: no filters, ids or values.
@@ -41,8 +104,9 @@ const historyRaw = 4
 
 func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryViewReply, error) {
 	out := contract.HistoryViewReply{Entries: []contract.HistoryEntry{}}
-	if slices.Contains(r.ProjectIds, "") {
-		return out, fail(400, "projectIds: an empty id; '-' is work outside projects")
+	access, err := historyReadAccess(q, r)
+	if err != nil {
+		return out, err
 	}
 	limit := historyLimit
 	if r.Limit != nil {
@@ -51,9 +115,6 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	var before int64
 	if r.Before != nil {
 		before = *r.Before
-	}
-	if err := historyObjects(q, r); err != nil {
-		return out, err
 	}
 	// The scope chip's name: the one object the request narrows to, read once on the first page.
 	object := before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil)
@@ -73,19 +134,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if fold {
 		raw = limit*historyRaw + 1
 	}
-	owner := q.person != nil && q.person.Owner && q.hubReader == nil // an outside session reads the groups that person_groups gives it
-	access := (len(r.Kinds) == 0 || slices.Contains(r.Kinds, contract.HistoryKindAccess)) && !slices.Contains(r.ExcludeKinds, contract.HistoryKindAccess)
-	var groups []string
-	if !owner && access { // group rows are of this kind only
-		var err error
-		if groups, err = groupAuditTargets(q); err != nil {
-			return out, err
-		}
-	}
 	// A host's release belongs to no project: the hub reads it under project fleet, for a person with full access. The wider
 	// row scope holds for this one query.
 	releases := q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
-	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), releases, groups, historyActorsAsked(q, r.Actor))
+	sql, args := sqlHistoryPage(r, before, raw, access.owner, access.roster, releases, access.groups, access.actors)
 	type stored struct {
 		e     contract.HistoryEntry
 		group string
@@ -110,7 +162,6 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	donePage := historyStage(q, "page") // query and row scan
 	var all []stored
-	var err error
 	if releases {
 		all, err = unscoped(q, readPage)
 	} else {
