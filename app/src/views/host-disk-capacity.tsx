@@ -15,7 +15,7 @@ export function HostDiskCapacity(p: { reading?: Reading; now: number; clockOffse
     <Show when={p.reading} fallback={<span class="muted">Disk readings unavailable</span>}>{r => <>
       <Show when={fresh() && r().warning}>{severity =>
         <ProblemRow title={severity() === 'failure' ? 'Disk space critical' : 'Disk space running low'}
-          facts="The Fleet data volume is low on space or is projected to reach the placement refusal floor soon." severity={severity()} actions={[]} />
+          facts="The Fleet data volume is low on space." severity={severity()} actions={[]} />
       }</Show>
       <KvRow icon="save" label={fresh() ? 'Free space' : 'Last known free space'} value={bytes(r().freeBytes).text} />
       <KvRow icon="activity" label="Burn rate" value={burn() == null ? 'Unavailable'

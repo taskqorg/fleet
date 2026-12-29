@@ -83,7 +83,7 @@ Steps 1 to 4 are read from the updater's code and are not exercised on PDS18. A 
 ## Host diagnosis and capacity
 
 - Host diagnosis retains the first command-poll send and result and first decisive updater probe under existing retention and grants. Correlate host, release and attempt. Use fixed outcomes and preserve unknowns. Omit payloads and credentials.
-- In Hosts, show [disk capacity](../designs/fleet-host-cleanup.md#disk-capacity) history, burn and time to full. Route impending exhaustion to a bot-owned problem.
+- In Hosts, show [disk capacity](../designs/fleet-host-cleanup.md#disk-capacity) history, burn and time to full. Route low free space to a bot-owned problem.
 - Each disk-growth problem retains its [exact baseline and current aggregates](../designs/fleet-host-cleanup.md#disk-growth-evidence).
 
 ## PDS18 renderer qualification
