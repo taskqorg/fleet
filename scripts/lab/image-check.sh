@@ -24,6 +24,8 @@ w, h, pixels = meta['width'], meta['height'], meta['pix_fmt']
 if w <= 0 or h <= 0:
     sys.exit('missing or invalid decoded image metadata')
 alpha = pixels.startswith(('rgba', 'argb', 'ya', 'yuva')) or pixels == 'pal8' and b'tRNS' in data
+if pixels == 'argb':  # lossless WebP always decodes with alpha; its header (VP8L, or VP8X around it) says if it is used
+    alpha = bool(data[24 if data[12:16] == b'VP8L' else 20] >> 4 & 1)
 # An image without its own colour profile is sRGB (Gemini writes none); another profile is named only as embedded.
 own = b'ICC_PROFILE\0' in data or b'iCCP' in data[:65536] or data[30:34] == b'ICCP'
 profile = 'embedded' if own else 'sRGB IEC61966-2.1'
