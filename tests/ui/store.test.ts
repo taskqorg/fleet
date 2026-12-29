@@ -1,6 +1,7 @@
 // Entity store (docs/designs/fleet-view-urls-and-list-path.md §2) against a fake /api/ops: live updates and read rate.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { build } from 'esbuild';
 import { registerAccessValidator, registerAccessBaseline, ensureAccessGeneration, invalidateAccess } from '../../app/src/access.ts';
 registerAccessValidator(async () => ({ identityKey: 'unit@fixture.test', grantsVersion: 'one' }));
 registerAccessBaseline(async () => ({ cursor: 0, activate() {}, dispose() {} }));
@@ -136,6 +137,34 @@ test('feed IDs delivered while a snapshot is in flight are reconciled once after
       await nextPage('access-list');
       assert.deepEqual(idsOf('access-list'), ['new-visible', 'new-next'], 'the reopened list can still page');
     } finally { unmount(); }
+  }
+
+  // A list open while entries arrive has no gap (OR-65). Node resolves Solid to its server build, where nothing reacts,
+  // so the paging code is bundled with the browser's.
+  {
+    const { outputFiles } = await build({ bundle: true, write: false, format: 'esm', conditions: ['browser'], stdin: { resolveDir: process.cwd(), loader: 'ts',
+      contents: "export { createPages } from './packages/ui/src/pages.ts'; export { createRoot, createSignal, flush } from 'solid-js';" } });
+    const { createPages, createRoot, createSignal, flush } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'));
+    const from = (newest: number) => { const rows = Array.from({ length: Math.min(50, newest) }, (_, i) => newest - i); return { rows, next: newest > 50 ? newest - 49 : null }; };
+    let hold: Promise<unknown> | undefined;
+    await createRoot(async (dispose: () => void) => {
+      const [first, setFirst] = createSignal(from(100));
+      const pages = createPages({ first, fetch: async (c: number) => { await hold; return from(c - 1); }, key: String, range: (n: number) => [n, n] });
+      const arrive = (newest: number) => { setFirst(from(newest)); flush(); };
+      const read = async () => { pages.more(); flush(); await turn(); flush(); };
+      const down = (newest: number, oldest: number) => Array.from({ length: newest - oldest + 1 }, (_, i) => newest - i);
+      flush();
+      await read();
+      assert.deepEqual(pages.rows, down(100, 1));
+      arrive(130); arrive(160);
+      assert.deepEqual(pages.rows, down(160, 1), 'two moves of the first page leave no gap');
+      arrive(260);
+      assert.deepEqual(pages.rows, down(260, 211), 'after a jump of more than a page the list starts again');
+      const slow = deferred(); hold = slow.p;
+      pages.more(); flush(); arrive(290); slow.ok(undefined); await turn(); flush();
+      assert.deepEqual(pages.rows, down(290, 161), 'the first page moved while the older one was read');
+      dispose();
+    });
   }
 });
 

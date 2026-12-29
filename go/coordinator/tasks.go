@@ -5033,7 +5033,7 @@ func sameRejectedDelivery(a, b deliveryMergedPR) bool {
 		(a.URL == "" || b.URL == "" || strings.EqualFold(urlHost(a.URL), urlHost(b.URL)))
 }
 
-// holdOp: a hold, release or cancel operation; only the hold takes a reason.
+// holdOp: a hold, release or cancel operation; a hold and a cancel take a reason.
 type holdOp struct{ name, trig string }
 
 func (x holdOp) reason(r *contract.TaskHoldRequest) string {
