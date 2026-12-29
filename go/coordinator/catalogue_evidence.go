@@ -298,7 +298,7 @@ type labCatalogueView struct {
 	Methods   []json.RawMessage `json:"methods"`
 }
 
-// enrichCatalogue adds each method's assessment and the projects recommending it to c, a project's catalogue as
+// enrichCatalogue adds each method's assessment, its card and the projects recommending it to c, a project's catalogue as
 // catalogueBase gives it; numbers keep their text. With a capability only its methods are read and kept. It answers the
 // evidence read, for compareCatalogue.
 func enrichCatalogue(q *Request, c rawObject, capability *string) (*catalogueEvidence, error) {
@@ -349,16 +349,19 @@ func enrichCatalogue(q *Request, c rawObject, capability *string) (*catalogueEvi
 		return nil, err
 	}
 	ev.pipelines = []string{}
+	parsed := []labMethod{}
 	for _, raw := range view.Methods {
 		var method labMethod
 		json.Unmarshal(raw, &method)
-		ev.pipelines = append(ev.pipelines, strings.TrimSuffix(method.Pipeline, ".json"))
+		parsed, ev.pipelines = append(parsed, method), append(ev.pipelines, strings.TrimSuffix(method.Pipeline, ".json"))
+	}
+	cards, err := methodCards(q, view.ProjectID, parsed)
+	if err != nil {
+		return nil, err
 	}
 	methods := []map[string]json.RawMessage{}
-	for _, raw := range view.Methods {
-		var method labMethod
-		json.Unmarshal(raw, &method)
-		a, err := methodAssessment(q, ev, method)
+	for i, raw := range view.Methods {
+		a, err := methodAssessment(q, ev, parsed[i])
 		if err != nil {
 			return nil, err
 		}
@@ -368,7 +371,7 @@ func enrichCatalogue(q *Request, c rawObject, capability *string) (*catalogueEvi
 		}
 		var m map[string]json.RawMessage
 		json.Unmarshal(raw, &m)
-		m["assessment"], m["recommendedFor"] = jsonBytes(a), jsonBytes(recommended)
+		m["assessment"], m["card"], m["recommendedFor"] = jsonBytes(a), jsonBytes(cards[i]), jsonBytes(recommended)
 		methods = append(methods, m)
 	}
 	c["methods"] = jsonBytes(decodeNumbers(string(jsonBytes(methods))))

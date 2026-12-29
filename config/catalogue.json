@@ -5,62 +5,134 @@
       "capability": "web-research",
       "description": "Basic Tavily web search for quick source discovery.",
       "id": "search-basic",
+      "inputs": [
+        {
+          "description": "The search words.",
+          "name": "query"
+        }
+      ],
       "name": "Basic source discovery",
       "pipeline": "search-basic.json",
+      "result": "Up to 3 web results",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "A question that a few web pages answer."
     },
     {
       "agentProfile": "coding-worker",
       "capability": "coding",
       "description": "Single-agent coding implementation and verification using coding-worker.",
       "id": "coding-task",
+      "inputs": [
+        {
+          "description": "The task.",
+          "name": "query"
+        },
+        {
+          "default": "none",
+          "description": "The files the task is about.",
+          "name": "inputs"
+        }
+      ],
       "name": "Single-agent coding task",
       "pipeline": "coding-task.json",
+      "result": "The changed files and a summary",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "A small change that needs no second reader."
     },
     {
       "agentProfile": "coding-worker",
       "capability": "coding",
       "description": "Implement with coding-worker, review with the project reviewer or Codex fallback, and apply review fixes.",
       "id": "coding-task-reviewed",
+      "inputs": [
+        {
+          "description": "The task.",
+          "name": "query"
+        },
+        {
+          "default": "none",
+          "description": "The files the task is about.",
+          "name": "inputs"
+        }
+      ],
       "name": "Reviewed coding task",
       "pipeline": "coding-task-reviewed.json",
+      "result": "The changed files, the review and a summary",
       "scope": "shared",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A change that a second agent must check before it is used."
     },
     {
       "capability": "3d-asset",
       "description": "Generate, measure, and render a 3D prop mesh from a reference image via Meshy and Blender.",
       "id": "meshy-prop",
+      "inputs": [
+        {
+          "description": "One picture of the object, PNG or JPEG.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Meshy 3D prop",
       "pipeline": "meshy-prop.json",
+      "result": "A GLB model with its measures and four views",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "One solid object from one picture."
     },
     {
       "capability": "3d-character",
       "description": "Multi-view character sheet generation, orientation inspection, and 3D assembly.",
       "id": "character-multiview",
+      "inputs": [
+        {
+          "description": "The reference sheet and rig guide of docs/designs/fleet-asset-pipelines.md, section 7.",
+          "name": "inputs"
+        },
+        {
+          "description": "What the character looks like.",
+          "name": "query"
+        }
+      ],
       "name": "Character multiview 3D",
       "pipeline": "character-multiview.json",
+      "result": "A rigged Blender and GLB character with rendered poses",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "A rigged character from its reference sheet, for the game project."
     },
     {
       "capability": "image-generation",
       "description": "One image from a brief with Gemini 3.1 Flash Image, one API call; the size, alpha and colour profile are read back.",
       "id": "image-quick",
+      "inputs": [
+        {
+          "description": "The brief of one picture.",
+          "name": "query"
+        }
+      ],
       "name": "Quick image",
       "pipeline": "image-brief.json",
+      "result": "One PNG picture",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "An ordinary picture: a draft, an illustration, a background."
     },
     {
       "capability": "image-generation",
       "description": "One image from a brief with Gemini 3 Pro Image, one API call; for a title picture or text inside the picture.",
       "id": "image-detailed",
+      "inputs": [
+        {
+          "description": "The brief of one picture.",
+          "name": "query"
+        }
+      ],
       "name": "Detailed image",
       "overrides": {
         "arguments": {
@@ -70,17 +142,27 @@
         }
       },
       "pipeline": "image-brief.json",
+      "result": "One PNG picture",
       "scope": "shared",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A title picture, or a picture with readable text in it."
     },
     {
       "capability": "image-generation",
-      "description": "One image from a brief with the image tool built into Codex, on the ChatGPT subscription; an agent run, so it starts and works slower than one API call.",
+      "description": "One image from a brief with the image tool built into Codex, on the ChatGPT subscription; an agent run, so it starts and works slower than one API call. Codex does not report what the image tool itself used.",
       "id": "image-subscription",
+      "inputs": [
+        {
+          "description": "The brief of one picture.",
+          "name": "query"
+        }
+      ],
       "name": "Subscription image",
       "pipeline": "image-subscription.json",
+      "result": "One PNG picture",
       "scope": "shared",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "Several pictures without a bill, when a minute per picture is fine."
     },
     {
       "capability": "image-generation",
@@ -96,87 +178,198 @@
       "capability": "bot-avatar",
       "description": "Make a square 512 px bot avatar PNG from a description and optional reference image, optionally as an animated SVG with a breathing glow.",
       "id": "avatar-make",
+      "inputs": [
+        {
+          "description": "What the avatar shows.",
+          "name": "description"
+        },
+        {
+          "default": "subscription",
+          "description": "subscription or api: which image model draws it.",
+          "name": "source"
+        },
+        {
+          "default": "false",
+          "description": "true also makes an SVG with a glow.",
+          "name": "animate"
+        },
+        {
+          "default": "none",
+          "description": "A picture whose subject to keep.",
+          "name": "reference"
+        }
+      ],
       "name": "Bot avatar",
       "pipeline": "avatar-make.json",
+      "result": "One square PNG of 512 px, or an animated SVG",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "A bot's avatar. The bot's page starts it; pipeline_run cannot pass the description it needs."
     },
     {
       "capability": "video-clip",
       "description": "Make a short MP4 clip (3 to 15 s, 16:9 or 9:16) from a prompt and an optional first-frame image with Gemini Omni Flash, run in the background and polled.",
       "id": "video-make",
+      "inputs": [
+        {
+          "description": "What the clip shows.",
+          "name": "query"
+        }
+      ],
       "name": "Video clip",
       "pipeline": "video-make.json",
+      "result": "One MP4 clip, 4 seconds, 16:9",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "A short clip from a text."
     },
     {
       "capability": "language-verification",
       "description": "Verify that localized event text is genuinely written in the expected language via System One Jev.",
       "id": "lang-check-jev",
+      "inputs": [
+        {
+          "description": "The expected language and the text.",
+          "name": "query"
+        }
+      ],
       "name": "Language verification (Jev)",
       "pipeline": "lang-check-jev.json",
+      "result": "A yes or no with its probability",
       "scope": "shared",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "Whether a text is written in the language it should be."
     },
     {
       "capability": "document-recognition",
       "description": "An agent on a subscription (Claude, Codex or Antigravity profile) looks at every file and answers in JSON.",
       "id": "doc-recognize-agent",
+      "inputs": [
+        {
+          "description": "The images and PDFs of one model.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Document recognition by an agent",
       "pipeline": "doc-recognize-agent.json",
+      "result": "JSON: the model, its aliases and one entry per file",
       "scope": "dam",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A comparison of agents that read documents."
     },
     {
       "capability": "document-recognition",
       "description": "One OpenAI API call (gpt-6.2-sol) reads every file as an image.",
       "id": "doc-recognize-openai",
+      "inputs": [
+        {
+          "description": "The images and PDFs of one model.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Document recognition with GPT",
       "pipeline": "doc-recognize-openai.json",
+      "result": "JSON: the model, its aliases and one entry per file",
       "scope": "dam",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A comparison with one paid call to GPT."
     },
     {
       "capability": "document-recognition",
       "description": "One Google AI call (gemini-3.8-flash) reads every file as an image.",
       "id": "doc-recognize-gemini",
+      "inputs": [
+        {
+          "description": "The images and PDFs of one model.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Document recognition with Gemini",
       "pipeline": "doc-recognize-gemini.json",
+      "result": "JSON: the model, its aliases and one entry per file",
       "scope": "dam",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A comparison with one paid call to Gemini."
     },
     {
       "capability": "document-recognition",
       "description": "One Anthropic API call (claude-sonnet-5.6) reads every file as an image.",
       "id": "doc-recognize-anthropic",
+      "inputs": [
+        {
+          "description": "The images and PDFs of one model.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Document recognition with Claude",
       "pipeline": "doc-recognize-anthropic.json",
+      "result": "JSON: the model, its aliases and one entry per file",
       "scope": "dam",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A comparison with one paid call to Claude."
     },
     {
       "capability": "document-recognition",
       "description": "Gemini sorts the files by type, Claude reads only the identity and consent files; the answers merge.",
       "id": "doc-recognize-two-step",
+      "inputs": [
+        {
+          "description": "The images and PDFs of one model.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Document recognition in two passes",
       "pipeline": "doc-recognize-two-step.json",
+      "result": "JSON: the model, its aliases and one entry per file",
       "scope": "dam",
-      "status": "experimental"
+      "status": "experimental",
+      "useWhen": "A comparison with a cheap sorting call before the reading call."
     },
     {
       "capability": "document-recognition",
       "configRef": "f33b58435300cf3ada15aaba3ba4e23a82be43135c415294235ccdaf13f6f2e4",
       "description": "Codex on the subscription (gpt-6.2-sol) reads every file itself; adopted from Lab for DAM on 25 Nov 2026 (6 of 6 examples, 98.6% of fields).",
       "id": "doc-recognize-agent-codex-sub-gpt62",
+      "inputs": [
+        {
+          "description": "The images and PDFs of one model.",
+          "name": "inputs"
+        },
+        {
+          "description": "A note for the run; the method does not read it.",
+          "name": "query"
+        }
+      ],
       "name": "Document recognition by Codex",
       "overrides": {
         "profile": "doc-reader-codex"
       },
       "pipeline": "doc-recognize-agent.json",
+      "result": "JSON: the model, its aliases and one entry per file",
       "scope": "dam",
       "sourceExperiment": "6da05498-4c62-428a-8b0d-78533a642dfd",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "The documents of one model, on the subscription."
     },
     {
       "agentProfile": "codex-designer",
@@ -185,8 +378,10 @@
       "id": "fdesign",
       "name": "Task-bound design",
       "pipeline": "",
+      "result": "The previews the designer submits on the task",
       "scope": "fleet",
-      "status": "recommended"
+      "status": "recommended",
+      "useWhen": "A design task of Fleet. Start the designer role on the task; it has no run of its own."
     }
   ],
   "sharedDefault": "search-basic"
