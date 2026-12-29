@@ -7107,8 +7107,9 @@ func TestSQLRules(t *testing.T) {
 				}
 				if c.name == "live check not run" {
 					// The result needs a report and its publisher wrote none. The first check lacked a picture; the second passed in a
-					// conversation of its own (T-FLT-1726). It is the report then, and the publisher stays the result.
-					own, gap, seen, wrote := newID(), newID(), newID(), newID()
+					// conversation of its own (T-FLT-1726). It is the report then, and the publisher stays the result. Looks that somebody
+					// starts by hand, here between the two checks, change neither the result nor where the work goes on (T-FLT-1672).
+					own, gap, seen, wrote, looker, look, again := newID(), newID(), newID(), newID(), newID(), newID(), newID()
 					report := func(outcome, extra string) string {
 						return `{"report":{"outcome":"` + outcome + `","summary":"Read back.","liveCheck":"` + key + `"` + extra + `}}`
 					}
@@ -7117,7 +7118,16 @@ func TestSQLRules(t *testing.T) {
 						completion_requirements=completion_requirements||'{"requiredCapabilities":["browser"]}' WHERE id=$1`, task)
 					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,$3,$4,$5::text::jsonb)", own, task, project, director,
 						string(jsonBytes(doc{"access": "read", "branch": false, "deliveryCheck": doc{"key": key, "source": sid, "reads": []string{}}})))
+					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,$3,$4,$5::text::jsonb)", looker, task, project, director,
+						string(jsonBytes(doc{"access": "read", "branch": false})))
+					looked := func(outcome string) string {
+						return `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+							SELECT $2,'agent_run','succeeded','confirmed',id,'` + looker + `',project_id,directed_by,now()-interval '2 minutes',now()-interval '1 minute',
+								'{"report":{"outcome":"` + outcome + `","summary":"Looked."}}' FROM task WHERE id=$1`
+					}
 					addTurn(gap, "succeeded", doc{}, 12)
+					addTurn(look, "succeeded", doc{}, 11)
+					lifecycleSQL(t, e, "UPDATE execution SET session_id=$2 WHERE id=$1", look, looker)
 					addTurn(seen, "succeeded", doc{}, 9)
 					lifecycleSQL(t, e, "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", gap, report("failed", lacks))
 					lifecycleSQL(t, e, "UPDATE execution SET session_id=$2,data=$3::text::jsonb WHERE id=$1", seen, own, report("succeeded", ""))
@@ -7125,6 +7135,8 @@ func TestSQLRules(t *testing.T) {
 						VALUES($1,$2,$3,$4,now()+interval '1 hour',1),($1,$2,$3,$5,now()+interval '1 hour',2)`, key, task, project, gap, seen)
 					for _, r := range []struct{ name, change, id, value, want string }{
 						{"passed", "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", seen, report("succeeded", ""), publisher},
+						{"passed before another look", looked("succeeded"), task, again, publisher},
+						{"passed before a look that failed", looked("failed"), task, again, ""},
 						{"passed after an earlier report of the builder", "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", later, `{"report":{"outcome":"succeeded","summary":"Ready."}}`, publisher},
 						{"passed before a later report of the builder", `WITH claimed AS (UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb($2::text)) WHERE task_id=$1 AND data ? 'designBuildExecution')
 							INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
@@ -7147,6 +7159,57 @@ func TestSQLRules(t *testing.T) {
 							return undo
 						}); !errors.Is(err, undo) {
 							t.Errorf("the second check %s: %v", r.name, err)
+						}
+					}
+					// Without a passed check, a look is the latest run. The check and the wake after a closed Problem go to the builder,
+					// also from the second check's own conversation, whichever of the two conversations sorts first.
+					for _, wake := range []bool{false, true} {
+						undo := errors.New("undo")
+						if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+							for _, change := range []string{"DELETE FROM task_delivery_verification WHERE task_id=$1",
+								`INSERT INTO problem(id,cause,source,project_id,text,data,state) SELECT 'invented-'||id,'problem:invented:'||id,'direct',project_id,'Invented','{}','closed' FROM task WHERE id=$1`} {
+								if err := exec(q, change, task); err != nil {
+									return err
+								}
+							}
+							if err := exec(q, "UPDATE execution SET data='{}' WHERE id IN ($1,$2)", gap, seen); err != nil {
+								return err
+							}
+							if err := exec(q, looked("succeeded"), task, again); err != nil {
+								return err
+							}
+							row, err := taskLoad(q, task)
+							if err != nil {
+								return err
+							}
+							latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
+							if err != nil || latest.ID != again {
+								return fmt.Errorf("the latest run is %q, want the look (%w)", latest.ID, err)
+							}
+							var said string
+							if wake {
+								said, _, err = deliverProblemWake(q, now, db.TaskWake{ID: "problem-task:invented-" + task + ":0:" + task,
+									SourceID: "invented-" + task, TaskID: &task, CreatedAt: now.Add(-5 * time.Minute)})
+							} else {
+								var run *agentExecution
+								var proof db.TaskDeliveryResult
+								if run, err = executionMaybe(q, again); err == nil {
+									proof, err = q.db().TaskDeliveryProof(q.ctx(), task)
+								}
+								if err == nil {
+									said, _, err = decideDeliveredTask(q, now, row, run, proof, pr, latest, false)
+								}
+							}
+							if err != nil {
+								return err
+							}
+							next, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
+							if err != nil || next.ID == again || next.ID == seen || deref(next.SessionID) != sid {
+								return fmt.Errorf("the work went on in %q as %q, want the builder's %q: %s (%w)", deref(next.SessionID), next.ID, sid, said, err)
+							}
+							return undo
+						}); !errors.Is(err, undo) {
+							t.Errorf("work after a look, wake %t: %v", wake, err)
 						}
 					}
 					if offer = request(); offer.HumanOnly || offer.ExecutionID != publisher {

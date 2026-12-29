@@ -182,7 +182,8 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  ))
  AND (NOT $5::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
-ORDER BY ($6::boolean AND execution_never_started(x)),seq DESC LIMIT 1
+ AND x.id<>ALL(coalesce($6::text[],'{}'))
+ORDER BY ($7::boolean AND execution_never_started(x)),seq DESC LIMIT 1
 `
 
 type TaskAcceptanceExecutionParams struct {
@@ -191,6 +192,7 @@ type TaskAcceptanceExecutionParams struct {
 	SessionID            *string
 	ImplementationReport bool
 	Earlier              bool
+	Without              []string
 	Acceptance           bool
 }
 
@@ -223,6 +225,7 @@ func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanc
 		arg.SessionID,
 		arg.ImplementationReport,
 		arg.Earlier,
+		arg.Without,
 		arg.Acceptance,
 	)
 	var i TaskAcceptanceExecutionRow

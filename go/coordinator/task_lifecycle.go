@@ -2342,28 +2342,26 @@ func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock
 	if e == nil || e.SessionID == "" || !e.terminal() || (e.unconfirmed() && !abandonedRetry) {
 		return nil, fail(409, "Fleet cannot prove ownership has ended for the previous task session.")
 	}
-	if lock {
-		if err := kitLock(q, "session:"+e.SessionID); err != nil {
-			return nil, err
-		}
-	}
 	s, err := sessionMaybe(q, e.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	// A check's own session is read only. Once its check has answered, the task's work goes on where the gap was reported;
-	// a picture run is never continued, answered or not.
+	// a picture run is never continued, answered or not. The mark never changes, so it is read before the locks: the two
+	// sessions are locked together, because locks are taken in the order of their keys.
+	id, locks := e.SessionID, []string{"session:" + e.SessionID}
 	if s != nil {
 		if check := deliveryCheckOf(s.rest); check != nil && (e.Report != nil || len(check.Reads) == 0) {
-			if lock {
-				if err := kitLock(q, "session:"+check.Source); err != nil {
-					return nil, err
-				}
-			}
-			if s, err = sessionMaybe(q, check.Source); err != nil {
-				return nil, err
-			}
+			id, locks = check.Source, append(locks, "session:"+check.Source)
 		}
+	}
+	if lock {
+		if err := kitLock(q, locks...); err != nil {
+			return nil, err
+		}
+	}
+	if s, err = sessionMaybe(q, id); err != nil {
+		return nil, err
 	}
 	if s == nil || s.ArchivedAt != nil {
 		return nil, fail(409, "The previous task session is missing or archived.")

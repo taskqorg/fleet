@@ -238,6 +238,7 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  ))
  AND (NOT @earlier::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
+ AND x.id<>ALL(coalesce(@without::text[],'{}'))
 ORDER BY (@acceptance::boolean AND execution_never_started(x)),seq DESC LIMIT 1;
 
 -- name: TaskLastStartedTurn :one
