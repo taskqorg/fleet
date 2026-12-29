@@ -40,6 +40,7 @@ func (q *Queries) AtlasConversationCodes(ctx context.Context, ids []string) ([]A
 
 const atlasExecutions = `-- name: AtlasExecutions :many
 SELECT e.id, e.kind, e.seq, e.harness, s.id AS session_id, s.code AS session_code, e.project_id,
+       coalesce(e.data->>'atlasFormation', '')::text AS atlas_formation,
        coalesce(e.pipeline_id, p.pipeline_id, '')::text AS pipeline_id,
        coalesce(e.step_id, p.step_id, '')::text AS step_id,
        coalesce(x.code, '')::text AS experiment_code,
@@ -62,6 +63,7 @@ type AtlasExecutionsRow struct {
 	SessionID      *string
 	SessionCode    *string
 	ProjectID      *string
+	AtlasFormation string
 	PipelineID     string
 	StepID         string
 	ExperimentCode string
@@ -70,7 +72,7 @@ type AtlasExecutionsRow struct {
 	PipelineStepID string
 }
 
-// Atlas needs the immutable identity and scoped relationships, never execution.data or its payloads.
+// Atlas reads the retained formation and scoped relationships, never the rest of execution.data.
 func (q *Queries) AtlasExecutions(ctx context.Context, ids []string) ([]AtlasExecutionsRow, error) {
 	rows, err := q.db.Query(ctx, atlasExecutions, ids)
 	if err != nil {
@@ -88,6 +90,7 @@ func (q *Queries) AtlasExecutions(ctx context.Context, ids []string) ([]AtlasExe
 			&i.SessionID,
 			&i.SessionCode,
 			&i.ProjectID,
+			&i.AtlasFormation,
 			&i.PipelineID,
 			&i.StepID,
 			&i.ExperimentCode,
@@ -132,6 +135,20 @@ func (q *Queries) AtlasExperimentCodes(ctx context.Context, ids []string) ([]Atl
 		return nil, err
 	}
 	return items, nil
+}
+
+const atlasFreezeFormations = `-- name: AtlasFreezeFormations :exec
+UPDATE execution e SET data = jsonb_set(e.data, '{atlasFormation}', to_jsonb(f.formation))
+FROM jsonb_to_recordset($1::jsonb) f(id text, project text, formation text)
+WHERE e.id = f.id AND coalesce(e.project_id, '') = f.project AND e.tombstoned_at IS NULL
+  AND e.kind NOT IN ('pipeline_run', 'pipeline_step') AND NOT (e.data ? 'atlasFormation')
+`
+
+// Only the coordinator's observation pass supplies these keys. Recheck the
+// project and the first-write condition against the row at the time of writing.
+func (q *Queries) AtlasFreezeFormations(ctx context.Context, formations []byte) error {
+	_, err := q.db.Exec(ctx, atlasFreezeFormations, formations)
+	return err
 }
 
 const atlasTaskCodes = `-- name: AtlasTaskCodes :many

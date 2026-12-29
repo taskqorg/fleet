@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strconv"
@@ -28,6 +30,16 @@ func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewRepl
 		return out, fail(400, "Use '-' for work outside projects")
 	}
 
+	observeAtlas(q, r, at, &out)
+	if err := q.app.store.Read(q.ctx(), q, func(read *Request) error {
+		return atlasLinks(read, out.Facts)
+	}); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func observeAtlas(q *Request, r *contract.AtlasViewRequest, at time.Time, out *contract.AtlasViewReply) {
 	var history []contract.AtlasFact
 	state := "unavailable"
 	if err := q.app.store.Read(q.ctx(), q, func(read *Request) error {
@@ -36,17 +48,102 @@ func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewRepl
 	}); err != nil {
 		history, state = nil, "unavailable"
 	}
-	addAtlasSource(&out, contract.AtlasSourceHistory, history, state)
+	addAtlasSource(out, contract.AtlasSourceHistory, history, state)
 	for _, source := range []contract.AtlasSource{contract.AtlasSourceTools, contract.AtlasSourceCoordinator} {
 		facts, state := atlasSpans(q, r, at, source)
-		addAtlasSource(&out, source, facts, state)
+		addAtlasSource(out, source, facts, state)
 	}
-	if err := q.app.store.Read(q.ctx(), q, func(read *Request) error {
-		return atlasLinks(read, out.Facts)
-	}); err != nil {
-		return out, err
+}
+
+type atlasRunKey struct {
+	id, project string
+}
+
+type atlasCohort struct {
+	total, coordinator, commands int
+}
+
+func (c atlasCohort) formation() string {
+	switch {
+	case c.total >= 6 && 4*c.coordinator >= c.total:
+		return "hive"
+	case c.total < 8:
+		return ""
+	case 100*c.commands > 45*c.total:
+		return "fern"
+	default:
+		return "seed"
 	}
-	return out, nil
+}
+
+// The view is read-only. The coordinator freezes the first mature complete
+// cohort once so multiple clients, late spans and window expiry agree.
+func recordAtlasFormations(ctx context.Context, app *App) error {
+	observed := contract.AtlasViewReply{}
+	observeAtlas(backgroundRequest(ctx, app, nil), &contract.AtlasViewRequest{}, time.Now().UTC().Truncate(time.Millisecond), &observed)
+	for _, source := range observed.Sources {
+		if source.State != "complete" {
+			return nil
+		}
+	}
+	cohorts := map[atlasRunKey]atlasCohort{}
+	for _, fact := range observed.Facts {
+		if fact.RunId == nil {
+			continue
+		}
+		key := atlasRunKey{*fact.RunId, deref(fact.ProjectId)}
+		counts := cohorts[key]
+		counts.total++
+		if fact.Source == contract.AtlasSourceCoordinator {
+			counts.coordinator++
+		}
+		if fact.Source == contract.AtlasSourceTools && strings.SplitN(deref(fact.Operation), "/", 2)[0] == "commandExecution" {
+			counts.commands++
+		}
+		cohorts[key] = counts
+	}
+	ids := []string{}
+	for key, counts := range cohorts {
+		if counts.formation() != "" {
+			ids = append(ids, key.id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	type observation struct {
+		ID        string `json:"id"`
+		Project   string `json:"project"`
+		Formation string `json:"formation"`
+	}
+	pending := []observation{}
+	locks := []string{}
+	if err := app.store.Read(ctx, nil, func(q *Request) error {
+		runs, err := q.db().AtlasExecutions(q.ctx(), ids)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.AtlasFormation != "" || run.Kind == "pipeline_run" || run.Kind == "pipeline_step" {
+				continue
+			}
+			project := deref(run.ProjectID)
+			if shape := cohorts[atlasRunKey{run.ID, project}].formation(); shape != "" {
+				pending = append(pending, observation{run.ID, project, shape})
+				locks = append(locks, "execution:"+run.ID)
+			}
+		}
+		return nil
+	}); err != nil || len(pending) == 0 {
+		return err
+	}
+	raw, err := json.Marshal(pending)
+	if err != nil {
+		return err
+	}
+	return app.store.Write(ctx, nil, locks, func(q *Request) error {
+		return q.db().AtlasFreezeFormations(q.ctx(), raw)
+	})
 }
 
 func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]contract.AtlasFact, string) {
@@ -296,16 +393,14 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 		if f.Actor == nil && run.Harness != nil {
 			f.Actor = atlasLabel(signatureOf(deref(run.Harness), *f.RunLabel, "").Text)
 		}
-		formation := "seed"
+		formation := run.AtlasFormation
 		switch run.Kind {
-		case "tool_run":
-			formation = "hive"
-		case "host_job":
-			formation = "fern"
 		case "pipeline_run", "pipeline_step":
 			formation = "branch"
 		}
-		f.Formation = &formation
+		if formation != "" {
+			f.Formation = &formation
+		}
 		if f.SessionId == nil {
 			f.SessionId, f.ConversationCode = run.SessionID, run.SessionCode
 		}

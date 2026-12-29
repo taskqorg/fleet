@@ -136,6 +136,10 @@ export function createMap(extensions = {}) {
       S.span,
     ]);
     let state = layoutCache.get(territoryKey);
+    if (state && L < state.start) {
+      state = undefined;
+      layoutCache.delete(territoryKey);
+    }
     if (
       state &&
       (state.start !== L || state.ids.some((id, i) => id !== ev[i]?.id))

@@ -10,6 +10,8 @@ The Atlas projection applies the History and telemetry visibility rules and the 
 
 The map has one contextual search. The time rim, spatial camera, selection and return state are independent. Pausing freezes the observed window. Resuming reads a fresh window including late arrivals. An established run keeps its formation across reloads and clients. Shape and outcome distinguish work without depending on colour or motion. Private comparison data enters at the read boundary in the private preview environment.
 
+The coordinator records a formation once for an execution in its recorded project. It uses a complete observation window before specializing. At least six observations with a coordinator share of one quarter or more form a hive. Otherwise, at least eight observations form a fern if more than 45% are executor commands, and a seed otherwise. Before the first mature observation, the map draws a seed. Pipeline runs and steps keep their branch. Once recorded, late or expired observations change the marks in the formation while its type stays fixed. A restored client snapshot can display its own map while the live read is pending. Its positions do not initialize the live window.
+
 ## Problem
 
 Fleet records what happens in many places: runs in `execution`, changes in `audit_log`, questions in `question`, experiments in `experiment`, trigger fires in the runs and messages they sent and in `trigger_log`, Telegram in its journal. On 2026-11-26:

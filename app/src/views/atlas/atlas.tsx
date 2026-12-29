@@ -145,7 +145,9 @@ export function Atlas() {
       ...size(), start: start(), from: state.from, span: state.span, lens: state.lens,
       marks: visible(), focus: state.focus, inside: state.inside, event: state.event,
       z: state.z, cx: state.cx, cy: state.cy, arrivals: arrivals(), empty: empty(),
-      layoutKey: JSON.stringify([state.query, state.filters]),
+      // A restored document may be shown while the live read is pending. Its
+      // layout must not seed the authoritative window or another project.
+      layoutKey: JSON.stringify([scope(), feed.restored, state.query, state.filters]),
     });
   });
 
@@ -540,7 +542,7 @@ export function Atlas() {
                 <p class="atlas-separate">Without a run · {groups().filter(g => !g.rows[0].run).reduce((n, g) => n + g.rows.length, 0)}</p>
               </Show>
               <Button cls="atlas-item" kind="quiet" label={g.name} returnKey={'atlas-group:' + g.name} onClick={e => group(g.name, view().lens, true, e.currentTarget as Element)}>
-              <i class={failures(g.rows) ? 'atlas-failed' : undefined}
+              <i data-family="" class={failures(g.rows) ? 'atlas-failed' : undefined}
                 style={{ '--atlas-family-tone': tone(familyTone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0])) }} aria-hidden="true" /><span>
                 <b>{[g.rows.find(r => r.run && r.host)?.host, g.name].filter(Boolean).join(' · ')}</b>
                 <small>{[g.rows.find(r => r.task)?.task, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
@@ -554,7 +556,7 @@ export function Atlas() {
               <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
             </Button>}</For>
             <For each={[...chosen()].reverse()}>{r => <Button cls="atlas-item" kind="quiet" label={action(r)} pressed={view().event === r.id} returnKey={'atlas-event:' + r.id} onClick={e => pick(r.id, e.currentTarget as Element)}>
-              <i data-outcome={r.outcome} style={{ '--atlas-family-tone': tone(familyTone(r)) }} aria-hidden="true" /><span><b>{action(r)}</b><small>{eventMeta(r)}</small></span>
+              <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': tone(familyTone(r)) }} aria-hidden="true" /><span><b>{action(r)}</b><small>{eventMeta(r)}</small></span>
               <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
             </Button>}</For>
           </Show>

@@ -132,6 +132,9 @@ func startTelemetry(ctx context.Context, a *App) {
 			}
 			return nil
 		})
+		every(ctx, "atlas.formations", time.Minute, func(ctx context.Context) error {
+			return recordAtlasFormations(ctx, a)
+		})
 	}
 }
 
