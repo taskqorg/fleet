@@ -391,6 +391,9 @@ func harnessCacheProfile(cmd *exec.Cmd, spec *workerSpec) (M, error) {
 	if err == nil && (spec.Harness == "claude" || spec.Harness == "antigravity") {
 		addDirWritableRoots(cmd, pp)
 	}
+	if err == nil && spec.Harness == "antigravity" && !jIsTrue(pp, "readOnly") {
+		addAntigravityGoTool(cmd)
+	}
 	return pp, err
 }
 

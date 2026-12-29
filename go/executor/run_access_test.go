@@ -43,6 +43,7 @@ func TestRunAccess(t *testing.T) {
 	t.Run("private shell", onlyExactLaunchIsUnwrapped)
 	t.Run("Codex permissions", codexPermissionsKeepMode)
 	t.Run("Go cache", goCacheRefusesSymlink)
+	t.Run("Antigravity Go helper", antigravitySeesGoHelper)
 }
 
 func runUsesItsAccount(t *testing.T) {
@@ -867,5 +868,36 @@ func goCacheRefusesSymlink(t *testing.T) {
 	noErr(t, os.Symlink(target, cache))
 	if _, err := goCacheLaunchProfile(newCmd("/bin/echo", dir), dir, "fixture-project", M{}, nil); err == nil {
 		t.Fatal("accepted a cache symlink as a writable root")
+	}
+}
+
+// Antigravity's sandbox shows of the data folder only what --add-dir names, and may write there: the Go helper is named
+// only where the guard holds its folder read-only, and never to a run that only reads.
+func antigravitySeesGoHelper(t *testing.T) {
+	before := installGuard
+	t.Cleanup(func() { installGuard = before })
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	noErr(t, err)
+	tool := filepath.Join(root, "fleet-executor")
+	noErr(t, os.WriteFile(tool, nil, 0o700))
+	wrapper, lock, err := prepareWorkerGoTool(root, tool)
+	noErr(t, err)
+	for _, tc := range []struct {
+		name, harness, guarded string
+		readOnly, want         bool
+	}{
+		{"writes", "antigravity", "shell-guard", false, true},
+		{"only reads", "antigravity", "shell-guard", true, false},
+		{"folder not guarded", "antigravity", "update", false, false},
+		{"Claude sees the host", "claude", "shell-guard", false, false},
+	} {
+		installGuard = &installSet{Paths: []string{filepath.Join(root, tc.guarded)}}
+		cmd := newCmd("/bin/echo", root)
+		applyWorkerGoToolEnv(cmd, wrapper, lock)
+		_, err := harnessCacheProfile(cmd, &workerSpec{DataDir: root, ProjectID: "p", Harness: tc.harness, Profile: M{"readOnly": tc.readOnly}})
+		noErr(t, err)
+		if got := slices.Contains(cmd.Args, filepath.Dir(wrapper)); got != tc.want {
+			t.Errorf("%s: helper folder named %v: %v", tc.name, got, cmd.Args)
+		}
 	}
 }

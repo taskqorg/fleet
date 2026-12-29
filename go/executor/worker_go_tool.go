@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode"
@@ -280,6 +281,19 @@ func trustedGoToolBindPaths(wrapper, lock string) (string, string, bool) {
 		return "", "", false
 	}
 	return wrapper, lock, true
+}
+
+// addAntigravityGoTool names the helper's folder to Antigravity, whose terminal sandbox shows of the data folder only
+// what `--add-dir` names: without the helper of GOFLAGS no go command builds. The folder holds the helper and its lock,
+// nothing else. `--add-dir` also asks for writing, so only a folder that the guard around the CLI binds read-only (an
+// install path, bwrapGuardArgs) is named.
+func addAntigravityGoTool(cmd *exec.Cmd) {
+	flags, _ := envLookup(cmd.Env, "GOFLAGS")
+	lock, _ := envLookup(cmd.Env, goToolLockEnv)
+	wrapper, _, ok := trustedGoToolBindPaths(goFlagsToolexec(flags), lock)
+	if dir := filepath.Dir(wrapper); ok && slices.ContainsFunc(installPaths(), func(p string) bool { return under(dir, p) }) {
+		cmd.Args = append(cmd.Args, "--add-dir", dir)
+	}
 }
 
 func shouldLockGoTool(args []string) bool {
