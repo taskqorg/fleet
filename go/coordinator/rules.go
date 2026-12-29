@@ -769,7 +769,7 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 	if err != nil {
 		return nil, nil, fmt.Errorf("inbox read budgets: %w", err)
 	}
-	// The read worked, so every operation is judged. One with fewer calls than the sample, or none, has no finding.
+	// The read worked, so an operation without calls is judged too and has no finding.
 	evaluated := make(map[string]bool, len(inboxReadBudgets))
 	for name := range inboxReadBudgets {
 		evaluated[inboxReadBudgetPrefix+name] = true
@@ -777,11 +777,17 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 	var findings []contract.Finding
 	for _, row := range rows {
 		budget, ok := inboxReadBudgets[row.Name]
-		if !ok || row.Calls < inboxReadBudgetSamples {
+		if !ok {
 			continue
 		}
 		cause := inboxReadBudgetPrefix + row.Name
 		target := float64(budget.Milliseconds())
+		if row.Calls < inboxReadBudgetSamples {
+			if row.P95 > target {
+				delete(evaluated, cause) // too few calls to open a Problem, but no sign that an open one is over
+			}
+			continue
+		}
 		if row.P95 <= target {
 			continue
 		}
