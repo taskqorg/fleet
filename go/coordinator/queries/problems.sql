@@ -207,7 +207,7 @@ SELECT id, cause, misses, target_kind, target_id, defect_class, seen_at FROM pro
 ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data, seen_at FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
 
 -- name: ProblemsSlow :many
 -- The open slowness cards. What the database does names other projects' work, so a card of a project is left out.
@@ -330,7 +330,7 @@ SELECT cause,
  coalesce(data->>'reason', '')::text AS reason,
  (data ? 'projectCounts')::bool AS has_project_counts
 FROM problem
-WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
+WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch' AND misses < 2
   AND (
     sqlc.narg(project_id)::text IS NULL
     OR NOT (data ? 'projectCounts')
@@ -717,7 +717,7 @@ UPDATE problem SET text = @text,
 
 -- name: ProblemsWakePending :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
- AND (severity = 'critical' OR wake_reason <> 'filter-wait')
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait' AND misses < 2) -- a clearing one waits (problemClearing)
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -736,7 +736,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
- AND (severity = 'critical' OR wake_reason <> 'filter-wait')
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait' AND misses < 2) -- a clearing one waits (problemClearing)
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL

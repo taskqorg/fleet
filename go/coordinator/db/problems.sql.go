@@ -2882,7 +2882,7 @@ const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
- AND (severity = 'critical' OR wake_reason <> 'filter-wait')
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait' AND misses < 2) -- a clearing one waits (problemClearing)
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -3006,7 +3006,7 @@ func (q *Queries) ProblemsOpenOf(ctx context.Context, arg ProblemsOpenOfParams) 
 }
 
 const problemsOpenOfSource = `-- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = $1::text ORDER BY id
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data, seen_at FROM problem WHERE state = 'open' AND source = $1::text ORDER BY id
 `
 
 type ProblemsOpenOfSourceRow struct {
@@ -3015,6 +3015,7 @@ type ProblemsOpenOfSourceRow struct {
 	Misses  int32
 	Opening []byte
 	Data    []byte
+	SeenAt  time.Time
 }
 
 func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]ProblemsOpenOfSourceRow, error) {
@@ -3032,6 +3033,7 @@ func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]Pr
 			&i.Misses,
 			&i.Opening,
 			&i.Data,
+			&i.SeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3283,7 +3285,7 @@ func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
- AND (severity = 'critical' OR wake_reason <> 'filter-wait')
+ AND (severity = 'critical' OR wake_reason <> 'filter-wait' AND misses < 2) -- a clearing one waits (problemClearing)
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -3660,7 +3662,7 @@ SELECT cause,
  coalesce(data->>'reason', '')::text AS reason,
  (data ? 'projectCounts')::bool AS has_project_counts
 FROM problem
-WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
+WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch' AND misses < 2
   AND (
     $1::text IS NULL
     OR NOT (data ? 'projectCounts')

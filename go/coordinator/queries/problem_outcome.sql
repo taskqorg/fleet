@@ -151,7 +151,7 @@ RETURNING p.id, p.seq, p.project_id;
 -- A hand-up that nobody took for 30 minutes wakes the bot that made it, once: a reopening that puts the holder back is no new
 -- hand-up. Not while the bot is paused, nor while a paused task, an open question or a live run holds it.
 UPDATE problem p SET wake_reason = 'untaken'
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at <= now() - interval '30 minutes' AND p.phase NOT IN ('snoozed', 'watching')
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at <= now() - interval '30 minutes' AND p.phase NOT IN ('snoozed', 'watching') AND p.misses < 2
  AND p.held_by = 'bot:' || p.owner_bot_id AND p.wake_reason IS DISTINCT FROM 'untaken'
  AND EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id = p.data->>'taskId' AND t.state = 'paused')

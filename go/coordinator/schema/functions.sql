@@ -2790,7 +2790,8 @@ AS $function$
 -- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz; takeover record;
 BEGIN
- IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL THEN RETURN NULL; END IF;
+ -- One whose cause is gone waits only for its close (problemClearing).
+ IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL OR p.misses >= 2 THEN RETURN NULL; END IF;
  IF p.held_at IS NULL AND (p.phase IN ('watching', 'snoozed') OR p.source IN ('reader-watch', 'stuck-cluster'))
   THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);

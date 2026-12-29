@@ -5459,9 +5459,37 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data,phase,phase_at) VALUES ($1,$2,'rules','Invented','{}','new',now())", newID(), cause)
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET rule='absence-pass' WHERE cause='problem:absence:pass.watch'")
-		for range problemCleanRuns + 1 {
-			if err := rulesPass(e.ctx, e.app); err == nil {
-				t.Fatal("the span rules ran")
+		// A cause that is gone keeps its Problem for problemQuiet: open, off the coordinator's list and without a bot wake,
+		// unless it is critical. A reading over the limit brings it back to the list.
+		for _, step := range []struct{ name, change, want string }{
+			{"gone", "UPDATE problem SET owner_bot_id='quiet-bot',wake_reason='new' WHERE cause='problem:store:x:fill'", "open=true listed=false woken=false"},
+			{"gone and critical", "UPDATE problem SET severity='critical' WHERE cause='problem:store:x:fill'", "open=true listed=false woken=true"},
+			{"back", "UPDATE problem SET severity='normal',misses=0 WHERE cause='problem:store:x:fill'", "open=true listed=true woken=true"},
+			{"gone for 30 minutes", "UPDATE problem SET seen_at=now()-interval '30 minutes' WHERE source='rules'", "open=false listed=false woken=false"},
+		} {
+			lifecycleSQL(t, e, step.change)
+			for range problemCleanRuns {
+				if step.name == "back" {
+					break
+				}
+				if err := rulesPass(e.ctx, e.app); err == nil {
+					t.Fatal("the span rules ran")
+				}
+			}
+			var open, listed, woken bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state='open',problem_waiting_since(jsonb_populate_record(p,'{"held_at":"2026-01-01T00:00:00Z","held_by":"fleet"}')) IS NOT NULL
+				FROM problem p WHERE cause='problem:store:x:fill'`).Scan(&open, &listed); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+				at := time.Now()
+				woken, err = q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: "quiet-bot", BatchAt: tsOf(&at)})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("open=%t listed=%t woken=%t", open, listed, woken); got != step.want {
+				t.Errorf("%s: %s, want %s", step.name, got, step.want)
 			}
 		}
 		var open []string

@@ -378,17 +378,18 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 	}
 
-	if len(openByCause) > 0 {
-		gone := make([]string, 0, len(openByCause))
-		for _, id := range openByCause {
-			gone = append(gone, id)
+	var gone []string
+	for _, h := range held {
+		if openByCause[h.Cause] == "" {
+			continue
 		}
-		slices.Sort(gone)
-		if err := problemsCloseIDs(q, gone, "cleared"); err != nil {
+		if int(h.Misses)+1 >= problemCleanRuns && now.Sub(h.SeenAt) >= problemQuiet {
+			gone = append(gone, h.ID)
+		} else if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: min(h.Misses+1, problemCleanRuns)}); err != nil {
 			return nil, err
 		}
 	}
-	return groupedIDs, nil
+	return groupedIDs, problemsClear(q, gone, readerWatchSource+problemQuietWhy)
 }
 
 func readerWatchNoActionRuleKey(p db.ProblemsBotAddresseesRow) string {

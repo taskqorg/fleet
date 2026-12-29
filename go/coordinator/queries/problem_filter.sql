@@ -3,18 +3,19 @@
 -- that somebody worked on or closed by hand counts as "never by itself" (infinity). The row of a Problem that never
 -- returned holds its one opening; a return overwrites the row, so the others are read from the audit: one
 -- read by key for each Problem (OFFSET 0 keeps that order), whose rows count to the opening before them. The key is
--- finished in the materialized step: built beside the comparison, row security takes the index away (S2a).
+-- finished in the materialized step: built beside the comparison, row security takes the index away (S2a). The quiet time
+-- before the close of a rule's Problem (problemQuiet) does not count.
 WITH signal AS MATERIALIZED (
   SELECT p.*, 'problem:P-' || p.seq AS target FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = @kind::text
 ), finished AS (
-  SELECT extract(epoch FROM p.closed_at - p.opened_at)::float8 AS seconds,
+  SELECT extract(epoch FROM CASE WHEN p.source = 'rules' THEN least(p.closed_at, p.seen_at) ELSE p.closed_at END - p.opened_at)::float8 AS seconds,
     p.close_reason = 'cleared' AND p.phase = 'new' AND p.work = '' AS by_itself
   FROM signal p WHERE p.state = 'closed' AND p.reopened = 0
   UNION ALL
-  SELECT extract(epoch FROM max(h.at) FILTER (WHERE h.field = 'close') - max(h.at) FILTER (WHERE h.field = 'open'))::float8,
+  SELECT extract(epoch FROM max(h.at - CASE WHEN h.why LIKE '% has not reported it for 30 minutes.' THEN interval '30 minutes' ELSE '0' END) FILTER (WHERE h.field = 'close') - max(h.at) FILTER (WHERE h.field = 'open'))::float8,
     bool_and(CASE h.field WHEN 'close' THEN h.value #>> '{}' = 'cleared' ELSE h.field = 'open' END)
   FROM (SELECT p.seq AS problem, a.*, count(*) FILTER (WHERE a.field = 'open') OVER (PARTITION BY p.seq ORDER BY a.seq) AS opening
-    FROM signal p CROSS JOIN LATERAL (SELECT l.seq, l.at, l.field, l.value FROM audit_log l
+    FROM signal p CROSS JOIN LATERAL (SELECT l.seq, l.at, l.field, l.value, l.payload->>'reason' AS why FROM audit_log l
       WHERE l.target = p.target AND l.field IN ('open', 'close', 'phase', 'work') OFFSET 0) a
     WHERE p.reopened > 0) h
   WHERE h.opening > 0 GROUP BY h.problem, h.opening HAVING bool_or(h.field = 'close')
@@ -28,7 +29,7 @@ UPDATE problem SET wake_reason = 'filter-wait' WHERE id = $1 AND wake_reason = '
 
 -- name: ProblemFilterPending :many
 SELECT id, phase_at, reopened, coalesce(nullif(rule, ''), source)::text AS kind
-FROM problem WHERE state = 'open' AND wake_reason = 'filter-wait';
+FROM problem WHERE state = 'open' AND wake_reason = 'filter-wait' AND misses < 2;
 
 -- name: ProblemFilterRelease :exec
 UPDATE problem SET wake_reason = 'back'
