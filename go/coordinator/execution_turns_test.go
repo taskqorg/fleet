@@ -9466,6 +9466,22 @@ func TestSQLRules(t *testing.T) {
 			} else if got, ok := out.result.(contract.PublishingStatusReply); !ok || slices.ContainsFunc(got.Capabilities, func(c contract.PublishingCapability) bool { return c.ProjectId != project }) {
 				t.Errorf("publishing_status on the hub: %s", jsonBytes(out.result))
 			}
+			// A picture is a link with its thumbnail's, never base64; the project of the call bounds the methods and the runs.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id) VALUES ('hub-picture','host_job','succeeded',$1),('hub-foreign-run','pipeline_run','succeeded','fleet')`, project)
+			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,derived_from_artifact_id,role,state)
+				VALUES ('hub-picture',$1,'prod','h',9,'image/png','boat.png','hub-picture',NULL,'original','stored'),('hub-thumbnail',$1,'prod','h',3,'image/jpeg','boat.jpg','hub-picture','hub-picture','thumbnail','stored')`, project)
+			if out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "artifact_get", jsonBytes(doc{"projectId": project, "artifactId": "hub-picture"})); err != nil {
+				t.Errorf("a picture on the hub: %v", err)
+			} else if link, _ := out.result.(hubFileReply); link.URL == "" || link.Thumbnail == nil || link.Thumbnail.ArtifactID != "hub-thumbnail" {
+				t.Errorf("a picture on the hub: %s", jsonBytes(out.result))
+			}
+			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "catalogue", jsonBytes(doc{"projectId": project})); err != nil || !strings.Contains(string(jsonBytes(out.result)), `"methods":[{`) ||
+				!strings.Contains(string(jsonBytes(out.result)), `"recommendedFor":["`) || strings.Count(string(jsonBytes(out.result)), `"recommendedFor":["`) != strings.Count(string(jsonBytes(out.result)), `"recommendedFor":["`+project+`"]`) {
+				t.Errorf("catalogue on the hub: %v %.300s", err, jsonBytes(out.result))
+			}
+			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "pipeline_get", jsonBytes(doc{"projectId": project, "runId": "hub-foreign-run"})); err == nil || strings.Contains(string(jsonBytes(out.result))+err.Error(), "fleet") {
+				t.Errorf("a run of another project on the hub: %v %s", err, jsonBytes(out.result))
+			}
 			if slices.Contains(hubFleetOps, "task_live_check_attach") {
 				t.Error("an outside session must not attach evidence for its own work")
 			}

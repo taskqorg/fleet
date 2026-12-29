@@ -226,7 +226,7 @@ func TestAuthority(t *testing.T) {
 			refused := map[string]string{"task_update": "expectedPausedRuns", "access_grant_check": "provision"}[tool.Name]
 			check(tool.Name+" offers the refused field "+refused+" on the hub to "+p.Email, refused != "" && strings.Contains(tool.Description+string(tool.InputSchema), refused), false)
 		}
-		for name, want := range map[string]bool{"access_grant_check": true, "task_update": true, hubPeopleOp: p.Owner, capacitySet: fullAccess(p), "host_diagnose": false, "host_diagnosis": false, "task_live_check_attach": false} {
+		for name, want := range map[string]bool{"access_grant_check": true, "task_update": true, hubPeopleOp: p.Owner, capacitySet: fullAccess(p), "host_diagnose": false, "host_diagnosis": false, "task_live_check_attach": false, "catalogue": true, "pipeline_get": true, "pipeline_run_create": false} {
 			check(name+" offered on the hub to "+p.Email, slices.Contains(served, name), want)
 		}
 	}

@@ -1086,7 +1086,7 @@ func pipelineRunSummary(run contract.PipelineRunReply) contract.PipelineRunReply
 	return summary
 }
 
-// pipelineAnswer: run as pipeline_run answers it: its summary, outcome and result, of the outputs only the result step's.
+// pipelineAnswer: run as pipeline_run answers it, with its outcome (pipelineShort).
 // The cost of a call is counted a second or two after its end, so an answer without any figure waits up to four.
 func pipelineAnswer(q *Request, run contract.PipelineRunReply) (contract.PipelineRunReply, error) {
 	for waited := 0; ; waited++ {
@@ -1105,6 +1105,11 @@ func pipelineAnswer(q *Request, run contract.PipelineRunReply) (contract.Pipelin
 		case <-time.After(time.Second):
 		}
 	}
+	return pipelineShort(run)
+}
+
+// pipelineShort: a run's summary, outcome and result, of the outputs only the result step's.
+func pipelineShort(run contract.PipelineRunReply) (contract.PipelineRunReply, error) {
 	answer := pipelineRunSummary(run)
 	answer.CanonicalResult = run.CanonicalResult
 	var result pipelineResult

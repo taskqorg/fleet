@@ -305,9 +305,12 @@ func enrichCatalogue(q *Request, c rawObject, capability *string) (*catalogueEvi
 	view, _ := asT[labCatalogueView](c)
 	other := func(m string) bool { return capability != nil && m != *capability }
 	view.Methods = slices.DeleteFunc(view.Methods, func(raw json.RawMessage) bool { return other(agentView[labMethod](raw).Capability) })
-	projects, err := projectIDs(q)
-	if err != nil {
-		return nil, err
+	projects := []string{view.ProjectID} // an outside agent learns of no other project
+	if q.hubProject == "" {
+		var err error
+		if projects, err = projectIDs(q); err != nil {
+			return nil, err
+		}
 	}
 	peerIDs := make([]string, 0, len(projects))
 	for _, id := range projects {

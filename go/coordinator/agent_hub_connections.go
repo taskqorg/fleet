@@ -465,6 +465,8 @@ type hubFileReply struct {
 	URL        string `json:"url"`
 	ValidUntil string `json:"urlValidUntil"`
 	refPart
+	// artifact_get of a picture or a clip: its stored preview.
+	Thumbnail *hubFileReply `json:"thumbnail,omitempty"`
 	// artifact_get of a site screenshot only.
 	CaptureObservation *captureReadback `json:"captureObservation,omitempty"`
 }

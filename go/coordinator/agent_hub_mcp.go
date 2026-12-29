@@ -653,7 +653,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			},
 			mcpserve.Tool{
 				Name:        "artifact_get",
-				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Contents up to 1 MiB are inline UTF-8 or base64 for binary. Larger files use a download URL valid for 15 minutes. Fleet production screenshots require this connection's OAuth bearer on the download GET. A site screenshot also returns captureObservation, its saved capture receipt, or state unknown with a reason.",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code. Text up to 1 MiB is inline. Any other file, and larger text, is a download URL valid for 15 minutes, with a second one for its stored thumbnail; ask again for new ones. Fleet production screenshots require this connection's OAuth bearer on the download GET. A site screenshot also returns captureObservation, its saved capture receipt, or state unknown with a reason.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "artifactId"},
@@ -1660,7 +1660,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	if artifactID == "" {
 		return hubToolOutcome{projectID: &pid}, fail(400, "artifactId is required")
 	}
-	var art *Artifact
+	var art, preview *Artifact
 	var open func() (interface {
 		Read([]byte) (int, error)
 		Close() error
@@ -1714,9 +1714,14 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 				return err
 			}
 		}
-		if x.Size > agentHubMaxArtifactBytes {
+		// A protected screenshot's link needs the connection's bearer, which the agent does not hold: a small one stays inline.
+		if x.Size > agentHubMaxArtifactBytes || !protected && !hubArtifactIsText(x.MediaType, nil) {
 			art = x // answered as a download link
-			return nil
+			cards, err := q.db().EntCardResult(q.ctx(), []string{x.ID})
+			if err == nil && len(cards) > 0 && cards[0].PreviewID != "" {
+				preview, err = artifactRow(txCtx, a, cards[0].PreviewID)
+			}
+			return err
 		}
 		_, fn, err := artifactRead(fleetScreenshotReadContext(txCtx, protected), a, x.ID, nil)
 		if err != nil {
@@ -1740,6 +1745,9 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	if open == nil {
 		link := a.hubFileLink(ctx, auth, pid, art)
 		link.CaptureObservation = observation
+		if preview != nil {
+			link.Thumbnail = ptr(a.hubFileLink(ctx, auth, pid, preview))
+		}
 		return hubToolOutcome{projectID: &pid, result: link}, nil
 	}
 	body, err := open()
