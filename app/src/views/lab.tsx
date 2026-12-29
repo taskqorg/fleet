@@ -13,7 +13,7 @@ import {
   type StepItem, type StateOf, type Basis, type CatalogueTreeNode, type MenuItem,
   type IconName, ShellStatus, ShellActions, actions, Presets, QuestionCard, DetailHead, StateDot, MatrixCell, DiffRow,
   InheritedRows, AgeChip, cause, finishedStates, type Life, type MatrixCellState, type View,
-  timeOf, basisOf, LiveRow,
+  timeOf, basisOf, glossary, LiveRow,
   spendOf, sumSpend,
 } from '../../../packages/ui/src/index.ts';
 import { op, useAlive, type OpName, type Ops } from '../api.ts';
@@ -1279,7 +1279,7 @@ function Experiment(props: { id: string; item: string; projectName: (projectId: 
               <p>Cost unavailable for {evidenceLimits().missingCost} finished trials.</p>
             </Show>
             <Show when={evidenceLimits().partialCost > 0}><p>Cost is partial for {evidenceLimits().partialCost} finished trials.</p></Show>
-            <Show when={evidenceLimits().harnesses.size > 1}><p>Harnesses differ across trials: {[...evidenceLimits().harnesses].join(', ')}.</p></Show>
+            <Show when={evidenceLimits().harnesses.size > 1}><p>{glossary.agentApp.plural} differ across trials: {[...evidenceLimits().harnesses].join(', ')}.</p></Show>
             <Show when={evidenceLimits().models.size > 1}><p>Models differ across trials: {[...evidenceLimits().models].join(', ')}.</p></Show>
             <Show when={evidenceLimits().hosts.size > 1}><p>Hosts differ across trials: {[...evidenceLimits().hosts].join(', ')}.</p></Show>
             <Button label="Read assessment" icon="file-text" onClick={() => changeTab('assessment')} />

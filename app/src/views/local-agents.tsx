@@ -205,9 +205,9 @@ function ConnectFlow(props: { busy: string; commands: Connected[]; onConnect: (m
     <Choice label={glossary.agentApp.plural} options={HARNESSES.map(id => ({ id, label: HARNESS(id) }))} value={harnesses()} onChange={toggle} />
     <div class="res-bar">
       <Button label="Get commands" busyLabel="Getting commands" busy={!!props.busy} icon="terminal" kind="primary"
-        disabledReason={!pick() ? 'No host' : !harnesses().length ? 'Pick a harness' : props.busy ? 'Working' : undefined} onClick={() => void go()} />
+        disabledReason={!pick() ? 'No host' : !harnesses().length ? `Pick an ${glossary.agentApp.label.toLowerCase()}` : props.busy ? 'Working' : undefined} onClick={() => void go()} />
     </div>
-    <span class="muted">3. Run each command on {pick() || 'the machine'}. It saves the key, adds Fleet tools to that harness and calls each connection once. Settings that are not Fleet tools stay as they are.</span>
+    <span class="muted">3. Run each command on {pick() || 'the machine'}. It saves the key, adds Fleet tools to the {glossary.agentApp.label.toLowerCase()} and calls each connection once. Settings that are not Fleet tools stay as they are.</span>
     <For each={props.commands.filter(c => c.machine === pick())}>{c =>
       <div class="stack"><b>{HARNESS(c.harness)}</b><Command c={c} /></div>}</For>
   </div>;

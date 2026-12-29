@@ -255,7 +255,7 @@ func accessRecipe(g accessGrant, via string) []string {
 			out = append(out, "PostgreSQL: "+r)
 		}
 		if g.Level == "write" {
-			out = append(out, "Writes: sql_execute through the outside agent hub only, one INSERT, UPDATE, DELETE or SELECT per call, committed; DDL, roles, settings and COPY refused; every statement recorded with the person")
+			out = append(out, "Writes: sql_execute through Fleet Hub only, one INSERT, UPDATE, DELETE or SELECT per call, committed; DDL, roles, settings and COPY refused; every statement recorded with the person")
 			if len(g.Scope.ActorSettings) > 0 {
 				out = append(out, "Each write sets fleet.actor and "+strings.Join(g.Scope.ActorSettings, ", ")+" to the person's email")
 			}
@@ -1386,7 +1386,7 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 			return contract.AccessGrantCheckReply{}, fail(404, "Unknown grant")
 		}
 		if g.State != "ready" || valueOr(r.Provision) {
-			return contract.AccessGrantCheckReply{}, fail(403, "An outside agent only tests a ready grant; a person gives its rights again in Fleet")
+			return contract.AccessGrantCheckReply{}, fail(403, "An "+strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Label)+" only tests a ready grant; a person gives its rights again in Fleet")
 		}
 	}
 	if g.Kind == "youtrack" && g.State == "ready" {
