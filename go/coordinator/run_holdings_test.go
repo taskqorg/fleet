@@ -48,7 +48,7 @@ func TestWhatARunMayHold(t *testing.T) {
 			return &contract.StartPayload{Harness: ptr("codex"), Project: rawObject{
 				"repos": jsonBytes([]doc{
 					{"id": "other", "remote": "https://github.com/taskqorg/other.git"},
-					{"id": "docs", "remote": "https://github.com/taskqorg/specq.git", "connection": "invented-docs-connection"},
+					{"id": "docs", "remote": "https://github.com/taskqorg/specq.git", "connection": "invented-docs-connection", "defaultBranch": "master"},
 					{"id": "main", "remote": "https://github.com/taskqorg/fleet.git", "connection": "invented-connection"},
 				}),
 				"environments": jsonBytes([]doc{
@@ -86,6 +86,22 @@ func TestWhatARunMayHold(t *testing.T) {
 		}
 		if b == nil || len(b.Repos) != 1 || deref(b.Repos[0].Id) != "docs" || b.Repos[0].Connection != nil || paths(b.Environments) != "/invented/docs" {
 			t.Errorf("a reviewer's instruction sources: %+v", b)
+		}
+
+		// A fresh writer starts from the default branch of its own repository, which is not always main.
+		for _, c := range []struct{ repo, branch, want string }{
+			{"github:github.com/taskqorg/specq", "main", "origin/master"},
+			{"github:github.com/taskqorg/fleet", "main", "origin/main"},
+			{"", "main", "origin/main"},
+			{"github:github.com/taskqorg/specq", "fleet/earlier", "origin/fleet/earlier"},
+		} {
+			fresh := start()
+			if err := startFreshCheckoutAt(nil, "", fresh, c.branch, c.repo); err != nil {
+				t.Fatal(err)
+			}
+			if wt := read(fresh).Worktree; wt == nil || deref(wt.BaseRef) != c.want || !isTrue(wt.StartFromOrigin) {
+				t.Errorf("a fresh writer of %q from %s: worktree %s, want %s", c.repo, c.branch, jsonBytes(wt), c.want)
+			}
 		}
 
 		design, profile := start(), rawObject{"settings": jsonBytes(doc{"sandbox": false})}
