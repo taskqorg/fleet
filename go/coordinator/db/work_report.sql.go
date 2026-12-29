@@ -111,21 +111,27 @@ func (q *Queries) WorkReportNotStarted(ctx context.Context, arg WorkReportNotSta
 }
 
 const workReportPrRuns = `-- name: WorkReportPrRuns :many
-SELECT DISTINCT p.project_id, p.number, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id,
-  coalesce(e.session_id, '')::text AS session_id,
-  coalesce(CASE WHEN a.value->>'headSha' IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN a.value->>'headSha' END, '')::text AS reviewed_head
-FROM delivery_pr p
-JOIN audit_log a ON a.project_id = p.project_id AND a.publishing_target = $1::text AND a.publishing_number = p.number::text
-  AND a.field IN ('publish_draft', 'republish_draft') AND coalesce(a.value->>'error', '') = ''
-JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+WITH merged AS MATERIALIZED (
+  SELECT p.project_id, p.number, p.number::text AS number_text
+  FROM delivery_pr p
+  WHERE p.payload->>'merged' >= $1::text AND p.payload->>'merged' < $2::text
+), receipts AS MATERIALIZED (
+  SELECT m.project_id, m.number, a.value->>'sourceExecutionId' AS execution_id, a.value->>'headSha' AS head
+  FROM merged m
+  JOIN audit_log a ON a.project_id = m.project_id AND a.publishing_target = $3::text AND a.publishing_number = m.number_text
+  WHERE a.field IN ('publish_draft', 'republish_draft') AND coalesce(a.value->>'error', '') = ''
+)
+SELECT DISTINCT r.project_id, r.number, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id, coalesce(e.session_id, '')::text AS session_id,
+  coalesce(CASE WHEN r.head IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN r.head END, '')::text AS reviewed_head
+FROM receipts r
+JOIN execution e ON e.id = r.execution_id
 LEFT JOIN session s ON s.id = e.session_id
-WHERE p.payload->>'merged' >= $2::text AND p.payload->>'merged' < $3::text
 `
 
 type WorkReportPrRunsParams struct {
-	Target     string
 	MergedFrom string
 	MergedTo   string
+	Target     string
 }
 
 type WorkReportPrRunsRow struct {
@@ -138,8 +144,9 @@ type WorkReportPrRunsRow struct {
 
 // The task and session of the runs that published the pull requests merged in [merged_from, merged_to), by Fleet's
 // publishing receipts, with each published head that has a review verdict. A pull request without a row has no Fleet run.
+// Materialized steps finish the number and the run id first, so row security can use the keys of audit_log and execution (S2a).
 func (q *Queries) WorkReportPrRuns(ctx context.Context, arg WorkReportPrRunsParams) ([]WorkReportPrRunsRow, error) {
-	rows, err := q.db.Query(ctx, workReportPrRuns, arg.Target, arg.MergedFrom, arg.MergedTo)
+	rows, err := q.db.Query(ctx, workReportPrRuns, arg.MergedFrom, arg.MergedTo, arg.Target)
 	if err != nil {
 		return nil, err
 	}

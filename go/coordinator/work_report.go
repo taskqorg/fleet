@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"slices"
@@ -113,6 +114,7 @@ type workReportIn struct {
 	prs                          []contract.DeliveryPr    // merged in [from, to)
 	prProjects                   []string                 // the project of each
 	prRuns                       []db.WorkReportPrRunsRow // of those merged in [mid, to)
+	prRunsMissing                bool                     // their read failed
 	refreshedAt                  string
 	deliveryProblem              string // the delivery pass's last problem
 	deliveryFrom                 string // the day the delivery history starts (YYYY-MM-DD)
@@ -226,9 +228,16 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 				in.prs, in.prProjects = append(in.prs, p), append(in.prProjects, x.ProjectID)
 			}
 		}
-		if in.prRuns, err = d.WorkReportPrRuns(ctx, db.WorkReportPrRunsParams{Target: strings.ToLower("publishing:" + ciOwner + "/" + ciRepo),
-			MergedFrom: workReportDeliveryBound(in.mid), MergedTo: workReportDeliveryBound(in.to)}); err != nil {
-			return out, err
+		if err := withSavepoint(q, func(sub *Request) (err error) { // the rest of the report comes without this part
+			in.prRuns, err = sub.db().WorkReportPrRuns(ctx, db.WorkReportPrRunsParams{MergedFrom: workReportDeliveryBound(in.mid),
+				MergedTo: workReportDeliveryBound(in.to), Target: strings.ToLower("publishing:" + ciOwner + "/" + ciRepo)})
+			return err
+		}); err != nil {
+			if ctx.Err() != nil {
+				return out, err
+			}
+			log.Printf("work report: pull request links: %v", err)
+			in.prRunsMissing = true
 		}
 	}
 	out = workReportOf(in)
@@ -725,6 +734,10 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			} else {
 				merged[in.prProjects[i]]++
 			}
+		}
+		if in.prRunsMissing {
+			clear(merged)
+			out.Notes = append(out.Notes, "unit.prCost is unavailable: the read that links pull requests to runs failed.")
 		}
 		linked := workLinkedPrs(in)
 		for project, n := range merged {

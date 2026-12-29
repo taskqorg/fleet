@@ -136,7 +136,7 @@ USD figure in `execution_spend` counts in `unpriced` and never as zero; so does 
 with its known part counted. A cost row a price change marked stale keeps its last figure in `spend_summary` until it is priced again. Here
 it counts in `repricing`, apart from `unpriced`, and the reply's `repricing` gives those runs' tokens, so a low total
 is visible. A merged pull request is linked when a Fleet run published it, by its publishing receipt. `unit.prCost` divides the
-agent runs of the linked pull requests' tasks (since `previousFrom`; the publishing session without a task) by `linkedPrs`, per project and never across projects. `unlinkedPrs`, work outside Fleet's runs, are counted apart and are in no ratio. A review round here is a published head with a verdict. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
+agent runs of the linked pull requests' tasks (since `previousFrom`; the publishing session without a task) by `linkedPrs`, per project and never across projects. `unlinkedPrs`, work outside Fleet's runs, are counted apart and are in no ratio. A review round here is a published head with a verdict. If the read of the links fails, `prCost` is empty and a note says so. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
 count and cost in the window.
 
 **Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.
