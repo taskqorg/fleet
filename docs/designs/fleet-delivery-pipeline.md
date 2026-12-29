@@ -232,7 +232,7 @@ Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root caus
   * **Marks.** In later rounds the reviewer marks each earlier blocking finding `closed`, `not fixed` or `new case` ([code-review skill](../../config/skills/code-review/SKILL.md#findings-and-verdict)). Fleet keeps the marks with the verdict (`review_result_work.earlier_findings`), so "the fix did not work" is a recorded fact.
 * **Task text.** If the brief caused repeated failures, the coordinator or HAL0 can amend it through `task_update`.
 * **Watching.** HAL0 reads `analytics_work_report` daily. Divergence is a signal there for the orchestrator and the PM bot, not a CI gate.
-* `analytics_work_report` shows tasks opened and closed per window and [review rounds per task](fleet-analytics.md#agent-work-report). Not built: review rounds per pull request (YouTrack FLT-73).
+* `analytics_work_report` shows tasks opened and closed per window and [review rounds per task and per linked pull request](fleet-analytics.md#agent-work-report).
 
 ### Remote Fleet publishing
 

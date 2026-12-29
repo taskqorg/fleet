@@ -121,22 +121,22 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 |---|---|
 | `previousSpend` | Known pair across the previous window, on the Spend valuation path. |
 | `totals`, `previous` | Runs, runs that never started, sessions, input, output and cache-read tokens, wall hours, cost, failed and cancelled count and share. |
-| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost per merged pull request, one row per project), and spend by the current state of the run's task (the task's state, with `waiting_question` and `awaiting_result` for a waiting task, `bot_session`, `no_task`). |
+| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost and review rounds per linked pull request, one row per project), and spend by the current state of the run's task (the task's state, with `waiting_question` and `awaiting_result` for a waiting task, `bot_session`, `no_task`). |
 | `unit`, task flow | `openedTasks`, `closedTasks` (completed, failed or cancelled) of both windows and `openTasks` at the end of the window: more opened than closed means the work diverges. `reviewRounds` over `reviewedTasks` gives `reviewRoundsPerTask`: a round is one head with a recorded review verdict, counted over the whole life of the tasks completed in the window. `completedTasks` counts by delivery, `closedTasks` by the end of the task. |
 | `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, larger figure first. Accounting links group spend by bot. Bot-run waste signals use the executing bot. |
 | `topSessions` | The `top` (default 10) sessions by cost: code, title, profile, runs, turns, cost, task state. |
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
 | `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
-| `notes` | The count and cost of the window's child agents, which are left out, and what is not recorded: the subscription bill, the run-to-pull-request link, a task's time box, the cost of a question, local sessions Fleet did not run. |
+| `notes` | The count and cost of the window's child agents, which are left out, and what is not recorded: the subscription bill, a task's time box, the cost of a question, local sessions Fleet did not run. |
 
 **Cost.** `{billedUsd, subscriptionUsd, basis, unpriced, repricing}`: the two known USD figures, never added, with the one
 basis of their runs, `mixed` when they differ, or `unavailable`. A run without one ready
 USD figure in `execution_spend` counts in `unpriced` and never as zero; so does one whose figure leaves usage out,
 with its known part counted. A cost row a price change marked stale keeps its last figure in `spend_summary` until it is priced again. Here
 it counts in `repricing`, apart from `unpriced`, and the reply's `repricing` gives those runs' tokens, so a low total
-is visible. A run is not linked to a pull request: `unit.prCost` divides a project's spend in the window by that
-project's pull requests merged in it, per project and never across projects. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
+is visible. A merged pull request is linked when a Fleet run published it, by its publishing receipt. `unit.prCost` divides the
+agent runs of the linked pull requests' tasks (since `previousFrom`; the publishing session without a task) by `linkedPrs`, per project and never across projects. `unlinkedPrs`, work outside Fleet's runs, are counted apart and are in no ratio. A review round here is a published head with a verdict. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
 count and cost in the window.
 
 **Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.

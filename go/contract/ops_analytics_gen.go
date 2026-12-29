@@ -2048,10 +2048,14 @@ func (v *WorkReportGroup) Validate() error {
 }
 
 type WorkReportPrCost struct {
-	Cost            WorkReportCost `json:"cost"`
-	CostPerMergedPr *SpendMoney    `json:"costPerMergedPr,omitempty"`
-	MergedPrs       int64          `json:"mergedPrs"`
-	ProjectId       string         `json:"projectId"`
+	Cost                    WorkReportCost `json:"cost"`
+	CostPerLinkedPr         *SpendMoney    `json:"costPerLinkedPr,omitempty"`
+	LinkedPrs               int64          `json:"linkedPrs"`
+	MergedPrs               int64          `json:"mergedPrs"`
+	ProjectId               string         `json:"projectId"`
+	ReviewRounds            int64          `json:"reviewRounds"`
+	ReviewRoundsPerLinkedPr *float64       `json:"reviewRoundsPerLinkedPr,omitempty"`
+	UnlinkedPrs             int64          `json:"unlinkedPrs"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2059,8 +2063,8 @@ func (v *WorkReportPrCost) Validate() error {
 	if err := Check(&v.Cost, "cost"); err != nil {
 		return err
 	}
-	if v.CostPerMergedPr != nil {
-		if err := Check(v.CostPerMergedPr, "costPerMergedPr"); err != nil {
+	if v.CostPerLinkedPr != nil {
+		if err := Check(v.CostPerLinkedPr, "costPerLinkedPr"); err != nil {
 			return err
 		}
 	}

@@ -88,6 +88,19 @@ SELECT project_id, payload FROM delivery_pr
 WHERE payload->>'merged' >= sqlc.arg(merged_from)::text AND payload->>'merged' < sqlc.arg(merged_to)::text
 ORDER BY id;
 
+-- name: WorkReportPrRuns :many
+-- The task and session of the runs that published the pull requests merged in [merged_from, merged_to), by Fleet's
+-- publishing receipts, with each published head that has a review verdict. A pull request without a row has no Fleet run.
+SELECT DISTINCT p.project_id, p.number, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id,
+  coalesce(e.session_id, '')::text AS session_id,
+  coalesce(CASE WHEN a.value->>'headSha' IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN a.value->>'headSha' END, '')::text AS reviewed_head
+FROM delivery_pr p
+JOIN audit_log a ON a.project_id = p.project_id AND a.publishing_target = sqlc.arg(target)::text AND a.publishing_number = p.number::text
+  AND a.field IN ('publish_draft', 'republish_draft') AND coalesce(a.value->>'error', '') = ''
+JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+LEFT JOIN session s ON s.id = e.session_id
+WHERE p.payload->>'merged' >= sqlc.arg(merged_from)::text AND p.payload->>'merged' < sqlc.arg(merged_to)::text;
+
 -- name: WorkReportTaskFlow :one
 -- Tasks opened (created) and closed (completed at their acceptance, failed or cancelled) in [win_mid, win_to) and in the
 -- window before it [win_from, win_mid), and those created before win_to and not closed by then. rounds: the review rounds
