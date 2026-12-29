@@ -199,7 +199,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	for _, r := range rows {
 		verdict := classifyInventory(r)
 		var queued map[string]bool
-		if verdict != inventoryKeep && verdict != inventoryUnknown {
+		if verdict == inventoryTeardown || inventoryMayDehydrate(r, verdict, host, workspaces[r.ID]) {
 			if err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) (err error) {
 				queued = map[string]bool{}
 				verdict, err = inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID], queued)
@@ -395,8 +395,7 @@ type personalOutputKey struct {
 	dir, key string
 }
 
-// The reported keys only depend on the request. Their run attribution uses
-// current state in the inventory write transaction.
+// The reported keys only depend on the request. Their run attribution is read with the batch, before GLOBAL.
 func inventoryPersonalOutputKeys(dirs []string, keys map[string]string) []personalOutputKey {
 	var result []personalOutputKey
 	seen := map[string]bool{}
@@ -462,13 +461,18 @@ func (s personalOutputScan) record(host string, at int64) {
 	span.End(nil)
 }
 
+// inventoryMayDehydrate: the worktrees of a session that stays may still go, if its host can restore them.
+func inventoryMayDehydrate(r db.InventorySessionsRow, verdict inventoryVerdict, host string, workspaceDirs []string) bool {
+	return (verdict == inventoryRetained || verdict == inventoryDeferred && !r.Busy && !r.Uploading) &&
+		host != "" && !r.Bot && !r.Taskless && !r.Review && !r.Pipeline && !r.Archived && !r.TaskTerminal && !r.Accepted &&
+		len(workspaceDirs) > 0
+}
+
 // inventoryTeardownOf uses the most recent launch for each workspace the
 // reporting host still holds. The delivery path visits the same launch set.
 func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan, queuedWorkspaces map[string]bool) (inventoryVerdict, error) {
 	verdict := classifyInventory(r)
-	dehydrate := (verdict == inventoryRetained || verdict == inventoryDeferred && !r.Busy && !r.Uploading) &&
-		host != "" && !r.Bot && !r.Taskless && !r.Review && !r.Pipeline && !r.Archived && !r.TaskTerminal && !r.Accepted &&
-		len(workspaceDirs) > 0
+	dehydrate := inventoryMayDehydrate(r, verdict, host, workspaceDirs)
 	if dehydrate {
 		ready, err := capable(q, host, string(contract.CapabilityWorktreeDehydrateV1))
 		if err != nil {
