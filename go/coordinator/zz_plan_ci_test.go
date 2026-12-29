@@ -54,20 +54,26 @@ func TestZZPlan(t *testing.T) {
 			return err
 		}
 		t.Log("ROLE", role)
-		for range 2 {
-			p, err := explainOne(q, sql, []any{ids})
-			if err != nil {
-				return err
+		_, err := walkingIndex(q, func() (int, error) {
+			for range 2 {
+				p, err := explainOne(q, sql, []any{ids})
+				if err != nil {
+					return 0, err
+				}
+				t.Log("PLAN WALKING\n" + p[:min(len(p), 9000)])
 			}
-			t.Log("PLAN\n" + p)
-		}
-		for range 8 {
-			at := time.Now()
-			rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), ids)
-			if err != nil {
-				return err
+			for range 8 {
+				at := time.Now()
+				rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), ids)
+				if err != nil {
+					return 0, err
+				}
+				t.Log("CALL WALKING", len(rows), time.Since(at))
 			}
-			t.Log("CALL", len(rows), time.Since(at))
+			return 0, nil
+		})
+		if err != nil {
+			return err
 		}
 		return nil
 	}); err != nil {
