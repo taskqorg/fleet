@@ -487,7 +487,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'traceActor' FROM execution WHERE id=$1", run).Scan(&rights); err != nil || rights != testOwnerEmail {
 		t.Errorf("the run of an outside session has the rights of %q, %v", rights, err)
 	}
-	if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"task": probed}, "limit": 20}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Session for unnamed"`) {
+	if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"task": probed}, "limit": 20}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Session for Owner"`) {
 		t.Errorf("the message of an outside session: %s", jsonBytes(thread))
 	}
 	gapProblem(0)
