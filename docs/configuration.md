@@ -395,7 +395,7 @@ Not built: review branches and rework loops in pipeline definitions.
 
 ## Host settings: Blender
 
-Lab script steps find the release's `scripts/lab/` through `FLEET_LAB_SCRIPTS`, which the executor sets. Blender steps (`scripts/lab/blender/run.sh`) run `FLEET_BLENDER` from the executor environment, else `blender` on `PATH`, headless. `encode.sh` and `image-check.sh` use `sips`, so `meshy-prop` and `image-brief` pin their script steps to `owner-mac`. A pipeline pins Blender steps to a host with Blender through the step's `host` ([asset pipelines §4](designs/fleet-asset-pipelines.md#4-asset-pipelines-s4)). A step that needs only Python names no `host`: Fleet places it, the default host first.
+Lab script steps find the release's `scripts/lab/` through `FLEET_LAB_SCRIPTS`, which the executor sets. Blender steps (`scripts/lab/blender/run.sh`) run `FLEET_BLENDER` from the executor environment, else `blender` on `PATH`, headless. `encode.sh` and `doc_recognize.py` use `sips`, so `meshy-prop` and the `doc-recognize-*` pipelines pin their script steps to `owner-mac`. A pipeline pins Blender steps to a host with Blender through the step's `host` ([asset pipelines §4](designs/fleet-asset-pipelines.md#4-asset-pipelines-s4)). A step of the other pipelines that needs only Python or `ffmpeg` names no `host`: Fleet places it, the default host first.
 
 ## Host settings: Claude placement
 
