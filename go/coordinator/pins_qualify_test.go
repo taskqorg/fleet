@@ -88,6 +88,30 @@ func TestPinProposal(t *testing.T) {
 		}
 	}
 
+	// A host that can start no run of a CLI is left out by name, and only while another host proves the same CLI and model
+	// on its platform; a probe that just began to measure leaves nobody out.
+	now, writes := time.Now(), json.RawMessage(`{"settings":{"mode":"accept-edits","sandbox":true}}`)
+	k := &dispatchContext{caps: map[string][]string{"works": {string(contract.CapabilityAntigravitySandboxWriteV1)}},
+		sandboxRefused: map[string]bool{"failed": true}, sandboxProbeSince: map[string]int64{
+			"works": 1, "never": now.Add(-pinsTrialStart).UnixMilli(), "measuring": now.Add(-time.Minute).UnixMilli()}}
+	for host, want := range map[string]bool{"works": false, "failed": true, "never": true, "measuring": false, "quota used up": false} {
+		if why := pinsBlocked(k, host, "antigravity", writes, now); (why != "") != want {
+			t.Errorf("%s: %q, want left out %v", host, why, want)
+		}
+	}
+	trial := func(host, harness string) pinsVariant {
+		return pinsVariant{Host: host, Harness: harness, Model: "m", Target: "linux-amd64"}
+	}
+	hosts := map[string]pinsHost{"h1": {version: "1.1.1", live: true}, "h2": {version: "1.1.1", live: true}}
+	blocked := map[string]string{"h1 antigravity": "no run can start there"}
+	out, skipped, ready := pinsLiveVariants([]pinsVariant{trial("h1", "antigravity"), trial("h1", "codex"), trial("h2", "antigravity")}, hosts, blocked, "1.1.1")
+	if !ready || len(out) != 2 || strings.Join(skipped, ", ") != "h1 antigravity (no run can start there)" {
+		t.Errorf("a blocked host holds the others or is not named: %v, %v, ready %v", out, skipped, ready)
+	}
+	if _, _, ready := pinsLiveVariants([]pinsVariant{trial("h1", "antigravity"), trial("h2", "codex")}, hosts, blocked, "1.1.1"); ready {
+		t.Error("a CLI that no host of the platform can run is qualified")
+	}
+
 	// Only what a trial proves refuses its CLI; an unknown text never does (#2627, first review).
 	const staging = "preparation failed: executor error before the harness started: harness candidate codex 1.2.3: "
 	for _, c := range []struct {

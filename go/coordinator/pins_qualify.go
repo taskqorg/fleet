@@ -185,20 +185,53 @@ func pinsHostsOf(rows []db.DeliveryHostsSeenRow, now time.Time) map[string]pinsH
 	return out
 }
 
+// pinsBlocked: why host can start no trial of harness, by the rule that places every run (sandboxBlocks); "" when it can,
+// and while its probe has had no result for less time than a trial may wait to start: that trial still waits.
+func pinsBlocked(k *dispatchContext, host, harness string, profile json.RawMessage, now time.Time) string {
+	since := k.sandboxProbeSince[host]
+	switch {
+	case !k.sandboxBlocks(host, harness, profile):
+		return ""
+	case k.sandboxRefused[host]:
+		return "no run can start there"
+	case since > 0 && now.UnixMilli()-since >= pinsTrialStart.Milliseconds():
+		return "no run can start there since " + time.UnixMilli(since).UTC().Format("2 January 15:04") + " UTC"
+	}
+	return ""
+}
+
+// pinsBlockedHosts: pinsBlocked for every trial, by host and CLI.
+func pinsBlockedHosts(q *Request, variants []pinsVariant) (map[string]string, error) {
+	k, err := unscoped(q, func() (*dispatchContext, error) { return loadDispatchContext(q, q.ctx()) })
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, v := range variants {
+		profile, err := os.ReadFile(filepath.Join(configDir(), "agents", "pins-qualify-"+v.Harness+".json"))
+		if err != nil {
+			return nil, err
+		}
+		out[v.Host+" "+v.Harness] = pinsBlocked(k, v.Host, v.Harness, profile, time.Now())
+	}
+	return out, nil
+}
+
 // pinsLiveVariants keeps the trials on hosts that polled in the last hour. A host whose executor is older than since
 // ignores the candidate and would run its release's CLI, so its trial would qualify the current pin: while its update is
-// on its way the qualification waits for it. An offline host, or one whose update is held, refused or failed, is
-// skipped by name, but only when another host of the same target runs the same CLI and model: the qualification counts
-// per platform (docs/designs/fleet-host-updates.md, step 4), and no target with a ready account goes unqualified. A
-// combination only a skipped host could run makes it wait.
-func pinsLiveVariants(variants []pinsVariant, hosts map[string]pinsHost, since string) (out []pinsVariant, skipped []string, ready bool) {
+// on its way the qualification waits for it. An offline host, one whose update is held, refused or failed, or one that
+// can start no run of the CLI (blocked, by host and CLI: the reason) is skipped by name, but only when another host of
+// the same target runs the same CLI and model: the qualification counts per platform (docs/designs/fleet-host-updates.md,
+// step 4), and no target with a ready account goes unqualified. A combination only a skipped host could run makes it wait.
+func pinsLiveVariants(variants []pinsVariant, hosts map[string]pinsHost, blocked map[string]string, since string) (out []pinsVariant, skipped []string, ready bool) {
 	out = []pinsVariant{}
-	named := map[string]bool{}
 	var left []pinsVariant
 	for _, v := range variants {
 		h := hosts[v.Host]
-		why := ""
+		why := blocked[v.Host+" "+v.Harness]
 		switch {
+		case why != "":
+			why = v.Host + " " + v.Harness + " (" + why + ")"
 		case !h.live:
 			why = v.Host + " (offline)"
 		case olderVersion(h.version, since) && !h.stuck:
@@ -210,8 +243,7 @@ func pinsLiveVariants(variants []pinsVariant, hosts map[string]pinsHost, since s
 			continue
 		}
 		left = append(left, v)
-		if !named[v.Host] {
-			named[v.Host] = true
+		if !slices.Contains(skipped, why) {
 			skipped = append(skipped, why)
 		}
 	}
@@ -395,7 +427,11 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 			return err
 		}
 		all, dropped := pinsHostVariants(accounts, current, candidate, models, refused)
-		variants, skipped, ready := pinsLiveVariants(all, pinsHostsOf(seen, time.Now()), executorRelease())
+		blocked, err := pinsBlockedHosts(q, all)
+		if err != nil {
+			return err
+		}
+		variants, skipped, ready := pinsLiveVariants(all, pinsHostsOf(seen, time.Now()), blocked, executorRelease())
 		if state = pinsUnrunnable(all, dropped); state != nil {
 			return nil
 		}
