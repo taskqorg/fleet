@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/harnessrelease"
 )
 
 // Requirement: an automatic update of an agent CLI or tool merges only as one changed pin file, after a passed trial on
@@ -27,6 +29,21 @@ func TestPinProposal(t *testing.T) {
 	} {
 		if findings := pinsReview(c.files, "cli"); (len(findings) == 0) != c.ok {
 			t.Errorf("%s: findings %v, want ok %v", c.name, findings, c.ok)
+		}
+	}
+
+	// Another managed pnpm downloads the pinned one first, which an executor's check of its pnpm store may not do.
+	manifest, err := os.ReadFile("../../package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"linux-amd64", "darwin-arm64"} {
+		tools, err := harnessrelease.Tools.Read("../..", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `"packageManager": "pnpm@` + tools["pnpm"].Version + `"`; !strings.Contains(string(manifest), want) {
+			t.Errorf("%s: package.json lacks %s: move pnpm in config/tool-pins.json with it", target, want)
 		}
 	}
 
