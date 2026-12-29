@@ -198,6 +198,11 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	if err := taskAllowsSessionTurn(q, s, turnTaskID, true); err != nil {
 		return none, err
 	}
+	if prov != nil && !prov.Reply && fleetNotice(prov.Source, requestID, prov.BotWake) {
+		if err := taskKeepsNotice(q, s, turnTaskID); err != nil {
+			return none, err
+		}
+	}
 	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
 		return none, errTaskMessagePermission
 	}
@@ -1034,13 +1039,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			source = "agent"
 		}
 	}
-	// A person's message can pass automation requests held by Pause.
-	waitingAhead := len(waiting) != 0
-	if s.BotID != "" && manualBotTurn(source, wake) {
-		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
-			return m.Error != errBotAutomationsPaused.Error()
-		})
-	}
+	// A person's message can pass automation requests held by Pause; it and an answer pass notices held by the task.
+	manual, notice := s.BotID != "" && manualBotTurn(source, wake), fleetNotice(source, requestID, wake)
+	waitingAhead := slices.ContainsFunc(waiting, func(m agentQueued) bool {
+		return !(manual && m.Error == errBotAutomationsPaused.Error()) && (notice || !m.heldNotice(waiting))
+	})
 	createdAt := time.Now()
 	generated := answeredAt == nil && fleetGeneratedMessage(source, wake)
 	var pendingReply bool
@@ -1348,13 +1351,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if pendingReply {
 			continue
 		}
-		earlier := false
-		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
-				earlier = true
-			}
-		}
-		if earlier {
+		notice := fleetNotice(m.Source, m.RequestID, m.BotWake)
+		if slices.ContainsFunc(queued[:i], func(x agentQueued) bool {
+			return x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() &&
+				(notice || !x.heldNotice(queued[:i]))
+		}) {
 			continue
 		}
 		if a, err := agentActive(q, sid); err != nil {
@@ -1492,13 +1493,13 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				continue
 			}
-			if errors.Is(err, errBotAutomationsPaused) {
+			if errors.Is(err, errBotAutomationsPaused) || taskTurnStopped(err) {
 				queued[i].Error = err.Error()
 			}
 			var wait *botPermissionWait
-			if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
+			if errors.Is(err, errBotAutomationsPaused) || taskTurnStopped(err) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
 				errors.Is(err, errBotPendingTransition) {
-				// Keep work queued while an ordinary turn waits for access or a transition.
+				// Keep work queued while its turn waits for the task, access or a transition.
 				if m.Error != err.Error() {
 					m.Error = err.Error()
 					if err := queuedMessagePut(q, &m); err != nil {
@@ -1510,7 +1511,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if pgCode(err) != "" {
 				return err
 			}
-			if taskTurnStopped(err) || !isBotHome && m.Error == err.Error() {
+			if !isBotHome && m.Error == err.Error() {
 				continue
 			}
 			// Only the oldest wake takes the failure: the others stay queued and a later pass tries them.
