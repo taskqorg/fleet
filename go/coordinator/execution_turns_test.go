@@ -5484,7 +5484,7 @@ func TestSQLRules(t *testing.T) {
 							q := scopedRequest(e.ctx, e.app, actorCase.person)
 							q.agent = actorCase.agent
 							if actorCase.hub {
-								q.hubFleet, q.hubProject = &hubFleetCall{}, project
+								q.hubFleet, q.hubProject = &hubFleetCall{auth: &hubAuthContext{}}, project
 							}
 							err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
 								row, err := taskLoad(q, task)
@@ -6901,6 +6901,26 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
 			}
 		}
+		// What the session does is audited and shown as its act, beside the person; the task keeps the person as its creator.
+		func() {
+			hub := &hubFleetCall{auth: auth, sessionID: "ms_9z8yinvented.signature", started: time.Now()}
+			made, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_create", jsonBytes(doc{"projectId": project, "title": "Invented outside task", "requestId": newID()}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": *made.taskID, "title": "Invented outside task, edited"})); err != nil {
+				t.Fatal(err)
+			}
+			var creator, by, behalf, shown string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.created_by, a.actor, a.on_behalf_of, h.actor FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='edited'
+				JOIN activity h ON h.subject='task:'||t.id AND h.verb='created' WHERE t.id=$1`, *made.taskID).Scan(&creator, &by, &behalf, &shown); err != nil ||
+				creator != testOwnerEmail || behalf != testOwnerEmail || by != "agent-connection:"+conn+"/ms_9z8yinvented" || shown != by {
+				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
+			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": *made.taskID, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"fixture session 9z8y, for `) {
+				t.Errorf("the creator of an outside task in History: %s", jsonBytes(reply))
+			}
+		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
 		record := func(token, tool string, outcome contract.CallOutcome, usage *contract.CallUsage) string {
