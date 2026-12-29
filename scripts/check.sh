@@ -4,6 +4,7 @@
 #   scripts/check.sh go    generated code unchanged, vet, binary builds, the smoke and go test (with the schema drift
 #                          checks on the test PostgreSQL); go-build, smoke and go-test run the three parts
 #   scripts/check.sh app   pnpm install, typecheck and bundle, the app unit tests, the Python tests under tests/ui (Linux)
+#   scripts/check.sh signature   the open wave of docs/waves.md (part of app)
 #   scripts/check.sh       both
 # The smoke (tests/trial/run.ts) needs the PostgreSQL server programs; on Ubuntu they are found under /usr/lib/postgresql.
 set -eo pipefail
@@ -123,7 +124,18 @@ go_test_checks() {
     echo "::warning title=Go tests are slow::running the Go tests took $wall s, expected up to $expected s. The check passes; look for the slow test."
   fi
 }
+# The search of the wave "Signature" (docs/waves.md): code that makes a name of its own from a stored login or actor. The
+# number is the wave's column "Now"; a new copy raises it, a removed one lowers it there.
+signature_check() {
+  local found now
+  found=$(git grep -nE "split\(.@|indexOf\(.@|startsWith\(.execution:|(By|[aA]ctor) === .[a-z]+:|[aA]ctor(\.startsWith\(| === .[a-z])|onBehalfOf \?\?|personName\(|(Cut|SplitN?|Index)\(([a-zA-Z.]*Email|[a-zA-Z]+), \"@\"|(acting for|agent of) (%s|\" \+)" -- \
+    app/src packages/ui/src 'go/coordinator/*.go' ':!*_test.go' ':!go/coordinator/signature.go' ':!go/coordinator/approvals.go' ':!app/src/views/keys.tsx' || true)
+  now=$(awk -F ' [|] ' '/^[|] Signature/ { print $5 }' docs/waves.md)
+  echo "$found"
+  [ "$(grep -c . <<< "$found")" = "$now" ] || { echo "check: the lines above are not the $now of docs/waves.md. Name who acted with go/coordinator/signature.go (docs/contracts/signature.md), or lower the number"; return 1; }
+}
 app_checks() {
+  step signature_check
   step pnpm install --frozen-lockfile
   # Bundle first, without the generated types: the release and the design worker build from an archive that lacks them.
   rm -rf contracts/generated
@@ -144,6 +156,7 @@ case ${1:-all} in
   smoke) smoke_checks ;;
   go-test) go_test_checks ;;
   app) app_checks ;;
+  signature) signature_check ;;
   all) go_build_checks; smoke_checks; go_test_checks; app_checks ;;
-  *) echo "usage: scripts/check.sh [go|go-build|smoke|go-test|app]" >&2; exit 64 ;;
+  *) echo "usage: scripts/check.sh [go|go-build|smoke|go-test|app|signature]" >&2; exit 64 ;;
 esac
