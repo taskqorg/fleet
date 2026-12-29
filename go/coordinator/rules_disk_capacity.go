@@ -35,8 +35,7 @@ type diskHeartbeat struct {
 }
 
 // nightlyDisk: what the nightly jobs of the coordinator's own host took from its disk at most, of the nights whose backup
-// is kept (readNightlyDisk). That host carries the Fleet database. The postgres-backup pass reads it; nil until its first
-// read.
+// is kept (readNightlyDisk). That host carries the Fleet database. Startup can identify it before the first backup read.
 type nightlyDisk struct {
 	host  string
 	taken float64 // 0: no kept backup recorded it
