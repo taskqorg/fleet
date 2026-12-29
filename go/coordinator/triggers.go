@@ -196,6 +196,9 @@ func triggerSettingsOf(t db.Trigger) contract.TriggerSettings {
 	if t.DailyTime != "" {
 		s.DailyTime, s.DailyZone = &t.DailyTime, &t.DailyZone
 	}
+	if t.WhenKind == "at" {
+		s.At = formatTimeOpt(t.NextAt)
+	}
 	return s
 }
 
@@ -223,9 +226,27 @@ func triggerNext(t db.Trigger, now time.Time) *time.Time {
 		return t.NextAt
 	case "daily":
 		return nextDaily(t, now)
+	case "at":
+		if _, done := onceSlot(t); !done {
+			return t.NextAt
+		}
 	}
 	return nil
 }
+
+// onceSlot: the slot of a trigger with one time (when at), and whether that time was served already. The time stands in
+// next_at and stays there after the firing; last_slot remembers it, so a new time fires again.
+func onceSlot(t db.Trigger) (slot string, done bool) {
+	if t.NextAt == nil {
+		return "", true
+	}
+	slot = "at:" + fmt.Sprint(t.NextAt.UnixMilli())
+	return slot, t.LastSlot == slot
+}
+
+// ranLate: a firing that came later than its time by more than the monitor's grace: Fleet stood still, or the target was
+// busy. The time is served on the first pass after it; nothing is skipped.
+func ranLate(due, at time.Time) bool { return at.Sub(due) > triggerMonitorGrace() }
 
 // triggerDue: a timed trigger whose time has come; for daily also the local date it serves.
 func triggerDue(t db.Trigger, now time.Time) (slot string, due bool) {
@@ -243,6 +264,9 @@ func triggerDue(t db.Trigger, now time.Time) (slot string, due bool) {
 		return fmt.Sprint(t.NextAt.UnixMilli()), !now.Add(early).Before(*t.NextAt)
 	case "daily":
 		return dueDaily(t, now)
+	case "at":
+		slot, done := onceSlot(t)
+		return slot, !done && !now.Before(*t.NextAt)
 	}
 	return "", false
 }
@@ -358,6 +382,9 @@ func applyTriggerInput(s *contract.TriggerSettings, in *contract.TriggerSettings
 	if in.DailyZone != nil {
 		s.DailyZone = in.DailyZone
 	}
+	if in.At != nil {
+		s.At = in.At
+	}
 	if in.IfChanged != nil { // [] clears the condition; absent keeps it
 		s.IfChanged = in.IfChanged
 	}
@@ -414,7 +441,7 @@ func normalizeTriggerSettings(s *contract.TriggerSettings) error {
 		if s.EveryMs == nil || *s.EveryMs < 1 || *s.EveryMs > maxEveryMs {
 			return fail(400, "Enter everyMs, a positive interval in milliseconds of at most 292 years")
 		}
-		s.DailyTime, s.DailyZone = nil, nil
+		s.DailyTime, s.DailyZone, s.At = nil, nil, nil
 	case "daily":
 		if deref(s.DailyTime) == "" {
 			return fail(400, "Enter a daily wake time")
@@ -425,11 +452,18 @@ func normalizeTriggerSettings(s *contract.TriggerSettings) error {
 		if err := validateBotSchedule(*s.DailyTime, *s.DailyZone); err != nil {
 			return err
 		}
-		s.EveryMs = nil
-	case "manual":
+		s.EveryMs, s.At = nil, nil
+	case "at":
+		at, err := time.Parse(time.RFC3339, deref(s.At))
+		if err != nil {
+			return fail(400, "Enter at, the one time, as RFC 3339 (2027-01-05T09:00:00Z)")
+		}
+		s.At = formatTimeOpt(&at) // one spelling, so a repeated save compares equal
 		s.EveryMs, s.DailyTime, s.DailyZone = nil, nil, nil
+	case "manual":
+		s.EveryMs, s.DailyTime, s.DailyZone, s.At = nil, nil, nil, nil
 	default:
-		return fail(400, "Expected when: every, daily or manual")
+		return fail(400, "Expected when: every, daily, at or manual")
 	}
 	return nil
 }
@@ -528,9 +562,19 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		!bytes.Equal(jsonBytes(deliveryWatchOf(current)), jsonBytes(s.DeliveryWatch))
 	shadow := s.Shadow != nil && *s.Shadow
 	activated := exists && current.Shadow && !shadow && s.Enabled
+	var at *time.Time // when at: the one time; validated above
+	if s.When == contract.TriggerWhenAt {
+		if parsed, err := time.Parse(time.RFC3339, deref(s.At)); err == nil {
+			at = &parsed
+		}
+	}
+	atChanged := at != nil && (current.NextAt == nil || !current.NextAt.Equal(*at))
+	if atChanged && !at.After(now) {
+		return none, fail(400, "Enter a time that is still to come")
+	}
 	if !exists || current.Enabled != s.Enabled || current.Shadow != shadow || current.WhenKind != string(s.When) || ms(current.EveryMs) != ms(s.EveryMs) ||
-		current.DailyTime != deref(s.DailyTime) || current.DailyZone != deref(s.DailyZone) || conditionChanged {
-		effectiveSince, nextAt = now, nil
+		current.DailyTime != deref(s.DailyTime) || current.DailyZone != deref(s.DailyZone) || conditionChanged || atChanged {
+		effectiveSince, nextAt = now, at
 		if s.EveryMs != nil {
 			next := now.Add(time.Duration(*s.EveryMs) * time.Millisecond)
 			nextAt = &next
@@ -611,7 +655,7 @@ func ms(p *int64) int64 {
 
 func triggerSettingsEqual(a, b contract.TriggerSettings) bool {
 	return a.Name == b.Name && a.Text == b.Text && a.When == b.When && ms(a.EveryMs) == ms(b.EveryMs) &&
-		deref(a.DailyTime) == deref(b.DailyTime) && deref(a.DailyZone) == deref(b.DailyZone) &&
+		deref(a.DailyTime) == deref(b.DailyTime) && deref(a.DailyZone) == deref(b.DailyZone) && deref(a.At) == deref(b.At) &&
 		slices.Equal(a.IfChanged, b.IfChanged) && a.Enabled == b.Enabled && deref(a.PresetId) == deref(b.PresetId) &&
 		(a.Shadow != nil && *a.Shadow) == (b.Shadow != nil && *b.Shadow) && bytes.Equal(jsonBytes(a.DeliveryWatch), jsonBytes(b.DeliveryWatch))
 }
@@ -997,6 +1041,8 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		if t.WhenKind == "daily" {
 			st.LastSlot = slot
 			st.ObservedScheduleDay = &slot
+		} else if t.WhenKind == "at" {
+			st.LastSlot = slot
 		} else if t.EveryMs != nil {
 			next := now.Add(time.Duration(*t.EveryMs) * time.Millisecond)
 			st.NextAt = &next
@@ -1046,6 +1092,10 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		}
 	}
 	commit := func(q *Request, sent bool) error {
+		// A one-time wake that was not sent (a paused bot, an archived conversation) stays due: it has no next time.
+		if t.WhenKind == "at" && len(t.IfChanged) == 0 && !manual && !sent {
+			return nil
+		}
 		if sharedScan && st.ChangeCursor != t.ChangeCursor {
 			oldest, err := q.db().StreamOldestCursor(q.ctx(), []int64{t.ChangeCursor, st.ChangeCursor})
 			if err != nil {
@@ -1316,6 +1366,9 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
 		}
+		if t.WhenKind == "at" && !manual && t.NextAt != nil && ranLate(*t.NextAt, now) {
+			text += "\nFleet: this ran late; it was due " + t.NextAt.UTC().Format("2 Jan 2006 15:04 UTC") + "."
+		}
 		var wake *botWakeProvenance
 		if pmChange != nil || (target.session != nil && deref(target.session.BotID) != "") {
 			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}
@@ -1350,6 +1403,11 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		head = triggerChangeText(b.ProjectId, parts)
 	case t.WhenKind == "daily":
 		head = fmt.Sprintf("Fleet: scheduled daily wake (%s %s) in project %s.", t.DailyTime, t.DailyZone, b.ProjectId)
+	case t.WhenKind == "at" && t.NextAt != nil:
+		head = fmt.Sprintf("Fleet: scheduled wake, once (%s) in project %s.", t.NextAt.UTC().Format("2 Jan 2006 15:04 UTC"), b.ProjectId)
+		if ranLate(*t.NextAt, now) {
+			head += " It ran late."
+		}
 	}
 	subject := thread
 	if subject == "" {

@@ -61,6 +61,8 @@ export function Schedule() {
           <Show when={read.data} fallback={<Skeleton rows={5} />}>
             <For each={groups()}>{g =>
               <Show when={g.rows.length > 0 || g.id === 'outside'}>
+                {/* The header fills its parent's height (controls.css), so each group has its own box, as on Problems. */}
+                <div class="stack">
                 <GroupHeader icon={g.icon} label={g.label} count={g.rows.length} open={!closed()[g.id]} tone={g.id === 'look' ? 'danger' : undefined}
                   onToggle={() => setClosed(old => ({ ...old, [g.id]: !old[g.id] }))} />
                 <Show when={!closed()[g.id]}>
@@ -75,6 +77,7 @@ export function Schedule() {
                     <Show when={outside.data?.note}>{note => <Empty text={note()} />}</Show>
                   </Show>
                 </Show>
+                </div>
               </Show>}</For>
             <Show when={(read.data?.passes ?? 0) > 0}>
               <Empty text={`Fleet's ${read.data!.passes} internal passes are not listed.`} />

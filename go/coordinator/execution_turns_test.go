@@ -1565,6 +1565,36 @@ func TestSQLRules(t *testing.T) {
 		if i := slices.IndexFunc(schedule.Rows, listed); i < 0 || schedule.Rows[i].When != "On demand" || schedule.Rows[i].Group != contract.ScheduleGroupRepeating || slices.ContainsFunc(elsewhere.Rows, listed) {
 			t.Fatalf("schedule_view lists the saved trigger once, and not under another project: %+v / %+v", schedule.Rows, elsewhere.Rows)
 		}
+		// A trigger with one time: it stands under Next, fires once from its time on, also after a stop of Fleet, and says so.
+		once, onceAt := newID(), time.Now().Add(48*time.Hour).UTC().Truncate(time.Second)
+		onceSettings := func(at time.Time) doc {
+			return doc{"id": once, "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented once", "text": "", "when": "at", "at": at.Format(time.RFC3339), "ifChanged": []string{}, "enabled": true}}
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/trigger_save", onceSettings(onceAt.Add(-72*time.Hour)), e.ownerHeaders()); code != 400 {
+			t.Errorf("a time that has passed is refused: %d %v", code, reply)
+		}
+		e.opInto(t, "trigger_save", onceSettings(onceAt), e.ownerHeaders(), &doc{})
+		e.opInto(t, "schedule_view", doc{}, e.ownerHeaders(), &schedule)
+		if i := slices.IndexFunc(schedule.Rows, func(r contract.ScheduleRow) bool { return deref(r.TriggerId) == once }); i < 0 || schedule.Rows[i].Group != contract.ScheduleGroupNext ||
+			!strings.HasPrefix(schedule.Rows[i].When, "Once, ") || deref(schedule.Rows[i].NextAt) != onceAt.Format(time.RFC3339Nano) {
+			t.Errorf("schedule_view lists the one-time trigger under Next with its time: %+v", schedule.Rows)
+		}
+		// A served one-time trigger changed to daily fires again: its old slot does not block the days.
+		lifecycleSQL(t, e, `UPDATE trigger SET last_slot='at:1' WHERE id=$1`, once)
+		var daily contract.TriggerSaveReply
+		e.opInto(t, "trigger_save", doc{"id": once, "baseRevision": 1, "settings": doc{"when": "daily", "dailyTime": "09:00", "dailyZone": "UTC"}}, e.ownerHeaders(), &daily)
+		if daily.Trigger.NextAt == nil {
+			t.Errorf("a served one-time trigger saved as daily has a next time: %+v", daily.Trigger)
+		}
+		armed := db.Trigger{Enabled: true, WhenKind: "at", NextAt: &onceAt}
+		slot, early := triggerDue(armed, onceAt.Add(-time.Second))
+		_, late := triggerDue(armed, onceAt.Add(6*time.Hour)) // Fleet stood still over the time
+		served := armed
+		served.LastSlot = slot
+		_, again := triggerDue(served, onceAt.Add(6*time.Hour))
+		if early || !late || again || triggerNext(served, onceAt) != nil || !ranLate(onceAt, onceAt.Add(6*time.Hour)) || ranLate(onceAt, onceAt) {
+			t.Errorf("one time: early %v, after a stop %v, again %v", early, late, again)
+		}
 		ask := func(id, data string) {
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'operator_decision','Invented','specq','open',$2::text::jsonb)`, id, data)
 		}
@@ -6372,6 +6402,8 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"gemini-omni-1.2-flash", 20, 58220, `{"text_input_tokens":20,"video_output_tokens":57920,"text_output_tokens":300}`, "697770 0"},
 			{"gemini-3.1-flash-image", 100, 1320, `{"text_input_tokens":100,"image_output_tokens":1120,"text_output_tokens":200}`, "67850 0"},
+			{"gemini-3.1-flash-image", 88, 1511, `{"text_input_tokens":88,"image_output_tokens":1120}`, "68417 0"}, // the rest has no kind and is charged at the rate for text and thinking
+			{"gemini-3.1-flash-image", 88, 1511, `{"text_input_tokens":88}`, "4577 1"},
 		} {
 			var got string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT round(sum(amount)*1000000)::text || ' ' || sum(unpriced) FROM fleet_spend_items('tool_run', true, false, false, NULL, NULL, NULL, NULL, NULL, false,

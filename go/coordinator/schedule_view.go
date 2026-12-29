@@ -50,6 +50,19 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
 		}
+		if t.WhenKind == "at" {
+			row.Group = contract.ScheduleGroupNext
+			switch _, done := onceSlot(t); {
+			case !done && t.Enabled:
+				row.NextAt = formatTimeOpt(t.NextAt)
+			case done && (t.NextAt == nil || t.LastFireAt == nil || now.Sub(*t.LastFireAt) > 24*time.Hour):
+				continue // it ran: shown for one day, then left out
+			case done && ranLate(*t.NextAt, *t.LastFireAt):
+				row.Evidence = ptr("Ran late.")
+			case done:
+				row.Evidence = ptr("Ran.")
+			}
+		}
 		seq := int64(0)
 		switch state {
 		case "paused":
@@ -170,6 +183,8 @@ func scheduleWhen(t db.Trigger) string {
 	switch {
 	case t.WhenKind == "manual":
 		return "On demand"
+	case t.WhenKind == "at" && t.NextAt != nil:
+		return "Once, " + t.NextAt.UTC().Format("2 Jan 2006 15:04 UTC") + condition
 	case t.WhenKind == "daily":
 		return strings.TrimSpace("Every day "+t.DailyTime+" "+t.DailyZone) + condition
 	case condition != "":

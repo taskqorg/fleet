@@ -1904,13 +1904,16 @@ AS $function$
  SELECT conn_subject, direct_currency, NULL, direct_currency, CASE WHEN is_sub THEN 'subscription' ELSE 'measured' END, direct_amount, NULL, NULL, 0
  WHERE NOT by_tokens AND direct_currency IS NOT NULL
  UNION ALL
- -- Not recorded: whether requests were long, which kind the tokens were, or how long the cache was kept, where that has a rate of its own
+ -- Not recorded: whether requests were long, which kind the tokens were, or how long the cache was kept, where that has a rate of its own.
+ -- Google names all tokens of the picture; the rest has no kind and is charged at the rate for text and thinking, the only
+ -- other output rate, which is how it is priced above.
  SELECT p_model, 'at least', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE EXISTS (SELECT 1 FROM (VALUES (p_model), (nullif(fleet_model_undated(p_model), p_model))) m(subject) CROSS JOIN LATERAL (
    SELECT e.unit, split_part(e.unit, '_', 1) AS kind FROM price_entry e
    WHERE e.subject = m.subject AND e.unit NOT IN ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens') AND e.effective_from <= greatest(p_at, e.observed_at) OFFSET 0) p JOIN used u
   ON p.unit IN (p.kind || '_' || u.unit, p.kind || '_long_' || u.unit) AND CASE p.kind WHEN 'long' THEN u.long IS NULL AND p.unit = 'long_' || u.unit
-   WHEN '5m' THEN p_kind = 'tool_run' AND p.unit = '5m_' || u.unit WHEN '12h' THEN true ELSE u.tokens > u.named AND p.kind IN ('text', 'image', 'audio', 'video') END)
+   WHEN '5m' THEN p_kind = 'tool_run' AND p.unit = '5m_' || u.unit WHEN '12h' THEN true ELSE u.tokens > u.named AND p.kind IN ('text', 'image', 'audio', 'video')
+    AND NOT (u.unit = 'output_tokens' AND coalesce(tokens_long ? 'image_output_tokens', false)) END)
  UNION ALL
  SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL
