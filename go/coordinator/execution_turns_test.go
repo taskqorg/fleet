@@ -6903,7 +6903,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		// What the session does is audited and shown as its act, beside the person; the task keeps the person as its creator.
 		func() {
-			hub := &hubFleetCall{auth: auth, sessionID: "ms_9z8yinvented.signature", started: time.Now()}
+			caller := *auth
+			caller.clientClaim = "fixture"
+			hub := &hubFleetCall{auth: &caller, sessionID: "ms_9z8yinvented.signature", started: time.Now()}
 			made, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_create", jsonBytes(doc{"projectId": project, "title": "Invented outside task", "requestId": newID()}))
 			if err != nil {
 				t.Fatal(err)
@@ -6918,8 +6920,12 @@ func TestSQLRules(t *testing.T) {
 				creator != testOwnerEmail || behalf != testOwnerEmail || by != "agent-connection:"+conn+"/ms_9z8yinvented" || shown != by {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"fixture session 9z8y, for `) {
-				t.Errorf("the creator of an outside task in History: %s", jsonBytes(reply))
+			person := e.app.peopleSnapshot().person(testOwnerEmail)
+			for _, kind := range []string{"task", "run"} { // the task's own entry, and that of the call that made it
+				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}}, e.ownerHeaders())
+				if want := `"actor":"fixture session 9z8y, for ` + firstString(person.Name, person.Email) + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
+					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
+				}
 			}
 		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
