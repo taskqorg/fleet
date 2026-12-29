@@ -217,6 +217,8 @@ func TestRequestDecoding(t *testing.T) {
 		// A running pass is judged by its own longest run, or by the one that its open Problem was opened against (23 December
 		// 2026: a pass that never took over 14 s ran for 21 minutes behind a text of its first 69 seconds).
 		ruleHostSilent = silent
+		dir := updateSpanDir
+		defer func() { updateSpanDir = dir }()
 		noLongest := false // the store refuses the read of the longest runs, and that one alone
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch sql, _ := io.ReadAll(r.Body); {
@@ -230,6 +232,9 @@ func TestRequestDecoding(t *testing.T) {
 			case strings.Contains(string(sql), "AS ClickHouseClockUs"):
 				_, _ = io.WriteString(w, `{"Name":"pass.invented","TraceID":"t"}
 {"Name":"pass.invented-new","TraceID":"t"}`)
+			case strings.Contains(string(sql), "'telemetry.drops'"):
+				_, _ = io.WriteString(w, `{"Service":"gateway","Age":1799}
+{"Service":"publisher","Age":1860}`)
 			case strings.Contains(string(sql), "'host.heartbeat' GROUP BY") && noLongest:
 				_, _ = io.WriteString(w, `{"HostID":"a","Age":3600}`)
 			}
@@ -271,6 +276,19 @@ func TestRequestDecoding(t *testing.T) {
 			}
 			passIntervals.Delete(c.pass)
 		}
+		// A program that must report is silent also when the table has no row of it.
+		updateSpanDir = t.TempDir()
+		silentOnes, err := spanRules(ctx, &passHistory{})
+		silence := ""
+		for _, f := range silentOnes {
+			silence += f.Cause + " " + deref(f.Text) + "\n"
+		}
+		const unknown = ". Until it reports again, no recorded errors does not mean that it works.\n"
+		if want := "problem:absence:program.fleet-update Program fleet-update has sent no telemetry for at least 7 days" + unknown +
+			"problem:absence:program.publisher Program publisher has sent no telemetry for 31 minutes" + unknown; err != nil || silence != want {
+			t.Errorf("silent programs: %q, %v; want %q", silence, err, want)
+		}
+		updateSpanDir = dir
 		noLongest = true
 		passIntervals.Store("invented", 10*time.Second)
 		defer passIntervals.Delete("invented")
