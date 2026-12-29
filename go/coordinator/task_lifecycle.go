@@ -221,14 +221,10 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, reviewReplies, tasks, inactive []string
+	var answers, tasks, inactive []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
-		if err != nil {
-			return err
-		}
-		reviewReplies, err = q.db().TaskWakeAuditReviewReplies(q.ctx(), taskWakeCohort)
 		if err != nil {
 			return err
 		}
@@ -244,11 +240,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
 	failed := errors.Join(auditStaleLifecycleDecisions(ctx, a), auditReservationStalls(ctx, a))
-	if len(reviewReplies) > 0 {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			return settleReviewDecisionReplies(q, reviewReplies)
-		}))
-	}
 	for _, id := range inactive {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
@@ -281,39 +272,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		}))
 	}
 	return failed
-}
-
-func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
-	tasks, err := q.db().TaskWakeSettleReviewReplies(q.ctx(), wakeIDs)
-	if err != nil {
-		return err
-	}
-	for _, taskID := range tasks {
-		id := deref(taskID)
-		if err := wakeTask(q, id); err != nil {
-			return err
-		}
-		p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "reply"))
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if p.QuestionID != nil || jsonPathString(p.Data, "reason") != "The task is waiting for its review replan" {
-			continue
-		}
-		blocked, err := q.db().TaskReplyRecoveryBlocked(q.ctx(), db.TaskReplyRecoveryBlockedParams{TaskID: id})
-		if err != nil {
-			return err
-		}
-		if !blocked {
-			if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
@@ -596,9 +554,6 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "decision recorded", time.Time{}, nil
 	}
 	defer carriesPerson(q, deref(question.AnsweredBy))()
-	if question.Kind == db.QuestionKindOperatorDecision && jsonGiven(recOf(question.Data)["reviewConvergence"]) {
-		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
-	}
 	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
 		asking, err := executionMaybe(q, *question.ExecutionID)
 		if err != nil {
