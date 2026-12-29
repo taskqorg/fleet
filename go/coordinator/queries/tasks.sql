@@ -885,8 +885,11 @@ SELECT s.id, coalesce(s.code, '')::text AS code,
  coalesce(ss.state, 'idle')::text AS state, coalesce(ss.executions, 0)::bigint AS turns, ss.activity_at,
  coalesce(s.id = t.created_by_session_id, false)::boolean AS created_task
 FROM task t
-JOIN session s ON s.id = t.created_by_session_id OR s.task_id = t.id OR (s.bot_id IS NOT NULL AND s.subject = 'task:' || t.id)
- OR s.id IN (SELECT e.session_id FROM execution e WHERE e.task_id = t.id AND e.session_id IS NOT NULL)
+CROSS JOIN LATERAL (SELECT x.id FROM session x WHERE x.id = t.created_by_session_id
+ UNION SELECT x.id FROM session x WHERE x.task_id = t.id
+ UNION SELECT x.id FROM session x WHERE x.bot_id IS NOT NULL AND x.subject = 'task:' || t.id
+ UNION SELECT e.session_id FROM execution e WHERE e.task_id = t.id) c
+JOIN session s ON s.id = c.id
 LEFT JOIN session_summary ss ON ss.session_id = s.id
 WHERE t.id = $1 AND s.tombstoned_at IS NULL AND coalesce(s.actor, '') <> 'program-worker'
 ORDER BY s.seq;
