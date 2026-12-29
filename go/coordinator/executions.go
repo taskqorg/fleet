@@ -1930,7 +1930,9 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 		func(q *Request, page *passCursor) ([]db.DispLostCandidatesRow, error) {
 			args := lostCandidateParams(nil)
 			args.AfterSeq = page.after
-			rows, err := q.db().DispLostCandidates(q.ctx(), args)
+			rows, err := genericPlans(q, func() ([]db.DispLostCandidatesRow, error) {
+				return q.db().DispLostCandidates(q.ctx(), args)
+			})
 			return slices.DeleteFunc(rows, func(c db.DispLostCandidatesRow) bool { return !lostCandidateEligible(a, c) }), err
 		},
 		func(c db.DispLostCandidatesRow) (int64, string) { return c.Seq, c.ID },
@@ -2037,7 +2039,9 @@ func requestStalledTurnShutdowns(ctx context.Context, a *App) error {
 		func(q *Request, page *passCursor) ([]db.DispStalledTurnShutdownsRow, error) {
 			filter := args
 			filter.AfterSeq = page.after
-			return q.db().DispStalledTurnShutdowns(q.ctx(), filter)
+			return walkingIndex(q, func() ([]db.DispStalledTurnShutdownsRow, error) {
+				return q.db().DispStalledTurnShutdowns(q.ctx(), filter)
+			})
 		},
 		func(row db.DispStalledTurnShutdownsRow) (int64, string) { return row.Seq, row.ID },
 		func(q *Request, candidate db.DispStalledTurnShutdownsRow) error {

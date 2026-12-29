@@ -39,7 +39,9 @@ func memoStill[T any](q *Request, statements []string, fn func(*Request) (T, err
 // genericPlans runs fn with the generic plans of its prepared statements. PostgreSQL otherwise plans a statement again on
 // each of its first five runs on a connection, and TaskStallSignals on every run, which cost more than the reads
 // themselves (T-FLT-1199). Use it only around reads of one task, run or card, whose plan does not depend on the values: a
-// statement with optional filters over a whole table needs its custom plan. A write transaction runs fn unchanged.
+// statement with optional filters over a whole table needs its custom plan. The pass over lost runs always leaves its
+// filter empty and reads the few open runs, for which the custom plan reads every command. A write transaction runs fn
+// unchanged.
 func genericPlans[T any](q *Request, fn func() (T, error)) (T, error) {
 	if _, registered := txLockStates.Load(q.tx); !registered || txWrites(q.tx) {
 		return fn()
