@@ -191,6 +191,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		}
 		return contract.Readiness{HostId: host, Ok: false, Checks: []contract.ReadinessCheck{check("project", host, reason)}}
 	}
+	project = gitReadsFor(project, obs.RunOf(ctx).ProjectID, obs.RunOf(ctx).ExecutionID)
 	checks := []contract.ReadinessCheck{cleanupReadiness(ctx, project, host)}
 	if _, err := resolveAttemptContextWithContext(ctx, project, host, projectRootsFor(project, host), denied, ""); err != nil {
 		checks = append(checks, check("instruction-sources", host, err.Error()))

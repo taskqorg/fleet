@@ -17,7 +17,7 @@ import (
 var checkoutProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
 
 func (e *executor) runProjectCheckout(cmd contract.Command) error {
-	checkout, reason := prepareCheckout(e.baseCtx(), cmd.PrepareCheckout.Payload, cmd.Id(), e.forbidden())
+	checkout, reason := prepareCheckout(e.baseCtx(), cmd.PrepareCheckout.Payload, cmd.Id(), cmd.ExecutionId(), e.forbidden())
 	status := contract.ReceiptStatusCompleted
 	receipt := contract.Receipt{HostId: e.host, CommandId: cmd.Id(), ExecutionId: cmd.ExecutionId(), Status: status}
 	if reason == "" {
@@ -34,7 +34,7 @@ func (e *executor) runProjectCheckout(cmd contract.Command) error {
 	})
 }
 
-func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayload, commandID string, forbidden []string) (string, string) {
+func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayload, commandID, execution string, forbidden []string) (string, string) {
 	if !checkoutProjectID.MatchString(payload.ProjectId) || !contract.ValidCheckoutRemote(payload.Repo) {
 		return "", "checkout-invalid-project-or-remote"
 	}
@@ -92,7 +92,7 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		return target, existingCheckout(target, payload.Repo, forbidden)
 	}
 
-	access, err := gitEnv(contract.ProjectContext{}, &payload.Repo, connectionsDir())
+	access, err := gitEnv(gitReadsFor(contract.ProjectContext{}, payload.ProjectId, execution), &payload.Repo, connectionsDir())
 	if err != nil {
 		return "", err.Error()
 	}

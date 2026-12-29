@@ -360,6 +360,9 @@ func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contra
 		return err
 	}
 	base, ok := gitFetchBaseWith(run, top, project, boundRepo, explicit, def)
+	if !ok && !ran && base != "" {
+		reason = base
+	}
 	if !ok && ran { // with no access nothing was asked, and asking again changes nothing
 		fetchRetryPause()
 		base, ok = gitFetchBaseWith(run, top, project, boundRepo, explicit, def)
@@ -404,7 +407,8 @@ func localCopyNotice(top, ref string) (string, error) {
 		sha, n, unit, time.Unix(ts, 0).UTC().Format("2006-01-02 15:04 UTC")), nil
 }
 
-// gitFetchBaseWith: gitFetchBase with each of its git commands run by run (the route test bounds them).
+// gitFetchBaseWith: gitFetchBase with each of its git commands run by run (the route test bounds them). When it answers
+// false without having run one, the text is why, or empty.
 func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
 	fetchRepo := boundRepo
 	if fetchRepo == nil {
@@ -417,7 +421,7 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 	}
 	access, err := gitEnv(project, fetchRepo, connectionsDir())
 	if err != nil {
-		return "", false
+		return err.Error(), false
 	}
 	args := []string{"-c", "core.hooksPath=/dev/null"}
 	if def != "" {

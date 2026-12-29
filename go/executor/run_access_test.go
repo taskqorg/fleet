@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -32,6 +34,7 @@ func TestRunAccess(t *testing.T) {
 	t.Run("server filter", serverFilterHidesOtherTools)
 	t.Run("Git folders", gitFoldersOfRunOnly)
 	t.Run("Git hooks", repositoryHooksDoNotRun)
+	t.Run("Git read token", gitReadTokenStaysInPipe)
 	t.Run("install paths", installPathsAreDenied)
 	t.Run("empty install set", emptyInstallSetRefuses)
 	t.Run("install paths in a shell", sandboxRefusesInstallWrites)
@@ -405,6 +408,81 @@ func repositoryHooksDoNotRun(t *testing.T) {
 	gitApply(c, []string{"GIT_AUTHOR_NAME=F", "GIT_COMMITTER_NAME=F", "GIT_AUTHOR_EMAIL=f@example.invalid", "GIT_COMMITTER_EMAIL=f@example.invalid"})
 	if b, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("the hook of the repository ran: %v %s", err, b)
+	}
+}
+
+// A repository that Fleet reads gets its login through a pipe: nothing of it is in the environment, the arguments or a
+// file, a kept token is used again until 10 minutes before its end, and a refusal is final.
+func gitReadTokenStaysInPipe(t *testing.T) {
+	const token = "invented-read-token"
+	var asked, status atomic.Int32
+	var left atomic.Int64
+	fleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b contract.GitReadRequest
+		if json.NewDecoder(r.Body).Decode(&b); r.URL.Path != contract.RouteGitRead.Path || b.ExecutionId != "run-1" {
+			t.Errorf("asked %s for %s", r.URL.Path, b.ExecutionId)
+		}
+		if n := asked.Add(1); n == 1 || status.Load() != 0 { // the first answer: a coordinator that restarts
+			w.WriteHeader(cmp.Or(int(status.Load()), http.StatusServiceUnavailable))
+			io.WriteString(w, `{"message":"invented reason"}`)
+			return
+		}
+		io.WriteString(w, enc(contract.GitReadReply{Token: token, ExpiresAt: time.Now().Add(time.Duration(left.Load())).UTC().Format(time.RFC3339)}))
+	}))
+	defer fleet.Close()
+	pause := fetchRetryPause
+	fetchRetryPause, gitReads.url, gitReads.hostToken = func() {}, fleet.URL, "invented-host"
+	defer func() { fetchRetryPause, gitReads.url, gitReads.kept = pause, "", nil }()
+	repo := &contract.ProjectRepo{Remote: new("git@github.com:invented/read.git"), Connection: new(contract.FleetGitConnection)}
+	project := gitReadsFor(contract.ProjectContext{}, "invented", "run-1")
+	access := func(want int32) (vars []string) {
+		t.Helper()
+		vars, err := gitEnv(project, repo, "")
+		if err != nil || asked.Load() != want {
+			t.Errorf("access: %v after %d requests, want %d", err, asked.Load(), want)
+		}
+		return vars
+	}
+	left.Store(int64(9 * time.Minute))
+	access(2)
+	left.Store(int64(time.Hour))
+	access(3)
+	vars := access(3)
+
+	top := fixtureRepo(t)
+	stored := filepath.Join(t.TempDir(), "stored")
+	runGit(t, top, "config", "credential.helper", "store --file="+stored)
+	runGit(t, top, "remote", "add", "origin", *repo.Remote)
+	git := func(input string, args ...string) (string, error) {
+		c := cleanCmd("git", append([]string{"-C", top}, args...)...).Cmd
+		gitApply(c, vars)
+		if strings.Contains(strings.Join(append(c.Env, c.Args...), " "), token) {
+			t.Error("the token is in the environment or the arguments")
+		}
+		c.Stdin = strings.NewReader(input)
+		b, err := c.CombinedOutput()
+		return string(b), err
+	}
+	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err != nil || !strings.Contains(out, "password="+token+"\n") {
+		t.Errorf("Git got no login: %v", err)
+	}
+	if out, err := git("protocol=https\nhost=example.invalid\n\n", "credential", "fill"); err == nil || strings.Contains(out, token) {
+		t.Error("another host got the login")
+	}
+	if _, err := git("protocol=https\nhost=github.com\nusername=x\npassword="+token+"\n\n", "credential", "approve"); err != nil || exists(stored) {
+		t.Errorf("the checkout's own helper stored the login: %v", err)
+	}
+	if out, _ := git("", "remote", "get-url", "origin"); out != "https://github.com/invented/read.git\n" {
+		t.Errorf("origin is read at %s", out)
+	}
+	if out, err := git("", "ls-remote", "ssh://git@example.invalid/x.git"); err == nil || !strings.Contains(out, "not allowed") {
+		t.Errorf("SSH was tried: %s", out)
+	}
+
+	gitReads.kept = nil
+	status.Store(http.StatusForbidden)
+	if _, err := gitEnv(project, repo, ""); err == nil || !strings.Contains(err.Error(), "invented reason") || asked.Load() != 4 {
+		t.Errorf("refusal: %v after %d requests", err, asked.Load())
 	}
 }
 

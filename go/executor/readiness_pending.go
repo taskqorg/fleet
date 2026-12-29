@@ -102,7 +102,7 @@ func (e *executor) readinessChecks(cmd contract.Command, payload any) (result co
 	if raw, ok := req.Rest[contract.RouteTestPayload]; ok {
 		var test contract.RouteTest
 		_ = json.Unmarshal(raw, &test)
-		data.Checks = append(data.Checks, e.routeChecks(project, test.Repair)...)
+		data.Checks = append(data.Checks, e.routeChecks(gitReadsFor(project, obs.RunOf(ctx).ProjectID, cmd.ExecutionId()), test.Repair)...)
 		data.Ok = data.HostPasses()
 	}
 	return data

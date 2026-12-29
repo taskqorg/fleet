@@ -9,12 +9,7 @@ import (
 	"fleet/contract"
 )
 
-const (
-	repoReadTokenTool = "repo_read_token"
-	// fleetGitConnection: the `connection` of a repository whose Git reads may get their login from Fleet, not from a key
-	// on the host.
-	fleetGitConnection = "github"
-)
+const repoReadTokenTool = "repo_read_token"
 
 func init() { hostRoute(contract.RouteGitRead, gitReadToken) }
 
@@ -43,7 +38,7 @@ func gitReadToken(q *Request, b *contract.GitReadRequest) (contract.GitReadReply
 		}
 		if !slices.ContainsFunc(agentView[checkoutSettings](settings).Repos, func(r contract.ProjectRepo) bool {
 			have, ok := contract.ParseRepoRemote(deref(r.Remote), deref(r.Forge), deref(r.Host))
-			return ok && deref(r.Connection) == fleetGitConnection && have.Host == ref.Host && strings.EqualFold(have.Slug, ref.Slug)
+			return ok && deref(r.Connection) == contract.FleetGitConnection && have.Host == ref.Host && strings.EqualFold(have.Slug, ref.Slug)
 		}) {
 			return fail(403, "Project "+project+" does not read "+ref.Slug+" through Fleet")
 		}
@@ -52,10 +47,13 @@ func gitReadToken(q *Request, b *contract.GitReadRequest) (contract.GitReadReply
 		return none, err
 	}
 	owner, name, _ := strings.Cut(ref.Slug, "/")
-	body, err := readForgeGateway(q.ctx(), q.app, "github", fleetGitConnection, project, repoReadTokenTool, map[string]string{"owner": owner, "repo": name})
+	body, err := readForgeGateway(q.ctx(), q.app, "github", contract.FleetGitConnection, project, repoReadTokenTool, map[string]string{"owner": owner, "repo": name})
 	if err != nil {
+		if errors.Is(err, errConnUnavailable) {
+			return none, fail(403, "Connection "+contract.FleetGitConnection+" is not granted to project "+project+" or takes no calls: open API keys and give the project access")
+		}
 		var transient *forgeTransientError
-		if errors.As(err, &transient) || errors.Is(err, errConnUnavailable) {
+		if errors.As(err, &transient) {
 			return none, fail(503, "Fleet cannot get a read token for "+ref.Slug+" now: "+err.Error())
 		}
 		return none, fail(502, "Fleet got no read token for "+ref.Slug+": "+err.Error())

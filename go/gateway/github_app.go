@@ -154,6 +154,8 @@ func (g *gateway) mintGitHubAppToken(ctx context.Context, p provider, i *githubA
 	switch {
 	case ctx.Err() != nil:
 		return nil, refusal(499, "error", "caller-cancelled", "the caller cancelled the GitHub read")
+	case repo != "" && (err != nil || response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests): // the asking host tries again; no fault of the key
+		return nil, refusal(502, "error", "provider-unreachable", "GitHub gives no repository token now")
 	case err != nil:
 		return nil, githubAppFailure(id, at, 502, mintFailed, "GitHub did not return a complete installation token response")
 	case repo != "" && response.StatusCode == http.StatusUnprocessableEntity: // a repository the App does not cover is no fault of its key
