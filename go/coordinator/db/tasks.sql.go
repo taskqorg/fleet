@@ -1439,7 +1439,7 @@ SELECT s.id, coalesce(s.code, '')::text AS code,
  coalesce(ss.state, 'idle')::text AS state, coalesce(ss.executions, 0)::bigint AS turns, ss.activity_at,
  coalesce(s.id = t.created_by_session_id, false)::boolean AS created_task
 FROM task t
-CROSS JOIN LATERAL (SELECT t.created_by_session_id AS id
+CROSS JOIN LATERAL (SELECT x.id FROM session x WHERE x.id = t.created_by_session_id
  UNION SELECT x.id FROM session x WHERE x.task_id = t.id
  UNION SELECT x.id FROM session x WHERE x.bot_id IS NOT NULL AND x.subject = 'task:' || t.id
  UNION SELECT e.session_id FROM execution e WHERE e.task_id = t.id) c
