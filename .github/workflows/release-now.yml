@@ -25,13 +25,15 @@ jobs:
           # several with one push. A subject is data here: only the number leaves it.
           numbers=$(jq -r '.commits[].message | split("\n")[0]' "$GITHUB_EVENT_PATH" \
             | sed -nE 's/^Merge pull request #([0-9]+) .*/\1/p; s/.*\(#([0-9]+)\)$/\1/p' | sort -un)
+          unread=
           for n in $numbers; do
-            label=$(gh pr view "$n" --json labels -q '[.labels[].name | select(. == "release:now" or . == "security")][0] // empty')
+            label=$(gh pr view "$n" --json labels -q '[.labels[].name | select(. == "release:now" or . == "security")][0] // empty') || { unread="$unread #$n"; continue; }
             [ -n "$label" ] || continue
             gh workflow run release.yml --ref main
             echo "#$n has the label $label: release started" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           done
+          [ -z "$unread" ] || { echo "::error::labels not read:$unread. If one of them is a repair, start the release by hand"; exit 1; }
           echo "No label asks for a release at once"
           echo "wait=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
