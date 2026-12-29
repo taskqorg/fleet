@@ -6427,6 +6427,18 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		costs("after the pass", func(i int) (float64, bool) { return priced[i].cost, true })
+		// The gap beside a known figure says that it is a lower bound; a run without any price says that.
+		for i, want := range map[int]string{2: lowerBoundCostReason, len(priced) - 1: unavailableCostReason} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				sums, err := summarizeResourceQuery(q, []string{"x"}, []string{"x"}, ids[i:i+1])
+				if s := string(jsonBytes(sums["x\x00x"].Cost)); !strings.Contains(s, want) {
+					t.Errorf("the gap of %s: %s, want %q", priced[i].model, s, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// A first price and its correction for the same day reach back, a later one does not; the prepared project totals take the same figures.
 		for i, sql := range []string{
 			`INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES('first','gpt-invented','input_tokens',0.000003,'USD','owner',now(),now())`,
