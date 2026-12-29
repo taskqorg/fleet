@@ -9161,7 +9161,7 @@ func TestSQLRules(t *testing.T) {
 				if got, err := read("history_view", doc{"projectId": own, "hostId": "", "kinds": []string{"settings"}, "actor": whomOf(&Request{app: e.app}, reader, "")}); err != nil || strings.Count(got, `"subject":"bot:hubrow-`) != 2 {
 					t.Errorf("a name of two people: %v %.2000s", err, got)
 				}
-				if got, err := read("history_view", doc{"projectId": own, "verbs": []string{"wrote"}}); err != nil || !strings.Contains(got, "password=[redacted]") || strings.Contains(got, "inventedvalue") || len(got) > 10_000 {
+				if got, err := read("history_view", doc{"projectId": own, "sessionId": "hubrow-" + own, "verbs": []string{"wrote"}}); err != nil || !strings.Contains(got, "password=[redacted]") || strings.Contains(got, "inventedvalue") || len(got) > 10_000 {
 					t.Errorf("the first lines of the messages in %s: %v %.2000s", own, err, got)
 				}
 				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
@@ -9187,14 +9187,20 @@ func TestSQLRules(t *testing.T) {
 			if got, err := read("history_view", doc{"projectId": "desiign", "verbs": []string{"wrote"}}); err == nil {
 				t.Errorf("messages on the hub without the right to the project: %.2000s", got)
 			}
-			lifecycleSQL(t, e, "UPDATE message SET tombstoned_at=now() WHERE id LIKE 'hubrow-%'")
+			if err := pgx.BeginFunc(e.ctx, e.ownerStore.pool, func(tx pgx.Tx) error {
+				_, set := tx.Exec(e.ctx, "SELECT set_config('fleet.deleted','on',true)")
+				_, err := tx.Exec(e.ctx, "UPDATE message SET tombstoned_at=now() WHERE id LIKE 'hubrow-%'")
+				return errors.Join(set, err)
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if got, err := read("history_view", doc{"projectId": project, "verbs": []string{"wrote"}}); err != nil || strings.Contains(got+page(), "heliotrope") {
 				t.Errorf("deleted messages in History: %v %.2000s", err, got)
 			}
 			delete(people, reader) // later cases count people, runs and results
 			delete(people, "two-projects@namesake.test")
 			e.app.publishPeople(people)
-			for _, table := range []string{"question", "artifact", "message"} {
+			for _, table := range []string{"question", "artifact"} { // the messages go with their conversations
 				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")
 			}
 			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'hubrow-%'")
