@@ -32,8 +32,10 @@ var pollForbidden = map[string]bool{
 
 var pollForbiddenPackages = map[string]bool{"os": true, "os/exec": true, "os/user": true, "io/ioutil": true, "io/fs": true, "syscall": true}
 
-// pollAllowed: functions of those packages that touch no file: signalling a process the executor already holds.
-var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).Kill": true, "syscall.Kill": true}
+// pollAllowed: functions of those packages that touch no file: signalling a process the executor already holds, and
+// reading an error value that a failed call left (obs, systemText).
+var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).Kill": true, "syscall.Kill": true,
+	"(*os.ProcessState).ExitCode": true, "(*os.ProcessState).String": true, "(syscall.Errno).Error": true}
 
 // pollReachesNoFileAccess walks the static calls (SSA, golang.org/x/tools/go/ssa) from
 // the poll and heartbeat entry functions and fails on any path to a forbidden call. Work handed to another goroutine

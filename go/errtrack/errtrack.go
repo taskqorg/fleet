@@ -41,22 +41,23 @@ func Init(dsn, service, host, release string) error {
 }
 
 // Start is Init plus the obs hook: a panic in an HTTP handler or a pass, and a failed pass, become events tagged with
-// the span name. A failed Init is returned and leaves errtrack off.
+// the span's name and trace. A failed Init is returned and leaves errtrack off.
 func Start(dsn, service, host, release string) error {
 	if err := Init(dsn, service, host, release); err != nil || !Enabled() {
 		return err
 	}
-	obs.SetFailHook(func(name string, p any, err error) {
+	obs.SetFailHook(func(name, trace string, p any, err error) {
+		tags := map[string]string{"span": name, "trace_id": trace}
 		if p != nil {
 			// A handler's panic is recovered by net/http and the request goes on; a pass's panic ends the process, so
 			// only that one waits for delivery.
-			capture(map[string]string{"span": name}, func(h *sentry.Hub) { h.RecoverWithContext(context.Background(), p) })
+			capture(tags, func(h *sentry.Hub) { h.RecoverWithContext(context.Background(), p) })
 			if strings.HasPrefix(name, "pass.") {
 				Flush(2 * time.Second)
 			}
 		} else if err != nil && !errors.Is(err, context.Canceled) && Enabled() {
 			// One issue per pass: a pass's messages vary (hosts, ids, addresses), and each would open its own issue.
-			capture(map[string]string{"span": name}, func(h *sentry.Hub) {
+			capture(tags, func(h *sentry.Hub) {
 				h.ConfigureScope(func(s *sentry.Scope) { s.SetFingerprint([]string{"pass", name}) })
 				h.CaptureException(err)
 			})
