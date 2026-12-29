@@ -84,7 +84,6 @@
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/avatar.py result",
-      "host": "owner-mac",
       "id": "result",
       "kind": "script"
     }

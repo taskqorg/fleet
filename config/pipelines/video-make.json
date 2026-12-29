@@ -4,7 +4,6 @@
   "steps": [
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/video.py request --example ${example}",
-      "host": "owner-mac",
       "id": "request",
       "kind": "script"
     },
@@ -25,13 +24,11 @@
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/video.py save",
-      "host": "owner-mac",
       "id": "save",
       "kind": "script"
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/video.py result",
-      "host": "owner-mac",
       "id": "result",
       "kind": "script"
     }

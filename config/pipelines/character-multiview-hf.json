@@ -15,7 +15,6 @@
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/character-views.py --compose-step references --map-step references --expected front,left,back --request-kind hf --prompt ${example.prompt} --max-request-bytes 1048576",
-      "host": "owner-mac",
       "id": "reference-encode",
       "kind": "script"
     },
@@ -81,7 +80,6 @@
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/character-views.py --expected front,left,back,right --request-kind multi --prompt ${example.prompt} --max-request-bytes 1048576",
-      "host": "owner-mac",
       "id": "encode",
       "kind": "script"
     },
