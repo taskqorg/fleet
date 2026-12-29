@@ -141,6 +141,47 @@ WHERE s.id IN ('open','done');`)
 	expect("messages the hard stop kept", `SELECT string_agg(concat_ws(' ', id, state, payload->>'error'), '; ' ORDER BY id) FROM queued_message`,
 		"done busy queued conversation busy; done kept cancelled run budget reached (15 runs); cancelled: the task is finished; done sent started run budget reached (15 runs); "+
 			"open busy queued conversation busy; open kept queued run budget reached (15 runs); open sent started run budget reached (15 runs)")
+
+	// The second record of one subscription goes (FLT-134 CLEAN) with nothing open on it, after its login entry and its
+	// conversations have moved; the runs stay. With an open run nothing changes. The saved rows bring all of it back.
+	record, err := migrationFS.ReadFile("migrations/20261229T1206Z_one_antigravity_record.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const state = `SELECT concat_ws('; ', (SELECT string_agg(concat_ws(' ', name, intake, payload->>'switchPct', (SELECT string_agg(b->>'binding', '+') FROM jsonb_array_elements(payload->'bindings') b)), ', ' ORDER BY name)
+			FROM managed_account WHERE harness='antigravity'), (SELECT string_agg(left(payload->>'account', 5), ' ' ORDER BY id) FROM session WHERE id LIKE 'agy%'),
+		(SELECT count(*) || ' checks' FROM account_check WHERE id='agy'), (SELECT count(*) || ' inspections' FROM account_inspection WHERE id='agy'),
+		(SELECT left(account_id, 5) || ' run' FROM execution WHERE id='agy'), (SELECT count(*) || ' readings' FROM limit_reading_latest WHERE scope='agy'))`
+	const before = "antigravity-current all fleet-antigravity-windows, fleet-antigravity-pds paused 95 fleet-antigravity-pds; c934c fleet 1e6aa; 1 checks; 1 inspections; c934c run; 1 readings"
+	apply("20991231T2355Z_two_records", `INSERT INTO managed_account(id,name,holder,intake,harness,payload) VALUES
+('1e6aa2e7-d0b5-42d5-8dd2-73e12172a0ab','antigravity-current','invented','all','antigravity','{"bindings":[{"hostId":"windows","binding":"fleet-antigravity-windows","readiness":"ready"}]}'),
+('c934ce58-79e1-48f2-acbc-75757133a6e4','fleet-antigravity-pds','invented','paused','antigravity','{"switchPct":95,"bindings":[{"hostId":"pds18-native","binding":"fleet-antigravity-pds","readiness":"ready"}]}');
+INSERT INTO session(id,payload) VALUES ('agy1','{"account":"c934ce58-79e1-48f2-acbc-75757133a6e4"}'),('agy2','{"account":"fleet-antigravity-pds"}'),('agy3','{"account":"1e6aa2e7-d0b5-42d5-8dd2-73e12172a0ab"}');
+INSERT INTO account_check(id,account_id) VALUES ('agy','c934ce58-79e1-48f2-acbc-75757133a6e4');
+INSERT INTO account_inspection(id,account_id) VALUES ('agy','c934ce58-79e1-48f2-acbc-75757133a6e4');
+INSERT INTO limit_reading_latest(account_id,period,scope,event_seq,updated_at,payload) VALUES ('c934ce58-79e1-48f2-acbc-75757133a6e4','5h','agy',1,now(),'{}');
+INSERT INTO execution(id,kind,state,account_id) VALUES ('agy','agent_run','running','c934ce58-79e1-48f2-acbc-75757133a6e4');`)
+	apply("20991231T2356Z_run_open", string(record))
+	expect("a run is open", state, before)
+	apply("20991231T2357Z_run_ends", `UPDATE execution SET state='succeeded' WHERE id='agy';`)
+	apply("20991231T2358Z_one_record", string(record))
+	expect("one record", state, "antigravity-current all fleet-antigravity-windows+fleet-antigravity-pds; 1e6aa 1e6aa 1e6aa; 0 checks; 0 inspections; c934c run; 0 readings")
+	apply("20991231T2359Z_two_again", strings.ReplaceAll(`SELECT migration_save_changes('managed_account');
+SELECT migration_save_changes('session');
+INSERT INTO managed_account(id,name,holder,intake,harness,provider,project_id,payload)
+SELECT o.id,o.name,o.holder,o.intake,o.harness,o.provider,o.project_id,o.payload FROM fleet_saved.migration_row s, jsonb_populate_record(NULL::managed_account, s.old_row) o
+WHERE s.migration='$from' AND s.table_name='managed_account' AND o.id='c934ce58-79e1-48f2-acbc-75757133a6e4' ON CONFLICT DO NOTHING;
+UPDATE managed_account SET payload=jsonb_set(payload,'{bindings}',(SELECT jsonb_agg(b ORDER BY n) FROM jsonb_array_elements(payload->'bindings') WITH ORDINALITY x(b,n) WHERE b->>'binding'<>'fleet-antigravity-pds'))
+WHERE id='1e6aa2e7-d0b5-42d5-8dd2-73e12172a0ab';
+UPDATE session t SET payload=jsonb_set(t.payload,'{account}',s.old_row->'payload'->'account') FROM fleet_saved.migration_row s
+WHERE s.migration='$from' AND s.table_name='session' AND t.id=s.old_row->>'id' AND t.payload->>'account'='1e6aa2e7-d0b5-42d5-8dd2-73e12172a0ab';
+INSERT INTO account_check(id,account_id,host_id,binding,project_id,payload)
+SELECT o.id,o.account_id,o.host_id,o.binding,o.project_id,o.payload FROM fleet_saved.migration_row s, jsonb_populate_record(NULL::account_check, s.old_row) o
+WHERE s.migration='$from' AND s.table_name='account_check' ON CONFLICT DO NOTHING;
+INSERT INTO account_inspection(id,account_id,execution_id,host_id,project_id,payload)
+SELECT o.id,o.account_id,o.execution_id,o.host_id,o.project_id,o.payload FROM fleet_saved.migration_row s, jsonb_populate_record(NULL::account_inspection, s.old_row) o
+WHERE s.migration='$from' AND s.table_name='account_inspection' ON CONFLICT DO NOTHING;`, "$from", "20991231T2358Z_one_record"))
+	expect("two records again", state, strings.Replace(before, "1 readings", "0 readings", 1))
 }
 
 // applyMigrations applies the migrations schema_migration does not list yet, in the order given.
