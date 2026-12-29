@@ -305,11 +305,14 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
   const run = () => history()?.runs.find(v => v.id === runId());
   const editRule = () => {
     const selected = run(), draft = quickDraft();
-    p.edit({
-      ...draft,
-      ask: view() === 'Agent' ? ask() || draft.ask : draft.ask,
-      reference: selected ? selected.open ?? selected.id : draft.reference,
-    });
+    const reference = selected ? selected.open ?? selected.id : undefined;
+    if (view() === 'Agent') {
+      p.edit({ ...draft, ask: ask(), reference });
+    } else if (reference && reference !== draft.reference) {
+      p.edit({ ...draft, ask: '', reference });
+    } else {
+      p.edit(draft);
+    }
   };
   const compareReads = [compareFirst, compareSecond];
   const jobNames = createMemo(() => [...new Set(compareReads.flatMap(read =>
