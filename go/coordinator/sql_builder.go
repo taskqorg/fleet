@@ -1701,7 +1701,7 @@ func sqlHistorySummary(r *contract.HistoryViewRequest, owner, roster, releases b
 	bucket := "-1::integer"
 	group := ""
 	if r.Since != nil && r.Until != nil {
-		bucket = fmt.Sprintf("width_bucket(extract(epoch FROM at) * 1000, $%d::numeric, $%d::numeric, %d) - 1",
+		bucket = fmt.Sprintf("width_bucket(floor(extract(epoch FROM at) * 1000), $%d::numeric, $%d::numeric, %d) - 1",
 			len(p)+1, len(p)+2, historyIntervals)
 		p = append(p, *r.Since, *r.Until)
 		group = " GROUP BY 1"
