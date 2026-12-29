@@ -95,10 +95,11 @@ WHERE (nullif(nullif(s.title, ''), 'Conversation') IS NULL OR a.title IN ('', 'C
           ELSE coalesce(a.detail->>'harness', e.harness, 'Agent') || ' run'
        END);
 
--- name: HistoryFailedCalls :many
--- Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
+-- name: HistoryCallFacts :many
+-- Stored HTTP status and duration, and the requested code when the caller may see what it names. A code that names
 -- nothing visible is told only to a caller who sees every project.
 SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ coalesce(e.data->>'ms', '')::text AS ms,
  (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
   OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
   THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked

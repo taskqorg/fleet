@@ -63,7 +63,14 @@ func historyRowWords(e contract.HistoryEntry, host string) string {
 		row += " " + e.Signature.Work + " " + e.Signature.Whom + " " + historyAgentLabel(deref(e.Signature.Agent))
 	}
 	if e.Kind == "call" {
-		row += " " + strings.Join(contract.Vocabulary.Glossary["externalAgent"].Aliases, " ")
+		external := contract.Vocabulary.Glossary["externalAgent"]
+		row += " " + external.Label + " " + strings.Join(external.Aliases, " ")
+		if e.Outcome == "ok" && string(e.Detail["reads"]) == "false" {
+			row += " changed"
+		}
+		if e.Outcome == "failed" {
+			row += " " + historySQLWords[jsonPathString(jsonBytes(e.Detail), "sqlState")]
+		}
 	}
 	return row + " " + deref(e.Actor) + " " + historyOutcomeWords(e.Outcome)
 }

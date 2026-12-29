@@ -89,6 +89,7 @@ func historyAgentLabel(id string) string {
 func historyValues(e contract.HistoryEntry, host, session, storedActor string) []historyValue {
 	kind, outcome := string(e.Kind), string(e.Outcome)
 	operation, _ := jsonText(e.Detail["tool"])
+	sqlState, _ := jsonText(e.Detail["sqlState"])
 	vals := []historyValue{
 		{contract.HistoryFieldKind, kind, historyKindWords(e.Kind)},
 		{contract.HistoryFieldSection, string(e.Section), string(e.Section)},
@@ -97,6 +98,7 @@ func historyValues(e contract.HistoryEntry, host, session, storedActor string) [
 		{contract.HistoryFieldProject, firstString(deref(e.ProjectId), "-"), firstString(deref(e.ProjectId), "Outside projects")},
 		{contract.HistoryFieldHost, deref(e.HostId), host},
 		{contract.HistoryFieldOutcome, outcome, historyOutcomeWords(e.Outcome)},
+		{contract.HistoryFieldSqlState, sqlState, sqlState},
 		{contract.HistoryFieldOperation, firstString(operation, e.Verb), firstString(operation, e.Verb)},
 	}
 	if s := e.Signature; s != nil {
@@ -116,8 +118,18 @@ func historyValues(e contract.HistoryEntry, host, session, storedActor string) [
 			historyValue{contract.HistoryFieldWork, s.Work, s.Work},
 			historyValue{contract.HistoryFieldSession, session, strings.Join(signature, " · ")},
 		)
-		if s.Whom != "unnamed" {
+		if s.Whom != "" && s.Whom != "unnamed" {
 			vals = append(vals, historyValue{contract.HistoryFieldWhom, s.Whom, s.Whom})
+		}
+		name := s.Whom
+		if name == "" {
+			name = s.Work
+		}
+		if name != "" && name != "unnamed" {
+			vals = append(vals, historyValue{contract.HistoryFieldAnyRole, name, name})
+			if s.Agent == nil {
+				vals = append(vals, historyValue{contract.HistoryFieldNoAgent, name, name})
+			}
 		}
 	}
 	return slices.DeleteFunc(vals, func(v historyValue) bool { return v.value == "" || v.label == "" })
