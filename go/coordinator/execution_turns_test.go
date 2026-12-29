@@ -8446,6 +8446,36 @@ func TestSQLRules(t *testing.T) {
 			if _, card := e.callJSON(t, "POST", "/api/ops/entity_card", doc{"kind": "execution", "id": "signed-1"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(card)), `"text":"Cx `+code+` for InvPM"`) {
 				t.Errorf("a run's own record: %s", jsonBytes(card))
 			}
+			// The references of a screen take one read for all runs and one for all results.
+			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state)
+				SELECT 'signed-result-'||n,$1,'prod','h'||n,1,'text/plain','invented.md','signed-1','stored' FROM generate_series(1,2) n`, project)
+			refs := func(want int, ids ...string) (calls uint32) {
+				ctx, span := obs.Start(e.ctx, "refs", obs.KindInternal)
+				var r contract.EntityRefsRequest
+				for _, id := range ids {
+					kind := contract.EntityKindExecution
+					if strings.HasPrefix(id, "signed-result") {
+						kind = contract.EntityKindResult
+					}
+					r.Refs = append(r.Refs, contract.EntityCardRequest{Kind: &kind, Id: &id})
+				}
+				if err := e.app.store.Read(ctx, nil, func(q *Request) error {
+					got, err := entityRefs(q, &r)
+					if err == nil && len(got.Items) != want {
+						t.Errorf("references to %v: %s", ids, jsonBytes(got))
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if span.End(nil); span.PgCalls == nil {
+					t.Fatal("the references read nothing")
+				}
+				return *span.PgCalls
+			}
+			if few, many := refs(2, "signed-1", "signed-result-1"), refs(5, "signed-1", "signed-2", "signed-3", "signed-none", "signed-result-1", "signed-result-2"); many != few {
+				t.Errorf("two references took %d database calls, six took %d", few, many)
+			}
 			for actor, want := range map[string]string{"execution:signed-1": "Cx " + code + " for InvPM", testOwnerEmail: strings.TrimPrefix(whom, " for "), deliveryActor: "Fleet", "operator": "unnamed", "": "Author unavailable"} {
 				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 					got, err := telegramAnswerHistory(q, "invented", "acceptance", "accepted", actor, nil, "en", "")
