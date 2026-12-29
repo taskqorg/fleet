@@ -172,7 +172,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
             <Show when={month.error}>{e => <ErrorBanner text={e()} onRetry={month.reload} />}</Show>
             <Show when={month.data}>{m =>
               <KvRow icon="gauge" label="This month's work" value={<span class="num" data-tip="What the same tokens would cost at list prices">{notBilledText(m().subscriptionUsd, m().partial)}</span>}
-                meta={`${count(m().runs).text} runs · tokens: ${count(m().tokensInput).text} input, ${count(m().tokensOutput).text} output, ${count(m().tokensCacheRead).text} cache read, ${count(m().tokensCacheWrite).text} cache write${acct()?.monthlyFeeUsd ? ` · the plan costs ${money(acct()!.monthlyFeeUsd!).text} a month` : ''}`} />
+                meta={`${count(m().runs).text} runs you can read · tokens: ${count(m().tokensInput).text} input, ${count(m().tokensOutput).text} output, ${count(m().tokensCacheRead).text} cache read, ${count(m().tokensCacheWrite).text} cache write${acct()?.monthlyFeeUsd ? ` · the plan costs ${money(acct()!.monthlyFeeUsd!).text} a month` : ''}`} />
             }</Show>
           </DetailSection>
           <DetailSection title="Runs on">

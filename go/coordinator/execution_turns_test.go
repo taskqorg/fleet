@@ -11556,6 +11556,34 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		!strings.HasPrefix(stored, missing+"|"+retried+"|Problems duty|The check starts again when") {
 		t.Fatalf("the Problem does not say what is missing: %q (%v)", stored, err)
 	}
+	// Where Fleet sees no installation, the merge is the last stage. The blocked check keeps that task from failing too (T-LA-6).
+	undo := errors.New("undo")
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		merged := target
+		merged.Stage = "merged"
+		mergedKey := deliveryCheckKey(task, check, merged)
+		for _, change := range []string{
+			`UPDATE task_delivery_result SET verification_key=$2,proof=jsonb_set(proof,'{stage}','"merged"') WHERE task_id=$1`,
+			`UPDATE task_delivery_verification SET verification_key=$2 WHERE task_id=$1`,
+			`UPDATE execution SET data=jsonb_set(data,'{report,liveCheck}',to_jsonb($2::text)) WHERE task_id=$1 AND data->'report'->>'liveCheckGap' IS NOT NULL`,
+		} {
+			if err := exec(q, change, task, mergedKey); err != nil {
+				return err
+			}
+		}
+		for _, admitted := range []bool{true, false} { // the report counts also from a run that Fleet did not start as a check
+			var refusal *HTTPError
+			if _, err := taskTransition(q, task, "recovery_fail", "Invented reason"); !errors.As(err, &refusal) || refusal.Code != 409 || !strings.Contains(refusal.Msg, missing) {
+				return fmt.Errorf("a merged change with a blocked check failed (admitted %t): %w", admitted, err)
+			}
+			if err := exec(q, "DELETE FROM task_delivery_verification WHERE task_id=$1", task); err != nil {
+				return err
+			}
+		}
+		return undo
+	}); !errors.Is(err, undo) {
+		t.Fatal(err)
+	}
 	completion := now.Add(3 * time.Hour)
 	publication := now.Add(-30 * time.Second)
 	call("task_dependency_set", doc{"taskId": task, "dependsOn": unrelated, "action": "add"}, 200)
