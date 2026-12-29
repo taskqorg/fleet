@@ -162,6 +162,7 @@ FROM execution e
 WHERE e.host_id IS NOT NULL AND e.state IN ('preparing','running')
   AND (e.kind='agent_run' OR e.kind='host_job'
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='script'))
+ORDER BY e.seq
 `
 
 type DispAssignedMemoryRunsRow struct {
@@ -170,6 +171,7 @@ type DispAssignedMemoryRunsRow struct {
 }
 
 // Of the host jobs only a script takes the memory: the checks and errands Fleet sends (readiness and the like) are short.
+// Read in seq order (walkingIndex), as DispRunningByHost.
 func (q *Queries) DispAssignedMemoryRuns(ctx context.Context) ([]DispAssignedMemoryRunsRow, error) {
 	rows, err := q.db.Query(ctx, dispAssignedMemoryRuns)
 	if err != nil {
@@ -1515,17 +1517,18 @@ func (q *Queries) DispRulePreview(ctx context.Context, arg DispRulePreviewParams
 
 const dispRunningByHost = `-- name: DispRunningByHost :many
 SELECT e.host_id::text AS host_id, count(*)::int AS n, count(*) FILTER (WHERE e.kind = 'agent_run')::int AS agent_runs
-FROM execution e
-WHERE e.host_id IS NOT NULL AND e.kind IN ('agent_run','host_job') AND e.state IN ('preparing','running')
- AND (
-   e.kind <> 'host_job'
-   OR e.state = 'running'
-   OR EXISTS (
-     SELECT 1 FROM command c
-     WHERE c.execution_id = e.id AND c.host_id = e.host_id
-       AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
-   )
- )
+FROM (SELECT r.host_id, r.kind FROM execution r
+ WHERE r.host_id IS NOT NULL AND r.kind IN ('agent_run','host_job') AND r.state IN ('preparing','running')
+  AND (
+    r.kind <> 'host_job'
+    OR r.state = 'running'
+    OR EXISTS (
+      SELECT 1 FROM command c
+      WHERE c.execution_id = r.id AND c.host_id = r.host_id
+        AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
+    )
+  )
+ ORDER BY r.seq) e
 GROUP BY 1
 `
 
@@ -1536,7 +1539,8 @@ type DispRunningByHostRow struct {
 }
 
 // A host job counts once it runs, or once its script command is handed out to the host (pending/accepted before started);
-// a script step not yet handed out takes no slot (work-allocation B7).
+// a script step not yet handed out takes no slot (work-allocation B7). The open runs are read in seq order (walkingIndex),
+// so execution_active_seq serves them: under row security the planner read far more of the executions.
 func (q *Queries) DispRunningByHost(ctx context.Context) ([]DispRunningByHostRow, error) {
 	rows, err := q.db.Query(ctx, dispRunningByHost)
 	if err != nil {
