@@ -348,13 +348,13 @@ function BotOverviewTab(props: {
   const currentRunHistory = () => !!props.runsRead.data && props.runsRead.state === 'current'
     && !props.runsRead.stale && !props.runsRead.error;
   const activeOrWaitingTasks = createMemo(() => props.tasks.filter(t => classifyBotTaskBucket(t.state) !== 'history'));
-  // Read on their own: the newest page of a busy bot may hold none of them (FLT-62). No total is known, so none is shown.
+  // Failed runs come first and are read on their own: the newest page of a busy bot may hold none of them (FLT-62). Other
+  // problems of the loaded page fill the rest; a shadow wake is a logged comparison, no run. No total is known or shown.
   const failedRuns = useOp('bot_runs', () => ({ botId: props.bot.id, state: 'failed', limit: 3 }));
-  const unconfirmedRuns = useOp('bot_runs', () => ({ botId: props.bot.id, observation: 'unconfirmed', limit: 3 }));
-  const runProblems = createMemo(() => {
-    const rows = [...failedRuns.data?.runs ?? [], ...unconfirmedRuns.data?.runs ?? [], ...props.runs.filter(r => !!r.problem)];
-    return [...new Map(rows.map(r => [r.id, r])).values()].sort((a, b) => ms(b.createdAt)! - ms(a.createdAt)!).slice(0, 3);
-  });
+  const runProblems = createMemo(() => [
+    ...failedRuns.data?.runs ?? props.runs.filter(r => r.state === 'failed'),
+    ...props.runs.filter(r => r.state !== 'failed' && r.reason !== 'shadow' && (r.observation === 'unconfirmed' || !!r.problem)),
+  ].slice(0, 3));
 
   return (
     <div class="stack">
