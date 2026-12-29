@@ -28,7 +28,7 @@ var hubUnboundOps = []string{"project_list", "project_create"}
 var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask",
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
-	"task_delivery_check", "task_delivery_check_request", "task_live_check_attach",
+	"task_delivery_check", "task_delivery_check_request",
 	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
