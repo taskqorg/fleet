@@ -217,7 +217,7 @@ func gitLabDeployPipeline(ctx context.Context, read gitLabDeliveryRead, required
 			observed[job.Name] = job.ID
 		}
 		if p.Status == "success" && !unfinished && len(observed) == len(required) {
-			return &gitLabInstallation{Branch: branch, SHA: sha, Pipeline: p.ID, Jobs: observed, At: at}, "", nil
+			return &gitLabInstallation{Branch: branch, SHA: sha, Pipeline: p.ID, Jobs: observed, At: at}, failedJob, nil
 		}
 	}
 	return nil, failedJob, nil
