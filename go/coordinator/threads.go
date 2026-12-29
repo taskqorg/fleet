@@ -353,6 +353,7 @@ type threadRow struct {
 	Closes      []json.RawMessage `json:"closes"`
 	At          json.RawMessage   `json:"at"`
 	SentBy      *string           `json:"sentBy"`
+	Writer      string            `json:"writer"` // of a message that a running turn took (steeredMessage)
 	Attachments []json.RawMessage `json:"attachments"`
 }
 
@@ -466,7 +467,7 @@ func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 			return nil, nil
 		}
 		sent := msPtr(rawValue(v.At))
-		by, err := signedAs(q, senderOf(deref(v.SentBy), e.traceActor), float64(deref64(sent)))
+		by, err := signedAs(q, firstString(v.Writer, senderOf(deref(v.SentBy), e.traceActor)), float64(deref64(sent)))
 		if err != nil {
 			return nil, err
 		}

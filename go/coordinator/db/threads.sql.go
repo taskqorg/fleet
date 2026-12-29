@@ -601,7 +601,7 @@ WITH pick AS (
  ) x ORDER BY x.seq ASC LIMIT $4::int
 )
 SELECT p.seq, p.src, (CASE p.src
-  WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
+  WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'writer',mm.payload->>'writer','attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
   WHEN 'event' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
   WHEN 'event-delta' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
   WHEN 'question' THEN (SELECT to_jsonb(q)-'data' FROM question q WHERE q.id=p.rid)
@@ -685,7 +685,7 @@ WITH pick AS (
  ) x ORDER BY x.seq DESC LIMIT $4::int
 )
 SELECT p.seq, p.src, (CASE p.src
-  WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
+  WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'writer',mm.payload->>'writer','attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
   WHEN 'event' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
   WHEN 'event-delta' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
   WHEN 'question' THEN (SELECT to_jsonb(q)-'data' FROM question q WHERE q.id=p.rid)
@@ -744,7 +744,7 @@ SELECT seq, CASE WHEN delta THEN 'event-delta' ELSE 'event' END::text AS src,
 FROM event WHERE id= $1::text AND execution_id = ANY ($2::text[])
 UNION ALL
 SELECT seq, 'message'::text AS src,
- jsonb_build_object('id',id,'executionId',execution_id,'type',NULL,'text',to_jsonb(text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',updated_at,'sentBy',sent_by,'attachments',payload->'attachments') AS v
+ jsonb_build_object('id',id,'executionId',execution_id,'type',NULL,'text',to_jsonb(text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',updated_at,'sentBy',sent_by,'writer',payload->>'writer','attachments',payload->'attachments') AS v
 FROM message WHERE id= $1::text AND execution_id = ANY ($2::text[])
 `
 
@@ -783,7 +783,7 @@ func (q *Queries) ThreadRowsByID(ctx context.Context, arg ThreadRowsByIDParams) 
 const threadRowsSearch = `-- name: ThreadRowsSearch :many
 SELECT x.seq, x.src, x.v FROM (
  SELECT d.seq, d.src, d.v FROM unnest($1::text[]) AS m(id), LATERAL (
-  SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') AS v
+  SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'writer',mm.payload->>'writer','attachments',mm.payload->'attachments') AS v
   FROM message mm WHERE mm.execution_id=m.id AND mm.seq <= $2::bigint AND mm.text ILIKE $3::text ORDER BY mm.seq DESC LIMIT $4::int) d
  UNION ALL
  SELECT d.seq, d.src, d.v FROM unnest($1::text[]) AS m(id), LATERAL (
@@ -840,7 +840,7 @@ func (q *Queries) ThreadRowsSearch(ctx context.Context, arg ThreadRowsSearchPara
 const threadRowsSearchSession = `-- name: ThreadRowsSearchSession :many
 SELECT x.seq, x.src, x.v FROM (
  (
-  SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') AS v
+  SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'writer',mm.payload->>'writer','attachments',mm.payload->'attachments') AS v
   FROM (SELECT id, session_id, execution_id, project_id, request_id, text, sent_by, source, payload, seq, updated_at, tombstoned_at, trigger_id FROM message WHERE session_id = $1::text AND seq <= $2::bigint ORDER BY seq DESC OFFSET 0) mm
   WHERE mm.execution_id = ANY($3::text[]) AND mm.text ILIKE $4::text
   LIMIT $5::int

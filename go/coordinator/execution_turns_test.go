@@ -1775,7 +1775,7 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=$1`, session)
 			lifecycleSQL(t, e, `UPDATE execution SET project_id='desiign', host_id='steers', harness=$2 WHERE id=$1`, running, harness)
 			if err := in(session, func(q *Request) (err error) {
-				reply, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented"), Delivery: ptr("steer")}, "", asks(q, fleetWake))
+				reply, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Taken words"), Delivery: ptr("steer")}, "", asks(q, fleetWake))
 				return err
 			})(as("")); err != nil {
 				t.Fatal(err)
@@ -1783,6 +1783,29 @@ func TestSQLRules(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='steer'`, running).Scan(&count); err != nil ||
 				(count == 1) != joins || reply.queued == nil || (reply.queued.Error == waitsForNextTurn) == joins {
 				t.Errorf("a steer to %s: %d commands, %+v, %v", harness, count, reply.queued, err)
+			}
+			if !joins {
+				continue
+			}
+			// Once the turn has it, it is one message of that run in the conversation and in History, however often the receipt comes.
+			if err := in(session, func(q *Request) error {
+				run, err := executionGetAs[agentExecution](q, running)
+				if err != nil {
+					return err
+				}
+				steers, err := executionCommands(q, running, ptr("steer"), nil)
+				for range 2 {
+					err = errors.Join(err, agentCommandReceipt(q, &steers[0], &run, "completed"))
+				}
+				return err
+			})(as("")); err != nil {
+				t.Fatal(err)
+			}
+			for op, body := range map[string]doc{"thread_entries": {"key": doc{"session": session}, "limit": 20}, "history_view": {"sessionId": session, "verbs": []string{"wrote"}}} {
+				field := map[bool]string{true: `"markdown"`, false: `"text"`}[op == "thread_entries"]
+				if _, read := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); strings.Count(string(jsonBytes(read)), field+`:"Taken words"`) != 1 {
+					t.Errorf("a message that a running turn of %s took, in %s: %s", harness, op, jsonBytes(read))
+				}
 			}
 		}
 		// The person's conversation ran a web search itself: that pipeline has ended, the conversation has not.
@@ -8813,6 +8836,11 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('traceActor',$1::text,'startedBy',jsonb_build_array('fleet:task')) WHERE id='signed-2'`, testOwnerEmail)
 			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Fleet"`) {
 				t.Errorf("the first start of a task: %s", jsonBytes(thread))
+			}
+			// A message that a running turn took names its writer itself: the run does not know it.
+			lifecycleSQL(t, e, `UPDATE message SET payload='{"writer":"execution:signed-1"}' WHERE id='signed-message'`)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
+				t.Errorf("a message that a running turn took: %s", jsonBytes(thread))
 			}
 			// A bot renamed after the run started changes no signature of that run.
 			lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='signed-1'")

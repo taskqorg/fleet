@@ -559,10 +559,11 @@ BEGIN
      'to', (SELECT t.code FROM task t WHERE t.id = r.value #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id)));
    END IF;
   ELSIF TG_TABLE_NAME = 'message' THEN
-   -- The run or the session that wrote it is named, as in the conversation (senderOf, signature.go).
+   -- The run or the session that wrote it is named, as in the conversation (senderOf, signature.go). A message that a running
+   -- turn took names its writer itself.
    SELECT x.experiment_id, coalesce(x.data->>'actingSession', CASE WHEN x.data->'startedBy'->>0 = 'fleet:task' THEN 'fleet' END, x.data->>'traceActor') INTO xid, act
    FROM execution x WHERE x.id = r.execution_id;
-   act := CASE WHEN lower(r.sent_by) = 'fleet' THEN 'fleet' WHEN act = 'fleet' OR act LIKE 'execution:%' OR act LIKE 'agent-connection:%' THEN act ELSE r.sent_by END;
+   act := CASE WHEN r.payload ? 'writer' THEN r.payload->>'writer' WHEN lower(r.sent_by) = 'fleet' THEN 'fleet' WHEN act = 'fleet' OR act LIKE 'execution:%' OR act LIKE 'agent-connection:%' THEN act ELSE r.sent_by END;
    sec := CASE WHEN xid IS NULL THEN 'work' ELSE 'lab' END;
    SELECT t.id, coalesce(nullif(nullif(s.title, ''), 'Conversation'), s.code) INTO tid, ttl
    FROM session s LEFT JOIN execution x ON x.id = r.execution_id

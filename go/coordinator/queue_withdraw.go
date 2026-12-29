@@ -170,7 +170,8 @@ func withdrawOrphanedSteer(q *Request, m agentQueued, reason string) (contract.Q
 
 	priorState, action := m.State, "withdraw"
 	if c.Status == db.CommandStatusCompleted {
-		m.State, action = "steered", "steerReceiptReconciled"
+		action = "steerReceiptReconciled"
+		err = steeredMessage(q, &m)
 	} else {
 		switch c.Status {
 		case db.CommandStatusPending, db.CommandStatusAccepted, db.CommandStatusStarted:
@@ -184,8 +185,9 @@ func withdrawOrphanedSteer(q *Request, m agentQueued, reason string) (contract.Q
 			return none, fail(409, "Steer command status is unavailable")
 		}
 		m.State, m.Error = "cancelled", withdrawnBySender
+		err = queuedMessagePut(q, &m)
 	}
-	if err := queuedMessagePut(q, &m); err != nil {
+	if err != nil {
 		return none, err
 	}
 	if err := audit(q, "queued-message:"+m.ID, action, priorState, map[string]any{
