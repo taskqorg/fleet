@@ -314,13 +314,14 @@ var forgeTools = []any{
 	},
 	M{
 		"name":        "delivery",
-		"description": "Read this branch PR/MR checks/head/status, post exact-SHA code-review status with verified Fleet review evidence (head_sha, artifact_id, description), mark it ready, or enable project-authorized auto-merge through required checks. Independent review remains required.",
+		"description": "Read this branch PR/MR checks/head/status, post exact-SHA code-review status with verified Fleet review evidence (head_sha, artifact_id, description), mark it ready, or enable project-authorized auto-merge through required checks. Use action=fetch to refresh origin/<branch> of this repository in your checkout when git fetch has no login. Independent review remains required.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
 			"required":             []any{"action"},
 			"properties": M{
-				"action":      M{"type": "string", "enum": []any{"status", "code_review", "ready", "auto_merge"}},
+				"action":      M{"type": "string", "enum": []any{"status", "code_review", "ready", "auto_merge", "fetch"}},
+				"branch":      M{"type": "string", "description": "Branch of this repository for action=fetch, for example main."},
 				"head_sha":    M{"type": "string", "description": "Full 40-character lowercase commit SHA for action=code_review."},
 				"artifact_id": M{"type": "string", "description": "Stored Fleet review artifact ID referencing head_sha for action=code_review."},
 				"description": M{"type": "string", "description": "Single-line review summary (<=140 chars) for action=code_review."},
@@ -471,6 +472,7 @@ type forgeArgs struct {
 	Title          *string `json:"title"`
 	Body           *string `json:"body"`
 	Action         string  `json:"action"`
+	Branch         *string `json:"branch"`
 	HeadSha        *string `json:"head_sha"`
 	ArtifactId     *string `json:"artifact_id"`
 	Description    *string `json:"description"`
@@ -2795,7 +2797,8 @@ func forgeCall(name string, arguments, context any) (any, error) {
 	keys, _ := jClone(arguments).(M)
 	a := typed[forgeArgs](keys)
 	validDelivery := (a.Action == "status" || a.Action == "ready" || a.Action == "auto_merge") && len(keys) == 1 ||
-		a.Action == "code_review" && len(keys) == 4 && a.HeadSha != nil && a.ArtifactId != nil && a.Description != nil
+		a.Action == "code_review" && len(keys) == 4 && a.HeadSha != nil && a.ArtifactId != nil && a.Description != nil ||
+		a.Action == "fetch" && len(keys) == 2 && a.Branch != nil
 	leaseSHA := ""
 	publishKeys := 2
 	if _, hasLease := keys["force_with_lease"]; name == "publish_draft" && hasLease {
@@ -2818,6 +2821,19 @@ func forgeCall(name string, arguments, context any) (any, error) {
 			return mcpText(out, &no), nil
 		}
 		return mcpText(M{"url": out["url"], "number": out["number"], "existing": out["existing"]}, &no), nil
+	}
+	if a.Action == "fetch" {
+		if hardenedGit("check-ref-format", "refs/heads/"+*a.Branch).Run() != nil {
+			return nil, errors.New("invalid branch: expected the name of one branch of this repository")
+		}
+		if err := fetchStaleBaseRef(ctx, *a.Branch); err != nil {
+			return nil, err
+		}
+		head, err := teardownGit(ctx.Workdir, "rev-parse", "--verify", "refs/remotes/origin/"+*a.Branch)
+		if err != nil {
+			return nil, err
+		}
+		return mcpText(M{"ref": "origin/" + *a.Branch, "headSha": head}, &no), nil
 	}
 	mapped := a.Action
 	switch a.Action {

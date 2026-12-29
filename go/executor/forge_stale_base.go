@@ -111,7 +111,7 @@ func gitCommitTimestamp(dir, sha string) (int64, error) {
 }
 
 func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
-	refspec := "refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch
+	refspec := "+refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch
 	remote := strings.TrimSpace(ctx.Remote)
 	if remote == "" {
 		if ref, ok := ctx.resolvedRef(); ok && ref.Host != "" && ref.Slug != "" {
