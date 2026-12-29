@@ -132,6 +132,8 @@ type cfPage struct {
 	TotalCount int `json:"total_count"`
 }
 
+var errCloudflareSilent = errors.New("Could not reach Cloudflare")
+
 func (c *cloudflareAccountAPI) call(ctx context.Context, method, path string, body any, perm string, out any) error {
 	return c.callPage(ctx, method, path, body, perm, out, nil)
 }
@@ -154,7 +156,7 @@ func (c *cloudflareAccountAPI) callPage(ctx context.Context, method, path string
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return errors.New("Could not reach Cloudflare")
+		return errCloudflareSilent
 	}
 	defer resp.Body.Close()
 	var reply struct {

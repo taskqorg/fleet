@@ -53,7 +53,9 @@ func init() {
 			}
 			return err
 		})
-		every(ctx, "reconcile", envMs("FLEET_RECONCILE_MS", 600000), func(ctx context.Context) error { return connReconcile(ctx, a) })
+		every(ctx, "reconcile", envMs("FLEET_RECONCILE_MS", 600000), func(ctx context.Context) error {
+			return errors.Join(connReconcile(ctx, a), cloudflareTokenEnds(ctx, a))
+		})
 	})
 }
 

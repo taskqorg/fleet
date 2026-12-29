@@ -25,7 +25,8 @@ are checked again when used.
 `project_readiness {mode: "status"}` reads stored evidence and starts no jobs. Its default mode still queues the
 environment checks. `projects_view` exposes a summary. Credential values, credential paths and raw probe responses
 stay private. Declared site gaps use one passive Problem per target until the
-target recovers or ceases to apply. Project setup readiness does not substitute for live task verification.
+target recovers or ceases to apply. A target that works has the same Problem from 30 days before the `expiresAt` of its
+grant file; it names the day. Project setup readiness does not substitute for live task verification.
 
 See [configuration and cutover](../configuration.md#agent-site-access-configuration) for the owner-managed store.
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -320,12 +321,13 @@ func (a *App) reconcileProjectSiteProblems(ctx context.Context) error {
 				access.Targets = []contract.ProjectSiteAccessTarget{none}
 			}
 			for _, target := range access.Targets {
-				if target.State == contract.ProjectSetupCheckStateReady {
+				ends := target.ExpiresAt != nil && *target.ExpiresAt <= now+serviceGrantRenewBefore.Milliseconds()
+				if target.State == contract.ProjectSetupCheckStateReady && !ends {
 					continue
 				}
 				cause := "problem:agent-site-access:" + head.id + ":" + target.TargetId
 				active[cause] = true
-				if target.State != contract.ProjectSetupCheckStateMissing && target.State != contract.ProjectSetupCheckStateBlocked {
+				if !ends && target.State != contract.ProjectSetupCheckStateMissing && target.State != contract.ProjectSetupCheckStateBlocked {
 					continue // An unresolved check does not open or clear a finding.
 				}
 				text := projectSiteProblemText(target)
@@ -357,6 +359,9 @@ func projectSiteProblemText(target contract.ProjectSiteAccessTarget) string {
 	}
 	subject := fmt.Sprintf("Agent Site Access for %s", target.Origin)
 	switch target.ReasonCode {
+	case "verified", "target_unverified": // it works, or no host has checked it: the finding is its end
+		return fmt.Sprintf("%s ends on %s. Duty renews the credential and writes the new end into the grant file.",
+			subject, time.UnixMilli(valueOr(target.ExpiresAt)).UTC().Format(time.DateOnly))
 	case "credential_expired":
 		return subject + " needs credential rotation. The credential has expired."
 	case "credential_unavailable":
