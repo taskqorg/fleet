@@ -4,6 +4,7 @@ package main
 // or secrets leave the host.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,7 +52,8 @@ func readinessFailure(r contract.Readiness) string {
 	if len(failed) == 0 {
 		return "readiness-check-failed"
 	}
-	return "readiness-check-failed: " + strings.Join(failed, ", ")
+	text := "readiness-check-failed: " + strings.Join(failed, ", ")
+	return cmp.Or(readCause(text), text)
 }
 
 // projectCheck runs the short command the project declares (scripts.check) in its checkout on this host, with the
@@ -226,6 +228,9 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				switch {
 				case errors.As(err, &exit):
 					failed = gitReason("ls-remote", exit.ExitCode(), stderr.String())
+					if refusedRead.MatchString(stderr.String()) {
+						failed = contract.GitReadRefused + ": " + failed
+					}
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 					failed = "ls-remote-deadline"
 					probeErr = err

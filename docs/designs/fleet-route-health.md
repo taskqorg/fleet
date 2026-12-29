@@ -17,7 +17,7 @@ A route with no row is `healthy`. An observation that proves nothing changes not
 | Input | Effect |
 |---|---|
 | A run got its agent started (its start receipt, or its confirmed end) | The route is `healthy`, proven by `run`. A run that began before the route fell says nothing. |
-| A run failed before its agent started with a host cause (`host-checkout`, `host-remote`, `host-not-ready`, `host-files`, `preparation`) | `healthy` → `suspect`; the same cause again → `down`. A different cause replaces the stored one. |
+| A run failed before its agent started with a host cause (`host-checkout`, `host-setting`, `host-remote`, `host-not-ready`, `host-files`, `preparation`) | `healthy` → `suspect`; the same cause again → `down`. A different cause replaces the stored one. |
 | A run its host lost (`abandoned`) | A failure like the one above. The lost run keeps its unknown outcome; recovery of the task does not change. |
 | A route test passed | `healthy`, proven by `test`. |
 | A route test failed | `down`. |
@@ -27,12 +27,13 @@ Every state change writes an audit entry.
 
 ## No start without origin
 
-A run that is to begin from origin and cannot fetch does not start (FLT-118: no answer from the forge means no start). The executor tries a failed fetch once more after 5 s, then ends the start before the agent with `readiness-check-failed: remote fetch-failed: <git's reason>`, cause `host-remote`: the task waits, another host is tried and the route is tested. A fetch that no longer finds the default branch on origin is a failed fetch. This holds for the default branch, an `origin/<branch>` base, a review head that is not in the checkout, the base a review is compared with and Fleet `main` of a recovery review. Code: `go/executor/worktree.go`.
+A run that is to begin from origin and cannot fetch does not start (FLT-118: no answer from the forge means no start). The executor tries a failed fetch once more after 5 s, then ends the start before the agent with `readiness-check-failed: remote fetch-failed: <git's reason>`, cause `host-remote`: the task waits, another host is tried and the route is tested. Two failures have their own code in front instead: `git-read-refused`, a refusal by Fleet or GitHub, which every host gets, so the run fails with its reason and the route keeps its state; and `checkout-setting-<name>`, a Git setting of the checkout that Fleet does not accept, cause `host-setting`. A fetch that no longer finds the default branch on origin is a failed fetch. This holds for the default branch, an `origin/<branch>` base, a review head that is not in the checkout, the base a review is compared with and Fleet `main` of a recovery review. Code: `go/executor/worktree.go`.
 
 *   A conversation with read access, or a run without a checkout, takes the local copy of a new worktree's base instead. Its instructions and its conversation page name the commit and its age. A review's freshness and comparison base have no local substitute.
 *   A worktree the conversation already has, and the branch it already has, are used as they are.
 *   A review head that the checkout already holds starts: it is the exact code that was asked for.
 *   A checkout with no `origin` remote, in a project that names no repository remote, starts from `HEAD`.
+*   The checkout must be a full clone, as Fleet makes it: a fetch asks for no missing object, so it fails in a partial clone.
 
 ## The test
 

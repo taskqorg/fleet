@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -324,12 +325,26 @@ const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 // refusedRead: Fleet or GitHub refused the read, which every host meets.
 var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
 
-// remoteFailure names the host as the cause of a failed read, unless the read was refused.
-func remoteFailure(text string) error {
+var checkoutSetting = regexp.MustCompile(contract.CheckoutSetting + `[a-z]+-[a-z0-9]+`)
+
+// readCause puts the code of a failed read that no key of this host repairs in front of text; "" for any other failure.
+func readCause(text string) string {
+	code := checkoutSetting.FindString(text)
 	if refusedRead.MatchString(text) {
-		return errors.New(text)
+		code = contract.GitReadRefused
 	}
-	return errors.New(remoteReadinessFailure + text)
+	switch {
+	case code == "":
+		return ""
+	case strings.HasPrefix(text, code):
+		return text
+	}
+	return code + ": " + text
+}
+
+// remoteFailure names the host's access as the cause of a failed read, unless readCause knows better.
+func remoteFailure(text string) error {
+	return errors.New(cmp.Or(readCause(text), remoteReadinessFailure+text))
 }
 
 // fetchRetryPause: a failed fetch for a run is tried once more after it, so a short outage does not refuse the start.
@@ -340,7 +355,8 @@ func fetchRefusal(step string, err error) string {
 	if rest, ok := strings.CutPrefix(err.Error(), remoteReadinessFailure); ok {
 		return remoteReadinessFailure + step + ": " + rest
 	}
-	return step + ": " + err.Error()
+	text := step + ": " + err.Error()
+	return cmp.Or(readCause(text), text)
 }
 
 // startBranch: the branch a run starting from origin begins at; the route test asks the same.

@@ -52,7 +52,9 @@ type routeEvent struct {
 
 // checkoutCause: a route cause that a run without a checkout does not meet. It is neither refused by it nor evidence
 // that it is repaired; a run that only reads may start on the local copy, so it is no evidence either.
-func checkoutCause(cause string) bool { return cause == "host-checkout" || cause == "host-remote" }
+func checkoutCause(cause string) bool {
+	return cause == "host-checkout" || cause == "host-setting" || cause == "host-remote"
+}
 
 // routeNext applies one event to a route's row. An event that proves nothing changes nothing.
 func routeNext(s db.RouteHealth, ev routeEvent, now time.Time) db.RouteHealth {

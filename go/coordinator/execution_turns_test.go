@@ -232,6 +232,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		ask("git-live", "git@github.com:invented/read.git", 403) // the project has no access to the connection yet
 		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
+		e.opInto(t, "connections_set_intake", doc{"connection": "github", "intake": "paused"}, e.ownerHeaders(), &done)
+		ask("git-live", "git@github.com:invented/read.git", 503) // a pause ends: the run waits
+		e.opInto(t, "connections_set_intake", doc{"connection": "github", "intake": "all"}, e.ownerHeaders(), &done)
 		ask("git-live", "https://github.com/invented/read.git", 200)
 		ask("git-live", "git@github.com:invented/own-login.git", 403)
 		ask("git-live", "git@github.com:invented/foreign.git", 403)
