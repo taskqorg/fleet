@@ -2334,6 +2334,9 @@ func TestSQLRules(t *testing.T) {
 		if routine.Run == nil || routine.Run.ExecutionId == nil || routine.SessionId != legacyID {
 			t.Fatalf("expected another run in the bot conversation: %+v", routine)
 		}
+		if by := deref(routine.Run.SentBy); by == "" || strings.Contains(by, "@") {
+			t.Errorf("bot_run names who asked by the login: %q", by)
+		}
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			_, err := executionTransition(q, *routine.Run.ExecutionId, executionEvent{To: "succeeded", Observation: "confirmed"})
 			return err
@@ -6787,6 +6790,9 @@ func TestSQLRules(t *testing.T) {
 								return undo
 							}
 							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
+							if view := deliveredTaskResultFor(q, before); !strings.Contains(view.Summary, ", chosen by Owner.") || !strings.Contains(next.ReleaseCondition, ", chosen by Owner, ") {
+								return fmt.Errorf("who chose the design: %q, %q", view.Summary, next.ReleaseCondition)
+							}
 							if !strings.HasSuffix(next.ReleaseCondition, conditions) || next.Owner != "coordinator" {
 								return fmt.Errorf("the agent does not read the conditions before it accepts: %+v", next)
 							}
@@ -6814,9 +6820,13 @@ func TestSQLRules(t *testing.T) {
 							}
 							checked, live := strings.Join(stored.Checked, "\n"), "live check: not checked"
 							if r.passed != "" {
-								live = "live check: passed, attached by " + r.passed
+								by := r.passed
+								if err := signText(q, &by); err != nil {
+									return err
+								}
+								live = "live check: passed, attached by " + by
 							}
-							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
+							for _, said := range []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
 								if !strings.Contains(checked, said) {
 									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
 								}
@@ -7673,8 +7683,11 @@ func TestSQLRules(t *testing.T) {
 			{checked, "awaiting_work", "A work task ran again after the check of 2 January, 03:04 UTC"},
 			{time.Now(), "confirmed", ""},
 		} {
-			record(2+i, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": c.at})
-			view := call("fplan_get", doc{"taskId": anchor}, 200)["plans"].([]any)[0].(map[string]any)
+			record(2+i, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": c.at, "actor": testOwnerEmail})
+			view := call("fplan_get", doc{"taskId": anchor, "history": true}, 200)["plans"].([]any)[0].(map[string]any)
+			if shown := string(jsonBytes(view)); strings.Contains(shown, testOwnerEmail) || strings.Count(shown, `"actor":"Owner"`) != 4+2*i {
+				t.Errorf("who checked the plan and its revisions: %s", shown)
+			}
 			item := view["current"].(map[string]any)["items"].([]any)[0].(map[string]any)
 			summary, _ := view["summaryPreview"].(map[string]any)["always"].(string)
 			if reason, _ := item["statusReason"].(string); item["status"] != c.status || reason != c.want ||
@@ -8054,6 +8067,9 @@ func TestSQLRules(t *testing.T) {
 			t.Error(err)
 		} else {
 			card := jsonPathString(jsonBytes(out.result), "questionId")
+			if by := jsonPathString(jsonBytes(out.result), "askedBy"); !strings.HasPrefix(by, "Session for ") {
+				t.Errorf("access_grant_ask names %q", by)
+			}
 			for op, body := range map[string]doc{"access_grants": {"projectId": project}, "questions_list": {"questionId": card}, "entity_card": {"kind": "question", "id": card}} {
 				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"Session for `+signatureWord(auth.person.Name, signatureLetters)+`"`) {
 					t.Errorf("the request of an outside session in %s: %s", op, jsonBytes(reply))

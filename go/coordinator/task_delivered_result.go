@@ -204,6 +204,12 @@ type visualReviewSubject struct {
 
 func (s visualReviewSubject) name() string { return firstString(deref(s.design.Code), s.design.ID) }
 
+// chosen: the design's name and the signature of who chose it.
+func (s visualReviewSubject) chosen(q *Request) (string, error) {
+	by, err := answererOf(q, s.design.ID, deref(s.design.AnsweredBy))
+	return s.name() + ", chosen by " + by, err
+}
+
 func installedChangeRef(pr deliveryMergedPR) string { return pr.URL + "@" + pr.MergeSHA }
 
 // visualReviewOf: the approved design that an independent agent compares the installed result with, and the project's
@@ -252,7 +258,11 @@ func checkVisualReview(q *Request, t db.Task, offer deliveredTaskResult, r *cont
 	if r == nil && gap || r != nil && (strings.TrimSpace(r.Checked) == "" || gap && strings.TrimSpace(r.NotChecked) == "") {
 		return s, nil, fail(409, "The evidence is incomplete. Give visualReview: what you checked against "+s.name()+" and what was not checked.")
 	}
-	out = []string{"approved design " + s.name() + ", chosen by " + deref(s.design.AnsweredBy), "conditions: " + s.conditions}
+	chosen, err := s.chosen(q)
+	if err = errors.Join(err, signText(q, &s.attachedBy)); err != nil {
+		return s, nil, err
+	}
+	out = []string{"approved design " + chosen, "conditions: " + s.conditions}
 	if r != nil {
 		out = append(out, "checked: "+r.Checked)
 		if r.NotChecked != "" {
@@ -281,9 +291,10 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 		person = gap || err != nil
 	}
 	if review, err := visualReviewOf(q, t, offer); err == nil && review.design.ID != "" {
+		chosen, _ := review.chosen(q)
 		return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: "coordinator", Reference: offer.ResultID,
-			ReleaseCondition: "An independent agent compares the installed version with approved design " + review.name() + ", chosen by " +
-				deref(review.design.AnsweredBy) + ", and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
+			ReleaseCondition: "An independent agent compares the installed version with approved design " + chosen +
+				", and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
 				"It reports a departure there, and a person decides it. Conditions of this project: " + review.conditions}
 	}
 	owner, actor := "coordinator", "An independent authorized reviewer"
@@ -319,7 +330,8 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	summary := offer.Summary
 	if designImpactOf(t.CompletionRequirements) == "visual" {
 		if design, err := designSelection(q, t); err == nil && hasDesignSelection(design) {
-			summary += "\n\nApproved design " + visualReviewSubject{design: design}.name() + ", chosen by " + deref(design.AnsweredBy) + "."
+			chosen, _ := visualReviewSubject{design: design}.chosen(q)
+			summary += "\n\nApproved design " + chosen + "."
 		}
 	}
 	if offer.Departure != "" {
