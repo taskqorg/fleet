@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -543,9 +544,35 @@ func canAcquireTxLock(tx pgx.Tx, key string) bool {
 	return !st.hasMax || r > st.maxRank || (r == st.maxRank && key > st.maxKey)
 }
 
-func (e *HTTPError) Error() string    { return e.Msg }
-func (e *HTTPError) Is(t error) bool  { return e.kind != nil && t == e.kind }
-func fail(code int, msg string) error { return &HTTPError{Code: code, Msg: msg} }
+func (e *HTTPError) Error() string   { return e.Msg }
+func (e *HTTPError) Is(t error) bool { return e.kind != nil && t == e.kind }
+
+func fail(code int, msg string) error {
+	var at [1]uintptr
+	runtime.Callers(2, at[:])
+	return &HTTPError{Code: code, Msg: msg, at: at[0]}
+}
+
+// refusalReason: a short code of why Fleet refused, for a record: the error's own code, else the file, line and function
+// that refused. It never holds the message, which may quote what the caller sent.
+func refusalReason(err error) string {
+	var coded *codedError
+	if errors.As(err, &coded) {
+		return coded.code
+	}
+	var he *HTTPError
+	if !errors.As(err, &he) {
+		return obs.Classify(err)
+	}
+	if reason, _ := he.extraReason(); reason != "" || he.deliveryReason != "" || he.at == 0 {
+		return firstString(he.deliveryReason, reason)
+	}
+	frame, _ := runtime.CallersFrames([]uintptr{he.at}).Next()
+	if frame.Function == "main.init" { // an error of the package itself, such as errNotFound: its message is fixed
+		return strings.ReplaceAll(strings.ToLower(he.Msg), " ", "-")
+	}
+	return fmt.Sprintf("%s:%d %s", filepath.Base(frame.File), frame.Line, frame.Function[strings.LastIndex(frame.Function, "/")+1:])
+}
 
 var errNotFound = fail(404, "Not found")
 
