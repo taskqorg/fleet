@@ -282,6 +282,8 @@ func wordHistoryChange(q *Request, e *contract.HistoryEntry, name string) {
 		name = person(id)
 	case "deleted-account": // only its last entry still has the name
 		name = historyPlainValue(e.Detail["previous"])
+	case "installation":
+		name = "Balancing" // the one subject of its settings: installationBalanceTarget
 	case "people":
 		if arg != "" {
 			thing, name = "", arg
