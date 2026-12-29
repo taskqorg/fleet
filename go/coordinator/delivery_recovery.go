@@ -1109,7 +1109,7 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 			owned = true
 			if sameChange && evidence.Code == deliveryCheckCancelled && open.QuestionID == nil &&
 				slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
-					return evidence.Reason == check.evidence()
+					return strings.HasPrefix(evidence.Reason, check.evidence())
 				}) {
 				if err := problemsCloseIDsWithNote(q, []string{open.ID}, "cleared", "The publishing rerun Problem owns this cancelled-check recovery"); err != nil {
 					return err
@@ -1121,8 +1121,12 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	if owned {
 		return auditDeliveryRecoverySkip(q, target, o.head, "cancelled-check-owned-by-publishing-problem")
 	}
+	refused, err := refusedCancelledCIRerun(q, target, o)
+	if err != nil {
+		return err
+	}
 	work := o.work(false)
-	return deliveryRecoveryProblemWith(q, t, target, latest, o, work.code, work.evidence)
+	return deliveryRecoveryProblemWith(q, t, target, latest, o, work.code, work.evidence+refused)
 }
 
 func retireCancelledCheckQuestion(q *Request, t db.Task, p db.Problem) (bool, error) {

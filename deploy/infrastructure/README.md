@@ -196,8 +196,6 @@ repository **Actions: Read and write** to the publisher registration and the
 installation owner approves it for the existing single-repository installation.
 Follow the workflow-write activation procedure above for service readiness,
 but confirm both `workflows: "write"` and `actions: "write"` on the verified
-repository token. Keep both permissions off the inventory token. The Fleet
-project owner updates `integration.ciRerun.workflowBlobSha` to the approved
-`.github/workflows/ci.yml` blob on `main`. For rollback to an older publisher
+repository token. Keep both permissions off the inventory token. For rollback to an older publisher
 that rejects Actions write, withdraw Actions write and verify the expected
 permission set before changing the binary.

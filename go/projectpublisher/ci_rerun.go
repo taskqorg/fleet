@@ -297,29 +297,8 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 	if run.Attempt != in.Attempt || !run.retryable() {
 		return ciRefused("run_is_not_current_failed_attempt"), false
 	}
-	// The event may use GitHub's PR merge ref. Require the same owner-approved workflow blob
-	// at both sides of the provider's run association so the file itself cannot be changed by that merge.
-	bases := []string{head}
-	for _, pr := range run.Pulls {
-		if pr.Number == pull.Number {
-			bases = append(bases, pr.Base.SHA)
-		}
-	}
-	for _, sha := range bases {
-		if !contract.ValidPublishingSHA(sha) {
-			return ciRefused("unverified_workflow_run"), false
-		}
-		var file struct {
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-		}
-		res = g.request(http.MethodGet, "/contents/"+in.Policy.Workflow+"?ref="+sha, &file)
-		if res.status != http.StatusOK {
-			return ciReadFailure(res, false), false
-		}
-		if file.Type != "file" || file.SHA != in.Policy.WorkflowBlobSha {
-			return ciRefused("workflow_policy_mismatch"), false
-		}
+	if obs, refused := g.checkWorkflowUnchanged(in.Policy.Workflow, pull); refused {
+		return obs, false
 	}
 	jobs, res := g.jobs(run, run.Attempt)
 	if res.status != http.StatusOK {
@@ -429,6 +408,37 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 		out.State, out.Reason = contract.PublishingCIStateHandoff, "provider_dispatch_denied"
 	}
 	return out, true
+}
+
+// checkWorkflowUnchanged refuses a pull request that changes the workflow itself. GitHub runs the workflow of the merge
+// of head and base, so an unchanged file is a version that was reviewed and merged into the base branch.
+func (g ciGitHub) checkWorkflowUnchanged(workflow string, pull ciGitHubPull) (contract.PublishingCIObservation, bool) {
+	var cmp struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	res := g.request(http.MethodGet, "/compare/"+url.PathEscape(pull.Base.Ref)+"..."+pull.Head.SHA, &cmp)
+	if res.status != http.StatusOK {
+		return ciReadFailure(res, false), true
+	}
+	if !contract.ValidPublishingSHA(cmp.MergeBase.SHA) {
+		return ciRefused("unverified_workflow_run"), true
+	}
+	var files [2]struct {
+		Type string `json:"type"`
+		SHA  string `json:"sha"`
+	}
+	for i, sha := range []string{cmp.MergeBase.SHA, pull.Head.SHA} {
+		res = g.request(http.MethodGet, "/contents/"+workflow+"?ref="+sha, &files[i])
+		if res.status != http.StatusOK {
+			return ciReadFailure(res, false), true
+		}
+	}
+	if files[0].Type != "file" || !contract.ValidPublishingSHA(files[0].SHA) || files[0] != files[1] {
+		return ciRefused("workflow_changed_by_pull_request"), true
+	}
+	return contract.PublishingCIObservation{}, false
 }
 
 func (g ciGitHub) checkBaseFreshness(p contract.PublishingCommandPayload, pull ciGitHubPull) (contract.PublishingCIObservation, bool) {
