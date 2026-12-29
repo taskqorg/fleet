@@ -4013,7 +4013,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		} else if check := deliveryCheckOf(liveSession.rest); check != nil {
 			// Read again at the start: the role or the director may have lost a right since the admission.
-			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, check.Reads)
+			reads := check.Reads
+			if hasAgreement { // its start text sends it to the plan, and no gap report names this read
+				reads = append(slices.Clone(reads), "fplan_get")
+			}
+			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, reads)
 			p.FleetOperations = rawList(ops)
 			if refusal != "" {
 				p.Instructions = ptr(refusal)
