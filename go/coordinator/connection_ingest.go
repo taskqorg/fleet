@@ -358,6 +358,7 @@ type callData struct {
 	TokenRef                string                 `json:"tokenRef,omitempty"`
 	Outcome                 contract.CallOutcome   `json:"outcome"`
 	ErrorCode               *string                `json:"errorCode"`
+	Refusal                 string                 `json:"refusal,omitempty"` // a Hub call with the code tool-error: why Fleet refused (refusalReason)
 	Status                  int64                  `json:"status"`
 	RetriedAfterStatus      *int64                 `json:"retriedAfterStatus,omitempty"`
 	KeyFingerprint          *string                `json:"keyFingerprint"`

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +89,19 @@ func TestAuthority(t *testing.T) {
 		}
 		if got := hubFailureAdvice(d); !strings.Contains(got.cause, c.cause) || got.owner != c.owner {
 			t.Errorf("a failed call with status %d and stored reason %q reads %q for %q", c.status, c.reason, got.cause, got.owner)
+		}
+	}
+
+	// The stored code of a refusal names the refusing place or the error's own code, and never quotes the message.
+	for want, err := range map[string]error{
+		"authority_test.go:": fail(400, "Invented words of the caller"),
+		"not-found":          fmt.Errorf("invented: %w", errNotFound),
+		"invented-code":      failCode(409, "Invented words of the caller", "invented-code"),
+		"invented-reason":    &HTTPError{Code: 409, Msg: "Invented words of the caller", Extra: reasonExtra{"invented-reason"}},
+		"timeout":            context.DeadlineExceeded,
+	} {
+		if got := refusalReason(err); !strings.HasPrefix(got, want) || strings.Contains(got, "words") {
+			t.Errorf("the code of %v is %q, want %q", err, got, want)
 		}
 	}
 
