@@ -76,7 +76,7 @@
       "idempotentHint": true,
       "openWorldHint": true
     },
-    "description": "Run the project's method for a capability on query, and on files: each input is a file you saved with artifact_save (a files_get download included), given to the method as example/<path>; call it once artifact_list shows the file stored. Reuse requestId on retry: the same requestId returns the same run. A search may return a durable running run; read it with pipeline_get by runId, never redispatch after an uncertain response. If truncated is true, use pipeline_get with the returned id for details.",
+    "description": "Run the project's method for a capability on query, and on files: each input is a file you saved with artifact_save (a files_get download included), given to the method as example/<path>; call it once artifact_list shows the file stored. Reuse requestId on retry: the same requestId returns the same run. A search may return a durable running run; read it with pipeline_get by runId, never redispatch after an uncertain response. The answer names the result files (outcome.files; artifact_get downloads one), why the method ran and what it cost; pipeline_get with the returned id has the plan and every step.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

@@ -66,6 +66,14 @@ func TestPipelineStep(t *testing.T) {
 		}
 	}
 
+	// A reader gets the stored file of a large output, never its base64.
+	picture := &contract.PipelineArtifactRef{ArtifactId: "a", Sha256: "b"}
+	large := &pipelineResult{Outputs: map[string]json.RawMessage{"gen": jsonBytes(strings.Repeat("x", 70000)), "check": json.RawMessage(`{"ok":true}`)}, Sources: []pipelineSource{}}
+	read := string(jsonBytes(large.readable([]contract.PipelinePlanEntry{{Id: "gen", Output: picture}, {Id: "check", Output: picture}})))
+	if want := `{"outputs":{"check":{"ok":true},"gen":{"artifactId":"a","sha256":"b"}},"sources":[]}`; read != want {
+		t.Errorf("a run with a large output reads %s, want %s", read, want)
+	}
+
 	// After a lost answer Fleet takes over the provider's job only when it is the one it asked for.
 	tool := &contract.GatewayTool{AdoptMatch: ptr("image"), AdoptFields: []string{"prompt"}}
 	asked := pipelineRule{"image": json.RawMessage(`"a.png"`), "prompt": json.RawMessage(`"tree"`)}
