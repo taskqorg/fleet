@@ -423,12 +423,9 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		list := grouped[cause]
 		first := list[0]
 		var routes, causes []string
-		var tested, read *time.Time // the last failed test; the last failure of any kind
+		var tested *time.Time
 		for _, r := range list {
 			causes = append(causes, r.LastCause)
-			if r.State == RouteDown && (read == nil || r.Since.After(*read)) {
-				read = &r.Since
-			}
 			if r.PassedAt == nil && r.TestedAt != nil && (tested == nil || r.TestedAt.After(*tested)) {
 				tested = r.TestedAt
 			}
@@ -452,15 +449,13 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 			return err
 		}
 		wake = wake || ended
-		if tested != nil && (read == nil || tested.After(*read)) {
-			read = tested
-		}
-		data := routeProblemData{first.HostID, routes, first.LastCause, first.Detail, stamp(first.TestedAt)}
-		if old, err := routeClosedSince(q, cause, data, read); err != nil {
-			return err
-		} else if old {
-			continue
-		}
+		data := struct {
+			HostID string   `json:"hostId"`
+			Routes []string `json:"routes"`
+			Cause  string   `json:"routeCause"`
+			Detail string   `json:"detail"`
+			Tested string   `json:"lastTest"`
+		}{first.HostID, routes, first.LastCause, first.Detail, stamp(first.TestedAt)}
 		current = append(current, Problem{Cause: cause, Rule: "route-down", RefreshText: true, RefreshData: true, Data: data,
 			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes or a run succeeds.",
 				first.HostID, strings.TrimSuffix(first.Detail, "."), strings.Join(routes, "; "), why)})
@@ -509,39 +504,6 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		afterCommit(q, q.app.wakeBots) // at once, also when no work waits
 	}
 	return nil
-}
-
-type routeProblemData struct {
-	HostID string   `json:"hostId"`
-	Routes []string `json:"routes"`
-	Cause  string   `json:"routeCause"`
-	Detail string   `json:"detail"`
-	Tested string   `json:"lastTest"`
-}
-
-// routeClosedSince: somebody closed the Problem of these routes after their last failure, so there is nothing new to report.
-// A later failure, another cause or another route opens it again, and so does a route that is still down after routeFallSoon:
-// a test without a verdict leaves no later failure.
-func routeClosedSince(q *Request, cause string, now routeProblemData, read *time.Time) (bool, error) {
-	if read == nil {
-		return false, nil
-	}
-	since := time.Now().Add(-routeFallSoon)
-	if read.After(since) {
-		since = *read
-	}
-	recent, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: cause, Since: tsOf(&since)})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	p, err := q.db().ProblemGet(q.ctx(), recent.ID)
-	if err != nil || deref(p.CloseReason) == "cleared" {
-		return false, err
-	}
-	var was routeProblemData
-	return json.Unmarshal(p.Data, &was) == nil && was.Cause == now.Cause && slices.Equal(was.Routes, now.Routes), nil
 }
 
 // routeWatchEnds ends the watch on a route's Problem when the route fails for another reason, or when a test after the start of

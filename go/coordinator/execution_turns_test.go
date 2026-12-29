@@ -3650,31 +3650,6 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		lifecycleSQL(t, e, "UPDATE task SET state='waiting',state_before_pause=NULL,wait_reason='awaiting recovery' WHERE id=$1", paused.task)
-		// Closed by hand, it stays closed until something fails after the close.
-		for _, c := range []struct {
-			name, cause string
-			tested      time.Duration
-			closed      int // minutes ago
-			state       string
-		}{
-			{"the failed test from before the close", "host-checkout", -time.Hour, 0, "closed"},
-			{"still down without a later verdict", "host-checkout", -time.Hour, 31, "open"},
-			{"another cause", "host-remote", -time.Hour, 0, "open"},
-			{"a failed test after the close", "host-checkout", time.Hour, 0, "open"},
-		} {
-			lifecycleSQL(t, e, `UPDATE problem SET lifecycle='condition',state='closed',closed_at=now()-make_interval(mins => $2),close_reason='fixed',work='',
-				data='{"routeCause":"host-checkout","routes":["claude · invented · project invented"]}' WHERE id=$1`, "route-watch", c.closed)
-			var state string
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				if err := routeProblems(q, routeSeen{}, []db.RouteHealth{{HostID: "invented", AgentKind: "claude", AccountID: "invented", ProjectID: "invented", State: RouteDown,
-					LastCause: c.cause, Since: time.Now().Add(-2 * time.Hour), TestedAt: ptr(time.Now().Add(c.tested)), TestFailures: 2, ProblemCause: "problem:route:invented"}}); err != nil {
-					return err
-				}
-				return q.tx.QueryRow(q.ctx(), "SELECT state FROM problem WHERE id='route-watch'").Scan(&state)
-			}); err != nil || state != c.state {
-				t.Errorf("%s: the closed Problem is %q, want %q: %v", c.name, state, c.state, err)
-			}
-		}
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id='route-watch' AND $1<>''", repair)
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", handed.run)
 		woken := func(name string, want bool) {
