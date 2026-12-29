@@ -251,6 +251,9 @@ func routeCheckCause(c contract.ReadinessCheck) string {
 	if strings.HasPrefix(deref(c.Reason), contract.CheckoutSetting) {
 		return "host-setting"
 	}
+	if deref(c.Reason) == "forge-actor-auth-unready" {
+		return "host-forge-login"
+	}
 	switch c.Check {
 	case "checkout":
 		return "host-checkout"
@@ -373,7 +376,7 @@ func routeTestStep(q *Request) error {
 
 // routeProblems opens one Problem for a route that is still down after its repair, or that fell soon after a passing
 // test; routes of one host with one fault share it. It closes only when no route names it, so only on a passing test or
-// a run that started.
+// a run that succeeded.
 func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 	for i := range rows {
 		r := &rows[i]
