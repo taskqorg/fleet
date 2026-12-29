@@ -77,11 +77,16 @@ func canonical(v any) string {
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
 
+// replacedProfiles: a deleted worker profile and the one that took over its work. Open conversations and project
+// settings still name the old one (fleet-definition-editors.md, Replaced profiles).
+var replacedProfiles = map[string]string{"claude-worker": "coding-worker", "antigravity-worker": "coding-worker"}
+
 // readTrustedProfile: an agent profile, the head of its definition in the store (fleet-definition-editors.md, Resolve).
 func readTrustedProfile(q *Request, id string) (rawObject, error) {
 	if !idPattern.MatchString(id) {
 		return nil, fail(400, "Unknown trusted profile")
 	}
+	id = firstString(replacedProfiles[id], id)
 	raw, ok, err := headText(q, "agent", id)
 	if err != nil {
 		return nil, err

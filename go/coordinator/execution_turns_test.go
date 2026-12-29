@@ -2307,6 +2307,38 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A worker profile whose file is gone (replacedProfiles). An open conversation goes on with the copy it stored and its
+	// native session. A start in a project that still names the old profile as its worker gets coding-worker.
+	t.Run("replaced worker profile", func(t *testing.T) {
+		const stored = `{"id":"claude-worker","harness":"claude","model":"sonnet","effort":null,"instructionRole":"system","instructions":"Invented old rules.","connections":["youtrack"],"mcpServers":[],"skills":["code-review"],"tools":["Read","Bash"]}`
+		lifecycleSQL(t, e, "INSERT INTO definition(kind,id,path,head,ever_shipped,access_version,retired_at) VALUES ('agent','claude-worker','config/agents/claude-worker.json',1,true,1,now())")
+		lifecycleSQL(t, e, "INSERT INTO definition_revision(kind,id,revision,content,content_sha,source,actor_kind,message,at) VALUES ('agent','claude-worker',1,$1,'invented','repo','system','Invented',now())", stored)
+		for name, start := range map[string]bool{"open conversation": false, "new start": true} {
+			session, native := newID(), "earlier-native"
+			if start {
+				var opened contract.SessionStartReply
+				e.opInto(t, "session_start", doc{"projectId": "desiign", "role": "worker", "requestId": newID()}, e.ownerHeaders(), &opened)
+				session, native = opened.SessionId, ""
+			} else {
+				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,'desiign',jsonb_build_object('access','read','nativeSessionId',$3::text,'agentConfig',$4::text::jsonb))`, session, testOwnerEmail, native, stored)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/message_send", doc{"sessionId": session, "requestId": newID(), "text": "Invented"}, e.ownerHeaders()); code != 200 {
+				t.Errorf("%s: %d %v", name, code, reply)
+				continue
+			}
+			var id, held string
+			var same bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.data->'agentConfig'->>'id', x.data->'agentConfig'=$2::text::jsonb, coalesce(s.payload->>'nativeSessionId','')
+				FROM execution x JOIN session s ON s.id=x.session_id WHERE s.id=$1`, session, stored).Scan(&id, &same, &held); err != nil {
+				t.Fatal(name, err)
+			}
+			if want := map[bool]string{false: "claude-worker", true: "coding-worker"}[start]; id != want || same == start || held != native {
+				t.Errorf("%s runs %s, want %s; the stored copy %v, native session %q", name, id, want, same, held)
+			}
+			lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',ended_at=now() WHERE session_id=$1", session)
+		}
+	})
+
 	t.Run("server changes", func(t *testing.T) {
 		const grant, conn = "grant:server-changes", "desiign-server"
 		lifecycleSQL(t, e, `INSERT INTO access_server(id,address,host_key) VALUES('invented','127.0.0.1','ssh-ed25519 invented'),('invented2','127.0.0.1','ssh-ed25519 invented')`)
