@@ -450,7 +450,7 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		end, found, want := time.Now().AddDate(0, 0, days), "", ""
 		dated["expiresAt"] = end.UnixMilli()
 		if days < 30 {
-			want = "Agent Site Access for " + site.URL + " ends on " + end.UTC().Format(time.DateOnly) + ". Duty renews"
+			want = "Agent Site Access for " + site.URL + " ends on " + end.UTC().Format(time.DateOnly) + ". The owner renews"
 		}
 		if err := errors.Join(os.WriteFile(headerGrant, jsonBytes(dated), 0o600), e.app.reconcileProjectSiteProblems(e.ctx)); err != nil {
 			t.Fatal(err)

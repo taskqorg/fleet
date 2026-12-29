@@ -41,12 +41,16 @@ func cloudflareTokenEnds(ctx context.Context, a *App) error {
 	}
 	extended, problems := []extension{}, []Problem{}
 	for _, t := range tokens {
-		left, used := t.ExpiresAt.Sub(now), own[t.ClientID] || t.Name == fleetMachinesToken
+		// A machine grant has its own renewal, and a person may pause that one: this pass never extends its token.
+		machine := serviceGrantName.MatchString(t.Name)
+		left, used := t.ExpiresAt.Sub(now), !machine && (own[t.ClientID] || t.Name == fleetMachinesToken)
 		if t.ExpiresAt.IsZero() || left > serviceGrantRenewBefore || !used && left < -serviceGrantRenewBefore {
 			continue // the last case ended long ago: nobody misses it
 		}
 		why := "Fleet has not extended it, because its own store does not hold it. Duty finds out who uses it, then extends it at Cloudflare or deletes it."
-		if used {
+		if machine {
+			why = "It belongs to a machine grant, whose own renewal has not extended it: the renewal is paused or failed, or the grant is gone. The owner decides under Machine access; nobody extends or deletes it at Cloudflare."
+		} else if used {
 			why = "Fleet uses it and could not extend it: it has ended, is disabled or does not run for one year. Duty renews it at Cloudflare."
 			life, _ := time.ParseDuration(t.Duration)
 			if left > 0 && life == serviceGrantDuration && (t.Enabled == nil || *t.Enabled) && t.LeakReportedAt == nil {

@@ -26,7 +26,7 @@ are checked again when used.
 environment checks. `projects_view` exposes a summary. Credential values, credential paths and raw probe responses
 stay private. Declared site gaps use one passive Problem per target until the
 target recovers or ceases to apply. A target that works has the same Problem from 30 days before the `expiresAt` of its
-grant file; it names the day. Project setup readiness does not substitute for live task verification.
+grant file; it names the day and the owner, who alone changes that file. Project setup readiness does not substitute for live task verification.
 
 See [configuration and cutover](../configuration.md#agent-site-access-configuration) for the owner-managed store.
 

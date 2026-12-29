@@ -360,7 +360,7 @@ func projectSiteProblemText(target contract.ProjectSiteAccessTarget) string {
 	subject := fmt.Sprintf("Agent Site Access for %s", target.Origin)
 	switch target.ReasonCode {
 	case "verified", "target_unverified": // it works, or no host has checked it: the finding is its end
-		return fmt.Sprintf("%s ends on %s. Duty renews the credential and writes the new end into the grant file.",
+		return fmt.Sprintf("%s ends on %s. The owner renews the credential and writes the new end into its grant file, which only the owner changes.",
 			subject, time.UnixMilli(valueOr(target.ExpiresAt)).UTC().Format(time.DateOnly))
 	case "credential_expired":
 		return subject + " needs credential rotation. The credential has expired."

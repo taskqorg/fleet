@@ -10366,7 +10366,8 @@ func TestSQLRules(t *testing.T) {
 			problems        []string
 		}{
 			{"far ends", map[string]int{"own": 60, "other": 60, "past": -60}, "", "", "[]", nil},
-			{"near ends", map[string]int{"own": 20, fleetMachinesToken: 20, "other": 20}, "", "", "[fleet-machines own]", []string{"token other ends on " + inDays(20) + ". Fleet has not extended it"}},
+			{"near ends", map[string]int{"own": 20, fleetMachinesToken: 20, "other": 20, "fleet-machine-invented": 20}, "", "", "[fleet-machines own]", []string{"token other ends on " + inDays(20) + ". Fleet has not extended it",
+				"token fleet-machine-invented ends on " + inDays(20) + ". It belongs to a machine grant"}},
 			{"a refusal and an ended token", map[string]int{"own": 20, fleetMachinesToken: -1}, "own", `,"expires_on":"` + inDays(20) + `T00:00:00Z"`, "[]",
 				[]string{"Fleet uses it and could not extend it: Cloudflare refused service token refresh", "token fleet-machines ends on " + inDays(-1), "own Cloudflare API token ends on " + inDays(20)}},
 			{"all renewed", map[string]int{"own": 365}, "", `,"expires_on":"` + inDays(90) + `T00:00:00Z"`, "[]", nil},
