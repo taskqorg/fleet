@@ -326,11 +326,15 @@ const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 // refusedRead: Fleet or GitHub refused the read, which every host meets.
 var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
 
-var checkoutSetting = regexp.MustCompile("(" + contract.CheckoutLayout + "|" + contract.CheckoutSetting + `[a-z]+-[a-z0-9]+):`)
+// checkoutSetting: one of these codes at the start of a reason, also of the reason that readinessFailure names after its check.
+var checkoutSetting = regexp.MustCompile(`(?:^|[:,] )(?:remote )?(` + contract.CheckoutLayout + "|" + contract.CheckoutSetting + `[a-z]+-[a-z0-9]+):`)
 
 // readCause puts the code of a failed read that no key of this host repairs in front of text; "" for any other failure.
 func readCause(text string) string {
-	code := strings.TrimSuffix(checkoutSetting.FindString(text), ":")
+	code := ""
+	if m := checkoutSetting.FindStringSubmatch(text); m != nil {
+		code = m[1]
+	}
 	if refusedRead.MatchString(text) {
 		code = contract.GitReadRefused
 	}
@@ -527,7 +531,7 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 	if repo != nil {
 		if want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); ok {
 			if err := originNames(origin, want); err != nil {
-				return err
+				return fmt.Errorf("%s: %w", contract.CheckoutLayout, err)
 			}
 		}
 	}
@@ -1001,7 +1005,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 				base = "origin/" + from
 			} else {
 				refused := remoteFailure(e.Error())
-				if localCopy == nil {
+				if localCopy == nil || !strings.HasPrefix(refused.Error(), remoteReadinessFailure) {
 					err = refused
 					return
 				}

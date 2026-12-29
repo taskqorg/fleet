@@ -422,6 +422,10 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&b); r.URL.Path != contract.RouteGitRead.Path || b.ExecutionId != "run-1" {
 			t.Errorf("asked %s for %s", r.URL.Path, b.ExecutionId)
 		}
+		if status.Load() == http.StatusFound { // a sign-in page before Fleet
+			http.Redirect(w, r, "/sign-in", http.StatusFound)
+			return
+		}
 		if n := asked.Add(1); n == 1 || status.Load() != 0 { // the first answer: a coordinator that restarts
 			w.WriteHeader(cmp.Or(int(status.Load()), http.StatusServiceUnavailable))
 			io.WriteString(w, `{"message":"invented reason"}`)
@@ -486,6 +490,10 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	access(4) // GitHub refused the kept token
 
 	gitReads.kept = nil
+	status.Store(http.StatusFound)
+	if _, err := gitEnv(project, repo, ""); err == nil || !strings.HasPrefix(err.Error(), contract.GitReadBlocked+": ") || strings.Contains(remoteFailure(err.Error()).Error(), contract.GitReadRefused) {
+		t.Errorf("a sign-in page in Fleet's place: %v", err)
+	}
 	status.Store(http.StatusForbidden)
 	if _, err := gitEnv(project, repo, ""); err == nil || !strings.Contains(err.Error(), "invented reason") || asked.Load() != 5 {
 		t.Errorf("refusal: %v after %d requests", err, asked.Load())
@@ -497,6 +505,13 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	refused := contract.Readiness{Checks: []contract.ReadinessCheck{check("remote", "main", contract.GitReadRefused+": HTTP 403")}}
 	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.GitReadRefused+": ") {
 		t.Errorf("a readiness check of a refused read: %s", got)
+	}
+	refused.Checks = append(refused.Checks[:0], check("push", "main", "push-check-failed"), check("remote", "main", contract.CheckoutLayout+": Replace it"))
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.CheckoutLayout+": ") {
+		t.Errorf("a readiness check of a checkout that cannot be used: %s", got)
+	}
+	if err := remoteFailure("git fetch failed for origin/my-checkout-layout: no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+		t.Errorf("the name of a branch was taken for a cause: %v", err)
 	}
 }
 
