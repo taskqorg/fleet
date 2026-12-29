@@ -4459,6 +4459,20 @@ func TestSQLRules(t *testing.T) {
 			if err := q.tx.QueryRow(q.ctx(), "SELECT id,execution_id FROM command WHERE project_id=$1 ORDER BY seq DESC LIMIT 1", project).Scan(&command, &job); err != nil {
 				return err
 			}
+			// A host that stopped polling loses the job after five minutes, not before.
+			for _, c := range []struct{ minutes, lost int }{{4, 0}, {6, 1}} {
+				if _, err := q.tx.Exec(q.ctx(), `WITH job AS (UPDATE execution SET last_seen_at=now()-make_interval(mins => $2) WHERE id=$1 RETURNING host_id)
+					UPDATE host_observation SET last_seen_at=now()-make_interval(mins => $2) WHERE id=(SELECT host_id FROM job)`, job, c.minutes); err != nil {
+					return err
+				}
+				rows, err := q.db().DispLostCandidates(q.ctx(), lostCandidateParams([]string{job}))
+				if err != nil {
+					return err
+				}
+				if len(rows) != c.lost || c.lost == 1 && lostCandidateCause(rows[0]) != "retirement_host_offline" {
+					t.Errorf("a merge whose host is silent for %d minutes: %+v", c.minutes, rows)
+				}
+			}
 			if err := stopPipelineCommand(q, agentCommand{ID: command}, "refused: invented"); err != nil {
 				return err
 			}
