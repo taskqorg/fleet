@@ -9,7 +9,8 @@ type VocabularyData struct {
 		Label, Plural, Meaning, Source string
 		Aliases                        []string
 	}
-	Causes []struct {
+	HistoryKinds map[HistoryKind]struct{ Label, Term string }
+	Causes       []struct {
 		ID, Text string
 		Match    []string
 	}

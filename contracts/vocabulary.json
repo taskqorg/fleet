@@ -23,6 +23,19 @@
     "fold": {"label": "Fold repeats", "aliases": ["Fold", "свернуть повторы"], "meaning": "Combine related entries for display after filtering. Preserve the event count and keep failed external calls separate.", "source": "docs/designs/fleet-history.md"},
     "resetHistory": {"label": "Reset", "aliases": ["сбросить"], "meaning": "Restore the default History view, including time, filters and folding, within the current project focus.", "source": "docs/design-system/pages/history.md"}
   },
+  "historyKinds": {
+    "run": {"term": "run"},
+    "call": {"term": "externalAgent"},
+    "task": {"label": "Tasks"},
+    "question": {"label": "Questions"},
+    "lab": {"label": "Lab"},
+    "settings": {"label": "Settings"},
+    "access": {"label": "Access"},
+    "delivery": {"label": "Delivery"},
+    "release": {"label": "Releases"},
+    "problem": {"label": "Problems"},
+    "conversation": {"term": "conversation"}
+  },
   "causes": [
     {"id": "nothing_delivered", "match": ["nothing_delivered"], "text": "The run ended without delivering work."},
     {"id": "process_closed_no_receipt", "match": ["process_closed_no_receipt"], "text": "The turn completed and the process exited normally, but Fleet did not receive the terminal receipt."},

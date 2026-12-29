@@ -7,7 +7,7 @@ import type { JSX } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  glossary,
+  glossary, historyKinds,
   AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, agentLabel, clock, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life, type Pages,
 } from '../../../packages/ui/src/index.ts';
 import { readAccessLost, type Ops } from '../api.ts';
@@ -481,14 +481,18 @@ export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: s
 }
 
 // The History page's filters, kept in the address so a scope is a link (Lab's History heading opens ?section=lab).
-export const HISTORY_KINDS = [
-  { id: 'all', label: 'All' }, { id: 'run', label: glossary.run.plural }, { id: 'call', label: glossary.externalAgent.plural }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
-  { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
-  { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
-  { id: 'conversation', label: glossary.conversation.plural },
-] as const;
+export type KindTab = 'all' | Entry['kind'];
+export const HISTORY_KINDS: readonly { id: KindTab; label: string }[] = [
+  { id: 'all', label: 'All' },
+  ...Object.keys(historyKinds).map(key => {
+    const id = key as Entry['kind'];
+    const kind = historyKinds[id];
+    if ('label' in kind) return { id, label: kind.label };
+    const term = glossary[kind.term as keyof typeof glossary];
+    return { id, label: 'plural' in term ? term.plural : term.label };
+  }),
+];
 const eventKindLabel = (value: string) => HISTORY_KINDS.find(kind => kind.id === value)?.label;
-export type KindTab = (typeof HISTORY_KINDS)[number]['id'];
 /** The kinds a list asks for: one of them, or all, with or without Problems. */
 export const kindsAsked = (kind: KindTab, hideProblems: boolean): Pick<Req, 'kinds' | 'excludeKinds'> =>
   kind !== 'all' ? { kinds: [kind] } : hideProblems ? { excludeKinds: ['problem'] } : {};
@@ -949,9 +953,8 @@ export function History() {
     const toChoice = (item: Suggestion, qualified: boolean): SearchChoice => {
       const selected = chosenTerm(item);
       const excluded = !!selected?.exclude;
-      const label = item.field === 'kind' ? eventKindLabel(item.value) ?? item.label : item.label;
       return {
-        key: `${item.field}:${item.value}`, label: qualified ? `${fieldLabel(item.field)} · ${label}` : label,
+        key: `${item.field}:${item.value}`, label: qualified ? `${fieldLabel(item.field)} · ${item.label}` : item.label,
         detail: item.field === 'session' && item.lastAt != null ? exact(item.lastAt) : undefined,
         count: item.count, pressed: selected && !excluded || item.field === 'outcome' && item.value === 'failed' && failed(),
         select: () => select(item, selected ? excluded : !!editing()?.exclude),
