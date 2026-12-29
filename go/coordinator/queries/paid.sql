@@ -12,6 +12,9 @@ WITH candidates AS MATERIALIZED (
   (NOT s.has_conn_cost AND s.tokens_input IS NULL AND s.tokens_output IS NULL) AS unreported
  FROM execution_spend s
  WHERE s.started_at >= @since::pg_catalog.timestamptz AND NOT s.has_direct_cost AND (s.stale OR s.cost_unpriced > 0)
+  -- A total of tokens without a model or a split has no true price: nothing can close it.
+  AND NOT (s.kind = 'tool_run' AND s.conn_amount IS NOT NULL AND coalesce(s.conn_unit, '') = 'tokens' AND coalesce(s.model, '') = ''
+   AND s.tokens_input IS NULL AND s.tokens_output IS NULL)
 ),
 rows AS MATERIALIZED (
  SELECT s.kind, s.connection, s.conn_subject, s.model, s.cost_unpriced, e.harness, s.unreported,
