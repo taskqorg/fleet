@@ -63,7 +63,8 @@ func fplanTask(q *Request, id string) (db.Task, error) {
 		return db.Task{}, fail(400, "Expected taskId")
 	}
 	task, err := taskLoad(q, id)
-	if err == nil && (deref(task.ProjectID) == "" || q.hubProject != "" && q.hubProject != deref(task.ProjectID)) {
+	if err == nil && (deref(task.ProjectID) == "" || q.hubProject != "" && q.hubProject != deref(task.ProjectID) ||
+		q.checkProject != "" && q.checkProject != deref(task.ProjectID)) {
 		err = errNotFound
 	}
 	return task, err

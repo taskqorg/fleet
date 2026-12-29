@@ -478,6 +478,10 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		q.checkProject = "another project"
+		if _, err := fplanGet(q, &contract.FplanGetRequest{TaskId: probed}); !errors.Is(err, errNotFound) {
+			t.Errorf("a delivery check of another project reads the plan: %v", err)
+		}
 		return errors.New("rolled back")
 	})
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, run) // frees the slot
