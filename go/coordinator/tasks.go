@@ -330,6 +330,22 @@ func openDependency(q *Request, id string) (bool, error) {
 	return unscoped(q, func() (bool, error) { return q.db().TaskHasOpenDependency(q.ctx(), id) })
 }
 
+// taskMove writes the move under the name of who made it. A run and an outside session name every transaction of their
+// call; the owner's and Fleet's own transactions carry no name (scopeOf), so History would sign their moves by nobody.
+func taskMove(q *Request, set db.TaskSetStateParams) (int64, error) {
+	if named, _ := q.ctx().Value(actorKey{}).(string); named != "" {
+		return q.db().TaskSetState(q.ctx(), set)
+	}
+	if err := q.db().TxSetActor(q.ctx(), actor(q, "fleet")); err != nil {
+		return 0, err
+	}
+	changed, err := q.db().TaskSetState(q.ctx(), set)
+	if err != nil {
+		return 0, err
+	}
+	return changed, q.db().TxSetActor(q.ctx(), "")
+}
+
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	return taskTransitionBy(q, id, trigger, reason, "", "")
 }
@@ -465,6 +481,9 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			set.WaitReason = t.WaitReason
 		}
 	}
+	if trigger == "cancel" {
+		set.HoldReason = strPtr(reason) // History keeps it (fleet_activity)
+	}
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
 		if fromForge {
@@ -473,7 +492,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			return "", err
 		}
 	}
-	changed, err := q.db().TaskSetState(q.ctx(), set)
+	changed, err := taskMove(q, set)
 	if err != nil {
 		return "", err
 	}
@@ -589,43 +608,18 @@ func pauseWhy(t db.Task) string {
 	return firstString(deref(t.HoldReason), "no reason given")
 }
 
+// taskHolder: the holder's login, which rights compare, and its signature, which the row keeps to be shown.
 func taskHolder(q *Request) (*string, *string, error) {
-	if eid := strings.TrimPrefix(q.agent, "execution:"); eid != "" {
-		// The holder's own run and bot, whatever the request person may see (as createTask reads its session).
-		name, err := unscoped(q, func() (string, error) {
-			name := "agent"
-			e, err := q.db().ExecutionByID(q.ctx(), eid)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return name, nil
-			}
-			if err != nil {
-				return "", err
-			}
-			if deref(e.ProfileID) != "" {
-				name = *e.ProfileID
-			} else if deref(e.Harness) != "" {
-				name = *e.Harness
-			}
-			if deref(e.BotID) != "" {
-				b, err := q.db().BotGet(q.ctx(), *e.BotID)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return "", err
-				}
-				if err == nil && b.Name != "" {
-					name = b.Name
-				}
-			}
-			return name, nil
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return strPtr(q.agent), &name, nil
+	by := actor(q, "")
+	if by == "" {
+		return nil, nil, nil
 	}
-	if q.person != nil {
-		return strPtr(q.person.Email), strPtr(personName(q.person)), nil
+	// The holder's own run and bot, whatever the request person may see (as createTask reads its session).
+	s, err := unscoped(q, func() (*contract.Signature, error) { return signedAs(q, actingNow(q, ""), 0) })
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil, nil, nil
+	return &by, &s.Text, nil
 }
 
 // taskAllowsWork holds the task row against a concurrent cancellation until
@@ -672,13 +666,19 @@ func taskStateAllowsWork(state db.TaskState, err error) error {
 
 var errProblemTaskIdle = fail(409, "No open Problem is linked to this task")
 
-func cancelTask(q *Request, id string) error {
-	return cancelTaskExpected(q, id, nil)
+func cancelTask(q *Request, id, reason string) error {
+	return cancelTaskExpected(q, id, reason, nil)
 }
 
 var errChangedStopScope = fail(409, "The task or its active runs changed. Refresh before stopping work.")
 
-func cancelTaskExpected(q *Request, id string, expectedPausedRuns *int64) error {
+func cancelTaskExpected(q *Request, id, reason string, expectedPausedRuns *int64) error {
+	if reason = strings.TrimSpace(reason); reason == holdReasonFplan {
+		return fail(400, "fplan is a hold: use task_hold")
+	}
+	if err := taskTextLimit("holdReason", reason); err != nil {
+		return err
+	}
 	// Dispatch uses the same fence before claims and promotions. Admitted turns
 	// hold the task row until they commit, so the sweep includes them.
 	if err := acquireTxLock(q, DISPATCH); err != nil {
@@ -700,7 +700,7 @@ func cancelTaskExpected(q *Request, id string, expectedPausedRuns *int64) error 
 			return errChangedStopScope
 		}
 	}
-	if _, err := taskTransition(q, id, "cancel", ""); err != nil {
+	if _, err := taskTransition(q, id, "cancel", reason); err != nil {
 		return err
 	}
 	// The scoped transition above checked the operator's authority. The
@@ -2705,15 +2705,15 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			ids = append(ids, r.ID)
 		}
 	}
-	var ofPeople []string
-	askers := make([]*string, 0, len(rs))
+	var ofPeople, subjects []string
+	stored := make([]*string, 0, 2*len(rs))
 	for _, r := range rs {
 		if r.TaskID != nil && strings.Contains(deref(r.AskedBy), "@") {
 			ofPeople = append(ofPeople, *r.TaskID)
 		}
-		askers = append(askers, r.AskedBy)
+		stored, subjects = append(stored, r.AskedBy, r.AnsweredBy), append(subjects, "question:"+r.ID)
 	}
-	acts, err := outsideActs(q, ofPeople, ids, askers...)
+	acts, err := outsideActs(q, ofPeople, subjects, stored...)
 	if err != nil {
 		return nil, err
 	}
@@ -3182,7 +3182,7 @@ func retireProblemTaskID(q *Request, id, reason string) error {
 	if err := refreshProblemTaskBrief(q, code); err != nil {
 		return err
 	}
-	if err := cancelTask(q, id); err != nil {
+	if err := cancelTask(q, id, reason); err != nil {
 		return err
 	}
 	return audit(q, "task:"+id, "cancel_reason", nil, reason, auditExtra{ProjectID: t.ProjectID})
@@ -3581,14 +3581,19 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
-	acts, err := outsideActs(q, []string{id}, nil)
+	stored := []*string{t.CreatedBy, t.AcceptedBy}
+	for i := range d.LiveCheckAttestations {
+		stored = append(stored, &d.LiveCheckAttestations[i].RecordedBy)
+	}
+	acts, err := outsideActs(q, []string{id}, nil, stored...)
 	if err != nil {
 		return none, err
 	}
-	d.CreatedBy = personOr(d.CreatedBy, acts, "task:"+id+" created")
-	if d.AcceptedBy, err = accepterOf(q, id, t.AcceptedBy, acts); err != nil {
-		return none, err
+	for i := range d.LiveCheckAttestations {
+		a := &d.LiveCheckAttestations[i]
+		a.RecordedBy = *personOr(&a.RecordedBy, acts, "")
 	}
+	d.CreatedBy, d.AcceptedBy = personOr(t.CreatedBy, acts, "task:"+id+" created"), personOr(t.AcceptedBy, acts, "task:"+id+" completed")
 	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) { // a record that holds the login
 		if deref(e.AutomaticBy) == e.Actor {
 			e.AutomaticBy = d.AcceptedBy
@@ -4030,7 +4035,7 @@ func init() {
 				return none, fail(400, "Unknown task action")
 			}
 			if trig == "cancel" {
-				if err := cancelTaskExpected(q, id, r.ExpectedPausedRuns); err != nil {
+				if err := cancelTaskExpected(q, id, deref(r.Reason), r.ExpectedPausedRuns); err != nil {
 					return none, err
 				}
 			} else if _, err := taskTransition(q, id, trig, deref(r.HoldReason)); err != nil {
@@ -4053,7 +4058,7 @@ func init() {
 				return none, err
 			}
 		}
-		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.Reason != nil {
+		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.Reason != nil && deref(r.Action) != "cancel" {
 			if err := resolveTaskDependency(q, t, deref(r.WaiveDependencyId), deref(r.ReplaceDependencyId), deref(r.Reason)); err != nil {
 				return none, err
 			}
@@ -4192,7 +4197,7 @@ func init() {
 				}
 			}
 			if x.trig == "cancel" {
-				if err := cancelTask(q, r.TaskId); err != nil {
+				if err := cancelTask(q, r.TaskId, deref(r.Reason)); err != nil {
 					return contract.TaskDetail{}, err
 				}
 			} else if to, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
@@ -4296,12 +4301,13 @@ func init() {
 			return contract.TaskListReply{}, err
 		}
 		var ofPeople []string
+		var stored []*string
 		for _, t := range rs {
-			if strings.Contains(deref(t.Task.CreatedBy)+deref(t.Task.AcceptedBy), "@") {
+			if stored = append(stored, t.Task.CreatedBy, t.Task.AcceptedBy); strings.Contains(deref(t.Task.CreatedBy)+deref(t.Task.AcceptedBy), "@") {
 				ofPeople = append(ofPeople, t.Task.ID)
 			}
 		}
-		acts, err := outsideActs(q, ofPeople, nil)
+		acts, err := outsideActs(q, ofPeople, nil, stored...)
 		if err != nil {
 			return contract.TaskListReply{}, err
 		}
@@ -4309,9 +4315,7 @@ func init() {
 		for _, t := range rs {
 			item := taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions)
 			item.CreatedBy = personOr(item.CreatedBy, acts, "task:"+item.Id+" created")
-			if item.AcceptedBy, err = accepterOf(q, item.Id, item.AcceptedBy, acts); err != nil {
-				return contract.TaskListReply{}, err
-			}
+			item.AcceptedBy = personOr(item.AcceptedBy, acts, "task:"+item.Id+" completed")
 			tasks = append(tasks, item)
 		}
 		return contract.TaskListReply{Tasks: tasks}, nil

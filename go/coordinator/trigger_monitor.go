@@ -142,6 +142,7 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 		return out, err
 	}
 	coverage := q.app.observedTriggers(now)
+	var setters []*string
 	for _, r := range rows {
 		t := r.Trigger
 		state, evidence, err := observedTrigger(q, r, now, coverage)
@@ -152,7 +153,7 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 			Id: t.ID, Name: t.Name, Target: r.TargetName, When: contract.TriggerWhen(t.WhenKind),
 			State: state, Evidence: evidence, EveryMs: t.EveryMs, DailyTime: optStr(t.DailyTime), DailyZone: optStr(t.DailyZone),
 			LastFireAt: formatTimeOpt(t.LastFireAt), Revision: int64(t.Revision), Enabled: t.Enabled,
-			SetBy: triggerEnableSetter(q, t.EnabledBy, r.TargetName), Usage: usage[t.ID],
+			SetBy: optStr(t.EnabledBy), Usage: usage[t.ID],
 		}
 		if mayWriteProject(q.person) {
 			target, err := triggerTargetOfRow(q, t)
@@ -183,25 +184,13 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 		case "scheduled":
 			row.NextAt = formatTimeOpt(triggerNext(t, now))
 		}
-		out.Rows = append(out.Rows, row)
+		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
+	}
+	if err := signText(q, setters...); err != nil {
+		return out, err
 	}
 	out.WaitingBots, err = pausedBotRequests(q, nil, false)
 	return out, err
-}
-
-func triggerEnableSetter(q *Request, setter, target string) *string {
-	switch {
-	case setter == "":
-		return nil
-	case setter == "fleet":
-		return ptr("Fleet")
-	case strings.HasPrefix(setter, "execution:"):
-		return &target
-	}
-	if person := q.peopleSnapshot().person(setter); person != nil {
-		return ptr(personName(person))
-	}
-	return nil
 }
 
 func triggerUsage(q *Request, period string, now time.Time, triggers []db.TriggerOverviewRow) (map[string]*contract.TriggerUsage, error) {

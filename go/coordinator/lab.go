@@ -696,6 +696,9 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 		return asT[map[string]contract.LabScoreSummary](summarize(cur, trials))
 	}
 	rec, err := expView(exp)
+	if err == nil {
+		err = signText(q, rec.DecidedBy)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -909,6 +912,7 @@ func labExperimentsList(q *Request, limit *int64) (contract.LabExperimentsListRe
 	if err != nil {
 		return out, err
 	}
+	var deciders []*string
 	for _, r := range rs {
 		e, err := expOf(r)
 		if err != nil {
@@ -918,9 +922,9 @@ func labExperimentsList(q *Request, limit *int64) (contract.LabExperimentsListRe
 		if err != nil {
 			return out, err
 		}
-		out.Experiments = append(out.Experiments, v)
+		out.Experiments, deciders = append(out.Experiments, v), append(deciders, v.DecidedBy)
 	}
-	return out, nil
+	return out, signText(q, deciders...)
 }
 
 // exampleRef: <id>@<version>.

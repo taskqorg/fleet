@@ -227,7 +227,7 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 		if err != nil {
 			return out, err
 		}
-		out.SettingsRevision = &contract.BotSettingsRevision{Revision: int64(row.Revision), Provenance: revisionProvenanceOf(row.Provenance),
+		out.SettingsRevision = &contract.BotSettingsRevision{Revision: int64(row.Revision), Provenance: revisionProvenanceOf(q, row.Provenance),
 			Settings: contract.BotSettings{Name: row.Name, Purpose: row.Purpose, ProfileId: row.ProfileID, Instructions: row.Instructions,
 				Soul: row.Soul, Duty: botDutyOf(row.Duty), HomeHost: nonEmptyPtr(row.HomeHost), SpareHost: nonEmptyPtr(row.SpareHost)}}
 	}
@@ -239,7 +239,7 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 		if err != nil {
 			return out, err
 		}
-		out.MemoryRevision = &contract.BotMemoryRevision{Revision: int64(row.Revision), Memory: row.Memory, Provenance: revisionProvenanceOf(row.Provenance)}
+		out.MemoryRevision = &contract.BotMemoryRevision{Revision: int64(row.Revision), Memory: row.Memory, Provenance: revisionProvenanceOf(q, row.Provenance)}
 	}
 	if r.StandingInstructions != nil && *r.StandingInstructions {
 		out.StandingInstructions, err = botStandingInstructions(q, bot.Settings.ProfileId)
@@ -271,16 +271,8 @@ func botStandingInstructions(q *Request, profileID string) (*contract.BotStandin
 	if err != nil || profile.Id != profileID {
 		return nil, nil
 	}
-	actor := head.revisionView(q).Actor
-	author := ""
-	if actor.Person != nil && actor.Person.Name != "" {
-		author = actor.Person.Name
-	} else if actor.Kind == contract.ActorKindSystem {
-		author = "Fleet"
-	} else if actor.Kind == contract.ActorKindAgent {
-		author = "Fleet agent"
-	}
-	return &contract.BotStandingInstructions{Text: profile.Instructions, Revision: head.Revision, Author: nonEmptyPtr(author)}, nil
+	author := head.savedBy()
+	return &contract.BotStandingInstructions{Text: profile.Instructions, Revision: head.Revision, Author: author}, signText(q, author)
 }
 
 func pausedBotRequests(q *Request, botID *string, resuming bool) ([]contract.PausedBotRequests, error) {
@@ -341,15 +333,26 @@ func revisionProvenance(q *Request) ([]byte, error) {
 		p.Actor = "agent"
 	} else if personRequests(q) {
 		p.Actor = "human"
-		p.AuthorName = nonEmptyPtr(q.person.Name)
 	}
-	return jsonBytes(p), nil
+	p.AuthorName = ptr(actingNow(q, "fleet"))
+	err := signText(q, p.AuthorName)
+	return jsonBytes(p), err
 }
 
-func revisionProvenanceOf(raw []byte) *contract.RevisionProvenance {
+// revisionProvenanceOf: a revision from before the name was stored for every author is named by its run or its actor.
+func revisionProvenanceOf(q *Request, raw []byte) *contract.RevisionProvenance {
 	var p *contract.RevisionProvenance
 	if json.Unmarshal(raw, &p) != nil || p == nil || p.Actor == "" {
 		return nil
+	}
+	if p.AuthorName == nil {
+		by := p.Actor
+		if p.ExecutionId != nil {
+			by = "execution:" + *p.ExecutionId
+		}
+		if signText(q, &by) == nil {
+			p.AuthorName = &by
+		}
 	}
 	return p
 }

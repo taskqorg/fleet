@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -547,20 +548,35 @@ func spanScope(p *Person, params map[string]string) string {
 
 const exclusiveDiskProjectAttribute = "fleet.disk.project_scope"
 
-// A project or Hub reader can see decisions only on bound spans. Keep the
-// rule in SQL so unbound decisions never contribute to project aggregates.
-func (q *Request) spanDecisionScope() string {
-	if q.hubSpanProjects == nil && fullAccess(q.person) {
-		return "1"
+// decisionOnlyBound: this attribute is a service decision, and a project or Hub reader can see it only on a span with a
+// project. The span itself stays visible to whoever may read it: every request's root span carries a decision.
+func (q *Request) decisionOnlyBound(key string) bool {
+	return strings.HasPrefix(key, obs.DecisionPrefix) && (q.hubSpanProjects != nil || !fullAccess(q.person))
+}
+
+// spanHasAttr: the SQL test that the caller can see the attribute {param} (named key) on a span, so a decision that is
+// withheld never selects a span or adds to an aggregate.
+func (q *Request) spanHasAttr(param, key string) string {
+	has := "mapContains(attrs, {" + param + ":String})"
+	if q.decisionOnlyBound(key) {
+		has += " AND notEmpty(ifNull(project_id, ''))"
 	}
-	return "(notEmpty(ifNull(project_id, '')) OR NOT mapContains(attrs, 'fleet.decision.version'))"
+	return has
+}
+
+// spanOf is the span as the caller can see it.
+func (q *Request) spanOf(x *spanRow) contract.Span {
+	if x.ProjectID == "" {
+		maps.DeleteFunc(x.Attrs, func(key, _ string) bool { return q.decisionOnlyBound(key) })
+	}
+	return x.span()
 }
 
 // spanFilter keeps span queries to the caller's projects and the hub's grant.
 // Only full-system readers can read the legacy disk spans, whose project ID
 // could be the first owner charged for shared bytes.
 func (q *Request) spanFilter(params map[string]string) string {
-	where := "(" + spanScope(q.person, params) + ") AND " + q.spanDecisionScope()
+	where := spanScope(q.person, params)
 	if q.hubSpanProjects != nil {
 		params["hub"] = clickhouseStrings(q.hubSpanProjects)
 		where = "(" + where + ") AND (project_id IS NULL OR project_id IN {hub:Array(String)})"
@@ -1054,7 +1070,7 @@ func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string
 	params["limit"] = strconv.Itoa(limit)
 	var rows []spanRow
 	if err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
-	FROM span WHERE (`+filter+`) AND `+q.spanDecisionScope()+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
+	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
 		return err
 	}
 	for _, x := range rows {
@@ -1062,7 +1078,7 @@ func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string
 			out.Hidden++
 			continue
 		}
-		out.Spans = append(out.Spans, x.span())
+		out.Spans = append(out.Spans, q.spanOf(&x))
 	}
 	return nil
 }
@@ -1265,7 +1281,7 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 			where = append(where, "(attrs[{"+k+":String}] = {"+k+"v:String} OR mapContains(attrs, {"+k+"o:String}))")
 			continue
 		}
-		where = append(where, "mapContains(attrs, {"+k+":String})")
+		where = append(where, q.spanHasAttr(k, a.Key))
 		if a.Value != nil {
 			params[k+"v"] = *a.Value
 			where = append(where, "attrs[{"+k+":String}] = {"+k+"v:String}")
@@ -1375,7 +1391,7 @@ func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.Tel
 		err = spanStore.QueryWith(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, attrs)+` FROM span WHERE `+where+
 			` ORDER BY `+orders[order]+`, trace_id LIMIT {limit:UInt32} OFFSET {offset:UInt32}`, params, telemetryQueryLimits, &rows)
 		for _, x := range rows {
-			s := x.span()
+			s := q.spanOf(&x)
 			for _, k := range []string{"db.calls", "db.ms"} { // made from columns, so the SQL filter does not see them
 				if r.Attributes != nil && !slices.Contains(r.Attributes, k) {
 					delete(s.Attrs, k)
@@ -1528,8 +1544,9 @@ func telemetryGroups(q *Request, out *contract.TelemetryQueryReply, keys []strin
 	for i, key := range keys {
 		n := strconv.Itoa(i)
 		params["a"+n] = key
-		v := "toFloat64OrNull(attrs[{a" + n + ":String}])"
-		columns += ", [toFloat64(countIf(mapContains(attrs, {a" + n + ":String}))), toFloat64(count(" + v + ")), ifNull(sum(" + v + "), 0), " +
+		has := q.spanHasAttr("a"+n, key)
+		v := "toFloat64OrNull(if(" + has + ", attrs[{a" + n + ":String}], ''))"
+		columns += ", [toFloat64(countIf(" + has + ")), toFloat64(count(" + v + ")), ifNull(sum(" + v + "), 0), " +
 			"ifNull(toFloat64(quantileTDigest(0.5)(" + v + ")), 0), ifNull(toFloat64(quantileTDigest(0.95)(" + v + ")), 0), ifNull(max(" + v + "), 0)] AS A" + n
 	}
 	var rows []map[string]json.RawMessage

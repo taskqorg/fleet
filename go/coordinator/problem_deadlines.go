@@ -292,12 +292,13 @@ func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
 	return nil
 }
 
-// problemHold identifies the sender of the hand-up or the actor who took the Problem.
+// problemHold identifies the sender of the hand-up or the actor who took the Problem, with the signature of the act. Who
+// may read the name is decided by the stored login and by whom the act was for; the name decides nothing.
 func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfoRow) *contract.ProblemHold {
 	if p.State != "open" || p.HeldAt == nil {
 		return nil
 	}
-	by := deref(p.HeldBy)
+	by, since := deref(p.HeldBy), *p.HeldAt
 	privileged := problemUnscoped(q)
 	if id, ok := strings.CutPrefix(by, "bot:"); ok {
 		if sender, visible := problemOwnerInfo(q, id, owners); visible {
@@ -305,10 +306,25 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		} else {
 			by = ""
 		}
-	} else if !privileged && by != "fleet" && by != actor(q, "") && !problemHeldFor(q, p) && !problemHubFullReader(q) {
-		by = ""
+	} else if by != "fleet" {
+		act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+problemCode(p.Seq))
+		at := 0.0
+		if err == nil {
+			at = float64(act.At.UnixMilli())
+			if deref(p.HeldNeed) != "" { // held_at is then the time of the hand-up or of a reopening
+				since = act.At
+			}
+		}
+		own := by == actor(q, "") || err == nil && q.person != nil && q.agent == "" && act.Person == q.person.Email
+		if s, err := signedAs(q, firstString(act.Actor, by), at); err != nil || s == nil || by == "" || !privileged && !own && !problemHubFullReader(q) {
+			by = ""
+		} else {
+			by = s.Text
+		}
+	} else {
+		by = "Fleet"
 	}
-	at := p.HeldAt.UTC().Format(time.RFC3339)
+	at := since.UTC().Format(time.RFC3339)
 	action := "Taken"
 	if problemTaken(p) == nil {
 		action = "Handed up"
@@ -324,15 +340,6 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		reason += "."
 	}
 	return &contract.ProblemHold{By: by, Since: at, Reason: reason}
-}
-
-// problemHeldFor: the hold is the act of the caller's own outside agent, by its record. The shown name decides nothing.
-func problemHeldFor(q *Request, p db.Problem) bool {
-	if q.person == nil || q.agent != "" {
-		return false
-	}
-	act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+problemCode(p.Seq))
-	return err == nil && act.Person == q.person.Email
 }
 
 // problemHubFullReader: a Hub read runs with a copy of the person narrowed to one project (scopedPerson). Who may read a

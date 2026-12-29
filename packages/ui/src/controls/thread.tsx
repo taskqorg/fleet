@@ -2,7 +2,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { type IconName, type StateOf, type Harness, actions, harnesses, openStates } from '../registry.ts';
-import { bytes, exact, utcClock, duration, agentLabel, actor, fileLabel } from '../format.ts';
+import { bytes, exact, utcClock, duration, agentLabel, fileLabel } from '../format.ts';
 import type { Block as ThreadBlock, ResourceSummary, ThreadDeliveryStage } from '../../../../contracts/generated/ops.ts';
 import { VirtualList, type VirtualListHandle } from '../virtual-list.tsx';
 import { createWindow, ListEnd } from '../infinite.tsx';
@@ -589,7 +589,7 @@ export function TextRow(p: {
           reveal
           meta={
             p.who === 'operator'
-              ? <span class="who" data-tip={p.by ?? undefined}>{name()}</span>
+              ? <span class="who">{name()}</span>
               : <AgentMark harness={p.mark?.harness} model={p.mark?.model} effort={p.mark?.effort} />
           }
           action={
@@ -749,7 +749,7 @@ export function ReasoningRow(p: {
 }
 /** A question in the thread (DecisionBlock); answered, it collapses to one line with the answer and who gave it. */
 export function QuestionRow(p: {
-  text: string; options: unknown[]; state: string; answer?: string; answeredBy?: string; askedAt?: number | null; answeredAt?: number | null; now: number; onAnswer?: (a: string) => void; onSecret?: (value: string) => Promise<unknown>; technicalAnswer?: boolean;
+  text: string; options: unknown[]; state: string; askedBy?: string; answer?: string; answeredBy?: string; askedAt?: number | null; answeredAt?: number | null; now: number; onAnswer?: (a: string) => void; onSecret?: (value: string) => Promise<unknown>; technicalAnswer?: boolean;
   reworkNote?: string; answerDelivery?: string;
 }) {
   const answered = createMemo(() => p.state === 'answered' && p.answer !== undefined);
@@ -758,19 +758,19 @@ export function QuestionRow(p: {
       <div class="th-question">
         <DecisionBlock
           question={p.text}
-          askedBy="agent"
+          askedBy={p.askedBy || 'agent'}
           addressedTo="you"
           since={p.askedAt ?? p.now}
           now={p.now}
           timeInRow
           technicalAnswer={p.technicalAnswer}
           options={p.options.map((o, i) => ({ label: String(o), kbd: String(i + 1), primary: i === 0 }))}
-          answered={answered() ? { by: actor(p.answeredBy) || 'operator', answer: p.answer!, at: p.answeredAt ?? p.now, delivered: true, reworkNote: p.reworkNote, answerDelivery: p.answerDelivery } : undefined}
+          answered={answered() ? { by: p.answeredBy || 'operator', answer: p.answer!, at: p.answeredAt ?? p.now, delivered: true, reworkNote: p.reworkNote, answerDelivery: p.answerDelivery } : undefined}
           onAnswer={p.onAnswer}
           onSecret={p.onSecret}
         />
       </div>
-      <ThreadService at={answered() ? p.answeredAt : p.askedAt} meta={answered() ? (actor(p.answeredBy) || 'Operator') : undefined} />
+      <ThreadService at={answered() ? p.answeredAt : p.askedAt} meta={answered() ? (p.answeredBy || 'Operator') : undefined} />
     </div>
   );
 }
@@ -1041,6 +1041,7 @@ export function Thread(p: {
             options={Array.isArray(b.options) ? b.options : conn ? ['decline'] : []}
             state={b.state}
             answer={b.answer === undefined || typeof b.answer === 'string' ? b.answer : JSON.stringify(b.answer)}
+            askedBy={b.askedBy}
             answeredBy={b.answeredBy}
             askedAt={b.askedAt}
             answeredAt={b.answeredAt}

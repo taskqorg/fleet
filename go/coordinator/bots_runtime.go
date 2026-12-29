@@ -504,17 +504,6 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		profileChanged = last.Harness != "" && d.Harness != "" && last.Harness != d.Harness
 		accountChanged = last.AccountBinding != effectiveAccount
 	}
-	workspaceSessionChanged := false
-	if liveSession.row.Subject != nil && native != "" {
-		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{
-			SessionID: &liveSession.ID,
-			NativeID:  native,
-		})
-		if err != nil {
-			return err
-		}
-		workspaceSessionChanged = workspaceSession != "" && workspaceSession != liveSession.ID
-	}
 	// The native session of a batch knows nothing of the turns before it: this turn gets them with the history.
 	afterBatch := false
 	if reporter := nativeReporter(liveSession); reporter != "" {
@@ -524,7 +513,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		}
 		afterBatch = batch != nil && batch.FreshContext
 	}
-	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged && !afterBatch {
+	if !projectChanged && !hostChanged && !workspaceChanged && !profileChanged && !accountChanged && !afterBatch {
 		return nil
 	}
 	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
@@ -550,8 +539,6 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		source = "profile change"
 	case accountChanged:
 		source = "account change"
-	case workspaceSessionChanged:
-		source = "conversation workspace change"
 	case workspaceChanged:
 		source = "workspace change"
 	case afterBatch:
@@ -559,7 +546,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	}
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
-	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !afterBatch && !d.NativeStale {
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !profileChanged && !afterBatch && !d.NativeStale {
 		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
@@ -586,10 +573,6 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	}
 	liveSession.NativeSessionID = nil
 	delete(liveSession.rest, "nativeSessionId")
-	if workspaceSessionChanged {
-		liveSession.ForkNativeSessionID = ""
-		delete(liveSession.rest, "forkNativeSessionId")
-	}
 	if projectChanged {
 		delete(liveSession.rest, "nativeSessions")
 	}
@@ -600,7 +583,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 }
 
 // botAccountThread: the native thread the account binding's latest run of this conversation ran a turn on, when that
-// run was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns
+// run was in the dispatch's host, project, harness, workspace and directory, and the turns
 // after it; "" when the account has no such thread. Only a succeeded latest run proves the thread: a failed run
 // records the thread it was asked to resume even when the harness refused it.
 func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
@@ -616,12 +599,6 @@ func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, bind
 	if !x.Succeeded || x.NativeSessionID == "" || x.HostID != host || x.ProjectID != deref(d.ProjectID) || x.Harness != d.Harness || x.WorkspaceKey != deref(d.WorkspaceKey) ||
 		effectiveBotWorkingDir(x.WorkingDirectory, x.WorkspaceProject, x.HostID) != dir {
 		return "", nil, nil
-	}
-	if s.row.Subject != nil { // as the caller checks the session's current thread
-		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{SessionID: &sid, NativeID: x.NativeSessionID})
-		if err != nil || workspaceSession != "" && workspaceSession != sid {
-			return "", nil, err
-		}
 	}
 	since, ok := turnsSince(turns, x.ID, e.ID)
 	if !ok {
@@ -1229,11 +1206,17 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 			linkedByRun[l.ExecutionID] = append(linkedByRun[l.ExecutionID], l.TaskID)
 		}
 	}
+	var senders []*string
 	for _, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		out.Runs = append(out.Runs, botRunRowToContract(row, linkedByRun[row.ID]))
+		run := botRunRowToContract(row, linkedByRun[row.ID])
+		run.SentBy = optStr(senderOf(row.SentBy, row.TraceActor))
+		out.Runs, senders = append(out.Runs, run), append(senders, run.SentBy)
+	}
+	if err := signText(q, senders...); err != nil {
+		return out, err
 	}
 	if out.HasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -1419,12 +1402,13 @@ func botTasksOp(q *Request, r *contract.BotTasksRequest) (contract.BotTasksReply
 		rows = rows[:limit]
 	}
 	var accepted []string
+	var stored []*string
 	for _, row := range rows {
-		if strings.Contains(deref(row.AcceptedBy), "@") {
+		if stored = append(stored, row.AcceptedBy); strings.Contains(deref(row.AcceptedBy), "@") {
 			accepted = append(accepted, row.TaskID)
 		}
 	}
-	acts, err := outsideActs(q, accepted, nil)
+	acts, err := outsideActs(q, accepted, nil, stored...)
 	if err != nil {
 		return out, err
 	}
@@ -1432,9 +1416,7 @@ func botTasksOp(q *Request, r *contract.BotTasksRequest) (contract.BotTasksReply
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		if row.AcceptedBy, err = accepterOf(q, row.TaskID, row.AcceptedBy, acts); err != nil {
-			return out, err
-		}
+		row.AcceptedBy = personOr(row.AcceptedBy, acts, "task:"+row.TaskID+" completed")
 		out.Tasks = append(out.Tasks, botTaskRowToContract(row))
 	}
 	if out.HasMore && len(rows) > 0 {

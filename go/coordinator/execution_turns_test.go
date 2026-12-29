@@ -1281,8 +1281,19 @@ func TestSQLRules(t *testing.T) {
 			must(exec(q, "UPDATE execution SET state='succeeded',problem=NULL,host_id='outcome-host',started_at=now()-interval '1 hour' WHERE id=$1", with))
 			must(exec(q, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
 				VALUES ('release-teardown',$1,$2,'outcome-host','teardown','completed','{"payload":{"releaseWorkspace":true}}')`, with, sid))
-			must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
-				VALUES ('release-teardown',false,$1,$2,1000000,'teardown',now(),'{"data":{"removed":false,"reason":"no-worktree"}}')`, with, sid))
+			for n, c := range []struct {
+				command, detail string
+				gone            bool
+			}{{"other-teardown", "", false}, {"release-teardown", "directory-kept", false}, {"release-teardown", "", true}} {
+				seq := 1000000 + n
+				must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
+					VALUES ($1,false,$2,$3,$4,'teardown',now(),$5)`, fmt.Sprintf("event:%s:%s-%d", with, c.command, seq), with, sid, seq,
+					string(jsonBytes(doc{"data": doc{"removed": false, "reason": "no-worktree", "detail": c.detail}}))))
+				gone, err := q.db().DispWorktreeRemoved(q.ctx(), db.DispWorktreeRemovedParams{SessionID: sid, ReportedBy: with, HostID: "outcome-host"})
+				if must(err); gone != c.gone {
+					t.Errorf("no worktree at %s, detail %q: directory gone %v", c.command, c.detail, gone)
+				}
+			}
 			startNext("start after the session's directory was released", "Fleet context handoff (native_reset)", "whose worktree was removed")
 			return errors.New("rolled back")
 		})
@@ -1895,7 +1906,7 @@ func TestSQLRules(t *testing.T) {
 			got := call("", "bot_get", contract.BotGetRequest{BotId: own, SettingsRevision: ptr(int64(2)), MemoryRevision: ptr(int64(1))}, 200).(contract.BotGetReply)
 			if got.Bot.Settings.Instructions != "Updated guidance" || got.Bot.Memory != "Working notes" ||
 				got.SettingsRevision == nil || got.SettingsRevision.Settings.Instructions != "Operator guidance" ||
-				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" ||
+				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" || strings.Contains(deref(got.SettingsRevision.Provenance.AuthorName), "@") ||
 				got.MemoryRevision == nil || got.MemoryRevision.Provenance == nil ||
 				got.MemoryRevision.Provenance.Actor != "bot:"+own || deref(got.MemoryRevision.Provenance.ExecutionId) != botRun {
 				t.Fatalf("directives, memory or provenance changed unexpectedly: %+v", got)
@@ -1908,7 +1919,7 @@ func TestSQLRules(t *testing.T) {
 			call(otherRun, "trigger_save", update, 403)
 			call(botRun, "trigger_save", update, 200)
 			snapshot := call("", "trigger_revision_get", contract.TriggerRevisionGetRequest{Id: trigger, Revision: 2}, 200).(contract.TriggerRevisionGetReply)
-			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun {
+			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun || deref(p.AuthorName) != "Invented" {
 				t.Fatalf("trigger history lost the revision: %+v", snapshot)
 			}
 			restored := call("", "trigger_save", contract.TriggerSaveRequest{Id: trigger, BaseRevision: 2, RestoreRevision: ptr(int64(1))}, 200).(contract.TriggerSaveReply)
@@ -2316,8 +2327,10 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var checks contract.BotRunsReply
+		// The run that asked for it is its sender, not the login whose rights it has; this one names no run that is known.
+		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"traceActor":"execution:invented"}' WHERE id=$1`, *routine.Run.ExecutionId)
 		e.opInto(t, "bot_runs", doc{"botId": bot, "quiet": true}, headers, &checks)
-		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id {
+		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id || deref(checks.Runs[0].SentBy) != "Agent" {
 			t.Fatalf("quiet history did not include the completed run: %+v", checks.Runs)
 		}
 		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}, "group": "attention", "limit": 1}, headers, &listed)
@@ -2703,6 +2716,36 @@ func TestSQLRules(t *testing.T) {
 			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
 				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
 			}
+			// History keeps who stopped it and why after the task has moved on; the gate is no reason to cancel.
+			end, given := "task_cancel", firstString(jsonPathString(jsonBytes(c.body), "reason"), jsonPathString(jsonBytes(c.body), "holdReason"))
+			if c.op == "task_update" {
+				end = c.op
+			}
+			want := map[string]string{"paused": firstString(given, "no reason given"), "cancelled": firstString(given, "no reason given")}
+			body := doc{"taskId": made["id"], "action": "cancel", "reason": given}
+			if given == "fplan" {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 400 {
+					t.Errorf("a cancel took the gate: %d %v", code, reply)
+				}
+				body["reason"], want["cancelled"] = "", "no reason given"
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 200 {
+				t.Errorf("cancel after %v: %d %v", c.body, code, reply)
+			}
+			var history contract.HistoryViewReply
+			_, entries := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": made["id"], "kinds": []string{"task"}}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(entries), &history); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range history.Entries {
+				if reason, ok := want[entry.Verb]; ok && jsonPathString(jsonBytes(entry.Detail), "reason") == reason && entry.Signature != nil && entry.Signature.Whom != "" &&
+					string(entry.Detail["held"]) == strconv.FormatBool(entry.Verb == "paused" && c.op == "task_hold") {
+					delete(want, entry.Verb)
+				}
+			}
+			if len(want) > 0 {
+				t.Errorf("History after %v lacks %v: %s", c.body, want, jsonBytes(entries))
+			}
 		}
 		architect := Person{Email: "architect@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		withoutGrant := architect
@@ -2800,6 +2843,8 @@ func TestSQLRules(t *testing.T) {
 		retain(installed)
 		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
 		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		nextRelease := installed
+		nextRelease.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.114"}}
 		hour := now.Truncate(time.Hour).Add(2 * time.Hour) // the next full hour can be within the five minutes that skip a look
 		for _, look := range []struct {
 			name string
@@ -2809,8 +2854,9 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"first of the hour", installed, hour, true},
 			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
-			{"rolled back", rolledBack, hour.Add(12 * time.Minute), true},
-			{"installed again", installed, hour.Add(18 * time.Minute), true},
+			{"the hosts run the next release", nextRelease, hour.Add(12 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(18 * time.Minute), true},
+			{"installed again", installed, hour.Add(24 * time.Minute), true},
 			{"the next hour", installed, hour.Add(time.Hour), true},
 		} {
 			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
@@ -3462,7 +3508,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=CASE WHEN held_at IS NULL THEN NULL ELSE 'changed' END WHERE owner_bot_id='paused-bot'")
 		woken("held", false)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
-		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
+		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
 			t.Errorf("held Problems: %v", list)
 		}
@@ -3496,17 +3542,19 @@ func TestSQLRules(t *testing.T) {
 		// The outside agent of a person with full access takes it through the hub, and reads there that it is the holder.
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('taker-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('taker',$1,'Invented agent','taker-client','fixture','')`, testOwnerEmail)
-		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, started: time.Now()}
-		request, name := httptest.NewRequest("POST", "/mcp", nil), "Invented agent for "+testOwnerEmail
+		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, sessionID: "ms_taker.signature", started: time.Now()}
+		request, name := httptest.NewRequest("POST", "/mcp", nil), "Session for "+signatureWord(taker.auth.person.Name, signatureLetters)
 		if _, err := e.app.dispatchHubFleetOp(e.ctx, request, taker, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it"})); err != nil {
 			t.Errorf("take a hand-up: %v", err)
 		}
-		holder("taken from the bot", handed.problem, name+"/changed") // a recorded wake: a held Problem delivers none
+		holder("taken from the bot", handed.problem, testOwnerEmail+"/changed") // a recorded wake: a held Problem delivers none
 		if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
 			t.Errorf("read the holder through the hub: %v", err)
 		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
 			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
 		}
+		// A title the session states later changes no signature of the act.
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,value) VALUES (gen_random_uuid()::text,'invented','agent-session:taker/ms_taker','title','"Later"')`)
 		// Since: the time of the holder's own act. held_at has the hand-up, and after a reopening the reopening.
 		lifecycleSQL(t, e, "UPDATE problem SET held_at=now()-interval '6 days' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '2 days' WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem)
@@ -3552,9 +3600,9 @@ func TestSQLRules(t *testing.T) {
 			reader             *Person
 			text, holder, want string
 		}{
-			{limitedPerson, "A name in another form", limited, "A name in another form"},
+			{limitedPerson, "A name in another form", limited, name},
 			{limitedPerson, "Their agent for " + limited, other, ""},
-			{taker.auth.person, "Their agent for " + limited, other, "Their agent for " + limited},
+			{taker.auth.person, "Their agent for " + limited, other, name},
 		} {
 			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, c.text)
 			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.holder)
@@ -3684,7 +3732,7 @@ func TestSQLRules(t *testing.T) {
 		e.app.publishPeople(people)
 		lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", limited)
 		lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", limited)
-		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, name)
+		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, testOwnerEmail)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.kind='tool_run' AND e.data->>'tool'='problem_update') SELECT 1") // later cases count the calls
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE kind='tool_run' AND data->>'tool'='problem_update'")
 		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+name) || !strings.HasSuffix(reason, ": Restart the invented service") {
@@ -4235,7 +4283,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleTask(t, e, task, sid, run, "running")
 		lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
 		lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload=payload || '{"access":"write","branch":true,"harness":"claude"}' WHERE id=$1`, sid, project)
-		lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,harness='claude' WHERE id=$1", run, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,harness='claude',data=data || '{"agentConfig":{"id":"coding-worker","publishing":true},"dispatch":{"projectId":"ownermerge","access":"write"}}' WHERE id=$1`, run, project)
 		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES('merge-host',now(),jsonb_build_object('capabilities',jsonb_build_array($1::text,$2::text)))`,
 			contract.ForgeCapability(host+"/"+repo), string(contract.CapabilityPublishingMergeAdmissionV1))
 		body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: host, Repo: repo, Kind: "mr", Number: 7, State: "OPEN",
@@ -4277,6 +4325,42 @@ func TestSQLRules(t *testing.T) {
 		answer := func(who func(*Request), id, text string) error {
 			return write(who, func(q *Request) error { _, err := answerQuestion(q, id, text, "invented", nil); return err })
 		}
+		// The writer gets the tool only here, only for this merge, and only as its own run.
+		for _, c := range []struct {
+			autoMerge, access string
+			want              bool
+		}{{"false", "write", true}, {"true", "write", false}, {"false", "read", false}} {
+			_ = write(func(*Request) {}, func(q *Request) error { // rolled back
+				_, err := q.tx.Exec(q.ctx(), `UPDATE definition_revision SET content=jsonb_set(jsonb_set(content::jsonb,'{settings,integration,autoMerge}',$2::text::jsonb),
+					'{settings,environments}','[{"hostId":"merge-host","checkoutPath":"/invented/ownermerge"}]')::text WHERE kind='project' AND id=$1`, project, c.autoMerge)
+				_, err2 := q.tx.Exec(q.ctx(), "UPDATE session SET payload=jsonb_set(payload,'{access}',to_jsonb($2::text)) WHERE id=$1", sid, c.access)
+				x, err3 := executionGetAs[dispatchExecution](q, run)
+				start, err4 := e.app.startCommand(q, &x, "merge-host", nil)
+				var p contract.StartPayload
+				if err := errors.Join(err, err2, err3, err4, lenientDecode(start.Payload, &p)); err != nil {
+					t.Error(err)
+				}
+				got := slices.ContainsFunc(p.FleetOperations, func(raw json.RawMessage) bool { return agentView[agentOperation](raw).Name == "approval_ask" })
+				if got != c.want {
+					t.Errorf("autoMerge %s, access %s: the writer has approval_ask %t", c.autoMerge, c.access, got)
+				}
+				return errors.New("rolled back")
+			})
+		}
+		_ = write(worker, func(q *Request) error {
+			head := strings.Repeat("1", 40)
+			for action, version := range map[contract.ApprovalAction]*string{"money": &head, "live-deploy": nil} {
+				var refused *HTTPError
+				if _, err := approvalAsk(q, &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: action, What: "A change.", Where: "live", Version: version}); !errors.As(err, &refused) || refused.Code != 403 {
+					t.Errorf("a writer asked for %s: %v", action, err)
+				}
+			}
+			bound, err := agentBoundArguments(q, "approval_ask", map[string]json.RawMessage{"executionId": jsonBytes("another")}, run)
+			if own, _ := jsonText(bound["executionId"]); err != nil || own != run {
+				t.Errorf("a writer asks as %q, %v", own, err)
+			}
+			return errors.New("rolled back")
+		})
 		owner := func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }
 		merges := func(want int) (last contract.PublishingCommandPayload) {
 			t.Helper()
@@ -4363,7 +4447,7 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("asked again after Not now: %+v, %v", same, err)
 		}
 		var old string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", *card.QuestionId).Scan(&old); err != nil || old != "withdrawn" {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,addressed_to) FROM question WHERE id=$1", *card.QuestionId).Scan(&old); err != nil || old != "withdrawn "+testOwnerEmail {
 			t.Errorf("the card of the old commit is %s, %v", old, err)
 		}
 		merges(0)
@@ -7497,7 +7581,7 @@ func TestSQLRules(t *testing.T) {
 		settle()
 		beforeDone = func(string) {}
 		check("a task linked just before State Done", 2, false, 1, clean)
-		write(func(q *Request) error { return cancelTask(q, "late-task") })
+		write(func(q *Request) error { return cancelTask(q, "late-task", "") })
 		reconcile()
 		check("the last open task cancelled", 2, false, 1, clean)
 
@@ -7587,7 +7671,7 @@ func TestSQLRules(t *testing.T) {
 		if open, _, _ := problems(); open != 1 {
 			t.Errorf("%d open Problems, want one for the issue closed after its link", open)
 		}
-		write(func(q *Request) error { return cancelTask(q, ended) })
+		write(func(q *Request) error { return cancelTask(q, ended, "") })
 		reconcile()
 		if open, _, _ := problems(); open != 0 {
 			t.Error("the Problem stays open after its task ended")
@@ -7826,6 +7910,24 @@ func TestSQLRules(t *testing.T) {
 		ask(doc{"youtrackProjects": []string{"AAA"}}, nil, 400)
 		grant := ask(doc{"youtrackProjects": []string{"bbb", "AAA"}}, owner, 200)
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed", session: outsideSessionPrefix + "listed/1"}
+		// A request of an outside session names that session on the grant and on its card, not the person it works for.
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('asks-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('asks',$1,'Invented agent','asks-client','fixture','')`, testOwnerEmail)
+		session := &hubFleetCall{auth: &hubAuthContext{person: auth.person, connID: "asks"}, sessionID: "ms_asks.signature", started: time.Now()}
+		if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), session, "access_grant_ask", jsonBytes(doc{"projectId": project, "requestId": newID(), "kind": "youtrack", "level": "read",
+			"scope": doc{"youtrackProjects": []string{"CCC"}}, "people": owner, "reason": "Invented"})); err != nil {
+			t.Error(err)
+		} else {
+			card := jsonPathString(jsonBytes(out.result), "questionId")
+			for op, body := range map[string]doc{"access_grants": {"projectId": project}, "questions_list": {"questionId": card}, "entity_card": {"kind": "question", "id": card}} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"Session for `+signatureWord(auth.person.Name, signatureLetters)+`"`) {
+					t.Errorf("the request of an outside session in %s: %s", op, jsonBytes(reply))
+				}
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": card, "answer": approvalNo}, e.ownerHeaders()); code != 200 {
+				t.Error(code, reply)
+			}
+		}
 		call := func(tool string, args doc) (string, error) {
 			args["projectId"] = project
 			site, hub := browserOrigin, e.app.agentHubOrigin // the record opens on the site: the Hub's address has no pages
@@ -8265,6 +8367,18 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
 				}
 			}
+			// A message that a run wrote is that run's, though the row keeps the person whose rights it has.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('signed-talk',$1,$2)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `UPDATE execution SET session_id='signed-talk', data='{"traceActor":"execution:signed-1"}' WHERE id='signed-2'`)
+			lifecycleSQL(t, e, "INSERT INTO message(id,session_id,execution_id,project_id,text,sent_by,payload) VALUES ('signed-message','signed-talk','signed-2',$1,'Invented','"+testOwnerEmail+"','{}')", project)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
+				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
+			}
+			// A bot renamed after the run started changes no signature of that run.
+			lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='signed-1'")
+			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty,created_at)
+				VALUES ('signed-bot',2,'Renamed','','pm','','','','',false,'{}',now()+interval '1 minute')`)
+			lifecycleSQL(t, e, "UPDATE bot SET revision=2 WHERE id='signed-bot'")
 			if _, card := e.callJSON(t, "POST", "/api/ops/entity_card", doc{"kind": "execution", "id": "signed-1"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(card)), `"text":"Cx `+code+` for InvPM"`) {
 				t.Errorf("a run's own record: %s", jsonBytes(card))
 			}
@@ -8586,8 +8700,12 @@ func TestSQLRules(t *testing.T) {
 			t.Helper()
 			for _, h := range hours {
 				usage = fmt.Sprintf(`{"at":%d,"keys":[{"key":"usedkey",%s},{"key":"leftkey",%s,"cycle":%s}]}`, day.Add(time.Duration(h)*time.Hour).UnixMilli(), used, left, cycle)
-				if err := connReconcile(e.ctx, e.app); (err != nil) != strings.Contains(used, "unknown") {
-					t.Fatalf("%s: %v", what, err)
+				failure := "<nil>"
+				if strings.Contains(used, "HTTP 401") {
+					failure = "usage unavailable: used: usage HTTP 401"
+				}
+				if err := connReconcile(e.ctx, e.app); fmt.Sprint(err) != failure {
+					t.Fatalf("%s: %v, want %s", what, err, failure)
 				}
 			}
 			var got string
@@ -8609,6 +8727,7 @@ func TestSQLRules(t *testing.T) {
 		const outside = "3 credits used outside Fleet or not counted (provider 4, Fleet 1,|7 credits used outside Fleet, expired or not counted (provider 7, Fleet 0,"
 		readings("use outside Fleet", `"usage":19`, `"usage":73`, "1", outside, 49, 50)
 		readings("a silent provider", `"unknown":"usage HTTP 500"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
+		readings("a refused key", `"unknown":"usage HTTP 401"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
 		readings("a reset and added money", `"usage":2`, `"usage":180`, "1", outside, 52, 53)
 		spendAt(54, "used", "web_extract", "", 1)
 		spendAt(54, "left", "image_to_3d", "", 20)
@@ -9114,7 +9233,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		if err := q.db().ProblemQuietWake(q.ctx(), []string{read.Problem.Id}); err != nil {
 			return err
 		}
-		return cancelTask(q, cancelled)
+		return cancelTask(q, cancelled, "")
 	})
 	wake("blocker:"+cancelled, completion.Add(-time.Minute))
 	wake("task:"+task, completion.Add(-time.Minute))
