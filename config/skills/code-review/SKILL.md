@@ -83,7 +83,7 @@ A departure from them blocks only under [Findings and verdict](#findings-and-ver
 Only the independent reviewer's stored artifact sets the `code-review` check through `project-publishing` `record_code_review`.
 
 1. **Check your own change once, before the first push**
-   - Fetch the base when Git network access is available (`git fetch origin <base>`). Verify clean status, exact head, merge base, `git diff --check origin/<base>...HEAD` and the commit list.
+   - Fetch the base when Git network access is available (`git fetch origin <base>`, or `project-forge` `delivery` with action `fetch` and the branch when Git has no login). Verify clean status, exact head, merge base, `git diff --check origin/<base>...HEAD` and the commit list.
    - Read the whole diff and the relevant callers and contracts as a reviewer would, and fix what would block. Do not widen the scope.
    - Try each new condition on real stored records, and a change whose harm cannot be undone on a copy. What you cannot produce is "not proven live": say so in the pull request, with the other known gaps.
    - A saved self-check is optional. Keep the file in a gitignored path (for example `output/code-review-<shortsha>.md`) and store it with `artifact_save`; it does not set the check.
