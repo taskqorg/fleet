@@ -8625,6 +8625,21 @@ func TestSQLRules(t *testing.T) {
 				updates.Entries[1].Title != "Update to 1.2" || jsonPathString(jsonBytes(updates.Entries[1].Detail), "reason") != "No space" {
 				t.Errorf("the updates of a host that did not succeed, in History: %v %s", err, jsonBytes(updated))
 			}
+			// A merge outside Fleet names its author, and the agent only when the request's own text does.
+			write(func(q *Request) (err error) {
+				for n, body := range []string{"By hand, about claude", "Words\n\nGenerated with [Claude Code](https://invented.example)\n"} {
+					p := dhPull{ghPull: ghPull{Number: int64(n + 1), Title: "Invented change", Body: body}}
+					p.User.Login = "dev"
+					err = errors.Join(err, outsideMerge(q, project, "invented/repo", p))
+				}
+				return err
+			})
+			var merges contract.HistoryViewReply
+			_, merged := e.callJSON(t, "POST", "/api/ops/history_view", doc{"actor": "github:dev", "kinds": []string{"delivery"}}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(merged), &merges); err != nil || len(merges.Entries) != 2 || deref(merges.Entries[0].Actor) != "Cl Session for dev" || deref(merges.Entries[1].Actor) != "dev" ||
+				merges.Entries[0].Verb+" "+merges.Entries[0].Title != "merged Invented change · invented/repo#2" {
+				t.Errorf("merges outside Fleet in History: %v %s", err, jsonBytes(merged))
+			}
 			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
 			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
 		}()

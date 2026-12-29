@@ -338,6 +338,12 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			s = signatureOf("", "unnamed", "") // the act keeps no host
 		} else if actor == "lab:gate" || actor == "youtrack" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
+		} else if login, ok := strings.CutPrefix(actor, "github:"); ok { // the author of a merge outside Fleet: no session is known
+			var agent string
+			_ = json.Unmarshal(e.Detail["harness"], &agent)
+			if s = signatureOf("", "", whomOf(q, login, "unnamed")); agent != "" {
+				s = signatureOf(agent, "Session", s.Whom)
+			}
 		} else if strings.Contains(actor, "@") {
 			s = signatureOf("", "", whomOf(q, actor, ""))
 		} else if actor != "" {
