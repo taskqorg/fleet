@@ -69,6 +69,54 @@ func deliveryUnavailableCheck(q *Request, latest *agentExecution, key string, at
 	return nil, err
 }
 
+// returnFailedDeliveryCheck gives a check that ran and failed back to the conversation that published the delivered change,
+// once per failed run. Only when that conversation is archived or lost its access does a new one with the same role take over.
+func returnFailedDeliveryCheck(q *Request, t db.Task, e *agentExecution, pr deliveryMergedPR, requirement, key string) (*agentExecution, error) {
+	s, err := responsibleSession(q, t, pr)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, fail(409, "No conversation of this task published the delivered change.")
+	}
+	runs, err := agentExecutions(q, s.ID)
+	if err != nil {
+		return nil, err
+	}
+	last := &runs[len(runs)-1] // at least the run that published
+	input := fmt.Sprintf("The delivery check of task %s ran and failed: %s\n\nYou are responsible for this task until its result is proven. Delivery %s is installed as release %s. Required check: %s. Find the cause and repair it. Publish a code repair through the managed route; Fleet then checks the new delivery. If nothing needs publishing, repair it, perform the check again and report worker_done outcome succeeded with liveCheck %q and what you observed. If you cannot repair it, report outcome failed with the cause and the next step.",
+		firstString(deref(t.Code), t.Title), clipRunes(deref(e.Report.Summary), deliveryReportShown), pr.URL, pr.Release, requirement, key)
+	requestID := "repair-delivery:" + e.ID
+	authorized, err := taskSessionAuthorized(q, s)
+	if err != nil {
+		return nil, err
+	}
+	if authorized || !last.terminal() || last.unconfirmed() { // an unproven end refuses, so that two writers never run
+		return admitTaskContinuation(q, t, last, requestID, input, fleetFor(q, fleetRecovery))
+	}
+	return admitFreshDeliveryCheck(q, t, last, requestID, "You take this task over from a conversation that cannot continue. "+input,
+		func(next *agentSession) { next.Access, next.Branch = s.Access, s.Branch })
+}
+
+// responsibleSession: the conversation that published the delivered change, nil when no run of the task did.
+func responsibleSession(q *Request, t db.Task, pr deliveryMergedPR) (*agentSession, error) {
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: urlHost(pr.URL),
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	run, err := executionMaybe(q, publisher.ExecutionID)
+	if err != nil || run == nil {
+		return nil, err
+	}
+	return sessionMaybe(q, run.SessionID)
+}
+
 // deliveryBlockedCheck: the last report of this check when it says that the check could not run. A later turn that did not
 // report the check changes nothing; a failed check does, and an earlier failure does not hide the blocked one.
 func deliveryBlockedCheck(q *Request, t db.Task, latest *agentExecution, key string, attempts []db.TaskDeliveryVerification) (*agentExecution, error) {
@@ -85,7 +133,7 @@ func deliveryBlockedCheck(q *Request, t db.Task, latest *agentExecution, key str
 	}
 	if len(attempts) > 0 {
 		last, err := executionMaybe(q, attempts[len(attempts)-1].ExecutionID)
-		if err != nil || last != nil && last.CreatedAt > gap.CreatedAt {
+		if err != nil || last != nil && last.CreatedAt > gap.CreatedAt && (last.Report != nil || !last.terminal()) {
 			return nil, err
 		}
 	}
@@ -332,7 +380,8 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	if breaker.ResumedBy != nil {
 		return stop("The same prerequisite already received one corrected verification turn.", time.Time{})
 	}
-	repaired, hosts, err := deliveryCheckRepair(q, t, deref(breaker.RepairTaskID), time.UnixMilli(gap.Report.At))
+	began, _ := jsonNumber(gap.StartedAt) // a repair that ended while this check ran counts
+	repaired, hosts, err := deliveryCheckRepair(q, t, deref(breaker.RepairTaskID), time.UnixMilli(int64(began)))
 	if err != nil {
 		return "", time.Time{}, err
 	}

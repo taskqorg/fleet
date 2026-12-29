@@ -3156,11 +3156,26 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if problemErr != nil && !errors.Is(problemErr, pgx.ErrNoRows) {
 		return nil, problemErr
 	}
+	// After installation the conversation that published the change keeps the task until the result is proven.
+	responsible := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
+		if proofErr != nil {
+			return action, nil
+		}
+		pr, err := scopedRetainedDelivery(q, proof)
+		if err != nil || !taskDeliveryInstalled(pr) {
+			return action, err
+		}
+		s, err := responsibleSession(q, t, pr)
+		if err == nil && s != nil {
+			action.Owner = "session:" + s.ID
+		}
+		return action, err
+	}
 	if stallErr == nil && (problemErr != nil || stall.Seq > problem.Seq) {
-		return problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data), nil
+		return responsible(problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data))
 	}
 	if problemErr == nil {
-		return problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data), nil
+		return responsible(problemAction(problem.Seq, problem.OwnerBotID, problem.Text, problem.Data))
 	}
 	wake, wakeErr := q.db().TaskWakeForAction(q.ctx(), &t.ID)
 	if wakeErr != nil && !errors.Is(wakeErr, pgx.ErrNoRows) {
