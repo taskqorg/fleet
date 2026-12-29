@@ -151,6 +151,12 @@ try {
       await checks(other, false).waitFor();
       assert.equal(await other.getByText('fixture-').count(), 0, `${person} sees no work of a project without a grant`);
     }
+    // A run that dispatch moved to another host says so on its own line, at the default transcript depth.
+    seed.sql(`INSERT INTO execution(id,kind,state,project_id,session_id,host_id,harness,started_at,ended_at,data) VALUES('fixture-moved-run','agent_run','succeeded','fleet',${lit(session)},'pds18','claude',now(),now(),'{}');
+      INSERT INTO route_decision(execution_id,project_id,candidates,winner) VALUES('fixture-moved-run','fleet','[]',
+        '{"host":"pds18","move":{"fromHost":"windows","cause":"host:windows:offline","reason":"windows is offline\\nsecond line"}}')`);
+    await page.goto(url);
+    await page.getByText('Moved from windows to pds18: windows is offline', { exact: true }).waitFor();
     console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text and saved choices passed');
   } finally {
     await browser.close();

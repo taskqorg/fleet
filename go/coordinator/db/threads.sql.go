@@ -311,6 +311,39 @@ func (q *Queries) ThreadMembersOfTask(ctx context.Context, taskID string) ([]Thr
 	return items, nil
 }
 
+const threadMoves = `-- name: ThreadMoves :many
+SELECT d.execution_id, ('Moved from ' || (d.winner#>>'{move,fromHost}') || ' to ' || (d.winner->>'host') || ': ' || left(split_part(d.winner#>>'{move,reason}', E'\n', 1), 240))::text AS note
+FROM (SELECT DISTINCT ON (r.execution_id) r.execution_id, r.winner FROM route_decision r
+  WHERE r.execution_id = ANY($1::text[]) AND r.winner IS NOT NULL ORDER BY r.execution_id, r.at DESC) d
+WHERE d.winner#>>'{move,fromHost}' <> d.winner->>'host'
+`
+
+type ThreadMovesRow struct {
+	ExecutionID string
+	Note        string
+}
+
+// The host change each of these runs started with, as dispatch stored it on the chosen route (placementMove).
+func (q *Queries) ThreadMoves(ctx context.Context, ids []string) ([]ThreadMovesRow, error) {
+	rows, err := q.db.Query(ctx, threadMoves, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ThreadMovesRow
+	for rows.Next() {
+		var i ThreadMovesRow
+		if err := rows.Scan(&i.ExecutionID, &i.Note); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const threadOpenStreams = `-- name: ThreadOpenStreams :many
 SELECT execution_id::text AS execution_id, (payload->'data'->'fleetNormalized'->'deltaOf')::jsonb AS delta_of FROM event
 WHERE delta AND execution_id = ANY ($1::text[]) AND payload->'data'->'fleetNormalized'->>'opens'='true'

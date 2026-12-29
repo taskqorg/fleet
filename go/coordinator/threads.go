@@ -260,6 +260,7 @@ func boundary(e member) threadBlock {
 	return blockOf(b)
 }
 
+// attachBoundaryResources adds what a run's line shows from other tables: its usage and its host change.
 func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	ids, seen := []string{}, map[string]bool{}
 	for _, b := range bs {
@@ -277,10 +278,21 @@ func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	if err != nil {
 		return err
 	}
+	moves, err := q.db().ThreadMoves(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	moved := map[string]string{}
+	for _, m := range moves {
+		moved[m.ExecutionID] = m.Note
+	}
 	for _, b := range bs {
 		if b.text("kind") == "boundary" {
 			if res, ok := resMap[b.text("executionId")]; ok {
 				b["resources"] = jsonBytes(res)
+			}
+			if note := moved[b.text("executionId")]; note != "" {
+				b["moveNote"] = jsonBytes(note)
 			}
 		}
 	}
