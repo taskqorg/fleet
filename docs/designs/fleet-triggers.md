@@ -117,7 +117,14 @@ Built so far:
 
 - Fleet's own daily jobs as rows for a person with full access: the daily summary, the price refresh and the paid use check. The last run comes from what the job itself stored, never from the pass clock, which a release resets: the daily summary has its sent message; the price refresh and the paid use check store nothing that shows they ran, so their state reads `unknown` until they become entries.
 
-Not built: rows for host timers and scheduled workflows; a trigger that fires once at a time; the action that creates a task; the page.
+`schedule_outside` reads the entries that run outside Fleet, from where they run, when the page is opened or an agent asks. Nothing polls it, and `schedule_view` stays on the database, so the page shows the rest at once. Each source has 8 seconds; a source that does not answer gives one row "could not be read" with the time.
+
+- GitHub: the workflows of Fleet's repository that GitHub starts by time (`pins.yml`, `release.yml`, `vuln.yml`), with the last finished scheduled run of today or yesterday, by the coordinator's keyed read. For a reader of project `fleet`.
+- Servers: the timers of every server that has a server connection, by the fixed read command of `server_timers` through the gateway. For a person with full access only; another reader gets `note`. The read pass is issued for that person (`readTokenForPerson`), so the record of the call names the person. No other server command is reachable from the page.
+
+The outside-agent hub does not offer `schedule_outside` (its summary reads are short ones); an outside agent reads timers with `server_timers` and workflow runs with the GitHub connection.
+
+Not built: a trigger that fires once at a time; the action that creates a task; the page.
 
 ## Nightly check
 
@@ -153,6 +160,7 @@ Agents first ([R7](../../fleet.md#principles)); the UI moves later (the session 
 | --- | --- | --- |
 | `trigger_overview` | Empty | Visible triggers with state, schedule, recent evidence, and open Problem code and owner when available |
 | `schedule_view` | `projectId?` | Every entry of the [schedule](#schedule), one row shape, and the count of the coordinator's own passes |
+| `schedule_outside` | `projectId?` | The entries that run [outside Fleet](#schedule): scheduled workflows and server timers, read live. |
 | `trigger_list` | `sessionId` or `botId` | triggers with state, `canManage`, presets |
 | `trigger_save` | `id`, `baseRevision` (0 creates), target, `presetId?`, fields | the saved trigger |
 | `trigger_delete` | `id`, `baseRevision` | `{deleted}` |

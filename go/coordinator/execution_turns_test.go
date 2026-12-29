@@ -4211,6 +4211,11 @@ func TestSQLRules(t *testing.T) {
 			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, `"job:daily-summary"`) != c.sees || strings.Contains(got, "No summary was sent yet.") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
+			// Entries outside Fleet: a source that cannot be read is one row, never nothing; server timers are for full access only.
+			outside, err := e.app.runOp(&Request{app: e.app, r: request.WithContext(e.ctx), person: c.reader}, "schedule_outside", []byte(`{}`), nil)
+			if text := string(jsonBytes(outside)); err != nil || !strings.Contains(text, "GitHub could not be read") || strings.Contains(text, "full access only") != (c.reader == limitedPerson) || strings.Contains(text, `"timer:`) {
+				t.Errorf("schedule_outside for %s: %v %s", c.reader.Email, err, text)
+			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
 				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
