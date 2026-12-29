@@ -646,16 +646,25 @@ SELECT (EXISTS (SELECT 1 FROM checked) AND NOT EXISTS (SELECT 1 FROM intervening
  ARRAY(SELECT id FROM intervening)::text[] AS intervening_ids;
 
 -- name: TaskSessionContinuesPublisher :one
--- The latest primary result is a later turn of the publisher's conversation, with
--- only confirmed successful turns of that conversation between them and no
--- publication of another head since the exact publication.
-WITH ends AS (
+-- The latest primary result is a later turn of the publisher's conversation, or a
+-- check of the key that passed in its own, with only confirmed successful turns of
+-- those between them and no publication of another head since the exact publication.
+WITH passed AS (
+ -- A check that passed in its own conversation, marked with the key it was admitted for, counts as a turn of the publisher's.
+ SELECT x.id FROM task_delivery_verification v
+ JOIN execution x ON x.id=v.execution_id AND x.task_id=v.task_id AND x.project_id=v.project_id
+ JOIN session c ON c.id=x.session_id AND c.task_id=x.task_id AND c.project_id=x.project_id
+ WHERE v.verification_key=sqlc.arg(verification_key)::text AND x.data->'report'->>'liveCheck'=v.verification_key
+  AND c.tombstoned_at IS NULL AND c.payload->'deliveryCheck'->>'key'=v.verification_key
+  AND x.state='succeeded' AND x.observation='confirmed' AND x.data->'report'->>'outcome'='succeeded'
+  AND x.ended_at BETWEEN x.started_at AND v.deadline
+), ends AS (
  SELECT publisher.seq AS publisher_seq,publisher.task_id,publisher.project_id,publisher.session_id,
   publisher.ended_at AS publisher_ended_at,latest.seq AS latest_seq,latest.started_at AS latest_started_at
  FROM execution publisher
  JOIN execution latest ON latest.id=sqlc.arg(latest_id) AND latest.seq>publisher.seq
   AND latest.task_id=publisher.task_id AND latest.project_id=publisher.project_id
-  AND latest.session_id=publisher.session_id AND latest.kind='agent_run'
+  AND (latest.session_id=publisher.session_id OR latest.id IN (SELECT p.id FROM passed p)) AND latest.kind='agent_run'
  JOIN session s ON s.id=publisher.session_id AND s.task_id=publisher.task_id AND s.project_id=publisher.project_id
  WHERE publisher.id=sqlc.arg(publisher_id) AND s.tombstoned_at IS NULL
   AND latest.started_at>=publisher.ended_at
@@ -671,7 +680,7 @@ WITH ends AS (
   )
 ), intervening AS (
  SELECT x.id, (
-  x.kind='agent_run' AND x.session_id=c.session_id AND x.project_id=c.project_id
+  x.kind='agent_run' AND (x.session_id=c.session_id OR x.id IN (SELECT p.id FROM passed p)) AND x.project_id=c.project_id
   AND x.started_at>=c.publisher_ended_at AND x.ended_at BETWEEN x.started_at AND c.latest_started_at
   AND x.state='succeeded' AND x.observation='confirmed'
  ) AS related

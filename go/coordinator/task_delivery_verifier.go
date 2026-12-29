@@ -29,7 +29,7 @@ var (
 type deliveryCheckSession struct {
 	Key    string   `json:"key"`
 	Source string   `json:"source"` // the conversation that reported the gap
-	Reads  []string `json:"reads"`
+	Reads  []string `json:"reads"`  // none: the run only adds the picture of the site
 }
 
 type deliveryVerifier struct {
@@ -236,7 +236,7 @@ func deliveryCheckWriteRefusal(q *Request, executionID, key, summary string) (st
 		return "", err
 	}
 	check := deliveryCheckOf(s.rest)
-	if check == nil {
+	if check == nil || len(check.Reads) == 0 {
 		return "", nil
 	}
 	person, err := resolvePersonLive(q, s.DirectedBy)

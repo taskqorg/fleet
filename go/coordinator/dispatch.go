@@ -4056,7 +4056,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if toolPerson != nil {
 				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
-		} else if check := deliveryCheckOf(liveSession.rest); check != nil {
+		} else if check := deliveryCheckOf(liveSession.rest); check != nil && len(check.Reads) > 0 {
 			// Read again at the start: the role or the director may have lost a right since the admission.
 			reads := check.Reads
 			if hasAgreement { // its start text sends it to the plan, and no gap report names this read
