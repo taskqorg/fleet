@@ -127,8 +127,7 @@ var (
 	frequencyFindings []contract.Finding
 )
 
-// diskBudgetFinding: Fleet's bytes still reach the host's configured budget after a sweep. Idle bytes alone request a sweep
-// (overDiskWatermark) and are no Problem.
+// diskBudgetFinding: Fleet's bytes still reach the host's configured budget after a sweep (overDiskWatermark).
 func diskBudgetFinding(h string, s inventorySummary, budget *int64) (contract.Finding, bool) {
 	if budget == nil || *s.AllocatedBytes < *budget {
 		return contract.Finding{}, false

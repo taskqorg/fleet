@@ -93,6 +93,7 @@ type hubAuthContext struct {
 	clientClaim string
 	runTokenID  string
 	subagent    string // the subagent that the program says it calls for, as stated
+	session     string // the calling session, as its acts store it (hubFleetCall.session)
 	run         string // a Fleet run's own site_call (run_site_call.go): its execution, and no agent connection
 }
 
@@ -779,6 +780,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 type hubToolOutcome struct {
 	decision       obs.Decision
 	callID         string
+	recordID       string // the execution that records the call, when its id left Fleet before the record was written
 	failureClasses *int64
 	sqlState       *string
 	tokenRef       string
@@ -849,17 +851,20 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if class != "unknown" { // a registered name only; the caller chooses the string
 		dispatchSpan.Set("fleet.mcp.tool", tool)
 	}
-	if tool == hubDoctorTool || tool == hubRepairTool {
+	call := &hubFleetCall{auth: auth, sessionID: sessionID, started: started}
+	auth.session = call.session()
+	if tool == "my_access" {
+		callErr = a.stateSession(dispatchCtx, r, call, rawArgs)
+	}
+	a.nameSession(dispatchCtx, r, call, tool == "my_access" && jsonPathString(rawArgs, "sessionTitle") != "")
+	if callErr != nil {
+		// refused before the tool ran
+	} else if tool == hubDoctorTool || tool == hubRepairTool {
 		out, callErr = a.dispatchHubDoctor(dispatchCtx, auth, sessionID, tool, rawArgs)
 	} else if fleet {
-		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
+		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, call, tool, rawArgs)
 	} else {
-		if tool == "my_access" {
-			callErr = a.stateSession(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID}, rawArgs)
-		}
-		if callErr == nil {
-			out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
-		}
+		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
@@ -966,8 +971,10 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 	})
 }
 
+func newHubRecordID() string { return "call:hub:" + randomToken()[:20] }
+
 func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
-	id := "call:hub:" + randomToken()[:20]
+	id := firstString(out.recordID, newHubRecordID())
 	shared := out.callID != "" && (tool == siteCallTool || out.sharedRow)
 	if shared {
 		id = "call:" + out.callID // the gateway's spool line names the same execution (connRecord)

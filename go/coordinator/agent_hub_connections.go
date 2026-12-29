@@ -464,6 +464,7 @@ type hubFileReply struct {
 	Sha256     string `json:"sha256"`
 	URL        string `json:"url"`
 	ValidUntil string `json:"urlValidUntil"`
+	refPart
 	// artifact_get of a site screenshot only.
 	CaptureObservation *captureReadback `json:"captureObservation,omitempty"`
 }
@@ -484,7 +485,9 @@ func (a *App) hubConnectionStored(ctx context.Context, auth *hubAuthContext, out
 		return out, fail(502, "The call succeeded, but Fleet could not store its reply: "+reason+". Do not repeat a call that creates something; check with the provider's read tools.")
 	}
 	out.detail = new(deref(out.detail) + "; artifact: " + id)
-	out.result = a.hubFileLink(ctx, auth, *out.projectID, x)
+	link := a.hubFileLink(ctx, auth, *out.projectID, x)
+	link.refPart = meta.refPart
+	out.result = link
 	return out, nil
 }
 

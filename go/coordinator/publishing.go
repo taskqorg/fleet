@@ -1525,6 +1525,11 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}); err != nil {
 			return err
 		}
+		if action == "request_merge" && strings.HasPrefix(deref(b.Error), contract.PublishingMergeRefused) {
+			if err := releaseMergeAdmission(wq, b, command); err != nil {
+				return err
+			}
+		}
 		if action == "request_merge" && outcome == "completed" {
 			if err := wakeStoppedTaskMerge(wq, rec.ProjectId, b.Repo, b.Number); err != nil {
 				return err

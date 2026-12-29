@@ -233,7 +233,7 @@ func TestWhatARunMayHold(t *testing.T) {
 		const site = "https://site.example"
 		roles := rawObject{"worker": jsonBytes("coding-worker"), "pm": jsonBytes("pm")}
 		parse := func(targets ...doc) (*contract.AgentSiteAccess, error) {
-			return parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": targets}), roles)
+			return parseAgentSiteAccess("cs", jsonBytes(doc{"mode": "web", "targets": targets}), roles)
 		}
 		explicit := target("explicit", "verify_read_only", site, "worker")
 		explicit["explicitSessionOnly"] = true
@@ -301,6 +301,13 @@ func TestWhatARunMayHold(t *testing.T) {
 			if contract.SiteCaptureTarget("fleet", "web", origin) {
 				t.Errorf("capture opted in for %s", origin)
 			}
+		}
+		builtin := jsonBytes(doc{"mode": "web", "screenshots": doc{"targetId": "web", "capture": true, "storage": "task", "read": "full-access"}})
+		if _, err := parseAgentSiteAccess("fleet", builtin, roles); err != nil {
+			t.Errorf("Fleet's own site takes no screenshot setting: %v", err)
+		}
+		if _, err := parseAgentSiteAccess("cs", builtin, roles); err == nil {
+			t.Error("another project set screenshots of a site that it does not declare")
 		}
 		grant := siteAccessGrant{Target: config.Targets[0], Profiles: map[string]string{"worker": "coding-worker"}}
 		if siteGrantMatches(grant, config.Targets[0], roles) {

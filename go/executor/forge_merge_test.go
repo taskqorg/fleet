@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -72,6 +75,69 @@ func TestMergeAdmissionAndAnswer(t *testing.T) {
 		}
 		if !strings.Contains(state, want) || (err == nil) != (state == want) {
 			t.Errorf("answer %s: %s, want %s", body, state, want)
+		}
+	}
+	// The same moment on GitLab, whose list of merge requests names no pipeline: while it runs, auto-merge is set for exactly
+	// this head; once it is green, the merge is immediate; a red one is a refusal, reported as such; a new commit asks nothing.
+	second := replyWaitSecond
+	replyWaitSecond = time.Millisecond
+	t.Cleanup(func() { replyWaitSecond = second })
+	head := strings.Repeat("a", 40)
+	for _, c := range []struct{ name, read, atMerge, head, want, sent string }{
+		{"running", "running", "running", head, "", "merge_when_pipeline_succeeds=true -f sha=" + head},
+		{"green meanwhile", "running", "success", head, "", "merge_when_pipeline_succeeds=true -f sha=" + head},
+		{"green", "success", "success", head, "", "squash=true -f sha=" + head},
+		{"red", "failed", "failed", head, "project-merge-refused: GitLab HTTP 405 (merge state ci_must_pass, pipeline failed)", "squash=true -f sha=" + head},
+		{"new commit", "running", "running", strings.Repeat("b", 40), "head changed", ""},
+	} {
+		dir := t.TempDir()
+		journal := filepath.Join(dir, "journal.sqlite")
+		mr := `"iid":7,"source_branch":"fleet/invented","target_branch":"main","detailed_merge_status":"ci_must_pass","sha":"` + c.head + `"`
+		noErr(t, os.WriteFile(filepath.Join(dir, "glab"), []byte(`#!/bin/sh
+answer() { printf 'HTTP/1.1 %s\r\n\r\n%s' "$1" "$2"; }
+case "$*" in
+  *"/labels?"*) echo '[]' ;;
+  *"/merge_requests?"*) echo '[{`+mr+`,"state":"opened"}]' ;;
+  *"/merge_requests/7") echo '{`+mr+`,"state":"opened","head_pipeline":{"id":1,"status":"`+c.read+`"}}' ;;
+  *"/7/merge "*) echo "$*" >> '`+dir+`/sent'
+    case "`+c.atMerge+` $*" in
+      "success "*) answer '200 OK' '{"iid":7,"state":"merged"}' ;;
+      "running "*merge_when_pipeline_succeeds=true*) answer '200 OK' '{"iid":7,"state":"opened","merge_when_pipeline_succeeds":true}' ;;
+      *) answer '405 Method Not Allowed' '{}'; echo 'glab: 405 Method Not Allowed (HTTP 405)' >&2; exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+`), 0o700))
+		write(t, filepath.Join(dir, "glab-cli", "config.yml"), "hosts: {}\n")
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("FLEET_FORGE_REPOSITORIES", "gitlab.example.test/invented/project")
+		out, err := executePublishingAction(forgeContext{Provider: "gitlab", Host: "gitlab.example.test", Repo: "invented/project",
+			Remote: "https://gitlab.example.test/invented/project.git", Repositories: "gitlab.example.test/invented/project",
+			CredentialHome: dir, Store: dir, GlabStore: filepath.Join(dir, "glab-cli"), Workdir: dir, Branch: "fleet/invented", Base: "main",
+			AutoMerge: true, MergeMethod: "squash", SkipWorktreeHead: true, HostId: "host", CommandId: "command", ProjectId: "invented",
+			Journal: journal, ReportPublishing: true,
+			checkMergePermission: func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+				return contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)}, nil
+			}}, "request_merge", publishingArgs{RequestId: new("same"), ExpectedHeadSha: new(head)})
+		if (err != nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+		if err == nil && out["autoMergeEnabled"] != (c.atMerge == "running") {
+			t.Errorf("%s: answered %s", c.name, enc(out))
+		}
+		sent, _ := os.ReadFile(filepath.Join(dir, "sent"))
+		if !strings.HasSuffix(strings.TrimSpace(string(sent)), c.sent) || (len(sent) == 0) != (c.sent == "") {
+			t.Errorf("%s: sent %q, want %q", c.name, sent, c.sent)
+		}
+		if strings.HasPrefix(c.want, contract.PublishingMergeRefused) {
+			db, err := openJournal(journal)
+			noErr(t, err)
+			var receipt string
+			noErr(t, db.QueryRow("SELECT json_extract(body,'$.error') FROM outbox WHERE json_extract(body,'$.action')='request_merge' AND json_extract(body,'$.headSha')=?", head).Scan(&receipt))
+			db.Close()
+			if !strings.Contains(receipt, c.want) {
+				t.Errorf("%s: the coordinator hears %q", c.name, receipt)
+			}
 		}
 	}
 }

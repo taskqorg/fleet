@@ -1565,6 +1565,11 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 			}
 			mr = mrs[0]
 		}
+		if mr.IID > 0 {
+			// GitLab's list names no head pipeline, and a merge asked for without knowing that it runs is refused.
+			ctx.Number = mr.IID
+			return a.liveStatus(ctx, allowUnpublished)
+		}
 	}
 	if allowUnpublished && (mr.IID <= 0 || mr.State == "" || mr.WebURL == "" || mr.SourceBranch == "" || !validForgeHex40(mr.SHA)) {
 		return pubView{}, nil, errors.New("invalid forge response")
@@ -1745,11 +1750,9 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 			case http.StatusUnauthorized, http.StatusForbidden:
 				base := firstStr(pr.BaseRefName, ctx.Base)
 				return contract.MergePermissionError(reply.StatusCode, base, a.mergePermission(ctx, base))
-			case http.StatusUnprocessableEntity:
-				if queue {
-					return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge queue label update rejected). Inspect exact-head status before retry")
-				}
-				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge action rejected). Inspect exact-head status before retry")
+			case http.StatusMethodNotAllowed, http.StatusConflict, http.StatusUnprocessableEntity:
+				return fmt.Errorf("%s GitLab HTTP %d (merge state %s, pipeline %s). Nothing was merged or set to merge. Wait until status shows the head mergeable, then request the merge again",
+					contract.PublishingMergeRefused, reply.StatusCode, firstStr(pr.MergeStateStatus, "unknown"), firstStr(pr.ChecksState, "unknown"))
 			}
 		}
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
@@ -2626,7 +2629,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			pr.NoQueueAdmitted = declared
 		}
 		if err := adapter.requestMerge(ctx, &pr, method); err != nil {
-			if contract.IsMergePermissionError(err.Error()) {
+			if contract.IsMergeRefusal(err.Error()) {
 				reply := journalPublishingRecord(ctx, ref, adapter, action, pr, reqID, nil, optStr(err.Error()))
 				detail := contract.MergePermissionProblemDetail(err.Error(), str0(reply.ProblemCode))
 				return M{"number": pr.Number, "headSha": pr.HeadRefOid, "branch": pr.HeadRefName, "baseBranch": firstStr(pr.BaseRefName, ctx.Base)}, errors.New(detail)
@@ -3085,7 +3088,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		msg := err.Error()
 		rec.Error = &msg
 		rec.State = "FAILED"
-		if contract.IsMergePermissionError(msg) {
+		if contract.IsMergeRefusal(msg) {
 			rec.Number = typed[forgePRView](res).Number
 			rec.HeadSha, _ = res["headSha"].(string)
 			if branch, _ := res["branch"].(string); branch != "" {

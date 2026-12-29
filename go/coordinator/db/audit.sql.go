@@ -48,8 +48,9 @@ func (q *Queries) AuditActionReceipt(ctx context.Context, arg AuditActionReceipt
 
 const auditAnyMergeAdmission = `-- name: AuditAnyMergeAdmission :one
 SELECT EXISTS(
-  SELECT 1 FROM audit_log WHERE target = ANY($1::text[]) AND project_id = $2::text
-    AND field IN ('merge_admitted', 'merge_refused')
+  SELECT 1 FROM audit_log a WHERE a.target = ANY($1::text[]) AND a.project_id = $2::text AND a.field = 'merge_admitted'
+    AND NOT EXISTS (SELECT 1 FROM audit_log r WHERE r.target = a.target AND r.project_id = a.project_id
+      AND r.field = 'merge_refused' AND r.seq > a.seq)
 )::boolean
 `
 

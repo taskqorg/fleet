@@ -51,7 +51,7 @@ func liveHostHourly(q *Request, args db.LiveHostStartsParams, focused bool, reco
 		}
 	}
 	if fullAccess(q.person) {
-		hourly.Capacity, err = liveHostCapacity(q, host, asOf.UnixMilli(), records, observations)
+		hourly.Capacity, err = liveHostCapacity(q, host, records, observations)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +140,7 @@ func recordHostExtremum(dst **contract.LiveHostExtremum, value *float64, at int6
 	return false
 }
 
-func liveHostCapacity(q *Request, host string, now int64, records []hostRecord, observations []hostObservation) (*contract.LiveHostCapacity, error) {
+func liveHostCapacity(q *Request, host string, records []hostRecord, observations []hostObservation) (*contract.LiveHostCapacity, error) {
 	rows, err := q.db().RunningByHostHarness(q.ctx())
 	if err != nil {
 		return nil, err
@@ -162,7 +162,9 @@ func liveHostCapacity(q *Request, host string, now int64, records []hostRecord, 
 	if j >= 0 {
 		obsLoad = observations[j].Load
 	}
-	slots.SlotLimit = hostSlotLimit(configuredLimit, configured, q.app.effectiveHostLoad(host, obsLoad), now)
+	// Read the clock after the load: a poll that lands during this request is not a reading from the future.
+	load := q.app.effectiveHostLoad(host, obsLoad)
+	slots.SlotLimit = hostSlotLimit(configuredLimit, configured, load, nowMs())
 	if slots.SlotLimit != nil {
 		slots.FreeSlots = ptr(max(0, *slots.SlotLimit-slots.OccupiedSlots))
 	}

@@ -167,6 +167,15 @@ func TestDownloadWriteStaysInFolder(t *testing.T) {
 			t.Fatalf("%s %s: %s", c.root, c.issue, code(l))
 		}
 	}
+	// An older gateway ignores tailBytes and announces no wholeBytes: its whole file is refused before the body is read.
+	old := t.TempDir()
+	if l := GatewayDownload(context.Background(), target(gw.URL, true), "y", "g", []byte(`{"path":"/a","tailBytes":4}`), Download{Root: old}); code(l) != "invalid-response" ||
+		l.Transfer != nil || len(entries(t, old)) != 0 || !strings.Contains(string(l.Output), "tailBytes") {
+		t.Fatalf("tail from an older gateway: %s %s", code(l), l.Output)
+	}
+	if l := GatewayDownload(context.Background(), target(gw.URL, true), "y", "g", []byte(`{"path":"/a","tailBytes":null}`), Download{Root: old}); l.Outcome != CallOutcomeOk {
+		t.Fatalf("no tail asked: %s %s", code(l), l.Output)
+	}
 	if got := entries(t, outside); len(got) != 0 {
 		t.Fatalf("written outside: %v", got)
 	}

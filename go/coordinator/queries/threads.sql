@@ -39,6 +39,15 @@ WHERE s.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
   AND (s.task_id = @task_id::text OR (s.task_id IS NULL AND s.id = ANY(@session_ids::text[])))
 ORDER BY s.created_at DESC NULLS LAST, s.id DESC;
 
+-- name: ThreadMoves :many
+-- The host change each of these runs started with, as dispatch stored it on the chosen route (placementMove).
+-- with_reason is false for a reader with a project scope: the reason can name accounts and paths of others (viewerWait).
+SELECT d.execution_id, ('Moved from ' || (d.winner#>>'{move,fromHost}') || ' to ' || (d.winner->>'host')
+  || CASE WHEN @with_reason::boolean THEN ': ' || left(split_part(d.winner#>>'{move,reason}', E'\n', 1), 240) ELSE '' END)::text AS note
+FROM (SELECT DISTINCT ON (r.execution_id) r.execution_id, r.winner FROM route_decision r
+  WHERE r.execution_id = ANY(@ids::text[]) AND r.winner IS NOT NULL ORDER BY r.execution_id, r.at DESC) d
+WHERE d.winner#>>'{move,fromHost}' <> d.winner->>'host';
+
 -- name: ThreadSessionExists :one
 SELECT EXISTS (SELECT 1 FROM session WHERE id=$1);
 

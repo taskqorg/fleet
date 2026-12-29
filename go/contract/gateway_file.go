@@ -137,7 +137,7 @@ func safeChars(name string) string {
 
 // GatewayDownload calls a download tool and writes the stream to <final>.<random>.part (O_EXCL, 0600), counted,
 // hashed and fsynced, then renamed over the final name; any failure removes the part file. The output on ok is
-// {path, name, bytes, mimeType, sha256, callId}.
+// {path, name, bytes, mimeType, sha256, callId}, and wholeBytes and partial when only the end of the file was asked for.
 func GatewayDownload(ctx context.Context, t GatewayTarget, connection, tool string, args []byte, d Download) CallLine {
 	_, answer := t.waits()
 	refused := CallLine{Tool: tool, Connection: connection, Outcome: CallOutcomeError}
@@ -164,6 +164,8 @@ func GatewayDownload(ctx context.Context, t GatewayTarget, connection, tool stri
 		Name      string `json:"name"`
 		MediaType string `json:"mediaType"`
 		Bytes     int64  `json:"bytes"`
+		// Set when the stream is only the end of a larger file.
+		WholeBytes *int64 `json:"wholeBytes"`
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(x.res.Header.Get("X-Fleet-File"), "="))
 	if err == nil {
@@ -175,6 +177,12 @@ func GatewayDownload(ctx context.Context, t GatewayTarget, connection, tool stri
 	}
 	if err != nil || meta.Bytes < 0 || meta.Bytes != size {
 		x.fail(CallOutcomeError, "invalid-response") // the tool may be repeated: nothing is lost
+		return x.line
+	}
+	var asked struct{ TailBytes any }
+	if json.Unmarshal(args, &asked) == nil && asked.TailBytes != nil && meta.WholeBytes == nil {
+		x.line.Output = textOf([]byte("the gateway does not serve tailBytes yet and would send the whole file; nothing was saved. Call again after its update"))
+		x.fail(CallOutcomeError, "invalid-response")
 		return x.line
 	}
 	root, err := openDownloadRoot(d.Root)
@@ -271,7 +279,11 @@ func GatewayDownload(ctx context.Context, t GatewayTarget, connection, tool stri
 	sum := hex.EncodeToString(hash.Sum(nil))
 	x.line.Transfer.Sha256 = &sum
 	x.line.Outcome = CallOutcomeOk
-	x.line.Output, _ = json.Marshal(map[string]any{"path": final, "name": meta.Name, "bytes": size, "mimeType": meta.MediaType, "sha256": sum, "callId": x.line.CallId})
+	out := map[string]any{"path": final, "name": meta.Name, "bytes": size, "mimeType": meta.MediaType, "sha256": sum, "callId": x.line.CallId}
+	if meta.WholeBytes != nil {
+		out["wholeBytes"], out["partial"] = *meta.WholeBytes, size < *meta.WholeBytes
+	}
+	x.line.Output, _ = json.Marshal(out)
 	return x.line
 }
 

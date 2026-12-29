@@ -781,6 +781,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			obsLoad = o.Load
 		}
 		effectiveLoad := q.app.effectiveHostLoad(id, obsLoad)
+		loadNow := nowMs() // after the load: a poll that lands during this request is not a reading from the future
 		if o != nil {
 			seen := q.app.effectiveHostSeen(id, valueOr(o.LastSeenAt))
 			if seen > 0 {
@@ -834,7 +835,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 					}
 				}
 			}
-			if polling && usableHostLoad(effectiveLoad, now) {
+			if polling && usableHostLoad(effectiveLoad, loadNow) {
 				l := effectiveLoad
 				h.Load = &contract.HostLoadReading{Load1: l.Load1, Cpus: l.Cpus, MemFree: l.MemFree, MemTotal: l.MemTotal, SwapUsed: l.SwapUsed, SwapTotal: l.SwapTotal,
 					MemCompressed: l.MemCompressed, TmpUsed: l.TmpUsed, TmpTotal: l.TmpTotal, Top: l.Top, DiskFree: l.DiskFree, DiskTotal: l.DiskTotal, At: float64(l.UpdatedAt)}
@@ -866,7 +867,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		if h.Runs == nil {
 			h.Runs = []contract.HostRun{}
 		}
-		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured && r.executes(), effectiveLoad, now)
+		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured && r.executes(), effectiveLoad, loadNow)
 		out = append(out, h)
 	}
 	return contract.HostsListReply{StaleAfterMs: hostStaleMs, OfflineRunAfterMs: ptr(hostOfflineRunLimit.Milliseconds()), ServerNow: now, Hosts: out}, nil
@@ -968,6 +969,16 @@ func routeDecisions(q *Request, r *contract.RouteDecisionsRequest) (contract.Rou
 		w := json.RawMessage(winner)
 		if w == nil {
 			w = json.RawMessage("null")
+		}
+		// A reader with a project scope gets the time and the chosen route: the rest names hosts, accounts and paths of others (viewerWait).
+		if scopeOf(q.person) != nil {
+			var route *struct {
+				Host    string `json:"host"`
+				Harness string `json:"harness,omitempty"`
+				Model   string `json:"model,omitempty"`
+			}
+			json.Unmarshal(w, &route)
+			hostID, candidates, w = nil, []byte("[]"), jsonBytes(route)
 		}
 		out.Decisions = append(out.Decisions, contract.RouteDecision{ExecutionId: executionID, At: timeText(at), HostId: hostID,
 			Candidates: candidates, Winner: w})

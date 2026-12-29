@@ -1588,6 +1588,8 @@ type downloadHeaderMeta struct {
 	Bytes     int64  `json:"bytes"`
 	MediaType string `json:"mediaType"`
 	Name      string `json:"name"`
+	// WholeBytes: the size of the file on the server when the stream is only its end (files_get tailBytes).
+	WholeBytes *int64 `json:"wholeBytes,omitempty"`
 }
 
 // serveDownload: a JSON lookup with the key names the file (fileFrom fields); the file itself is fetched from the
