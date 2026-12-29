@@ -5,7 +5,7 @@ import {
   AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { failedReason, historyPath, historyText, shownTaskCode } from './history.tsx';
+import { failedReason, historyPath, historyText, runVerb, shownTaskCode } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -24,7 +24,7 @@ function failedText(e: Entry): string {
 const outsidePrefix = 'Outside agent · ';
 const entryTitle = (e: Entry) => e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
 
-function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; statusText?: string } {
+function classifyEntry(e: Entry, hostName: (id: string) => string): { row: number; tone: FeedTone; icon: IconName; statusText?: string } {
   if (e.outcome === 'failed') {
     return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: failedText(e) };
   }
@@ -37,6 +37,9 @@ function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName;
   }
   if (e.kind === 'task' && (e.verb === 'completed' || e.outcome === 'ok')) {
     return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${e.verb}` };
+  }
+  if (e.kind === 'run' && e.outcome === 'info') {
+    return { row: 2, tone: 'change', icon: 'activity', statusText: runVerb(e, hostName).replace(/^s/, 'S') };
   }
   if (e.kind === 'run') {
     return { row: 3, tone: 'run', icon: 'activity', statusText: e.verb === 'finished' ? 'Run finished' : `Run ${e.verb}` };
@@ -56,7 +59,7 @@ export function LiveFeedSection(p: {
   const items = createMemo(() => p.entries.slice(0, 20).map((entry, idx) => ({
     entry,
     idx,
-    ...classifyEntry(entry),
+    ...classifyEntry(entry, hostName),
   })));
 
   return <section aria-label="Just now" class="feedgd">

@@ -22,6 +22,10 @@ type Entry = Ops['history_view']['reply']['entries'][number];
 const LIFE: Record<Entry['outcome'], Life> = { ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep' };
 const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', completed: 'done', cancelled: 'cancelled', waiting: 'waiting', paused: 'paused', failed: 'failed', queued: 'queued' };
 
+/** What happened to a run. A start that failed on one host names it: the run moved on, so it is no failure. */
+export const runVerb = (e: Entry, hostName: (id: string) => string) =>
+  e.outcome === 'info' && e.hostId ? e.verb.replace('start failed', `start failed on ${hostName(e.hostId)}`) : e.verb;
+
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
 const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: 'conversation', call: 'outside call' };
@@ -126,7 +130,7 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
-    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}`;
+    return `${e.title || (harness ? `${harness} run` : 'Run')} ${runVerb(e, hostName)}`;
   }
   return `${what} ${e.verb}`;
 }
