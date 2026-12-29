@@ -104,6 +104,7 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 		}
 	}
 	// A sandbox-write gap is a refused write, not quoted prose, a warning, a refused namespace or socket, or a test's nested sandbox.
+	// A package is missing on the host only when the worktree's own dependencies are installed.
 	raw, err := os.ReadFile(filepath.Join(config, "agent-gaps.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +124,10 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 		"_socket.socket.__init__(self)\n ~~^\nPermissionError: [Errno 1] Operation not permitted":   "sandbox-network",
 		"sandbox-exec: sandbox_apply: Operation not permitted":                                      "sandbox-write",
 		"open('/x')\nPermissionError: [Errno 1] Operation not permitted: '/x'":                      "sandbox-write",
+		"newuidmap: write to uid_map failed: Operation not permitted":                               "",
+		"Cannot find package 'esbuild' imported from /w/a.mjs":                                      "missing-module:esbuild",
+
+		"Cannot find package 'esbuild' imported from /w/a.mjs\n WARN   Local package.json exists, but node_modules missing, did you mean to install?\n": "",
 	} {
 		if class, _, _ := gaps.classify(gapFailure{Source: "agent", Tool: "Bash", Text: text}); class != want {
 			t.Errorf("%q is the gap %q, want %q", text, class, want)
