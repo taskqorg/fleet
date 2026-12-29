@@ -1985,6 +1985,32 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// The Fleet duty bot reads a project that its director may reach, whatever the session focus holds. Its writes, a
+	// project outside the director's grants and every other profile stay refused.
+	t.Run("reads past the focus", func(t *testing.T) {
+		reads := resourceReadsEnabled
+		resourceReadsEnabled = true
+		defer func() { resourceReadsEnabled = reads }()
+		bearer := map[string]string{"Authorization": "Bearer " + e.registerHost(t, "focus-host")}
+		for _, c := range []struct {
+			profile, tool, project string
+			code                   int
+		}{
+			{"fleet-ops", "project_detail", "desiign", 200}, {"fleet-ops", "project_detail", "cs", 404},
+			{"fleet-ops", "project_update", "desiign", 403}, {"codex-researcher", "project_detail", "desiign", 403},
+		} {
+			session, run, command := newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,subject,project_id,payload) VALUES ($1,'member@trial.test',$1,'desiign','{"focus":{"projectIds":["specq"]}}')`, session)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,host_id,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,'desiign','focus-host',now(),jsonb_build_object('agentConfig',jsonb_build_object('id',$3::text)))`, run, session, c.profile)
+			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES ($1,$2,'focus-host','start','started','{}')`, command, run)
+			code, reply := e.callJSON(t, "POST", contract.RouteAgentTools.Path, doc{"hostId": "focus-host", "commandId": command, "executionId": run,
+				"request": doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": c.tool, "arguments": doc{"projectId": c.project}}}}, bearer)
+			if text := js(reply); code != c.code || code == 200 && (strings.Contains(text, `"isError":true`) || !strings.Contains(text, "desiign")) {
+				t.Errorf("%s of %s by %s: %d, want %d: %.300s", c.tool, c.project, c.profile, code, c.code, text)
+			}
+		}
+	})
+
 	// Direct conversations run in parallel. Their settings and titles stay independent of legacy routing,
 	// and a bulk stop must stop all of the requested bot’s turns without touching another bot's work.
 	t.Run("direct bot conversations", func(t *testing.T) {

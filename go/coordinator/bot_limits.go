@@ -47,10 +47,23 @@ func generalBotHome(q *Request, executionID, project string) (string, error) {
 var generalBotReads = []string{"telemetry_trace", "telemetry_findings", "telemetry_disk", "execution_host_pressure",
 	"ci_job_host_pressure", "gitlab_ci_pipeline", "host_diagnose", "host_read", "host_health", "host_metrics_series"}
 
+// botRead: the call only reads.
+func botRead(name string, args json.RawMessage) bool {
+	return contract.Operations[name].Read || slices.Contains(generalBotReads, name) || name == "project_readiness" && jsonPathString(args, "mode") == "status"
+}
+
+// readsPastFocus: a read of the Fleet duty bot that names a project within its director's grants. Focus is a filter that
+// the bot itself can move there with focus_set, so it does not refuse the read. execution_status is left out: whose
+// session it may read is a rule of ownership, not of focus.
+func readsPastFocus(profile string, director *Person, name string, args json.RawMessage) bool {
+	project := jsonPathString(args, "projectId")
+	return profile == fleetOpsProfileID && project != "" && name != "execution_status" && botRead(name, args) && mayAccessProjectID(director, project)
+}
+
 // bindGeneralBot sets what a general bot's call reaches. A read reaches every project of the director. A write keeps to
 // the bot's project, rows included, except task_create: a task is how it asks for a change elsewhere.
 func (q *Request) bindGeneralBot(home, name string, args json.RawMessage) error {
-	if contract.Operations[name].Read || slices.Contains(generalBotReads, name) || name == "project_readiness" && jsonPathString(args, "mode") == "status" {
+	if botRead(name, args) {
 		q.botReads = true
 		return nil
 	}
