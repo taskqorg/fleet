@@ -230,7 +230,7 @@ func TestPlacement(t *testing.T) {
 		_, large := leftoversFinding("h", s)
 		check(c.name+": disk-budget", over, c.overBudget)
 		check(c.name+": leftovers", large, c.large)
-		check(c.name+": sweep requested", s.overDiskWatermark(c.budget), true)
+		check(c.name+": sweep requested", s.overDiskWatermark(c.budget), c.budget != nil)
 	}
 	updating := &contract.DrainReport{Fenced: true, Target: "1.261222.0"}
 	check("a draining host is updating", hostUpdatingTarget(ptr("1.261221.4"), updating, mergedUpdate{}) != "", true)

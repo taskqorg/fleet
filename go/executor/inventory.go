@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -662,6 +664,10 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 			}
 			absolute, err := canon(path)
 			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					complete = false
+					scan.missed(path, err)
+				}
 				continue
 			}
 			base, knownCheckout := checkoutBases[absolute]
@@ -670,6 +676,10 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 				return err == nil && under(own, absolute)
 			}) {
 				base = absolute // not a repository Fleet works in: its files count as they are
+				if link, err := os.Lstat(filepath.Join(base, ".git")); err == nil && !link.IsDir() {
+					complete = false // a linked worktree: Git did not name its main repository
+					scan.missed(base, errNotRepository)
+				}
 			}
 			if base == "" {
 				if knownCheckout || path == declared {

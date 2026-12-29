@@ -325,11 +325,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				return err
 			}
 			if !summary.BudgetSwept && h != nil && summary.overDiskWatermark(h.FleetMaxBytes) {
-				need := summary.IdleBytes
-				if h.FleetMaxBytes != nil {
-					need = max(need, *summary.AllocatedBytes-(*h.FleetMaxBytes-*h.FleetMaxBytes/5)+1)
-				}
-				out.BudgetSweepBytes = &need
+				out.BudgetSweepBytes = new(*summary.AllocatedBytes - (*h.FleetMaxBytes - *h.FleetMaxBytes/5) + 1)
 			}
 		}
 		n, err := q.db().HostInventorySet(q.ctx(), db.HostInventorySetParams{ID: host, Inventory: jsonBytes(summary)})
@@ -608,9 +604,10 @@ func projectPersonal(q *Request, id string) bool {
 	return err == nil && found && projectHeadSettings(id, head).text("data") == "personal"
 }
 
-// overDiskWatermark: the host is asked for a guarded sweep. The Problem has its own test (diskBudgetFinding).
+// overDiskWatermark: the host is asked for a guarded sweep, which evicts caches. Idle worktrees are no reason: every
+// inventory removes them itself, and what its guards keep stays. The Problem has its own test (diskBudgetFinding).
 func (s inventorySummary) overDiskWatermark(limit *int64) bool {
-	return s.AllocatedBytes != nil && (s.IdleBytes > 0 || limit != nil && *s.AllocatedBytes >= *limit-*limit/5)
+	return s.AllocatedBytes != nil && limit != nil && *s.AllocatedBytes >= *limit-*limit/5
 }
 
 func recordDiskAllocation(host string, at int64, summary inventorySummary, projects map[string]contract.DiskProjectAllocation) {

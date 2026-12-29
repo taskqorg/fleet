@@ -181,10 +181,13 @@ func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	e.cleanupDB = e.db
 	own := filepath.Join(e.root, "checkouts", "own") // an earlier checkout in the executor's own directory
 	noErr(t, exec.Command("git", "init", "-q", own).Run())
-	for _, path := range []string{live, old, own} {
+	declare := func(path string) {
 		_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES(?1,json_object('payload',json_object('projectId',?1,'project',
 			json_object('environments',json_array(json_object('hostId','h','checkoutPath',?1))))),1)`, path)
 		noErr(t, err)
+	}
+	for _, path := range []string{live, old, own} {
+		declare(path)
 	}
 	check := func(gap string, oldCounts bool) {
 		t.Helper()
@@ -197,12 +200,22 @@ func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	check("", false)
 	noErr(t, os.WriteFile(filepath.Join(old, "left"), []byte("left"), 0o600))
 	check("", true)
+	linked, inner := filepath.Join(root, "linked"), filepath.Join(old, "inner")
+	noErr(t, os.Mkdir(linked, 0o700))
+	noErr(t, os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: "+filepath.Join(root, "gone")), 0o600))
+	declare(linked)
+	check(linked+": not a usable Git checkout", true) // the main repository of a linked worktree is missing
+	noErr(t, os.RemoveAll(linked))
+	check("", true) // a folder that is gone holds nothing
 	if os.Geteuid() == 0 {
 		return // root reads every folder
 	}
+	noErr(t, os.Mkdir(inner, 0o700))
 	noErr(t, os.Chmod(old, 0))
 	t.Cleanup(func() { _ = os.Chmod(old, 0o700) })
 	check(old+": permission denied", false)
+	declare(inner)
+	check(inner+": permission denied", false) // its parent cannot be read
 }
 
 func preparingSessionIsBusy(t *testing.T) {
