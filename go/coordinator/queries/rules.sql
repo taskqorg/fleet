@@ -224,7 +224,8 @@ WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
  WHERE tasks.state = 'failed' AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.data ? 'taskFailureTriage'
  GROUP BY tasks.id
 ), asked AS (
- SELECT q.asked_at FROM question q
+ -- A question that waits for the end of an observation window counts from that end: nobody can answer it before.
+ SELECT greatest(q.asked_at, (q.data#>>'{wait,observeUntil}')::timestamptz) AS asked_at FROM question q
  WHERE q.tombstoned_at IS NULL AND q.state = 'open'
    AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
    AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(q.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
