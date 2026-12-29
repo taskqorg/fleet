@@ -298,8 +298,11 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	if len(routes) == 0 {
 		label := reviewLabel(e.Dispatch.Reviewer)
 		message := "No compatible online host and subscription for " + label + "."
-		// A route that the project's own placement excludes was never an option: name what ruled out one it allows.
-		i := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped != "" && !strings.HasPrefix(c.Cause, "placement:only:") })
+		// A route that the project's own placement excludes, or a host without an environment for the project, was never an
+		// option: name what ruled out one the project allows.
+		i := slices.IndexFunc(cs, func(c *candidate) bool {
+			return c.Skipped != "" && !strings.HasPrefix(c.Cause, "placement:only:") && c.Cause != missingProjectEnvironmentCause(c.Host)
+		})
 		if i < 0 {
 			i = slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped != "" })
 		}

@@ -246,7 +246,14 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 			}
 		}
 		if artifactID == nil && !frozen {
-			err = reviewResultProblems(q, e, s, true, missingReason)
+			// The wake above told the requester the outcome, so only the result itself is missing.
+			var data map[string]string
+			if data, err = reviewProblemData(q, e, s); err == nil {
+				err = raiseMissingReviewResult(q, e, s, missingReason, data)
+			}
+			if err == nil {
+				err = problemClose(q, reviewRequesterCause(e.ID))
+			}
 		} else {
 			err = problemsClose(q, []string{reviewResultCause(e.ID), reviewRequesterCause(e.ID)})
 		}

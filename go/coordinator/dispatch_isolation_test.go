@@ -300,7 +300,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
 	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id=$1`, host) // no owner: gets no binding
 	headers := map[string]string{"Authorization": "Bearer " + secrets[host]}
-	var updated *contract.UpdateResult
+	version := "99.0.0"
 	report := func(state contract.ReadinessProbeState, tools ...string) {
 		t.Helper()
 		var readiness []contract.HostReadinessEntry
@@ -312,12 +312,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			caps = append(caps, contract.ToolCapability(tool))
 		}
 		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
-			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps, Update: updated}, headers); code != 200 {
+			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps, Version: &version}, headers); code != 200 {
 			t.Fatalf("poll: %d %v", code, reply)
 		}
 	}
-	// An updated host reports its browser after its first check: a passing wait without a Problem, for a short time only.
-	updated = &contract.UpdateResult{At: time.Now().UTC().Format(time.RFC3339), State: contract.UpdateStateOk, Version: "1.0.0"}
+	// An updated host reports what it can do after its first checks: a passing wait without a Problem, for a short time only.
+	report("", "node")
+	version = "99.0.1"
 	report("", "node")
 	var session contract.SessionStartReply
 	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher",
@@ -356,11 +357,44 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	step("the browser is not checked since the update", 0, "its browser is not checked yet", "")
+	// The start of a review, new or already accepted, waits as well: a host that lacks the reviewer's harness only for now
+	// is no refusal, and one that lacks it for good is named.
+	refusedReview := func(want string) {
+		t.Helper()
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			ex, err := executionMaybeAs[dispatchExecution](q, run)
+			if err != nil {
+				return err
+			}
+			k, err := loadDispatchContextWithQuota(q, q.ctx(), q.reviewQuota)
+			if err != nil {
+				return err
+			}
+			k.caps[host] = append(slices.Clone(k.caps[host]), contract.ToolCapability("browser"))
+			spec := *ex.Dispatch
+			spec.Reviewer, ex.Dispatch = reviewCodex, &spec
+			cs, err := q.app.rankCandidates(q, ex, k)
+			if err != nil {
+				return err
+			}
+			if got, err := reviewSessionRefusal(q, ex, "", k, cs); err != nil || (want == "") != (got == "") || !strings.Contains(got, want) {
+				t.Errorf("the refusal of a review: %q, want %q, %v", got, want, err)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
+	}
+	step("the browser is not checked since the update", 0, "has not reported yet all that it can do", "")
+	refusedReview("")
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause LIKE 'host:'||$1||':%'`, host).
 		Scan(&problems); err != nil || problems != 0 {
 		t.Fatalf("an update opened %d Problems of its host, err %v", problems, err)
 	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload=jsonb_set(payload, '{versionSince}', to_jsonb((payload->>'versionSince')::bigint-$2::bigint)) WHERE id=$1`,
+		host, hostReportAfterUpdate.Milliseconds())
+	refusedReview("First ruled out, " + host + ": " + host + " does not advertise the codex harness")
 	report(contract.ReadinessProbeStateFailed, "node", "browser")
 	const noGrant = "no browser grant for project " + project
 	step("the host reports no grant", 0, noGrant, "")
@@ -416,11 +450,6 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	updated.State = contract.UpdateStateError // a failed update leaves the old executor, which has checked its browser
-	report("", "node")
-	step("the update failed", 0, "browser on "+host, "coding tool unavailable")
-	updated.State = contract.UpdateStateOk
-	updated.At = time.Now().Add(-browserCheckAfterUpdate).UTC().Format(time.RFC3339)
 	report("", "node")
 	step("the browser stays away after an update", 0, "browser on "+host, "coding tool unavailable")
 	report("", "node", "browser")

@@ -1843,6 +1843,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 
 					AppRouteMissingSince int64 `json:"appRouteMissingSince"`
 
+					Version      *string `json:"version"`
+					VersionSince int64   `json:"versionSince"`
+
 					UpdateDrainBlocker      *string                           `json:"updateDrainBlocker"`
 					AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 				}
@@ -1890,6 +1893,12 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					row.OnlineSince = now
 				} else {
 					row.OnlineSince = prev.OnlineSince
+				}
+				if prev != nil {
+					row.VersionSince = prev.VersionSince
+					if prev.Version != nil && b.Version != nil && *prev.Version != *b.Version {
+						row.VersionSince = now
+					}
 				}
 				// Gaining or losing the route changes the capabilities, so both ends of a gap are written at once.
 				if host == projectpublisher.Executor && !(publishingAppExecutorReady(b.Capabilities) && publishingAppLoginAvailable(obs.ForgeLogins)) {
@@ -2270,6 +2279,8 @@ type hostPollObservationPayload struct {
 	Stores              any                                    `json:"stores"`
 	Load                *hostLoadObservation                   `json:"load,omitempty"`
 	OnlineSince         int64                                  `json:"onlineSince,omitempty"`
+	// VersionSince: when the host first reported its present version after another one, 0 while no change was seen.
+	VersionSince int64 `json:"versionSince,omitempty"`
 	// AppRouteMissingSince: since when every report of the App publisher has lacked its route (publisher host only).
 	AppRouteMissingSince int64                      `json:"appRouteMissingSince,omitempty"`
 	Drain                *contract.DrainReport      `json:"drain,omitempty"`
