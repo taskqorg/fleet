@@ -202,14 +202,15 @@ func diskHolders(d contract.HostDisk) string {
 		bytes *float64
 	}
 	folders := []folder{{"journal", d.Journal}, {"session worktrees", d.SessionsWorktree}, {"other session files", d.SessionsOther},
-		{"project caches", d.ProjectGoCache}, {"releases", d.Releases}, {"harnesses", d.Harnesses}, {"release candidates", d.Candidates}}
+		{"project caches", d.ProjectGoCache}, {"releases", d.Releases}, {"harnesses", d.Harnesses}, {"release candidates", d.Candidates},
+		{"run temp files", d.RunTmp}, {"own files in /tmp", d.TmpOwned}, {"spool", d.Spool}}
 	folders = slices.DeleteFunc(folders, func(f folder) bool { return f.bytes == nil })
 	slices.SortFunc(folders, func(a, b folder) int { return cmp.Compare(*b.bytes, *a.bytes) })
 	var largest []string
 	for _, f := range folders[:min(3, len(folders))] {
 		largest = append(largest, fmt.Sprintf("%s %.1f GB", f.name, *f.bytes/1e9))
 	}
-	return fmt.Sprintf("After the cleanup Fleet's largest folders are %s; %.0f of %.0f GB are outside the folders that Fleet measures.",
+	return fmt.Sprintf("By the last inventory Fleet's largest folders are %s; %.0f of %.0f GB are outside the folders that Fleet measures.",
 		strings.Join(largest, ", "), *d.Other/1e9, *d.Total/1e9)
 }
 
