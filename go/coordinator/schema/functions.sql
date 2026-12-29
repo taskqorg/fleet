@@ -459,7 +459,7 @@ BEGIN
    WHEN namespace = 'publishing-merge' AND r.field IN ('merge_admitted', 'merge_refused') THEN 'delivery'
    WHEN r.target ~ '^problem:P-[0-9]+$' AND r.field IN ('open', 'close') THEN 'problem'
    WHEN namespace = 'session' AND r.field = 'archivedAt' THEN 'conversation'
-   WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
+   WHEN r.target LIKE 'host:%' AND r.field IN ('release', 'update') THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
      OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
    WHEN namespace IN ('definition', 'project', 'trigger', 'connection', 'budget', 'deleted-account', 'deleted-connection', 'apps-edge')
@@ -491,6 +491,11 @@ BEGIN
   ELSIF k = 'problem' THEN
    v := CASE WHEN r.field = 'close' THEN 'closed' WHEN r.value = '"back"' THEN 'returned' ELSE 'opened' END;
    o := CASE WHEN r.field = 'close' THEN 'ok' ELSE 'waiting' END;
+  ELSIF k = 'release' AND r.field = 'update' THEN
+   -- An update that did not succeed: a rolled back one is stored as failed, one that did not run as error.
+   v := CASE r.value->>'state' WHEN 'error' THEN 'failed' WHEN 'failed' THEN 'rolled back' ELSE r.value->>'state' END;
+   o := CASE v WHEN 'held' THEN 'stopped' ELSE 'failed' END;
+   det := det || jsonb_strip_nulls(jsonb_build_object('reason', left(nullif(r.payload->>'reason', ''), 2000)));
   ELSIF namespace = 'publishing-merge' THEN
    v := CASE WHEN r.field = 'merge_refused' THEN 'merge refused' ELSE 'merge admitted' END;
    o := CASE WHEN r.field = 'merge_refused' THEN 'failed' ELSE 'info' END; tid := r.payload->>'taskId';
@@ -540,6 +545,7 @@ BEGIN
   ELSIF namespace = 'publishing-merge' THEN
    SELECT t.id, coalesce(t.code || ' ', '') || t.title INTO tid, ttl FROM task t WHERE t.id = tid AND t.project_id IS NOT DISTINCT FROM r.project_id;
    ttl := coalesce(nullif(concat_ws(' · ', ttl, r.payload->>'change'), ''), 'Merge');
+  ELSIF k = 'release' AND r.field = 'update' THEN ttl := 'Update to ' || coalesce(r.value->>'version', '');
   ELSE ttl := r.target || ' ' || r.field; END IF;
   INSERT INTO activity (kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
   VALUES (k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),

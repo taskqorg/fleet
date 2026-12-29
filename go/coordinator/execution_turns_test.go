@@ -8609,6 +8609,22 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// A host's update that did not succeed is an entry with its reason; one under way or done is none.
+			lifecycleSQL(t, e, "INSERT INTO host(id,host_id,state) VALUES('host:invented-host','invented-host','active')")
+			defer lifecycleSQL(t, e, "DELETE FROM host WHERE id='host:invented-host'")
+			write(func(q *Request) (err error) {
+				for _, r := range []contract.UpdateResult{{Version: "1.2", State: contract.UpdateStateError, Error: ptr("No space")}, {Version: "1.3", State: contract.UpdateStatePending},
+					{Version: "1.3", State: contract.UpdateStateFailed}, {Version: "1.3", State: contract.UpdateStateOk}} {
+					err = errors.Join(err, hostUpdateRecord(q, "invented-host", testOwnerEmail, "", nil, nil, r))
+				}
+				return err
+			})
+			var updates contract.HistoryViewReply
+			_, updated := e.callJSON(t, "POST", "/api/ops/history_view", doc{"hostId": "invented-host", "kinds": []string{"release"}, "outcome": "failed"}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(updated), &updates); err != nil || len(updates.Entries) != 2 || updates.Entries[0].Verb != "rolled back" || updates.Entries[1].Verb != "failed" ||
+				updates.Entries[1].Title != "Update to 1.2" || jsonPathString(jsonBytes(updates.Entries[1].Detail), "reason") != "No space" {
+				t.Errorf("the updates of a host that did not succeed, in History: %v %s", err, jsonBytes(updated))
+			}
 			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
 			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
 		}()
