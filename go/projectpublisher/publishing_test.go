@@ -188,6 +188,9 @@ func leaseAndMergeHead(t *testing.T) {
 			t.Errorf("replacing %q: %v, want %q", c.old, err, c.want)
 		}
 	}
+	if got, err := ReplacePassage("Passed locally and in CI.", "Passed locally and in CI", "in CI"); err != nil || got != "in CI." {
+		t.Errorf("a shortened passage reads %q, %v", got, err)
+	}
 	if live != strings.Replace(bodyMarkdown, "Prior", "Corrected", 1) || edits != 1 {
 		t.Errorf("after %d edits the description is %q", edits, live)
 	}
