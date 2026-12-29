@@ -961,6 +961,11 @@ UPDATE problem SET held_by = @by::text, held_at = coalesce(held_at, now()), held
 WHERE id = @id AND state = 'open' AND CASE WHEN held_at IS NULL THEN @need::text <> '' OR problem_waiting_since(problem) IS NOT NULL
  ELSE @need::text = '' AND held_by <> @by::text AND (held_by = 'fleet' OR starts_with(held_by, 'bot:')) END;
 
+-- name: ProblemHeldFor :one
+-- The person for whom an agent took or handed up the Problem last, from the audit record of that act.
+SELECT coalesce(on_behalf_of, '')::text AS person FROM audit_log
+WHERE target = @target::text AND field = 'holder' AND value = '"coordinator"' ORDER BY seq DESC LIMIT 1;
+
 -- name: ProblemGiveBack :execrows
 -- The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one. A bot that goes on
 -- with its own hand-up is not woken: it works on it now.
