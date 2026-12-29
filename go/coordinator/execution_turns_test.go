@@ -914,6 +914,45 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) VALUES ('ask-duty','operator_decision',$1,'Which way?','fleet','open','bot:outcome-bot')", project)
+		// While the last run still releases its host, a wake waits as a message and starts after it; a batch is asked again later.
+		for thread, waits := range map[string]bool{"released": true, problemsSubject: false} {
+			undo := errors.New("undo")
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				bot, err := readBotFull(q, "outcome-bot")
+				if err != nil {
+					return err
+				}
+				s, err := botConversation(q, &bot, thread)
+				if err != nil {
+					return err
+				}
+				if _, err := q.tx.Exec(q.ctx(), `INSERT INTO command(id,session_id,kind,status,payload) VALUES('invented-release',$1,'teardown','pending','{"payload":{"releaseWorkspace":true}}')`, s.ID); err != nil {
+					return err
+				}
+				run, _, sent, err := admitBotWake(q, &bot, botWakeReq{Cause: "needs_you", DedupKey: newID(), Text: "Invented", SentBy: "Fleet", Source: "trigger", Thread: thread})
+				if err != nil || run != nil || sent != waits {
+					t.Errorf("%s: a wake beside the release: %+v, sent %t, %v", thread, run, sent, err)
+				}
+				rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &s.ID, State: ptr("queued")})
+				if err != nil || (len(rows) == 1 && rows[0].Error == hostReleasing) != waits {
+					t.Errorf("%s: the queue beside the release: %+v, %v", thread, rows, err)
+				}
+				for _, status := range []string{"started", "completed"} {
+					if _, err := q.tx.Exec(q.ctx(), "UPDATE command SET status=$1::command_status WHERE id='invented-release'", status); err != nil {
+						return err
+					}
+					if err := agentPromoteOnly(q, s.ID); err != nil {
+						return err
+					}
+					if active, err := agentActive(q, s.ID); err != nil || (active != nil) != (waits && status == "completed") {
+						t.Errorf("%s: after the release is %s: run %t, %v", thread, status, active != nil, err)
+					}
+				}
+				return undo
+			}); !errors.Is(err, undo) {
+				t.Fatal(err)
+			}
+		}
 		// C-FLT-2186 has this stored shape: a standing Problems conversation whose fleet-ops profile
 		// is bound to Claude Sonnet through the earlier strong class.
 		rollbackWake := errors.New("rollback fleet operations wake")
@@ -3189,6 +3228,17 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			} else if run, err := submitTaskContinuation(q, &s, "a registered turn", "Invented", fleetFor(q, fleetRecovery)); run != nil || err != nil {
 				t.Errorf("a registered turn started beside the question: %+v, %v", run, err)
+			}
+			// The last run still releases its host: nothing starts, and a registered turn leaves no message behind.
+			do("INSERT INTO session(id,project_id,directed_by) VALUES($1,$2,$3)", "releasing-"+session, project, testOwnerEmail)
+			do(`INSERT INTO command(id,session_id,kind,status,payload) VALUES($1,$1,'teardown','started','{"payload":{"dehydrate":true}}')`, "releasing-"+session)
+			if s, err := sessionByID(q, "releasing-"+session); err != nil {
+				t.Fatal(err)
+			} else if run, err := submitTaskContinuation(q, &s, "a registered turn", "Invented", fleetFor(q, fleetRecovery)); run != nil || err != nil {
+				t.Errorf("a registered turn started beside the release: %+v, %v", run, err)
+			}
+			if rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: ptr("releasing-" + session)}); err != nil || len(rows) != 0 {
+				t.Errorf("a registered turn waits as a message: %+v, %v", rows, err)
 			}
 			do("UPDATE question SET state='answered',answer='Invented',answered_at=now() WHERE id=$1", question)
 			send("wake", "reply:"+question)

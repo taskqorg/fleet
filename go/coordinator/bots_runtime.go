@@ -741,10 +741,11 @@ type botWakeReq struct {
 	FleetText      bool // Text is Fleet's own wording, not a person's or a record's instruction (botWakeProvenance.Generated)
 }
 
-// admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A busy conversation
-// queues the message as its next turn (fleet-conversations.md#rules); a paused bot's trigger wake is logged in
-// trigger_log and not sent. Reply: the run (nil when queued or skipped), the conversation, and whether the wake was
-// sent (a run started or a message queued). A dedup key already used returns its run, not sent.
+// admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A conversation that
+// cannot take a turn now (conversationBusy) queues the message as its next turn (fleet-conversations.md#rules); a
+// paused bot's trigger wake is logged in trigger_log and not sent. Reply: the run (nil when queued or skipped), the
+// conversation, and whether the wake was sent (a run started or a message queued). A dedup key already used returns its
+// run, not sent.
 func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunRecord, sessionID string, admitted bool, err error) {
 	refusal := obs.ReasonUnknown
 	if req.Source == "trigger" {
@@ -798,14 +799,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunR
 	}
 	rid := firstString(req.DedupKey, "bot:"+newID())
 	// One turn at a time per conversation; a bot's conversations run in parallel (fleet-conversations.md#rules).
-	activeExec, err := agentActive(q, s.ID)
+	_, turnTaken, err := conversationBusy(q, s.ID)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if req.FocusedProblem != "" {
-		if activeExec != nil {
-			return nil, s.ID, false, nil
-		}
 		busy, err := taskSessionBusy(q, s.ID)
 		if err != nil || busy {
 			return nil, s.ID, false, err
@@ -827,7 +825,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunR
 	var problems, questions []string
 	below := ""
 	if req.Thread == problemsSubject && req.Source == "trigger" {
-		if activeExec != nil {
+		if turnTaken != "" {
 			refusal = obs.ReasonConflict
 			return nil, s.ID, false, nil
 		}
@@ -876,7 +874,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunR
 	if pending && len(problems)+len(questions) > 0 {
 		return nil, s.ID, false, nil // a person's message goes first; the items stay pending
 	}
-	if activeExec != nil || pending {
+	if turnTaken != "" || pending {
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil, asks(q, fleetWake))
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)

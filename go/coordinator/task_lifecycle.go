@@ -807,12 +807,8 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
-	active, err := agentActive(q, sid)
-	if err != nil {
-		return false, err
-	}
-	if active != nil {
-		return true, nil
+	if _, busy, err := conversationBusy(q, sid); err != nil || busy != "" {
+		return true, err
 	}
 	for _, state := range []string{"steering", "queued"} {
 		rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: &state})
