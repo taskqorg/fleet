@@ -126,8 +126,12 @@ try {
     assert.equal(Number(params.get('since')), at - 300_000);
     assert.equal(Number(params.get('until')), at + 300_000);
     assert.deepEqual(JSON.parse(params.get('condition')!).slice(0, 2), ['sqlState', '42703']);
-    await page.waitForFunction(key => document.activeElement?.closest('[data-ui=history-list]') &&
-      document.activeElement.getAttribute('data-live-return') === key, eventKey);
+    await page.waitForFunction(key => {
+      const row = document.activeElement;
+      if (!row?.closest('[data-ui=history-list]') || row.getAttribute('data-live-return') !== key || !row.matches(':focus-visible')) return false;
+      const { outlineStyle, outlineOffset } = getComputedStyle(row);
+      return outlineStyle === 'solid' && parseFloat(outlineOffset) < 0;
+    }, eventKey);
     await page.goBack();
     await card.waitFor();
     await page.waitForFunction(() => document.activeElement?.matches('.feedgd button[aria-expanded=true]'));

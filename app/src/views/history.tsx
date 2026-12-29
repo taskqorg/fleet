@@ -271,7 +271,7 @@ export function InspectHistoryEvent(p: {
     const label = field === 'sqlState' ? `SQLSTATE ${value.label}`
       : field === 'outcome' ? value.value === 'ok' ? 'Done' : capital(value.value)
       : field === 'whom' ? `for ${value.label}`
-      : field === 'kind' ? HISTORY_KINDS.find(kind => kind.id === value.value)?.label ?? capital(value.label)
+      : field === 'kind' ? eventKindLabel(value.value) ?? capital(value.label)
       : field === 'section' ? capital(value.label)
       : field === 'session' ? p.entry.kind === 'call' ? glossary.mcpSession.label : glossary.conversation.label
       : value.label;
@@ -401,7 +401,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req | null; label: string; periodEnd?: number; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean, pages: Pages<Entry>) => JSX.Element; empty?: () => JSX.Element }) {
+export function HistoryFeed(p: { request: () => Req | null; label: string; rollingSpan?: number; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean, pages: Pages<Entry>) => JSX.Element; empty?: () => JSX.Element }) {
   const request = createMemo(() => {
     const scope = p.request();
     return scope ? { ...scope, inspect: true } : null;
@@ -428,8 +428,9 @@ export function HistoryFeed(p: { request: () => Req | null; label: string; perio
     const { state, generation } = access.value;
     const retained = p.trackReturns && previous?.generation === generation ? previous : undefined;
     const data = paged.first.data, bounds = data?.period ?? request();
-    // Rolling reads omit until to admit new arrivals. Use the displayed end for the day headings.
-    const days = bounds?.since == null || (bounds.until ?? p.periodEnd ?? Date.now()) - bounds.since >= historyDay + 1000;
+    // Pinning a rolling window's start changes its measured length, but its selected scale still owns the headings.
+    const span = p.rollingSpan ?? (bounds?.since == null ? Infinity : (bounds.until ?? Date.now()) - bounds.since);
+    const days = span >= historyDay + 1000;
     return {
       generation, days: !data && retained ? retained.days : days,
       rows: state === 'open' && !readAccessLost(paged.first.status) ? data ? paged.pages.rows : retained?.rows ?? [] : [],
@@ -486,6 +487,7 @@ export const HISTORY_KINDS = [
   { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
   { id: 'conversation', label: glossary.conversation.plural },
 ] as const;
+const eventKindLabel = (value: string) => HISTORY_KINDS.find(kind => kind.id === value)?.label;
 export type KindTab = (typeof HISTORY_KINDS)[number]['id'];
 /** The kinds a list asks for: one of them, or all, with or without Problems. */
 export const kindsAsked = (kind: KindTab, hideProblems: boolean): Pick<Req, 'kinds' | 'excludeKinds'> =>
@@ -539,7 +541,7 @@ function readCondition(token: string): (Condition & { label: string }) | undefin
   try {
     const [field, value, label, exclude] = JSON.parse(token);
     if (Object.hasOwn(FIELDS, field) && typeof value === 'string' && value && typeof label === 'string' && label) {
-      return { field, value, label, exclude: exclude === true };
+      return { field, value, label: field === 'kind' ? eventKindLabel(value) ?? label : label, exclude: exclude === true };
     }
   } catch { /* A malformed URL condition has no effect. */ }
 }
@@ -947,8 +949,9 @@ export function History() {
     const toChoice = (item: Suggestion, qualified: boolean): SearchChoice => {
       const selected = chosenTerm(item);
       const excluded = !!selected?.exclude;
+      const label = item.field === 'kind' ? eventKindLabel(item.value) ?? item.label : item.label;
       return {
-        key: `${item.field}:${item.value}`, label: qualified ? `${fieldLabel(item.field)} · ${item.label}` : item.label,
+        key: `${item.field}:${item.value}`, label: qualified ? `${fieldLabel(item.field)} · ${label}` : label,
         detail: item.field === 'session' && item.lastAt != null ? exact(item.lastAt) : undefined,
         count: item.count, pressed: selected && !excluded || item.field === 'outcome' && item.value === 'failed' && failed(),
         select: () => select(item, selected ? excluded : !!editing()?.exclude),
@@ -1034,7 +1037,7 @@ export function History() {
   const chartRange = () => calendarDraft() ? calendarDraft()!.range ?? (validSummary()?.period as HistoryRange | undefined) : absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
     ? { since: validSummary()!.period!.since!, until: validSummary()!.period!.until! } : period());
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" periodEnd={period()?.until} trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount, first, failed, pages) => {
+    <HistoryFeed request={request} label="History" rollingSpan={rolling() ? rollingSpan() : undefined} trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount, first, failed, pages) => {
       createEffect(() => {
         const target = eventFocus();
         if (!target) return;
@@ -1059,7 +1062,7 @@ export function History() {
           setEventFocus(undefined);
           const list = head?.parentElement?.querySelector('.history-feed-body:not([hidden]) [data-ui=history-list]');
           const row = list?.querySelector<HTMLElement>(`[data-live-return="history:${target.seq}"]`);
-          (row ?? list?.querySelector<HTMLElement>('.lr-in'))?.focus();
+          (row ?? list?.querySelector<HTMLElement>('.lr-in'))?.focus({ focusVisible: true });
         });
         return () => cancelAnimationFrame(frame);
       });

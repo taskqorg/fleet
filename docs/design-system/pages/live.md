@@ -19,6 +19,8 @@ The normal route uses a full-width composition beside the app rail. Wall mode fi
 
 Read, Change, Finished, Waiting and Failed share one time axis. Running events use Change. Size the chart bins to the plot width at 38 CSS pixels per bin, with a minimum of four bins. A crowded bin in one lane uses the first event’s icon and its event count. Open it to choose any event by its exact local time. A single mark or a choice opens the row’s event card. Round the axis out to whole seconds and show its duration. The wall keeps its compact strip. A start that has found no route for two minutes is a Waiting event with its cause, on the wall too: `Not placed · pds18-native has 4.8 GB free, a start needs 5.0 GB`.
 
+An open event pushed out of the newest 20 by new arrivals stays after those rows until closed. Keep its position in the viewport as the list updates.
+
 ### Waiting rows
 
 A row reads condition first: under the task code (its `×N` runs quiet beside it) and title, what is waited for, who watches, who does what next and `Held`; on the right only a due time. A `reviewAt` in the past reads `13h 28m late` in the danger tone with a clock; `observeUntil` is a plain date and is never late. No time leaves the place empty. A gating `blocks` predecessor in a project the viewer can access replaces the stated condition; another project's stays unnamed. A wait without stated facts reads neutrally from the task's state.

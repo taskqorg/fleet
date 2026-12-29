@@ -437,6 +437,7 @@
   [data-ui=history] .history-event-filter[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--running-fg); }
   .history-event-card .history-event-link { margin-block-start: var(--space-1); text-decoration: none; }
   .history-disclosure:has(> .lr-in[aria-expanded=true]) > .lr-in { background: var(--selected); }
+  .history-disclosure > .lr-in:focus-visible { outline-offset: calc(-1 * var(--size-focus-ring)); }
   @media (max-width: 690px) {
     .history-event-meta { order: 1; flex-basis: 100%; }
     .history-event-groups { max-inline-size: min(100%, 18rem); }

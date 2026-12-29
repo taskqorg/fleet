@@ -179,11 +179,8 @@ export function LiveFeedSection(p: {
     if (p.wall || seq === null) return current;
     anchor.beforeUpdate();
     if (!previous || current.some(item => item.entry.seq === seq)) return current;
-    const index = previous.findIndex(item => item.entry.seq === seq);
-    if (index < 0) return current;
-    // Keep a displaced card between the surrounding list positions. Moving it
-    // to the end can clamp the scroll position and move the open card.
-    return [...current.slice(0, index), previous[index], ...current.slice(index)];
+    const displaced = previous.find(item => item.entry.seq === seq);
+    return displaced ? [...current, displaced] : current;
   });
   // Closing a card immediately drops any event kept beyond the twenty recent entries.
   const visible = () => rows().filter(item => item.entry.seq === chosenSeq() || items().includes(item));
