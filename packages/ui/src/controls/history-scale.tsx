@@ -3,7 +3,7 @@ import { clock, day, exact, plural } from '../format.ts';
 import { Button, Icon } from './primitives.tsx';
 import { HistoryCalendar } from './history-calendar.tsx';
 
-import { historyBucketCount, historyDay, historyDefaultSpan, historyEdge, historyMinute, historySpan, historyWidth,
+import { historyBucketCount, historyBucketSpan, historyDay, historyDefaultSpan, historyEdge, historyMinute, historySpan, historyWidth,
   type HistoryInterval, type HistoryRange, type HistorySelection } from './history-period.ts';
 
 const spans = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320, 10080, 20160, 43200]
@@ -21,6 +21,7 @@ export function HistoryScale(p: {
   selection?: HistorySelection;
   reset: number;
   onPreview: (active: boolean) => void;
+  onCalendarDraft: (draft?: { range?: HistoryRange }) => void;
   onPeriod: (period: HistoryRange | number, selection?: HistorySelection) => void;
   onSelection: (range: HistoryRange, selection?: HistorySelection) => void;
 }) {
@@ -31,6 +32,8 @@ export function HistoryScale(p: {
   const [hover, setHover] = createSignal<number>();
   const [active, setActive] = createSignal(30);
   const [progress, setProgress] = createSignal(0);
+  const [atLimit, setAtLimit] = createSignal(false);
+  const [calendarAdjusted, setCalendarAdjusted] = createSignal<HistoryRange>();
   const [calendarFrom, setCalendarFrom] = createSignal<HTMLElement>();
   let plot: HTMLDivElement | undefined;
   let controls: HTMLDivElement | undefined;
@@ -38,7 +41,9 @@ export function HistoryScale(p: {
   let wheel: { axis: 'x' | 'y'; value: number; last: number; fired: boolean; declining: number; pulse: number } | undefined;
   let selectDrag: { id: number; first: number; range: HistoryRange } | undefined;
   let panDrag: { id: number; x: number; width: number; range: HistoryRange; selection?: HistorySelection; moved: boolean } | undefined;
+  let grip: { id: number; x: number; cell: number; moved: boolean } | undefined;
   let suppressClick = false;
+  let suppressRulerClick = false;
 
   const range = () => draft() ?? p.range;
   const selected = () => dragSelection() ?? (draft() ? draftSelection() : p.selection);
@@ -56,9 +61,22 @@ export function HistoryScale(p: {
   const timeAt = (i: number) => historyEdge(range()!, i);
   const dateAt = (t: number) => day(t);
   const stamp = (t: number) => width() >= historyDay ? dateAt(t) : width() < 60 * historyMinute ? clock(t) : clock(t).slice(0, 5);
-  const binText = (i: number) => {
+  const binText = (i: number, complete = false) => {
     const bin = stale() ? undefined : bar(i);
-    return bin ? `${plural(bin.events, 'event')} · ${bin.errors} failed` : 'Count unavailable';
+    return bin ? `${plural(bin.events, 'event')}${complete || bin.errors ? ` · ${bin.errors} failed` : ''}` : 'Count unavailable';
+  };
+  const intervalStamp = (t: number) => width() > historyDay
+    ? `${dateAt(t)} · ${clock(t)}` : clock(t);
+  const endStamp = (r: HistoryRange) => width() < historyDay && day(r.since) !== day(r.until)
+    ? `${dateAt(r.until)} ${stamp(r.until)}` : stamp(r.until);
+  const changeRange = (value: HistoryRange, selection?: HistorySelection) => {
+    if (calendarFrom()) setCalendarAdjusted(value);
+    else p.onPeriod(value, selection);
+  };
+  const travel = (value: number) => {
+    const limit = !!value && !nextSpan(Math.sign(value));
+    setAtLimit(limit);
+    setProgress(limit ? 0 : value);
   };
   const binTime = (i: number) => `${exact(timeAt(i), true)} – ${exact(timeAt(i + 1), true)}`;
 
@@ -71,29 +89,33 @@ export function HistoryScale(p: {
     clearTimeout(timer);
     wheel = undefined;
     setProgress(0);
+    setAtLimit(false);
     preview();
   };
   const finish = () => {
     const next = draft(), selection = draftSelection();
     stopGesture();
-    if (next) p.onPeriod(next, selection);
+    if (next) changeRange(next, selection);
   };
   createEffect(() => p.reset, () => {
     stopGesture();
     setCustom(undefined);
     setCalendarFrom(undefined);
+    setCalendarAdjusted(undefined);
+    p.onCalendarDraft();
     setHover(undefined);
   });
   const zoom = (direction: number, fraction: number, later = false) => {
     const current = range(), span = nextSpan(direction);
-    if (!current || span === undefined || span === historyWidth(current)) return;
+    if (!current) return;
+    if (span === undefined) { setAtLimit(true); clearTimeout(timer); timer = setTimeout(finish, wheelPause); return; }
     const previous = custom();
     if (!spans.includes(historyWidth(current))) setCustom(current);
     const start = Math.round(current.since + (historyWidth(current) - span) * fraction);
     const until = Math.min(Date.now(), start + span);
     const next = previous && historyWidth(previous) === span ? previous : { since: until - span, until };
-    if (later) preview(next);
-    else p.onPeriod(next);
+    if (later && !calendarFrom()) preview(next);
+    else changeRange(next);
   };
   const shifted = (current: HistoryRange, selected: HistorySelection | undefined, columns: number) => {
     const span = historyWidth(current);
@@ -111,8 +133,8 @@ export function HistoryScale(p: {
     if (!current || !columns) return;
     const { next, selection } = shifted(current, selected(), columns);
     if (later) preview(next, selection);
-    else if (next.since === current.since) p.onSelection(current, selection);
-    else p.onPeriod(next, selection);
+    else if (next.since === current.since && !calendarFrom()) p.onSelection(current, selection);
+    else changeRange(next, selection);
   };
   const fractionAt = (x: number) => {
     const rect = plot?.getBoundingClientRect();
@@ -121,7 +143,7 @@ export function HistoryScale(p: {
   const columnAt = (x: number) => Math.min(59, Math.floor(fractionAt(x) * historyBucketCount));
 
   function onWheel(e: WheelEvent) {
-    if (!range() || e.ctrlKey || e.metaKey || e.altKey || selectDrag || panDrag || calendarFrom()) return;
+    if (!range() || e.ctrlKey || e.metaKey || e.altKey || selectDrag || panDrag || grip) return;
     const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 100 : 1;
     const x = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * factor, y = e.shiftKey ? 0 : e.deltaY * factor;
     if (!x && !y) return;
@@ -134,13 +156,12 @@ export function HistoryScale(p: {
     const gap = e.timeStamp - wheel.last;
     wheel.last = e.timeStamp;
     clearTimeout(timer);
-    timer = setTimeout(finish, wheelPause);
+    timer = setTimeout(finish, wheel.axis === 'x' || draft() ? wheelPause : 320);
     if (wheel.axis === 'x') {
       const cell = (plot?.clientWidth || controls?.clientWidth || 600) / historyBucketCount;
       wheel.value += x;
       const columns = Math.round(wheel.value / cell);
       if (columns) { pan(columns, true); wheel.value -= columns * cell; }
-      setProgress(wheel.value / cell);
       return;
     }
     const pulse = Math.abs(y);
@@ -153,12 +174,15 @@ export function HistoryScale(p: {
     wheel.pulse = pulse;
     if (wheel.fired || !y) return;
     wheel.value += y;
+    if (!nextSpan(Math.sign(wheel.value))) { travel(Math.sign(wheel.value)); return; }
     if (Math.abs(wheel.value) >= wheelStep || e.deltaMode !== 0) {
       const fraction = e.currentTarget === plot ? fractionAt(e.clientX) : 1;
       zoom(Math.sign(wheel.value), fraction, true);
       wheel.fired = true;
       setProgress(0);
-    } else setProgress(wheel.value / wheelStep);
+      clearTimeout(timer);
+      timer = setTimeout(finish, wheelPause);
+    } else travel(wheel.value / wheelStep);
   }
   const listenWheel = (el: HTMLDivElement) => {
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -182,12 +206,21 @@ export function HistoryScale(p: {
     if (move !== undefined) pan(move);
     else if (e.key === 'Escape' && calendarFrom()) closeCalendar();
     else if (e.key === 'Escape' && range()) p.onSelection(range()!);
-    else if (e.key === '0') { setCustom(undefined); p.onPeriod(historyDefaultSpan); }
+    else if (e.key === '0') {
+      setCustom(undefined);
+      if (calendarFrom()) {
+        const until = Date.now();
+        changeRange({ since: until - historyDefaultSpan, until });
+      } else p.onPeriod(historyDefaultSpan);
+    }
     else if (e.key !== 'Escape') zoom(e.key === '-' ? 1 : -1, (active() + 0.5) / historyBucketCount);
   };
   const closeCalendar = () => {
     const opener = calendarFrom();
+    stopGesture();
     setCalendarFrom(undefined);
+    setCalendarAdjusted(undefined);
+    p.onCalendarDraft();
     queueMicrotask(() => {
       if (opener?.isConnected) opener.focus({ preventScroll: true });
       else controls?.querySelector('button')?.focus({ preventScroll: true });
@@ -197,6 +230,15 @@ export function HistoryScale(p: {
     if (calendarFrom()) { closeCalendar(); return; }
     finish();
     setCalendarFrom(opener);
+  };
+  const endGrip = (e: PointerEvent, commit: boolean) => {
+    if (grip?.id !== e.pointerId) return;
+    const value = progress();
+    suppressRulerClick = grip.moved;
+    grip = undefined;
+    setProgress(0);
+    setAtLimit(false);
+    if (commit && Math.abs(value) >= 0.5) zoom(Math.sign(value), 1);
   };
   const endPan = (e: PointerEvent, commit: boolean) => {
     if (panDrag?.id !== e.pointerId) return;
@@ -216,7 +258,7 @@ export function HistoryScale(p: {
         aria-label="Timeline. Arrows move one bar, Page Up or Down moves one period, plus and minus zoom, Enter selects, Escape clears and 0 returns to now."
         onKeyDown={chartKey}
         onPointerDown={e => {
-          if (e.button !== 0 || !e.isPrimary) return;
+          if (e.button !== 0 || !e.isPrimary || calendarFrom()) return;
           finish();
           const first = columnAt(e.clientX);
           selectDrag = { id: e.pointerId, first, range: range()! };
@@ -242,9 +284,9 @@ export function HistoryScale(p: {
           if (selectDrag?.id === e.pointerId) { selectDrag = undefined; setDragSelection(undefined); }
         }}>
         <For each={buckets}>{i => <button type="button" tabindex={active() === i ? 0 : -1}
-          aria-label={`${binTime(i)} · ${binText(i)}`} aria-pressed={contains(i) ? 'true' : 'false'}
+          aria-label={`${binTime(i)} · ${binText(i, true)}`} aria-pressed={contains(i) ? 'true' : 'false'}
           class={{ 'history-bin-muted': !!selected() && !contains(i), 'history-bin-active': hover() === i }}
-          onFocus={() => setActive(i)} onClick={e => { if (e.detail === 0) choose(range()!, i, i); }}>
+          onFocus={() => setActive(i)} onClick={e => { if (e.detail === 0 && !calendarFrom()) choose(range()!, i, i); }}>
           <span aria-hidden="true" class="history-bin" style={{ height: `${bar(i)?.events ? Math.max(5, bar(i)!.events / peak() * 100) : 0}%` }}>
             <span style={{ height: `${bar(i)?.errors ? Math.max(8, bar(i)!.errors / bar(i)!.events * 100) : 0}%` }} />
           </span>
@@ -269,7 +311,6 @@ export function HistoryScale(p: {
         panDrag.moved = true;
         const columns = delta / panDrag.width * historyBucketCount;
         const { next, selection } = shifted(panDrag.range, panDrag.selection, Math.round(columns));
-        setProgress(columns - Math.round(columns));
         preview(next, selection);
       }}
       onPointerLeave={e => { if (!panDrag?.moved) endPan(e, false); }}
@@ -282,26 +323,59 @@ export function HistoryScale(p: {
         <Show when={range() && width() < historyDay}><span>{stamp(range()!.since)}</span></Show>
       </div>
       <Show when={range()}>
-        <span class="history-scale-reading">{hover() === undefined ? stamp(timeAt(15)) : `${stamp(timeAt(hover()!))} – ${stamp(timeAt(hover()! + 1))}`}</span>
-        <div class="history-scale-ruler" role="group" aria-label="Timeline scale"
+        <span class="history-scale-reading">{hover() === undefined ? stamp(timeAt(15)) : `${intervalStamp(timeAt(hover()!))} – ${intervalStamp(timeAt(hover()! + 1))}`}</span>
+        <div class={['history-scale-ruler', { 'history-scale-limit': atLimit() }]} role="group" aria-label="Timeline scale"
+          style={{ '--distance': progress() }}
+          onPointerDown={e => {
+            if (e.button !== 0 || !e.isPrimary) return;
+            finish();
+            suppressRulerClick = false;
+            grip = { id: e.pointerId, x: e.clientX, cell: e.currentTarget.clientWidth / 3, moved: false };
+          }}
+          onPointerMove={e => {
+            if (grip?.id !== e.pointerId || !e.buttons) return;
+            const dx = e.clientX - grip.x;
+            if (!grip.moved && Math.abs(dx) < 4) return;
+            if (!grip.moved) e.currentTarget.setPointerCapture(e.pointerId);
+            grip.moved = true;
+            travel(Math.sign(dx) * Math.min(1, Math.abs(dx) / grip.cell));
+          }}
+          onPointerLeave={e => { if (!grip?.moved) endGrip(e, false); }}
+          onPointerUp={e => endGrip(e, true)}
+          onLostPointerCapture={e => endGrip(e, false)}
           onKeyDown={e => {
             if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
             e.preventDefault(); finish(); zoom(e.key === 'ArrowLeft' ? -1 : 1, 1);
           }}>
-          <Button cls="history-scale-less" label="Zoom in" icon="chevron-right" iconOnly kind="quiet"
-            disabledReason={!nextSpan(-1) ? 'Shortest scale' : undefined} onClick={() => { finish(); zoom(-1, 1); }} />
-          <Button label={historySpan(width())} name={`Choose dates · ${historySpan(width())}`} kind="quiet" expanded={!!calendarFrom()}
-            onClick={e => openCalendar(e.currentTarget as HTMLElement)} />
-          <Button label="Zoom out" icon="chevron-right" iconOnly kind="quiet"
-            disabledReason={!nextSpan(1) ? 'Longest scale' : undefined} onClick={() => { finish(); zoom(1, 1); }} />
-          <span class="history-scale-track" aria-hidden="true"><span style={{ transform: `translateX(${progress() * 120}%)` }} /></span>
+          <For each={[-1, 0, 1]}>{direction => {
+            const span = () => direction ? nextSpan(direction) : width();
+            const name = direction < 0 ? 'Zoom in' : 'Zoom out';
+            return <div class={['history-scale-stop', {
+              'history-scale-current': !direction, 'history-scale-next': direction !== 0 && Math.sign(progress()) === direction,
+            }]}>
+              <Show when={span()}>
+                <Button cls={direction < 0 ? 'history-scale-less' : undefined}
+                  label={direction && !progress() ? name : historySpan(span()!)}
+                  name={direction ? name : `Choose dates · ${historySpan(width())}`}
+                  icon={direction && !progress() ? 'chevron-right' : undefined}
+                  iconOnly={direction !== 0 && !progress()} kind="quiet"
+                  expanded={direction ? undefined : !!calendarFrom()}
+                  onClick={e => {
+                    if (suppressRulerClick && e.detail !== 0) return;
+                    if (!direction) openCalendar(e.currentTarget as HTMLElement);
+                    else { finish(); zoom(direction, 1); }
+                  }} />
+              </Show>
+            </div>;
+          }}</For>
+          <span class="history-scale-track" aria-hidden="true"><span /></span>
         </div>
         <span class="history-scale-reading">{hover() === undefined ? stamp(timeAt(45)) : binText(hover()!)}</span>
-        <div class="history-scale-end"><span data-tip="Time per bar"><Icon name="chart-no-axes-column" label="Time per bar" />{historySpan(width() / historyBucketCount)}</span><span>{stamp(range()!.until)}</span></div>
+        <div class="history-scale-end"><span data-tip="Time per bar"><Icon name="chart-no-axes-column" label="Time per bar" />{historyBucketSpan(width() / historyBucketCount)}</span><span>{endStamp(range()!)}</span></div>
       </Show>
     </div>
     <Show when={calendarFrom()}>
-      <HistoryCalendar initial={range()} close={closeCalendar} apply={period => { p.onPeriod(period); closeCalendar(); }} />
+      <HistoryCalendar initial={p.range} adjusted={calendarAdjusted()} preview={range => p.onCalendarDraft({ range })} close={closeCalendar} apply={period => { p.onPeriod(period); closeCalendar(); }} />
     </Show>
   </>;
 }

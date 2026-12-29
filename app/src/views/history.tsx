@@ -4,11 +4,11 @@
 // older pages load on scroll (OR-65). Every event is its own row; Fold repeats asks
 // the server to fold them with ×N. The time is rightmost (OR-64).
 import type { JSX } from '@solidjs/web';
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
   glossary,
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, agentLabel, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, agentLabel, clock, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { readAccessLost, type Ops } from '../api.ts';
 import { access } from '../access.ts';
@@ -20,7 +20,7 @@ import { useHostName } from '../host-names.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
 import { HistoryEventCard } from '../../../packages/ui/src/controls/history-event-card.tsx';
 import { HistoryScale } from '../../../packages/ui/src/controls/history-scale.tsx';
-import { historyBucketCount, historyDay, historyDefaultSpan, historySelectionRange, type HistoryRange, type HistorySelection } from '../../../packages/ui/src/controls/history-period.ts';
+import { historyBucketCount, historyDay, historyWidth, historyDefaultSpan, historySelectionRange, type HistoryRange, type HistorySelection } from '../../../packages/ui/src/controls/history-period.ts';
 import { problemPath, problemTitle } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
@@ -333,7 +333,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
+export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
   const request = createMemo(() => ({ ...p.request(), inspect: true }));
   const paged = useOpPages('history_view', request, {
     opts: { cancelUnused: p.trackReturns },
@@ -374,7 +374,7 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
   };
   return <>
     {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data)}
-    <Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
+    <div hidden={p.obscured} class="history-feed-body"><Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
       <Show when={!paged.first.error || paged.first.data && !readAccessLost(paged.first.status)} fallback={<ErrorBanner text={`History did not load: ${paged.first.error}`} onRetry={() => paged.first.reload()} />}>
         <Show when={rows().length > 0} fallback={p.empty?.() ?? <Empty text="Nothing has happened here yet." />}>
           <InfiniteList pages={paged.pages} label={p.label} endLabel="Older entries">
@@ -385,7 +385,7 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
           </InfiniteList>
         </Show>
       </Show>
-    </Show>
+    </Show></div>
   </>;
 }
 
@@ -537,8 +537,28 @@ export function History() {
   const rollingSpan = () => Math.round(Number(hours()) * 3_600_000);
   const [periodClock, setPeriodClock] = createSignal({ now: Date.now(), pinnedSince: undefined as number | undefined });
   const [previewing, setPreviewing] = createSignal(false);
+  const [calendarDraft, setCalendarDraft] = createSignal<{ range?: HistoryRange }>();
+  const [settledDraft, setSettledDraft] = createSignal<{ range?: HistoryRange }>();
+  const [draftRowCount, setDraftRowCount] = createSignal<() => number | undefined>();
+  createEffect(calendarDraft, draft => {
+    if (!draft) { setSettledDraft(undefined); return; }
+    const timer = setTimeout(() => setSettledDraft(draft), 120);
+    return () => clearTimeout(timer);
+  });
+  const calendarRead = () => settledDraft() === calendarDraft() ? settledDraft() : undefined;
   const [timeReset, setTimeReset] = createSignal(0);
   let head: HTMLElement | undefined;
+  let calendarScroll: number | undefined;
+  const previewCalendar = (draft?: { range?: HistoryRange }) => {
+    const pane = head?.closest<HTMLElement>('.work-route');
+    if (draft && calendarScroll === undefined) calendarScroll = pane?.scrollTop;
+    setCalendarDraft(draft);
+    if (!draft) {
+      const top = calendarScroll;
+      calendarScroll = undefined;
+      if (pane && top !== undefined) queueMicrotask(() => { pane.scrollTop = top; });
+    }
+  };
   const conditions = createMemo(() => readConditions(q()));
   const committedText = () => q().getAll('text').join(' ').trim();
   const query = () => [committedText(), selectedField() ? '' : typed().prefix].filter(Boolean).join(' ').trim() || undefined;
@@ -583,7 +603,17 @@ export function History() {
     ...(rolling() ? { until: undefined } : {}),
     ...selectedRange(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}),
   }));
-  const summary = useOp('history_summary', () => ({ filter: filter() }), { cancelUnused: true, revalidate: true });
+  const draftFilter = createMemo<Req | null>(() => {
+    const reading = calendarRead();
+    if (!reading) return null;
+    const { since, until, ...rest } = filter();
+    return { ...rest, ...reading.range };
+  });
+  const summary = useOp('history_summary', () => {
+    if (calendarDraft() && !calendarRead()) return null;
+    return { filter: draftFilter() ?? filter() };
+  }, { cancelUnused: true, revalidate: true });
+  const draftRequest = (): Req => ({ ...draftFilter(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) });
   const prefix = createMemo(() => typed().prefix.trim() || undefined);
   const suggestions = useOp('history_suggestions', () => {
     const chosen = selectedField();
@@ -604,7 +634,7 @@ export function History() {
   }, { cancelUnused: true });
   const advance = () => {
     const pane = head?.closest<HTMLElement>('.work-route');
-    if (document.hidden || pane?.inert) return;
+    if (document.hidden || pane?.inert || calendarDraft()) return;
     const old = period(), now = Date.now();
     const moving = !absolute() && !!old && old.until !== now;
     const pin = pane && (pane.scrollTop > 0 || pane.querySelector('[data-ui=history-list] .history-event-card'));
@@ -657,7 +687,12 @@ export function History() {
       if (term && !out.some(t => t.key === key && t.token === token)) out.push({ ...term, key, token });
     }
     const chosen = selectedRange();
-    if (chosen) out.push({ key: 'buckets', token: q().get('buckets')!, label: `${exact(chosen.since, true)} – ${exact(chosen.until, true)}` });
+    if (chosen && !calendarDraft()) {
+      const fullClock = historyWidth(absolute()!) < 3_600_000;
+      const stamp = (time: number) => fullClock ? clock(time) : clock(time).slice(0, 5);
+      const rightDay = dayStart(chosen.since) !== dayStart(chosen.until) ? `${day(chosen.until)} · ` : '';
+      out.push({ key: 'buckets', token: q().get('buckets')!, label: `${day(chosen.since)} · ${stamp(chosen.since)} – ${rightDay}${stamp(chosen.until)}` });
+    }
     return out;
   });
   const remove = (term: Term) => {
@@ -692,6 +727,7 @@ export function History() {
     if (pane) pane.scrollTop = 0;
   };
   const setPeriod = (value: HistoryRange | number, bins?: HistorySelection) => {
+    calendarScroll = undefined;
     setPeriodClock({ now: Date.now(), pinnedSince: undefined });
     changeAddress(n => {
       for (const key of ['since', 'until', 'hours', 'buckets']) n.delete(key);
@@ -871,7 +907,8 @@ export function History() {
     around: at => changeAddress(params => aroundEvent(params, at)),
   };
 
-  const validSummary = () => access.value.state === 'open' && !summary.error && !summary.awaitingReply && !summary.stale ? summary.data : null;
+  const validSummary = () => access.value.state === 'open' && (!calendarDraft() || calendarRead()) &&
+    !summary.error && !summary.awaitingReply && !summary.stale ? summary.data : null;
   const intervals = createMemo<{ generation: number; bins?: Ops['history_summary']['reply']['intervals'] }>(previous => {
     const { state, generation } = access.value;
     if (state !== 'open' || readAccessLost(summary.status)) return { generation };
@@ -879,7 +916,7 @@ export function History() {
     return { generation, bins: data ? data.intervals : previous?.generation === generation ? previous.bins : undefined };
   });
   const totals = createMemo(() => {
-    const data = validSummary(), bins = selection();
+    const data = validSummary(), bins = calendarDraft() ? undefined : selection();
     if (!data || previewing()) return undefined;
     if (!bins) return data;
     if (data.intervals.length !== historyBucketCount) return undefined;
@@ -887,10 +924,11 @@ export function History() {
       (sum, bin) => ({ events: sum.events + bin.events, errors: sum.errors + bin.errors }), { events: 0, errors: 0 });
   });
   const counting = () => totals() ? plural(totals()!.events, 'event') : summary.error ? 'Event count unavailable' : 'Counting events…';
-  const chartRange = () => absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
+  const chartRange = () => calendarDraft() ? calendarDraft()!.range ?? (validSummary()?.period as HistoryRange | undefined) : absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
     ? { since: validSummary()!.period!.since!, until: validSummary()!.period!.until! } : period());
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" trackReturns card={card} leading={(rowCount) => {
+    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={!!calendarDraft()} leading={(rowCount) => {
+      const visibleRows = () => calendarDraft() ? draftRowCount()?.() : rowCount();
       const editingActions = () => {
         const t = editing();
         return t ? { label: t.exclude ? 'Include' : 'Exclude', polarity: termPolarity(t), remove: () => remove(t) } : undefined;
@@ -905,10 +943,10 @@ export function History() {
             if (last) remove(last); else if (failed()) set('outcome', null);
           }}
           groups={choices()} error={suggestions.error} retry={suggestions.reload}
-          conditions={terms().map(t => ({ label: t.exclude ? `− ${t.label}` : t.label,
+          conditions={terms().map(t => ({ timeRange: t.key === 'buckets', label: t.exclude ? `− ${t.label}` : t.label,
             edit: t.editField ? () => editTerm(t) : undefined, remove: () => remove(t) }))} />
-        <HistoryScale range={chartRange()} intervals={intervals().bins} pending={!validSummary()} selection={selection()} reset={timeReset()}
-          onPeriod={setPeriod} onSelection={setSelection} onPreview={setPreviewing} />
+        <HistoryScale range={chartRange()} intervals={intervals().bins} pending={!validSummary()} selection={calendarDraft() ? undefined : selection()} reset={timeReset()}
+          onPeriod={setPeriod} onSelection={setSelection} onPreview={setPreviewing} onCalendarDraft={previewCalendar} />
         <div class="history-results">
           <span role="status">{counting()}</span>
           <Button cls={totals()?.errors ? 'history-errors' : undefined} label={totals() ? String(totals()!.errors) : '—'}
@@ -916,7 +954,7 @@ export function History() {
             tip={failed() ? 'Show all results' : 'Show failed events'} icon="triangle-alert" kind="quiet"
             pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
           <Button label={glossary.fold.label} icon="layers-2" iconOnly kind="quiet" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
-          <Show when={folded() && rowCount() !== undefined}><span>{plural(rowCount()!, 'loaded row')}</span></Show>
+          <Show when={folded() && visibleRows() !== undefined}><span>{plural(visibleRows()!, 'loaded row')}</span></Show>
           <Button cls="history-time" label="Time" icon="clock" kind="quiet" returnKey="history-time"
             onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
@@ -925,5 +963,16 @@ export function History() {
       <Button label="Search 30 days" onClick={() => setPeriod(30 * historyDay)} />
       <Button label="Clear filters" onClick={() => clear(true)} />
     </>} />} />
+    <Show when={calendarDraft()}>
+      <Show when={calendarRead()} fallback={<Skeleton rows={8} />}>
+        <HistoryFeed request={draftRequest} label="History preview" trackReturns card={card}
+          leading={count => {
+            setDraftRowCount(() => count);
+            onCleanup(() => setDraftRowCount(undefined));
+            return undefined;
+          }}
+          empty={() => <Empty text="No matching events" />} />
+      </Show>
+    </Show>
   </div>;
 }

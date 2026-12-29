@@ -1,8 +1,8 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { clock, dateLabel, day, dayOfMonthLabel, dayStart, monthLabel } from '../format.ts';
 import { Button, Icon } from './primitives.tsx';
 import { isSubmitEnter } from '../keys.ts';
-import { historyBucketCount, historyDefaultSpan, historyMinute, historySpan, historyWidth, type HistoryRange } from './history-period.ts';
+import { historyBucketCount, historyBucketSpan, historyDefaultSpan, historyMinute, historySpan, historyWidth, type HistoryRange } from './history-period.ts';
 
 const lengths = [1, 5, 15, 30, 60, 360, 720, 1440, 10080, 43200].map(n => n * historyMinute);
 const startOfMonth = (time: number, offset = 0) => {
@@ -30,6 +30,8 @@ function localTime(date: number, text: string, end: boolean): number {
 
 export function HistoryCalendar(p: {
   initial?: HistoryRange;
+  adjusted?: HistoryRange;
+  preview: (range?: HistoryRange) => void;
   close: () => void;
   apply: (period: HistoryRange | number) => void;
 }) {
@@ -43,6 +45,7 @@ export function HistoryCalendar(p: {
   const [hover, setHover] = createSignal<number>();
   const [from, setFrom] = createSignal(timeText(initial.since));
   const [to, setTo] = createSignal(endText(initial.until));
+  const [editedEnd, setEditedEnd] = createSignal(true);
   let grid: HTMLDivElement | undefined;
 
   const range = createMemo(() => {
@@ -52,7 +55,13 @@ export function HistoryCalendar(p: {
       until: to() === endText(until) ? until : localTime(dayStart(until - 1), to(), true),
     };
   });
-  const valid = () => Number.isFinite(range().since) && Number.isFinite(range().until) && range().since < range().until;
+  const wrongFrom = () => !Number.isFinite(range().since) || !editedEnd() && range().since >= range().until;
+  const wrongTo = () => !Number.isFinite(range().until) || editedEnd() && range().since >= range().until;
+  const valid = () => !wrongFrom() && !wrongTo();
+  createEffect(() => ({ mode: mode(), range: range() }), next => {
+    if (next.mode === 'any') p.preview();
+    else if (valid()) p.preview(next.range);
+  });
   const width = () => valid() ? historyWidth(range()) : historyWidth(base());
   const dayRange = () => mode() === 'any' ? undefined :
     origin() !== undefined && hover() !== undefined ? fullDays(origin()!, hover()!) : valid() ? range() : base();
@@ -76,6 +85,7 @@ export function HistoryCalendar(p: {
     setTo(endText(next.until));
     showMonth(dayStart(next.until - 1));
   };
+  createEffect(() => p.adjusted, next => { if (next) fill(next); });
   const chooseDay = (date: number) => {
     const first = origin();
     fill(fullDays(first ?? date, date));
@@ -86,6 +96,7 @@ export function HistoryCalendar(p: {
     setMode('exact');
     setOrigin(undefined);
     setHover(undefined);
+    setEditedEnd(end);
     (end ? setTo : setFrom)(value);
   };
   const inRange = (date: number) => {
@@ -126,6 +137,8 @@ export function HistoryCalendar(p: {
       <div class="history-calendar-days" ref={el => { grid = el; queueMicrotask(focusDate); }} onPointerLeave={() => setHover(undefined)}>
         <For each={['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']}>{name => <span aria-hidden="true">{name}</span>}</For>
         <For each={days()}>{date => <button type="button" data-date={date} aria-label={dateLabel(date)}
+          class={{ 'history-calendar-first': inRange(date) && dayRange()!.since >= date,
+            'history-calendar-last': inRange(date) && dayRange()!.until <= dayStart(date, 1) }}
           aria-pressed={inRange(date) ? 'true' : 'false'} disabled={date > today} tabindex={date === focused() ? 0 : -1}
           style={{ 'grid-column-start': date === month() ? String((new Date(date).getDay() + 6) % 7 + 1) : undefined }}
           onFocus={() => setFocused(date)} onPointerEnter={() => setHover(date)}
@@ -134,8 +147,8 @@ export function HistoryCalendar(p: {
     </div>
     <div class="history-calendar-presets">
       <div class="history-calendar-span">
-        <strong>{mode() === 'any' ? 'Any time' : valid() ? historySpan(width()) : '—'}</strong>
-        <Show when={mode() !== 'any'}><span><Icon name="chart-no-axes-column" /> {valid() ? historySpan(width() / historyBucketCount) : '—'} / bar</span></Show>
+        <strong>{mode() === 'any' ? 'Any time' : valid() ? historyBucketSpan(width()).replace(/(\d)([dhms])/g, '$1 $2') : '—'}</strong>
+        <Show when={mode() !== 'any'}><span><Icon name="chart-no-axes-column" /> {valid() ? historyBucketSpan(width() / historyBucketCount) : '—'} / bar</span></Show>
       </div>
       <div class="history-calendar-lengths" role="group" aria-label="Window length">
         <For each={lengths}>{length => <Button label={historySpan(length)} kind="quiet" pressed={mode() !== 'any' && valid() && width() === length}
@@ -157,9 +170,9 @@ export function HistoryCalendar(p: {
     </div>
     <div class="history-calendar-times">
       <div class="history-calendar-inputs">
-        <label>From · {day(base().since)}<input value={from()} disabled={mode() === 'any'} aria-invalid={!valid() && mode() !== 'any' ? 'true' : undefined}
+        <label>From · {day(base().since)}<input value={from()} disabled={mode() === 'any'} aria-invalid={wrongFrom() && mode() !== 'any' ? 'true' : undefined}
           onFocus={e => e.currentTarget.select()} onInput={e => changeTime(false, e.currentTarget.value)} /></label>
-        <label>To · {day(base().until - 1)}<input value={to()} disabled={mode() === 'any'} aria-invalid={!valid() && mode() !== 'any' ? 'true' : undefined}
+        <label>To · {day(base().until - 1)}<input value={to()} disabled={mode() === 'any'} aria-invalid={wrongTo() && mode() !== 'any' ? 'true' : undefined}
           onFocus={e => e.currentTarget.select()} onInput={e => changeTime(true, e.currentTarget.value)} /></label>
       </div>
       <div class="history-calendar-actions">

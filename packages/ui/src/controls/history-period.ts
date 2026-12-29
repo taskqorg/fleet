@@ -25,3 +25,11 @@ export function historySpan(ms: number): string {
   const [unit, suffix] = ms >= historyDay ? [historyDay, 'd'] : ms >= hour ? [hour, 'h'] : [historyMinute, 'm'];
   return `≈${+(ms / unit).toFixed(1)}${suffix}`;
 }
+
+/** Compact elapsed time per interval, including the remainder of each unit. */
+export function historyBucketSpan(ms: number): string {
+  const hour = 60 * historyMinute;
+  const days = Math.floor(ms / historyDay), hours = Math.floor(ms % historyDay / hour);
+  const minutes = Math.floor(ms % hour / historyMinute), seconds = +(ms % historyMinute / 1000).toFixed(2);
+  return [days && `${days}d`, hours && `${hours}h`, minutes && `${minutes}m`, seconds && `${seconds}s`].filter(Boolean).join('') || '<0.01s';
+}
