@@ -67,6 +67,15 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		}
 	}
 	install("invented-active-key")
+	const other = "fleet-browser-other"
+	e.opInto(t, "project_create", doc{"id": other, "requestId": other, "content": doc{"contextFiles": content["contextFiles"], "settings": doc{
+		"id": other, "name": "Site without a target", "contextFiles": []string{"rules.md"}, "agentSiteAccess": doc{"mode": "web"}}}}, e.ownerHeaders(), &struct{}{})
+	for id, missing := range map[string]bool{project: false, other: true} {
+		code, ready := e.callJSON(t, "POST", "/api/ops/project_readiness", doc{"projectId": id, "mode": "status"}, e.ownerHeaders())
+		if code != 200 || strings.Contains(string(jsonBytes(ready)), "Declare the site target") != missing {
+			t.Fatalf("%s: only the built-in site needs no declared target: %d %s", id, code, jsonBytes(ready))
+		}
+	}
 	var task struct{ ID string }
 	e.opInto(t, "task_create", doc{"title": "Invented Fleet Live verification", "projectId": project,
 		"completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)

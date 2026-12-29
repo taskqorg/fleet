@@ -208,18 +208,24 @@ func recordLiveHostPoint(b *contract.LiveHostBucket, p liveHostPoint) {
 	}
 	if reading.DiskFreeBytes != nil && (b.DiskFreeBytes == nil || *reading.DiskFreeBytes <= *b.DiskFreeBytes) {
 		b.DiskFreeBytes, b.DiskTotalBytes = reading.DiskFreeBytes, reading.DiskTotalBytes
-		b.DiskSeverity = nil
 		// Live history also judges a reading without a total, against the floor's lower bound.
 		total := b.DiskTotalBytes
 		if total == nil {
 			total = ptr(max(float64(contract.HostDiskFloorBytes), *b.DiskFreeBytes))
 		}
-		if level := diskLevel(p.Host, *b.DiskFreeBytes, total); level != nil && *level == contract.HostDiskCapacityLevelFailure {
-			b.DiskSeverity = ptr("danger")
-		} else if level != nil {
-			b.DiskSeverity = ptr("attention")
-		}
+		b.DiskSeverity = liveDiskSeverity(p.Host, *b.DiskFreeBytes, total)
 	}
+}
+
+// liveDiskSeverity: the chart tone of a free-space reading under diskLevel; nil below a warning or without a capacity.
+func liveDiskSeverity(host string, free float64, total *float64) *string {
+	switch level := diskLevel(host, free, total); {
+	case level == nil:
+		return nil
+	case *level == contract.HostDiskCapacityLevelFailure:
+		return ptr("danger")
+	}
+	return ptr("attention")
 }
 
 func liveHostReading(p liveHostPoint) contract.LiveHostLatest {
