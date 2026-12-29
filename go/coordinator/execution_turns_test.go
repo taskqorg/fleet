@@ -3137,8 +3137,58 @@ func TestSQLRules(t *testing.T) {
 		if _, err := e.app.runOp(run, "problem_update", jsonBytes(doc{"id": handed.problem, "giveBack": true}), nil); !errors.As(err, &refused) || refused.Code != 403 {
 			t.Errorf("a run gives a held Problem back: %v", err)
 		}
-		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "note": "Mine"}), nil); !errors.As(err, &refused) || refused.Code != 409 {
-			t.Errorf("the bot works on a Problem that it handed up: %v", err)
+		// Until somebody takes it, the bot may go on with what it handed up: repeat, another host, a repair task, another
+		// agent. How the Problem ends is not its decision, nor is anything on the list that is closed to every agent.
+		holder := func(name string, id, want string) {
+			t.Helper()
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT CASE WHEN held_at IS NULL THEN 'free' ELSE held_by END || coalesce('/' || wake_reason,'') FROM problem WHERE id=$1", id).Scan(&got); err != nil || got != want {
+				t.Errorf("%s: holder %q, want %q: %v", name, got, want, err)
+			}
+		}
+		refusedBot := func(name, op string, body doc, code int, words string) {
+			t.Helper()
+			refused = nil
+			if _, err := e.app.runOp(asBot, op, jsonBytes(body), nil); !errors.As(err, &refused) || refused.Code != code || !strings.Contains(refused.Msg, words) {
+				t.Errorf("%s: %v, want %d %q", name, err, code, words)
+			}
+		}
+		refusedBot("the bot closes its hand-up", "problem_update", doc{"id": handed.problem, "close": "fixed", "note": "Invented"}, 409, "handed up")
+		for name, body := range map[string]doc{"watches": {"phase": "watching"}, "snoozes": {"phase": "snoozed", "snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}, "sets a wait for": {"snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}} {
+			body["id"] = handed.problem
+			refusedBot("the bot "+name+" its hand-up", "problem_update", body, 409, "handed up")
+		}
+		for _, action := range []string{"offer", "complete_with_gap", "fail", "supersede"} {
+			body := doc{"id": handed.problem, "action": action, "reason": "Invented"}
+			if action == "supersede" {
+				body["sourceTaskId"], body["prUrl"] = paused.task, "https://github.com/invented/invented/pull/1"
+			}
+			refusedBot("the bot ends its hand-up with "+action, "problem_recover", body, 409, "handed up")
+		}
+		refusedBot("a retry passes the hold", "problem_recover", doc{"id": handed.problem, "action": "retry", "reason": "Invented"}, 409, "task recovery actions do not apply")
+		refusedBot("the bot works on a Problem that a person took", "problem_update", doc{"id": paused.problem, "note": "Mine"}, 409, "holds this Problem")
+		refusedBot("the bot hands the same Problem up again", "problem_escalate", doc{"id": handed.problem, "kind": "coordinator", "text": "Again"}, 409, "already")
+		for name, open := range map[string]bool{"task_delivery_check_request": true, "task_retry": true, "session_start": true, "task_create": true, "task_release": true,
+			"message_send": true, "price_add": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
+			if err := agentMayCall(asBot, name); (err == nil) != open {
+				t.Errorf("%s for a bot: %v, want open %v", name, err, open)
+			}
+		}
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "note": "More evidence"}), nil); err != nil {
+			t.Errorf("a note on a hand-up: %v", err)
+		}
+		holder("a note alone", handed.problem, "bot:paused-bot")
+		var repair string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id=$1", paused.task).Scan(&repair); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "work": repair}), nil); err != nil {
+			t.Errorf("a repair task for a hand-up: %v", err)
+		}
+		holder("with an open repair task", handed.problem, "free")
+		lifecycleSQL(t, e, "UPDATE problem SET work='' WHERE id=$1", handed.problem)
+		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
+			t.Errorf("hand up after the repair: %v", err)
 		}
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", handed.run)
 		woken := func(name string, want bool) {
@@ -3187,6 +3237,25 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: hold %+v", name, *hold)
 			}
 		}
+		// The outside agent of a person with full access takes it through the hub, and reads there that it is the holder.
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('taker-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('taker',$1,'Invented agent','taker-client','fixture','')`, testOwnerEmail)
+		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, started: time.Now()}
+		request, name := httptest.NewRequest("POST", "/mcp", nil), "Invented agent for "+testOwnerEmail
+		if _, err := e.app.dispatchHubFleetOp(e.ctx, request, taker, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it"})); err != nil {
+			t.Errorf("take a hand-up: %v", err)
+		}
+		holder("taken from the bot", handed.problem, name+"/changed") // a recorded wake: a held Problem delivers none
+		if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
+			t.Errorf("read the holder through the hub: %v", err)
+		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
+			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
+		}
+		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.kind='tool_run' AND e.data->>'tool'='problem_update') SELECT 1") // later cases count the calls
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE kind='tool_run' AND data->>'tool'='problem_update'")
+		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+name) || !strings.HasSuffix(reason, ": Restart the invented service") {
+			t.Errorf("taken from the bot: %q", reason)
+		}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": handed.problem, "giveBack": true}, e.ownerHeaders()); code != 200 {
 			t.Errorf("give back: %d %v", code, reply)
 		}
@@ -3212,6 +3281,29 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE id=$1 AND (data->>'ownerDeadlineAt')::timestamptz > now()-interval '30 minutes'`, delivery.problem).Scan(&due); err != nil || due != 1 {
 			t.Errorf("a refreshed Problem is due again before the next limit: %d, %v", due, err)
 		}
+		// A handed-up Problem that Fleet clears and raises again with the same evidence stays handed up; new evidence goes to the bot.
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',held_by='bot:paused-bot',held_at=now()-interval '1 hour',held_need='Invented need' WHERE id=$1", delivery.problem)
+		for _, c := range []struct{ code, want string }{{string(deliveryDecision), "bot:paused-bot"}, {"invented-new-reason", "free/back"}} {
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), delivery.problem)
+				if err != nil {
+					return err
+				}
+				if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
+					return err
+				}
+				data := map[string]any{}
+				if err := json.Unmarshal(p.Data, &data); err != nil {
+					return err
+				}
+				data["code"] = c.code
+				return problemReopen(q, db.ProblemReopenParams{ID: p.ID, Text: p.Text, Data: jsonBytes(data), Severity: "normal"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			holder("back with "+c.code, delivery.problem, c.want)
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id=NULL,wake_reason=NULL WHERE id=$1", delivery.problem)
 
 		// The release ends an open card of the old kind: its Problem stays on the list, and a question asked later is
 		// announced. A card that still has a reason stays.

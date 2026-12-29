@@ -1011,13 +1011,19 @@ func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
 }
 
 const problemGiveBack = `-- name: ProblemGiveBack :execrows
-UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason = 'changed', woken_at = NULL, empty_run_by = NULL
-WHERE id = $1 AND state = 'open' AND held_at IS NOT NULL
+UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason = CASE WHEN $1::bool THEN 'changed' END, woken_at = NULL, empty_run_by = NULL
+WHERE id = $2 AND state = 'open' AND held_at IS NOT NULL
 `
 
-// The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one.
-func (q *Queries) ProblemGiveBack(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.Exec(ctx, problemGiveBack, id)
+type ProblemGiveBackParams struct {
+	Wake bool
+	ID   string
+}
+
+// The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one. A bot that goes on
+// with its own hand-up is not woken: it works on it now.
+func (q *Queries) ProblemGiveBack(ctx context.Context, arg ProblemGiveBackParams) (int64, error) {
+	result, err := q.db.Exec(ctx, problemGiveBack, arg.Wake, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -1025,8 +1031,9 @@ func (q *Queries) ProblemGiveBack(ctx context.Context, id string) (int64, error)
 }
 
 const problemHold = `-- name: ProblemHold :execrows
-UPDATE problem SET held_by = $1::text, held_at = now(), held_need = $2::text, wake_reason = NULL
-WHERE id = $3 AND state = 'open' AND held_at IS NULL AND ($2::text <> '' OR problem_waiting_since(problem) IS NOT NULL)
+UPDATE problem SET held_by = $1::text, held_at = coalesce(held_at, now()), held_need = CASE WHEN held_at IS NULL THEN $2::text ELSE held_need END, wake_reason = NULL
+WHERE id = $3 AND state = 'open' AND CASE WHEN held_at IS NULL THEN $2::text <> '' OR problem_waiting_since(problem) IS NOT NULL
+ ELSE $2::text = '' AND held_by <> $1::text AND (held_by = 'fleet' OR starts_with(held_by, 'bot:')) END
 `
 
 type ProblemHoldParams struct {
@@ -1036,7 +1043,8 @@ type ProblemHoldParams struct {
 }
 
 // The coordinator holds the Problem from now on: its bot handed it up and said what is needed, or somebody took it from the
-// waiting list (no need; only a Problem that waits there). A later need replaces nothing: one holder at a time.
+// waiting list (no need; only a Problem that waits there). Taking one that was handed up names who took it and keeps the
+// time and the need. A later need replaces nothing: one holder at a time.
 func (q *Queries) ProblemHold(ctx context.Context, arg ProblemHoldParams) (int64, error) {
 	result, err := q.db.Exec(ctx, problemHold, arg.By, arg.Need, arg.ID)
 	if err != nil {
@@ -1784,7 +1792,7 @@ UPDATE problem SET
    ELSE 'watching'
  END,
  phase_at = now(), woken_at = NULL, closed_at = NULL, close_reason = NULL, misses = 0, empty_run_by = NULL,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = $2, question_id = NULL,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = $2, question_id = NULL, held_by = NULL, held_need = NULL,
  -- The stall episode ended with the close. A new opening starts without its stage.
  stall_since = NULL, stall_stage = NULL, stall_deadline = NULL, stall_pass_id = NULL,
  data = CASE WHEN data ? $3::text
@@ -2485,7 +2493,7 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 
 const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
- held_by = NULL, held_at = NULL, held_need = NULL,
+ held_at = NULL, -- who held it and why stays for a return with the same evidence (problemReopen)
  disposition_until = CASE WHEN $2::int > 0 AND lifecycle = 'incident'
    THEN now() + make_interval(hours => $2::int) END,
  watch_noisy_at = NULL,

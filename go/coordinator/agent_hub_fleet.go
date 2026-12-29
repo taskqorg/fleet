@@ -27,7 +27,7 @@ var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask",
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"task_delivery_check", "task_delivery_check_request",
-	"questions_list", "question_ask", "question_answer", "problem_recover", "problem_history",
+	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
 	"signals_read", "signals_ack",
@@ -283,6 +283,8 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		out.taskID = optStr(jsonPathString(v.Plan, "taskId"))
 	case contract.QuestionAnswerReply:
 		out.taskID = optStr(firstString(jsonPathString(jsonBytes(v), "taskId"), jsonPathString(jsonBytes(v), "task_id")))
+	case contract.ProblemUpdateReply:
+		out.taskID = optStr(jsonPathString(v.Problem.Data, "taskId"))
 	case contract.ProblemRecoverReply:
 		out.taskID = optStr(jsonPathString(v.Problem.Data, "taskId"))
 	}

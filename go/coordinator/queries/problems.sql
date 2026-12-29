@@ -61,7 +61,7 @@ UPDATE problem SET
    ELSE 'watching'
  END,
  phase_at = now(), woken_at = NULL, closed_at = NULL, close_reason = NULL, misses = 0, empty_run_by = NULL,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL, held_by = NULL, held_need = NULL,
  -- The stall episode ended with the close. A new opening starts without its stage.
  stall_since = NULL, stall_stage = NULL, stall_deadline = NULL, stall_pass_id = NULL,
  data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
@@ -174,7 +174,7 @@ WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
- held_by = NULL, held_at = NULL, held_need = NULL,
+ held_at = NULL, -- who held it and why stays for a return with the same evidence (problemReopen)
  disposition_until = CASE WHEN @cooldown_hours::int > 0 AND lifecycle = 'incident'
    THEN now() + make_interval(hours => @cooldown_hours::int) END,
  watch_noisy_at = NULL,
@@ -955,13 +955,16 @@ LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
 
 -- name: ProblemHold :execrows
 -- The coordinator holds the Problem from now on: its bot handed it up and said what is needed, or somebody took it from the
--- waiting list (no need; only a Problem that waits there). A later need replaces nothing: one holder at a time.
-UPDATE problem SET held_by = @by::text, held_at = now(), held_need = @need::text, wake_reason = NULL
-WHERE id = @id AND state = 'open' AND held_at IS NULL AND (@need::text <> '' OR problem_waiting_since(problem) IS NOT NULL);
+-- waiting list (no need; only a Problem that waits there). Taking one that was handed up names who took it and keeps the
+-- time and the need. A later need replaces nothing: one holder at a time.
+UPDATE problem SET held_by = @by::text, held_at = coalesce(held_at, now()), held_need = CASE WHEN held_at IS NULL THEN @need::text ELSE held_need END, wake_reason = NULL
+WHERE id = @id AND state = 'open' AND CASE WHEN held_at IS NULL THEN @need::text <> '' OR problem_waiting_since(problem) IS NOT NULL
+ ELSE @need::text = '' AND held_by <> @by::text AND (held_by = 'fleet' OR starts_with(held_by, 'bot:')) END;
 
 -- name: ProblemGiveBack :execrows
--- The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one.
-UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason = 'changed', woken_at = NULL, empty_run_by = NULL
+-- The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one. A bot that goes on
+-- with its own hand-up is not woken: it works on it now.
+UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason = CASE WHEN @wake::bool THEN 'changed' END, woken_at = NULL, empty_run_by = NULL
 WHERE id = @id AND state = 'open' AND held_at IS NOT NULL;
 
 -- name: QuestionsWaiting :many
