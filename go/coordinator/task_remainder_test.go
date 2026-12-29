@@ -20,7 +20,7 @@ func TestNamedRemainderParts(t *testing.T) {
 		{missing("a", "first", ""), missing("b", "second", "T-1"), built("c")},
 		{built("a"), built("b"), missing("b", "second", "T-2"), {Id: "d", TaskId: ptr("T-3")}},
 	})
-	if want := []namedPart{{missing: "second", tasks: []string{"T-2"}}}; !reflect.DeepEqual(got, want) {
+	if want := []namedPart{{id: "b", missing: "second", tasks: []string{"T-2"}}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("parts %+v, want %+v", got, want)
 	}
 }

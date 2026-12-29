@@ -432,7 +432,17 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 func verdictRefusal(q *Request, taskID string, b *contract.WorkerDoneRequest) (string, error) {
 	switch deref(b.Verdict) {
 	case "pass":
-		return "", nil
+		earlier, err := namedParts(q, taskID, "")
+		var unsaid []string
+		for _, p := range earlier {
+			if !slices.ContainsFunc(b.Requirements, func(r contract.WorkerRequirement) bool { return r.Id == p.id }) {
+				unsaid = append(unsaid, p.id)
+			}
+		}
+		if err != nil || len(unsaid) == 0 {
+			return "", err
+		}
+		return "An earlier report names these parts as missing: " + strings.Join(unsaid, ", ") + ". Send each one in requirements under the same id: {id, evidence} when it is built now, else {id, missing}, which goes to a follow-up task.", nil
 	case "partial", "fail":
 		if len(mergeNamedParts([][]contract.WorkerRequirement{b.Requirements})) > 0 {
 			return "", nil
@@ -440,8 +450,19 @@ func verdictRefusal(q *Request, taskID string, b *contract.WorkerDoneRequest) (s
 		return "Name each part that failed or was not done in requirements as {id, missing}: Fleet then gives it to a follow-up task.", nil
 	case "":
 		t, err := taskLoad(q, taskID)
-		if err != nil || !isEvidenceOnlyResult(t, deliveryPolicyForProject(q, deref(t.ProjectID)), true) {
+		if err != nil {
 			return "", err
+		}
+		policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+		if !isEvidenceOnlyResult(t, policy, true) { // a bot's task can still close on its report and a file (autoAcceptNonPRBotResult)
+			bot, err := q.db().TaskManagingBot(q.ctx(), t.ID)
+			done := db.TaskAcceptanceExecutionRow{Kind: db.ExecutionKindAgentRun, State: db.ExecutionStateSucceeded, Observation: db.ObservationConfirmed, Outcome: "succeeded"}
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !canAutoAcceptNonPRBotResult(t, done, bot, policy.autoAccept) {
+				return "", nil
+			}
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 	return "Send verdict: pass, partial or fail. For partial or fail, also name each part that failed or was not done in requirements as {id, missing}.", nil

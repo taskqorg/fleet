@@ -6432,6 +6432,27 @@ func TestSQLRules(t *testing.T) {
 			failedCheck := c.name == "report-only, a failed check"
 			if failedCheck {
 				lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL,data=data-'report' WHERE id=$1", run)
+				undo := errors.New("rollback")
+				if err := write(nil, func(q *Request) error {
+					refused := func(verdict *string, want string, parts ...contract.WorkerRequirement) error {
+						if got, err := verdictRefusal(q, task, &contract.WorkerDoneRequest{Verdict: verdict, Requirements: parts}); err != nil || (got == "") != (want == "") || !strings.HasPrefix(got, want) {
+							return fmt.Errorf("verdict %q: %q, want %q (%v)", deref(verdict), got, want, err)
+						}
+						return nil
+					}
+					return errors.Join(
+						exec(q, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,started_at,ended_at,data) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now(),now(),
+							'{"report":{"outcome":"succeeded","summary":"Invented.","requirements":[{"id":"case 0","missing":"Invented"}]}}')`, newID(), task, sid, project),
+						refused(ptr("pass"), "An earlier report names these parts as missing: case 0."),
+						refused(ptr("pass"), "", contract.WorkerRequirement{Id: "case 0", Evidence: ptr("shown")}),
+						exec(q, "UPDATE task SET expected_outcome='Fix the guard.' WHERE id=$1", task),
+						refused(nil, ""),
+						exec(q, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES('nochange-pm',$1,$2,'managed',$3)", task, project, testOwnerEmail),
+						refused(nil, "Send verdict"), // a bot's task can close on its report and a file
+						undo)
+				}); !errors.Is(err, undo) || err.Error() != undo.Error() {
+					t.Error(c.name, err)
+				}
 				part := []contract.WorkerRequirement{{Id: "case 1", Missing: ptr("Invented: the second start fails")}}
 				for _, r := range []struct {
 					verdict *string
@@ -7030,6 +7051,7 @@ func TestSQLRules(t *testing.T) {
 								}
 							}
 							var accepted contract.TaskDetail
+							events := []contract.TaskUnseenEvent{}
 							accept := func(departure string) (err error) {
 								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
 								if r.unsaid != "" {
@@ -7037,7 +7059,7 @@ func TestSQLRules(t *testing.T) {
 								} else if r.passed != "" && r.want != 200 {
 									review = nil // complete evidence needs none
 								}
-								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
+								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review, NotOccurred: events}, false)
 								return err
 							}
 							before, err := taskLoad(q, task)
@@ -7048,8 +7070,24 @@ func TestSQLRules(t *testing.T) {
 							if view := deliveredTaskResultFor(q, before); r.name == byPerson && (view.CanSettle || next.Owner == "coordinator") {
 								return fmt.Errorf("an agent may decide: %+v, %+v", view, next)
 							}
-							code, err := 200, accept(r.departure)
 							var denied *HTTPError
+							const full = "A host runs low on disk."
+							unseen := r.name == "outside agent" && r.want == 200
+							if unseen { // an event nobody could see: named, then waited for with a date, then watched by a rule
+								events = nil
+								if err := accept(""); !errors.As(err, &denied) || denied.Code != 409 || !strings.Contains(denied.Msg, "nextLookAt") {
+									return fmt.Errorf("an unchecked part closed without a word about events: %v", err)
+								}
+								events = []contract.TaskUnseenEvent{{Event: full, NextLookAt: ptr("2027-01-05T10:00:00Z")}}
+								if err := accept(""); err != nil || accepted.AcceptedAt != nil {
+									return fmt.Errorf("an event without a rule closed the task: %v", err)
+								}
+								if waits, err := q.db().TaskLiveWaits(q.ctx(), []string{task}); err != nil || len(waits) != 1 || !strings.Contains(string(waits[0].Question), full) {
+									return fmt.Errorf("the open task does not say what it waits for: %v, %v", waits, err)
+								}
+								events = []contract.TaskUnseenEvent{{Event: full, Rule: ptr(diskCapacityRule)}}
+							}
+							code, err := 200, accept(r.departure)
 							if errors.As(err, &denied) {
 								code = denied.Code
 							} else if err != nil {
@@ -7064,6 +7102,11 @@ func TestSQLRules(t *testing.T) {
 							}
 							if code != 200 {
 								return undo
+							}
+							if unseen {
+								if shown := strings.Join(accepted.AcceptanceEvidence.Checked, "; "); !strings.Contains(shown, full+" (when a Problem of rule "+diskCapacityRule) {
+									return fmt.Errorf("the accepted task does not show the event it waits for: %q", shown)
+								}
 							}
 							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
 							if view := deliveredTaskResultFor(q, before); !strings.Contains(view.Summary, ", chosen by Owner.") || !strings.Contains(next.ReleaseCondition, ", chosen by Owner, ") {
@@ -7137,6 +7180,39 @@ func TestSQLRules(t *testing.T) {
 							}
 							if err != nil {
 								return err
+							}
+							if unseen {
+								if err := unscopedNoVal(q, func() error {
+									if due, err := q.db().TaskEventsDue(q.ctx(), []string{}); err != nil || len(due) != 1 || !due[0].Unwatched {
+										return fmt.Errorf("a renamed rule leaves the event unwatched: %v, %v", due, err)
+									}
+									if due, err := q.db().TaskEventsDue(q.ctx(), eventRules); err != nil || len(due) != 0 {
+										return fmt.Errorf("an event is due before it happens: %v, %v", due, err)
+									}
+									if _, err := problemRaiseID(q, "invented", Problem{Cause: "problem:host:invented:" + diskCapacityRule, Rule: diskCapacityRule, Text: "Low."}); err != nil {
+										return err
+									}
+									due, err := q.db().TaskEventsDue(q.ctx(), eventRules)
+									if err != nil || len(due) != 1 {
+										return fmt.Errorf("the event happened and nothing is due: %v, %v", due, err)
+									}
+									if err := followUpEvent(q, due[0]); err != nil {
+										return err
+									}
+									if err := followUpEvent(q, due[0]); !errors.Is(err, errEventFollowed) {
+										return fmt.Errorf("a second pass followed the same event: %v", err)
+									}
+									row, err := taskLoad(q, task)
+									if err != nil {
+										return err
+									}
+									if due, err := q.db().TaskEventsDue(q.ctx(), eventRules); err != nil || len(due) != 0 || !strings.Contains(strings.Join(taskAcceptanceEvidenceFor(row).Checked, "; "), "event followed up in ") {
+										return fmt.Errorf("the followed event is still due or not shown: %v, %v", due, err)
+									}
+									return nil
+								}); err != nil {
+									return err
+								}
 							}
 							return undo
 						})

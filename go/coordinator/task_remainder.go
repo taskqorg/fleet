@@ -19,6 +19,7 @@ const remainderField = "task_remainder" // audit field the daily summary reads
 
 // namedPart: one part a work report names as missing, under the reporter's own id.
 type namedPart struct {
+	id      string
 	missing string
 	tasks   []string // every task named as carrying it
 }
@@ -46,7 +47,7 @@ func mergeNamedParts(reports [][]contract.WorkerRequirement) []namedPart {
 		now := map[string]namedPart{}
 		for _, e := range entries {
 			p := now[e.Id]
-			p.missing = firstString(p.missing, strings.TrimSpace(deref(e.Missing)))
+			p.id, p.missing = e.Id, firstString(p.missing, strings.TrimSpace(deref(e.Missing)))
 			if ref := strings.TrimSpace(deref(e.TaskId)); ref != "" {
 				p.tasks = append(p.tasks, ref)
 			}
