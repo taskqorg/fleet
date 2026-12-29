@@ -9334,6 +9334,8 @@ func TestSQLRules(t *testing.T) {
 				lifecycleSQL(t, e, "UPDATE execution SET data=jsonb_build_object('waitDetail',$1::text) WHERE id='signed-4'", x.said)
 				lifecycleSQL(t, e, "INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner) VALUES ('signed-4',$1,'asking-host',jsonb_build_array(jsonb_build_object('cause',$2::text)),nullif($3::text,'')::jsonb)", project, x.cause, x.winner)
 			}
+			lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES ('operator@invented.test','operator@invented.test','{operator}')")
+			lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ('operator@invented.test','project',$1)", project)
 			for who, c := range map[*Person][]string{
 				person: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: other-host is down", "not placed on , : invented-host is down", "not placed on , : invented-host is full (1 of 2)"},
 				{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: ", "not placed on , : ", "not placed on , : "},
@@ -9356,6 +9358,8 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			lifecycleSQL(t, e, "DELETE FROM activity WHERE group_key LIKE 'route_decision:%'")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email='operator@invented.test'")
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email='operator@invented.test'")
 			// An entry whose run is gone takes its title from the entry's own task, else from its conversation. A message that is
 			// gone is no entry.
 			lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,project_id,task_id,session_id,group_key) VALUES

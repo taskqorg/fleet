@@ -173,14 +173,14 @@ CREATE OR REPLACE TRIGGER queued_message_tombstone BEFORE INSERT ON queued_messa
 -- resource_project_summary
 CREATE OR REPLACE TRIGGER resource_summary_change AFTER UPDATE OF revision ON resource_project_summary FOR EACH ROW WHEN (old.revision IS DISTINCT FROM new.revision) EXECUTE FUNCTION fleet_resource_summary_change();
 
--- route_decision
-CREATE OR REPLACE TRIGGER route_decision_activity AFTER INSERT ON route_decision FOR EACH ROW EXECUTE FUNCTION fleet_activity();
-
 -- resource_work
 CREATE OR REPLACE TRIGGER resource_work_pending_copy AFTER UPDATE OF first_pending_at ON resource_work FOR EACH ROW WHEN (new.first_pending_at IS DISTINCT FROM old.first_pending_at) EXECUTE FUNCTION resource_work_pending_copy();
 
 -- resource_work_scope
 CREATE OR REPLACE TRIGGER resource_work_scope_stamp BEFORE INSERT ON resource_work_scope FOR EACH ROW WHEN (new.first_pending_at IS NULL) EXECUTE FUNCTION resource_work_scope_stamp();
+
+-- route_decision
+CREATE OR REPLACE TRIGGER route_decision_activity AFTER INSERT ON route_decision FOR EACH ROW EXECUTE FUNCTION fleet_activity();
 
 -- run_token
 CREATE OR REPLACE TRIGGER run_token_tombstone BEFORE INSERT ON run_token FOR EACH ROW EXECUTE FUNCTION fleet_inherit_tombstone('execution_id');
