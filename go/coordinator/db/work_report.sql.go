@@ -110,6 +110,67 @@ func (q *Queries) WorkReportNotStarted(ctx context.Context, arg WorkReportNotSta
 	return items, nil
 }
 
+const workReportPrRuns = `-- name: WorkReportPrRuns :many
+WITH merged AS MATERIALIZED (
+  SELECT p.project_id, p.number, p.number::text AS number_text
+  FROM delivery_pr p
+  WHERE p.payload->>'merged' >= $1::text AND p.payload->>'merged' < $2::text
+), receipts AS MATERIALIZED (
+  SELECT m.project_id, m.number, a.value->>'sourceExecutionId' AS execution_id, a.value->>'headSha' AS head
+  FROM merged m
+  JOIN audit_log a ON a.project_id = m.project_id AND a.publishing_target = $3::text AND a.publishing_number = m.number_text
+  WHERE a.field IN ('publish_draft', 'republish_draft') AND coalesce(a.value->>'error', '') = ''
+)
+SELECT DISTINCT r.project_id, r.number, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id, coalesce(e.session_id, '')::text AS session_id,
+  coalesce(CASE WHEN r.head IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN r.head END, '')::text AS reviewed_head
+FROM receipts r
+JOIN execution e ON e.id = r.execution_id
+LEFT JOIN session s ON s.id = e.session_id
+`
+
+type WorkReportPrRunsParams struct {
+	MergedFrom string
+	MergedTo   string
+	Target     string
+}
+
+type WorkReportPrRunsRow struct {
+	ProjectID    string
+	Number       int64
+	TaskID       string
+	SessionID    string
+	ReviewedHead string
+}
+
+// The task and session of the runs that published the pull requests merged in [merged_from, merged_to), by Fleet's
+// publishing receipts, with each published head that has a review verdict. A pull request without a row has no Fleet run.
+// Materialized steps finish the number and the run id first, so row security can use the keys of audit_log and execution (S2a).
+func (q *Queries) WorkReportPrRuns(ctx context.Context, arg WorkReportPrRunsParams) ([]WorkReportPrRunsRow, error) {
+	rows, err := q.db.Query(ctx, workReportPrRuns, arg.MergedFrom, arg.MergedTo, arg.Target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkReportPrRunsRow
+	for rows.Next() {
+		var i WorkReportPrRunsRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.Number,
+			&i.TaskID,
+			&i.SessionID,
+			&i.ReviewedHead,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workReportPreparing = `-- name: WorkReportPreparing :many
 SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id,
   coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,

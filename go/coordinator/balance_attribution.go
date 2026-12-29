@@ -111,8 +111,9 @@ func (a *balanceAttribution) spend(q *Request, project *string, groups map[strin
 	if o.windowHours == 0 {
 		from, by = time.Unix(0, 0), "balance-now"
 	}
+	// Tool receipts carry no cost, tokens or subscription, which is all Balancing shows of the spend.
 	rows, err := q.db().AnalyticsSpendSummary(q.ctx(), db.AnalyticsSpendSummaryParams{
-		WinFrom: from, WinTo: time.UnixMilli(o.now), ProjectID: project, SystemMode: "include", GroupBy: by,
+		WinFrom: from, WinTo: time.UnixMilli(o.now), ProjectID: project, SystemMode: "include", GroupBy: by, SkipReceipts: true,
 	})
 	if err != nil {
 		return out, err
@@ -140,9 +141,6 @@ func (a *balanceAttribution) spend(q *Request, project *string, groups map[strin
 	var tasks []string
 	for _, row := range rows {
 		var key [4]string
-		if row.DimKey == "unknown" {
-			continue
-		}
 		if err := json.Unmarshal([]byte(row.DimKey), &key); err != nil {
 			return out, err
 		}
@@ -183,12 +181,9 @@ func (a *balanceAttribution) collectSpend(rows []db.AnalyticsSpendSummaryRow, gr
 	}
 	for _, row := range rows {
 		// The key contains routing account ID, connection name, task ID and key fingerprint.
-		// Receipts with expired telemetry have no resource attribution.
 		var key [4]string
-		if row.DimKey != "unknown" {
-			if err := json.Unmarshal([]byte(row.DimKey), &key); err != nil {
-				return contract.BalanceSpend{}, err
-			}
+		if err := json.Unmarshal([]byte(row.DimKey), &key); err != nil {
+			return contract.BalanceSpend{}, err
 		}
 		p := bucket(project, firstString(row.ProjKey, "unknown"))
 		if err := p.add(row); err != nil {

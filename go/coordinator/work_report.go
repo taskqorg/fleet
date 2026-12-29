@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"slices"
@@ -40,7 +41,7 @@ const (
 // workReportNotes: what Fleet does not record, so the report does not show it.
 var workReportNotes = []string{
 	"billedUsd is what was paid through provider keys; subscriptionUsd is the list-price value of runs on a subscription login, not a bill. They are never added. The subscription bill itself is not recorded.",
-	"A run is not linked to a pull request: unit.prCost has one row per project with pull requests merged in the window and divides that project's spend in the window by them; there is no figure across projects.",
+	"unit.prCost counts a pull request as linked when a Fleet run published it: its cost is that of the agent runs since previousFrom of its task, or of the publishing session without a task. Unlinked pull requests are counted apart; there is no figure across projects.",
 	"Cost per completed task divides the window's totals by the tasks completed in it; a task's spend before the window is not in it.",
 	"A task's time box is not recorded: there is no over-time figure.",
 	"Review sessions are found by profile id (a part of it starts with thresholds.reviewProfile); unit.reviewRounds counts recorded review verdicts instead.",
@@ -109,9 +110,11 @@ type workReportIn struct {
 	flow                         db.WorkReportTaskFlowRow
 	completed, previousCompleted int64
 	delivered                    map[string]spendTaskOutcome
-	delivery                     bool                  // the caller may read the delivery history
-	prs                          []contract.DeliveryPr // merged in [from, to)
-	prProjects                   []string              // the project of each
+	delivery                     bool                     // the caller may read the delivery history
+	prs                          []contract.DeliveryPr    // merged in [from, to)
+	prProjects                   []string                 // the project of each
+	prRuns                       []db.WorkReportPrRunsRow // of those merged in [mid, to)
+	prRunsMissing                bool                     // their read failed
 	refreshedAt                  string
 	deliveryProblem              string // the delivery pass's last problem
 	deliveryFrom                 string // the day the delivery history starts (YYYY-MM-DD)
@@ -224,6 +227,17 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 			if json.Unmarshal(x.Payload, &p) == nil {
 				in.prs, in.prProjects = append(in.prs, p), append(in.prProjects, x.ProjectID)
 			}
+		}
+		if err := withSavepoint(q, func(sub *Request) (err error) { // the rest of the report comes without this part
+			in.prRuns, err = sub.db().WorkReportPrRuns(ctx, db.WorkReportPrRunsParams{MergedFrom: workReportDeliveryBound(in.mid),
+				MergedTo: workReportDeliveryBound(in.to), Target: strings.ToLower("publishing:" + ciOwner + "/" + ciRepo)})
+			return err
+		}); err != nil {
+			if ctx.Err() != nil {
+				return out, err
+			}
+			log.Printf("work report: pull request links: %v", err)
+			in.prRunsMissing = true
 		}
 	}
 	out = workReportOf(in)
@@ -713,7 +727,6 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		del := workDelivery(in)
 		out.Delivery = &del
 		unit.MergedPrs = del.MergedPrs
-		// Cost per merged pull request: per project, the project's spend in the window over its pull requests merged in it.
 		mid, merged := workReportDeliveryBound(in.mid), map[string]int64{}
 		for i, p := range in.prs {
 			if p.Merged < mid {
@@ -722,15 +735,20 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 				merged[in.prProjects[i]]++
 			}
 		}
+		if in.prRunsMissing {
+			clear(merged)
+			out.Notes = append(out.Notes, "unit.prCost is unavailable: the read that links pull requests to runs failed.")
+		}
+		linked := workLinkedPrs(in)
 		for project, n := range merged {
-			row := contract.WorkReportPrCost{ProjectId: project, MergedPrs: n}
-			if g := byProject[project]; g != nil {
-				row.Cost = g.cost.figure()
-				if m := g.cost.money(); m != nil && rank(m.BilledUsd, m.SubscriptionUsd) > 0 {
-					row.CostPerMergedPr = divideCents(m, n)
+			l := linked[project]
+			prs := int64(len(l.prs))
+			row := contract.WorkReportPrCost{ProjectId: project, MergedPrs: n, LinkedPrs: prs, UnlinkedPrs: n - prs, Cost: l.cost.figure(), ReviewRounds: int64(len(l.rounds))}
+			if prs > 0 {
+				row.ReviewRoundsPerLinkedPr = ptr(math.Round(float64(row.ReviewRounds)/float64(prs)*10) / 10)
+				if m := l.cost.money(); m != nil && rank(m.BilledUsd, m.SubscriptionUsd) > 0 {
+					row.CostPerLinkedPr = divideCents(m, prs)
 				}
-			} else {
-				row.Cost = workCost{}.figure()
 			}
 			unit.PrCost = append(unit.PrCost, row)
 		}
@@ -753,6 +771,35 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	out.Notes = append(out.Notes, fmt.Sprintf("Only agent runs are counted. Measured child agents are their own executions and are left out: %d in the window, billed %.2f USD, subscription list-price value %.2f USD (basis %s, %d unpriced, %d repricing); spend_summary has them.",
 		childN, cc.BilledUsd, cc.SubscriptionUsd, cc.Basis, cc.Unpriced, cc.Repricing))
 	out.Unit = unit
+	return out
+}
+
+type workLinked struct {
+	prs             map[int64]bool
+	rounds, sources map[string]bool // reviewed heads; tasks, and sessions without a task
+	cost            workCost
+}
+
+// workLinkedPrs: per project, the merged pull requests that Fleet's runs published and the agent runs behind them.
+func workLinkedPrs(in workReportIn) map[string]workLinked {
+	out := map[string]workLinked{}
+	for _, r := range in.prRuns {
+		l, ok := out[r.ProjectID]
+		if !ok {
+			l = workLinked{prs: map[int64]bool{}, rounds: map[string]bool{}, sources: map[string]bool{}}
+		}
+		l.prs[r.Number], l.sources[firstString(r.TaskID, r.SessionID)] = true, true
+		if r.ReviewedHead != "" {
+			l.rounds[r.ReviewedHead] = true
+		}
+		out[r.ProjectID] = l
+	}
+	for _, r := range in.runs {
+		if l, ok := out[r.ProjectID]; ok && r.Kind == "agent_run" && l.sources[firstString(r.TaskID, r.SessionID)] {
+			l.cost.add(r)
+			out[r.ProjectID] = l
+		}
+	}
 	return out
 }
 

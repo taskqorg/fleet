@@ -3828,6 +3828,7 @@ type PublishingAppRequest struct {
 	MergeMethod     *string `json:"mergeMethod,omitempty"`
 	Number          *int64  `json:"number,omitempty"`
 	PackArtifactId  *string `json:"packArtifactId,omitempty"`
+	Replaces        *string `json:"replaces,omitempty"`
 	RequestId       *string `json:"requestId,omitempty"`
 	Title           *string `json:"title,omitempty"`
 }

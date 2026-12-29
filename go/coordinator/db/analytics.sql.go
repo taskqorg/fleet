@@ -667,7 +667,6 @@ spend_items AS NOT MATERIALIZED (
  -- Receipts keep system counts through the requested window after detailed telemetry expires. They carry no tokens
  -- and no cost, so a caller that shows only those skips them (skip_receipts).
  SELECT CASE $4::text
-   WHEN 'balance' THEN 'unknown'
    WHEN 'purpose' THEN 'system'
    WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
    WHEN 'bot' THEN 'unknown'

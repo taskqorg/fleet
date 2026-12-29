@@ -21,7 +21,13 @@ const reconcileDeliveryProof = "reconcile_delivery_proof"
 const recoverySupersedeInputs = "Superseding a duplicate requires sourceTaskId and prUrl"
 
 func init() {
-	op("problem_recover", problemRecoverOp)
+	op("problem_recover", func(q *Request, r *contract.ProblemRecoverRequest) (contract.ProblemRecoverReply, error) {
+		out, err := problemRecoverOp(q, r)
+		if err == nil {
+			out.Problem, err = hubProblem(q, out.Problem)
+		}
+		return out, err
+	})
 }
 
 func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.ProblemRecoverReply, error) {
