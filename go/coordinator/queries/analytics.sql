@@ -526,7 +526,7 @@ task_spend AS (
  WHERE purpose = 'task' AND task_id IS NOT NULL
  GROUP BY utc_day, task_id
 ), coverage_profiles AS (
- SELECT coalesce(profile_id, '') AS profile, sum(cost_val) AS usd -- subscription value, as in unknownBotUsd: a paid figure is never added to it
+ SELECT coalesce(profile_id, '') AS profile, sum(cost_val) AS usd
  FROM overview_items
  WHERE sqlc.arg(include_overview)::boolean AND cost_currency = 'USD' AND cost_basis = 'subscription' AND cost_val IS NOT NULL
  GROUP BY profile_id

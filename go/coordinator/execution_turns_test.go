@@ -6401,6 +6401,7 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id=$1", paid)
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", paid)
 		// Analytics takes a run's provider from its connection, else from its account's record, whether or not it also prices the runs.
 		lifecycleSQL(t, e, "INSERT INTO api_connection(id,name,provider,payload) VALUES('connection:invented-api','invented-api','invented-provider','{}')")
