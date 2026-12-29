@@ -915,19 +915,27 @@ func (q *Queries) ArtMarkRequired(ctx context.Context, arg ArtMarkRequiredParams
 }
 
 const artMarkResult = `-- name: ArtMarkResult :exec
-UPDATE artifact SET task_id=coalesce(task_id,$1::text),summary=coalesce(summary,$2::text)
-WHERE id= $3
+UPDATE artifact SET task_id=coalesce(task_id,$1::text,
+  (SELECT c.data->>'hubTaskId' FROM execution c WHERE c.id=$2::text)),summary=coalesce(summary,$3::text)
+WHERE id= $4
 `
 
 type ArtMarkResultParams struct {
-	TaskID  *string
-	Summary *string
-	ID      string
+	TaskID            *string
+	ParentExecutionID *string
+	Summary           *string
+	ID                string
 }
 
-// A run's result file carries the run's task and one line that names it; a task or a line it already has stays.
+// A run's result file carries the run's task, or the task that an outside agent's call named, and one line that names it; a
+// task or a line it already has stays.
 func (q *Queries) ArtMarkResult(ctx context.Context, arg ArtMarkResultParams) error {
-	_, err := q.db.Exec(ctx, artMarkResult, arg.TaskID, arg.Summary, arg.ID)
+	_, err := q.db.Exec(ctx, artMarkResult,
+		arg.TaskID,
+		arg.ParentExecutionID,
+		arg.Summary,
+		arg.ID,
+	)
 	return err
 }
 

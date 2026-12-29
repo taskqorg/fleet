@@ -9483,10 +9483,14 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a run of another project on the hub: %v %s", err, jsonBytes(out.result))
 			}
 			// A revoked connection starts nothing. A run names its project, person and session, and stands under the call's record.
+			var before string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM task WHERE id=$1", task).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
 			starter := &hubFleetCall{auth: &caller, sessionID: hub.sessionID, started: time.Now()} // one per call, as the hub makes them
 			for _, revoked := range []bool{true, false} {
 				lifecycleSQL(t, e, "UPDATE agent_connection SET revoked_at=CASE WHEN $2 THEN now() END WHERE id=$1", conn, revoked)
-				out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), starter, "pipeline_run", jsonBytes(doc{"projectId": project, "requestId": "hub-run", "methodId": "coding-task", "query": "Invented"}))
+				out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), starter, "pipeline_run", jsonBytes(doc{"projectId": project, "requestId": "hub-run", "methodId": "coding-task", "query": "Invented", "taskId": task}))
 				if revoked {
 					if err == nil || !strings.Contains(err.Error(), "revoked") {
 						t.Errorf("a run by a revoked connection: %v", err)
@@ -9501,6 +9505,17 @@ func TestSQLRules(t *testing.T) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT concat_ws(' ', x.project_id, x.directed_by, h.actor, c.data->>'tool', c.data->>'agentConnectionId') FROM execution x JOIN execution c ON c.id=x.parent_execution_id
 					JOIN activity h ON h.subject='execution:'||x.id AND h.verb='started' WHERE x.id=$1`, run.Id).Scan(&got); err != nil || got != strings.Join([]string{project, testOwnerEmail, hub.session(), "pipeline_run", conn}, " ") || run.State != "running" || run.Example != nil {
 					t.Errorf("a run through the hub: %q (%v) %s", got, err, jsonBytes(run))
+				}
+				// The run is for the task and no work of it: the task counts its cost once and has its file, and is as it was.
+				write(func(q *Request) error {
+					return q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{ID: "hub-picture", ParentExecutionID: ptr(starter.recordID)})
+				})
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT concat_ws(' ', x.task_id, (SELECT count(*) FROM unnest(l.leaf_ids) i WHERE i=x.id), (SELECT count(*) FROM execution o WHERE o.task_id=t.id), t.state, (SELECT a.task_id=t.id FROM artifact a WHERE a.id='hub-picture'))
+					FROM execution x, task t, fleet_task_resource_lineage(t.id,true) l WHERE x.id=$1 AND t.id=$2`, run.Id, task).Scan(&got); err != nil || got != "1 0 "+before+" t" {
+					t.Errorf("a run for a task: %q (%v), want its cost once, no run of the task, the state %s and the file", got, err, before)
+				}
+				if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), starter, "pipeline_run", jsonBytes(doc{"projectId": project, "requestId": "hub-run-2", "methodId": "coding-task", "query": "Invented", "taskId": "T-NONE-1"})); err == nil || !strings.Contains(err.Error(), "a task of the named project") {
+					t.Errorf("a run for a task that the project does not have: %v", err)
 				}
 				lifecycleSQL(t, e, "DELETE FROM pipeline_work WHERE run_id=$1", run.Id)
 				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',ended_at=now() WHERE id=$1", run.Id)

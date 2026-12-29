@@ -226,8 +226,10 @@ UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @n
 SELECT id,content_hash FROM artifact WHERE id=ANY(@ids::text[]) AND role='original';
 
 -- name: ArtMarkResult :exec
--- A run's result file carries the run's task and one line that names it; a task or a line it already has stays.
-UPDATE artifact SET task_id=coalesce(task_id,sqlc.narg(task_id)::text),summary=coalesce(summary,sqlc.narg(summary)::text)
+-- A run's result file carries the run's task, or the task that an outside agent's call named, and one line that names it; a
+-- task or a line it already has stays.
+UPDATE artifact SET task_id=coalesce(task_id,sqlc.narg(task_id)::text,
+  (SELECT c.data->>'hubTaskId' FROM execution c WHERE c.id=sqlc.narg(parent_execution_id)::text)),summary=coalesce(summary,sqlc.narg(summary)::text)
 WHERE id= @id;
 
 -- name: ArtReadableStores :many

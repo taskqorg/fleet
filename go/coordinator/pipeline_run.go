@@ -907,6 +907,7 @@ type pipelineSignature struct {
 	ProjectID  string                 `json:"projectId"`
 	Query      string                 `json:"query"`
 	Refs       []pipelineRefSignature `json:"refs,omitempty"` // inputs by reference, as asked: a retry is the same request whatever the file holds now
+	TaskID     string                 `json:"taskId,omitempty"`
 }
 
 type pipelineRefSignature struct {
@@ -995,7 +996,11 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 	if err != nil {
 		return nil, err
 	}
-	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, Invocation: inv, Inputs: files, Refs: refs})))
+	taskID := ""
+	if q.hubFleet != nil {
+		taskID = q.hubFleet.taskID
+	}
+	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, Invocation: inv, TaskID: taskID, Inputs: files, Refs: refs})))
 	// A retried request answers its run (or its conflict) before any limit or input read.
 	fresh, err := pipelineRequestFresh(q, projectID, rid)
 	if err != nil {
@@ -1019,6 +1024,15 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		if q.hubFleet != nil { // what runOp does for the hub's other writes
 			if err := q.hubFleet.authorizeWrite(q); err != nil {
 				return err
+			}
+			if taskID != "" {
+				project, err := q.db().PipelineTaskProject(q.ctx(), taskID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if err != nil || deref(project) != projectID {
+					return fail(404, "taskId takes a task of the named project: no task "+taskID+" was found")
+				}
 			}
 			defer func() {
 				if err == nil {

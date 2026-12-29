@@ -1006,7 +1006,7 @@ func bindPipelineResult(q *Request, run *runRecord) error {
 	stored = slices.DeleteFunc(stored, func(f fileRef) bool { return hash[f.ArtifactID] == "" })
 	files := pipelineResultFiles(result, stored)
 	for _, file := range files {
-		if err := q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{ID: file.ArtifactID, TaskID: strPtr(run.TaskID), Summary: strPtr(run.resultSummary(file, len(files) > 1))}); err != nil {
+		if err := q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{ID: file.ArtifactID, TaskID: strPtr(run.TaskID), ParentExecutionID: strPtr(run.ParentExecutionID), Summary: strPtr(run.resultSummary(file, len(files) > 1))}); err != nil {
 			return err
 		}
 		result.Files = append(result.Files, contract.PipelineArtifactRef{ArtifactId: file.ArtifactID, Sha256: hash[file.ArtifactID]})
