@@ -30,7 +30,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment`, `message` and `audit_log`, in the same transaction as the write it records. It records:
 
-- an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. A run that failed or was cancelled before it started has one entry, `failed before its start` or `stopped before its start`. The record of a host job never has a start, so only a failed one is an entry, titled by its kind (`Publishing`); a readiness check has none, because it is asked again and again for the same host and project. `/live` shows what runs now, so its Just now asks for entries without the starts;
+- an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. A run that failed or was cancelled before it started has one entry, `failed before its start` or `stopped before its start`. A start that failed on one host while the run moved on to another (`hostFaultOf`) reads `start failed, moved on` with the outcome `info`: it is no failure of the work, and folded it stays a row of its own, outside its task's row and an experiment's trials. The record of a host job never has a start, so only a failed one is an entry, titled by its kind (`Publishing`); a readiness check has none, because it is asked again and again for the same host and project. `/live` shows what runs now, so its Just now asks for entries without the starts;
 - an outside agent's call through the hub, when it ends. It is stored as a run entry whose detail names the agent connection, and answered as the kind `call`, also for entries from before that kind;
 - a task created or moving state. A task held, paused or cancelled keeps the reason given then in the entry (`detail.reason`, `detail.held`), also after the task moves on and forgets it; without one the entry says `no reason given`. Entries from before 29 December 2026 have no reason, and none is made up for them. Every move names who made it: the person, the run, the outside session, or Fleet for its own;
 - a question asked, answered or withdrawn;
@@ -64,7 +64,7 @@ The task list, the question card on hover and the question in a conversation nam
 
 **The first line of a message** is read from `message` when History is read (`detail.text`), so the right to it is decided then, by the row policies of `message` alone, in the reader's own scope. Without the right, or after the conversation is deleted, there is no row, on the page and through the hub alike. The line is cut at 160 characters and passes `contract.RedactSecrets`, which knows the shapes of credentials; it does not know a password written in plain words. The full text is in the conversation, which the row opens. Live's Just now and Lab's empty pane leave messages out.
 
-The `audit()` writer's rows reach history through the trigger. The function writes in the coordinator's scope, so recording never fails a write, and a reader sees an entry through the table's policy:
+The `audit()` writer's rows reach history through the trigger. The function writes in the coordinator's scope, so the writer's row rights never make recording fail a write (any other error of the function does), and a reader sees an entry through the table's policy:
 
 - the reader sees its project;
 - or, for an entry without a project, the reader sees its session or holds the entry.

@@ -369,8 +369,8 @@ CREATE OR REPLACE FUNCTION public.fleet_activity()
  SET search_path TO 'public'
 AS $function$
 -- History (docs/designs/fleet-history.md): the one writer of activity, run by the triggers of the tables it records in
--- the same transaction as their write. It writes in the coordinator's scope, so recording never fails a write the
--- writer may make; activity's policies decide who reads the entry.
+-- the same transaction as their write. It writes in the coordinator's scope, so the writer's row rights never make
+-- recording fail a write the writer may make (any other error here does); activity's policies decide who reads the entry.
 DECLARE prev text := current_setting('fleet.project_ids', true); r record; k text; v text; o text; sec text; subj text; ttl text; act text;
  tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text; pid text; job text;
 BEGIN
@@ -405,7 +405,9 @@ BEGIN
    ELSIF r.state = 'failed' THEN v := 'failed'; o := 'failed';
    ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
    ELSE v := 'finished'; o := 'ok'; END IF;
-   IF r.started_at IS NULL AND r.kind <> 'host_job' THEN v := v || ' before its start'; END IF;
+   -- A start that failed on one host is a failed copy of the run that went on (hostfault.go): no failure of the work.
+   IF r.data ? 'hostFaultOf' THEN v := 'start failed, moved on'; o := 'info';
+   ELSIF r.started_at IS NULL AND r.kind <> 'host_job' THEN v := v || ' before its start'; END IF;
    -- A host job is named by who started it (Fleet, a run or a person); directed_by is only whose rights it has.
    subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, CASE WHEN r.kind = 'host_job' THEN r.data->'startedBy'->>0 END, r.directed_by);
    sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
@@ -538,7 +540,7 @@ BEGIN
    WHERE s.id = sid AND s.project_id IS NOT DISTINCT FROM r.project_id;
    tid := coalesce(r.task_id, tid, CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN r.data->>'hubTaskId' END);
    sec := CASE WHEN xid IS NOT NULL THEN 'lab' WHEN r.kind = 'host_job' AND tid IS NULL THEN 'system' ELSE 'work' END;
-   gk := CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN subj
+   gk := CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' OR r.data ? 'hostFaultOf' THEN subj
      ELSE coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj) END;
    ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = tid), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = xid), ttl, '');
    -- A run with no task, experiment or conversation name is named by what ran it.

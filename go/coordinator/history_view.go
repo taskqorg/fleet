@@ -587,6 +587,9 @@ func historyRunScope(e contract.HistoryEntry) (scope, id string) {
 	if e.Kind != "run" {
 		return "", ""
 	}
+	if e.Outcome == "info" { // a start that failed on one host, whose run moved on: no turn, no trial and no end of either
+		return "", ""
+	}
 	if e.ExperimentId != nil {
 		return "experiment", *e.ExperimentId
 	}

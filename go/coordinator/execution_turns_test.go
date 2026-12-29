@@ -8993,9 +8993,20 @@ func TestSQLRules(t *testing.T) {
 			if want := []string{"Publishing failed failed", "codex run stopped before its start stopped", "codex run failed before its start failed"}; !slices.Equal(ends, want) {
 				t.Errorf("runs that never started and failed host jobs in History: %q, want %q", ends, want)
 			}
+			// A start that failed on one host is a failed copy of the run that went on: a neutral row beside it, no failure.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('unstarted-talk',$1,$2)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,harness,host_id,started_at,ended_at,data) VALUES ('unstarted-went-on','agent_run','succeeded',$1,'unstarted-talk','codex','invented-host',now(),now(),'{}')`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,harness,host_id,ended_at,data) VALUES ('unstarted-moved','agent_run','failed',$1,'unstarted-talk','codex','invented-host',now(),'{"hostFaultOf":"unstarted-went-on"}')`, project)
+			var moved contract.HistoryViewReply
+			_, folded := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "unstarted-talk", "kinds": []string{"run"}, "fold": true}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(folded), &moved)
+			if x := moved.Entries; len(x) != 2 || x[0].Verb != "start failed, moved on" || x[0].Outcome != "info" || deref(x[0].HostId) != "invented-host" || x[1].Verb != "finished" || x[1].Outcome != "ok" || x[1].N != 1 {
+				t.Errorf("a start that failed on one host and moved on, in History: %s", jsonBytes(folded))
+			}
 			lifecycleSQL(t, e, "DELETE FROM command WHERE id LIKE 'unstarted-%'")
 			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'unstarted-%'")
 			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'unstarted-%'")
+			lifecycleSQL(t, e, "DELETE FROM session WHERE id='unstarted-talk'")
 			// A merge outside Fleet names its author, and the agent only when the request's own text does.
 			write(func(q *Request) (err error) {
 				for n, body := range []string{"By hand, about claude", "Words\n\nGenerated with [Claude Code](https://invented.example)\n"} {
