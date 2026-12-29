@@ -133,7 +133,7 @@ func TestAuthority(t *testing.T) {
 		by := personOr(&login, names, "task:t completed")
 		check("accepted by "+login+" reads "+want, err == nil && deref(by) == want, true)
 	}
-	for _, c := range [][3]string{{"p@invented.test", "execution:x", "execution:x"}, {"site-agents", "execution:x", "execution:x"}, {"Fleet", "execution:x", "Fleet"},
+	for _, c := range [][3]string{{"p@invented.test", "execution:x", "execution:x"}, {"site-agents", "execution:x", "execution:x"}, {"Fleet", "execution:x", "Fleet"}, {"fleet", "execution:x", "fleet"},
 		{"p@invented.test", "p@invented.test", "p@invented.test"}, {"p@invented.test", "", "p@invented.test"}} {
 		check("a message of "+c[0]+" by "+c[1]+" is sent by "+c[2], senderOf(c[0], c[1]) == c[2], true)
 	}
