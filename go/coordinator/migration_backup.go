@@ -43,18 +43,20 @@ const (
 	saveTableFunction   = "migration_save_table"
 )
 
-// harmlessFunctions: PostgreSQL functions that change no stored value (nextval only moves a sequence on, and
-// pg_clear_relation_stats only clears planner statistics). An unknown
+// harmlessFunctions: PostgreSQL functions that change no stored value (nextval only moves a sequence on). An unknown
 // call is a finding, so add a function here only after reading its manual page. An overload in the repository would
 // take the call, so a name that schema/ or the migration defines does not count.
 var harmlessFunctions = nameSet(`abs array_agg array_length btrim cardinality ceil char_length concat concat_ws convert_to count date_trunc decode
 	digest encode extract first_value floor format gen_random_uuid greatest hashtext jsonb_agg jsonb_array_elements
 	jsonb_array_elements_text jsonb_array_length jsonb_build_array jsonb_build_object jsonb_each jsonb_each_text
 	jsonb_object_agg jsonb_object_keys jsonb_populate_record jsonb_set jsonb_strip_nulls jsonb_typeof lag
-	last_value lead left length lower ltrim make_interval max md5 min nextval now octet_length pg_clear_relation_stats pg_input_is_valid
+	last_value lead left length lower ltrim make_interval max md5 min nextval now octet_length pg_input_is_valid
 	rank regexp_match regexp_matches regexp_replace regexp_split_to_table replace right round row_number rtrim
 	sha256 split_part starts_with string_agg string_to_array strpos substr substring sum timezone to_char
 	to_jsonb to_timestamp trim_scale trunc unnest upper`)
+
+// analyzeFilledTable: the one body of a DO block the check knows. It changes planner statistics only.
+var analyzeFilledTable = regexp.MustCompile(`^ BEGIN IF EXISTS \(SELECT 1 FROM \w+\) THEN ANALYZE \w+ \(\w+\); END IF; END $`)
 
 // harmlessSettings: planner and memory settings a migration may SET LOCAL.
 var harmlessSettings = nameSet("enable_nestloop enable_seqscan jit maintenance_work_mem work_mem")
@@ -550,6 +552,10 @@ func (m *migrationData) checkStatement(node *pg.Node) {
 	case *pg.Node_VariableSetStmt:
 		if set := n.VariableSetStmt; !set.IsLocal || !harmlessSettings[set.Name] {
 			m.find("sets %s, and the check does not know its effect", set.Name)
+		}
+	case *pg.Node_DoStmt:
+		if args := n.DoStmt.Args; len(args) != 1 || !analyzeFilledTable.MatchString(args[0].GetDefElem().GetArg().GetString_().GetSval()) {
+			m.find("DO runs code the check does not read: only an ANALYZE that skips an empty table is known")
 		}
 	case *pg.Node_VacuumStmt:
 		if n.VacuumStmt.IsVacuumcmd {
