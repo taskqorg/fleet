@@ -4271,6 +4271,8 @@ func TestSQLRules(t *testing.T) {
 			state        string
 		}{
 			{name: "no evidence", options: []string{retry, complete}, answer: complete, state: "completed"},
+			{name: "no check, incomplete report, expired recovery lease", options: []string{retry}, change: `WITH plain AS (UPDATE task SET completion_requirements='{"visualImpact":"nonvisual"}',state_at=now()-interval '1 day' WHERE id=$1)
+				UPDATE task_delivery_result SET verification_key='' WHERE task_id=$1`},
 			{name: "failed check", failed: true, options: []string{retry}, answer: retry},
 			{name: "not merged", options: nil, change: `UPDATE task_delivery_result SET proof=proof || '{"stage":"pr_ci","mergedAt":"","deliveredAt":"","delivered":false}' WHERE task_id=$1`},
 			{name: "another change is the result", options: []string{retry}, change: `UPDATE task SET result_destination='https://gitlab.ufobe.com/gradus/cyprusbz/-/merge_requests/8' WHERE id=$1`,
@@ -4332,6 +4334,20 @@ func TestSQLRules(t *testing.T) {
 				}
 				t.Fatal(c.name, "the Problem is not on the list")
 				return nil
+			}
+			// Neither the ended check window nor the expired recovery lease completes the unproven task: that takes a decision.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				if _, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: task}); err != nil {
+					return err
+				}
+				left, err := taskLoad(q, task)
+				if err == nil && left.State != db.TaskStateWaiting {
+					err = fmt.Errorf("a wake moved the task to %s", left.State)
+				}
+				return err
+			}); err != nil {
+				t.Errorf("%s: %v", c.name, err)
+				continue
 			}
 			// One problem_get checks four actions against the same task, project, run and delivery: each is read once.
 			// It sent about 150 statements when every action read them again (T-FLT-1392).
@@ -6346,7 +6362,7 @@ func TestSQLRules(t *testing.T) {
 				pr.DeliveredAt, pr.GitLab = at(25).Format(time.RFC3339), &gitLabInstallation{Policy: "p", Pipeline: 7}
 			}
 			pr.Repo, pr.URL = repo, url
-			if name == "closed by Fleet" {
+			if name == "closed with a gap" {
 				project = "fleetcloses"
 			}
 			requirements := doc{"visualImpact": "nonvisual"}
@@ -6370,7 +6386,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,state)
 				VALUES($1,$2,'prod','h',1,'text/plain','original.txt',$3,$4,true,'stored')`, file, project, publisher, task)
-			if name == "closed by Fleet" { // the required file is of a turn that no publication names
+			if name == "closed with a gap" { // the required file is of a turn that no publication names
 				lifecycleSQL(t, e, "UPDATE artifact SET execution_id=$2 WHERE id=$1", file, first)
 			}
 			for _, a := range []struct{ target, field string }{{"publishing:" + repo, "publish_draft"}, {"forge:" + repo, "code-review"}} {
@@ -6380,7 +6396,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
 				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
-			if name == "closed by Fleet" {
+			if name == "closed with a gap" {
 				return task, publisher, file
 			}
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -6394,15 +6410,15 @@ func TestSQLRules(t *testing.T) {
 			}
 			return task, publisher, file
 		}
-		// Fleet closes this delivered task by itself, without the required file (T-FLT-1403). Risk: it records no
-		// acceptance, and a task that depends on it stays queued for ever.
+		// A delivered task without its required file waits for a decision; Fleet never closes it by itself. Risk: the decision
+		// to close it with the gap records no acceptance, and a task that depends on it stays queued for ever (T-FLT-1403).
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": "fleetcloses", "requestId": "fleetcloses", "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": "fleetcloses", "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
 			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:gradus/cyprusbz.git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
 		for _, reopened := range []bool{false, true} { // a result that a person reopened stays rejected
-			closed, _, _ := offer("closed by Fleet", installed, "")
+			closed, _, _ := offer("closed with a gap", installed, "")
 			want := "completed fleet:delivery t No eligible result"
 			if reopened {
 				want = "completed nobody f"
@@ -6415,10 +6431,16 @@ func TestSQLRules(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			var closure string
+			var waits, problem, closure string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.id FROM task t,problem p WHERE t.id=$1 AND p.cause=$2 AND p.state='open'", closed, taskRecoveryCause(closed, "delivery")).Scan(&waits, &problem); err != nil || waits != "waiting" {
+				t.Fatalf("missing file, reopened %v: %q, %v", reopened, waits, err)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "complete_with_gap", "reason": "Invented"}, e.ownerHeaders()); code != 200 {
+				t.Fatalf("missing file, reopened %v: %d %v", reopened, code, reply)
+			}
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,coalesce(accepted_by,'nobody'),task_result_ready(id),acceptance_evidence->>'gap') FROM task WHERE id=$1", closed).Scan(&closure); err != nil ||
 				!strings.HasPrefix(closure, want) {
-				t.Errorf("closed by Fleet, reopened %v: %q, %v", reopened, closure, err)
+				t.Errorf("closed with the gap, reopened %v: %q, %v", reopened, closure, err)
 			}
 		}
 		_, _, foreign := offer("another task", merged, "")
