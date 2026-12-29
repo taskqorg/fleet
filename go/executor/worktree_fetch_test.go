@@ -1,10 +1,14 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"fleet/contract"
 )
 
 func runGit(t *testing.T, dir string, args ...string) string {
@@ -60,5 +64,52 @@ func startAfterShortOutage(t *testing.T) {
 	noErr(t, err)
 	if got := runGit(t, w, "rev-parse", "HEAD"); got != ahead {
 		t.Errorf("started at %s, want the fetched %s", got, ahead)
+	}
+}
+
+// The settings of the checkout take no part in a fetch, and what the fetch adds stays whole when two fetches meet, when
+// Git holds the ref, and when an object of the checkout is damaged.
+func fetchLeavesCheckoutOut(t *testing.T) {
+	setFetchPause(t, func() {})
+	top, ahead, restore := unreachableOrigin(t)
+	restore()
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, setting := range [][2]string{{"hook.invented.command", "touch " + ran}, {"hook.invented.event", "reference-transaction"}, {"core.sshCommand", "touch " + ran},
+		{"core.alternateRefsCommand", "touch " + ran}, {"credential.helper", "!touch " + ran}, {"url.ext::touch " + ran + " .insteadOf", "/"}} {
+		runGit(t, top, "config", setting[0], setting[1])
+	}
+	tip := func() string {
+		b, _ := os.ReadFile(filepath.Join(top, ".git", "refs", "remotes", "origin", "main"))
+		return strings.TrimSpace(string(b))
+	}
+	fetch := func() error { return fetchOriginBranch(top, contract.ProjectContext{}, "main") }
+
+	lock := filepath.Join(top, ".git", "refs", "remotes", "origin", "main.lock")
+	noErr(t, os.WriteFile(lock, nil, 0o644))
+	if before := tip(); fetch() == nil || tip() != before {
+		t.Error("a ref that Git holds was changed")
+	}
+	noErr(t, os.Remove(lock))
+
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() {
+			if err := fetch(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	both.Wait()
+	if tip() != ahead || exists(ran) {
+		t.Errorf("origin/main is %s, want %s; a setting of the checkout ran: %v", tip(), ahead, exists(ran))
+	}
+	noErr(t, os.WriteFile(filepath.Join(top, ".git", "config"), []byte("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = "+strings.TrimSuffix(runGit(t, top, "config", "--file", ".git/config", "remote.origin.url"), "-moved")+"\n"), 0o644))
+	runGit(t, top, "fsck", "--connectivity-only", ahead)
+
+	object := filepath.Join(top, ".git", "objects", ahead[:2], ahead[2:])
+	noErr(t, os.Chmod(object, 0o644))
+	noErr(t, os.WriteFile(object, []byte("damaged"), 0o644))
+	if err := fetch(); err != nil {
+		t.Errorf("a damaged object of the checkout stopped a fetch: %v", err)
 	}
 }
