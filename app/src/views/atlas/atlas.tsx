@@ -5,7 +5,7 @@ import { RouteFrameContext, useSearch } from '../../router.ts';
 import { useView } from '../../store.ts';
 import { Go } from '../project-overview.tsx';
 import {
-  accepts, action, fields, key, lensLabels, marks, matches, outcomes, sources, value, windowMs,
+  accepts, action, familyTone, fields, key, lensLabels, marks, matches, outcomes, sources, tone, value, windowMs,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
 import { createMap } from './map.js';
@@ -540,7 +540,8 @@ export function Atlas() {
                 <p class="atlas-separate">Without a run · {groups().filter(g => !g.rows[0].run).reduce((n, g) => n + g.rows.length, 0)}</p>
               </Show>
               <Button cls="atlas-item" kind="quiet" label={g.name} returnKey={'atlas-group:' + g.name} onClick={e => group(g.name, view().lens, true, e.currentTarget as Element)}>
-              <i class={failures(g.rows) ? 'atlas-failed' : undefined} aria-hidden="true" /><span>
+              <i class={failures(g.rows) ? 'atlas-failed' : undefined}
+                style={{ '--atlas-family-tone': tone(familyTone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0])) }} aria-hidden="true" /><span>
                 <b>{[g.rows.find(r => r.run && r.host)?.host, g.name].filter(Boolean).join(' · ')}</b>
                 <small>{[g.rows.find(r => r.task)?.task, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
                   refusals(g.rows) ? refusals(g.rows) + ' refused' : '', failures(g.rows) ? failures(g.rows) + ' failed' : ''].filter(Boolean).join(' · ')}</small>
@@ -553,7 +554,7 @@ export function Atlas() {
               <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
             </Button>}</For>
             <For each={[...chosen()].reverse()}>{r => <Button cls="atlas-item" kind="quiet" label={action(r)} pressed={view().event === r.id} returnKey={'atlas-event:' + r.id} onClick={e => pick(r.id, e.currentTarget as Element)}>
-              <i data-outcome={r.outcome} aria-hidden="true" /><span><b>{action(r)}</b><small>{eventMeta(r)}</small></span>
+              <i data-outcome={r.outcome} style={{ '--atlas-family-tone': tone(familyTone(r)) }} aria-hidden="true" /><span><b>{action(r)}</b><small>{eventMeta(r)}</small></span>
               <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
             </Button>}</For>
           </Show>

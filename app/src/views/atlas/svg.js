@@ -1,18 +1,5 @@
 // SVG primitives for the Atlas map. All string data enters through escaped labels or typed coordinates.
-export const tone = (key) =>
-  "var(--" +
-  ({
-    run: "id-sky",
-    call: "id-teal",
-    lab: "id-rose",
-    task: "id-violet",
-    question: "attention-fg",
-    conversation: "id-sand",
-    delivery: "id-lime",
-    failed: "danger-fg",
-    waiting: "attention-fg",
-  }[key] ?? "fg-muted") +
-  ")";
+import { tone } from "./model.ts";
 export const esc = (value) =>
   String(value ?? "")
     .replaceAll("&", "&amp;")

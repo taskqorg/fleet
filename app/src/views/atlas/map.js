@@ -1,5 +1,5 @@
 // Atlas 02 geometry from the selected renderer. Rendering state and caches are private to each mounted map.
-import { channelName, grammar, key as groupKey, outcomes } from "./model.ts";
+import { channelName, familyTone, grammar, key as groupKey, outcomes, tone } from "./model.ts";
 import {
   tau,
   sky,
@@ -21,7 +21,6 @@ import {
   mix,
   polar,
   poly,
-  tone,
   esc as escaped,
 } from "./svg.js";
 
@@ -53,19 +52,7 @@ export function createMap(extensions = {}) {
           : classify(r).tone
             ? tone(classify(r).tone)
             : null;
-  const pigment = (r) =>
-    tint(r) ||
-    tone(
-      r.task
-        ? "task"
-        : r.conversation
-          ? "run"
-          : r.read
-            ? "call"
-            : r.kind === "call"
-              ? "question"
-              : r.kind,
-    );
+  const pigment = (r) => tint(r) || tone(familyTone(r, classify));
   const screen = ([x, y]) => [
     (x - w * S.cx) * S.z + w / 2,
     (y - h * S.cy) * S.z + h / 2,

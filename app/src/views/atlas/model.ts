@@ -127,10 +127,11 @@ const fallback: Family = { when: () => true, group: channelName, form: 'branch' 
 const families: readonly Family[] = [
   { when: r => r.typ === 'pipeline_run', group: r => r.run ?? 'Pipeline runs', form: 'branch', tone: 'conversation' },
   { when: r => r.typ === 'pipeline_step', group: r => r.run ?? 'Pipeline steps', form: 'branch', tone: 'conversation' },
-  { when: r => !!r.fact.experimentId, group: r => r.experiment ?? 'Lab', form: 'branch', tone: 'lab' },
+  { when: r => r.kind === 'lab' || !!r.fact.experimentId, group: r => r.experiment ?? 'Lab', form: 'branch', tone: 'lab' },
   { when: r => r.layer === 'Coordinator', group: channelName, form: 'hive', tone: 'delivery' },
-  { when: r => r.layer === 'Tools' || r.read === true, group: channelName, form: 'seed', tone: 'run' },
+  { when: r => r.layer === 'Tools', group: channelName, form: 'seed', tone: 'run' },
   { when: r => !!r.task, group: channelName, form: 'clock', tone: 'task' },
+  { when: r => r.kind === 'call' && r.read === true, group: channelName, form: 'seed', tone: 'call' },
   { when: r => r.kind === 'call', group: channelName, form: 'hive', tone: 'question' },
 ];
 
@@ -140,6 +141,24 @@ export function grammar(extensions: readonly Family[] = []) {
 }
 
 export const family = grammar();
+
+export function familyTone(r: Mark, classify = family): string {
+  return classify(r).tone ?? (r.task ? 'task' : r.conversation ? 'run' : r.read ? 'call' : r.kind);
+}
+
+const toneTokens: Readonly<Record<string, string>> = {
+  run: 'id-sky',
+  call: 'id-teal',
+  lab: 'id-rose',
+  task: 'id-violet',
+  question: 'attention-fg',
+  conversation: 'id-sand',
+  delivery: 'id-lime',
+  failed: 'danger-fg',
+  waiting: 'attention-fg',
+};
+
+export const tone = (key: string) => `var(--${Object.hasOwn(toneTokens, key) ? toneTokens[key] : 'fg-muted'})`;
 
 export function kindLabel(r: Mark): string {
   if (r.typ === 'pipeline_run') return 'Pipeline run';

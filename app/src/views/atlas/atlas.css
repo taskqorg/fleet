@@ -159,8 +159,8 @@
 .atlas-item b { font-weight: 530; }
 .atlas-item small, .atlas-item time { display: block; color: var(--fg-muted); font-size: 12px; }
 .atlas-item time { white-space: nowrap; }
-.atlas-item i { width: 8px; height: 8px; flex: none; border: 1px solid var(--id-sky); border-radius: 50%; }
-.atlas-item i:is(.atlas-failed, [data-outcome='error']) { background: var(--danger-fg); border-color: var(--danger-fg); border-radius: 1px; transform: rotate(45deg); }
+.atlas-item i { width: 8px; height: 8px; flex: none; border: 1px solid var(--atlas-family-tone, var(--id-sky)); border-radius: 50%; }
+.atlas-item i:is(.atlas-failed, [data-outcome='error']) { background: var(--atlas-family-tone, var(--id-sky)); border-color: var(--danger-fg); border-radius: 1px; transform: rotate(45deg); }
 .atlas-item i[data-outcome='refused'] { border: 2px solid var(--attention-fg); border-radius: 0; }
 .atlas-item i[data-outcome='cancelled'] { border: 0; border-left: 2px solid var(--fg-muted); border-radius: 0; transform: rotate(45deg); }
 
