@@ -3617,9 +3617,27 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('taker',$1,'Invented agent','taker-client','fixture','')`, testOwnerEmail)
 		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, sessionID: "ms_taker.signature", started: time.Now()}
 		request, name := httptest.NewRequest("POST", "/mcp", nil), "Session for "+signatureWord(taker.auth.person.Name, signatureLetters)
-		if _, err := e.app.dispatchHubFleetOp(e.ctx, request, taker, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it"})); err != nil {
-			t.Errorf("take a hand-up: %v", err)
+		lifecycleSQL(t, e, `UPDATE problem p SET held_at=(SELECT max(at) FROM audit_log WHERE target='problem:P-'||p.seq AND project_id=p.project_id AND field='holder' AND value='"coordinator"') WHERE id=$1`, handed.problem)
+		reference := ""
+		if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
+			t.Fatal(err)
+		} else if got := out.result.(contract.ProblemGetReply); got.Takeover == nil || got.Takeover.Accepted {
+			t.Errorf("the reference of a hand-up through the hub: %+v", got.Takeover)
+		} else {
+			reference = got.Takeover.Reference
 		}
+		// Two sessions act with the reference that both read: the second is refused and learns who has the Problem.
+		rival := &hubFleetCall{auth: taker.auth, sessionID: "ms_rival.signature", started: time.Now()}
+		for _, c := range []struct {
+			by     *hubFleetCall
+			refuse string
+		}{{taker, ""}, {rival, "already accepted. Taken by " + name + " at "}} {
+			_, err := e.app.dispatchHubFleetOp(e.ctx, request, c.by, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it", "work": "Restarting for " + c.by.sessionID, "takeover": reference}))
+			if (err == nil) != (c.refuse == "") || err != nil && !strings.Contains(err.Error(), c.refuse) {
+				t.Errorf("%s takes the hand-up: %v, want %q", c.by.sessionID, err, c.refuse)
+			}
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET work='' WHERE id=$1 AND work='Restarting for ms_taker.signature'", handed.problem)
 		holder("taken from the bot", handed.problem, testOwnerEmail+"/changed") // a recorded wake: a held Problem delivers none
 		if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
 			t.Errorf("read the holder through the hub: %v", err)
@@ -3683,7 +3701,8 @@ func TestSQLRules(t *testing.T) {
 			auth.person = c.reader
 			if out, err := e.app.dispatchHubTool(e.ctx, request, &auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
 				t.Errorf("%s reads the holder %q through the hub: %v", c.reader.Email, c.text, err)
-			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want || strings.Contains(got.Problem.Held.Reason, "Restart") {
+			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want || strings.Contains(got.Problem.Held.Reason, "Restart") ||
+				(got.Takeover != nil) != (c.reader == taker.auth.person) || got.Problem.Responsibility.CanUpdate != (c.reader == taker.auth.person) {
 				t.Errorf("%s reads the holder %q of %s through the hub, want %q: %s", c.reader.Email, c.text, c.holder, c.want, jsonBytes(out.result))
 			}
 		}

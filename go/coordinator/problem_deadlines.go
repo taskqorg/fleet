@@ -401,7 +401,10 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 		out.Actions = append(out.Actions, "bot_pause paused=false")
 	}
 	if row.Responsibility != nil && row.Responsibility.CanUpdate {
-		out.Actions = append(out.Actions, "problem_update", "problem_escalate")
+		out.Actions = append(out.Actions, "problem_update")
+		if q.hubProject == "" { // the hub has no problem_escalate
+			out.Actions = append(out.Actions, "problem_escalate")
+		}
 		if p.HeldAt != nil {
 			out.Actions = append(out.Actions, "problem_update giveBack=true")
 		}

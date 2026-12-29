@@ -31,13 +31,16 @@ func checkProblemTakeover(q *Request, p db.Problem, expected *string, returning 
 	if err != nil {
 		return err
 	}
+	refusal := "This Problem transfer was already accepted."
 	if takeover == nil || *expected != takeover.Reference {
-		return fail(409, "The Problem transfer changed. Read problem_get and problem_history before acting.")
+		refusal = "The Problem transfer changed."
+	} else if !takeover.Accepted || returning {
+		return nil
 	}
-	if takeover.Accepted && !returning {
-		return fail(409, "This Problem transfer was already accepted. Read problem_get and problem_history before acting.")
+	if hold := problemHold(q, p, map[string]db.ProblemOwnerInfoRow{}); hold != nil {
+		refusal += " " + hold.Reason
 	}
-	return nil
+	return fail(409, refusal+" Read problem_get and problem_history before acting.")
 }
 
 func recordProblemTakeover(q *Request, p db.Problem, expected *string, action, wait string) error {

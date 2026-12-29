@@ -1341,7 +1341,8 @@ func problemTaken(p db.Problem) error {
 	return nil
 }
 
-// problemMayAct checks the assigned bot's problem grant or Fleet administration access.
+// problemMayAct checks the assigned bot's problem grant or Fleet administration access. A Hub read runs with the person
+// narrowed to one project; what they may do is decided by the person before that.
 func problemMayAct(q *Request, p db.Problem) error {
 	if bot, _ := problemCaller(q); bot != "" {
 		if err := callerRunLives(q); err != nil {
@@ -1352,7 +1353,7 @@ func problemMayAct(q *Request, p db.Problem) error {
 		}
 		return fail(403, "Only the problem's owner bot or the owner acts on it")
 	}
-	if q.person != nil && fullAccess(q.person) {
+	if q.person != nil && (fullAccess(q.person) || q.hubReader != nil && fullAccess(q.hubReader)) {
 		return nil
 	}
 	return fail(403, "Only the problem's owner bot or the owner acts on it")
