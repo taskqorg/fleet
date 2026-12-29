@@ -920,7 +920,7 @@ func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPay
 		o.Login = &prompt
 		if active != nil {
 			if err := e.queueLoginObservation(c, o); err != nil {
-				active.proc.Kill()
+				active.proc.End(err)
 				return err
 			}
 			attempt := contract.AccountLoginAttempt{AccountId: p.AccountId, Binding: binding, StartedAt: prompt.StartedAt}
@@ -1011,7 +1011,7 @@ func (e *executor) deliverLoginCodes(deliveries []contract.AccountLoginDelivery)
 			_, err := io.WriteString(login.stdin, delivery.Code+"\n")
 			login.stdin.Close()
 			if err != nil {
-				login.proc.Kill()
+				login.proc.End(err)
 			}
 		}
 	}
@@ -1113,7 +1113,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		stdin.Close()
 		return withText(out, "Could not start the host login."), nil
 	}
-	stop := context.AfterFunc(ctx, proc.Kill)
+	stop := context.AfterFunc(ctx, func() { proc.End(ctx.Err()) })
 	errtrack.Go("account.login.cleanup", func() {
 		<-proc.Done()
 		stop()

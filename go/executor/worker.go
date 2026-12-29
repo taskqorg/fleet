@@ -998,6 +998,7 @@ func runWorker(args []string) error {
 		if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && !preTurnRejected(event) {
 			markCleanupUnknown(cleanupProtocolFailed)
 			l.stopped = true
+			proc.Ending(errors.New("the protocol failed"))
 		}
 		if kind == "turn.failed" && event["stopReason"] == antigravityQuotaStop {
 			quotaRejected = true

@@ -465,7 +465,7 @@ func (r *reviewCopy) bounded(c *exec.Cmd, wait time.Duration) (string, int, erro
 		case <-tick.C:
 			if r.diskLow() {
 				low = true
-				p.Kill()
+				p.End(errReviewDisk)
 			}
 		}
 	}

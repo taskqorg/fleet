@@ -495,6 +495,7 @@ func cleanupMCPPIDs(ids map[int]string, after func(pid int, id string) error) er
 
 type mcpChild struct {
 	cmd             *exec.Cmd
+	proc            *supervise.Proc // the guardian, which kills its own group once control closes
 	control, status *os.File
 	in              io.WriteCloser
 	out             io.ReadCloser
@@ -570,6 +571,7 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 	if err != nil {
 		return fail(err)
 	}
+	child.proc = proc
 	lease.Close()
 	statusWriter.Close()
 	errtrack.Go("mcp.child", func() {
@@ -692,6 +694,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 		if status["outcome"] != "exited" || status["exitCode"] != float64(0) {
 			return errors.Join(errors.New("owned dependency result unknown or failed; no replay"), &mcpLifecycleError{status})
 		}
+		child.proc.Ending(nil)
 		return nil
 	}
 	phase = "transport"
@@ -710,7 +713,13 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 	defer ownedOutput.Close()
 	var closing, unexpectedExit atomic.Bool
 	var observedStatus atomic.Value
-	queued, err := newMCPInput(source, func() { closing.Store(true); child.control.Close(); child.out.Close(); ownedOutput.Close() })
+	queued, err := newMCPInput(source, func() {
+		closing.Store(true)
+		child.proc.Ending(context.Canceled) // the client closed its server
+		child.control.Close()
+		child.out.Close()
+		ownedOutput.Close()
+	})
 	if err != nil {
 		return err
 	}

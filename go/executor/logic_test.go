@@ -119,7 +119,10 @@ func spanEndsNameTheirCause(t *testing.T) {
 			p.Wait()
 		}
 	}
-	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body) // the server sees the end of a request only after its body
+		<-r.Context().Done()
+	}))
 	defer slow.Close()
 	brief := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -132,6 +135,11 @@ func spanEndsNameTheirCause(t *testing.T) {
 		{"nobody needs the answer", child(0, (*supervise.Proc).Kill), "cancelled "},
 		{"the answer was used", child(0, func(p *supervise.Proc) { p.End(nil) }), "ok "},
 		{"a probe without a proof", child(0, func(p *supervise.Proc) { p.End(errors.New("no proof")); p.Kill() }), "error internal"},
+		{"a protocol that failed before the stop", child(0, func(p *supervise.Proc) {
+			p.Ending(errors.New("the protocol failed"))
+			p.Ending(context.Canceled)
+			p.Kill()
+		}), "error internal"},
 		{"its deadline", child(50*time.Millisecond, func(*supervise.Proc) {}), "error timeout"},
 		{"a signal from outside", child(0, func(p *supervise.Proc) { p.Signal(syscall.SIGKILL) }), "error internal"},
 		{"a command's time limit", func() {
