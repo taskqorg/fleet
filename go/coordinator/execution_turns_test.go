@@ -8999,14 +8999,14 @@ func TestSQLRules(t *testing.T) {
 			}
 			// The owner's outside agent reads and sets the owner's login and nothing else of the settings; History names the session.
 			// Another person's agent has neither operation.
-			other := &hubAuthContext{person: &Person{Email: "outsider@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "*"}}}, connID: conn}
+			stranger := &hubAuthContext{person: &Person{Email: "outsider@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "*"}}}, connID: conn}
 			for _, c := range []struct {
 				by     *hubAuthContext
 				op     string
 				body   doc
 				status int
 				want   string
-			}{{other, "person_settings_set", doc{"githubLogin": "dev"}, 403, ""}, {other, "person_settings_get", doc{}, 403, ""},
+			}{{stranger, "person_settings_set", doc{"githubLogin": "dev"}, 403, ""}, {stranger, "person_settings_get", doc{}, 403, ""},
 				{auth, "person_settings_set", doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 403, ""}, {auth, "person_settings_get", doc{"email": "outsider@trial.test"}, 403, ""},
 				{auth, "person_settings_set", doc{"githubLogin": "dev", "timezone": "Europe/Nicosia"}, 403, ""}, {auth, "person_settings_set", doc{"githubLogin": "not a login"}, 400, ""},
 				{auth, "person_settings_set", doc{"githubLogin": "Dev"}, 200, `{"githubLogin":"Dev"}`}, {auth, "person_settings_get", doc{}, 200, `{"githubLogin":"Dev"}`},
