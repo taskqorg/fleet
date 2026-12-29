@@ -292,14 +292,14 @@
     cursor: ew-resize;
     touch-action: pan-y;
   }
-  .history-scale-stop { position: relative; z-index: 2; }
+  .history-scale-stop { position: relative; }
   .history-scale-stop .btn {
     display: flex; align-items: center; justify-content: center; inline-size: 100%; min-inline-size: 0;
     block-size: 31px; min-block-size: 0; padding: 0 0 7px;
   }
   .history-scale-stop:has(.btn)::after {
     position: absolute; inset-inline-start: calc(50% - 2px); inset-block-end: 2px;
-    inline-size: 4px; block-size: 4px; border-radius: 50%; background: var(--fg-muted);
+    inline-size: 4px; block-size: 4px; border-radius: 50%; background: var(--fg-muted); z-index: 2;
     content: ""; pointer-events: none;
   }
   .history-scale-stop.history-scale-current .btn, .history-scale-stop.history-scale-next .btn { color: var(--running-fg); }
@@ -318,7 +318,7 @@
     transform-origin: left; transform: scaleX(var(--distance));
   }
   .history-scale-track > span {
-    inset-block-start: -3px; inline-size: 8px; block-size: 8px; border-radius: 50%;
+    inset-block-start: -3px; inline-size: 8px; block-size: 8px; border-radius: 50%; z-index: 3;
     transform: translateX(calc(var(--cell) * var(--distance) - 4px));
   }
   @media (prefers-reduced-motion: no-preference) {
@@ -396,6 +396,7 @@
     .history-scale-start .btn { height: 20px; padding: 0; font-size: 11px; }
     .history-scale-start .icon { display: none; }
     .history-scale-ruler { --cell: 35px; }
+    .history-scale-current .btn { font-size: 12px; }
   }
   @media (max-width: 690px), (pointer: coarse) {
     .history-scale-stop .btn, .history-scale-start .btn, .history-reset .btn { position: relative; }
@@ -2553,7 +2554,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   font: var(--font-size-sm) var(--font-mono);
 }
 .live .feed-clock-mark .icon { inline-size: 14px; block-size: 14px; }
-.live .feed-clock-mark:is(:hover, [aria-pressed=true], [aria-expanded=true]) {
+.live .feed-clock-mark:is(:hover, .is-selected, [aria-expanded=true]) {
   box-shadow: inset 0 0 0 1px currentColor;
   background: var(--selected);
 }

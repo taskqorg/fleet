@@ -118,13 +118,14 @@ function FeedClock(p: {
           const bin = () => group()[1];
           const first = () => bin()[0];
           const multiple = () => bin().length > 1;
+          const selected = () => bin().some(item => item.entry.seq === p.selected);
           const label = () => multiple()
             ? `${bin().length} events · ${lanes[lane()]} · ${exact(bin().at(-1)!.entry.at, true)} – ${exact(first().entry.at, true)}`
             : p.describe(first());
           return <div class="feed-clock-cell" data-tone={first().tone}
             style={{ 'grid-row': String(lane() + 1), 'grid-column': String(key() % columns() + 1) }}>
-            <Button kind="quiet" cls="feed-clock-mark" label={label()} name={label()} tip={label()}
-              pressed={multiple() ? undefined : p.selected === first().entry.seq}
+            <Button kind="quiet" cls={selected() ? "feed-clock-mark is-selected" : "feed-clock-mark"} label={label()} name={label()} tip={label()}
+              pressed={multiple() ? undefined : selected()}
               expanded={multiple() ? opened() === bin() : undefined}
               controls={multiple() && opened() === bin() ? choicesId : undefined}
               onClick={event => {
