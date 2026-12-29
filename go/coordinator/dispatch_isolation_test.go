@@ -1453,8 +1453,10 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		inForce(defaultAdmission)
 		// The queued run waits for another reason then. An outside agent sees only the runs of the project it named.
 		previews := func(p contract.BalancePreview) bool { return p.ExecutionId == seventhID }
+		e.opInto(t, "project_create", doc{"id": "outside-project", "requestId": "outside-project", "content": doc{"contextFiles": []doc{},
+			"settings": doc{"id": "outside-project", "name": "Open to outside agents", "contextFiles": []string{}, "outsideAgents": true}}}, e.ownerHeaders(), &doc{})
 		outside, err := as(doc{"capacity": doc{"freeMemoryGiB": 1000}, "dryRun": true}, func(q *Request) {
-			q.hubFleet, q.hubProject = &hubFleetCall{auth: &hubAuthContext{person: q.person}}, "invented"
+			q.hubFleet, q.hubProject = &hubFleetCall{auth: &hubAuthContext{person: q.person}}, "outside-project"
 		})
 		if err != nil || !slices.ContainsFunc(tried.Preview, previews) || slices.ContainsFunc(outside.Preview, previews) {
 			t.Fatalf("capacity preview of a run %+v, of an outside agent %+v, %v", tried.Preview, outside.Preview, err)
