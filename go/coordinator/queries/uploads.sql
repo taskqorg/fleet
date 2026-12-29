@@ -7,6 +7,10 @@ INSERT INTO upload(id, person, session_id, project_id, received, payload) VALUES
 -- name: UploadGet :one
 SELECT id, person, session_id, project_id, received, multipart, artifact_id, payload FROM upload WHERE id = @id;
 
+-- name: UploadPerson :one
+-- Who uploaded a stored attachment.
+SELECT person FROM upload WHERE artifact_id = @artifact_id::text;
+
 -- name: UploadSave :execrows
 -- The record, only while it still has the received count it was read with and no artifact yet.
 UPDATE upload SET received = @received, multipart = sqlc.narg(multipart), artifact_id = sqlc.narg(artifact_id), payload = @payload::jsonb, updated_at = now()

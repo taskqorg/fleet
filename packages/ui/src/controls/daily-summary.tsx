@@ -7,7 +7,7 @@ export type DailySummaryData = {
   ownerActions: OwnerAction[];
   moreActions?: { count: number; href: string };
   degraded: { work: string; since: string }[];
-  delivered: { count: number; rows: { title: string; unproven?: boolean }[] };
+  delivered: { count: number; rows: { title: string; unproven?: boolean; notChecked?: boolean }[] };
   informationCount?: number;
   lostOrStopped: { title: string; reason: string }[];
 };
@@ -60,6 +60,7 @@ export function DailySummary(p: {
         <DetailSection title="Delivered since the last summary" count={p.data.delivered.count}>
           <ul><For each={p.data.delivered.rows}>{row => <li>{row.title}
             <Show when={row.unproven}><span class="daily-summary-unproven"><Icon name="circle-alert" /> Live check unproven</span></Show>
+            <Show when={row.notChecked}><span class="daily-summary-note"> · No live check configured</span></Show>
           </li>}</For></ul>
         </DetailSection>
       </Show>

@@ -226,6 +226,18 @@ func (q *Queries) UploadMultipartSet(ctx context.Context, arg UploadMultipartSet
 	return result.RowsAffected(), nil
 }
 
+const uploadPerson = `-- name: UploadPerson :one
+SELECT person FROM upload WHERE artifact_id = $1::text
+`
+
+// Who uploaded a stored attachment.
+func (q *Queries) UploadPerson(ctx context.Context, artifactID string) (string, error) {
+	row := q.db.QueryRow(ctx, uploadPerson, artifactID)
+	var person string
+	err := row.Scan(&person)
+	return person, err
+}
+
 const uploadSave = `-- name: UploadSave :execrows
 UPDATE upload SET received = $1, multipart = $2, artifact_id = $3, payload = $4::jsonb, updated_at = now()
 WHERE id = $5 AND received = $6 AND artifact_id IS NULL

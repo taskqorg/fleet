@@ -1841,6 +1841,49 @@ func (q *Queries) TaskInstalledCheckEvidenceOwner(ctx context.Context, arg TaskI
 	return i, err
 }
 
+const taskInstalledCheckFailures = `-- name: TaskInstalledCheckFailures :many
+SELECT e.id, e.ended_at::timestamptz AS observed_at FROM execution e
+WHERE e.task_id=$1::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND e.started_at>=$2::timestamptz AND e.ended_at IS NOT NULL
+ AND e.data->'report'->>'outcome'='failed' AND nullif(e.data->'report'->>'liveCheckGap', '') IS NULL
+UNION ALL
+SELECT a.id, coalesce(a.checked_at, a.recorded_at)::timestamptz FROM task_live_check_attestation a
+WHERE a.task_id=$1::text AND a.outcome='failed'
+ AND coalesce(a.checked_at, a.recorded_at)>=$2::timestamptz
+`
+
+type TaskInstalledCheckFailuresParams struct {
+	TaskID      string
+	InstalledAt pgtype.Timestamptz
+}
+
+type TaskInstalledCheckFailuresRow struct {
+	ID         string
+	ObservedAt pgtype.Timestamptz
+}
+
+// Failed results recorded for an installation, with or without a verification admission. A report with a gap is a check
+// that could not run.
+func (q *Queries) TaskInstalledCheckFailures(ctx context.Context, arg TaskInstalledCheckFailuresParams) ([]TaskInstalledCheckFailuresRow, error) {
+	rows, err := q.db.Query(ctx, taskInstalledCheckFailures, arg.TaskID, arg.InstalledAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskInstalledCheckFailuresRow
+	for rows.Next() {
+		var i TaskInstalledCheckFailuresRow
+		if err := rows.Scan(&i.ID, &i.ObservedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskLandedProblems = `-- name: TaskLandedProblems :many
 SELECT DISTINCT p.id,p.work FROM problem p
 LEFT JOIN task_wake prev ON prev.id='problem:'||p.id||':'||(p.reopened-1)||':closed'

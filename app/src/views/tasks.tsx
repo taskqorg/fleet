@@ -584,7 +584,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <DetailSection title="Acceptance">
             <p>{record().automaticBy
               ? `accepted automatically by ${record().automaticBy}: checked ${record().checked.join(', ')}`
-              : `Accepted by ${actor(record().actor) || record().actor}: checked ${record().checked.join(', ')}`}</p>
+              : `Accepted by ${record().via ? `an outside agent, ${record().via}, for ` : ''}${actor(record().actor) || record().actor}: checked ${record().checked.join(', ')}`}</p>
           </DetailSection>
         }</Show>
         <Show when={result()}>{linked =>

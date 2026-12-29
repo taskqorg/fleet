@@ -1383,6 +1383,18 @@ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sq
    )))
  );
 
+-- name: TaskInstalledCheckFailures :many
+-- Failed results recorded for an installation, with or without a verification admission. A report with a gap is a check
+-- that could not run.
+SELECT e.id, e.ended_at::timestamptz AS observed_at FROM execution e
+WHERE e.task_id=sqlc.arg(task_id)::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND e.started_at>=sqlc.arg(installed_at)::timestamptz AND e.ended_at IS NOT NULL
+ AND e.data->'report'->>'outcome'='failed' AND nullif(e.data->'report'->>'liveCheckGap', '') IS NULL
+UNION ALL
+SELECT a.id, coalesce(a.checked_at, a.recorded_at)::timestamptz FROM task_live_check_attestation a
+WHERE a.task_id=sqlc.arg(task_id)::text AND a.outcome='failed'
+ AND coalesce(a.checked_at, a.recorded_at)>=sqlc.arg(installed_at)::timestamptz;
+
 -- name: TaskOutcomeGaps :many
 -- A report-backed Problem records a disposition of an earlier observation.
 -- For a disposition made directly by an operator, opened_at is the observation.

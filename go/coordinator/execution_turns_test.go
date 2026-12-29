@@ -5191,6 +5191,7 @@ func TestSQLRules(t *testing.T) {
 			{"missing site proof", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"explicit human acceptance", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
+			{"live check not run", "visual", "Owner's design choice recorded on this task", nil, false, false},
 			{"contradiction followed by readback", "visual", "merged pull request in taskqorg/fleet", nil, false, true},
 			{"backend-only minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
 			{"UI-touching minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Previous: "app/pill.tsx", Status: "renamed"}}, false, false},
@@ -5208,7 +5209,7 @@ func TestSQLRules(t *testing.T) {
 					lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, project)
 				}
 				waiver := strings.HasPrefix(c.name, "owner waiver")
-				if c.contradicted || waiver {
+				if c.contradicted || waiver || c.name == "live check not run" {
 					check = "Read back the installed change"
 				}
 				if waiver {
@@ -5461,38 +5462,52 @@ func TestSQLRules(t *testing.T) {
 				// An independent agent accepts a visual result by comparing stored screenshots of the installed version with
 				// the approved design. A departure, a failed check and a missing design stay with a person.
 				if c.impact == "visual" && (offer.HumanOnly || human) {
-					fresh, stale := newID(), newID()
-					for id, at := range map[string]time.Time{fresh: now.Add(-10 * time.Minute), stale: now.Add(-40 * time.Minute)} {
+					pictures := map[string]string{}
+					for name, age := range map[string]time.Duration{"fresh": 10, "stale": 40, "uploaded": 10, "other": 10} {
+						pictures[name] = newID()
+						of := &task
+						if name == "uploaded" || name == "other" {
+							of = nil
+						}
 						lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,task_id,state,created_at)
-							VALUES($1,$2,'prod',$3,1,'image/png','installed.png',$4,'stored',$5)`, id, project, strings.Repeat("e", 64), task, at)
+							VALUES($1,$2,'prod',$3,1,'image/png','installed.png',$4,'stored',$5)`, pictures[name], project, strings.Repeat("e", 64), of, now.Add(-age*time.Minute))
 					}
+					lifecycleSQL(t, e, `INSERT INTO upload(id,person,project_id,received,payload,artifact_id) VALUES($1,'uploader@example.invalid',$2,1,'{}',$3)`, newID(), project, pictures["uploaded"])
+					elsewhere, otherTask := newID(), newID()
+					lifecycleSQL(t, e, "INSERT INTO task(id,title,project_id) VALUES($1,'Invented',$2)", otherTask, project)
+					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", elsewhere, otherTask, project, director)
+					lifecycleSQL(t, e, "UPDATE artifact SET session_id=$2 WHERE id=$1", pictures["other"], elsewhere)
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
 					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
 					ok, mismatch := 200, 409
-					if human {
+					if human || c.contradicted { // the readback that failed had no verification admission
 						ok, mismatch = 403, 403
 					}
 					for _, r := range []struct {
-						name, agent, design, shot, departure, prepare string
-						person                                        *Person
-						want                                          int
+						name, agent, design, shot, departure, unproven, prepare string
+						person                                                  *Person
+						want                                                    int
 					}{
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
+						{name: "uploaded picture", person: owner, shot: "uploaded", want: ok},
 						{name: "the author", person: owner, agent: "execution:" + publisher, want: 403},
-						{name: "picture older than the installation", person: owner, shot: stale, want: mismatch},
+						{name: "picture older than the installation", person: owner, shot: "stale", want: mismatch},
+						{name: "picture of another task", person: owner, shot: "other", want: mismatch},
 						{name: "another design", person: owner, design: "Q-FLT-0", want: mismatch},
+						{name: "live check left out", person: owner, unproven: "The phone layout.", want: mismatch},
 						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
-						{name: "failed check", person: owner, prepare: `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
-							SELECT r.verification_key,r.task_id,r.project_id,x.id,now() FROM task_delivery_result r JOIN execution x ON x.task_id=r.task_id
-							WHERE r.task_id=$1 AND x.data->'report'->>'outcome'='failed'`, want: map[bool]int{true: 403, false: ok}[c.contradicted]},
+						{name: "design chosen by an execution", person: owner, prepare: `UPDATE question SET answered_by='execution:'||(data->>'designBuildExecution')
+							WHERE task_id=$1 AND data ? 'designUnsealedSelection'`, want: 403},
+						{name: "failed attached check", person: owner, prepare: `INSERT INTO task_live_check_attestation(id,task_id,outcome,complete,observed,installed_version,recorded_by)
+							VALUES('failed-'||$1,$1,'failed',true,'The page is empty.','v1.2.3','site-agents')`, want: 403},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						undo := errors.New("rollback visual review")
 						q := scopedRequest(e.ctx, e.app, r.person)
 						if q.agent = r.agent; r.agent == "" && r.person == owner {
-							q.hubFleet, q.hubProject = &hubFleetCall{}, project
+							q.hubFleet, q.hubProject = &hubFleetCall{auth: &hubAuthContext{connID: "invented", label: "Mac"}}, project
 						}
 						err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
 							if r.prepare != "" {
@@ -5502,8 +5517,8 @@ func TestSQLRules(t *testing.T) {
 							}
 							accept := func(departure string) error {
 								_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: &contract.TaskVisualReview{
-									Design: firstString(r.design, choice), Screenshots: []string{firstString(r.shot, fresh)}, Seen: "The card matches.",
-									Unproven: "The phone layout.", Departure: strPtr(departure)}}, false)
+									Design: firstString(r.design, choice), Screenshots: []string{pictures[firstString(r.shot, "fresh")]}, Seen: "The card matches.",
+									Unproven: firstString(r.unproven, "No live check passed; the phone layout."), Departure: strPtr(departure)}}, false)
 								return err
 							}
 							code, err := 200, accept(r.departure)
@@ -5530,6 +5545,15 @@ func TestSQLRules(t *testing.T) {
 								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
 									return fmt.Errorf("an agent overrode a departure: %v", err)
 								}
+								if err := retainDeliveredResult(q, task, "", "Offered again.", deliveryActor, jsonBytes(questionData{HumanOnly: true, Delivery: &pr}), nil); err != nil {
+									return err
+								}
+								if row, err = taskLoad(q, task); err != nil {
+									return err
+								}
+								if again, _ := deliveredTaskResultOf(row); again.ResultID == offer.ResultID || again.Departure == "" {
+									return fmt.Errorf("a new offer of the same installation lost the departure: %+v", again)
+								}
 								return undo
 							}
 							var stored storedTaskAcceptance
@@ -5538,8 +5562,15 @@ func TestSQLRules(t *testing.T) {
 							}
 							checked := strings.Join(stored.Checked, "\n")
 							if stored.Actor != r.person.Email || stored.AutomaticBy != nil || !strings.Contains(checked, choice) && !strings.Contains(checked, "approved design Q-") ||
-								!strings.Contains(checked, "The card matches.") || !strings.Contains(stored.Gap, "The phone layout.") {
+								!strings.Contains(checked, "The card matches.") || !strings.Contains(stored.Gap, "the phone layout.") ||
+								(r.shot == "uploaded") != strings.Contains(checked, "uploaded by uploader@example.invalid") ||
+								(r.person == owner) != (deref(stored.Via) == "agent-connection:invented (Mac)") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
+							}
+							var gap string
+							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||
+								!strings.Contains(gap, "an independent agent accepted") {
+								return fmt.Errorf("the gap names the wrong decider: %q, %v", gap, err)
 							}
 							facts, err := taskOutcomes(q, []string{task})
 							if err == nil && check == "" && deref(facts[task].Proof) != "not_checked" {
@@ -5606,6 +5637,18 @@ func TestSQLRules(t *testing.T) {
 					offer = request()
 					if offer.HumanOnly || offer.ExecutionID != publisher {
 						t.Fatalf("readback should restore ordinary acceptance of the reportless publisher: %+v", offer)
+					}
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						row, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						if review, err := visualReviewOf(q, row, offer); err != nil || review.design.ID != choice || !review.checked {
+							return fmt.Errorf("a passing check did not lift the earlier failure: %+v, %v", review, err)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
 					}
 				}
 				if c.impact == "nonvisual" {

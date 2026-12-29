@@ -212,16 +212,31 @@ func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key st
 	return latestTaskProof(observations), nil
 }
 
-// installedCheckFailed: the last check that ran on this installation reported a wrong result. A later check that could
-// not run does not lift it.
-func installedCheckFailed(q *Request, t db.Task, pr deliveryMergedPR, key string, installed time.Time) (bool, error) {
-	observations, err := taskCheckObservations(q, t, pr, key, installed)
+// installedCheckVerdict: the last verdict that a check of this installation recorded, "" when none did. Every failed report
+// counts, also of a run without a verification admission and of a check attached from outside; only a passing check of the
+// task's current live check lifts it. A check that could not run records no verdict.
+func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed time.Time) (string, error) {
+	at := pgtype.Timestamptz{Time: installed, Valid: true}
+	failures, err := q.db().TaskInstalledCheckFailures(q.ctx(), db.TaskInstalledCheckFailuresParams{TaskID: t.ID, InstalledAt: at})
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	decisive := slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
-	latest := latestTaskProof(decisive)
-	return !latest.at.IsZero() && latest.verdict == "not_yet_proven", nil
+	var observations []taskProofObservation
+	if check, err := taskLiveCheck(t); err != nil {
+		return "", err
+	} else if check != "" {
+		if observations, err = taskCheckObservations(q, t, pr, deliveryCheckKey(t.ID, check, pr), installed); err != nil {
+			return "", err
+		}
+	}
+	observations = slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
+	for _, f := range failures {
+		observations = append(observations, taskProofObservation{id: f.ID, at: f.ObservedAt.Time, verdict: "not_yet_proven"})
+	}
+	if len(observations) == 0 {
+		return "", nil
+	}
+	return latestTaskProof(observations).verdict, nil
 }
 
 // taskCheckObservations reads the recognized execution and external checks for an installation.
