@@ -440,7 +440,7 @@ func historyBotActorID(e contract.HistoryEntry) string {
 }
 
 func historyRunScope(e contract.HistoryEntry) (scope, id string) {
-	if e.Kind != "run" || jsonGiven(e.Detail["agentConnectionId"]) {
+	if e.Kind != "run" {
 		return "", ""
 	}
 	if e.ExperimentId != nil {

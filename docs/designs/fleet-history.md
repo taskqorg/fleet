@@ -18,7 +18,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **An activity entry** (table `activity`) records an event surfaced in History. It holds:
 
-- `kind`: `run`, `task`, `question`, `lab`, `settings`, `access`, `delivery`, `release`, `problem` or `conversation`;
+- `kind`: `run`, `call` (an outside agent's call through the hub), `task`, `question`, `lab`, `settings`, `access`, `delivery`, `release`, `problem` or `conversation`;
 - `verb`, such as finished, failed, created, answered or changed;
 - `outcome`: `ok`, `failed`, `stopped`, `waiting`, `running` or `info`;
 - `section`: `work`, `lab` or `system`;
@@ -31,6 +31,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment` and `audit_log`, in the same transaction as the write it records. It records:
 
 - an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. `/live` shows what runs now, so its Just now asks for entries without the starts;
+- an outside agent's call through the hub, when it ends. It is stored as a run entry whose detail names the agent connection, and answered as the kind `call`, also for entries from before that kind;
 - a task created or moving state. A task held, paused or cancelled keeps the reason given then in the entry (`detail.reason`, `detail.held`), also after the task moves on and forgets it; without one the entry says `no reason given`. Entries from before 29 December 2026 have no reason, and none is made up for them. Every move names who made it: the person, the run, the outside session, or Fleet for its own;
 - a question asked, answered or withdrawn;
 - an experiment created, moving state or decided;
@@ -61,7 +62,7 @@ The `audit()` writer's rows reach history through the trigger. The function writ
 - the reader sees its project;
 - or, for an entry without a project, the reader sees its session or holds the entry.
 
-The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries, removes audit-only entries and run starts, and restores task associations for older session-linked runs. Entries have no default expiry ([R5](../../fleet.md)).
+The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries, removes audit-only entries and run starts, and restores task associations for older session-linked runs. Entries have no default expiry ([R5](../../fleet.md)): nothing deletes from `activity` at run time, and the purge of deleted objects leaves the table out. On 29 December 2026 the table held about 101,000 entries in 79 MB, about 780 bytes each with indexes; the day before brought about 18,400, of which 15,400 were outside agents' calls. At that rate it grows by about 0.5 GB a month, which is accepted for now.
 
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 

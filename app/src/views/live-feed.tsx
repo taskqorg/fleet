@@ -54,8 +54,7 @@ function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName;
   if (e.outcome === 'waiting') {
     return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
   }
-  const isToolRun = e.kind === 'run' && (e.detail?.executionKind === 'tool_run' || e.title.startsWith(outsidePrefix));
-  if (isToolRun) {
+  if (e.kind === 'call') {
     const toolLabel = entryTitle(e);
     const rawTool = typeof e.detail?.tool === 'string' && e.detail.tool ? e.detail.tool : toolLabel;
     if (isReadOnlyTool(rawTool)) {

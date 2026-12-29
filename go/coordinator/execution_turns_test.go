@@ -8255,10 +8255,17 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
 			person, unnamed := e.app.peopleSnapshot().person(testOwnerEmail), "Session"+whom
-			for _, kind := range []string{"task", "run"} { // the task's own entry, and that of the call that made it
+			for _, kind := range []string{"task", "call"} { // the task's own entry, and that of the call that made it
 				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}}, e.ownerHeaders())
 				if want := `"actor":"` + unnamed + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
 					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
+				}
+			}
+			// The calls can be left out: runs are without them, and so is everything else.
+			for kinds, body := range map[string]doc{"run": {"kinds": []string{"run"}}, "run and task": {"kinds": []string{"run", "task"}}, "all but calls": {"excludeKinds": []string{"call"}}} {
+				body["taskId"] = task
+				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); strings.Contains(string(jsonBytes(reply)), "agentConnectionId") || strings.Contains(string(jsonBytes(reply)), `"verb":"created"`) != (kinds != "run") {
+					t.Errorf("History of %s for a task that a call made: %s", kinds, jsonBytes(reply))
 				}
 			}
 			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"`+unnamed+`"`) {
@@ -8295,7 +8302,7 @@ func TestSQLRules(t *testing.T) {
 					t.Fatal(title, rpcErr, res.Content)
 				}
 				var reply contract.HistoryViewReply
-				if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"run"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil || len(reply.Entries) != 1 {
+				if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil || len(reply.Entries) != 1 {
 					t.Fatalf("the newest call in History: %s", jsonBytes(body))
 				}
 				return reply.Entries[0]
@@ -8338,7 +8345,7 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			var reply contract.HistoryViewReply
-			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"run"}, "limit": 50}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil {
+			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "limit": 50}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil {
 				t.Fatalf("History: %s", jsonBytes(body))
 			}
 			for _, entry := range reply.Entries {
