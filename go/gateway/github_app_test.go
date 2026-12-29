@@ -45,6 +45,25 @@ func githubAppReads(t *testing.T) {
 				http.Error(w, auth, http.StatusServiceUnavailable) // the JWT must stay out of replies and spool
 				return
 			}
+			var narrow struct {
+				Repositories []string
+				Permissions  map[string]string
+			}
+			if json.NewDecoder(r.Body).Decode(&narrow); len(narrow.Repositories) > 0 { // repo_read_token
+				if len(narrow.Permissions) != 1 || narrow.Permissions["contents"] != "read" {
+					t.Errorf("asked for %v", narrow.Permissions)
+				}
+				w.WriteHeader(map[bool]int{true: http.StatusCreated, false: http.StatusUnprocessableEntity}[narrow.Repositories[0] == "example"])
+				reply := githubAppToken{Value: "invented-repository-token", ExpiresAt: time.Now().Add(time.Hour), Permissions: map[string]string{"contents": "read", "metadata": "read"}}
+				if tooWide.Load() {
+					reply.Permissions["actions"] = "read"
+				}
+				reply.Repositories = append(reply.Repositories, struct {
+					FullName string `json:"full_name"`
+				}{"taskqorg/example"})
+				json.NewEncoder(w).Encode(reply)
+				return
+			}
 			permissions := map[string]string{"metadata": "read", "contents": "read", "pull_requests": "read", "checks": "read", "actions": "read", "statuses": "read"}
 			if tooWide.Load() {
 				permissions["contents"] = "write"
@@ -80,10 +99,12 @@ func githubAppReads(t *testing.T) {
 	fixture.write(contract.GatewaySnapshot{
 		Schema: 2, GeneratedMs: nowMs(),
 		Providers: map[string]contract.GatewayProvider{"github": {BaseUrl: provider.URL, Tools: map[string]contract.GatewayTool{
-			"pull_get": {Method: http.MethodGet, Path: pullPath, Idempotent: true}}}},
+			"pull_get":        {Method: http.MethodGet, Path: pullPath, Idempotent: true},
+			"repo_read_token": {Method: http.MethodGet, Path: "/repos/{owner}/{repo}", Idempotent: true, CoordinatorRequires: new("pull_get"), ServiceActor: new("coordinator")}}}},
 		Connections: map[string]contract.GatewayConnection{connectionName: {Provider: "github", Tools: []string{"pull_get"}, Intake: "all",
 			Keys: []contract.GatewayKey{{Id: appID, Kind: ptr(githubapp.Kind), State: "active"}}}},
-		Tokens: []contract.GatewayRunToken{{Sha256: sha(testToken), ExecutionId: "invented-run", Connections: []string{connectionName}}},
+		Tokens: []contract.GatewayRunToken{{Sha256: sha(testToken), ExecutionId: "invented-run", Connections: []string{connectionName}},
+			{Sha256: sha("invented-coordinator"), ExecutionId: "github-read:1", ProjectId: "invented", SystemActor: new("coordinator"), Connections: []string{connectionName}}},
 	})
 	g, err := newGateway(cfg)
 	if err != nil {
@@ -109,6 +130,26 @@ func githubAppReads(t *testing.T) {
 			t.Error("a stopped App key opened no Problem")
 		}
 	}
+	// The coordinator alone gets a token, it reads one repository of the owner asked for, and it stays out of the spool.
+	repository := func(bearer, owner, repo, wantError string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/call/"+connectionName+"/repo_read_token", strings.NewReader(`{"owner":"`+owner+`","repo":"`+repo+`"}`))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, req)
+		expect(t, []any{w.Header().Get("X-Fleet-Error"), strings.Contains(w.Body.String(), "invented-repository-token")}, []any{wantError, wantError == ""}, "cause, token answered")
+		if lines, spool := fixture.spool(); strings.Contains(spool, "invented-repository-token") || field(lines[len(lines)-1], "keyProblem", "key") != nil {
+			t.Error("the spool holds the token, or a refused repository counts against the App key")
+		}
+	}
+	repository("invented-coordinator", "taskqorg", "example", "")
+	repository(testToken, "taskqorg", "example", "unknown-tool")
+	repository("invented-coordinator", "taskqorg", "uncovered", "not-granted")
+	repository("invented-coordinator", "elsewhere", "example", "github-app-permission-mismatch")
+	tooWide.Store(true)
+	repository("invented-coordinator", "taskqorg", "example", "github-app-permission-mismatch")
+	tooWide.Store(false)
+	mints.Store(0)
 	check("", 1, 1)
 	check("", 1, 2)
 	rejected.Store(1) // the installation token ended

@@ -1,0 +1,69 @@
+# Signature: who acted
+
+Every place that names who acted shows one short signature. A person who reads it knows at a glance which agent it is, what it works on and for whom.
+
+`Not built:` the signature function and every place below. Until then a place keeps the form it has now.
+
+## Form
+
+Three parts in one order: **agent · work · for whom**.
+
+| Part | Says | Form |
+|---|---|---|
+| Agent | The product that acts | Its icon in Fleet's interface. In text its code, `balanceToken` in `contracts/vocabulary.json`: `Cl`, `Cx`, `Ag`. A new product gets its code there |
+| Work | What this actor is | An outside session: the first six letters of its title. A run: its task code. A bot: its name |
+| For whom | Who it works for | The person's short name. For a run that a bot or Fleet started: the bot's name or `Fleet` |
+
+| Actor | Interface (`[ ]` is the icon) | Text |
+|---|---|---|
+| Outside session with a title | `[Claude] MASTER · Alex` | `Cl MASTER for Alex` |
+| Outside session without one, on a Mac | `[Codex] Mac · Alex` | `Cx Mac for Alex` |
+| Run on a task | `[Claude] T-FLT-1770 · Alex` | `Cl T-FLT-1770 for Alex` |
+| Second run on that task | `[Claude] T-FLT-1770/2 · Alex` | `Cl T-FLT-1770/2 for Alex` |
+| Run that a bot started | `[Claude] T-FLT-1770 · HAL0` | `Cl T-FLT-1770 for HAL0` |
+| Bot | `[Claude] HAL0` | `Cl HAL0` |
+| Person under their own sign-in | `Alex` | `Alex` |
+| Fleet's own background work | `Fleet` | `Fleet` |
+| Call with no run and no session | `unnamed · PDS18` | `unnamed PDS18` |
+
+## Rules
+
+1. **One word per part.** A stated title or machine is brought to Unicode NFC and keeps only letters and digits. The work part of a session is then cut to six whole letters of any alphabet. A task code is never cut and keeps its hyphens. Only Fleet adds the `/` of rule 3.
+2. **No title: the machine.** A session without a title, or with one that rule 1 leaves empty, is named by the machine stated for its connection. Without either, or when rule 5 refuses both, the word is `Session`.
+3. **Never two alike at one time.** The finished signature is compared, without regard to case, with those of all live actors, whose record in Fleet is not closed. If it is taken, Fleet adds `/2`, `/3` and so on in one step. A run's number is its number on the task, from the second run on.
+4. **Stored with the action.** A session is the same session by its connection and the number Fleet issued, never by its title. A new title gives a new signature from that moment, checked by rules 3 and 5. An earlier action keeps the signature it was made under. A run gets its signature at its start.
+5. **No borrowed shape.** A work part from a title or a machine that equals a bot's name, `Fleet`, `unnamed`, `Session`, `for` or a product code is not used; rule 2 applies.
+6. **Short names are unique.** A person has one short name of at most six letters. No two people and bots share a name, without regard to case, and none has a word that rule 5 names.
+7. **Subagents** carry their session's signature. Only the main session states the title; a subagent does not, because it shares the session and would rename it.
+8. **The name is a label, the record is the proof.** Title, machine and an outside session's product are stated by the session. The connection, the session's number, model, host and time stay in Fleet's record and are never part of a signature. No right and no routing reads a signature; they read the record.
+9. **Outside Fleet a signature comes with its record**, as a link or as a second line with the record's id.
+10. **A bare person's name** means only that the action came under that person's own sign-in.
+11. **All parts are on the row.** A row whose title starts with the run's task code shows the icon, the `/2` if any and "for whom" beside the title, and does not print the code twice.
+
+In text one ASCII space separates the words, and no word is empty or holds a space:
+
+```text
+agent     = "Cl" | "Cx" | "Ag"
+signature = agent SP work SP "for" SP whom     ; a run or a session
+          | agent SP bot                       ; a bot
+          | person                             ; a person under their own sign-in
+          | "Fleet"
+          | "unnamed" SP host
+```
+
+## Where it stands
+
+| Place | Form |
+|---|---|
+| Every list, card and page of Fleet | Interface form; one click opens the record |
+| Tracker comment, and a new issue's description | Last line `— Cl MASTER for Alex`, the signature being a link to Fleet's record |
+| Tracker field change | Fleet's record only |
+| Commit, pull or merge request | `Fleet-Actor: Cl MASTER for Alex` and `Fleet-Record: <record id>`, beside `Co-Authored-By`. The actor that made the change signs it |
+| Telegram notice | Text form; the notice's own link opens the record |
+| Server log, request header, database application name | The record's id only |
+
+## One source
+
+- One coordinator function gives an actor its signature and builds both forms. No page, connector or script formats an actor's name itself, and the interface draws only the icon.
+- Only Fleet writes the lines outside Fleet. An agent does not sign by hand where Fleet signs.
+- Other documents link here and do not repeat the rule. In review: an actor's name comes only from the signature function.

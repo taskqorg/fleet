@@ -25,6 +25,14 @@ export const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const recs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRec) : []);
 
+/** Who accepts a visible result (go/coordinator/projects.go settingsDefaults, docs/contracts/task-lifecycle.md). */
+export function visualAcceptance(settings: Record<string, unknown>) {
+  const integration = isRec(settings.integration) ? settings.integration : {};
+  return { person: integration.visualAcceptance === 'person',
+    conditions: typeof integration.visualConditions === 'string' ? integration.visualConditions : 'Matches the approved design. Deviations go to the owner.' };
+}
+export const VISUAL_ACCEPTANCE_SCOPE = 'This applies when evidence is missing. Only project Fleet keeps approved designs, so in other projects a person decides such a result.';
+
 type ListReconciliation = { fields: Set<string>; useDraft: boolean };
 
 function listLayout(values: unknown[]): string[] | null {
@@ -397,10 +405,16 @@ export function ProjectEditor(props: {
     || !Number.isSafeInteger(rule.older_than_days) || Number(rule.older_than_days) < 0
     || (rule.action === 'delete' && rule.to !== undefined)
     || (rule.action === 'move' && (!recsOfStrings(rule.to).length || recsOfStrings(rule.to).some(host => !host.trim() || host !== host.trim()))));
+  const visual = createMemo(() => visualAcceptance(bundle().settings));
+  const setVisual = (key: 'visualAcceptance' | 'visualConditions', value: string) => {
+    const integration = latest.settings.integration;
+    setting('integration', { ...(isRec(integration) ? integration : {}), [key]: value });
+  };
   const saveDisabled = () => {
     if (props.id && conflict()) return 'Review the current saved revision';
     if (priorSave()) return;
     if (roleProblem()) return roleProblem();
+    if (!visual().conditions.trim()) return 'Write the conditions for accepting a visible result';
     if (!props.retentionOnly) return;
     if (invalidRetention()) return 'Complete the retention rule fields';
   };
@@ -588,6 +602,15 @@ export function ProjectEditor(props: {
             <KvRow icon="folder-open" label="Saved version" value={revision() ? String(revision()) : 'Not saved'} />
           </DetailSection>
           {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
+          <DetailSection title="Visible results">
+            <KvRow label="Accepted by" value={<Choice label="Accepted by" value={visual().person ? 'person' : 'agent'}
+              options={[{ id: 'agent', label: 'Another agent' }, { id: 'person', label: 'A person' }]} onChange={id => setVisual('visualAcceptance', id)} />} />
+            <Show when={!visual().person}>
+              <TextField label="Conditions" multiline value={visual().conditions} onChange={v => setVisual('visualConditions', v)}
+                help="The agent reads this text before it accepts." />
+            </Show>
+            <p class="muted">{VISUAL_ACCEPTANCE_SCOPE}</p>
+          </DetailSection>
           {renderBindings('environments', 'Environment', ['hostId', 'checkoutPath', 'repo'])}
           {roleFields()}
           <Show when={access()} keyed>

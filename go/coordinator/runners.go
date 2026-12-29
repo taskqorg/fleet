@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
 	"time"
 
@@ -175,15 +176,16 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 
 // runnerSpendAge: how long the today and month figures of executions_runners are read again from memory. Summing a
 // month of runs under row security takes seconds (over 110k runs), and the screen asks every 15 s. The run rows and
-// today's counts by kind are read every time.
-const runnerSpendAge = time.Minute
+// today's counts by kind are read every time. The month is 98% of that time, and a minute changes it little: it is read
+// every ten minutes.
+const runnerSpendAge, runnerMonthAge = time.Minute, 10 * time.Minute
 
 type runnerSpendRead struct {
-	at   time.Time
-	rows []contract.RunnerSpend
+	until time.Time
+	rows  []contract.RunnerSpend
 }
 
-// runnerSpend: today's and this month's spend per host of the caller's scope, at most runnerSpendAge old.
+// runnerSpend: today's and this month's spend per host of the caller's scope, at most runnerSpendAge and runnerMonthAge old.
 func runnerSpend(q *Request, day time.Time) ([]contract.RunnerSpend, error) {
 	// The key is what row security reads: a change of the caller's projects is another key.
 	key := day.Format(time.DateOnly)
@@ -193,51 +195,50 @@ func runnerSpend(q *Request, day time.Time) ([]contract.RunnerSpend, error) {
 	s := q.app.store
 	s.runnerSpendMu.Lock()
 	defer s.runnerSpendMu.Unlock()
-	if read, ok := s.runnerSpendReads[key]; ok && time.Since(read.at) < runnerSpendAge {
-		return read.rows, nil
-	}
-	rows, err := runnerSpendOf(q, day)
-	if err != nil {
-		return nil, err
-	}
+	maps.DeleteFunc(s.runnerSpendReads, func(_ string, read runnerSpendRead) bool { return !time.Now().Before(read.until) })
 	if s.runnerSpendReads == nil {
 		s.runnerSpendReads = map[string]runnerSpendRead{}
 	}
-	for k, read := range s.runnerSpendReads {
-		if time.Since(read.at) >= runnerSpendAge {
-			delete(s.runnerSpendReads, k)
+	month := time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
+	out := []contract.RunnerSpend{}
+	for _, p := range []struct {
+		name string
+		from time.Time
+		age  time.Duration
+	}{{"today", day, runnerSpendAge}, {"month", month, runnerMonthAge}} {
+		read, ok := s.runnerSpendReads[p.name+key]
+		if !ok {
+			rows, err := runnerSpendOf(q, p.name, p.from, day.Add(24*time.Hour))
+			if err != nil {
+				return nil, err
+			}
+			read = runnerSpendRead{until: time.Now().Add(p.age), rows: rows}
+			s.runnerSpendReads[p.name+key] = read
 		}
+		out = append(out, read.rows...)
 	}
-	s.runnerSpendReads[key] = runnerSpendRead{at: time.Now(), rows: rows}
-	return rows, nil
+	return out, nil
 }
 
-// runnerSpendOf: spend today and this month from spend_summary by host, as rows of kind "all". Today's counts by kind
+// runnerSpendOf: one period's spend from spend_summary by host, as rows of kind "all". Today's counts by kind
 // have no tokens or cost. Runners shows wall and CPU time per run.
-func runnerSpendOf(q *Request, day time.Time) ([]contract.RunnerSpend, error) {
+func runnerSpendOf(q *Request, period string, from, to time.Time) ([]contract.RunnerSpend, error) {
+	include := contract.SystemActivityInclude // the coordinator's own work runs on hosts too
+	// Tool receipts carry no tokens or cost; counting a month of them was most of this read's time.
+	// RunnerRunsByKind counts today's.
+	sp, err := spendSummaryRead(q, &contract.SpendSummaryRequest{By: contract.SpendGroupByHost, System: &include,
+		Window: contract.AnalyticsWindow{From: jsonBytes(from.Format(time.RFC3339)), To: jsonBytes(to.Format(time.RFC3339))}}, false, true)
+	if err != nil {
+		return nil, err
+	}
 	out := []contract.RunnerSpend{}
-	month := time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
-	end := day.Add(24 * time.Hour)
-	for _, p := range []struct {
-		name     string
-		from, to time.Time
-	}{{"today", day, end}, {"month", month, end}} {
-		include := contract.SystemActivityInclude // the coordinator's own work runs on hosts too
-		// Tool receipts carry no tokens or cost; counting a month of them was most of this read's time.
-		// RunnerRunsByKind counts today's.
-		sp, err := spendSummaryRead(q, &contract.SpendSummaryRequest{By: contract.SpendGroupByHost, System: &include,
-			Window: contract.AnalyticsWindow{From: jsonBytes(p.from.Format(time.RFC3339)), To: jsonBytes(p.to.Format(time.RFC3339))}}, false, true)
-		if err != nil {
-			return nil, err
+	for _, r := range sp.Rows {
+		host := r.Key
+		if host == "unknown" {
+			host = ""
 		}
-		for _, r := range sp.Rows {
-			host := r.Key
-			if host == "unknown" {
-				host = ""
-			}
-			tokens := float64(r.Tokens)
-			out = append(out, contract.RunnerSpend{HostId: optStr(host), Kind: "all", Period: p.name, Runs: r.Runs, Tokens: &tokens, Cost: r.Cost})
-		}
+		tokens := float64(r.Tokens)
+		out = append(out, contract.RunnerSpend{HostId: optStr(host), Kind: "all", Period: period, Runs: r.Runs, Tokens: &tokens, Cost: r.Cost})
 	}
 	return out, nil
 }

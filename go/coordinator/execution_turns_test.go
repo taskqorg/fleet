@@ -190,6 +190,62 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// The Git process of a run reads its project's repository with a token from Fleet. Risk: a host gets a token for a
+	// repository its run has no part in, or the token stays in a record.
+	t.Run("git read token", func(t *testing.T) {
+		const project, host, token = "invented-git-read", "invented-git-host", "invented-read-token"
+		headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+		var done struct{}
+		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}},
+			"settings": doc{"id": project, "name": "Invented Git read", "contextFiles": []string{"rules.md"}, "repos": []doc{
+				{"id": "main", "remote": "git@github.com:invented/read.git", "connection": fleetGitConnection},
+				{"id": "own", "remote": "git@github.com:invented/own-login.git"}}}}}, e.ownerHeaders(), &done)
+		if code, reply := e.callJSON(t, "POST", "/api/ops/connections_create", doc{"name": "github", "provider": "github"}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("connection: %d %v", code, reply)
+		}
+		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
+		for id, run := range map[string][2]string{"git-live": {"running", host}, "git-ended": {"succeeded", host}, "git-elsewhere": {"running", "other-host"}} {
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,host_id,data) VALUES ($1,'agent_run',$2::execution_state,$3,$4,'{}')", id, run[0], project, run[1])
+		}
+		var refuse atomic.Bool
+		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if r.URL.Path != "/v1/call/github/"+repoReadTokenTool || string(body) != `{"owner":"invented","repo":"read"}` {
+				t.Errorf("gateway call %s %s", r.URL.Path, body)
+			}
+			if refuse.Load() {
+				w.Header().Set("X-Fleet-Outcome", "error")
+				w.Header().Set("X-Fleet-Error", "not-granted")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("X-Fleet-Outcome", "ok")
+			w.Write(jsonBytes(contract.GitReadReply{Token: token, ExpiresAt: "2027-01-01T00:00:00Z"}))
+		}))
+		defer gateway.Close()
+		t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+		ask := func(run, remote string, want int) {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", contract.RouteGitRead.Path, contract.GitReadRequest{ExecutionId: run, Remote: remote}, headers)
+			if code != want || (reply["token"] == token) != (want == 200) {
+				t.Errorf("%s asks for %s: HTTP %d, want %d: %v", run, remote, code, want, reply["message"])
+			}
+		}
+		ask("git-live", "https://github.com/invented/read.git", 200)
+		ask("git-live", "git@github.com:invented/own-login.git", 403)
+		ask("git-live", "git@github.com:invented/foreign.git", 403)
+		ask("git-live", "git@gitlab.com:invented/read.git", 400)
+		ask("git-ended", "git@github.com:invented/read.git", 403)
+		ask("git-elsewhere", "git@github.com:invented/read.git", 403)
+		refuse.Store(true)
+		ask("git-live", "git@github.com:invented/read.git", 502)
+		var issued, leaked int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='gitRead' AND value @> '{"executionId":"git-live","repository":"invented/read"}'),
+			count(*) FILTER (WHERE a::text LIKE '%'||$2||'%') FROM audit_log a WHERE project_id=$1`, project, token).Scan(&issued, &leaked); err != nil || issued != 1 || leaked != 0 {
+			t.Errorf("recorded issues %d, records with the token %d, %v; want 1 and 0", issued, leaked, err)
+		}
+	})
+
 	// A prepared resource summary is not served while an execution that left the project, or was deleted, is still in
 	// it. Executions are written as in production: the triggers queue the removal work and set tombstoned_at.
 	t.Run("prepared departure", func(t *testing.T) {
@@ -3281,6 +3337,20 @@ func TestSQLRules(t *testing.T) {
 		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
 			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
 		}
+		// Whose hold it is comes from the record of the act, never from how the name is written.
+		for text, c := range map[string]struct{ person, want string }{
+			"A name in another form":            {testOwnerEmail, "A name in another form"},
+			"Their agent for " + testOwnerEmail: {"other@example.test", ""},
+		} {
+			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, text)
+			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.person)
+			if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
+				t.Errorf("read the holder %q through the hub: %v", text, err)
+			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want {
+				t.Errorf("the holder %q of %s through the hub, want %q: %s", text, c.person, c.want, jsonBytes(out.result))
+			}
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, name)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.kind='tool_run' AND e.data->>'tool'='problem_update') SELECT 1") // later cases count the calls
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE kind='tool_run' AND data->>'tool'='problem_update'")
 		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+name) || !strings.HasSuffix(reason, ": Restart the invented service") {
@@ -5780,6 +5850,42 @@ func TestSQLRules(t *testing.T) {
 				if wantGap := !c.reported && !backendOnlyInstalledChange(pr); offer.HumanOnly != wantGap || wantGap &&
 					(!strings.Contains(offer.Summary, head) || !strings.Contains(offer.Summary, pr.ReleaseTarget) || offer.InstalledGap == "") {
 					t.Fatalf("gap offer for %v: %+v", wantGap, offer)
+				}
+				if offer.HumanOnly {
+					// Each release of Fleet changes the version the hosts run: the same result keeps its id and time. Another
+					// installation of the change is a new result, and the acceptance of the old one is refused.
+					undo := errors.New("undo")
+					person := e.app.peopleSnapshot().person(testOwnerEmail)
+					err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, person), []string{GLOBAL}, func(q *Request) error {
+						next := *offer.Delivery
+						offered := func() (deliveredTaskResult, error) {
+							row, err := taskLoad(q, task)
+							if err == nil {
+								err = retainInstalledHumanOffer(q, row, next, offer.InstalledGap, deliveryActor)
+							}
+							if err == nil {
+								row, err = taskLoad(q, task)
+							}
+							result, _ := deliveredTaskResultOf(row)
+							return result, err
+						}
+						next.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.43"}, {Target: "pds18-native", Version: "1.261229.37"}}
+						if same, err := offered(); err != nil || same.ResultID != offer.ResultID || !same.At.Equal(offer.At) {
+							return fmt.Errorf("after a release: result %s at %s, want %s at %s (%v)", same.ResultID, same.At, offer.ResultID, offer.At, err)
+						}
+						next.ReleaseTarget = strings.Repeat("d", 40)
+						if other, err := offered(); err != nil || other.ResultID == offer.ResultID {
+							return fmt.Errorf("another installed revision kept the result %s (%v)", other.ResultID, err)
+						}
+						var stale *HTTPError
+						if _, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false); !errors.As(err, &stale) || stale.Code != 409 {
+							return fmt.Errorf("the old result was accepted: %v", err)
+						}
+						return undo
+					})
+					if !errors.Is(err, undo) {
+						t.Fatalf("%s: %v", c.name, err)
+					}
 				}
 				if c.contradicted {
 					stale := offer.ResultID

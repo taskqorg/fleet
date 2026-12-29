@@ -14,6 +14,7 @@
 | Pipeline runtime | [contracts/pipeline-runtime.md](contracts/pipeline-runtime.md) | Invocation lineage, history, activation, persistence and step reruns. | none |
 | Fleet operations | [contracts/fleet-operations.md](contracts/fleet-operations.md) | HAL0 duty, payload retention, host evidence, PDS18 renderer qualification and backups. | none |
 | Shared interface behavior and visual delivery | [contracts/operator-interface.md](contracts/operator-interface.md) | Workspace installation, operator and architect roles, list behavior and visual admission. | none |
+| Signature: who acted | [contracts/signature.md](contracts/signature.md) | The one short form that names an agent, its work and for whom, and where it stands. | none |
 | External agents | [contracts/external-agents.md](contracts/external-agents.md) | Unified External Agents standard for all projects: client/role matrix, Tight H14 update continuity, Hub and local routes, authority, diagnostics, full lifecycle and adding clients. | none |
 | IA & user journeys | [designs/fleet-ia-and-journeys.md](designs/fleet-ia-and-journeys.md) | Closed navigation map, Lab-first evaluation model, Core Journeys `J1`–`J5`, and agentic method. | none |
 | Benchmarks & real-work cases | [benchmarks/llm-code-benchmarks.md](benchmarks/llm-code-benchmarks.md) | Coding benchmark tracks (`llm-code-benchmarks.json`) and Hermes real-work use cases ([real-work-use-cases.md](benchmarks/real-work-use-cases.md)); DAM use cases ([dam-use-cases.md](benchmarks/dam-use-cases.md)). | none |

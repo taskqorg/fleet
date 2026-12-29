@@ -65,6 +65,8 @@ Every setting is per project; absent key means the default below. The repository
 | `integration.autoAccept` | `null` | Auto-accept and complete a task once its linked PR merges and delivers (`null` follows `integration.mode == "pr" && integration.autoMerge`); `false` keeps an `acceptance` question open for a person. |
 | `integration.staleBaseDays` | `7` | Integer `0`–`3650`. Before review or CI (`publish_draft`, detached `reviewHeadSha` checkout, and managed `rerun_failed`), a branch whose merge base is more than this many days older than `origin/<defaultBranch>` is updated from the base branch (or refused for read-only review/rerun). `0` disables the check. |
 | `integration.branchUpdateMethod` | `"rebase"` | `rebase` \| `merge`. Repository policy used when updating a stale PR branch from its base branch (`taskqorg/fleet` requires `rebase`). Conflicts abort cleanly with `rerere` disabled and name the conflicting files without automatic resolution. |
+| `integration.visualAcceptance` | `"agent"` | `agent` \| `person`. Who decides a [visible result with missing evidence](contracts/task-lifecycle.md): an independent agent against the approved design, or a person. Only a signed-in person changes the `integration` settings. A single task asks for a person with its own `acceptance: human`. |
+| `integration.visualConditions` | `"Matches the approved design. Deviations go to the owner."` | 1 to 2,000 characters. The accepting agent reads this text before it accepts, and its acceptance keeps it. |
 | `identity` | `null` | `{name, email}` for `GIT_AUTHOR_*`/`GIT_COMMITTER_*` of agent and delivery commits. |
 | `errors.bugsink` | `[]` | Names of the Bugsink projects holding this project's errors (`^[a-z0-9][a-z0-9_-]{0,63}$`, else 400 `Invalid project setting errors.bugsink`); a Bugsink alert's problem belongs to the project that names its Bugsink project ([error tracking](designs/fleet-error-tracking.md#4-agent-read-access)). |
 | `errors.ignore` | `[]` | Substrings of a Bugsink issue's title (non-empty, at most 200 characters, else 400 `Invalid project setting errors.ignore`); a matching issue opens no needs-you problem and stays in Bugsink ([error tracking](designs/fleet-error-tracking.md#5-alerts-become-problems)). |
@@ -155,7 +157,9 @@ An agent that needs an API key asks the owner with `connections_key_request` ins
 
 GitLab group `gradus` on gitlab.ufobe.com uses one connection, `gradus-gitlab`: the GitLab user `fleet-gradus`, a Developer of the group, so every current and future project of the group is covered without a per-project step. Its SSH keys are each host's `gradus-gitlab/id_ed25519`; its personal access token (scopes `api`, `read_repository`, `write_repository`) is in the hosts' `FLEET_FORGE_CONFIG_DIR/glab/config.yml` for merge requests and in the API key connection `gradus-gitlab` (gitlab provider, base URL `https://gitlab.ufobe.com`) for pipelines, job logs and retries.
 
-Not built: GitHub App tokens, fine-grained PAT helpers, `gh` keyring bindings, and package registry and cloud credentials per connection.
+GitHub repositories: the coordinator can hand a live execution's host a token of the read-only GitHub App that reads one repository's contents for at most an hour (`POST /api/hosts/git-read`, `go/coordinator/git_read.go`). It answers only for a repository of the execution's project whose `connection` is `github`, and each issue is an audit row `gitRead` of the project. The executor does not ask for it yet, so no repository may name `github` until it does.
+
+Not built: Git reads with that token in the executor, fine-grained PAT helpers, `gh` keyring bindings, and package registry and cloud credentials per connection.
 
 ### Coding execution
 

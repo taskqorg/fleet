@@ -1630,13 +1630,11 @@ func resumeHandedUp(q *Request, p db.Problem) error {
 	return audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID})
 }
 
-// problemHolderFor stands between an outside agent's name and its person, who sees that holder also through the hub.
-const problemHolderFor = " for "
-
-// problemHolderName names who takes a Problem: the person, and for an outside agent the agent too.
+// problemHolderName names who takes a Problem: the person, and for an outside agent the agent too. An agent's name is
+// stated, so it keeps no ":" and never reads as a bot's hand-up ("bot:<id>").
 func problemHolderName(q *Request) string {
 	if q.hubFleet != nil {
-		return firstString(q.hubFleet.auth.label, q.hubFleet.auth.clientClaim, "outside agent") + problemHolderFor + actor(q, "fleet")
+		return firstString(statedName(q.hubFleet.auth.label), statedName(q.hubFleet.auth.clientClaim), "outside agent") + " for " + actor(q, "fleet")
 	}
 	return actor(q, "fleet")
 }

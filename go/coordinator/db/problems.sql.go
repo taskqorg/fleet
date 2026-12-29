@@ -1030,6 +1030,19 @@ func (q *Queries) ProblemGiveBack(ctx context.Context, arg ProblemGiveBackParams
 	return result.RowsAffected(), nil
 }
 
+const problemHeldFor = `-- name: ProblemHeldFor :one
+SELECT coalesce(on_behalf_of, '')::text AS person FROM audit_log
+WHERE target = $1::text AND field = 'holder' AND value = '"coordinator"' ORDER BY seq DESC LIMIT 1
+`
+
+// The person for whom an agent took or handed up the Problem last, from the audit record of that act.
+func (q *Queries) ProblemHeldFor(ctx context.Context, target string) (string, error) {
+	row := q.db.QueryRow(ctx, problemHeldFor, target)
+	var person string
+	err := row.Scan(&person)
+	return person, err
+}
+
 const problemHold = `-- name: ProblemHold :execrows
 UPDATE problem SET held_by = $1::text, held_at = coalesce(held_at, now()), held_need = CASE WHEN held_at IS NULL THEN $2::text ELSE held_need END, wake_reason = NULL
 WHERE id = $3 AND state = 'open' AND CASE WHEN held_at IS NULL THEN $2::text <> '' OR problem_waiting_since(problem) IS NOT NULL

@@ -112,7 +112,7 @@ An agent may do what the person it works for may do, except one list that is clo
 - the access of people: people, groups, grants, service grants, project apps;
 - removing anything for good, triggers and closing a pull request included (it deletes its branch), and archiving a project. The [one-time Tight cleanup](../designs/fleet-people-access.md#limit-history-pool-and-projection) has its own fixed scope and installation-owner check;
 - messages to live users: no Fleet operation sends one today;
-- widening its own rights: connections and their tools and access, new servers, shared definitions, the YouTrack connection. A bot's run does not save its own bot's settings. No agent changes a project's `integration` or `approvals` settings or sets them for a new project (auto-merge is off there), and no agent changes which harnesses a host admits (`hosts_update` `harnesses`);
+- widening its own rights: connections and their tools and access, new servers, shared definitions, the YouTrack connection. A bot's run does not save its own bot's settings. No agent, and no service login that agents share, changes a project's `integration` or `approvals` settings or sets them for a new project (auto-merge is off there), and no agent changes which harnesses a host admits (`hosts_update` `harnesses`);
 - accepting or reviewing its own work ([R7](../../fleet.md#system-requirements), independent review);
 - stopping another agent's work: a run stops only itself, its conversation's runs and what they started (`execution_stop`, `executions_abandon`, `task_cancel`), and stops or pauses only the bot it works for;
 - answering a question whose answer gives an approval, access, money or a higher limit (`withheldAnswers`);
