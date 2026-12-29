@@ -1779,14 +1779,22 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a steer to %s: %d commands, %+v, %v", harness, count, reply.queued, err)
 			}
 		}
-		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
+		ended := func(child, queued string, lostReport ...string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
+			// The person's conversation ran a web search of its own before: that pipeline has ended, the conversation has not.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,session_id,parent_execution_id,started_at,ended_at,data) VALUES
+				($1,'pipeline_run','succeeded','confirmed','desiign',$2,$3,NULL,now(),now(),'{}'),
+				($1||':step:0','pipeline_step','succeeded','confirmed','desiign',$2,$3,$1,now(),now(),'{}'),
+				($1||':call','tool_run','succeeded','confirmed','desiign',$2,$3,$1||':step:0',now(),now(),'{}')`, newID(), testOwnerEmail, there)
 			return turn(there, queued, as(""), in(there, func(q *Request) error {
 				s, err := sessionByID(q, sessionOf(child))
 				if err != nil {
 					return err
 				}
 				run, err := getExecution(q, child)
+				if err == nil && len(lostReport) > 0 {
+					return finishMissingReviewReport(q, &run, &s, lostReport[0], "completed")
+				}
 				if err == nil {
 					err = wakeRequester(q, &s, &run, "succeeded", "Invented", true)
 				}
@@ -2067,7 +2075,8 @@ func TestSQLRules(t *testing.T) {
 			{"woken by its board post out of the queue", posted(kept, botRun), true}, {"a person's post out of the queue", posted(kept, testOwnerEmail), false}, {"its post queued by an older release", posted(older, botRun), true},
 			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), true}, {"a recovery by Fleet", recovered("", "", ""), false},
 			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), true}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), false},
-			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"the end of a review it opened, whose report was never stored", ended(started(doc{}, lastly, bot(lastly)), "", "invented"), true},
+			{"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
 			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), true}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), false},
 			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), true}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), false},
 			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), true},

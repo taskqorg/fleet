@@ -162,7 +162,7 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 			return nil
 		}
 		if expiredReport != "" {
-			return finishMissingReviewReport(q, &e, &s, expiredReport)
+			return finishMissingReviewReport(q, &e, &s, expiredReport, work.Status)
 		}
 		// A reserved ID can exist while the store is unavailable. Only pass through a stored ID.
 		work.ArtifactID = nil
@@ -394,7 +394,9 @@ func raiseMissingReviewResult(q *Request, e *agentExecution, s *agentSession, re
 		Text: "Detached Review has no stored result because " + reason + ".", Data: data})
 }
 
-func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, reportID string) error {
+const missingReviewReport = " The review report was never stored, so this review has no verdict. Request the review again if it is still needed."
+
+func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, reportID, status string) error {
 	data, err := reviewProblemData(q, e, s)
 	if err != nil {
 		return err
@@ -414,6 +416,9 @@ func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, r
 	} else {
 		data["unstoredReportId"] = reportID
 		if err := raiseMissingReviewResult(q, e, s, "the report was not stored within 30 minutes and no final reply was retained", data); err != nil {
+			return err
+		}
+		if err := wakeRequester(q, s, e, status, missingReviewReport, false); err != nil {
 			return err
 		}
 	}
