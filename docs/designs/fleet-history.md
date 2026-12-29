@@ -43,8 +43,9 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | Grants, access administration and people changes | `access` |
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
 | A merge admitted or refused (`publishing-merge:`), with its task where a receipt names one. The admission is stored twice; the row of its command is the entry | `delivery` |
+| A pull request of Fleet's own repository merged outside Fleet (`outside-merge:`), written by the delivery history pass when it first sees the merge, within about ten minutes | `delivery` |
 | A Problem opened, returned or closed, with its task; a closing says how (cleared, fixed, …), never the free text | `problem` |
-| A host switching to a new release | `release` |
+| A host switching to a new release; a host's update that failed, was rolled back, refused or held, with its reason. An update under way has no entry | `release` |
 | A task moving from visual to minor UI or nonvisual | `task` |
 | A task edited (which fields), its hold reason changed later, a dependency changed, its acceptance refused, each with the reason given | `task` |
 | A conversation archived or opened again; the entry takes its project and task from the conversation | `conversation` |
@@ -53,7 +54,7 @@ All audit records stay in `audit_log`. Publishing status reads, the steps betwee
 
 A run uses its task title or the experiment title for a trial. Untitled sessions, including the placeholder `Conversation`, use the session code with available task or bot context. The reader refreshes fallback titles and resolves execution actors to their bot or person in batches under the caller's access scope. An unresolved execution actor reads as Agent.
 
-Who acted reads as the [signature](../contracts/signature.md). An entry carries it in parts (`signature`) and as text (`actor`). An entry keeps the signature its session had at that time; one from before the session had any reads the title of its time, else `Session`. The `actor` filter takes the stored actor, as for runs and bots, not this text. A task an outside session creates or moves, a question it asks or answers and a setting it changes read the same way: the entry names the session, and the task or question itself keeps the person. `task_get` and `questions_list` answer the session as who created, accepted, asked or answered; `directedBy` stays the person.
+Who acted reads as the [signature](../contracts/signature.md). An entry carries it in parts (`signature`) and as text (`actor`). An entry keeps the signature its session had at that time; one from before the session had any reads the title of its time, else `Session`. A merge outside Fleet names its author on GitHub (`github:<login>`) and the agent that the request's own text names ("Generated with …"); no session is known, so it reads `Session`, and without an agent the person alone. The `actor` filter takes the stored actor, as for runs and bots, not this text. A task an outside session creates or moves, a question it asks or answers and a setting it changes read the same way: the entry names the session, and the task or question itself keeps the person. `task_get` and `questions_list` answer the session as who created, accepted, asked or answered; `directedBy` stays the person. The moves that Fleet makes itself read `Fleet`, and a host job reads who started it. An entry from before 29 December 2026 can have no name: its record does not say who acted.
 
 The task list, the question card on hover and the question in a conversation name the session too, also for an answered question without a task. `acceptedBy` in every reply says who accepted, as a signature. The stored column keeps the login, as `directedBy` does: rights and counts read it. The acceptance record (`acceptanceEvidence.actor`) stores the signature of that moment, for a person their short name; an older record that holds the login is signed when it is read. No right reads the record's actor. An approval that an outside agent asks for (a bot directive, an agent preference) stores the asking connection; it reads as that connection's session without a number. Not named: who asked a question without a task, when the row stores the person. The names take the newest act of an outside session. That holds while an answered question and a completed task never open again; if they ever can, the newest act of anyone must decide.
 
@@ -67,6 +68,7 @@ The initial migration backfills from what the source tables still hold. The sema
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 
 - Narrow with `section`, `projectIds` (`-`: outside projects) or one object (`taskId`, `sessionId`, `hostId`, `botId`, `experimentId`).
+- An outside call states whether its tool only reads (`detail.reads`), from the table that declares the tool; it is left out when the record cannot say it.
 - Filter with `kinds`, `excludeKinds`, `excludeVerbs`, `actor`, `outcome` and time (`since`, `until`, in ms). Kind, actor and time have an index each.
 - Page older entries with `before` set to the reply's `nextCursor`.
 - Every stored entry is one entry of the reply. Fold repeats with `fold: true`; the default is off (owner, 2026-12-29).

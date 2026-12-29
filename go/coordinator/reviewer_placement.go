@@ -298,7 +298,12 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	if len(routes) == 0 {
 		label := reviewLabel(e.Dispatch.Reviewer)
 		message := "No compatible online host and subscription for " + label + "."
-		if i := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped != "" }); i >= 0 {
+		// A route that the project's own placement excludes was never an option: name what ruled out one it allows.
+		i := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped != "" && !strings.HasPrefix(c.Cause, "placement:only:") })
+		if i < 0 {
+			i = slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped != "" })
+		}
+		if i >= 0 {
 			reason := strings.TrimPrefix(cs[i].Skipped, "Waiting for "+label+". ")
 			message += " First ruled out, " + firstString(cs[i].Host, "no host") + ": " + strings.TrimSuffix(reason, ".") + "."
 		}

@@ -403,7 +403,8 @@ BEGIN
    ELSIF r.state = 'failed' THEN v := 'failed'; o := 'failed';
    ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
    ELSE v := 'finished'; o := 'ok'; END IF;
-   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, r.directed_by);
+   -- A host job is named by who started it (Fleet, a run or a person); directed_by is only whose rights it has.
+   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, CASE WHEN r.kind = 'host_job' THEN r.data->'startedBy'->>0 END, r.directed_by);
    sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
    det := jsonb_strip_nulls(jsonb_build_object('executionKind', r.kind, 'harness', r.harness, 'model', r.model, 'startedAt', r.started_at, 'problem', r.problem));
   END IF;
@@ -457,9 +458,10 @@ BEGIN
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    -- An admission is stored twice; the row of its command is the entry.
    WHEN namespace = 'publishing-merge' AND r.field IN ('merge_admitted', 'merge_refused') THEN 'delivery'
+   WHEN namespace = 'outside-merge' THEN 'delivery'
    WHEN r.target ~ '^problem:P-[0-9]+$' AND r.field IN ('open', 'close') THEN 'problem'
    WHEN namespace = 'session' AND r.field = 'archivedAt' THEN 'conversation'
-   WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
+   WHEN r.target LIKE 'host:%' AND r.field IN ('release', 'update') THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
      OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
    WHEN namespace IN ('definition', 'project', 'trigger', 'connection', 'budget', 'deleted-account', 'deleted-connection', 'apps-edge')
@@ -491,6 +493,15 @@ BEGIN
   ELSIF k = 'problem' THEN
    v := CASE WHEN r.field = 'close' THEN 'closed' WHEN r.value = '"back"' THEN 'returned' ELSE 'opened' END;
    o := CASE WHEN r.field = 'close' THEN 'ok' ELSE 'waiting' END;
+  ELSIF k = 'release' AND r.field = 'update' THEN
+   -- An update that did not succeed: a rolled back one is stored as failed, one that did not run as error.
+   v := CASE r.value->>'state' WHEN 'error' THEN 'failed' WHEN 'failed' THEN 'rolled back' ELSE r.value->>'state' END;
+   o := CASE v WHEN 'held' THEN 'stopped' ELSE 'failed' END;
+   det := det || jsonb_strip_nulls(jsonb_build_object('reason', left(nullif(r.payload->>'reason', ''), 2000)));
+  ELSIF namespace = 'outside-merge' THEN
+   -- Fleet saw the merge; its author on GitHub made it.
+   v := 'merged'; o := 'ok'; act := 'github:' || coalesce(r.value->>'author', '');
+   det := jsonb_strip_nulls(jsonb_build_object('harness', nullif(r.value->>'agent', '')));
   ELSIF namespace = 'publishing-merge' THEN
    v := CASE WHEN r.field = 'merge_refused' THEN 'merge refused' ELSE 'merge admitted' END;
    o := CASE WHEN r.field = 'merge_refused' THEN 'failed' ELSE 'info' END; tid := r.payload->>'taskId';
@@ -540,6 +551,8 @@ BEGIN
   ELSIF namespace = 'publishing-merge' THEN
    SELECT t.id, coalesce(t.code || ' ', '') || t.title INTO tid, ttl FROM task t WHERE t.id = tid AND t.project_id IS NOT DISTINCT FROM r.project_id;
    ttl := coalesce(nullif(concat_ws(' · ', ttl, r.payload->>'change'), ''), 'Merge');
+  ELSIF namespace = 'outside-merge' THEN ttl := concat_ws(' · ', nullif(r.value->>'title', ''), r.payload->>'change');
+  ELSIF k = 'release' AND r.field = 'update' THEN ttl := 'Update to ' || coalesce(r.value->>'version', '');
   ELSE ttl := r.target || ' ' || r.field; END IF;
   INSERT INTO activity (kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
   VALUES (k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),

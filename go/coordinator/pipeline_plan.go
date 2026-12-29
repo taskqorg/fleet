@@ -234,7 +234,6 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 	stamp := pipelineStamp{Actor: actor.Email, AccessVersion: actor.AccessVersion, Project: run.ProjectID, ProjectVersion: projectVersion, ProjectHead: projectHead}
 	connections := []string{}
 	grant := mintRun{DirectedBy: &actor.Email, ProjectID: &projectID, ExperimentID: agentOpt(run.ExperimentID)}
-	optionalGitlab := false
 	definition := run.def(index)
 	if connection != "" {
 		connections = append(connections, connection)
@@ -287,8 +286,6 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 			if err != nil {
 				return "", nil, err
 			}
-			optionalGitlab = (run.FleetReview || run.ReviewerChoice != "") && profileID == "coding-worker" &&
-				(definition.ID == "implement" || definition.ID == "fix")
 		}
 	}
 	sort.Strings(connections)
@@ -320,8 +317,8 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 		allowed := found && json.Unmarshal(orNull(c.Access), &accessRule) == nil &&
 			runConnectionAllowed(q, apiConnection{Name: name, Holder: c.Holder, Access: accessRule}, grant)
 		if !allowed || c.Intake != "all" || tool != "" && !inList(strs(tools), tool) {
-			// The built-in coding worker requests GitLab by provider. GitHub and Git-only projects need no GitLab API.
-			if optionalGitlab && name == "gitlab" {
+			// A profile requests GitLab by provider; accessExpand leaves the word when the project has none. Such a project needs no GitLab API.
+			if connection == "" && name == "gitlab" {
 				continue
 			}
 			return "", nil, fail(403, "Pipeline connection "+name+" or tool is no longer granted")
@@ -710,7 +707,8 @@ func (run *runRecord) selectStep(q *Request, index int) error {
 	if _, _, err := pipelineAuthorityStamp(q, run, index, connection, tool, ""); err != nil {
 		entry.Activation = contract.PipelineActivationBlocked
 		decision.Outcome, decision.Reason = contract.PipelineDecisionOutcomeBlocked, contract.PipelinePlanReasonAuthorityDenied
-		entry.Problem = &contract.PipelinePlanProblem{Code: contract.PipelinePlanReasonAuthorityDenied, Message: "Current pipeline authority was denied"}
+		_, why, _ := errorAnswer(err)
+		entry.Problem = &contract.PipelinePlanProblem{Code: contract.PipelinePlanReasonAuthorityDenied, Message: why}
 		return run.finish(q, "failed", "authority_denied")
 	}
 	row := run.row(index)

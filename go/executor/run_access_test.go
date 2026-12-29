@@ -35,6 +35,7 @@ func TestRunAccess(t *testing.T) {
 	t.Run("Git folders", gitFoldersOfRunOnly)
 	t.Run("Git hooks", repositoryHooksDoNotRun)
 	t.Run("Git read token", gitReadTokenStaysInPipe)
+	t.Run("Git fetch for the agent", deliveryFetchesOneBranch)
 	t.Run("install paths", installPathsAreDenied)
 	t.Run("empty install set", emptyInstallSetRefuses)
 	t.Run("install paths in a shell", sandboxRefusesInstallWrites)
@@ -513,6 +514,26 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 		if got := readCause("readiness-check-failed: push failed, " + contract.RouteCheckFetch + " " + code + ": invented"); !strings.HasPrefix(got, code+": ") {
 			t.Errorf("a route test that names %s: %q", code, got)
 		}
+	}
+}
+
+// An agent whose Git has no login refreshes one branch of its own repository through delivery, a rewritten one too.
+func deliveryFetchesOneBranch(t *testing.T) {
+	origin, work := fixtureRepo(t), fixtureRepo(t)
+	runGit(t, origin, "commit", "--amend", "-qm", "rewritten")
+	want := runGit(t, origin, "rev-parse", "HEAD")
+	ctx := forgeContext{Remote: origin, Workdir: work}
+	if _, err := forgeCall("delivery", M{"action": "fetch", "branch": "main"}, ctx); err != nil || runGit(t, work, "rev-parse", "origin/main") != want {
+		t.Errorf("origin/main was not refreshed: %v", err)
+	}
+	for _, branch := range []string{"", "*", "main:refs/heads/other", "main other"} {
+		if _, err := forgeCall("delivery", M{"action": "fetch", "branch": branch}, ctx); err == nil || !strings.Contains(err.Error(), "invalid branch") {
+			t.Errorf("branch %q was taken: %v", branch, err)
+		}
+	}
+	noErr(t, os.Mkdir(filepath.Join(filepath.Dir(work), privateGitName), 0o700))
+	if _, err := forgeCall("delivery", M{"action": "fetch", "branch": "main"}, ctx); err == nil || !strings.HasPrefix(err.Error(), "fetch-unsupported") {
+		t.Errorf("a fetch into the private Git folder of a run: %v", err)
 	}
 }
 

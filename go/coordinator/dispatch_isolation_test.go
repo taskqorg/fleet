@@ -673,6 +673,37 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if err != nil || len(done) != 1 || deref(done[0].ExecutionID) != finished {
 		t.Fatalf("last finished check of the host: %+v, want %s, err %v", done, finished, err)
 	}
+	// A held host is checked daily while nothing waits, whatever another host could do; a waiting start finds its
+	// 31 minutes old check due at once. The gate calls the other host free, yet no start gets there.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		mark, err := readinessAccessMarks(q)
+		if err == nil {
+			err = saveReadinessAccessMarks(q, []string{bare}, []json.RawMessage{mark(bare, projectSettingsOf(q, bare))})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := q.tx.Exec(q.ctx(), sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		change(`UPDATE definition SET retired_at=now() WHERE kind='project' AND id<>$1`, bare) // one check per host: only this project's
+		change(`UPDATE execution SET state='failed', started_at=now()-interval '31 minutes', ended_at=now() WHERE id=$1`, open)
+		if err := q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessGateKey + bare, UpdatedBy: "test",
+			Value: jsonBytes(readinessGate{ReadyAt: 1, Hosts: map[string]string{host: "no podman", "excluded-host": ""}})}); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []int{1, 0} {
+			due, err := dueProjectReadiness(q, nowMs())
+			if err != nil || len(due) != want {
+				t.Errorf("a held host with a check 31 minutes old: %+v due, want %d (%v)", due, want, err)
+			}
+			change(`UPDATE execution SET state='cancelled', ended_at=now() WHERE project_id=$1 AND kind='agent_run' AND state='preparing'`, bare)
+		}
+		return errors.New("rolled back")
+	})
 	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
 	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
 	var fixed contract.SessionStartReply

@@ -243,6 +243,10 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 		if err != nil {
 			return nil, err
 		}
+		queued, err := q.db().BalanceQueuedIDs(q.ctx(), &pid)
+		if err != nil {
+			return nil, err
+		}
 		for _, host := range bound {
 			row, checked := latest[host]
 			due, at := true, int64(0)
@@ -261,7 +265,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return nil, err
 				}
-				due = old || (gate.Recheck || gate.holds(host) != "") && now-row.CreatedAtMs >= readinessRecheckMs || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
+				due = old || gate.recheckSoon(host, len(queued) > 0) && now-row.CreatedAtMs >= readinessRecheckMs || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
 					!sameJSON(checkedMark, accessMark(pid, settings))
 				at = row.CreatedAtMs
 			}

@@ -9,6 +9,7 @@ import {
   type Harness, type Measured,
 } from '../../../packages/ui/src/index.ts';
 import { useOp } from '../store.ts';
+import { failedWork } from '../live-history.ts';
 import { useHostName } from '../host-names.ts';
 import { CiJobHealth } from './host-health.tsx';
 import { useClockOffset } from './hosts.tsx';
@@ -80,12 +81,14 @@ export function Runners(props: { onClose?: () => void } = {}) {
                     const start = () => r.startedAt ?? r.endedAt ?? now();
                     // A finished run with no recorded end (a gateway call) ends at start plus its wall time, else at its start.
                     const active = isActive(r);
+                    // A readiness check that finished and reported a gap did its job: no red row (as on Live).
+                    const state = () => r.state === 'failed' && !failedWork(r) ? 'succeeded' : r.state;
                     const end = () => active ? null : r.endedAt ?? start() + (r.wallMs ?? 0);
                     // An abandoned run ended when given up: its length is unknown (the core leaves its wall time unavailable).
                     const secs = () => r.wallMs != null ? r.wallMs / 1000 : r.endedAt != null && r.problem !== 'unknown:abandoned' ? (r.endedAt - start()) / 1000 : null;
                     return (
                       <div role="row" class="vl-row static">
-                        <span class="lead"><StateBadge family="execution" state={r.state} compact /></span>
+                        <span class="lead"><StateBadge family="execution" state={state()} compact /></span>
                         <span class="tt">
                           {href ? <a class="title row-link" href={href} onClick={e => {
                             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -94,9 +97,9 @@ export function Runners(props: { onClose?: () => void } = {}) {
                           }}>{title}</a> : <span class="title">{title}</span>}
                           {!conn && <EntityCode id={r.id} kind="execution" />}
                           {r.parentExecutionId && <EntityCode id={r.parentExecutionId} kind="execution" />}
-                          {r.problem && <span class="chip t-danger" data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
+                          {r.problem && <span class={['chip', { 't-danger': state() !== 'succeeded' }]} data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
                         </span>
-                        <TimeStrip from={from()} to={now()} start={start()} end={end()} now={now()} state={r.state} label={`${r.state}, started ${age(start(), now()).long}`} />
+                        <TimeStrip from={from()} to={now()} start={start()} end={end()} now={now()} state={state()} label={`${state()}, started ${age(start(), now()).long}`} />
                         <span class="rz">
                           <WorkFacts
                             before={<>

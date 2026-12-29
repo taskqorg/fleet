@@ -573,8 +573,13 @@ func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep p
 			if ok := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk }); ok >= 0 {
 				got = got[ok : ok+1]
 			}
-			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
-				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
+			actor, step := "Host administrator", "Install "+tool+" on the host"
+			if slices.ContainsFunc(got, func(c contract.ReadinessCheck) bool {
+				return strings.Contains(deref(c.Reason), contract.BrowserNotGranted)
+			}) {
+				actor, step = "Fleet owner", "Add the project's browser grant for the host"
+			}
+			readinessCheckItem(&i, got, "tool start check", at, actor, func(contract.ReadinessCheck) string { return step })
 			if at > 0 && len(got) == 0 { // a finished check said nothing of it: no account there runs the roles' tools
 				readinessUntestable(&i)
 			}
@@ -678,7 +683,7 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
 				// Any other unknown has its own cause (no credential store, no answer): it says nothing of branch rules.
-				if !strings.HasSuffix(deref(c.Reason), ", repository visible to publishing API") {
+				if !c.RulesUnread() {
 					undetermined = true
 					continue
 				}
