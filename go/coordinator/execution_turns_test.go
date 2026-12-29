@@ -9138,6 +9138,34 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("merges outside Fleet in History after %v: %v %s", c.set, err, jsonBytes(merged))
 				}
 			}
+			// The owner's outside agent reads and sets the owner's login and nothing else of the settings; History names the session.
+			// Another person's agent has neither operation.
+			stranger := &hubAuthContext{person: &Person{Email: "outsider@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "*"}}}, connID: conn}
+			for _, c := range []struct {
+				by     *hubAuthContext
+				op     string
+				body   doc
+				status int
+				want   string
+			}{{stranger, "person_settings_set", doc{"githubLogin": "dev"}, 403, ""}, {stranger, "person_settings_get", doc{}, 403, ""},
+				{auth, "person_settings_set", doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 403, ""}, {auth, "person_settings_get", doc{"email": "outsider@trial.test"}, 403, ""},
+				{auth, "person_settings_set", doc{"githubLogin": "dev", "timezone": "Europe/Nicosia"}, 403, ""}, {auth, "person_settings_set", doc{"githubLogin": "not a login"}, 400, ""},
+				{auth, "person_settings_set", doc{"githubLogin": "Dev"}, 200, `{"githubLogin":"Dev"}`}, {auth, "person_settings_get", doc{}, 200, `{"githubLogin":"Dev"}`},
+				{auth, "person_settings_set", doc{"githubLogin": ""}, 200, `{"githubLogin":""}`}} {
+				out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &hubFleetCall{auth: c.by, sessionID: "ms_login.signature", started: time.Now()}, c.op, jsonBytes(c.body))
+				status := 200
+				if err != nil {
+					status, _, _ = errorAnswer(err)
+				}
+				if status != c.status || err == nil && string(jsonBytes(out.result)) != c.want {
+					t.Errorf("%s %v by an outside agent: %d %s (%v), want %d %s", c.op, c.body, status, jsonBytes(out.result), err, c.status, c.want)
+				}
+			}
+			var login contract.HistoryViewReply
+			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"access"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &login) != nil || len(login.Entries) != 1 ||
+				!strings.HasPrefix(deref(login.Entries[0].ActorId), outsideSessionPrefix+conn) || jsonPathString(jsonBytes(login.Entries[0].Detail), "field") != "githubLogin" {
+				t.Errorf("the login an outside agent set, in History: %s", jsonBytes(body))
+			}
 			// A changed setting or access, a release and a delivery step read as a sentence with the name of the thing, never its id.
 			const uuid = "0a1b2c3d-0000-4000-8000-000000000001"
 			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('"+uuid+"','Readers')")
