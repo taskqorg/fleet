@@ -8424,6 +8424,28 @@ func TestSQLRules(t *testing.T) {
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
 				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
+			// Two runs of one task that end one after the other are two entries, and one with ×2 only when the reader folds.
+			for _, run := range []string{"signed-1", "signed-3"} {
+				lifecycleSQL(t, e, "UPDATE execution SET started_at=now(),ended_at=now() WHERE id=$1", run)
+			}
+			// Two holds for one reason fold, one for another reason does not.
+			for _, why := range []string{"Invented", "Invented", "Another"} {
+				lifecycleSQL(t, e, "UPDATE task SET state='paused',pause_reason='held',hold_reason=$1 WHERE id='signed-task'", why)
+				lifecycleSQL(t, e, "UPDATE task SET state='queued',pause_reason=NULL,hold_reason=NULL WHERE id='signed-task'")
+			}
+			run, hold := []string{"run"}, []string{"task"}
+			for _, c := range []struct {
+				body doc
+				want []int64 // n of each entry
+			}{{doc{"kinds": run}, []int64{1, 1}}, {doc{"kinds": run, "fold": true}, []int64{2}}, {doc{"kinds": run, "limit": 1}, []int64{1}},
+				{doc{"kinds": hold, "outcome": "stopped"}, []int64{1, 1, 1}}, {doc{"kinds": hold, "outcome": "stopped", "fold": true}, []int64{1, 2}}} {
+				c.body["taskId"] = "signed-task"
+				var got contract.HistoryViewReply
+				_, body := e.callJSON(t, "POST", "/api/ops/history_view", c.body, e.ownerHeaders())
+				if json.Unmarshal(jsonBytes(body), &got) != nil || !slices.EqualFunc(got.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n && (x.FirstSeq != nil) == (n > 1) }) || (got.NextCursor != nil) != (c.body["limit"] != nil) {
+					t.Errorf("History of the signed task for %v: %s", c.body, jsonBytes(body))
+				}
+			}
 		}()
 		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
 		// projects or of a question to them elsewhere, and no request for a secret.
