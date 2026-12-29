@@ -347,35 +347,45 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 			}
 		}
 	}
-	dir := t.TempDir()
-	runGit(t, dir, "init", "-q")
-	runGit(t, dir, "config", "remote.https://github.com/invented/project.git.url", "https://example.test/other.git")
-	if err := checkCleanTransportConfig(forgeContext{Workdir: dir, Home: dir}); err == nil {
-		t.Error("the Git configuration of the checkout redirects a push")
+	// A push and each login of the base refresh work in a Git folder of the executor: no setting of the checkout, which
+	// could run a command or lead them elsewhere, takes part, and a remote is reached only by the protocols of a remote.
+	const url = "https://github.com/invented/project.git"
+	top, dir := fixtureRepo(t), t.TempDir()
+	remote, ran, base := filepath.Join(dir, "remote"), filepath.Join(dir, "ran"), filepath.Join(top, ".git", "refs", "remotes", "origin", "main")
+	runGit(t, top, "clone", "-q", "--bare", top, remote)
+	head, command := runGit(t, top, "rev-parse", "HEAD"), "touch "+ran
+	real, err := exec.LookPath("git")
+	noErr(t, err)
+	for name, text := range map[string]string{"invented/id_ed25519": "invented", "known_hosts": "invented",
+		"bin/git": "#!/bin/sh\nexec '" + real + "' -c 'url." + remote + ".insteadOf=" + url + "' \"$@\"\n"} {
+		mustWriteCleanup(t, filepath.Join(dir, name), text)
 	}
-	runGit(t, dir, "config", "--remove-section", "remote.https://github.com/invented/project.git")
-	// The base refresh before a push, by each of its logins, starts only with clean settings, and it reaches a remote only
-	// by the protocols of a remote, as the executor's own fetches do.
-	ran := filepath.Join(dir, "ran")
-	command := "ext::touch " + ran
-	logins := []forgeContext{{Workdir: dir, Home: dir, Connection: "invented", ConnectionsDir: dir}, {Workdir: dir, Home: dir, Store: dir}, {Workdir: dir, Home: dir}}
-	runGit(t, dir, "remote", "add", "origin", command)
-	runGit(t, dir, "config", "protocol.ext.allow", "always")
-	for _, setting := range []string{"http.proxy", "http.https://github.com/.sslVerify", "url.https://a:secret@example.invalid/.insteadOf", "core.sshCommand", "credential.helper", "hook.invented.command", "remote.origin.uploadpack"} {
-		runGit(t, dir, "config", setting, "false")
-		for i, login := range logins {
-			login.Remote = "https://github.com/invented/project.git"
-			if err := fetchStaleBaseRef(login, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutSetting) || strings.Contains(err.Error(), "secret") {
-				t.Errorf("%s, login %d: the base was refreshed: %v", setting, i, err)
-			}
+	noErr(t, os.Chmod(filepath.Join(dir, "bin", "git"), 0o700))
+	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, setting := range [][2]string{{"url.ext::" + command + " .insteadOf", url}, {"remote." + url + ".url", "ext::" + command}, {"protocol.ext.allow", "always"},
+		{"core.sshCommand", command}, {"credential.helper", "!" + command}, {"hook.invented.command", command}, {"hook.invented.event", "reference-transaction"},
+		{"http.proxy", "http://127.0.0.1:1"}, {"remote.origin.url", "ext::" + command}} {
+		runGit(t, top, "config", setting[0], setting[1])
+	}
+	for i, login := range []forgeContext{{Connection: "invented", ConnectionsDir: dir}, {Store: dir}, {}} {
+		noErr(t, os.Remove(base))
+		login.Workdir, login.Home, login.Remote = top, dir, url
+		if err := fetchStaleBaseRef(login, "main"); err != nil || !exists(base) {
+			t.Fatalf("login %d: the base was not refreshed: %v", i, err)
 		}
-		runGit(t, dir, "config", "--unset", setting)
 	}
-	if err := fetchStaleBaseRef(forgeContext{Workdir: dir, Home: dir, Remote: command}, "main"); err == nil || exists(ran) {
-		t.Errorf("a remote ran a command in the base refresh: %v", err)
+	push := forgeContext{Workdir: top, Home: dir, Store: dir, Branch: "fleet/fixture", pushSource: head}
+	if err := (githubAdapter{}).pushBranch(push, contract.RepoRef{Slug: "invented/project"}, ""); err != nil || runGit(t, remote, "rev-parse", "fleet/fixture") != head {
+		t.Errorf("the push did not arrive: %v", err)
 	}
-	if err := fetchOriginBranch(dir, contract.ProjectContext{}, "main"); err == nil || exists(ran) {
-		t.Errorf("a remote ran a command in a fetch: %v", err)
+	if err := fetchStaleBaseRef(forgeContext{Workdir: top, Home: dir, Remote: "ext::" + command}, "main"); err == nil {
+		t.Error("a base refresh used another protocol")
+	}
+	if err := fetchOriginBranch(top, contract.ProjectContext{}, "main"); err == nil {
+		t.Error("a fetch used another protocol")
+	}
+	if exists(ran) {
+		t.Error("a setting of the checkout ran a command")
 	}
 }
 

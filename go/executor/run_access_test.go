@@ -473,13 +473,6 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	if out, err := git("", "ls-remote", "ssh://git@example.invalid/x.git"); err == nil || !strings.Contains(out, "not allowed") {
 		t.Errorf("SSH was tried: %s", out)
 	}
-
-	runGit(t, top, "config", "http.proxy", "http://127.0.0.1:1")
-	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err == nil || !strings.HasPrefix(err.Error(), "checkout-setting-http-proxy: Remove the Git setting http.proxy ") ||
-		!strings.Contains(err.Error(), "--name-only ") || !strings.HasSuffix(err.Error(), " | cut -f1") || out != "" {
-		t.Errorf("a checkout with a proxy got the login: %v", err)
-	}
-	runGit(t, top, "config", "--unset", "http.proxy")
 	if _, err := git("protocol=https\nhost=github.com\nusername=x-access-token\npassword="+token+"\n\n", "credential", "reject"); err != nil {
 		t.Error(err)
 	}

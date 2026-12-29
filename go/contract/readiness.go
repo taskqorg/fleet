@@ -56,26 +56,12 @@ const (
 
 // A failed read that no key of the host repairs starts with one of these codes.
 const (
-	GitReadRefused  = "git-read-refused"  // Fleet or GitHub refused it: every host gets the same answer
-	CheckoutSetting = "checkout-setting-" // then "<section>-<key>" of a Git setting that Fleet does not accept in a checkout
-	CheckoutLayout  = "checkout-layout"   // the checkout borrows the objects of another clone or keeps its refs as a reftable
+	GitReadRefused = "git-read-refused" // Fleet or GitHub refused it: every host gets the same answer
+	CheckoutLayout = "checkout-layout"  // the checkout borrows the objects of another clone or keeps its refs as a reftable
 )
 
-// CheckoutSettingStep says how to repair a CheckoutSetting or CheckoutLayout reason; "" for any other. It names no address: the full name
-// of a setting can hold a password.
-func CheckoutSettingStep(reason string) string {
-	code, _, _ := strings.Cut(reason, ":")
-	if code == CheckoutLayout {
-		return "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates) or keeps its refs as a reftable"
-	}
-	name, ok := strings.CutPrefix(code, CheckoutSetting)
-	section, key, named := strings.Cut(name, "-")
-	if !ok || !named {
-		return ""
-	}
-	return "Remove the Git setting " + section + "." + key + " from the project's checkout on the host. This command in the checkout shows its file: " +
-		"git config --show-origin --name-only --get-regexp '^" + section + `\.(.*\.)?` + key + "$' | cut -f1"
-}
+// CheckoutLayoutStep says how to repair a CheckoutLayout.
+const CheckoutLayoutStep = "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates) or keeps its refs as a reftable"
 
 // RouteTest: Repair asks for the one safe repair (prune) before the test.
 type RouteTest struct {

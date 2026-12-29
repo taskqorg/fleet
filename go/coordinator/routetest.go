@@ -225,8 +225,8 @@ func routeCheckReason(c contract.ReadinessCheck) string {
 
 // routeCheckLine: a failed check of a test in plain words; the test's own checks name no host path.
 func routeCheckLine(c contract.ReadinessCheck) string {
-	if step := contract.CheckoutSettingStep(deref(c.Reason)); step != "" {
-		return step
+	if strings.HasPrefix(deref(c.Reason), contract.CheckoutLayout) {
+		return contract.CheckoutLayoutStep
 	}
 	switch c.Check {
 	case contract.RouteCheckFetch, contract.RouteCheckWorktree:
@@ -248,7 +248,7 @@ func routeCheckLine(c contract.ReadinessCheck) string {
 }
 
 func routeCheckCause(c contract.ReadinessCheck) string {
-	if contract.CheckoutSettingStep(deref(c.Reason)) != "" {
+	if strings.HasPrefix(deref(c.Reason), contract.CheckoutLayout) {
 		return "host-setting"
 	}
 	switch c.Check {

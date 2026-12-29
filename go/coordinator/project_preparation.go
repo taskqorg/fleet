@@ -579,10 +579,9 @@ func missingCheckoutText(reason, repoSlug, conn string) (string, bool) {
 }
 
 func missingRemoteText(reason, repoSlug, conn string) (string, bool) {
-	if step := contract.CheckoutSettingStep(reason); step != "" {
-		return step, true
-	}
 	switch {
+	case strings.HasPrefix(reason, contract.CheckoutLayout):
+		return contract.CheckoutLayoutStep, true
 	case reason == contract.GitReadRefused:
 		return "Let Fleet's GitHub App read " + repoSlug + ", and check that the project names the right repository", true
 	case reason == "connection-missing":

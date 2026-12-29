@@ -230,7 +230,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			if checkout != "" {
 				err = fetchApart(run, checkout, r, access, "HEAD")
 			} else {
-				g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "ls-remote", "--exit-code", "--", remote, "HEAD")
+				g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "--git-dir=/dev/null", "ls-remote", "--exit-code", "--", remote, "HEAD")
 				gitApply(g.Cmd, access)
 				err = run(g.Cmd)
 			}
