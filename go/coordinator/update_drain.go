@@ -10,7 +10,7 @@ import (
 func (a *App) updateIdle(ctx context.Context) (string, error) {
 	var blocker string
 	err := a.store.Read(ctx, nil, func(q *Request) error {
-		rows, err := q.db().DispRunningByHost(q.ctx())
+		rows, err := runningByHost(q)
 		if len(rows) > 0 {
 			blocker = "occupied host slots"
 		}

@@ -23,7 +23,7 @@ type placementMemory struct {
 }
 
 func (m *placementMemory) load(q *Request) error {
-	rows, err := q.db().DispAssignedMemoryRuns(q.ctx())
+	rows, err := walkingIndex(q, func() ([]db.DispAssignedMemoryRunsRow, error) { return q.db().DispAssignedMemoryRuns(q.ctx()) })
 	if err != nil {
 		return err
 	}
