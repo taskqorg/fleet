@@ -33,6 +33,7 @@
     "/api/hosts/forge/review": {"request": "ForgeReviewRequest", "reply": "ForgeReviewReply", "long": true, "decode": "checked"},
     "/api/hosts/publishing/record": {"request": "PublishingHostRecord", "reply": "PublishingHostRecordReply", "long": true, "decode": "checked"},
     "/api/hosts/browser/access": {"request": "BrowserAccessRequest", "reply": "BrowserAccessReply", "long": true, "decode": "checked"},
+    "/api/hosts/git-read": {"$comment": "a GitHub token that reads one repository, for the Git process of a live execution (docs/configuration.md)", "request": "GitReadRequest", "reply": "GitReadReply", "long": true, "decode": "checked"},
     "/api/hosts/stores": {"request": "StoresRequest", "reply": "StoresReply", "long": true, "decode": "checked"},
     "/api/hosts/stores/report": {"$comment": "host store reachability and capacity report independent of ordinary polls", "request": "StoreReportRequest", "reply": "OkReply", "long": true, "decode": "checked"}
   },
@@ -102,6 +103,16 @@
         "result": {},
         "error": {"type":"string"}
       }
+    },
+    "GitReadRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["executionId", "remote"],
+      "properties": {"executionId": {"type": "string"}, "remote": {"type": "string"}}
+    },
+    "GitReadReply": {
+      "type": "object",
+      "required": ["token", "expiresAt"],
+      "properties": {"token": {"type": "string"}, "expiresAt": {"type": "string"}}
     },
     "BrowserAccessRequest": {
       "type": "object",

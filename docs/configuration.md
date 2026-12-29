@@ -155,7 +155,9 @@ An agent that needs an API key asks the owner with `connections_key_request` ins
 
 GitLab group `gradus` on gitlab.ufobe.com uses one connection, `gradus-gitlab`: the GitLab user `fleet-gradus`, a Developer of the group, so every current and future project of the group is covered without a per-project step. Its SSH keys are each host's `gradus-gitlab/id_ed25519`; its personal access token (scopes `api`, `read_repository`, `write_repository`) is in the hosts' `FLEET_FORGE_CONFIG_DIR/glab/config.yml` for merge requests and in the API key connection `gradus-gitlab` (gitlab provider, base URL `https://gitlab.ufobe.com`) for pipelines, job logs and retries.
 
-Not built: GitHub App tokens, fine-grained PAT helpers, `gh` keyring bindings, and package registry and cloud credentials per connection.
+GitHub repositories: the coordinator can hand a live execution's host a token of the read-only GitHub App that reads one repository's contents for at most an hour (`POST /api/hosts/git-read`, `go/coordinator/git_read.go`). It answers only for a repository of the execution's project whose `connection` is `github`, and each issue is an audit row `gitRead` of the project. The executor does not ask for it yet, so no repository may name `github` until it does.
+
+Not built: Git reads with that token in the executor, fine-grained PAT helpers, `gh` keyring bindings, and package registry and cloud credentials per connection.
 
 ### Coding execution
 
