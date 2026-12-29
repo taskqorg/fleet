@@ -922,11 +922,12 @@ func editForgeBody(ctx forgeContext, adapter publishingAdapter, number int64, ol
 		}
 		return body, nil
 	}
-	body, err := read()
+	live, err := read()
 	if err != nil {
 		return err
 	}
-	if body, err = projectpublisher.ReplacePassage(body, old, text); err != nil {
+	body, err := projectpublisher.ReplacePassage(live, old, text)
+	if err != nil || body == live {
 		return err
 	}
 	_, err = boundedOutput(forgeCommand(ctx, cli[0], append(cli[1:], "--method", method, "-f", field+"="+body)...), probeWait)

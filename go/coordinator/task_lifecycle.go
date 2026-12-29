@@ -2369,6 +2369,12 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 			return nil, nil
 		}
 	}
+	// A registered turn is not queued behind the task's question or dependency: its caller asks again.
+	if err := taskKeepsNotice(q, s, firstString(s.DeliveryID, s.TaskID)); taskTurnStopped(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
 		return nil, err
 	}
@@ -3040,10 +3046,15 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			return makeAction(contract.TaskNextActionKindRun, "coordinator", e.Id, "The active execution is placed or its result is observed."), nil
 		}
 	}
-	if id, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {
-		return makeAction(contract.TaskNextActionKindRun, "coordinator", id, "The admitted message is promoted."), nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	// A waiting task names its question or dependency below, not a message that this wait may hold back.
+	if blocked, err := waitReason(q, t.ID); err != nil {
 		return nil, err
+	} else if blocked == "" {
+		if id, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {
+			return makeAction(contract.TaskNextActionKindRun, "coordinator", id, "The admitted message is promoted."), nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
 	}
 	var offer *contract.TaskNextAction
 	for _, question := range detail.Questions {
@@ -3061,13 +3072,14 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 				continue
 			}
 		}
-		holder := firstString(deref(question.AddressedTo), director)
-		if class := deref(question.Class); class != "owner_action" && class != "owner_decision" && !strings.HasPrefix(deref(question.AddressedTo), "bot:") {
-			holder = "coordinator"
-		}
+		holder := questionHolder(question.Class, question.AddressedTo, director)
 		switch question.Kind {
 		case "agent_question", "operator_decision", "secret":
-			return makeAction(contract.TaskNextActionKindQuestion, holder, question.Id, "The addressee answers or an authorized operator withdraws the question."), nil
+			release := "The addressee answers or an authorized operator withdraws the question."
+			if asked, err := time.Parse(time.RFC3339, question.AskedAt); err == nil {
+				release += " It has waited since " + askedAt(asked) + "."
+			}
+			return makeAction(contract.TaskNextActionKindQuestion, holder, question.Id, release), nil
 		case "acceptance":
 			err := checkRetiredRecoveryOffer(q, question.Id, deref(question.AskedBy))
 			if errors.Is(err, errRetiredRecoveryOffer) {

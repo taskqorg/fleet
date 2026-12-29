@@ -45,9 +45,11 @@ func taskEnded(t db.Task) bool {
 	return t.State == db.TaskStateCancelled || t.State == db.TaskStateFailed
 }
 
-// taskTurnStopped: the turn waits for the task to return to Fleet's hands; its message stays queued.
+// taskTurnStopped: the turn waits for the task to return to Fleet's hands, or a notice for the task's own wait to end;
+// its message stays queued.
 func taskTurnStopped(err error) bool {
-	return errors.Is(err, errPausedTaskTurn) || errors.Is(err, errOutsideTaskTurn)
+	var wait taskWaitError
+	return errors.Is(err, errPausedTaskTurn) || errors.Is(err, errOutsideTaskTurn) || errors.As(err, &wait)
 }
 
 // checkTaskMerge refuses request_merge of a stopped task's change, and mark_ready while the task is paused or held.

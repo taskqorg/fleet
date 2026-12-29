@@ -3121,6 +3121,97 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A verdict or a child's end waits while its task waits for an answer or another task. An answer and a person's message go first.
+	t.Run("notice to a waiting task", func(t *testing.T) {
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			const project = "desiign"
+			task, blocker, session, question := newID(), newID(), newID(), newID()
+			owner := &Person{Email: testOwnerEmail, Owner: true}
+			do := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := q.tx.Exec(q.ctx(), sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send := func(source, request string) {
+				t.Helper()
+				if source == "" {
+					q.person = owner
+					defer func() { q.person = nil }()
+				}
+				if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: &request, Text: ptr("Invented")}, source, fleetFor(q, fleetWake)); err != nil {
+					t.Fatal(request, err)
+				}
+			}
+			// next: the present run ends, the queue moves, and the message that got the turn is want, or none did.
+			next := func(want string) {
+				t.Helper()
+				do("UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE session_id=$1", session)
+				if err := agentPromoteOnly(q, session); err != nil {
+					t.Fatal(err)
+				}
+				var got string
+				if err := q.tx.QueryRow(q.ctx(), "SELECT coalesce(max(m.request_id),'') FROM execution e JOIN message m ON m.execution_id=e.id WHERE e.session_id=$1 AND e.state='preparing'", session).Scan(&got); err != nil || got != want {
+					t.Errorf("the turn went to %q, %v; want %q", got, err, want)
+				}
+			}
+			// waits: why the notice is kept, and what the task names as its next action.
+			waits := func(request, reason string, kind contract.TaskNextActionKind, by, since string) {
+				t.Helper()
+				var kept string
+				if err := q.tx.QueryRow(q.ctx(), "SELECT payload->>'error' FROM queued_message WHERE session_id=$1 AND request_id=$2 AND state='queued'", session, request).Scan(&kept); err != nil || kept != reason {
+					t.Errorf("%s is kept with %q, %v; want %q", request, kept, err, reason)
+				}
+				q.person = owner
+				defer func() { q.person = nil }()
+				if d, err := taskDetail(q, task); err != nil || d.NextAction == nil || d.NextAction.Kind != kind || d.NextAction.Owner != by || !strings.HasSuffix(d.NextAction.ReleaseCondition, since) {
+					t.Errorf("next action beside %s: %+v, %v", request, d.NextAction, err)
+				}
+			}
+			for _, id := range []string{task, blocker} {
+				do("INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", id, project, testOwnerEmail)
+			}
+			do(`INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,$3,$4,'{"access":"write"}')`, session, task, project, testOwnerEmail)
+			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES($1,'acceptance',$2,$3,'Invented','fleet','open')", newID(), project, task)
+			send("wake", "beside an offer")
+			send("wake", "verdict") // behind that run, before the question
+			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state,asked_at) VALUES($1,'agent_question',$2,$3,'Invented','invented','open','2026-12-29 00:05:26+00')", question, project, task)
+			send("", "a person's message")
+			next("a person's message")
+			var code string
+			if err := q.tx.QueryRow(q.ctx(), "SELECT coalesce(code,id) FROM question WHERE id=$1", question).Scan(&code); err != nil {
+				t.Fatal(err)
+			}
+			next("")
+			waits("verdict", "The task waits for the coordinator's answer to "+code+" since 00:05 UTC, 29 December", contract.TaskNextActionKindQuestion, "coordinator", " It has waited since 00:05 UTC, 29 December.")
+			if s, err := sessionByID(q, session); err != nil {
+				t.Fatal(err)
+			} else if run, err := submitTaskContinuation(q, &s, "a registered turn", "Invented", fleetFor(q, fleetRecovery)); run != nil || err != nil {
+				t.Errorf("a registered turn started beside the question: %+v, %v", run, err)
+			}
+			do("UPDATE question SET state='answered',answer='Invented',answered_at=now() WHERE id=$1", question)
+			send("wake", "reply:"+question)
+			send("wake", "child's end")
+			do("INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3)", task, blocker, project)
+			next("")
+			if err := q.tx.QueryRow(q.ctx(), "SELECT coalesce(code,id) FROM task WHERE id=$1", blocker).Scan(&code); err != nil {
+				t.Fatal(err)
+			}
+			waits("verdict", "The task waits for the required task "+code, contract.TaskNextActionKindDependency, testOwnerEmail, "")
+			do("DELETE FROM task_dependency WHERE task_id=$1", task)
+			next("verdict")
+			next("child's end")
+			if err := q.tx.QueryRow(q.ctx(), "SELECT string_agg(m.request_id,', ' ORDER BY e.seq) FROM execution e JOIN message m ON m.execution_id=e.id WHERE e.session_id=$1", session).Scan(&code); err != nil ||
+				code != "beside an offer, a person's message, reply:"+question+", verdict, child's end" {
+				t.Errorf("the turns were %q, %v", code, err)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Error(err)
+		}
+	})
+
 	t.Run("run mark", func(t *testing.T) {
 		const project = "desiign"
 		task, session := newID(), newID()

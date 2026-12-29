@@ -179,13 +179,17 @@ func leaseAndMergeHead(t *testing.T) {
 		{"Prior comparison", Actor, `{"id":"invented-queue","state":"QUEUED"}`, "before its merge is requested"},
 		{"an", Actor, "null", "exactly once"},
 		{"Prior comparison", Actor, "null", ""},
-		{"Prior comparison", Actor, "null", "exactly once"},
+		{"Prior comparison", Actor, "null", ""}, // the same request again, after a lost answer: no second write
+		{"comparison", Actor, "null", ""},       // the old passage is only inside the new text
 	} {
 		author, queueEntry = c.author, c.entry
 		edit := Operation{Action: EditBody, Branch: branch, Base: "main", Head: after, Replaces: c.old, Body: "Corrected comparison"}
 		if _, err := g.publication(t.Context(), edit); (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("replacing %q: %v, want %q", c.old, err, c.want)
 		}
+	}
+	if got, err := ReplacePassage("Passed locally and in CI.", "Passed locally and in CI", "in CI"); err != nil || got != "in CI." {
+		t.Errorf("a shortened passage reads %q, %v", got, err)
 	}
 	if live != strings.Replace(bodyMarkdown, "Prior", "Corrected", 1) || edits != 1 {
 		t.Errorf("after %d edits the description is %q", edits, live)

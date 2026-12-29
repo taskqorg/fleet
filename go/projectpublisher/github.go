@@ -516,7 +516,7 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 // and the readback proves it. GitHub keeps every earlier text in the history of the description.
 func (g github) editBody(ctx context.Context, op Operation, pr pull) error {
 	body, err := ReplacePassage(*pr.Body, op.Replaces, op.Body)
-	if err != nil {
+	if err != nil || body == *pr.Body {
 		return err
 	}
 	err = g.rest(ctx, http.MethodPatch, repoPath+"/pulls/"+strconv.FormatInt(pr.Number, 10), map[string]any{"body": body}, nil)
