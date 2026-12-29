@@ -962,9 +962,9 @@ WHERE id = @id AND state = 'open' AND CASE WHEN held_at IS NULL THEN @need::text
  ELSE @need::text = '' AND held_by <> @by::text AND (held_by = 'fleet' OR starts_with(held_by, 'bot:')) END;
 
 -- name: ProblemHoldAct :one
--- The act by which the present holder got the Problem: its time, and the person for whom an agent did it. A reopening
+-- The act by which the present holder got the Problem: its time, its actor and the person for whom an agent did it. A reopening
 -- that puts the holder back records that in one transaction with the opening; it is not the holder's act.
-SELECT a.at, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
+SELECT a.at, a.actor, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
 WHERE a.target = @target::text AND a.field = 'holder' AND a.value = '"coordinator"'
   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = a.target AND o.field = 'open' AND o.at = a.at)
 ORDER BY a.seq DESC LIMIT 1;

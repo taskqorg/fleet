@@ -128,8 +128,9 @@ func TestAuthority(t *testing.T) {
 	check("a design is approved without a person", designChoiceAuthority(&Request{}), false)
 	view := &Request{app: &App{}}
 	view.app.publishPeople(map[string]*Person{"bot@invented.test": {Email: "bot@invented.test", AccessCommonName: "x.access"}, "p@invented.test": {Email: "p@invented.test"}})
-	for login, want := range map[string]string{"bot@invented.test": "unnamed", "p@invented.test": "p@invented.test", "site-agents": "unnamed"} {
-		by, err := accepterOf(view, "t", &login, nil)
+	for login, want := range map[string]string{"bot@invented.test": "unnamed", "p@invented.test": "p", "site-agents": "unnamed", "youtrack": "Fleet"} {
+		names, err := outsideActs(view, nil, nil, &login)
+		by := personOr(&login, names, "task:t completed")
 		check("accepted by "+login+" reads "+want, err == nil && deref(by) == want, true)
 	}
 	pictures := &unsealedDesign{Note: "Invented"}

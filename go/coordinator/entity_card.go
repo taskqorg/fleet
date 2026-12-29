@@ -291,7 +291,7 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 		path = itemPath("conversations", s)
 	}
 	answer := []rune(deref(r.Answer))
-	acts, err := outsideActs(q, nonEmptyStrings(deref(r.TaskID)), []string{r.ID}, r.AskedBy)
+	acts, err := outsideActs(q, nonEmptyStrings(deref(r.TaskID)), []string{r.ID}, r.AskedBy, r.AnsweredBy)
 	if err != nil {
 		return nil, err
 	}

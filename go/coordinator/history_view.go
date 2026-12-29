@@ -328,7 +328,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			s = signatureOf("", firstString(signatureWord(botNames[id], 0), "Bot"), "")
 		} else if p := q.peopleSnapshot().person(actor); p != nil && p.machine() {
 			s = signatureOf("", "unnamed", "") // the act keeps no host
-		} else if actor == "lab:gate" || actor != "" && actor != "operator" && fleetActor(actor) {
+		} else if actor == "lab:gate" || actor == "youtrack" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
 		} else if strings.Contains(actor, "@") {
 			s = signatureOf("", "", whomOf(q, actor, ""))
@@ -361,8 +361,8 @@ func executionSignature(q *Request, x db.HistoryExecutionActorsRow) contract.Sig
 }
 
 // outsideActs: who acted in the given tasks and their questions, where an outside session did, by "<subject> <verb>" as
-// History shows it. The rows themselves keep the person, whom authority checks compare. An approval card stores the
-// asking connection itself: such stored values are named too, by the value.
+// History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
+// each by itself.
 func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (map[string]string, error) {
 	var keys []string
 	var entries []contract.HistoryEntry
@@ -370,7 +370,7 @@ func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (
 		keys, entries = append(keys, key), append(entries, contract.HistoryEntry{Actor: &actor, At: at})
 	}
 	for _, s := range stored {
-		if strings.HasPrefix(deref(s), outsideSessionPrefix) {
+		if deref(s) != "" {
 			add(*s, *s, 0)
 		}
 	}
@@ -400,11 +400,11 @@ func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (
 	return names, nil
 }
 
-// personOr: the outside session that did act for the person whom a row names, else the row's own value.
+// personOr: the outside session that did act for the person whom a row names, else the name of the row's own value.
 func personOr(stored *string, names map[string]string, act string) *string {
 	name := names[deref(stored)]
-	if strings.Contains(deref(stored), "@") {
-		name = names[act]
+	if session := names[act]; session != "" && strings.Contains(deref(stored), "@") {
+		name = session
 	}
 	if name == "" {
 		return stored

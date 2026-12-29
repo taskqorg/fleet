@@ -649,6 +649,7 @@ type QuestionBlock struct {
 	AnsweredAt     *int64          `json:"answeredAt,omitempty"`
 	AnsweredBy     *string         `json:"answeredBy,omitempty"`
 	AskedAt        *int64          `json:"askedAt,omitempty"`
+	AskedBy        *string         `json:"askedBy,omitempty"`
 	ExecutionId    *string         `json:"executionId,omitempty"`
 	Key            string          `json:"key"`
 	Kind           string          `json:"kind"`

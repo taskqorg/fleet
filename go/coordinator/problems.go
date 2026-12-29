@@ -967,13 +967,7 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 			out.OwnerBotId = nil
 		}
 	}
-	hold := p // held_at is the time of the hand-up or of a reopening; the holder took it at the time of its record
-	if problemTaken(p) != nil && deref(p.HeldNeed) != "" {
-		if act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+out.Code); err == nil {
-			hold.HeldAt = &act.At
-		}
-	}
-	out.Held = problemHold(q, hold, owners)
+	out.Held = problemHold(q, p, owners)
 	if conversation && p.OwnerBotID != nil {
 		if id, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: p.OwnerBotID, Subject: strPtr(problemSubject(p.ID))}); err == nil {
 			out.ConversationId = &id
@@ -1457,7 +1451,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil) && r.Close == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
-		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: problemHolderName(q)}); err != nil {
+		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		} else if n > 0 {
 			if err := audit(q, target, "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID, Transition: "taken"}); err != nil {
@@ -1637,15 +1631,6 @@ func resumeHandedUp(q *Request, p db.Problem) error {
 		return err
 	}
 	return audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID})
-}
-
-// problemHolderName names who takes a Problem: the person, and for an outside agent the agent too. An agent's name is
-// stated, so it keeps no ":" and never reads as a bot's hand-up ("bot:<id>").
-func problemHolderName(q *Request) string {
-	if q.hubFleet != nil {
-		return firstString(statedName(q.hubFleet.auth.label), statedName(q.hubFleet.auth.clientClaim), "outside agent") + " for " + actor(q, "fleet")
-	}
-	return actor(q, "fleet")
 }
 
 // handUpProblem: the Problem leaves its bot and waits on the coordinator's list with who handed it up, when and what is needed.

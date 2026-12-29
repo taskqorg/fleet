@@ -63,8 +63,8 @@ type acceptanceBasis struct {
 // accepted_by and the audit keep the login by; an older record has the login as its actor.
 func (b acceptanceBasis) record(q *Request, by string) (contract.TaskAcceptanceEvidence, error) {
 	who := by
-	if q.hubFleet != nil && by == q.person.Email {
-		who = q.hubFleet.session()
+	if by == actor(q, by) {
+		who = actingNow(q, by)
 	}
 	signed, err := signedAs(q, who, 0)
 	if err != nil {

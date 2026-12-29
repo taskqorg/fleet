@@ -78,7 +78,8 @@ FROM execution e
 LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task t ON t.id = coalesce(e.task_id, e.review_task_id)
 LEFT JOIN bot b ON b.id = coalesce(e.works_for_bot_id, e.bot_id, e.spend_bot_id, s.bot_id)
-LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+LEFT JOIN LATERAL (SELECT v.name FROM bot_revision v WHERE v.bot_id = b.id
+ ORDER BY v.created_at <= coalesce(e.started_at, now()) DESC, v.revision DESC LIMIT 1) r ON true
 WHERE e.id = ANY($1::text[])
 `
 
@@ -93,7 +94,7 @@ type HistoryExecutionActorsRow struct {
 }
 
 // Both execution and bot lookup use the caller's visibility. bot_name: the bot the run works for, as ExecutionBot reads it
-// (an empty works_for_bot_id is nobody). bot_talk: the run is the bot's own conversation. number: which run of its task it is,
+// (an empty works_for_bot_id is nobody), by its name when the run started. bot_talk: the run is the bot's own conversation. number: which run of its task it is,
 // reviews included.
 func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]HistoryExecutionActorsRow, error) {
 	rows, err := q.db.Query(ctx, historyExecutionActors, ids)
