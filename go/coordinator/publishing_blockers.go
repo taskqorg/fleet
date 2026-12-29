@@ -293,7 +293,7 @@ func deliveryMediatorGrant(q *Request, d deliveryBlocker, project string) (strin
 		if err != nil {
 			return "", err
 		}
-		appReady = publishingAppHostReady(q, hosts)
+		appReady = publishingAppHostReady(q, hosts, project)
 	}
 	return fmt.Sprintf("%t/%t/%t", hostHolderAllowsProject(q, deref(h.Holder), project),
 		publishingHostHasRoute(valueOr(payload.Capabilities), ref, d.Mediator, appReady),

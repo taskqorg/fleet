@@ -408,7 +408,7 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 		_, ok := contract.ParseRepoRemote(deref(r.Remote), deref(r.Forge), deref(r.Host))
 		return ok
 	})
-	appReady := pid == "fleet" && slices.ContainsFunc(online, func(h projectSetupHost) bool {
+	appReady := projectpublisher.Serves(pid, ref) && slices.ContainsFunc(online, func(h projectSetupHost) bool {
 		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, pid) && publishingAppExecutorReady(h.capabilities)
 	})
 	out := map[string]bool{}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -51,8 +52,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			if err != nil || !scope.directMutation { // a publishing command was checked when it was requested
 				return err
 			}
-			ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-			return checkHumanStop(rq, "fleet", ref, scope.op.Number, scope.op.Branch, scope.op.TaskID)
+			return checkHumanStop(rq, scope.project, scope.ref, scope.op.Number, scope.op.Branch, scope.op.TaskID)
 		}); err != nil {
 			return reply, err
 		}
@@ -152,8 +152,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			ctx, cancel := context.WithTimeout(rq.ctx(), 30*time.Second)
 			defer cancel()
 			if g.op.Action == "request_merge" {
-				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-				code, err := openMergePermissionCode(rq, "fleet", mergePermissionTarget(ref, g.op.Base))
+				code, err := openMergePermissionCode(rq, g.project, mergePermissionTarget(g.ref, g.op.Base))
 				if err != nil {
 					return err
 				}
@@ -161,7 +160,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 					authorizeErr = errors.New(mergeOnHold(code))
 					return associateMergePermission(rq, g.source, code)
 				}
-				if err := bindAppMergeTarget(ctx, rq, &g.op, authorize); err != nil {
+				if err := bindAppMergeTarget(ctx, rq, g.project, &g.op, authorize); err != nil {
 					return err
 				}
 			}
@@ -178,11 +177,10 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			providerCalled = true
 			out, authorizeErr = authorize(ctx, op)
 			if g.op.Action == "request_merge" && authorizeErr != nil && contract.IsMergePermissionError(authorizeErr.Error()) {
-				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-				d := mergePermissionTarget(ref, g.op.Base)
+				d := mergePermissionTarget(g.ref, g.op.Base)
 				d.Branch, d.Number, d.Head = g.op.Branch, g.op.Number, g.op.Head
 				d.Mediator, d.Observation = projectpublisher.Executor, authorizeErr.Error()
-				code, err := recordMergePermissionProblem(rq, "fleet", g.source, d)
+				code, err := recordMergePermissionProblem(rq, g.project, g.source, d)
 				if err != nil {
 					return err
 				}
@@ -228,7 +226,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 				if providerCalled {
 					return fail(409, "Publishing outcome is unconfirmed. Read live status before retrying.")
 				}
-				if err := checkCurrentPublishingSession(rq, "fleet", g.op.TaskID, g.writerSession); err != nil {
+				if err := checkCurrentPublishingSession(rq, g.project, g.op.TaskID, g.writerSession); err != nil {
 					return err
 				}
 				providerCalled = true
@@ -290,6 +288,8 @@ func lockActiveAppSource(q *Request, id string) error {
 
 type appPublishingGrant struct {
 	op               projectpublisher.Operation
+	project          string           // of the asking run or command
+	ref              contract.RepoRef // that project's repository, which the App publishes for it alone
 	source, request  string
 	writerSession    string
 	directMutation   bool
@@ -375,8 +375,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, fail(403, "Publishing host commands require the PDS18 executor")
 		}
 		if json.Unmarshal(c.Payload, &payload) != nil || payload.Action != b.Action || payload.ProjectId != projectID ||
-			payload.BaseBranch != op.Base || payload.Host != projectpublisher.Host || payload.Provider != "github" ||
-			payload.Repo != projectpublisher.Repo || op.Lease != deref(payload.Lease) {
+			payload.BaseBranch != op.Base || op.Lease != deref(payload.Lease) {
 			return g, fail(403, "Publishing command does not match the repository operation")
 		}
 		relay = payload.PackArtifactId != nil
@@ -414,6 +413,10 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	if settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Serves(projectID, ref) {
 		return g, fail(403, "Project does not grant the repository publisher")
 	}
+	if hostJob && (payload.Provider != ref.Provider || payload.Host != ref.Host || !strings.EqualFold(payload.Repo, ref.Slug)) {
+		return g, fail(403, "Publishing command does not match the repository operation")
+	}
+	g.project, g.ref, op.Repo = projectID, ref, projectpublisher.OperationRepo(ref)
 	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", projectpublisher.EditBody, "request_merge", "cancel_merge_request", projectpublisher.ClosePR}, op.Action) ||
 		(op.Head != "" && !forgeSHAPattern.MatchString(op.Head)) || op.Number < 0 ||
 		(op.Lease != "" && !forgeSHAPattern.MatchString(op.Lease)) ||
@@ -439,7 +442,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if err != nil {
 			return g, err
 		}
-		if !publishingAppHostReady(q, online) {
+		if !publishingAppHostReady(q, online, projectID) {
 			return g, fail(409, "Repository App publisher route on PDS18 is unavailable")
 		}
 		packCapability := projectpublisher.DraftPackReuseCapability
@@ -675,9 +678,9 @@ func checkAppPublishingSourceRoute(q *Request, ref contract.RepoRef, hostID stri
 // publishingAppHostReady: the repository App publisher on PDS18 can serve a publishing call. A drain or update of
 // PDS18 does not change it: an update blocks only new placement there (RefusalHostUpdating), never the publishing
 // calls of tasks already running, which keep publishing through the drain.
-func publishingAppHostReady(q *Request, online []publishingHostView) bool {
+func publishingAppHostReady(q *Request, online []publishingHostView, project string) bool {
 	return slices.ContainsFunc(online, func(h publishingHostView) bool {
-		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, "fleet") &&
+		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, project) &&
 			publishingAppExecutorReady(h.caps) && publishingAppLoginAvailable(h.forgeLogins)
 	})
 }
@@ -746,7 +749,7 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		}
 		return "", err
 	}
-	if x.ID != packID || deref(x.ProjectID) != "fleet" || deref(x.ExecutionID) == "" ||
+	if x.ID != packID || deref(x.ProjectID) != g.project || deref(x.ExecutionID) == "" ||
 		x.MediaType != projectpublisher.PackMediaType || x.Name != "publishing-"+op.Head+".pack" || x.Size <= 0 {
 		return "", fail(403, "Publishing pack does not match the source execution and head")
 	}
@@ -765,7 +768,7 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 			return "", err
 		}
 		if prior.SessionID != g.packSession || publicationExecutionBranch("", prior) != g.packWorkspace ||
-			firstString(prior.dispatchProject(), prior.ProjectID) != "fleet" ||
+			firstString(prior.dispatchProject(), prior.ProjectID) != g.project ||
 			(prior.TaskID != "" && prior.TaskID != g.packTask) {
 			return "", fail(403, "Publishing pack does not match the owning task session and workspace")
 		}
@@ -808,8 +811,8 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		return "", fail(409, "PDS18 executor has not advertised verified pack reuse. Wait for the updated relay and read live status before retrying")
 	}
 	payload := contract.PublishingCommandPayload{
-		Action: op.Action, RequestId: g.request, ProjectId: "fleet", Provider: "github", Host: projectpublisher.Host,
-		Repo: projectpublisher.Repo, Branch: &op.Branch, BaseBranch: op.Base, MergeMethod: op.MergeMethod,
+		Action: op.Action, RequestId: g.request, ProjectId: g.project, Provider: g.ref.Provider, Host: g.ref.Host,
+		Repo: g.ref.Slug, Branch: &op.Branch, BaseBranch: op.Base, MergeMethod: op.MergeMethod,
 		ExpectedHeadSha: &op.Head, SourceExecutionId: &g.source, Title: &op.Title, Body: &op.Body,
 		PackArtifactId: &packID, Lease: optStr(op.Lease), ArtifactId: optStr(g.recoveryArtifact),
 	}
@@ -870,8 +873,8 @@ func matchAppPackRelay(c agentCommand, g appPublishingGrant) error {
 	op := g.op
 	var old contract.PublishingCommandPayload
 	if json.Unmarshal(c.Payload, &old) != nil || c.HostID != projectpublisher.Executor || c.Kind != string(contract.CommandKindPublishing) ||
-		old.Action != op.Action || old.ProjectId != "fleet" || old.RequestId != g.request ||
-		old.Provider != "github" || old.Host != projectpublisher.Host || old.Repo != projectpublisher.Repo || old.BaseBranch != op.Base ||
+		old.Action != op.Action || old.ProjectId != g.project || old.RequestId != g.request ||
+		old.Provider != g.ref.Provider || old.Host != g.ref.Host || old.Repo != g.ref.Slug || old.BaseBranch != op.Base ||
 		(g.packTask == "" && deref(old.SourceExecutionId) != g.source) ||
 		deref(old.PackArtifactId) == "" || deref(old.ExpectedHeadSha) != op.Head || deref(old.Branch) != op.Branch ||
 		deref(old.Title) != op.Title || deref(old.Body) != op.Body || deref(old.Lease) != op.Lease ||
@@ -966,7 +969,7 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 	if !owned {
 		return fail(403, "Rebase recovery requires this task's existing published PR and branch; resume its owning workspace or contact the orchestrator")
 	}
-	if err := checkAppPublishingVeto(q, op); err != nil {
+	if err := checkAppPublishingVeto(q, "fleet", op); err != nil {
 		return err
 	}
 	if artifactID == "" {
@@ -1072,13 +1075,13 @@ func fenceAppRecovery(q *Request, op projectpublisher.Operation, authorize func(
 }
 
 // The hold and the provider mutation must refer to the same current PR.
-func bindAppMergeTarget(ctx context.Context, q *Request, op *projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) error {
+func bindAppMergeTarget(ctx context.Context, q *Request, project string, op *projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) error {
 	err := resolveAppMergeTarget(ctx, op, authorize)
 	// An old mediator retains its existing merge route and checks the known branch or number.
 	if err != nil && err.Error() != "publisher-operation-invalid" {
 		return err
 	}
-	return checkAppPublishingVeto(q, op)
+	return checkAppPublishingVeto(q, project, op)
 }
 
 func resolveAppMergeTarget(ctx context.Context, op *projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) error {
@@ -1104,12 +1107,12 @@ func resolveAppMergeTarget(ctx context.Context, op *projectpublisher.Operation, 
 	return nil
 }
 
-func checkAppPublishingVeto(q *Request, op *projectpublisher.Operation) error {
+func checkAppPublishingVeto(q *Request, project string, op *projectpublisher.Operation) error {
 	var number string
 	if op.Number > 0 {
 		number = strconv.FormatInt(op.Number, 10)
 	}
-	vetoed, err := publishingVetoed(q, "fleet", projectpublisher.Repo, number, op.Branch)
+	vetoed, err := publishingVetoed(q, project, cmp.Or(op.Repo, projectpublisher.Repo), number, op.Branch)
 	if err != nil {
 		return err
 	}

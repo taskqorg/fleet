@@ -47,6 +47,9 @@ func repositoryServesItsOwnProject(t *testing.T) {
 			t.Errorf("project %q, %v: required %t, serves %t", c.project, c.ref, Required(c.ref), Serves(c.project, c.ref))
 		}
 	}
+	if fleet, other := OperationRepo(ref("github", Host, "TaskqOrg/Fleet")), OperationRepo(ref("github", Host, Owner+"/other")); fleet != "" || other != Owner+"/other" {
+		t.Errorf("an operation names Fleet's repository %q and another one %q", fleet, other)
+	}
 }
 
 // A review is recorded only for the current head of the PR, and only a passing review by the publisher makes it ready.

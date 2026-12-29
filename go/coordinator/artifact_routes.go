@@ -314,7 +314,7 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 			case string(contract.CommandKindPublishing):
 				var publication contract.PublishingCommandPayload
 				if !siteScreenshot && hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
-					publication.ProjectId == "fleet" && projectpublisher.PushAction(publication.Action) {
+					x.ProjectID != nil && publication.ProjectId == *x.ProjectID && projectpublisher.PushAction(publication.Action) {
 					var allowed bool
 					err := a.store.Read(ctx, q, func(read *Request) error {
 						var err error
@@ -392,7 +392,7 @@ func publishingPackCommandRead(q *Request, publication contract.PublishingComman
 			return false, err
 		}
 		if pack.State != "stored" || pack.MediaType != projectpublisher.PackMediaType ||
-			deref(pack.ProjectID) != "fleet" || projectpublisher.PackHead(pack.Name) == "" {
+			deref(pack.ProjectID) != publication.ProjectId || projectpublisher.PackHead(pack.Name) == "" {
 			return false, nil
 		}
 		if child == nil {
@@ -413,7 +413,7 @@ func publishingPackCommandRead(q *Request, publication contract.PublishingComman
 func verifyPublishingPackParent(q *Request, child, parent *Artifact) error {
 	task := deref(child.TaskID)
 	if task == "" || task != deref(parent.TaskID) || parent.Seq >= child.Seq || parent.ID == child.ID ||
-		deref(parent.ProjectID) != "fleet" || parent.Scope != child.Scope || parent.State != "stored" ||
+		deref(parent.ProjectID) != deref(child.ProjectID) || parent.Scope != child.Scope || parent.State != "stored" ||
 		parent.MediaType != projectpublisher.PackMediaType || projectpublisher.PackHead(parent.Name) == "" {
 		return fail(409, "Publishing pack dependency belongs to another task or is newer than its child")
 	}

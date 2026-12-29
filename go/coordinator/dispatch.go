@@ -1683,7 +1683,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		// wait like an update, and only one that lasts is a missing route.
 		publisherWait = RefusalHostUpdating
 	}
-	appReady := deref(projectID) == "fleet" && publisherWait == "" &&
+	appReady := publisherWait == "" &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		publishingAppLoginAvailable(k.forgeLogins[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
@@ -1807,7 +1807,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 
 			if requirements != nil && requirements.Forge && publishes(e) {
-				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
+				ref, _ := forgeSelectedRepoRef(settings, id)
+				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady && projectpublisher.Serves(deref(projectID), ref), publisherWait)
 				if code != "" {
 					cause := "host:" + id + ":forge"
 					switch code {

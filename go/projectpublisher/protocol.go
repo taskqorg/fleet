@@ -111,6 +111,14 @@ func Serves(project string, ref contract.RepoRef) bool {
 	return Required(ref) && servedFor(ref) == project
 }
 
+// OperationRepo: how an Operation names a repository of the App.
+func OperationRepo(ref contract.RepoRef) string {
+	if strings.EqualFold(ref.Slug, Repo) {
+		return ""
+	}
+	return ref.Slug
+}
+
 // ReplacePassage changes one passage of a live description. Everything outside it stays as somebody else wrote it.
 // A repeated request finds its text in place and the old passage gone, or only inside that text: the body stays.
 // A new text that is a part of the old passage is no repeat.
