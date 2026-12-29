@@ -274,12 +274,51 @@ func signSenders[M ~map[string]json.RawMessage](q *Request, messages []M, by fun
 	for i, m := range messages {
 		if stored := rawText(m["sentBy"]); stored != "" {
 			m["sentBy"] = jsonBytes(senders[i].Actor)
-			if strings.Contains(stored, "@") {
-				m["rightsOf"] = jsonBytes(stored)
+			if rights := rightsOf(stored); rights != nil {
+				m["rightsOf"] = jsonBytes(rights)
 			}
 		}
 	}
 	return nil
+}
+
+// rightsOf: the person that a stored actor names, for the field beside the signature; nil when it names no person.
+func rightsOf(stored string) *string {
+	if !strings.Contains(stored, "@") {
+		return nil
+	}
+	return &stored
+}
+
+// signQuestions names who asked and who answered each project question of a reply. rightsOf keeps the stored person of the
+// answer. What decides by either of them reads the question's row.
+func signQuestions(q *Request, questions ...*contract.ProjectQuestion) error {
+	var subjects []string
+	var stored []*string
+	for _, v := range questions {
+		subjects, stored = append(subjects, "question:"+v.Id), append(stored, &v.Actor, v.AnsweredBy)
+	}
+	names, err := outsideActs(q, nil, subjects, stored...)
+	if err != nil {
+		return err
+	}
+	for i, v := range questions {
+		v.RightsOf = rightsOf(deref(v.AnsweredBy))
+		v.Actor = deref(personOr(&v.Actor, names, subjects[i]+" asked"))
+		v.AnsweredBy = personOr(v.AnsweredBy, names, subjects[i]+" answered")
+	}
+	return nil
+}
+
+// signedQuestion: an operation whose reply is one project question, signed.
+func signedQuestion[R any](f func(*Request, *R) (contract.ProjectQuestion, error)) func(*Request, *R) (contract.ProjectQuestion, error) {
+	return func(q *Request, r *R) (contract.ProjectQuestion, error) {
+		v, err := f(q, r)
+		if err == nil {
+			err = signQuestions(q, &v)
+		}
+		return v, err
+	}
 }
 
 // answererOf: the signature of who answered the question whose row names by; "" for nobody.

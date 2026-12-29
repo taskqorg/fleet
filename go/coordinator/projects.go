@@ -899,7 +899,7 @@ func init() {
 		return saveCapabilityRecommendation(q, rec, r.Capability)
 	})
 	op("recommendation_changes", recommendationChanges)
-	op("question_ask", func(q *Request, r *contract.QuestionAskRequest) (contract.QuestionAskReply, error) {
+	op("question_ask", signedQuestion(func(q *Request, r *contract.QuestionAskRequest) (contract.QuestionAskReply, error) {
 		if _, err := projectContext(q, r.ProjectId); err != nil {
 			return contract.QuestionAskReply{}, err
 		}
@@ -1175,7 +1175,7 @@ func init() {
 		}
 		v.Code, v.Choice, v.AddressedTo, v.Class, v.FplanAgreement = row.Code, r.Choice, row.AddressedTo, strPtr(row.Class), r.FplanAgreement
 		return v, nil
-	})
+	}))
 	op("question_answer", func(q *Request, r *contract.QuestionAnswerRequest) (contract.QuestionAnswerReply, error) {
 		if r.Answer == "" || len([]rune(r.Answer)) > 4000 {
 			return contract.QuestionAnswerReply{}, fail(400, "Expected answer")
@@ -1216,7 +1216,8 @@ func init() {
 			if _, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil); err != nil {
 				return contract.QuestionAnswerReply{}, err
 			}
-			return recOf(v), nil
+			err := signQuestions(q, &v)
+			return recOf(v), err
 		}
 		a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil)
 		if err != nil {
@@ -1235,18 +1236,25 @@ func init() {
 		if len(pq) == 0 {
 			return contract.QuestionAnswerReply{}, fail(404, "Unknown question")
 		}
-		return recOf(projectQuestionOf(pq[0])), nil
+		v := projectQuestionOf(pq[0])
+		err = signQuestions(q, &v)
+		return recOf(v), err
 	})
 	op("question_history", func(q *Request, r *contract.QuestionHistoryRequest) (contract.QuestionHistoryReply, error) {
 		if _, err := projectContext(q, r.ProjectId); err != nil {
 			return contract.QuestionHistoryReply{}, err
 		}
 		qs, err := q.db().ProjectsQuestionHistory(q.ctx(), r.ProjectId)
-		out := contract.QuestionHistoryReply{Questions: []contract.ProjectQuestion{}}
-		for _, x := range qs {
-			out.Questions = append(out.Questions, projectQuestionOf(x))
+		if err != nil {
+			return contract.QuestionHistoryReply{}, err
 		}
-		return out, err
+		out := contract.QuestionHistoryReply{Questions: make([]contract.ProjectQuestion, len(qs))}
+		signed := make([]*contract.ProjectQuestion, len(qs))
+		for i, x := range qs {
+			out.Questions[i] = projectQuestionOf(x)
+			signed[i] = &out.Questions[i]
+		}
+		return out, signQuestions(q, signed...)
 	})
 	op("pipeline_get", func(q *Request, r *contract.PipelineGetRequest) (contract.PipelineGetReply, error) {
 		if r.RunId == "" || len(r.RunId) > 200 {

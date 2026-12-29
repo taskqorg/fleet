@@ -44,6 +44,7 @@ func (v ApprovalAction) Valid() bool {
 type ApprovalAskReply struct {
 	AnsweredBy *string       `json:"answeredBy,omitempty"`
 	QuestionId *string       `json:"questionId,omitempty"`
+	RightsOf   *string       `json:"rightsOf,omitempty"`
 	Risk       ApprovalRisk  `json:"risk"`
 	State      ApprovalState `json:"state"`
 	WaitingFor []string      `json:"waitingFor"`
@@ -340,6 +341,7 @@ type DesignOfferReply struct {
 	ProjectId      string               `json:"projectId"`
 	QuestionId     string               `json:"questionId"`
 	Repository     string               `json:"repository"`
+	RightsOf       *string              `json:"rightsOf,omitempty"`
 	Selected       *string              `json:"selected,omitempty"`
 	State          string               `json:"state"`
 	TaskId         string               `json:"taskId"`
@@ -500,6 +502,7 @@ type DesignUnsealedSelectReply struct {
 	ProjectId  string                   `json:"projectId"`
 	QuestionId string                   `json:"questionId"`
 	Repository string                   `json:"repository"`
+	RightsOf   *string                  `json:"rightsOf,omitempty"`
 	State      string                   `json:"state"`
 	TaskId     string                   `json:"taskId"`
 	Unsealed   bool                     `json:"unsealed"`

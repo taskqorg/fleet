@@ -466,20 +466,32 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return e, nil
 }
 
-// queueView: a queued message as message_send and queue_list show it: its record, queued and its place in the queue.
+// queueViews: queued messages as message_send and queue_list show them: each its record, queued and its place in the queue.
+func queueViews(q *Request, ms []agentQueued) ([]map[string]json.RawMessage, error) {
+	out := make([]map[string]json.RawMessage, 0, len(ms))
+	for _, m := range ms {
+		qs, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &m.SessionID, State: ptr("queued")})
+		if err != nil {
+			return nil, err
+		}
+		v := recOf(m)
+		v["queued"], v["position"] = json.RawMessage("true"), json.RawMessage("null")
+		for i, x := range qs {
+			if x.ID == m.ID {
+				v["position"] = jsonBytes(i + 1)
+			}
+		}
+		out = append(out, v)
+	}
+	return out, signSenders(q, out, itself)
+}
+
 func queueView(q *Request, m agentQueued) (map[string]json.RawMessage, error) {
-	qs, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &m.SessionID, State: ptr("queued")})
+	vs, err := queueViews(q, []agentQueued{m})
 	if err != nil {
 		return nil, err
 	}
-	v := recOf(m)
-	v["queued"], v["position"] = json.RawMessage("true"), json.RawMessage("null")
-	for i, x := range qs {
-		if x.ID == m.ID {
-			v["position"] = jsonBytes(i + 1)
-		}
-	}
-	return v, signSenders(q, []map[string]json.RawMessage{v}, itself)
+	return vs[0], nil
 }
 
 // agentSubmitted: what a message became: the execution it started (or that a repeated request started), or its queue
