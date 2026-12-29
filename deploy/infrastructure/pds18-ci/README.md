@@ -1,5 +1,7 @@
 # PDS18 warm runner pool
 
+**Out of use since 2026-12-29.** No workflow asks for this pool any more: the release `build` job and `app` run on GitHub's hosted runners, because the guest kept 8 GiB of a 32 GiB host for a few minutes of work an hour. The text below describes the way back: the workflow change reverted, then the guest started.
+
 One persistent Ubuntu 24.04 KVM guest, 12 vCPU / 8 GiB / 160 GiB disk, four GitHub runners sharing one warm cache tree. It runs the release build and, after CI admission and enablement, the `app` job for pushes to `main` ([checks per change](../../../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). This is **not** an ephemeral or fork-safe runner. No Fleet production mounts, credentials, sockets or host root access enter the guest.
 
 ## Trust

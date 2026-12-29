@@ -286,7 +286,7 @@ jobs:
   app:
     needs: reuse
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true' && fromJSON('["self-hosted","linux","x64","fleet-pds18"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -310,12 +310,8 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22 # no pnpm cache: the install takes a second without it too, and its save has no time limit
-      - name: Guard PDS18 Go build cache space
-        if: runner.environment == 'self-hosted'
-        id: pds18-cache
-        uses: ./.github/actions/pds18-cache-guard
       - if: needs.reuse.outputs.evidence == ''
-        run: ${{ steps.pds18-cache.outputs.shared == 'true' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} scripts/check.sh app
+        run: scripts/check.sh app
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
         if: github.event_name == 'pull_request'
         env:

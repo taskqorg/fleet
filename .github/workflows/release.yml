@@ -193,21 +193,13 @@ jobs:
     needs: gate
     if: needs.gate.outputs.release == 'true' && needs.gate.outputs.ui != 'true'
     # Signing/publishing and native qualification remain on GitHub-hosted runners.
-    runs-on: ${{ github.ref == 'refs/heads/main' && fromJSON('["self-hosted","linux","x64","fleet-pds18"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
       failed_stage: ${{ steps.build.outcome == 'failure' && 'Build' || steps.selftest.outcome == 'failure' && 'Selftest linux binaries' || steps.migrate.outcome == 'failure' && 'New coordinator migrates, each recent one still serves' || 'build job' }}
     steps:
-      # The persistent runner must keep its user's IPC across SSH logins, or the migration check's PostgreSQL loses its
-      # shared memory (deploy/infrastructure/pds18-ci/README.md). Checked first, before any build work.
-      - name: Runner keeps IPC across logins
-        if: runner.environment != 'github-hosted' && needs.gate.outputs.recent != '' && needs.gate.outputs.ui != 'true'
-        run: |
-          out=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager RemoveIPC 2>"$RUNNER_TEMP/busctl.err") \
-            || { echo "::error::cannot read logind RemoveIPC: $(cat "$RUNNER_TEMP/busctl.err")"; exit 1; }
-          [ "$out" = "b false" ] || { echo "::error::logind RemoveIPC is on ($out): set RemoveIPC=no on the runner guest"; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.gate.outputs.sha }}
@@ -216,27 +208,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: .release
-          sparse-checkout: |
-            deploy
-            .github/actions/pds18-cache-guard
+          sparse-checkout: deploy
           persist-credentials: false
       - uses: pnpm/action-setup@v4
-      # The self-hosted runner keeps the pnpm store and the Go caches on its disk (20 MB/s); restoring GitHub's copies
-      # over them only costs writes. The hosted fallback has nothing on disk and uses them.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: pnpm
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
-          cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: go/go.sum
-      - name: Guard PDS18 Go build cache space
-        if: runner.environment == 'self-hosted'
-        id: pds18-cache
-        # From this workflow's commit, like the release scripts: a rollback drill checks out an older commit.
-        uses: ./.release/.github/actions/pds18-cache-guard
       - name: Build
         id: build
         env:
@@ -253,14 +235,14 @@ jobs:
           RELEASE_PACING=$(.release/deploy/release-pacing.sh "$SHA" "$VERSION" "$PREVIOUS" "${URGENCY:-normal}")
           export RELEASE_PACING
           echo "pacing: $RELEASE_PACING" | tee -a "$GITHUB_STEP_SUMMARY"
-          ${{ steps.pds18-cache.outputs.shared == 'true' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
+          deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
           printf '%s\n' "$RELEASE_PACING" > out/pacing.json
       - name: Selftest linux binaries
         id: selftest
         run: |
           .release/deploy/verify-release.sh out new
-      # Section 5 of fleet-delivery-pipeline.md. Same job as the build: the runner's disk is capped at 20 MB/s, so no
-      # artifact round trip, and the recent coordinators stay extracted under ~/fleet-releases/v between runs.
+      # Section 5 of fleet-delivery-pipeline.md. Same job as the build: no
+      # artifact round trip.
       - name: New coordinator migrates, each recent one still serves
         id: migrate
         if: needs.gate.outputs.recent != ''
