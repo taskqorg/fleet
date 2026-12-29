@@ -465,11 +465,12 @@ func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 		if json.Unmarshal(v.Text, &t) != nil || t == nil {
 			return nil, nil
 		}
-		by, err := signedAs(q, senderOf(deref(v.SentBy), e.traceActor), 0)
+		sent := msPtr(rawValue(v.At))
+		by, err := signedAs(q, senderOf(deref(v.SentBy), e.traceActor), float64(deref(sent)))
 		if err != nil {
 			return nil, err
 		}
-		b := contract.TextBlock{Kind: "text", Key: at(0), ExecutionId: nonEmpty(v.ExecutionID), Role: "operator", Markdown: *t, Plain: t, At: msPtr(rawValue(v.At))}
+		b := contract.TextBlock{Kind: "text", Key: at(0), ExecutionId: nonEmpty(v.ExecutionID), Role: "operator", Markdown: *t, Plain: t, At: sent}
 		if by != nil {
 			b.By = &by.Text
 		}

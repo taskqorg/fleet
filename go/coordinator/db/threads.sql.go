@@ -104,7 +104,7 @@ func (q *Queries) ThreadEventRows(ctx context.Context, id string) ([]ThreadEvent
 
 const threadMemberOf = `-- name: ThreadMemberOf :many
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending, coalesce(e.data->>'traceActor','')::text AS trace_actor,
+ e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending, coalesce(e.data->>'actingSession',e.data->>'traceActor','')::text AS trace_actor,
  CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(nullif(e.problem, ''), nullif(e.data#>>'{error,message}', ''), CASE WHEN jsonb_typeof(e.data->'error') = 'string' THEN nullif(e.data->>'error', '') END, e.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e WHERE e.id=$1
 `
@@ -170,7 +170,7 @@ func (q *Queries) ThreadMemberOf(ctx context.Context, id string) ([]ThreadMember
 
 const threadMembersOfSession = `-- name: ThreadMembersOfSession :many
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending, coalesce(r.data->>'traceActor','')::text AS trace_actor,
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending, coalesce(r.data->>'actingSession',r.data->>'traceActor','')::text AS trace_actor,
  CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(nullif(e.problem, ''), nullif(r.data#>>'{error,message}', ''), CASE WHEN jsonb_typeof(r.data->'error') = 'string' THEN nullif(r.data->>'error', '') END, r.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id= $1
  AND (NOT $2::boolean OR (e.state NOT IN ('succeeded','failed','cancelled') AND e.observation = 'confirmed')) ORDER BY e.seq
@@ -247,7 +247,7 @@ WITH attached AS (SELECT s.id AS session_id FROM session s WHERE s.task_id= $1::
  first_task AS (SELECT DISTINCT ON (x.session_id) x.session_id, x.task_id FROM execution x WHERE x.task_id IS NOT NULL
   AND x.session_id IN (SELECT y.session_id FROM execution y WHERE y.task_id= $1::text) ORDER BY x.session_id, x.seq)
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending, coalesce(r.data->>'traceActor','')::text AS trace_actor,
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending, coalesce(r.data->>'actingSession',r.data->>'traceActor','')::text AS trace_actor,
  CASE WHEN e.state = 'failed' THEN left(split_part(coalesce(nullif(e.problem, ''), nullif(r.data#>>'{error,message}', ''), CASE WHEN jsonb_typeof(r.data->'error') = 'string' THEN nullif(r.data->>'error', '') END, r.data->>'errorMessage', ''), E'\n', 1), 240) ELSE '' END::text AS failure
 FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND (e.task_id= $1::text OR (e.task_id IS NULL AND (e.session_id IN (SELECT f.session_id FROM first_task f WHERE f.task_id= $1::text)
  OR e.session_id IN (SELECT a.session_id FROM attached a)))) ORDER BY e.seq
