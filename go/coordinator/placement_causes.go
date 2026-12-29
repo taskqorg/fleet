@@ -107,6 +107,9 @@ type RefusalCauseDef struct {
 	Class  RefusalClass
 	Fixer  DefectFixer
 	Action string
+	// Reported: read from what the host reports it can do. The first reports after an update are incomplete, so for
+	// hostReportAfterUpdate this refusal counts as RefusalHostUpdating.
+	Reported bool
 }
 
 var refusalRegistryList = []RefusalCauseDef{
@@ -156,16 +159,16 @@ var refusalRegistryList = []RefusalCauseDef{
 
 	// Defects
 	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
-	{Code: RefusalHostForge, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure or repair the forge connection on the host"},
-	{Code: RefusalHostTool, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or repair the missing coding tool on the host"},
+	{Code: RefusalHostForge, Class: ClassDefect, Reported: true, Fixer: FixerPerson, Action: "Configure or repair the forge connection on the host"},
+	{Code: RefusalHostTool, Class: ClassDefect, Reported: true, Fixer: FixerDutyBot, Action: "Install or repair the missing coding tool on the host"},
 	{Code: RefusalHostBrowserGrant, Class: ClassDefect, Fixer: FixerPerson, Action: "Add the project's browser grant on the host"},
-	{Code: RefusalHostStartAccess, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with start-access-v1"},
-	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with workspace-key-v1"},
+	{Code: RefusalHostStartAccess, Class: ClassDefect, Reported: true, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with start-access-v1"},
+	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Reported: true, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with workspace-key-v1"},
 	{Code: RefusalHostAntigravitySandboxWrite, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant antigravity sandbox write access to worktree and git directory on the host"},
 	{Code: RefusalHostWorktreeReadOnly, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant worktree-root write access to the executor account"},
 	{Code: RefusalReadinessSignInExpired, Class: ClassDefect, Fixer: FixerPerson, Action: "Start a new sign-in on the host in System > Access"},
-	{Code: RefusalHostCapabilityVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to support the required capability"},
-	{Code: RefusalHostReviewHarness, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or enable the review harness on the host"},
+	{Code: RefusalHostCapabilityVersion, Class: ClassDefect, Reported: true, Fixer: FixerFleet, Action: "Upgrade the host executor to support the required capability"},
+	{Code: RefusalHostReviewHarness, Class: ClassDefect, Reported: true, Fixer: FixerDutyBot, Action: "Install or enable the review harness on the host"},
 	{Code: RefusalHostDesignCheckout, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure one Fleet checkout on the host"},
 	{Code: RefusalHostReviewCheckout, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Clone or configure a compatible repository checkout on the host"},
 	{Code: RefusalHostRoots, Class: ClassDefect, Fixer: FixerPerson, Action: "Add the checkout path to FLEET_PROJECT_ROOTS on the host"},

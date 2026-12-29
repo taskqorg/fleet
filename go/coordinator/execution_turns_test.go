@@ -1118,7 +1118,9 @@ func TestSQLRules(t *testing.T) {
 			// A host that the project's placement excludes comes first, and the refusal names the reason of the other host.
 			excluded := &candidate{Host: "invented-excluded"}
 			skipCandidate(excluded, RefusalPlacementOnlyHost, "placement:only:host", "Project placement excludes invented-excluded")
-			first = append([]*candidate{excluded}, first...)
+			elsewhere := &candidate{Host: "invented-elsewhere"} // so does a host without an environment for the project
+			skipCandidate(elsewhere, RefusalHostReviewCheckout, missingProjectEnvironmentCause(elsewhere.Host), "invented-elsewhere has no environment")
+			first = append([]*candidate{excluded, elsewhere}, first...)
 			reason, err := reviewSessionRefusal(q, &dispatchExecution{Dispatch: &dispatchSpec{Reviewer: reviewCodex}}, "", k, first)
 			if err != nil || !strings.Contains(reason, "First ruled out, "+home+": ") || !strings.Contains(reason, "/Users/invented/instruction.md") {
 				t.Errorf("the refusal of a review: %q, %v", reason, err)
