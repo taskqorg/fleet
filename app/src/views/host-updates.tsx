@@ -37,7 +37,7 @@ const brought = (e: HostUpdateEntry) => e.brought.map(c => `${c.component.split(
 
 export function HostUpdates(p: { hostId: string }) {
   const paged = useOpPages('host_update_history', () => ({ hostId: p.hostId }), {
-    page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: before => ({ before }), key: e => String(e.seq),
+    page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: before => ({ before }), key: e => String(e.seq), range: e => [e.seq, e.seq],
   });
   const rows = createMemo(() => updateRows(paged.pages.rows));
   return <DetailSection title="Updates">

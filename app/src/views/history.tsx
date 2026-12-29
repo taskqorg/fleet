@@ -24,7 +24,7 @@ const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', complet
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: 'conversation' };
+const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: 'conversation', call: 'outside call' };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {
@@ -99,6 +99,10 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     const parts = [`${e.n} ${e.n === 1 ? 'trial' : 'trials'}`, ...(['running', 'finished', 'failed', 'stopped'] as const).filter(k => c(k) > 0).map(k => `${c(k)} ${k}`)];
     return `${e.title.replace(/ trial$/, '')}: ${parts.join(', ')}`;
   }
+  if (e.kind === 'call') {
+    const reason = e.outcome === 'failed' ? failedReason(e) : '';
+    return `${what} ${e.verb}${reason && ` · ${reason}`}`;
+  }
   if (e.kind === 'run') {
     // A host job names its host; an untitled run (written before fleet_activity named it) its harness.
     if (e.detail?.executionKind === 'host_job') {
@@ -106,8 +110,7 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
-    const reason = e.detail?.agentConnectionId && e.outcome === 'failed' ? failedReason(e) : '';
-    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}${reason && ` · ${reason}`}`;
+    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}`;
   }
   return `${what} ${e.verb}`;
 }
@@ -203,7 +206,7 @@ export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: s
 
 // The History page's filters, kept in the address so a scope is a link (Lab's History heading opens ?section=lab).
 export const HISTORY_KINDS = [
-  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
+  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'call', label: 'Outside calls' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
   { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
   { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
   { id: 'conversation', label: 'Conversations' },

@@ -1511,6 +1511,10 @@ func has(q *Request, sql string, args ...any) (bool, error) {
 	return ok, err
 }
 
+// historyCall: a stored run entry that is an outside agent's call. History answers it as a kind of its own, call, which no
+// row stores; the entry's detail decides, so entries of any age read the same.
+const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
+
 // sqlHistoryPage: a page of activity (history_view) under the request's scope, newest first, below seq before (0: from
 // the newest). Every condition is a plain comparison of a column the indexes of migration 122 lead with, so under RLS a
 // scoped page starts from its index.
@@ -1518,6 +1522,15 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 	var c []string
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }
+	kind := func(k contract.HistoryKind) string {
+		switch k {
+		case contract.HistoryKindCall:
+			return "kind = 'run' AND " + historyCall
+		case contract.HistoryKindRun:
+			return "kind = 'run' AND NOT " + historyCall
+		}
+		return "kind = " + arg(string(k))
+	}
 	eq := map[string]*string{"task_id": r.TaskId, "session_id": r.SessionId, "host_id": r.HostId, "bot_id": r.BotId, "experiment_id": r.ExperimentId, "actor": r.Actor}
 	for _, col := range []string{"task_id", "session_id", "host_id", "bot_id", "experiment_id", "actor"} {
 		if v := eq[col]; v != nil {
@@ -1532,17 +1545,13 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 	}
 	if len(r.Kinds) > 0 {
 		ks := make([]string, len(r.Kinds))
-		for i, k := range r.Kinds {
-			ks[i] = string(k)
+		for i, k := range r.Kinds { // an equality reads its newest rows from the end of (kind, seq); an array reads them all and sorts
+			ks[i] = kind(k)
 		}
-		if len(ks) == 1 { // an equality reads its newest rows from the end of (kind, seq); an array reads them all and sorts
-			c = append(c, "kind = "+arg(ks[0]))
-		} else {
-			c = append(c, "kind = ANY("+arg(ks)+"::text[])")
-		}
+		c = append(c, "("+strings.Join(ks, " OR ")+")")
 	}
 	for _, k := range r.ExcludeKinds {
-		c = append(c, "kind <> "+arg(string(k)))
+		c = append(c, "NOT ("+kind(k)+")")
 	}
 	if len(r.ProjectIds) > 0 {
 		ids, none := projectSplit(r.ProjectIds)
@@ -1573,7 +1582,7 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 	if before > 0 {
 		c = append(c, "seq < "+arg(before))
 	}
-	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, kind, verb, outcome, section, subject, title, actor, project_id, task_id,
+	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END, verb, outcome, section, subject, title, actor, project_id, task_id,
 	 session_id, host_id, bot_id, experiment_id, group_key, detail FROM activity` + where(c) + " ORDER BY seq DESC LIMIT " + arg(limit), p
 }
 
