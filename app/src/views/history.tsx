@@ -13,6 +13,7 @@ import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
+import { problemPath } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -23,7 +24,7 @@ const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', complet
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release' };
+const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem' };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {
@@ -77,6 +78,10 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     return `${what} ${word}${why && `: ${why}`}`;
   }
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
+  if (e.kind === 'problem') {
+    const how = e.detail?.value;
+    return `Problem ${e.verb}${e.verb === 'closed' && typeof how === 'string' ? `, ${how.replaceAll('-', ' ')}` : ''}: ${what}`;
+  }
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;
   if (e.kind === 'run' && e.verb === 'trials') {
     // An experiment's trials in one entry (history_view folds them): how many, and how they stand.
@@ -103,6 +108,7 @@ export function historyPath(e: Entry, inside?: 'task'): string | null {
   if (e.kind === 'question' && e.subject.startsWith('question:') && e.section !== 'system') {
     return '/questions/' + encodeURIComponent(e.subject.slice('question:'.length));
   }
+  if (e.kind === 'problem') return problemPath(e.subject.slice('problem:'.length));
   if (e.taskId && inside !== 'task') return `/tasks/${encodeURIComponent(e.taskId)}`;
   if (e.experimentId) return `/lab/${encodeURIComponent(e.experimentId)}`;
   if (e.sessionId) return `/conversations/${encodeURIComponent(e.sessionId)}`;
@@ -184,11 +190,26 @@ export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: s
 }
 
 // The History page's filters, kept in the address so a scope is a link (Lab's History heading opens ?section=lab).
-const KINDS = [
+export const HISTORY_KINDS = [
   { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
   { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
+  { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
 ] as const;
-type KindTab = (typeof KINDS)[number]['id'];
+export type KindTab = (typeof HISTORY_KINDS)[number]['id'];
+/** The kinds a list asks for: one of them, or all, with or without Problems. */
+export const kindsAsked = (kind: KindTab, hideProblems: boolean): Pick<Req, 'kinds' | 'excludeKinds'> =>
+  kind !== 'all' ? { kinds: [kind] } : hideProblems ? { excludeKinds: ['problem'] } : {};
+/** The kind chips, and a switch that leaves Problems, which come by the hundred a day, out of All. */
+export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hideProblems: boolean; onHideProblems: (on: boolean) => void }) {
+  return <>
+    <div class="presets" role="group" aria-label="Kinds">
+      <For each={HISTORY_KINDS}>{k => <Button label={k.label} kind="quiet" pressed={p.kind === k.id} onClick={() => p.onKind(k.id)} />}</For>
+    </div>
+    <Show when={p.kind === 'all'}>
+      <Button label="Hide Problems" icon="circle-alert" pressed={p.hideProblems} onClick={() => p.onHideProblems(!p.hideProblems)} />
+    </Show>
+  </>;
+}
 const SCOPES = [
   { key: 'section', label: (v: string) => ({ work: 'Work', lab: 'Lab', system: 'System' } as Record<string, string>)[v] ?? v },
   { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `Conversation ${v}` },
@@ -206,7 +227,7 @@ export function History() {
     const s = n.toString();
     go('/history' + (s ? '?' + s : ''), { replace: true });
   };
-  const kind = createMemo<KindTab>(() => (KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
+  const kind = createMemo<KindTab>(() => (HISTORY_KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
   const failed = createMemo(() => q().get('outcome') === 'failed');
   const folded = createMemo(() => q().get('fold') === '1');
   const request = createMemo<Req>(() => {
@@ -215,7 +236,7 @@ export function History() {
     const object = SCOPES.some(s => s.key !== 'section' && q().get(s.key));
     const r: Req = object ? {} : { ...scopeIds() };
     for (const s of SCOPES) { const v = q().get(s.key); if (v) (r as Record<string, string>)[s.key] = v; }
-    if (kind() !== 'all') r.kinds = [kind() as Exclude<KindTab, 'all'>];
+    Object.assign(r, kindsAsked(kind(), q().get('problems') === '0'));
     if (failed()) r.outcome = 'failed';
     if (folded()) r.fold = true;
     return r;
@@ -243,9 +264,8 @@ export function History() {
           <Button label="Time" icon="clock" kind="quiet" returnKey="history-time" onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
         <div class="fbar-line">
-          <div class="presets" role="group" aria-label="Kinds">
-            <For each={KINDS}>{k => <Button label={k.label} kind="quiet" pressed={kind() === k.id} onClick={() => set('kind', k.id === 'all' ? null : k.id)} />}</For>
-          </div>
+          <KindChips kind={kind()} onKind={k => set('kind', k === 'all' ? null : k)}
+            hideProblems={q().get('problems') === '0'} onHideProblems={on => set('problems', on ? '0' : null)} />
           <Button label="Failed" icon="octagon-x" pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
           <Button label="Fold repeats" icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
         </div>

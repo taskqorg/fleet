@@ -391,13 +391,16 @@ BEGIN
     'agentConnectionId', r.data->>'agentConnectionId', 'mcpSessionId', r.data->>'mcpSessionId',
     'clientClaim', r.data->>'clientClaim', 'subagent', r.data->>'subagent', 'detail', r.data->>'detail', 'startedAt', r.started_at, 'problem', r.problem,
     'errorCode', r.data->>'errorCode', 'sqlState', r.data->>'sqlState'));
-  ELSIF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL OR r.ended_at IS NULL
-     OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL;
+  ELSIF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL
+     OR (r.ended_at IS NULL) = (r.state IN ('succeeded', 'failed', 'cancelled')) THEN RETURN NULL;
   ELSE
+   -- A host job records its end only: its start says nothing more.
+   IF r.ended_at IS NULL AND (r.kind = 'host_job' OR TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL) THEN RETURN NULL; END IF;
    IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL
       AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
    k := 'run';
-   IF r.state = 'failed' THEN v := 'failed'; o := 'failed';
+   IF r.ended_at IS NULL THEN v := 'started'; o := 'running';
+   ELSIF r.state = 'failed' THEN v := 'failed'; o := 'failed';
    ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
    ELSE v := 'finished'; o := 'ok'; END IF;
    subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, r.directed_by);
@@ -452,6 +455,9 @@ BEGIN
   k := CASE
    WHEN namespace = 'task' AND (r.field IN ('designImpactReduction', 'live_check_attached') OR r.field = 'review-replan' AND coalesce(r.value->>'Applied', '') = 'true') THEN 'task'
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
+   -- An admission is stored twice; the row of its command is the entry.
+   WHEN namespace = 'publishing-merge' AND r.field IN ('merge_admitted', 'merge_refused') THEN 'delivery'
+   WHEN r.target ~ '^problem:P-[0-9]+$' AND r.field IN ('open', 'close') THEN 'problem'
    WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
      OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
@@ -470,6 +476,13 @@ BEGIN
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
    'value', CASE WHEN r.field = 'review-replan' THEN jsonb_build_object('Change', left(r.value->>'Change', 500), 'Dropped', r.value->'Dropped', 'DroppedTotal', r.value->'DroppedTotal', 'FollowUps', r.value->'FollowUps')
      WHEN length(r.value::text) <= 2000 THEN r.value END));
+  IF k = 'problem' THEN
+   v := CASE WHEN r.field = 'close' THEN 'closed' WHEN r.value = '"back"' THEN 'returned' ELSE 'opened' END;
+   o := CASE WHEN r.field = 'close' THEN 'ok' ELSE 'waiting' END;
+  ELSIF namespace = 'publishing-merge' THEN
+   v := CASE WHEN r.field = 'merge_refused' THEN 'merge refused' ELSE 'merge admitted' END;
+   o := CASE WHEN r.field = 'merge_refused' THEN 'failed' ELSE 'info' END; tid := r.payload->>'taskId';
+  END IF;
  ELSE RETURN NULL; END IF;
  -- What an outside session does in its person's name is that session's act; the row itself keeps the person. A call's own
  -- entry names the session in its detail and keeps the person as its actor.
@@ -492,6 +505,16 @@ BEGIN
   ELSIF TG_TABLE_NAME = 'question' THEN ttl := r.text;
   ELSIF TG_TABLE_NAME = 'experiment' THEN ttl := coalesce(r.title, r.lab_group, r.goal, r.kind::text);
   ELSIF k = 'task' THEN SELECT coalesce(t.code || ' ', '') || t.title INTO ttl FROM task t WHERE t.id = tid;
+  ELSIF k = 'problem' THEN
+   -- A project reader sees why a hand-over waits only in the short form (visibleHandoffStall), so the entry leaves it out.
+   SELECT t.id, substr(r.target, length('problem:') + 1) || ' ' || CASE WHEN p.data->>'stallKind' = 'handoff' AND p.data->>'reason' <> ''
+     THEN replace(p.text, p.data->>'reason', 'the hand-over waits.') ELSE p.text END INTO tid, ttl
+   FROM problem p LEFT JOIN task t ON t.id = coalesce(p.data->>'taskId', CASE WHEN p.target_kind = 'task' THEN p.target_id END)
+     AND t.project_id IS NOT DISTINCT FROM r.project_id
+   WHERE p.seq = substr(r.target, length('problem:P-') + 1)::bigint;
+  ELSIF namespace = 'publishing-merge' THEN
+   SELECT t.id, coalesce(t.code || ' ', '') || t.title INTO tid, ttl FROM task t WHERE t.id = tid AND t.project_id IS NOT DISTINCT FROM r.project_id;
+   ttl := coalesce(nullif(concat_ws(' · ', ttl, r.payload->>'change'), ''), 'Merge');
   ELSE ttl := r.target || ' ' || r.field; END IF;
   INSERT INTO activity (kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
   VALUES (k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),

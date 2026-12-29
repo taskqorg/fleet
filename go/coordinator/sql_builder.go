@@ -1535,7 +1535,14 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 		for i, k := range r.Kinds {
 			ks[i] = string(k)
 		}
-		c = append(c, "kind = ANY("+arg(ks)+"::text[])")
+		if len(ks) == 1 { // an equality reads its newest rows from the end of (kind, seq); an array reads them all and sorts
+			c = append(c, "kind = "+arg(ks[0]))
+		} else {
+			c = append(c, "kind = ANY("+arg(ks)+"::text[])")
+		}
+	}
+	for _, k := range r.ExcludeKinds {
+		c = append(c, "kind <> "+arg(string(k)))
 	}
 	if len(r.ProjectIds) > 0 {
 		ids, none := projectSplit(r.ProjectIds)
