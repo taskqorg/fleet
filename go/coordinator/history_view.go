@@ -88,7 +88,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			}
 		}
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
-			var tool string
+			var claim, tool string
+			_ = json.Unmarshal(s.e.Detail["clientClaim"], &claim)
+			s.e.Actor = ptr(outsideSessionName(q, claim, deref(s.e.Actor)))
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
 				s.e.Title = "Outside agent · " + tool
 				var d string
@@ -163,6 +165,16 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		return out, err
 	}
 	return out, nil
+}
+
+// outsideSessionName: an outside session as the rows show it, by the program that it says it is, beside the person it
+// works for. The person alone would read as that person's own act.
+func outsideSessionName(q *Request, claim, email string) string {
+	program, _, _ := strings.Cut(claim, " ")
+	if p := q.peopleSnapshot().person(email); p != nil && p.Name != "" {
+		email = p.Name
+	}
+	return firstString(program, "outside agent") + " session, for " + email
 }
 
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {

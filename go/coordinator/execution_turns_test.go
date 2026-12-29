@@ -6768,7 +6768,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:paid','paid','tavily','{"intake":"all","tools":["web_search"],"access":{"projects":["specq"]}}')`)
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('spend-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','spend-client','fixture',$3)`, conn, testOwnerEmail, token)
-		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: conn}
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: conn, clientClaim: "invented-client 1.0"}
 		write := func(f func(q *Request) error) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, nil, f); err != nil {
@@ -6909,6 +6909,10 @@ func TestSQLRules(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+		}
+		// History names the session that called, not only the person it works for (FLT-140).
+		if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"invented-client session, for `) {
+			t.Errorf("the actor of an outside call in History: %s", jsonBytes(reply))
 		}
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
