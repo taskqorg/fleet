@@ -55,6 +55,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if err := historyObjects(q, r); err != nil {
 		return out, err
 	}
+	if err := historyActorAsked(q, r); err != nil {
+		return out, err
+	}
 	// The scope chip's name: the one object the request narrows to, read once on the first page.
 	object := before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil)
 	if object {
@@ -82,34 +85,42 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			return out, err
 		}
 	}
-	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), q.hubFleetOwn, groups)
-	donePage := historyStage(q, "page") // query and row scan
-	rows, err := q.tx.Query(q.ctx(), sql, args...)
-	if err != nil {
-		donePage(err)
-		return out, err
-	}
-	defer rows.Close()
+	// A host's release belongs to no project: the hub reads it under project fleet, for a person with full access. The wider
+	// row scope holds for this one query.
+	releases := q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
+	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), releases, groups)
 	type stored struct {
 		e     contract.HistoryEntry
 		group string
 	}
-	var all []stored
-	var scanErr error // the page stage ends once, with the first error of the scan
-	for scanErr == nil && rows.Next() {
-		var s stored
-		var detail []byte
-		if err := rows.Scan(&s.e.Seq, &s.e.At, &s.e.Kind, &s.e.Verb, &s.e.Outcome, &s.e.Section, &s.e.Subject, &s.e.Title, &s.e.Actor,
-			&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail); err != nil {
-			scanErr = err
-			break
+	readPage := func() ([]stored, error) {
+		rows, err := q.tx.Query(q.ctx(), sql, args...)
+		if err != nil {
+			return nil, err
 		}
-		if len(detail) > 0 {
-			if err := json.Unmarshal(detail, &s.e.Detail); err != nil {
-				scanErr = err
-				break
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s stored, err error) {
+			var detail []byte
+			if err = row.Scan(&s.e.Seq, &s.e.At, &s.e.Kind, &s.e.Verb, &s.e.Outcome, &s.e.Section, &s.e.Subject, &s.e.Title, &s.e.Actor,
+				&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail); err == nil && len(detail) > 0 {
+				err = json.Unmarshal(detail, &s.e.Detail)
 			}
-		}
+			return s, err
+		})
+	}
+	donePage := historyStage(q, "page") // query and row scan
+	var all []stored
+	var err error
+	if releases {
+		all, err = unscoped(q, readPage)
+	} else {
+		all, err = readPage()
+	}
+	donePage(err)
+	if err != nil {
+		return out, err
+	}
+	for i := range all {
+		s := &all[i]
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
 			var tool string
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
@@ -129,14 +140,6 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			}
 		}
 		s.e.FirstAt, s.e.N = s.e.At, 1
-		all = append(all, s)
-	}
-	if scanErr == nil {
-		scanErr = rows.Err()
-	}
-	donePage(scanErr)
-	if scanErr != nil {
-		return out, scanErr
 	}
 	if object && len(all) == 0 && out.ScopeTitle == nil {
 		return out, fail(400, "Nothing that you can read has this id. Give the code, such as T-FLT-42, or the exact id")
@@ -203,7 +206,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	doneFold()
 	for i := range out.Entries {
-		out.Entries[i].ActorId = out.Entries[i].Actor // the signature takes the actor's place below
+		out.Entries[i].ActorId = historyActorID(q, out.Entries[i].Actor) // the signature takes the actor's place below
 	}
 	if err := resolveHistoryActors(q, out.Entries); err != nil {
 		return out, err
@@ -217,10 +220,48 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	return out, nil
 }
 
+// historyActorID: the stored actor as a reader gets it and the actor filter takes it. A person is the name in their
+// signature, never the login; a shared login has no name.
+func historyActorID(q *Request, stored *string) *string {
+	actor := deref(stored)
+	if !strings.Contains(actor, "@") && q.peopleSnapshot().person(actor) == nil {
+		return stored
+	}
+	if name := whomOf(q, actor, ""); name != "" && name != "unnamed" {
+		return &name
+	}
+	return nil
+}
+
+// historyActorAsked puts the login in the place of a person's name (historyActorID). A name of two people is refused.
+func historyActorAsked(q *Request, r *contract.HistoryViewRequest) error {
+	name := deref(r.Actor)
+	if fleetActor(name) || strings.ContainsAny(name, "@:") || slices.Contains(localAgentHarnesses, name) {
+		return nil
+	}
+	var logins []string
+	for _, p := range q.peopleSnapshot().list() {
+		if !p.machine() && strings.EqualFold(whomOf(q, p.Email, ""), name) {
+			logins = append(logins, p.Email)
+		}
+	}
+	if len(logins) > 1 {
+		return fail(400, "More than one person has the name "+name)
+	}
+	if len(logins) == 1 {
+		r.Actor = &logins[0]
+	}
+	return nil
+}
+
 // historyObjects puts the id in the place of a code: a task, conversation, bot or experiment can be asked for by either.
+// An empty value asks for nothing.
 func historyObjects(q *Request, r *contract.HistoryViewRequest) error {
 	for kind, id := range map[string]**string{"T": &r.TaskId, "C": &r.SessionId, "B": &r.BotId, "E": &r.ExperimentId} {
 		code := strings.ToUpper(strings.TrimSpace(deref(*id)))
+		if code == "" {
+			*id = nil
+		}
 		if code == "" || codePattern.FindString(code) != code {
 			continue
 		}

@@ -3732,6 +3732,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('hub-own','problem:signal:hub-own','direct',NULL,'Harmless','{}'),('hub-fleet','problem:signal:hub-fleet','direct','fleet','Harmless','{}'),
 			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
 		lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,group_key) VALUES ('release','changed','info','system','host:hub-own','hub-own'),('settings','changed','info','system','host:hub-setting','hub-setting')`)
+		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,title) VALUES ('hub-talk','nobody@invented.test','Talk outside projects')`)
 		for _, c := range []struct {
 			reader  *Person
 			project string
@@ -3763,6 +3764,9 @@ func TestSQLRules(t *testing.T) {
 			if got, err := call("history_view", ""); err != nil || strings.Contains(got, "host:hub-own") != c.sees || strings.Contains(got, "host:hub-setting") {
 				t.Errorf("History of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
+			if out, err := e.app.dispatchHubTool(e.ctx, request, &auth, "history_view", jsonBytes(doc{"projectId": c.project, "sessionId": "hub-talk"})); err == nil || strings.Contains(err.Error(), "Talk") {
+				t.Errorf("History under %s for %s of a conversation without a project: %v %s", c.project, c.reader.Email, err, jsonBytes(out.result))
+			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
 				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
@@ -3777,6 +3781,7 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed')")
+		lifecycleSQL(t, e, "DELETE FROM session WHERE id='hub-talk'")
 		lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id IN ('fleet','invented-closed')")
 		lifecycleSQL(t, e, "DELETE FROM definition WHERE kind='project' AND id IN ('fleet','invented-closed')")
 		delete(people, limited) // later cases count the people of the project
@@ -8987,7 +8992,7 @@ func TestSQLRules(t *testing.T) {
 			caller.person = &Person{Email: reader, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}, {Kind: "project", ID: "desiign"}}}
 			lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, reader)
 			lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2),($1,'project','desiign')`, reader, project)
-			people := map[string]*Person{reader: caller.person}
+			people := map[string]*Person{reader: caller.person, "two-projects@namesake.test": {Email: "two-projects@namesake.test", Roles: []string{"operator"}}}
 			for _, p := range e.app.peopleSnapshot().list() {
 				people[p.Email] = p
 			}
@@ -9001,7 +9006,9 @@ func TestSQLRules(t *testing.T) {
 					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
 				lifecycleSQL(t, e, `UPDATE question SET holds_work=false, addressed_to=$2 WHERE id='hubrow-away-'||$1`, place, reader)
 				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state) VALUES ('hubrow-'||$1,nullif($1,'private'),'prod','h',1,'text/plain','heliotrope '||$1,'hubrow-'||$1,'stored')`, place)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) VALUES ('hubrow-call-'||$1,'tool_run','succeeded',nullif($1,'private'),$2,now(),now(),'{"agentConnectionId":"hubrow","tool":"task_get"}')`, place, testOwnerEmail)
 			}
+			owner := whomOf(&Request{app: e.app}, testOwnerEmail, "")
 			read := func(tool string, body doc) (string, error) {
 				out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, tool, jsonBytes(body))
 				return string(jsonBytes(out.result)), err
@@ -9036,11 +9043,29 @@ func TestSQLRules(t *testing.T) {
 				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"access"}}); err != nil || strings.Contains(got, "being set up") != (own == project) || strings.Contains(got, "person-group") {
 					t.Errorf("access changes of %s for a reader who is not the owner: %v %.2000s", own, err, got)
 				}
+				// A code of the other project is answered as one that does not exist.
+				var foreign string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM session WHERE id='hubrow-'||$1", other).Scan(&foreign); err != nil {
+					t.Fatal(err)
+				}
+				for _, asked := range []string{foreign, "C-ZZ-1"} {
+					if _, err := read("history_view", doc{"projectId": own, "sessionId": asked}); err == nil || !strings.Contains(err.Error(), "Nothing that you can read has the code "+asked+" here") {
+						t.Errorf("History under %s of %s: %v", own, asked, err)
+					}
+				}
+				// Another person's call names them as their signature does, never by their login, and the filter takes that name.
+				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"call"}, "actor": owner}); err != nil || !strings.Contains(got, `"subject":"execution:hubrow-call-`+own+`"`) || !strings.Contains(got, `"actorId":"`+owner+`"`) || strings.Contains(got, testOwnerEmail) {
+					t.Errorf("calls of %s in %s: %v %.2000s", owner, own, err, got)
+				}
+				if _, err := read("history_view", doc{"projectId": own, "actor": whomOf(&Request{app: e.app}, reader, "")}); err == nil || !strings.Contains(err.Error(), "More than one person") {
+					t.Errorf("a name of two people: %v", err)
+				}
 				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
 					t.Errorf("a page over the reply cap: %v", err)
 				}
 			}
 			delete(people, reader) // later cases count people, runs and results
+			delete(people, "two-projects@namesake.test")
 			e.app.publishPeople(people)
 			for _, table := range []string{"question", "artifact", "message"} {
 				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")

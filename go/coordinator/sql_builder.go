@@ -1576,7 +1576,7 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 		if none {
 			or = append(or, "project_id IS NULL")
 		}
-		if releases { // a host belongs to no project; the hub reads its releases under project fleet (hubReadsFleetOwn)
+		if releases { // a host belongs to no project; the hub reads its releases under project fleet
 			or = append(or, "project_id IS NULL AND kind = 'release'")
 		}
 		c = append(c, "("+strings.Join(or, " OR ")+")")
