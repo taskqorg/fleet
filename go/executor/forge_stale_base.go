@@ -112,9 +112,11 @@ func gitCommitTimestamp(dir, sha string) (int64, error) {
 }
 
 func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
-	if err := checkCleanTransportConfig(ctx); err != nil {
+	ctx, done, err := ctx.gitApart()
+	if err != nil {
 		return err
 	}
+	defer done()
 	fetch := func(c *exec.Cmd) error {
 		limitGit(c)
 		if _, err := boundedOutput(c, probeWait); err != nil {

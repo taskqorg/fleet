@@ -76,7 +76,7 @@ The outside agents' hub tool `history_view` takes the same filters and pages for
 
 A folded page consumes a contiguous prefix of matching rows. When full, it can absorb repeats of groups already shown until it reaches the next new group or the raw read boundary. The cursor is the last consumed sequence so intervening entries remain reachable. A group can appear again on a later page.
 
-**Live tail.** Each entry is a change of kind `activity`. A mounted history rereads its first page when one arrives. The first page is small, and entries are far fewer than execution changes.
+**Live tail.** Each entry is a change of kind `activity`. A mounted history rereads its first page when one arrives. The first page is small, and entries are far fewer than execution changes. The page keeps the rows of a first page that moved on, so a list left open has no gap; after a jump of more than a page it starts again from the newest entry. A folded row that reaches below the reread page (`firstSeq`) can stand beside its newer version until the list is read again.
 
 **The same list for every scope:**
 
