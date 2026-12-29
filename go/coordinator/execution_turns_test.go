@@ -4164,8 +4164,8 @@ func TestSQLRules(t *testing.T) {
 					if admitted {
 						err = releaseMergeAdmission(q, b, command)
 					} else {
-						err = errors.Join(audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}),
-							audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}))
+						err = errors.Join(audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}),
+							audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}))
 					}
 					if err != nil {
 						return err
