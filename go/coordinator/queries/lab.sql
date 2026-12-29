@@ -99,6 +99,12 @@ VALUES(sqlc.arg(id),sqlc.arg(project_id),sqlc.arg(kind),sqlc.arg(pipeline_id),sq
   sqlc.narg(primary_evaluator),sqlc.arg(budgets)::jsonb,sqlc.narg(goal),sqlc.narg(hypothesis),sqlc.narg(decision_rule),sqlc.narg(lab_group),sqlc.arg(requested_by),
   sqlc.arg(gate),sqlc.narg(title),sqlc.narg(requested_by_execution));
 
+-- name: LabFleetRuns :many
+-- The runs, of those given, of an experiment that Fleet itself created: they work for Fleet, and directed_by is only whose
+-- rights they have (executionSignature).
+SELECT e.id FROM execution e WHERE e.id = ANY(sqlc.arg(ids)::text[])
+  AND (SELECT a.actor FROM activity a WHERE a.experiment_id = e.experiment_id AND a.kind = 'lab' AND a.verb = 'created' ORDER BY a.seq LIMIT 1) = 'fleet';
+
 -- name: LabExperimentRecordSet :exec
 -- One record field of an experiment (an amendment; field is the column name).
 UPDATE experiment SET
