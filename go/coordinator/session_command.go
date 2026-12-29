@@ -278,6 +278,8 @@ func describeWhen(s contract.TriggerSettings) string {
 		return "every " + formatCommandDuration(ms(s.EveryMs))
 	case "daily":
 		return strings.TrimSpace("daily " + deref(s.DailyTime) + " " + deref(s.DailyZone))
+	case "at":
+		return "once " + deref(s.At)
 	}
 	return "manual"
 }
