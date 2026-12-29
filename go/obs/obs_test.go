@@ -271,7 +271,13 @@ func TestSpanWriter(t *testing.T) {
 		for i := range 400 {
 			add(t, w, fmt.Sprintf("host:%d", i), fmt.Sprintf("s%03d%s", i, pad))
 		}
-		until(t, "the file is under its bound", func() bool { info, err := os.Stat(path); return err == nil && info.Size() <= limit })
+		// The newest rows can still be in the write-ahead log, which the size of the file does not show. An eviction after
+		// the recovery would spare the group being sent and take newer rows.
+		until(t, "the store and its file are under the bound", func() bool {
+			used, _, err := w.store.Load().size()
+			info, statErr := os.Stat(path)
+			return err == nil && statErr == nil && max(used, info.Size()) <= limit
+		})
 		f.set(func() { f.down = false })
 		until(t, "the gap is stored", func() bool { return slices.Contains(f.stored(), "telemetry.gap") && empty(w)() })
 		got := f.stored()

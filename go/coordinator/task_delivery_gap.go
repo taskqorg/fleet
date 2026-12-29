@@ -60,6 +60,7 @@ type deliveredGap struct {
 	detail     string
 	kind       string
 	autoAccept bool
+	events     []watchedEvent
 }
 
 const (
@@ -255,11 +256,14 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: plan.detail,
+			gapDetail: plan.detail, events: plan.events,
 		}); err != nil {
 			return err
 		}
 		return recordDeliveredGap(q, t, plan)
+	}
+	if len(plan.events) > 0 && !autoAccept {
+		return errUnwatchedEvent
 	}
 	if t.State == db.TaskStateFailed || autoAccept {
 		if plan.kind == gapRequiredOriginal {
@@ -279,6 +283,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			if err != nil {
 				return err
 			}
+			if len(plan.events) > 0 && (missing || rejected) {
+				return errUnwatchedEvent
+			}
 			if !missing && !rejected {
 				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap"}
 				evidence, err := basis.record(q, deliveryActor)
@@ -286,7 +293,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 					return err
 				}
 				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor),
-					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail}),
+					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail, Events: plan.events}),
 				}); err != nil {
 					return err
 				}
