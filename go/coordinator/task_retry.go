@@ -156,7 +156,7 @@ func taskRetryDirector(q *Request, t db.Task) (*Person, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !mayWriteProject(person) || !mayAccessProjectID(person, deref(t.ProjectID)) {
+	if !mayWriteIn(person, deref(t.ProjectID)) {
 		return nil, fail(409, "The task's director has no current write access to the project")
 	}
 	return person, nil
@@ -166,7 +166,7 @@ func taskRetryDirector(q *Request, t db.Task) (*Person, error) {
 // coordinator sessions), each with current write access on the project.
 func taskRetryAuthority(q *Request, project string) error {
 	denied := fail(403, "Retry needs write access on the task project")
-	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, project) {
+	if !mayWriteIn(q.person, project) {
 		return denied
 	}
 	const refused = "Only the owner, the project's PM or duty bot, or an operator may retry a task"

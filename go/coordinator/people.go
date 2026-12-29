@@ -128,6 +128,12 @@ func mayAccessProjectID(p *Person, projectID string) bool {
 	return false
 }
 
+// mayWriteIn: the person may write in this project: they see it, and they are an operator, an architect or have full access.
+// A place that also serves work without a project asks mayWriteProject itself; here an empty project needs full access.
+func mayWriteIn(p *Person, projectID string) bool {
+	return mayWriteProject(p) && mayAccessProjectID(p, projectID)
+}
+
 func ownerEmail(q *Request) string {
 	for _, p := range q.peopleSnapshot().list() {
 		if p.Owner {
