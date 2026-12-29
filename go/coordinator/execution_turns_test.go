@@ -4315,13 +4315,13 @@ func TestSQLRules(t *testing.T) {
 				})
 				var sent int
 				var stays bool
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM command WHERE payload->>'action'='cancel_merge_request' AND payload->>'number'=$2::text),
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM command WHERE payload->'payload'->>'action'='cancel_merge_request' AND payload->'payload'->>'number'=$2::text),
 					disposition IS NULL FROM task_wake WHERE id='task:'||$1::text`, task, strconv.FormatInt(number, 10)).Scan(&sent, &stays); err != nil || sent != commands || stays != open {
 					t.Errorf("%s, %s: %d switch-off commands, wake open %t, %v, want %d, %t", trigger, name, sent, stays, err, commands, open)
 				}
 			}
 			ends := func(status string) {
-				lifecycleSQL(t, e, "UPDATE command SET status=$2::command_status WHERE payload->>'action'='cancel_merge_request' AND payload->>'number'=$1::text", strconv.FormatInt(number, 10), status)
+				lifecycleSQL(t, e, "UPDATE command SET status=$2::command_status WHERE payload->'payload'->>'action'='cancel_merge_request' AND payload->'payload'->>'number'=$1::text", strconv.FormatInt(number, 10), status)
 			}
 			merge := func(source string) {
 				receipt("request_merge", source)
