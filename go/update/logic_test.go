@@ -85,7 +85,7 @@ func TestUpdater(t *testing.T) {
 			}
 		})
 	}
-	t.Run("pending update names the launch", func(t *testing.T) {
+	t.Run("drain: pending names the launch, a starting poller is probed", func(t *testing.T) {
 		f := newFixture(t)
 		f.release(old, 0)
 		f.release(next, 0)
@@ -102,7 +102,20 @@ func TestUpdater(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.p.drainHome, f.p.selfExec = home, true
-		for _, detail := range []string{"", "launch execution (worker unconfirmed)\n"} {
+		// The poller's restart socket after an in-place replacement: the file is there and nobody listens yet.
+		starting, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "executor.sock"), Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		starting.SetUnlinkOnClose(false)
+		starting.Close()
+		now := time.Unix(1796057900, 0)
+		f.u.now = func() time.Time { now = now.Add(time.Second); return now } // the wait for the replacement ends before its first check
+		for _, detail := range []string{"", "launch execution (worker unconfirmed)\n", "ready"} {
+			answer := "draining\ntimeout\n" + detail
+			if detail == "ready" {
+				answer = "draining\nready\n"
+			}
 			ln, err := net.Listen("unix", filepath.Join(dir, "activate.sock"))
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +124,7 @@ func TestUpdater(t *testing.T) {
 			go func() {
 				conn, err := ln.Accept()
 				if err == nil {
-					_, err = conn.Write([]byte("draining\ntimeout\n" + detail))
+					_, err = conn.Write([]byte(answer))
 					conn.Close()
 				}
 				done <- err
@@ -121,6 +134,12 @@ func TestUpdater(t *testing.T) {
 			ln.Close()
 			if err := <-done; err != nil {
 				t.Fatal(err)
+			}
+			if detail == "ready" {
+				if r == nil || r.State != "ok" || f.current() != next || f.restarts != before {
+					t.Fatalf("a replaced poller that is still starting: %+v, current %s, restarts %d, want ok without a restart", r, f.current(), f.restarts-before)
+				}
+				continue
 			}
 			want := "executor work is draining"
 			if detail != "" {
