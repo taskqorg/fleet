@@ -102,7 +102,7 @@ var Operations = map[string]Operation{}
 // DbExplainAcceptsView identifies the operations db_explain can run in its read transaction.
 func DbExplainAcceptsView(name string) bool {
 	o := Operations[name]
-	return o.Read && !o.Long && (o.View || name == "questions_list" || name == "nav_counts")
+	return o.Read && !o.Long && (o.View || slices.Contains([]string{"questions_list", "nav_counts", "analytics_series", "access_grants"}, name))
 }
 
 // DbExplainViewHelp is shared by MCP discovery and the handler's invalid-view refusal.
