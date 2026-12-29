@@ -282,7 +282,7 @@ LEFT JOIN LATERAL (
   FROM session WHERE id = d.id LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT task_id FROM execution WHERE id = coalesce(s.created_by_execution_id, s.parent_execution_id)
+  SELECT task_id FROM execution WHERE id = CASE WHEN s.created_by_execution_id IS NOT NULL THEN s.created_by_execution_id ELSE s.parent_execution_id END
     AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
   LIMIT 1
 ) parent ON true
@@ -297,8 +297,9 @@ LEFT JOIN LATERAL (
   ORDER BY e.seq DESC LIMIT 1
 ) latest_task ON s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
 LEFT JOIN LATERAL (
-  SELECT id, accepted_at, state FROM task WHERE id = coalesce(s.task_id,
-    CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, latest_task.task_id, parent.task_id)
+  SELECT id, accepted_at, state FROM task WHERE id = CASE WHEN s.task_id IS NOT NULL THEN s.task_id
+    WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6)
+    WHEN latest_task.task_id IS NOT NULL THEN latest_task.task_id ELSE parent.task_id END
   LIMIT 1
 ) t ON true
 ORDER BY d.id COLLATE "C"
@@ -329,7 +330,8 @@ type InventorySessionsRow struct {
 
 // The state of each session a host's inventory names (host_inventory.go, docs/designs/fleet-host-cleanup.md#11-inventory-reconcile),
 // in one query over the batch: whether it is known and live, its kind, and what keeps it from being settled.
-// Resolve the named records before joining full tables under row-level security.
+// Resolve the named records before joining full tables under row-level security. Their ids are CASE: PostgreSQL gives
+// coalesce() to no index there, and read every execution for each reviewer's session.
 func (q *Queries) InventorySessions(ctx context.Context, ids []string) ([]InventorySessionsRow, error) {
 	rows, err := q.db.Query(ctx, inventorySessions, ids)
 	if err != nil {
