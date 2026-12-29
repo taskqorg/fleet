@@ -10450,6 +10450,75 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: saved %q, Problem %q (%v)", c.what, saved, problem, err)
 			}
 		}
+		// The end of a Cloudflare token: Fleet extends those of its own store, once, and warns of every other one.
+		account, private := strings.Repeat("a", 32), t.TempDir()
+		browser := filepath.Join(private, "project-browser")
+		if err := errors.Join(os.Mkdir(browser, 0o700), os.WriteFile(filepath.Join(private, "api"), []byte("invented-api-key"), 0o600),
+			os.WriteFile(filepath.Join(browser, "site-agents.json"), []byte(`{"clientId":"invented-own","clientSecret":"invented-secret"}`), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		ends, refused, verify, calls := map[string]int{}, "", "", []string{}
+		cloudflare := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path, isToken := strings.CutPrefix(r.URL.Path, "/accounts/"+account+"/access/service_tokens")
+			token := func(name string) string {
+				return fmt.Sprintf(`{"id":%q,"name":%q,"client_id":"invented-%s","duration":"8760h","expires_at":%q}`, name, name, name, time.Now().AddDate(0, 0, ends[name]).UTC().Format(time.RFC3339))
+			}
+			name, isRefresh := strings.CutSuffix(strings.TrimPrefix(path, "/"), "/refresh")
+			result := ""
+			switch {
+			case !isToken && r.URL.Path != "/user/tokens/verify", isRefresh && refused == name:
+				w.WriteHeader(403)
+			case !isToken:
+				result = `{"status":"active"` + verify + `}`
+			case isRefresh && r.Method == "POST":
+				calls, ends[name] = append(calls, name), 365
+				result = token(name)
+			default:
+				all := []string{}
+				for name := range ends {
+					all = append(all, token(name))
+				}
+				result = "[" + strings.Join(all, ",") + "]"
+			}
+			fmt.Fprintf(w, `{"success":%t,"result":%s}`, result != "", firstString(result, "null"))
+		}))
+		defer cloudflare.Close()
+		before := os.Getenv("FLEET_SECRET_DIR")
+		for name, value := range map[string]string{"FLEET_SECRET_DIR": private, "FLEET_CLOUDFLARE_API_BASE": cloudflare.URL,
+			"FLEET_CLOUDFLARE_ACCESS_ACCOUNT_ID": account, "FLEET_CLOUDFLARE_ACCESS_API_TOKEN_FILE": filepath.Join(private, "api")} {
+			t.Setenv(name, value)
+		}
+		for _, c := range []struct {
+			what            string
+			ends            map[string]int
+			refused, verify string
+			extended        string
+			problems        []string
+		}{
+			{"far ends", map[string]int{"own": 60, "other": 60, "past": -60}, "", "", "[]", nil},
+			{"near ends", map[string]int{"own": 20, fleetMachinesToken: 20, "other": 20, "fleet-machine-invented": 20}, "", "", "[fleet-machines own]", []string{"token other ends on " + inDays(20) + ". Fleet has not extended it",
+				"token fleet-machine-invented ends on " + inDays(20) + ". It belongs to a machine grant"}},
+			{"a refusal and an ended token", map[string]int{"own": 20, fleetMachinesToken: -1}, "own", `,"expires_on":"` + inDays(20) + `T00:00:00Z"`, "[]",
+				[]string{"Fleet uses it and could not extend it: Cloudflare refused service token refresh", "token fleet-machines ends on " + inDays(-1), "own Cloudflare API token ends on " + inDays(20)}},
+			{"all renewed", map[string]int{"own": 365}, "", `,"expires_on":"` + inDays(90) + `T00:00:00Z"`, "[]", nil},
+		} {
+			ends, refused, verify, calls = c.ends, c.refused, c.verify, []string{}
+			for range 2 { // the second pass finds the new end and extends nothing again
+				if err := cloudflareTokenEnds(e.ctx, e.app); err != nil {
+					t.Errorf("%s: %v", c.what, err)
+				}
+			}
+			slices.Sort(calls)
+			var found string
+			var open int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*), coalesce(string_agg(text,' '),'') FROM problem WHERE cause LIKE 'problem:cloudflare-token-end:%' AND closed_at IS NULL").Scan(&open, &found); err != nil ||
+				open != len(c.problems) || fmt.Sprint(calls) != c.extended || slices.ContainsFunc(c.problems, func(want string) bool { return !strings.Contains(found, want) }) {
+				t.Errorf("%s: extended %v, %d Problems %q (%v)", c.what, calls, open, found, err)
+			}
+		}
+		t.Setenv("FLEET_CLOUDFLARE_ACCESS_ACCOUNT_ID", "")
+		t.Setenv("FLEET_CLOUDFLARE_ACCESS_API_TOKEN_FILE", "")
+		t.Setenv("FLEET_SECRET_DIR", before)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")
 		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id IN ('connection:used','connection:left')")

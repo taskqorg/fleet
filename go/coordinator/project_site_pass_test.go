@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -438,6 +439,27 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 			t.Fatal(err)
 		}
 	}
+	install(key)
+	// A grant that ends soon is a finding 30 days before, also while no host has checked the site.
+	headerGrant, siteCause := filepath.Join(root, "project-browser", project+".header.grant.json"), "problem:agent-site-access:"+project+":header"
+	var dated doc
+	if raw, err := os.ReadFile(headerGrant); err != nil || json.Unmarshal(raw, &dated) != nil {
+		t.Fatalf("the grant file: %v", err)
+	}
+	for _, days := range []int{60, 20} {
+		end, found, want := time.Now().AddDate(0, 0, days), "", ""
+		dated["expiresAt"] = end.UnixMilli()
+		if days < 30 {
+			want = "Agent Site Access for " + site.URL + " ends on " + end.UTC().Format(time.DateOnly) + ". The owner renews"
+		}
+		if err := errors.Join(os.WriteFile(headerGrant, jsonBytes(dated), 0o600), e.app.reconcileProjectSiteProblems(e.ctx)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(string_agg(text,' '),'') FROM problem WHERE cause=$1 AND closed_at IS NULL", siteCause).Scan(&found); err != nil || !strings.Contains(found, want) || (want == "") != (found == "") {
+			t.Errorf("a grant that ends in %d days: %q (%v), want %q", days, found, err, want)
+		}
+	}
+	lifecycleSQL(t, e, "DELETE FROM problem WHERE cause=$1", siteCause)
 	install(key)
 	ask := func(id string, more doc) (int, contract.BrowserAccessReply, string) {
 		t.Helper()

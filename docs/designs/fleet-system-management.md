@@ -357,6 +357,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `key:<fingerprint>:problem` | direct: an active key records a provider problem | at once. Clears on a newer healthy call, re-enable, disable or retirement | built |
 | `problem:connection:<name>:service` | confirmed service failure | closes on the next success. The holder reads it, with the operator taking over while the holder bot is paused. | built |
 | `problem:connection:<name>:key-end:<day>` | direct: [reconcile](fleet-connections.md#2-keys) | an active key ends within 30 days; closes when that key is retired or draining. Duty asks the owner for a new key. | built |
+| `problem:cloudflare-token-end:<token id>`, `problem:cloudflare-token-end:api` | direct: [reconcile](fleet-connections.md#2-keys) | a Cloudflare service token that Fleet did not extend, or Fleet's own API token, ends soon; closes with a later end or when the token is gone. The text names who renews it. | built |
 | `problem:coverage:<host>:<harness>` | [login coverage](../work-allocation.md#requirements) | opens after ten minutes, clears after two clean checks. Duty offers sign-in or leaving the coverage empty until reset. | built |
 | `key:<fingerprint>:disabled` | direct: a provider refused a pooled key | at once | built |
 | `pins:<kind>:<pull request number>`, `pins:cli:revert:<harness>@<version>` | pins pass | a pin proposal waits (failed, not checked, or its trials cannot start), or is reverted | built |
