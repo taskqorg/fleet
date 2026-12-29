@@ -9,9 +9,9 @@ Group=fleet-render
 StateDirectory=fleet-design-capture
 StateDirectoryMode=0700
 UMask=0077
-# The release-pinned Node (config/tool-pins.json, linux-amd64 node) from the release tool store, not the system /usr/bin/node.
+# The release-pinned Node (config/tool-pins.json, linux-amd64 node) from the renderer's own tools, not the system /usr/bin/node.
 # deploy/refresh-tool-pins.mjs moves this line with the pin.
-Environment=FLEET_DESIGN_NODE=/opt/fleet-agent/releases/tools/node/518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778/node-v26.13.1-linux-x64/bin/node
+Environment=FLEET_DESIGN_NODE=/opt/fleet-design-host/tools/node/518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778/node-v26.13.1-linux-x64/bin/node
 Environment=PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8
 ExecStart=/usr/bin/python3 -I /opt/fleet-design-verifier/current/deploy/design-verifier/host-capture.py
 Restart=no

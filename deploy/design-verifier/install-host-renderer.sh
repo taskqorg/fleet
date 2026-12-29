@@ -2,9 +2,9 @@
 # Host renderer prerequisites, run as root from a verified release before install.sh. Idempotent: a second run
 # with the same release changes nothing.
 #   1. The static service user fleet-render (system user, own group, no home, no login shell).
-#   2. The release-pinned Node, the path the unit runs, must already be in the release tool store
-#      (/opt/fleet-agent/releases/tools, filled by the Fleet agent release); this script checks it.
-#      Chromium and Playwright come from the same store; the renderer checks them before every job.
+#   2. The renderer's own copy of the release-pinned Node, Chromium and Playwright in /opt/fleet-design-host/tools, taken
+#      from the agent's tool store (/opt/fleet-agent/releases/tools). The agent updater removes an old tool there; the copy
+#      stays. A new copy leaves only itself and the one the installed release uses. The renderer checks every byte before a job.
 #   3. The font packages of host-fonts.json at their exact versions; this script checks them.
 #   4. The renderer's own bwrap: a root:fleet-render 0750 copy of /usr/bin/bwrap at /opt/fleet-design-host/bin/bwrap and the
 #      AppArmor profile /etc/apparmor.d/fleet-design-bwrap attached to that path only (tight.md D4, owner option A
@@ -31,9 +31,28 @@ if ! id fleet-render >/dev/null 2>&1; then
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fleet-render
 fi
 
-# 2. Pinned Node.
+# 2. Own copy of the pinned tools, then the pinned Node.
+[ "$base" = /opt/fleet-design-host ] || { echo "The unit, the renderer and the AppArmor profile name /opt/fleet-design-host only, not $base" >&2; exit 1; }
+pinned() { /usr/bin/python3 -I -c 'import json, sys
+for pin in json.load(open(sys.argv[1]))["pins"].items(): print(*pin)' "$1"; }
+pins=$(pinned "$dv/host-payload.json")
+current=/opt/fleet-design-verifier/current/deploy/design-verifier/host-payload.json
+used=
+[ ! -e "$current" ] || used=$(pinned "$current")
+printf '%s\n' "$pins" | while read -r tool digest; do
+  dir=$base/tools/$tool
+  [ ! -d "$dir/$digest" ] || continue
+  install -d -m 0755 -o root -g root "$base" "$base/tools" "$dir"
+  rm -rf "$dir/.new"
+  cp -a "/opt/fleet-agent/releases/tools/$tool/$digest" "$dir/.new"
+  mv "$dir/.new" "$dir/$digest"
+  for old in "$dir"/*; do
+    case "$digest $used" in *"${old##*/}"*) ;; *) rm -rf "$old" ;; esac
+  done
+  echo "Copied $tool $digest"
+done
 node=$(sed -n 's/^Environment=FLEET_DESIGN_NODE=//p' "$dv/fleet-design-host-capture.service")
-[ -x "$node" ] || { echo "The pinned Node $node is absent: install the Fleet agent release tools first" >&2; exit 1; }
+[ -x "$node" ] || { echo "The pinned Node $node is absent" >&2; exit 1; }
 want=$("$node" -p 'require(process.argv[1]).targets["linux-amd64"].node.version' "$release/config/tool-pins.json")
 [ "$(runuser -u fleet-render -- "$node" --version)" = "v$want" ] || { echo "$node is not Node $want" >&2; exit 1; }
 
@@ -47,7 +66,6 @@ done
 
 # 4. Own bwrap and its AppArmor profile. The copy is root:fleet-render 0750: the profile attaches to the path, so no
 # other user may run it to get a user namespace with capabilities.
-[ "$base" = /opt/fleet-design-host ] || { echo "The AppArmor profile attaches to /opt/fleet-design-host/bin/bwrap only, not $base/bin/bwrap" >&2; exit 1; }
 install -d -m 0755 -o root -g root "$base" "$base/bin"
 if ! cmp -s /usr/bin/bwrap "$base/bin/bwrap" || [ "$(stat -c '%U:%G:%a' "$base/bin/bwrap")" != root:fleet-render:750 ]; then
   install -m 0750 -o root -g fleet-render /usr/bin/bwrap "$base/bin/bwrap.new"

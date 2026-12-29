@@ -9,7 +9,8 @@ export { fontInventory } from './worker/fonts.mjs';
 // Chromium, Playwright and Node come from the release pins; the browser keeps its own sandbox.
 // The system /usr/bin/node stays for Fleet code mode; the renderer never runs it.
 export const hostPaths = {
-  tools: '/opt/fleet-agent/releases/tools',
+  // The renderer's own copy of the pinned tools (install-host-renderer.sh), so an update of the agent's tools takes none away.
+  tools: '/opt/fleet-design-host/tools',
   toolchain: '/opt/fleet-design-host',
   // The renderer's own copy of /usr/bin/bwrap: the AppArmor profile fleet-design-bwrap attaches to this path only, so
   // Chromium's sandbox works inside it while Ubuntu's user namespace restriction stays for every other process (tight.md D4).
@@ -20,7 +21,7 @@ const inside = '/opt/fleet-design-runtime';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const hex = (value, length) => typeof value === 'string' && new RegExp(`^[a-f0-9]{${length}}$`).test(value);
 
-// The pinned Node install directory in the release tool store: <tools>/node/<pinned sha256>/<top directory of the entry>.
+// The pinned Node install directory in the tool store: <tools>/node/<pinned sha256>/<top directory of the entry>.
 // Undefined when the pin has no usable sha256 or entry (the pin check then refuses).
 export function pinnedNodeDir(toolPins, tools = hostPaths.tools) {
   const n = toolPins?.targets?.['linux-amd64']?.node;
@@ -123,7 +124,7 @@ export function checkFonts(pins, { inventory, version }) {
   if (actual !== pins.inventorySha256) throw mismatch('font file inventory sha256', pins.inventorySha256, actual);
 }
 
-// Refuse unless Chromium, Node and Playwright are exactly the release pins. `tools` is the release tool store
+// Refuse unless Chromium, Node and Playwright are exactly the release pins. `tools` is the tool store
 // (<tools>/<tool>/<pinned sha>/…); the directory name is the pin, so a different download cannot sit under it.
 export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, playwrightVersion, exists, real }) {
   const t = toolPins?.targets?.['linux-amd64'];

@@ -138,9 +138,9 @@ for (const [target, p] of Object.entries(platform)) {
 }
 
 await writeFile(path, JSON.stringify(pins, null, 2) + '\n');
-// The design capture unit runs the pinned linux-amd64 Node from the release tool store; its FLEET_DESIGN_NODE follows the pin.
+// The design capture unit runs the pinned linux-amd64 Node from the renderer's own tools; its FLEET_DESIGN_NODE follows the pin.
 const unitPath = new URL('design-verifier/fleet-design-host-capture.service', import.meta.url);
 const n = pins.targets['linux-amd64'].node;
 const unit = await readFile(unitPath, 'utf8');
-const next = unit.replace(/^Environment=FLEET_DESIGN_NODE=\S+$/m, `Environment=FLEET_DESIGN_NODE=/opt/fleet-agent/releases/tools/node/${n.sha256}/${n.entry}`);
+const next = unit.replace(/^Environment=FLEET_DESIGN_NODE=\S+$/m, `Environment=FLEET_DESIGN_NODE=/opt/fleet-design-host/tools/node/${n.sha256}/${n.entry}`);
 if (next !== unit) await writeFile(unitPath, next);

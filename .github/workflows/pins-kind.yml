@@ -23,6 +23,8 @@ env:
   BRANCH: automation/${{ inputs.kind }}-pins
   KIND: ${{ inputs.kind }}
   PINS: config/${{ inputs.kind == 'cli' && 'harness' || 'tool' }}-pins.json
+  # What a proposal commits: a new Node also moves the line of the design capture unit that names its folder.
+  FILES: ${{ inputs.kind == 'cli' && 'config/harness-pins.json' || 'config/tool-pins.json deploy/design-verifier/fleet-design-host-capture.service' }}
   REFRESH: deploy/refresh-${{ inputs.kind == 'cli' && 'harness' || 'tool' }}-pins.mjs
   TITLE: Update managed ${{ inputs.kind == 'cli' && 'agent CLI' || 'host tool' }} pins
 jobs:
@@ -65,7 +67,7 @@ jobs:
           if [ -n "$pr" ] && [ -n "$remote" ]; then
             git fetch origin "$remote"
             # The dispatched ci runs the head's own ci.yml, so a head whose ci.yml lags main is rebuilt too.
-            git diff --quiet "$remote" -- "$PINS" && git diff --quiet "$remote" origin/main -- .github/workflows/ci.yml && git merge-base --is-ancestor "$remote^" origin/main && same=true
+            git diff --quiet "$remote" -- $FILES && git diff --quiet "$remote" origin/main -- .github/workflows/ci.yml && git merge-base --is-ancestor "$remote^" origin/main && same=true
           fi
           if [ "$same" = true ]; then
             sha=$remote
@@ -76,7 +78,7 @@ jobs:
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git switch -c "$BRANCH"
-            git add "$PINS"
+            git add $FILES
             git commit -m "chore(deploy): update managed $KIND pins"
             git push --force-with-lease="refs/heads/$BRANCH:$remote" origin "$BRANCH"
             sha=$(git rev-parse HEAD)
