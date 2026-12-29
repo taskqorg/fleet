@@ -790,6 +790,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		if err := errors.Join(syncReadinessProblems(q, nowMs()), syncReadinessProblems(q, nowMs())); err != nil { // the second knows each since
 			t.Fatal(err)
 		}
+		owner := &Person{Email: testOwnerEmail, Owner: true}
 		member := &Person{Email: "member@example.test", Grants: []personGrant{{Kind: "project", ID: bare}}}
 		for _, c := range []struct {
 			name, change string
@@ -797,11 +798,11 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			passAge      time.Duration
 			stored       bool
 		}{
-			{"the same words", `SELECT 1`, nil, 0, false},
-			{"a project without a stored answer", `UPDATE system_setting SET value=value #- ARRAY['','missing'] WHERE key='project_readiness_since:` + bare + `'`, nil, 0, false},
-			{"another stored answer", `UPDATE system_setting SET value=jsonb_set(value, ARRAY['','missing'], '[]') WHERE key LIKE 'project_readiness_since:%'`, nil, 0, true},
+			{"the same words", `SELECT 1`, owner, 0, false},
+			{"a project without a stored answer", `UPDATE system_setting SET value=value #- ARRAY['','missing'] WHERE key='project_readiness_since:` + bare + `'`, owner, 0, false},
+			{"another stored answer", `UPDATE system_setting SET value=jsonb_set(value, ARRAY['','missing'], '[]') WHERE key LIKE 'project_readiness_since:%'`, owner, 0, true},
 			{"a member of one project", `SELECT 1`, member, 0, false},
-			{"a pass that stopped", `SELECT 1`, nil, 6 * time.Minute, false},
+			{"a pass that stopped", `SELECT 1`, owner, 6 * time.Minute, false},
 		} {
 			if _, err := q.tx.Exec(q.ctx(), c.change); err != nil {
 				t.Fatal(err)
