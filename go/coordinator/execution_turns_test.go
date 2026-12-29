@@ -7911,6 +7911,23 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload) VALUES ('connection:youtrack','youtrack','youtrack',$1,$2) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`,
 			testOwnerEmail, jsonBytes(doc{"access": doc{"projects": []string{"*"}}, "intake": "all", "tools": tools}))
+		// The worker of coding-task asks for GitLab by provider. Risk: a project without it refuses every run, so no comparison starts.
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), []string{GLOBAL}, func(q *Request) error {
+			run, err := startRun(q, pipelineStartOptions{File: "coding-task.json", ProjectID: ptr(project)})
+			if err != nil {
+				return err
+			}
+			if err := run.selectStep(q, 0); err != nil {
+				return err
+			}
+			if entry := run.entry(0); run.State != "running" || entry.ExecutionRef == nil {
+				t.Errorf("a coding run in a project without GitLab: %s, %+v", run.State, entry.Problem)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
 		sent, searched, moved, key := []string{}, "", false, "BBB"
 		open, download := youtrackOpen, youtrackDownload
 		defer func() { youtrackOpen, youtrackDownload = open, download }()
