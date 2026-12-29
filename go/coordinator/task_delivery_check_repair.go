@@ -501,7 +501,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 }
 
 // deliveryPictureTarget: the site target whose picture is all that a check lacks, "" when its report names another gap too,
-// the project allows no capture, or the run was already a check of its own.
+// the project or the director's rights allow no capture, or the run was already a check of its own.
 func deliveryPictureTarget(q *Request, t db.Task, gap *agentExecution) (string, error) {
 	named, summary := false, strings.ToLower(deref(gap.Report.Summary))
 	for _, line := range strings.Split(summary, "\n") {
@@ -518,7 +518,8 @@ func deliveryPictureTarget(q *Request, t db.Task, gap *agentExecution) (string, 
 		return "", nil
 	}
 	s, err := sessionMaybe(q, gap.SessionID)
-	if err != nil || s == nil || deliveryCheckOf(s.rest) != nil {
+	if err != nil || s == nil || deliveryCheckOf(s.rest) != nil ||
+		!fleetCaptureSession(t.ID, "read", false, q.peopleSnapshot().person(firstString(deref(t.DirectedBy), s.DirectedBy))) {
 		return "", err
 	}
 	return policy.Target, nil

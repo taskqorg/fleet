@@ -2028,7 +2028,8 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	return result, err
 }
 
-// visualReportingContinuation selects a later successful turn of the publisher's conversation.
+// visualReportingContinuation selects a later successful turn of the publisher's conversation, or the publisher itself
+// when the live check passed in a conversation of its own.
 // A failed publisher can supply originals only for a verified, independently reviewed installation.
 // That turn supplies the result; the originals of the publisher and of the turns between stay part of it.
 func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, publisher db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, bool, error) {
@@ -2037,7 +2038,16 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 	if err != nil {
 		return none, false, err
 	}
-	if publisher.SessionID != nil && deref(latest.SessionID) != *publisher.SessionID &&
+	key, _ := installedCheckKeys(t, pr)
+	ownCheck := false // the latest result is a check in a conversation of its own; the query below decides whether it counts
+	if latest.SessionID != nil && *latest.SessionID != deref(publisher.SessionID) {
+		s, err := sessionMaybe(q, *latest.SessionID)
+		if err != nil {
+			return none, false, err
+		}
+		ownCheck = s != nil && deliveryCheckOf(s.rest) != nil
+	}
+	if !ownCheck && publisher.SessionID != nil && deref(latest.SessionID) != *publisher.SessionID &&
 		publisher.State == db.ExecutionStateSucceeded && publisher.Observation == db.ObservationConfirmed && taskDeliveryInstalled(pr) {
 		landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
 		if err != nil {
@@ -2058,7 +2068,7 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 	}
 	if latest.ID == publisher.ID || latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) ||
 		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
-		publisher.SessionID == nil || deref(latest.SessionID) != *publisher.SessionID {
+		publisher.SessionID == nil || !ownCheck && deref(latest.SessionID) != *publisher.SessionID {
 		return none, false, nil
 	}
 	failedPublisher := publisher.State == db.ExecutionStateFailed
@@ -2080,16 +2090,23 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 	}
 	same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
 		PublisherID: publisher.ID, LatestID: latest.ID, PublishedAt: published.PublishedAt,
-		Repo: pr.Repo, Host: "github.com", Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		Repo: pr.Repo, Host: "github.com", Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA, VerificationKey: key,
 	})
 	if err != nil || !same.Continued {
 		return none, false, err
 	}
-	result, err := acceptanceExecutionResult(q, t, latest, true, pr.HeadSHA)
+	var result taskAcceptanceResult
+	other := publisher.ID
+	if ownCheck { // it implements nothing: the publisher stays the result, and the passed check is its report
+		result, err = acceptanceExecutionArtifacts(q, t, publisher, pr.HeadSHA)
+		other = latest.ID
+	} else {
+		result, err = acceptanceExecutionResult(q, t, latest, true, pr.HeadSHA)
+	}
 	if err != nil {
 		return none, false, err
 	}
-	for _, id := range append(same.InterveningIds, publisher.ID) {
+	for _, id := range append(same.InterveningIds, other) {
 		originals, err := installedContinuationOriginals(q, t, id)
 		if err != nil {
 			return none, false, err

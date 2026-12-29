@@ -7018,6 +7018,54 @@ func TestSQLRules(t *testing.T) {
 						t.Fatalf("a reopened PR blocked the replacement: %+v", offer)
 					}
 				}
+				if c.name == "live check not run" {
+					// The result needs a report and its publisher wrote none. The first check lacked a picture; the second passed in a
+					// conversation of its own (T-FLT-1726). It is the report then, and the publisher stays the result.
+					own, gap, seen, wrote := newID(), newID(), newID(), newID()
+					report := func(outcome, extra string) string {
+						return `{"report":{"outcome":"` + outcome + `","summary":"Read back.","liveCheck":"` + key + `"` + extra + `}}`
+					}
+					const lacks = `,"liveCheckGap":"unavailable_evidence"`
+					lifecycleSQL(t, e, `UPDATE task SET result_destination='merged pull request in taskqorg/fleet',
+						completion_requirements=completion_requirements||'{"requiredCapabilities":["browser"]}' WHERE id=$1`, task)
+					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,$3,$4,$5::text::jsonb)", own, task, project, director,
+						string(jsonBytes(doc{"access": "read", "branch": false, "deliveryCheck": doc{"key": key, "source": sid, "reads": []string{}}})))
+					addTurn(gap, "succeeded", doc{}, 12)
+					addTurn(seen, "succeeded", doc{}, 9)
+					lifecycleSQL(t, e, "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", gap, report("failed", lacks))
+					lifecycleSQL(t, e, "UPDATE execution SET session_id=$2,data=$3::text::jsonb WHERE id=$1", seen, own, report("succeeded", ""))
+					lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+						VALUES($1,$2,$3,$4,now()+interval '1 hour',1),($1,$2,$3,$5,now()+interval '1 hour',2)`, key, task, project, gap, seen)
+					for _, r := range []struct{ name, change, id, value, want string }{
+						{"passed", "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", seen, report("succeeded", ""), publisher},
+						{"passed after an earlier report of the builder", "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", later, `{"report":{"outcome":"succeeded","summary":"Ready."}}`, publisher},
+						{"passed before a later report of the builder", `WITH claimed AS (UPDATE question SET data=jsonb_set(data,'{designBuildExecution}',to_jsonb($2::text)) WHERE task_id=$1 AND data ? 'designBuildExecution')
+							INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+							SELECT $2,'agent_run','succeeded','confirmed',id,'` + sid + `',project_id,directed_by,now()-interval '2 minutes',now()-interval '1 minute',
+								'{"report":{"outcome":"succeeded","summary":"Ready."}}' FROM task WHERE id=$1`, task, wrote, wrote},
+						{"did not pass", "UPDATE execution SET data=$2::text::jsonb WHERE id=$1", seen, report("failed", lacks), ""},
+						{"passed for another delivery", "UPDATE session SET payload=jsonb_set(payload,'{deliveryCheck,key}',to_jsonb($2::text)) WHERE id=$1", own, "another key", ""},
+						{"was not admitted", "DELETE FROM task_delivery_verification WHERE execution_id=$1 AND verification_key=$2", seen, key, ""},
+					} {
+						undo := errors.New("undo")
+						if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+							if err := exec(q, r.change, r.id, r.value); err != nil {
+								return err
+							}
+							got, err := guardedAcceptanceResult(q, task, false, false, true)
+							var refused *HTTPError
+							if got.id != r.want || r.want != "" && err != nil || r.want == "" && (!errors.As(err, &refused) || refused.Code != 409) {
+								return fmt.Errorf("the result is %q, want %q (%w)", got.id, r.want, err)
+							}
+							return undo
+						}); !errors.Is(err, undo) {
+							t.Errorf("the second check %s: %v", r.name, err)
+						}
+					}
+					if offer = request(); offer.HumanOnly || offer.ExecutionID != publisher {
+						t.Fatalf("the passed check left the task without its result: %+v", offer)
+					}
+				}
 				call(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultID}, 200)
 			})
 		}
@@ -9829,22 +9877,27 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	turn(quiet, "succeeded")
 	// A check that lacks only a picture of the site is finished at once by a read-only run that names the site target. Later
 	// work never continues in that run's conversation. Any other gap, also beside the picture, keeps the ordinary retry.
+	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ('limited@trial.test','Limited','{operator}') ON CONFLICT DO NOTHING`)
+	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ('limited@trial.test','project',$1)`, project)
 	const picture = "Pin and Unpin work on v1. The screenshot answered capture-denied.\nMissing capability: tool:project-browser-site-screenshot (invented site)"
 	for _, c := range []struct {
 		name, summary string
 		capture       bool
+		director      string
 		want          string
 	}{
-		{"only the picture is missing", picture, true, "read f invented-site " + author + " t"},
-		{"another gap beside the picture", picture + "\nMissing capability: " + missing, true, ""},
-		{"no permission to take a picture", picture, false, ""},
+		{"only the picture is missing", picture, true, testOwnerEmail, "read f invented-site " + author + " t"},
+		{"another gap beside the picture", picture + "\nMissing capability: " + missing, true, testOwnerEmail, ""},
+		{"no permission to take a picture", picture, false, testOwnerEmail, ""},
+		{"a director who may take none", picture, true, "limited@trial.test", ""},
 	} {
-		decided(c.name, `WITH said AS (UPDATE execution SET data=jsonb_set(data,'{report,summary}',to_jsonb($2::text)) WHERE id=$1)
+		decided(c.name, `WITH said AS (UPDATE execution SET data=jsonb_set(data,'{report,summary}',to_jsonb($2::text)) WHERE id=$1),
+			led AS (UPDATE task SET directed_by=$5 WHERE id=(SELECT task_id FROM execution WHERE id=$1))
 			UPDATE definition_revision r SET content=jsonb_set(jsonb_set(r.content::jsonb,'{settings,execution}','{"tools":["browser"]}'),'{settings,agentSiteAccess}',$3::jsonb)::text FROM definition d
 			WHERE d.kind='project' AND d.id=$4 AND r.kind=d.kind AND r.id=d.id AND r.revision=d.head`,
 			[]any{refused, c.summary, string(jsonBytes(doc{"mode": "web", "screenshots": doc{"targetId": "invented-site", "capture": c.capture, "storage": "task", "read": "project"},
 				"targets": []doc{{"id": "invented-site", "origin": "https://site.example.invalid", "scope": "verify_read_only", "explicitSessionOnly": true,
-					"authKind": "none", "roles": []string{"worker"}, "probe": doc{"path": "/", "method": "GET", "expectedStatus": 200}}}})), project},
+					"authKind": "none", "roles": []string{"worker"}, "probe": doc{"path": "/", "method": "GET", "expectedStatus": 200}}}})), project, c.director},
 			fmt.Sprintf(`SELECT coalesce(string_agg(concat_ws(' ',s.payload->>'access',(s.payload->>'branch')::boolean,s.payload->>'siteTargetId',s.payload->'deliveryCheck'->>'source',
 				m.text LIKE '%%take from run %s%%Pin and Unpin work on v1.%%'),','),'') FROM execution e JOIN session s ON s.id=e.session_id JOIN message m ON m.execution_id=e.id
 				WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s','%s','%s')`, refused, first, written, refused, quiet), c.want, func(q *Request) error {
