@@ -631,6 +631,7 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 		if out, err := exec.Command(sh[0], sh[1:]...).CombinedOutput(); err != nil {
 			t.Errorf("Code Mode's sh did not run: %v %s", err, out)
 		}
+		antigravityUsesItsBwrap(t)
 		places := bwrapPlaces
 		defer func() { bwrapPlaces = places }()
 		for _, only := range []string{other, filepath.Join(work, "absent")} { // one this user can write, and none
@@ -644,6 +645,39 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 		}
 		if err := bwrapStarts(other); err == nil || !strings.Contains(err.Error(), "bwrap: no user namespace") {
 			t.Errorf("the refusal does not say why bwrap failed: %v", err)
+		}
+	}
+}
+
+// Antigravity, and no other harness, starts through the administrator's copy of bwrap. CI installs one.
+func antigravityUsesItsBwrap(t *testing.T) {
+	bwrap, err := bwrapPath()
+	noErr(t, err)
+	mine := filepath.Join(t.TempDir(), "bwrap")
+	b, err := os.ReadFile(bwrap)
+	noErr(t, err)
+	noErr(t, os.WriteFile(mine, b, 0o750))
+	for why, p := range map[string]string{"this user's file": mine, "a file for every user": bwrap, "an absent file": mine + "-absent"} {
+		if isBwrapCopy(p, bwrap) {
+			t.Errorf("%s counts as the administrator's copy", why)
+		}
+	}
+	want := antigravityBwrap
+	if _, err := os.Lstat(want); err != nil {
+		if os.Getenv("FLEET_REQUIRE_CODE_MODE") != "" {
+			t.Errorf("CI has no copy of bwrap: %v", err)
+		}
+		want = bwrap
+	} else if isBwrapCopy(want, "/bin/true") {
+		t.Error("a copy that differs from the system's bwrap is used")
+	}
+	for name, want := range map[string]string{"antigravity": want, "other": bwrap} {
+		p := write(t, filepath.Join(t.TempDir(), name), "#!/bin/sh\necho started\n")
+		noErr(t, os.Chmod(p, 0o700))
+		cmd := exec.Command(p)
+		noErr(t, guardHarnessCommand(cmd))
+		if out, err := cmd.CombinedOutput(); cmd.Path != want || err != nil || string(out) != "started\n" {
+			t.Errorf("%s started through %s, want %s: %v %s", name, cmd.Path, want, err, out)
 		}
 	}
 }
