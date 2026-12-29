@@ -684,6 +684,7 @@ spend_items AS NOT MATERIALIZED (
   AND t.started_at >= $5::timestamptz AND t.started_at < $6::timestamptz
  WHERE NOT $14::boolean
    AND $12::text IN ('include','only')
+   AND $4::text <> 'balance-now'
    AND e.started_at >= $5::timestamptz AND e.started_at < $6::timestamptz
    AND ($7::text IS NULL OR e.project_id = $7::text)
    AND ($8::text[] IS NULL OR e.project_id = ANY($8::text[]) OR ($9::boolean AND e.project_id IS NULL))

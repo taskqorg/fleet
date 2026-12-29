@@ -426,6 +426,7 @@ spend_items AS NOT MATERIALIZED (
   AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
  WHERE NOT sqlc.arg(skip_receipts)::boolean
    AND sqlc.arg(system_mode)::text IN ('include','only')
+   AND sqlc.arg(group_by)::text <> 'balance-now'
    AND e.started_at >= sqlc.arg(win_from)::timestamptz AND e.started_at < sqlc.arg(win_to)::timestamptz
    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
    AND (sqlc.narg(project_ids)::text[] IS NULL OR e.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND e.project_id IS NULL))
