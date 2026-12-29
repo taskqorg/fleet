@@ -1485,6 +1485,10 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 	if err != nil {
 		return nil, t.ChangeCursor, t.LimitsSignaled, err
 	}
+	owed, err := triggerOwed(q, sources)
+	if err != nil {
+		return nil, t.ChangeCursor, t.LimitsSignaled, err
+	}
 	cursor := t.ChangeCursor
 	var shadow []triggerShadowMatch
 	parts, seen := []threadPart{}, map[string]bool{}
@@ -1520,7 +1524,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			}
 		}
 		for _, c := range page {
-			if received[c.Seq] {
+			if received[c.Seq] || !owed(c) {
 				continue
 			}
 			p := deref(c.ProjectID)
@@ -1638,6 +1642,35 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		}
 	}
 	return parts, cursor, keys, nil
+}
+
+// triggerOwed: a shared scan starts at the earliest cursor of its sources, but owes a change only to a source that
+// watches its kind and has not passed it: a rule that starts at the head never gets an older sibling's backlog.
+func triggerOwed(q *Request, sources []db.Trigger) (func(change) bool, error) {
+	if len(sources) < 2 {
+		return func(change) bool { return true }, nil
+	}
+	at := make([]uint64, len(sources))
+	for i, source := range sources {
+		xid, err := q.db().StreamChangeXid(q.ctx(), source.ChangeCursor)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // no position, or a pruned one: before every row the log holds
+		} else if err != nil {
+			return nil, err
+		}
+		if at[i], err = strconv.ParseUint(xid, 10, 64); err != nil {
+			return nil, err
+		}
+	}
+	return func(c change) bool {
+		xid, err := strconv.ParseUint(c.Xid, 10, 64)
+		for i, source := range sources {
+			if slices.Contains(source.IfChanged, string(c.Kind)) && (err != nil || xid > at[i] || xid == at[i] && c.Seq > source.ChangeCursor) {
+				return true
+			}
+		}
+		return false
+	}, nil
 }
 
 // listsQuestions: a Problems duty bot gets the questions addressed to it with its Problems, in one batch.
