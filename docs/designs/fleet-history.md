@@ -30,7 +30,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment` and `audit_log`, in the same transaction as the write it records. It records:
 
-- an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. `/live` shows what runs now, so its Just now leaves the starts out;
+- an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. `/live` shows what runs now, so its Just now asks for entries without the starts;
 - a task created or moving state. A task held, paused or cancelled keeps the reason given then in the entry (`detail.reason`, `detail.held`), also after the task moves on and forgets it; without one the entry says `no reason given`. Entries from before 29 December 2026 have no reason, and none is made up for them. Every move names who made it: the person, the run, the outside session, or Fleet for its own;
 - a question asked, answered or withdrawn;
 - an experiment created, moving state or decided;
@@ -66,7 +66,7 @@ The initial migration backfills from what the source tables still hold. The sema
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 
 - Narrow with `section`, `projectIds` (`-`: outside projects) or one object (`taskId`, `sessionId`, `hostId`, `botId`, `experimentId`).
-- Filter with `kinds`, `excludeKinds`, `actor`, `outcome` and time (`since`, `until`, in ms). Kind, actor and time have an index each.
+- Filter with `kinds`, `excludeKinds`, `excludeVerbs`, `actor`, `outcome` and time (`since`, `until`, in ms). Kind, actor and time have an index each.
 - Page older entries with `before` set to the reply's `nextCursor`.
 - Every stored entry is one entry of the reply. Fold repeats with `fold: true`; the default is off (owner, 2026-12-29).
 

@@ -642,6 +642,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 						"hostId":       {Type: "string", Description: "Optional host"},
 						"kinds":        {Type: "array", Description: "Only these kinds", Items: &historyKinds},
 						"excludeKinds": {Type: "array", Description: "Leave these kinds out, for example problem", Items: &historyKinds},
+						"excludeVerbs": {Type: "array", Description: "Leave entries with these verbs out: started leaves runs under way out", Items: &hubSchemaProp{Type: "string"}},
 						"actor":        {Type: "string", Description: "Only entries by this stored actor: a person's email, a bot id, a harness, or fleet"},
 						"outcome":      {Type: "string", Description: "Only this outcome", Enum: []string{"ok", "failed", "stopped", "waiting", "running", "info"}},
 						"since":        {Type: "integer", Description: "Only entries at or after this time, in ms"},
