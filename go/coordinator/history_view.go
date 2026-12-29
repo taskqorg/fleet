@@ -432,7 +432,7 @@ func executionSignature(q *Request, x db.HistoryExecutionActorsRow) contract.Sig
 }
 
 // outsideActs: who acted in the given tasks and their questions, and in the given subjects (questions and access grants),
-// where an outside session did, by "<subject> <verb>" as History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
+// where an outside session or a run did, by "<subject> <verb>" as History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
 // each by itself.
 func outsideActs(q *Request, taskIDs, subjects []string, stored ...*string) (map[string]string, error) {
 	var keys []string
@@ -467,7 +467,7 @@ func outsideActs(q *Request, taskIDs, subjects []string, stored ...*string) (map
 	return names, nil
 }
 
-// personOr: the outside session that did act for the person whom a row names, else the name of the row's own value.
+// personOr: the outside session or the run that did act for the person whom a row names, else the name of the row's own value.
 func personOr(stored *string, names map[string]string, act string) *string {
 	name := names[deref(stored)]
 	if session := names[act]; session != "" && strings.Contains(deref(stored), "@") {

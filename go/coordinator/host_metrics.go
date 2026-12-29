@@ -258,7 +258,8 @@ func sustainedHostCPU(beats []hostPressureBeat, starts []time.Time, latest []con
 		}
 		elapsed := starts[0].Sub(starts[i]).Seconds()
 		candidates = slices.DeleteFunc(candidates, func(c contract.HostCPUConsumer) bool {
-			return slices.Contains(workers, c.Pid) || !slices.ContainsFunc(top, func(p contract.HostCPUConsumer) bool {
+			// The guest that runs our CI jobs is a worker, which no run marker shows.
+			return c.User == "fleet-ci-vm" || slices.Contains(workers, c.Pid) || !slices.ContainsFunc(top, func(p contract.HostCPUConsumer) bool {
 				return p.Pid > 0 && p.Pid == c.Pid && p.User == c.User && p.Command == c.Command && p.CpuPct > 0 && p.CpuPct >= ruleHostCPUPct &&
 					math.Abs(c.AgeSeconds-p.AgeSeconds-elapsed) <= 2
 			})

@@ -246,7 +246,7 @@ SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor, at::time
  SELECT subject, verb, actor, at, seq FROM activity WHERE subject = ANY($2::text[]) AND kind = 'question'
  UNION ALL
  SELECT target, value #>> '{}', actor, at, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value IN ('"asked"', '"answered"')
-) act WHERE actor LIKE 'agent-connection:%'
+) act WHERE actor LIKE 'agent-connection:%' OR actor LIKE 'execution:%'
 ORDER BY subject, verb, seq DESC
 `
 
@@ -262,7 +262,7 @@ type HistoryOutsideActsRow struct {
 	At      pgtype.Timestamptz
 }
 
-// The newest act of each kind that an outside session did to these tasks and their questions, and who asked and answered
+// The newest act of each kind that an outside session or a run did to these tasks and their questions, and who asked and answered
 // these subjects: questions, also those without a task, and access grants. If a closed question or task can ever be opened again, the newest act of anyone
 // must come first.
 func (q *Queries) HistoryOutsideActs(ctx context.Context, arg HistoryOutsideActsParams) ([]HistoryOutsideActsRow, error) {

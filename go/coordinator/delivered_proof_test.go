@@ -285,6 +285,37 @@ func TestDeliveredProof(t *testing.T) {
 		}
 	})
 
+	// The CI guest is a worker: its load is no runaway process and must not hide one.
+	t.Run("busy process of a host", func(t *testing.T) {
+		guest := contract.HostCPUConsumer{Pid: 1, User: "fleet-ci-vm", Command: "qemu-system-x86", CpuPct: 465, Fleet: true}
+		coordinator := contract.HostCPUConsumer{Pid: 2, User: "fleet", Command: "fleet-coordinat", CpuPct: 102, Fleet: true}
+		now := time.Now()
+		for _, c := range []struct {
+			name string
+			top  []contract.HostCPUConsumer
+			want string
+		}{
+			{"CI guest", []contract.HostCPUConsumer{guest}, ""},
+			{"CI guest and coordinator", []contract.HostCPUConsumer{guest, coordinator}, "Host h had fleet-coordinat (PID 2, fleet)"},
+		} {
+			beats := make([]hostPressureBeat, ruleSaturationBeats)
+			for i := range beats {
+				for j := range c.top {
+					c.top[j].AgeSeconds = float64(3600 - 60*i)
+				}
+				beats[i] = hostPressureBeat{HostID: "h", Workers: "null", CPUAttrs: map[string]string{"fleet.top_cpu.0": string(jsonBytes(c.top))}}
+				beats[i].At = now.Add(-time.Duration(i) * time.Minute).UTC().Format(time.RFC3339Nano)
+			}
+			got := ""
+			for _, f := range hostPressureFindings(beats, now) {
+				got += deref(f.Text)
+			}
+			if !strings.HasPrefix(got, c.want) || c.want == "" && got != "" {
+				t.Errorf("%s: finding %q, want %q", c.name, got, c.want)
+			}
+		}
+	})
+
 	// A later change that replaces a task's own counts only when it is itself installed.
 	t.Run("superseding change", func(t *testing.T) {
 		policy := deliveryProjectPolicy{repos: map[string]bool{"github.com/taskqorg/fleet": true}}
