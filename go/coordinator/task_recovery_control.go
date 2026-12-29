@@ -1254,7 +1254,7 @@ func untrackedForgeGrant(starts []agentCommand) bool {
 			continue
 		}
 		ref, ok := forgeSelectedRepoRef(settings, command.HostID)
-		if deref(start.ProjectId) != "fleet" || !ok || !projectpublisher.Required(ref) {
+		if !ok || !projectpublisher.Serves(deref(start.ProjectId), ref) {
 			return true
 		}
 	}

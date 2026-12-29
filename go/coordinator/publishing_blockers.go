@@ -288,7 +288,7 @@ func deliveryMediatorGrant(q *Request, d deliveryBlocker, project string) (strin
 	}
 	ref := contract.RepoRef{Provider: d.Provider, Host: d.Host, Slug: d.Repo}
 	appReady := false
-	if project == "fleet" && projectpublisher.Required(ref) && d.Mediator != projectpublisher.Executor {
+	if projectpublisher.Serves(project, ref) && d.Mediator != projectpublisher.Executor {
 		hosts, err := publishingOnlineHosts(q)
 		if err != nil {
 			return "", err

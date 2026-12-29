@@ -411,7 +411,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		return g, err
 	}
 	ref, ok := forgeSelectedRepoRef(settings.runSettings, b.HostId)
-	if projectID != "fleet" || settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Required(ref) {
+	if settings.Execution == nil || !settings.Execution.Forge || !ok || !projectpublisher.Serves(projectID, ref) {
 		return g, fail(403, "Project does not grant the repository publisher")
 	}
 	if !slices.Contains([]string{"capabilities", "status", "publish_draft", projectpublisher.RepublishDraft, "record_code_review", "mark_ready", projectpublisher.EditBody, "request_merge", "cancel_merge_request", projectpublisher.ClosePR}, op.Action) ||
@@ -571,7 +571,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		return g, err
 	}
 	pinnedRef, ok := forgeSelectedRepoRef(frozen, deref(e.HostID))
-	if !ok || !projectpublisher.Required(pinnedRef) || pinnedPrefix != prefix || frozen.Execution == nil || !frozen.Execution.Forge ||
+	if !ok || !projectpublisher.Serves(projectID, pinnedRef) || pinnedPrefix != prefix || frozen.Execution == nil || !frozen.Execution.Forge ||
 		(len(frozen.Execution.Profiles) != 0 && !slices.Contains(frozen.Execution.Profiles, profile.ID)) {
 		return g, fail(403, "Repository publisher is not granted by the execution snapshot")
 	}

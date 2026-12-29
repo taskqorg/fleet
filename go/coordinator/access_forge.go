@@ -73,7 +73,7 @@ func accessForgeLogins(q *Request) ([]contract.AccessItem, error) {
 				continue
 			}
 			if projectpublisher.Required(ref) {
-				needsApp = needsApp || id == "fleet"
+				needsApp = needsApp || projectpublisher.Serves(id, ref)
 				continue
 			}
 			key := ref.Provider + "|" + ref.Host

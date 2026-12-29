@@ -2413,7 +2413,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 	defer cleanup()
 	var staleUpdate staleBaseUpdate
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
-		if action == "publish_draft" && ctx.ProjectId == "fleet" && ctx.HostId != "" &&
+		if action == "publish_draft" && projectpublisher.Serves(ctx.ProjectId, ref) && ctx.HostId != "" &&
 			contract.ForgeRepoGranted(ctx.Repositories, ref) {
 			args, staleUpdate, err = ensureFreshBaseBeforePublish(ctx, args)
 			if err != nil {

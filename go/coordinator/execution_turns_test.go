@@ -6462,7 +6462,7 @@ func TestSQLRules(t *testing.T) {
 				case tool == "run_jobs" && build:
 					reply = doc{"jobs": []doc{{"id": 3, "name": "gate", "conclusion": "success"}, {"id": 4, "name": "build", "conclusion": "failure", "steps": []doc{{"name": "Build", "conclusion": "failure"}}}}}
 				case tool == "run_jobs":
-					reply = doc{"jobs": []doc{{"id": 7, "name": "gate", "conclusion": "failure", "steps": []doc{{"name": "Wait for exact-candidate qualification", "conclusion": "failure"}}}}}
+					reply = doc{"jobs": []doc{{"id": 7, "name": "qualify", "conclusion": "failure", "steps": []doc{{"name": "Wait for exact-candidate qualification", "conclusion": "failure"}}}}}
 				case tool == "delivery_check_annotations" && build:
 					reply = []doc{{"annotation_level": "failure", "message": "Process completed with exit code 1."}}
 				case tool == "delivery_check_annotations":

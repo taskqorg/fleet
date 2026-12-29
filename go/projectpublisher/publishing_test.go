@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 var fleetRepository = repository{RepoID, Repo}
@@ -20,6 +22,31 @@ func TestPublishing(t *testing.T) {
 	t.Run("review before ready", readyNeedsReviewOfHead)
 	t.Run("provider fault", faultIsNotRefusal)
 	t.Run("rerun follows the workflow of main", rerunFollowsTheWorkflowOfMain)
+	t.Run("a repository serves its own project", repositoryServesItsOwnProject)
+}
+
+// Fleet's App publishes a repository for one project alone. Another project that names it in its settings gets nothing.
+func repositoryServesItsOwnProject(t *testing.T) {
+	ref := func(provider, host, slug string) contract.RepoRef {
+		return contract.RepoRef{Provider: provider, Host: host, Slug: slug}
+	}
+	for _, c := range []struct {
+		project          string
+		ref              contract.RepoRef
+		required, serves bool
+	}{
+		{"fleet", ref("github", Host, Repo), true, true},
+		{"fleet", ref("github", Host, strings.ToUpper(Repo)), true, true},
+		{"other", ref("github", Host, Repo), true, false},
+		{"", ref("github", Host, Repo), true, false},
+		{"other", ref("github", Host, Owner+"/other"), false, false},
+		{"", ref("github", Host, Owner+"/other"), false, false},
+		{"fleet", ref("gitlab", "gitlab.example.test", Repo), false, false},
+	} {
+		if Required(c.ref) != c.required || Serves(c.project, c.ref) != c.serves {
+			t.Errorf("project %q, %v: required %t, serves %t", c.project, c.ref, Required(c.ref), Serves(c.project, c.ref))
+		}
+	}
 }
 
 // A review is recorded only for the current head of the PR, and only a passing review by the publisher makes it ready.
