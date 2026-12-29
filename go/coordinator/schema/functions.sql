@@ -1458,77 +1458,17 @@ BEGIN
    IF pass_n = 1 THEN
     PERFORM set_config('fleet.project_ids', '*', true);
    END IF;
-   WITH RECURSIVE
-    own_execs AS (
-     SELECT e.id, e.session_id
-     FROM execution e
-     WHERE e.kind <> 'child_agent'
-       AND e.delegation IS NULL
-       AND (e.session_id = sid OR (e.kind = 'tool_run' AND e.parent_execution_id IN (SELECT id FROM execution WHERE session_id = sid AND kind <> 'child_agent' AND delegation IS NULL)))
-    ),
-    del_seed AS (
-     SELECT e.id, e.session_id, (e.delegation IS NOT NULL) AS follow_session
-     FROM execution e
-     WHERE (e.parent_execution_id IN (SELECT id FROM own_execs) AND (e.kind = 'child_agent' OR e.delegation IS NOT NULL))
-        OR (e.delegation IS NOT NULL AND (e.delegation->>'parentSessionId' = sid OR e.delegation->>'parentExecutionId' IN (SELECT id FROM own_execs)))
-     UNION
-     SELECT e.id, e.session_id, true AS follow_session
-     FROM execution e
-     JOIN session s ON s.id = e.session_id
-     WHERE e.session_id <> sid
-       AND (
-         s.parent_execution_id IN (SELECT id FROM own_execs)
-         OR (s.created_by_execution_id IN (SELECT id FROM own_execs) AND coalesce(nullif(s.task_id, ''), '') = '')
-         OR (s.created_by_session_id = sid AND coalesce(nullif(s.task_id, ''), '') = '')
-       )
-    ),
-    del_tree AS (
-     SELECT id, session_id, follow_session FROM del_seed
-     UNION
-     SELECT e.id, e.session_id, (dt.follow_session OR e.delegation IS NOT NULL) AS follow_session
-     FROM execution e
-     JOIN del_tree dt ON e.parent_execution_id = dt.id
-        OR (dt.follow_session AND e.session_id IS NOT NULL AND dt.session_id IS NOT NULL AND e.session_id = dt.session_id AND e.session_id <> sid AND e.task_id IS NULL)
-        OR (e.delegation IS NOT NULL AND e.delegation->>'parentExecutionId' = dt.id)
-    ),
-    primary_task AS (
-     SELECT nullif(task_id, '') AS task_id FROM session WHERE id = sid
-    ),
-    spawned_tasks AS (
-     SELECT t.id
-     FROM task t
-     WHERE t.id IS DISTINCT FROM (SELECT task_id FROM primary_task)
-       AND (
-         t.created_by_session_id = sid
-         OR t.created_by_execution_id IN (SELECT id FROM own_execs UNION SELECT id FROM del_tree)
-         OR t.created_by_session_id IN (SELECT session_id FROM del_tree WHERE session_id IS NOT NULL)
-       )
-    ),
-    spawned_task_ids AS MATERIALIZED (SELECT id FROM spawned_tasks),
-    spawned_sessions AS MATERIALIZED (
-     SELECT d.id AS session_id
-     FROM spawned_task_ids st
-     JOIN session d ON d.task_id = st.id
-    ),
-    spawned_runs AS MATERIALIZED (
-     SELECT e.id FROM spawned_task_ids st JOIN execution e ON e.task_id = st.id
-     UNION
-     SELECT e.id FROM spawned_sessions ss JOIN execution e ON e.task_id IS NULL AND e.session_id = ss.session_id
-    ),
-    spawned_execs AS (
-     SELECT id AS exec_id FROM spawned_runs
-     UNION
-     SELECT e.id AS exec_id FROM spawned_runs sr JOIN execution e ON e.kind = 'tool_run' AND e.parent_execution_id = sr.id
-    )
-   SELECT (SELECT count(DISTINCT id)::bigint FROM spawned_tasks)
-        + (SELECT count(DISTINCT d.id)::bigint
-           FROM del_tree d
+   -- The lineage the page shows, so both passes count the same rows and use its indexed lookups.
+   SELECT jsonb_array_length(l.spawned_tasks)
+        + (SELECT count(*)
+           FROM unnest(l.scopes, l.leaf_ids) d(scope, id)
            JOIN execution e ON e.id = d.id
            LEFT JOIN execution_totals t ON t.execution_id = e.id
-           WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = d.id)
+           WHERE d.scope = 'delegated'
              AND e.kind NOT IN ('pipeline_run', 'pipeline_step')
              AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL))
-   INTO cur_n;
+   INTO cur_n
+   FROM fleet_session_resource_lineage(sid, false) l;
    IF pass_n = 0 THEN
     vis_n := coalesce(cur_n, 0);
    ELSE
@@ -1888,97 +1828,17 @@ BEGIN
    IF pass_n = 1 THEN
     PERFORM set_config('fleet.project_ids', '*', true);
    END IF;
-   WITH RECURSIVE
-    candidate_sessions AS (
-     SELECT DISTINCT session_id FROM execution WHERE task_id = tid AND session_id IS NOT NULL
-    ),
-    first_task AS (
-     SELECT DISTINCT ON (e.session_id) e.session_id, e.task_id
-     FROM execution e
-     WHERE e.task_id IS NOT NULL AND e.session_id IN (SELECT session_id FROM candidate_sessions)
-     ORDER BY e.session_id, e.seq
-    ),
-    direct_sessions AS (
-     SELECT id AS session_id FROM session
-     WHERE (task_id = tid OR (coalesce(nullif(task_id, ''), '') = '' AND id IN (SELECT session_id FROM first_task WHERE task_id = tid)))
-       AND parent_execution_id IS NULL
-    ),
-    own_execs AS (
-     SELECT e.id, e.session_id
-     FROM execution e
-     WHERE e.kind <> 'child_agent'
-       AND e.delegation IS NULL
-       AND (
-         e.task_id = tid
-         OR (e.task_id IS NULL AND e.session_id IN (SELECT session_id FROM direct_sessions))
-         OR (e.kind = 'tool_run' AND e.parent_execution_id IN (
-            SELECT p.id FROM execution p
-            WHERE p.kind <> 'child_agent'
-              AND p.delegation IS NULL
-              AND (p.task_id = tid OR (p.task_id IS NULL AND p.session_id IN (SELECT session_id FROM direct_sessions)))
-         ))
-       )
-    ),
-    del_seed AS (
-     SELECT e.id, e.session_id, (e.delegation IS NOT NULL) AS follow_session
-     FROM execution e
-     WHERE (e.parent_execution_id IN (SELECT id FROM own_execs) AND (e.kind = 'child_agent' OR e.delegation IS NOT NULL))
-        OR (e.delegation IS NOT NULL AND (e.delegation->>'parentExecutionId' IN (SELECT id FROM own_execs) OR e.delegation->>'parentSessionId' IN (SELECT session_id FROM direct_sessions)))
-     UNION
-     SELECT e.id, e.session_id, true AS follow_session
-     FROM execution e
-     JOIN session s ON s.id = e.session_id
-     WHERE s.parent_execution_id IN (SELECT id FROM own_execs)
-        OR (s.created_by_execution_id IN (SELECT id FROM own_execs) AND coalesce(nullif(s.task_id, ''), '') = '')
-        OR (s.created_by_session_id IN (SELECT session_id FROM direct_sessions) AND coalesce(nullif(s.task_id, ''), '') = '')
-    ),
-    del_tree AS (
-     SELECT id, session_id, follow_session FROM del_seed
-     UNION
-     SELECT e.id, e.session_id, (dt.follow_session OR e.delegation IS NOT NULL) AS follow_session
-     FROM execution e
-     JOIN del_tree dt ON e.parent_execution_id = dt.id
-        OR (dt.follow_session AND e.session_id IS NOT NULL AND dt.session_id IS NOT NULL AND e.session_id = dt.session_id AND e.session_id NOT IN (SELECT session_id FROM direct_sessions) AND e.task_id IS NULL)
-        OR (e.delegation IS NOT NULL AND e.delegation->>'parentExecutionId' = dt.id)
-    ),
-    spawned_tasks AS (
-     SELECT t.id
-     FROM task t
-     WHERE t.id <> tid
-       AND (
-         t.created_by_execution_id IN (SELECT id FROM own_execs UNION SELECT id FROM del_tree)
-         OR t.created_by_session_id IN (
-          SELECT session_id FROM direct_sessions
-          UNION SELECT session_id FROM own_execs WHERE session_id IS NOT NULL
-          UNION SELECT session_id FROM del_tree WHERE session_id IS NOT NULL
-         )
-       )
-    ),
-    spawned_task_ids AS MATERIALIZED (SELECT id FROM spawned_tasks),
-    spawned_sessions AS MATERIALIZED (
-     SELECT d.id AS session_id
-     FROM spawned_task_ids st
-     JOIN session d ON d.task_id = st.id
-    ),
-    spawned_runs AS MATERIALIZED (
-     SELECT e.id FROM spawned_task_ids st JOIN execution e ON e.task_id = st.id
-     UNION
-     SELECT e.id FROM spawned_sessions ss JOIN execution e ON e.task_id IS NULL AND e.session_id = ss.session_id
-    ),
-    spawned_execs AS (
-     SELECT id AS exec_id FROM spawned_runs
-     UNION
-     SELECT e.id AS exec_id FROM spawned_runs sr JOIN execution e ON e.kind = 'tool_run' AND e.parent_execution_id = sr.id
-    )
-   SELECT (SELECT count(DISTINCT id)::bigint FROM spawned_tasks)
-        + (SELECT count(DISTINCT d.id)::bigint
-           FROM del_tree d
+   -- The lineage the page shows, so both passes count the same rows and use its indexed lookups.
+   SELECT jsonb_array_length(l.spawned_tasks)
+        + (SELECT count(*)
+           FROM unnest(l.scopes, l.leaf_ids) d(scope, id)
            JOIN execution e ON e.id = d.id
            LEFT JOIN execution_totals t ON t.execution_id = e.id
-           WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = d.id)
+           WHERE d.scope = 'delegated'
              AND e.kind NOT IN ('pipeline_run', 'pipeline_step')
              AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL))
-   INTO cur_n;
+   INTO cur_n
+   FROM fleet_task_resource_lineage(tid, false) l;
    IF pass_n = 0 THEN
     vis_n := coalesce(cur_n, 0);
    ELSE
