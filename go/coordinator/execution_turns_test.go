@@ -7194,6 +7194,72 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
 		}()
+		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
+		// projects or of a question to them elsewhere, and no request for a secret.
+		func() {
+			const reader = "two-projects@example.test"
+			caller := *auth
+			caller.person = &Person{Email: reader, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}, {Kind: "project", ID: "desiign"}}}
+			lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, reader)
+			lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2),($1,'project','desiign')`, reader, project)
+			people := map[string]*Person{reader: caller.person}
+			for _, p := range e.app.peopleSnapshot().list() {
+				people[p.Email] = p
+			}
+			e.app.publishPeople(people)
+			for _, place := range []string{project, "desiign", "private"} {
+				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,title) VALUES ('hubrow-'||$1,nullif($1,'private'),$2,'heliotrope '||$1)`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,directed_by,data) VALUES ('hubrow-'||$1,'agent_run','succeeded',nullif($1,'private'),'hubrow-'||$1,$2,'{}')`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,project_id,text,payload) SELECT 'hubrow-'||$1||n,'hubrow-'||$1,'hubrow-'||$1,nullif($1,'private'),'heliotrope '||$1||repeat('.',(n-1)*40000),'{}' FROM generate_series(1,3) n`, place)
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,text,state,addressed_to) VALUES ('hubrow-'||$1,'operator_decision',nullif($1,'private'),'hubrow-'||$1,'heliotrope '||$1,'open',$2),
+					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state) VALUES ('hubrow-'||$1,nullif($1,'private'),'prod','h',1,'text/plain','heliotrope '||$1,'hubrow-'||$1,'stored')`, place)
+			}
+			read := func(tool string, body doc) (string, error) {
+				out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, tool, jsonBytes(body))
+				return string(jsonBytes(out.result)), err
+			}
+			for own, other := range map[string]string{project: "desiign", "desiign": project} {
+				key := doc{"session": "hubrow-" + own}
+				for tool, c := range map[string]struct {
+					body doc
+					hits int
+				}{
+					"search":         {doc{"query": "heliotrope", "limit": 1000}, 3},
+					"artifact_list":  {doc{"q": "heliotrope"}, 1},
+					"thread_search":  {doc{"key": key, "q": "heliotrope"}, 4},
+					"thread_entries": {doc{"key": key, "limit": 1}, 1},
+				} {
+					c.body["projectId"] = own
+					got, err := read(tool, c.body)
+					if err != nil || strings.Count(got, "heliotrope "+own) < c.hits || strings.Contains(got, "heliotrope "+other) || strings.Contains(got, "heliotrope private") || strings.Contains(got, "heliotrope secret") {
+						t.Errorf("%s of %s on the hub: %v, %.2000s", tool, own, err, got)
+					}
+					for _, foreign := range []string{other, "private"} {
+						if c.body["key"] == nil {
+							continue
+						}
+						c.body["key"] = doc{"session": "hubrow-" + foreign}
+						if got, err := read(tool, c.body); err == nil {
+							t.Errorf("%s of %s answers a conversation of %s: %.500s", tool, own, foreign, got)
+						}
+					}
+				}
+				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
+					t.Errorf("a page over the reply cap: %v", err)
+				}
+			}
+			delete(people, reader) // later cases count people, runs and results
+			e.app.publishPeople(people)
+			for _, table := range []string{"question", "artifact", "message"} {
+				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")
+			}
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM session WHERE id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", reader)
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", reader)
+		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
 		record := func(token, tool string, outcome contract.CallOutcome, usage *contract.CallUsage) string {

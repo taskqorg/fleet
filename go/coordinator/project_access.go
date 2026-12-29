@@ -269,6 +269,9 @@ func refreshRequestAccess(q *Request) error {
 		if sc != nil {
 			ids, person = sc.ProjectIDs, sc.Person
 		}
+		if q.hubRows { // the person is checked above; rows they hold, direct or are asked outside the project stay out
+			person = ""
+		}
 		ctx := q.ctx()
 		var scopeRefresh *obs.Span
 		if ctx.Value(dbPoolOperationKey{}) == "spend_summary" && obs.From(ctx) != nil {
