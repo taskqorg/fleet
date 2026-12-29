@@ -6824,7 +6824,7 @@ func TestSQLRules(t *testing.T) {
 								if err := signText(q, &by); err != nil {
 									return err
 								}
-								live = "live check: passed, attached by " + by
+								live = "live check: passed, attached by " + by + " (record "
 							}
 							for _, said := range []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
 								if !strings.Contains(checked, said) {
@@ -8422,7 +8422,7 @@ func TestSQLRules(t *testing.T) {
 				return reply.Entries[0]
 			}
 			const other, third = "ms_other.signature", "ms_third.signature"
-			acts := map[int64]string{}
+			acts, sessions := map[int64]string{}, map[int64]string{}
 			for _, c := range []struct{ session, title, want string }{
 				{"ms_unknown.signature", "", "Cl Session"}, // the stated machine is no host of Fleet
 				{"host", "", ""},
@@ -8453,7 +8453,7 @@ func TestSQLRules(t *testing.T) {
 					continue
 				}
 				entry := call(c.session, c.title)
-				acts[entry.Seq] = c.want + whom
+				acts[entry.Seq], sessions[entry.Seq] = c.want+whom, (&hubFleetCall{auth: &as, sessionID: c.session}).session()
 				if deref(entry.Actor) != c.want+whom || entry.Signature == nil || deref(entry.Signature.Agent) != "claude" || " for "+entry.Signature.Whom != whom {
 					t.Errorf("a call of %s titled %q in History, want %q: %s", c.session, c.title, c.want+whom, jsonBytes(entry))
 				}
@@ -8465,6 +8465,22 @@ func TestSQLRules(t *testing.T) {
 			for _, entry := range reply.Entries {
 				if want, ok := acts[entry.Seq]; ok && deref(entry.Actor) != want {
 					t.Errorf("an earlier call reads %q, want %q", deref(entry.Actor), want)
+				}
+			}
+			var plans planSigner // a plan's revision too keeps the signature of its time
+			revisions := map[int64]*fplanSnapshot{}
+			for _, entry := range reply.Entries {
+				if by := sessions[entry.Seq]; by != "" {
+					revisions[entry.Seq] = &fplanSnapshot{Items: []fplanItem{{ReportedBy: by}}}
+					plans.plan(revisions[entry.Seq], time.UnixMilli(int64(entry.At)))
+				}
+			}
+			if err := e.app.store.Read(e.ctx, nil, plans.sign); err != nil || len(revisions) != len(acts) {
+				t.Errorf("%d signed revisions: %v", len(revisions), err)
+			}
+			for seq, plan := range revisions {
+				if got := plan.Items[0].ReportedBy; got != acts[seq] {
+					t.Errorf("an earlier revision reads %q, want %q", got, acts[seq])
 				}
 			}
 			// A failed call says why, and names the code it asked for to a reader who may see what the code names.
