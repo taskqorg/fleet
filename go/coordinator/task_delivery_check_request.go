@@ -68,7 +68,7 @@ func taskDeliveryCheckRequest(q *Request, r *contract.TaskDeliveryCheckRequestRe
 	if err != nil {
 		return none, err
 	}
-	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+	if !mayWriteIn(q.person, deref(t.ProjectID)) {
 		return none, fail(403, "This actor cannot request a delivery check")
 	}
 	now := time.Now()

@@ -123,7 +123,7 @@ func startedBy(q *Request, run string, verifier *agentExecution) bool {
 // currentWriter reads the director's right again: evidence of a run whose director lost the project does not count.
 func currentWriter(q *Request, email, projectID string) (bool, error) {
 	person, err := resolvePersonLive(q, email)
-	return err == nil && person != nil && !isViewer(person) && mayAccessProjectID(person, projectID), err
+	return err == nil && mayWriteIn(person, projectID), err
 }
 
 // compositeOriginalRefusal: a stored required-grade original that an independent finished run of this project saved for

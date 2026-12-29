@@ -149,7 +149,8 @@ RETURNING p.id, p.seq, p.project_id;
 
 -- name: ProblemsUntaken :many
 -- A hand-up that nobody took for 30 minutes wakes the bot that made it, once: a reopening that puts the holder back is no new
--- hand-up. Not while the bot is paused, nor while a paused task, an open question or a live run holds it.
+-- hand-up. Once more when the last task or question that it waited for has ended. Not while the bot is paused, nor while a
+-- paused task, an open question or a live run holds it.
 UPDATE problem p SET wake_reason = 'untaken'
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at <= now() - interval '30 minutes' AND p.phase NOT IN ('snoozed', 'watching')
  AND p.held_by = 'bot:' || p.owner_bot_id AND p.wake_reason IS DISTINCT FROM 'untaken'
@@ -160,9 +161,9 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at <= now() - inte
  AND NOT EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind IN ('question', 'owner_question', 'run'))
  AND problem_holder(p) IS DISTINCT FROM 'run'
  AND NOT EXISTS (SELECT 1 FROM audit_log w WHERE w.target = 'problem:P-' || p.seq AND w.field = 'returned' AND w.value = '"untaken"'
-  AND w.at > coalesce((SELECT max(h.at) FROM audit_log h WHERE h.target = w.target AND h.field = 'holder' AND h.value = '"coordinator"'
-   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = h.target AND o.field = 'open' AND o.at = h.at)), '-infinity'))
-RETURNING p.id, p.seq, p.project_id;
+  AND w.at > GREATEST((SELECT max(h.at) FROM audit_log h WHERE h.target = w.target AND h.field = 'holder' AND h.value = '"coordinator"'
+   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = h.target AND o.field = 'open' AND o.at = h.at)), (SELECT e.ended_at FROM problem_wait_ended(p) e), '-infinity'))
+RETURNING p.id, p.seq, p.project_id, coalesce((SELECT e.label FROM problem_wait_ended(p) e), '')::text AS ended;
 
 -- name: ProblemWorkRuns :many
 -- The runs, by id, that a Problem's work names, and whether it can wait for them, by the one definition of a wait: a run that its bot

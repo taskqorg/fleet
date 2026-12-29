@@ -95,7 +95,7 @@ func approvers(q *Request, projectID, action string) []*Person {
 		case hasNamed && slices.Contains(named, p.Email):
 			out = append(out, p)
 		case hasNamed || slices.Contains(approvalOwnerOnly, action):
-		case mayAccessProjectID(p, projectID) && !isViewer(p):
+		case mayWriteIn(p, projectID):
 			out = append(out, p)
 		}
 	}

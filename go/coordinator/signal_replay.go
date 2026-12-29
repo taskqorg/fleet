@@ -227,7 +227,7 @@ func (a *App) observeSignalReplay(ctx context.Context, r *http.Request, call *hu
 			}
 			open := f.Replay
 			if f.Operation != signalReplayRead || open == nil || open.Person != person.Email || open.Connection != call.auth.connID ||
-				isViewer(person) || !mayAccessProjectID(person, project) {
+				!mayWriteIn(person, project) {
 				return nil
 			}
 			switch *in.After {

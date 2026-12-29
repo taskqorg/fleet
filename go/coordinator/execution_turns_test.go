@@ -3650,6 +3650,9 @@ func TestSQLRules(t *testing.T) {
 			{"the pass after its wake", aged, false},
 			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
 				FROM problem,(VALUES ('open','"back"'),('holder','"coordinator"')) x(f,v) WHERE problem.id=$1`, false},
+			{"it waits for a task", "UPDATE problem SET work='" + repair + "' WHERE id=$1", false},
+			{"that task ended", "UPDATE task SET state='cancelled',state_at=now(),wait_reason=NULL WHERE code='" + repair + "' AND $1<>''", true},
+			{"the pass after that", aged, false},
 		} {
 			if strings.HasPrefix(c.name, "untaken,") {
 				lifecycleSQL(t, e, aged, handed.problem)
@@ -3667,6 +3670,11 @@ func TestSQLRules(t *testing.T) {
 			}
 			woken(c.name, c.want)
 		}
+		if reason := waits("the task ended", doc{})[handed.problem].Reason; !strings.Contains(reason, ": Restart the invented service. What it waited for has ended: "+repair+" (cancelled) at ") {
+			t.Errorf("the list does not say what ended: %q", reason)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='awaiting recovery' WHERE code=$1", repair)
+		lifecycleSQL(t, e, "UPDATE problem SET work='' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
@@ -6219,7 +6227,7 @@ func TestSQLRules(t *testing.T) {
 		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
 		repos, cached := deliveryLast.repos, pubRecords
 		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
-		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: []personGrant{{Kind: "project", ID: project}}}
+		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		for _, c := range []struct {
 			name, requirements string
 			outcome            string // expected outcome; "": it asks for a change
@@ -6797,7 +6805,7 @@ func TestSQLRules(t *testing.T) {
 				offer := request()
 				if c.impact == "visual" || offer.HumanOnly {
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
-					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents",
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
 					viewer := &Person{Email: "invented-viewer@example.invalid", Roles: []string{"viewer"}, Grants: machine.Grants}
 					for _, actorCase := range []struct {
@@ -9291,6 +9299,18 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// An entry whose run is gone takes its title from the entry's own task, else from its conversation. A message that is
+			// gone is no entry.
+			lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,project_id,task_id,session_id,group_key) VALUES
+				('run','finished','ok','work','execution:signed-gone',$1,'signed-task','signed-talk','signed-gone'),
+				('run','finished','ok','work','execution:signed-gone',$1,NULL,'signed-talk','signed-gone'),
+				('conversation','wrote','info','work','message:signed-gone',$1,NULL,'signed-talk','signed-gone')`, project)
+			var gone contract.HistoryViewReply
+			_, left := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "signed-talk", "limit": 2}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(left), &gone); err != nil || len(gone.Entries) != 2 || gone.Entries[0].Title != "Invented talk" || gone.Entries[1].Title != titled {
+				t.Errorf("entries whose run or message is gone: %v %s", err, jsonBytes(left))
+			}
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE group_key='signed-gone'")
 			for _, body := range []doc{{"taskId": "T-ZZ-1"}, {"taskId": "no-such-task"}, {"sessionId": code}} {
 				if status, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); status != 400 {
 					t.Errorf("History of %v, which nobody can read: %d %s", body, status, jsonBytes(reply))

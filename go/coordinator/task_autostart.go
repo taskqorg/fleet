@@ -106,7 +106,7 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	if err != nil {
 		return err
 	}
-	if !mayWriteProject(director) || !mayAccessProjectID(director, t.ProjectID) {
+	if !mayWriteIn(director, t.ProjectID) {
 		const permissionWait = "permission"
 		if t.WaitReason == permissionWait {
 			return nil

@@ -339,7 +339,7 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	people := q.peopleSnapshot()
 	dir := people.person(firstString(e.DirectedBy, s.DirectedBy))
 	requester := people.person(firstString(e.TakenFrom, e.DirectedBy, s.DirectedBy))
-	if dir == nil || requester == nil || isViewer(requester) || !mayAccessProjectID(requester, label) {
+	if dir == nil || !mayWriteIn(requester, label) {
 		return nil, s.Role, "director_not_eligible", false
 	}
 	profile, ok := profileOf(e.AgentConfig)

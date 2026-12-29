@@ -359,6 +359,13 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 	out := &contract.ProblemWaiting{Since: listed.WaitingSince.Time.UTC().Format(time.RFC3339), Reason: "No bot owns it.", Actions: []string{}}
 	if row.Held != nil {
 		out.Reason = row.Held.Reason
+		if listed.WaitEnded != "" {
+			out.Reason = strings.TrimSuffix(out.Reason, ".") + ". What it waited for has ended"
+			if problemUnscoped(q) || problemHubFullReader(q) {
+				out.Reason += ": " + listed.WaitEnded
+			}
+			out.Reason += "."
+		}
 	} else if p.OwnerBotID != nil {
 		name := firstString(deref(row.OwnerName), "assigned to this Problem")
 		switch {
