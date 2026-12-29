@@ -319,6 +319,22 @@ func mayObserveMergeReceipt(q *Request, b *contract.PublishingHostRecord, c agen
 	return err == nil && confirmed.Field == "merge_admitted", err
 }
 
+// releaseMergeAdmission ends the admission of a merge request that the forge definitely refused, so the same request may
+// ask again. An unknown outcome keeps its admission: the change may be merged or set to merge.
+func releaseMergeAdmission(q *Request, b *contract.PublishingHostRecord, c agentCommand) error {
+	admitted, err := mayObserveMergeReceipt(q, b, c)
+	if err != nil || !admitted {
+		return err
+	}
+	project := deref(b.ProjectId)
+	for _, target := range []string{mergeRequestBinding(project, b), mergeReceiptBinding(project, c.ID, b)} {
+		if err := audit(q, target, "merge_refused", nil, "", auditExtra{ProjectID: &project}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func requireMergePermissionRepair(q *Request, p db.Problem) error {
 	var data publishingBlockerData
 	if err := json.Unmarshal(p.Data, &data); err != nil {
