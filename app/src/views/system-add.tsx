@@ -1,7 +1,7 @@
 // System › Add host and Add connection (docs/design-system/pages/system.md; canvas board/screens/system.bl states 6-8):
 // work-area forms over the existing operations hosts_register and connections_create, as agents call them.
 import { createSignal, Show } from 'solid-js';
-import {
+import { glossary,
   Button, Choice, DetailHead, DetailSection, ErrorBanner, KvRow, ProblemRow, TextField, copyText, createDraft,
 } from '../../../packages/ui/src/index.ts';
 import { op } from '../api.ts';
@@ -63,7 +63,7 @@ export function HostAdd(props: { onClose: () => void; onOpen: (path: string) => 
         <TextField label="Secret SHA-256" value={hash()} onChange={setHash} error={hashError()}
           help="On the host run scripts/host-secret.sh <file>; paste the hash it prints. Empty: Fleet makes one and shows it once." />
         <TextField label="Roles" value={roles()} onChange={setRoles} help="Optional: publication, inspector-for:<host>." />
-        <TextField label="Harnesses" value={harnesses()} onChange={setHarnesses} help="Harnesses allowed to run here; change later on the host page." />
+        <TextField label={glossary.agentApp.plural} value={harnesses()} onChange={setHarnesses} help={`${glossary.agentApp.plural} allowed to run here. Change them on the host page.`} />
         <DetailSection title="Host policy">
           <KvRow label="Intake" value="Accepting work" />
           <KvRow label="Auto-update" value="On" />

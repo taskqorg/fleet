@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks deploy/publish-release.sh against a fake `gh api` that keeps releases and assets in a JSON file and fails chosen
 # requests once (a fault: "<method> <path regex> <code> [landed]", landed = the request took effect before the error).
-# Run by hand: deploy/publish-release-test.sh. Needs bash and jq. Not part of CI.
+# Run by hand: deploy/publish-release-test.sh. Needs bash, jq and GNU timeout. Not part of CI.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)

@@ -45,6 +45,27 @@ func agentActive(q *Request, sid string) (*agentExecution, error) {
 	return &e, nil
 }
 
+const (
+	conversationRuns = "conversation busy"
+	hostReleasing    = "previous run is releasing its host"
+)
+
+// conversationBusy: why the conversation cannot take a turn now, "" when it can: a run of it is active (returned too),
+// or the last one still releases its host.
+func conversationBusy(q *Request, sid string) (*agentExecution, string, error) {
+	active, err := agentActive(q, sid)
+	if err != nil {
+		return nil, "", err
+	}
+	if active != nil {
+		return active, conversationRuns, nil
+	}
+	if releasing, err := q.db().SessionReleasePending(q.ctx(), &sid); err != nil || !releasing {
+		return nil, "", err
+	}
+	return nil, hostReleasing, nil
+}
+
 // agentProvenance: who sent a message and its trace (a queued message carries both to its turn).
 type agentProvenance struct {
 	TurnEffort, TurnProfileID string
@@ -1003,6 +1024,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		return none, err
 	}
 	var active *agentExecution
+	busy := conversationRuns
 	if r.Composer != nil && r.Composer.ExecutionId != nil {
 		e, err := getExecution(q, *r.Composer.ExecutionId)
 		if err != nil {
@@ -1012,7 +1034,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return none, fail(409, changedComposerTarget)
 		}
 		active = &e
-	} else if active, err = agentActive(q, sid); err != nil {
+	} else if active, busy, err = conversationBusy(q, sid); err != nil {
 		return none, err
 	}
 	waiting, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: ptr("queued")})
@@ -1059,26 +1081,14 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	} else {
 		createdAt = *answeredAt
 	}
-	startNow := active == nil && !waitingAhead && !pendingReply
-	var queueReason string
+	queueReason := busy
 	switch {
 	case pendingReply:
 		queueReason = "earlier owner answer"
-	case active != nil:
-		queueReason = "conversation busy"
-	case waitingAhead:
+	case waitingAhead && active == nil:
 		queueReason = "earlier queued message"
 	}
-	if startNow {
-		releasePending, err := q.db().SessionReleasePending(q.ctx(), &sid)
-		if err != nil {
-			return none, err
-		}
-		startNow = !releasePending
-		if releasePending {
-			queueReason = "previous run is releasing its host"
-		}
-	}
+	startNow := queueReason == ""
 	if s.BotID != "" {
 		b, err := prepareBotSessionForTurn(q, &s, startNow)
 		var wait *botPermissionWait
@@ -1138,7 +1148,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	}
 	// A message with attachments is queued, never steered: its files are staged before a turn starts.
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
-	steer := (queueReason == "" || queueReason == "conversation busy" || queueReason == "earlier queued message") &&
+	steer := (queueReason == "" || queueReason == conversationRuns || queueReason == "earlier queued message") &&
 		effort == "" && profileID == "" && deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
 		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil) &&
 		!slices.ContainsFunc(waiting, queuedOwnerReply)
@@ -1262,7 +1272,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 	// A session whose agent is active promotes nothing: its messages wait without their terminal checks, which ran for
 	// every queued message on every pass under DISPATCH (2026-11-26: promote.terminal-check p95 22 s). Its messages are
 	// checked when the session is idle.
-	active := map[string]bool{}
+	busy := map[string]bool{}
 	folded := map[string]bool{} // child wakes that joined an earlier one's turn in this pass
 	for i := range queued {
 		m := queued[i]
@@ -1270,24 +1280,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if !txHasLock(q.tx, "session:"+sid) || folded[m.ID] {
 			continue
 		}
-		busy, seen := active[sid]
-		if !seen {
+		if _, seen := busy[sid]; !seen {
 			_, as := obs.Start(q.ctx(), "promote.active", obs.KindInternal)
-			a, err := agentActive(q, sid)
+			_, reason, err := conversationBusy(q, sid)
 			as.End(err)
 			if err != nil {
 				return err
 			}
-			busy = a != nil
-			if !busy {
-				busy, err = q.db().SessionReleasePending(q.ctx(), &sid)
-				if err != nil {
-					return err
-				}
-			}
-			active[sid] = busy
+			busy[sid] = reason != ""
 		}
-		if busy {
+		if busy[sid] {
 			continue
 		}
 		if reason, err := obsoleteQueuedReply(q, m); err != nil {
@@ -1356,11 +1358,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			return x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() &&
 				(notice || !x.heldNotice(queued[:i]))
 		}) {
-			continue
-		}
-		if a, err := agentActive(q, sid); err != nil {
-			return err
-		} else if a != nil {
 			continue
 		}
 		// The session's other waiting child wakes join this wake's turn: a parent that was busy or stalled otherwise
@@ -1524,6 +1521,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			continue
 		}
+		busy[sid] = !e.terminal() // the conversation's next message waits for this turn
 		if m.BotWake != nil && m.BotWake.FocusedProblem != "" {
 			if err := recordProblemWake(q, []string{m.BotWake.FocusedProblem}, e.ID, true); err != nil {
 				return err

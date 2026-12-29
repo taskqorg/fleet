@@ -103,7 +103,7 @@ func ObserveGitHubMerge(repo, branch string, p contract.ForgeMergePermission, gr
 }
 
 func (g github) mergePermission(ctx context.Context, branch string) contract.ForgeMergePermission {
-	p := ObserveGitHubMerge(Repo, branch, contract.ForgeMergePermission{Actor: Actor}, func(query string, vars map[string]any, out any) error {
+	p := ObserveGitHubMerge(g.token.repo.Name, branch, contract.ForgeMergePermission{Actor: Actor}, func(query string, vars map[string]any, out any) error {
 		return g.graph(ctx, query, vars, out)
 	}, func(path string, out any) error {
 		return g.rest(ctx, http.MethodGet, path, nil, out)
@@ -112,7 +112,7 @@ func (g github) mergePermission(ctx context.Context, branch string) contract.For
 		FullName           string `json:"full_name"`
 		DeleteSourceBranch *bool  `json:"delete_branch_on_merge"`
 	}
-	if err := g.rest(ctx, http.MethodGet, "/repos/"+Repo, nil, &repo); err == nil && strings.EqualFold(repo.FullName, Repo) {
+	if err := g.rest(ctx, http.MethodGet, g.repoPath(), nil, &repo); err == nil && strings.EqualFold(repo.FullName, g.token.repo.Name) {
 		p.DeleteSourceBranch = repo.DeleteSourceBranch
 	}
 	if g.token.permissions["contents"] != "write" || g.token.permissions["pull_requests"] != "write" {

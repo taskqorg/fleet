@@ -3,6 +3,7 @@ package projectpublisher
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -16,6 +17,8 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,12 +31,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const gitRemote = "https://github.com/" + Repo + ".git"
+const gitOrigin = "https://github.com/"
+
+// repositoryName admits a repository of the App's own organization, so a name cannot leave its place in a path or an address.
+var repositoryName = regexp.MustCompile(`^` + Owner + `/[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$`)
 
 type peerKey struct{}
 
 type publisher struct {
 	installation          *installation
+	others                map[string]*installation // by repository name; the caller holds mu
 	coordinator, executor uint32
 	mu                    sync.Mutex
 	// ponytail: serialize pushes, readiness, and recovery across this publisher; use per-PR locks if operations contend.
@@ -52,6 +59,24 @@ func publisherSpanName(r *http.Request) string {
 		return "publisher." + kind
 	}
 	return "unmatched"
+}
+
+// serving returns what asks for tokens of that repository. Each repository has its own token.
+func (p *publisher) serving(repo string) *installation {
+	if repo == Repo {
+		return p.installation
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.others[repo]
+	if i == nil {
+		i = &installation{repo: repo, app: p.installation.app, id: p.installation.id, key: p.installation.key, do: p.installation.do}
+		if p.others == nil {
+			p.others = make(map[string]*installation)
+		}
+		p.others[repo] = i
+	}
+	return i
 }
 
 type pushTicket struct {
@@ -194,16 +219,25 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(p.spans.Take())
 	case r.Method == http.MethodGet && r.URL.Path == "/readiness" && (uid == p.executor || uid == p.coordinator || uid == 0):
 		v := Identity()
+		v.Repo = cmp.Or(r.URL.Query().Get("repo"), Repo)
+		if v.Repo != Repo {
+			if !repositoryName.MatchString(v.Repo) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			v.RepositoryID = 0 // GitHub's token reply names it
+		}
 		v.IncrementalPack = true
 		v.AppID, v.InstallationID = p.installation.app, p.installation.id
-		t, err := p.installation.access(r.Context())
+		serving := p.serving(v.Repo)
+		t, err := serving.access(r.Context())
 		if err != nil {
 			v.Reason = err.Error()
 		} else {
 			v.Ready, v.VerifiedAt, v.ExpiresAt = true, &t.verified, &t.expires
-			v.Permissions = t.permissions
+			v.RepositoryID, v.Permissions = t.repo.ID, t.permissions
 			if r.URL.Query().Get("merge") == "main" {
-				observed := (github{installation: p.installation, token: t}).mergePermission(r.Context(), "main")
+				observed := (github{installation: serving, token: t}).mergePermission(r.Context(), "main")
 				v.MergePermission = &observed
 			}
 			if r.URL.Query().Get("push") == "dry-run" {
@@ -219,6 +253,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-operation-invalid"))
 			return
 		}
+		op.Repo = cmp.Or(op.Repo, Repo)
 		r = r.WithContext(namePull(nameOnSpan(r.Context(), "fleet.operation", op.Action), op.Number))
 		if op.Action == FenceTaskPushes {
 			writeReply(w, Reply{Result: json.RawMessage(`{"fenced":true}`)}, p.fenceTaskPushes(op.TaskID))
@@ -235,7 +270,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				p.mu.Unlock()
 				defer p.finishTaskPush(op.TaskID)
 			}
-			if _, err := p.installation.access(r.Context()); err != nil {
+			if _, err := p.serving(op.Repo).access(r.Context()); err != nil {
 				writeReply(w, Reply{}, err)
 				return
 			}
@@ -252,14 +287,14 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if op.Action == FenceRecovery {
 			if op.Branch == "" {
-				token, err := p.installation.access(r.Context())
+				token, err := p.serving(op.Repo).access(r.Context())
 				if err != nil {
 					writeReply(w, Reply{}, err)
 					return
 				}
 				lookup := op
 				lookup.Action = "cancel_merge_request"
-				pr, err := (github{installation: p.installation, token: token}).lookup(r.Context(), lookup, "all")
+				pr, err := (github{installation: p.serving(op.Repo), token: token}).lookup(r.Context(), lookup, "all")
 				if err != nil {
 					writeReply(w, Reply{}, err)
 					return
@@ -379,7 +414,7 @@ func (p *publisher) revokeRecoveries(veto Operation) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for id, t := range p.tickets {
-		if (t.op.Action == RepublishDraft || t.op.Action == DispatchCI) &&
+		if (t.op.Action == RepublishDraft || t.op.Action == DispatchCI) && t.op.Repo == veto.Repo &&
 			(veto.Number == 0 || t.op.Number == veto.Number) &&
 			(veto.Branch == "" || t.op.Branch == veto.Branch) {
 			delete(p.tickets, id)
@@ -391,6 +426,9 @@ func validOperation(op Operation) bool {
 	if op.Base != "main" || op.Number < 0 || (op.DraftOnly && op.Action != RepublishDraft) || (op.RecoverDraftReceipt && !op.DraftOnly) || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
 		strings.ContainsAny(op.Branch, " ~^:?*[\\\x00\t\n\r") || strings.Contains(op.Branch, "..") {
 		return false
+	}
+	if op.Repo != "" && op.Repo != Repo && (!repositoryName.MatchString(op.Repo) || op.CI != nil || op.Action == ClosePR) {
+		return false // CI reruns and closing serve Fleet's repository alone
 	}
 	if op.Action == FenceTaskPushes {
 		return op.TaskID != "" && op.Branch == "" && op.Number == 0
@@ -473,16 +511,18 @@ func (p *publisher) runCI(w http.ResponseWriter, r *http.Request, op Operation) 
 func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pack io.Reader) {
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	t, err := p.installation.access(ctx)
+	ctx = nameOnSpan(ctx, "fleet.repo", op.Repo)
+	serving := p.serving(op.Repo)
+	t, err := serving.access(ctx)
 	if err != nil {
 		writeReply(w, Reply{}, err)
 		return
 	}
-	g := github{installation: p.installation, token: t}
+	g := github{installation: serving, token: t}
 	pushPack := func(ctx context.Context) error {
 		err := push(ctx, op, pack, g)
 		if errors.Is(err, pushUnconfirmed) {
-			p.installation.invalidate(t.value)
+			serving.invalidate(t.value)
 		}
 		return err
 	}
@@ -491,7 +531,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		result, err := ManagedRetirementStep(ctx, ref, op, func(callCtx context.Context, method, path string, payload, out any) error {
 			// Get an issue exposes the PR's current closer. Fleet's
 			// public repository supports this read without an Issues grant.
-			if method == http.MethodGet && path == repoPath+"/issues/"+strconv.FormatInt(op.Number, 10) {
+			if method == http.MethodGet && path == g.repoPath()+"/issues/"+strconv.FormatInt(op.Number, 10) {
 				return g.installation.api(callCtx, "", method, path, nil, out)
 			}
 			return g.rest(callCtx, method, path, payload, out)
@@ -538,7 +578,7 @@ func push(ctx context.Context, op Operation, pack io.Reader, g github) error {
 			return errors.New("publisher-incremental-pack-requires-main")
 		}
 		_, err := git(ctx, dir, nil, g.token.value, "fetch", "--no-tags", "--no-recurse-submodules", "--",
-			gitRemote, "refs/heads/main:refs/fleet/base")
+			g.token.remote(), "refs/heads/main:refs/fleet/base")
 		if err != nil {
 			return errors.New("publisher-incremental-pack-prerequisite-fetch-failed")
 		}
@@ -570,7 +610,7 @@ func push(ctx context.Context, op Operation, pack io.Reader, g github) error {
 	if op.Lease != "" {
 		args = append(args, "--force-with-lease="+ref+":"+op.Lease)
 	}
-	args = append(args, "--", gitRemote, op.Head+":"+ref)
+	args = append(args, "--", g.token.remote(), op.Head+":"+ref)
 	if _, err := git(ctx, dir, nil, g.token.value, args...); err != nil {
 		return pushUnconfirmed
 	}
@@ -596,7 +636,7 @@ func pushDryRun(ctx context.Context, t token) string {
 			return ""
 		}
 	}
-	_, err = git(ctx, dir, nil, t.value, "push", "--dry-run", "--", gitRemote, strings.TrimSpace(string(head))+":refs/heads/fleet/readiness-check")
+	_, err = git(ctx, dir, nil, t.value, "push", "--dry-run", "--", t.remote(), strings.TrimSpace(string(head))+":refs/heads/fleet/readiness-check")
 	var failure gitFailure
 	switch {
 	case err == nil:
@@ -608,6 +648,8 @@ func pushDryRun(ctx context.Context, t token) string {
 	}
 	return "push-refused"
 }
+
+func (t token) remote() string { return gitOrigin + t.repo.Name + ".git" }
 
 // gitFailure: a failed git command with its stderr, which is read here and never passed on.
 type gitFailure struct {
@@ -626,7 +668,7 @@ func deleteRemoteBranch(ctx context.Context, branch, head string, t token) error
 	if _, err := git(ctx, dir, nil, "", "init", "--bare", "--template=", "--object-format=sha1", "."); err != nil {
 		return errors.New("publisher-object-directory-unavailable")
 	}
-	if _, err := git(ctx, dir, nil, t.value, DeleteBranchArgs(branch, head, gitRemote)...); err != nil {
+	if _, err := git(ctx, dir, nil, t.value, DeleteBranchArgs(branch, head, t.remote())...); err != nil {
 		return pushUnconfirmed
 	}
 	return nil
@@ -725,9 +767,10 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 	cmd.Dir, cmd.Stdin = dir, stdin
 	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1"}
-	if secret != "" {
+	// The secret goes only to the remote that this command names.
+	if i := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, gitOrigin) }); i >= 0 && secret != "" {
 		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + secret))
-		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+gitRemote+".extraHeader",
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+args[i]+".extraHeader",
 			fmt.Sprintf("GIT_CONFIG_VALUE_0=Authorization: Basic %s", basic))
 	}
 	var out, errOut bytes.Buffer

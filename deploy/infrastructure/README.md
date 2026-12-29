@@ -46,8 +46,10 @@ After landing, read the affected host's `problems` in `hosts_list` or `host_diag
 ## Fleet publishing identity
 
 The Fleet repository uses the private `taskqorg-fleet-publisher` GitHub App.
-The installation is `186749078` for App `5963672`. GitHub must report
-`taskqorg/fleet` (`1450484391`) as the sole selected repository. The baseline
+The installation is `186749078` for App `5963672`, set to selected
+repositories. `taskqorg/fleet` (`1450484391`) must be one of them. The
+publisher does not check which others are selected: whoever changes the
+selection does. Each of its tokens opens one repository. The baseline
 grant is Contents, Pull requests and Commit statuses write plus Checks and
 Metadata read. The [Fleet identity contract](../../docs/contracts/project-publishing.md)
 governs the Workflows write addition. CI diagnostics use their own grant. Fleet CI reruns use the publisher App.
@@ -154,7 +156,7 @@ authentication rejection. A service restart forces fresh verification.
 3. Drain publishing and settle in-flight requests. The App owner or manager
    can now add only repository **Workflows: Read and write** to the private
    App's registration. The installation account owner approves that change
-   for the existing installation and confirms the sole selected repository.
+   for the existing installation and confirms that `taskqorg/fleet` is among the selected repositories.
    GitHub keeps the baseline installation permissions until approval.
    [GitHub App registration and approval](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration#changing-the-permissions-of-a-github-app).
 4. Restart only `fleet-project-publisher.service` with its activation socket
@@ -193,7 +195,7 @@ authentication rejection. A service restart forces fresh verification.
 
 After the compatible signed release is running on PDS18, the App owner adds
 repository **Actions: Read and write** to the publisher registration and the
-installation owner approves it for the existing single-repository installation.
+installation owner approves it for the existing installation.
 Follow the workflow-write activation procedure above for service readiness,
 but confirm both `workflows: "write"` and `actions: "write"` on the verified
 repository token. For rollback to an older publisher

@@ -82,7 +82,7 @@ func siteRecipe(g accessGrant) []string {
 	out := []string{
 		"Site target " + deref(g.Scope.Target) + ": a project-http connection; its credential stays on PDS18 and never reaches the caller",
 		"Operations: " + strings.Join(g.Scope.Operations, ", "),
-		"Calls: site_call by a named person's outside agents and by Fleet runs of this project that a named person directs. Fleet refuses an operation outside this list, one the site catalog (GET /api/admin/catalog) does not name, and an owner-only one",
+		"Calls: site_call by a named person's external agents and by Fleet runs of this project that a named person directs. Fleet refuses an operation outside this list, one the site catalog (GET /api/admin/catalog) does not name, and an owner-only one",
 		"Each call sends X-Fleet-Actor (the person's email), X-Fleet-Call-Id and, for a run, X-Fleet-Run; Fleet records the person, operation, status and ids, never bodies",
 	}
 	if g.Level == "read" {

@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/net/idna"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
 )
@@ -811,7 +812,9 @@ func (a *App) agentHubAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	for _, p := range projects {
 		projNames = append(projNames, p.ID)
 	}
-	projSummary := "none currently enabled for outside agents"
+	externalAgent := contract.Vocabulary.Glossary["externalAgent"]
+	connectTitle := "Connect an " + strings.ToLower(externalAgent.Label) + " to Fleet"
+	projSummary := "none currently enabled for " + strings.ToLower(externalAgent.Plural)
 	if len(projNames) > 0 {
 		projSummary = strings.Join(projNames, ", ")
 	}
@@ -828,7 +831,7 @@ func (a *App) agentHubAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connect agent to Fleet</title>
+<title>%s</title>
 <style>body{font-family:system-ui,sans-serif;max-width:460px;margin:48px auto;padding:0 16px;color:#111;background:#fafafa}
 .card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:24px}h1{font-size:18px;margin:0 0 12px}
 p{margin:8px 0;font-size:14px;line-height:1.45;color:#333}label{display:block;margin:16px 0 6px;font-size:13px;font-weight:600}
@@ -837,7 +840,7 @@ input[type=text]{width:100%%;box-sizing:border-box;padding:8px 10px;border:1px s
 a.cancel{padding:9px 14px;border-radius:6px;border:1px solid #ccc;color:#333;text-decoration:none;font-size:14px}</style>
 </head>
 <body><div class="card">
-<h1>Connect outside agent to Fleet</h1>
+<h1>%s</h1>
 <p><strong>Signed in as:</strong> %s (%s)</p>
 <p><strong>Client (self-reported):</strong> %s</p>
 <p><strong>Access:</strong> Read-only access to your currently granted Fleet projects (%s). Changes to your project grants take effect immediately. No writes.</p>
@@ -850,18 +853,20 @@ a.cancel{padding:9px 14px;border-radius:6px;border:1px solid #ccc;color:#333;tex
 <input type="hidden" name="code_challenge_method" value="%s">
 <input type="hidden" name="state" value="%s">
 <input type="hidden" name="resource" value="%s">
-<label for="label">Connection label</label>
+<label for="label">%s label</label>
 <input id="label" name="label" type="text" maxlength="100" value="%s" required>
 <div class="actions">
 <button type="submit">Connect</button>
 <a class="cancel" href="%s">Cancel</a>
 </div>
 </form></div></body></html>`,
+		html.EscapeString(connectTitle), html.EscapeString(connectTitle),
 		html.EscapeString(person.Name), html.EscapeString(person.Email),
 		html.EscapeString(client.ClientName), html.EscapeString(projSummary),
 		html.EscapeString(csrf), html.EscapeString(params.ClientID), html.EscapeString(params.RedirectURI),
 		html.EscapeString(params.CodeChallenge), html.EscapeString(params.CodeChallengeMethod),
 		html.EscapeString(params.State), html.EscapeString(params.Resource),
+		html.EscapeString(contract.Vocabulary.Glossary["connection"].Label),
 		html.EscapeString(client.ClientName), html.EscapeString(cancelURL))
 }
 
@@ -1391,7 +1396,7 @@ func (a *App) agentHubNotifyOwner(q *Request, person *Person, connID, label, cli
 	if errors.Is(err, pgx.ErrNoRows) || err != nil {
 		return nil
 	}
-	text := fmt.Sprintf("Outside agent connected: %s (%s) connected %q (claimed client: %s).", person.Name, person.Email, label, clientClaim)
+	text := fmt.Sprintf("%s connected: %s (%s) connected %q (claimed client: %s).", contract.Vocabulary.Glossary["externalAgent"].Label, person.Name, person.Email, label, clientClaim)
 	return telegramOutbox(q, db.TelegramOutboxAddParams{
 		ID:      "notice:agent-conn:" + connID,
 		ChatID:  tp.TelegramUserID,

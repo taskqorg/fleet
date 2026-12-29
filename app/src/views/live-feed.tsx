@@ -2,10 +2,11 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Ops } from '../api.ts';
 import {
+  glossary,
   AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { failedReason, historyPath, historyText, runVerb, shownTaskCode, taskWord } from './history.tsx';
+import { failedReason, historyPath, historyText, historyTitle, runVerb, shownTaskCode, taskWord } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -19,10 +20,6 @@ function failedText(e: Entry): string {
   const reason = failedReason(e) || e.verb.replace(/^failed ?/, '');
   return reason ? `Failed · ${reason}` : 'Failed';
 }
-
-/** An outside agent's call is titled by its tool alone: the signature on the row says who made it. */
-const outsidePrefix = 'Outside agent · ';
-const entryTitle = (e: Entry) => e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
 
 function classifyEntry(e: Entry, hostName: (id: string) => string): { row: number; tone: FeedTone; icon: IconName; statusText?: string } {
   if (e.outcome === 'failed') {
@@ -42,7 +39,7 @@ function classifyEntry(e: Entry, hostName: (id: string) => string): { row: numbe
     return { row: 2, tone: 'change', icon: 'activity', statusText: runVerb(e, hostName).replace(/^s/, 'S') };
   }
   if (e.kind === 'run') {
-    return { row: 3, tone: 'run', icon: 'activity', statusText: e.verb === 'finished' ? 'Run finished' : `Run ${e.verb}` };
+    return { row: 3, tone: 'run', icon: 'activity', statusText: `${glossary.run.label} ${e.verb}` };
   }
   return { row: 2, tone: 'change', icon: 'activity', statusText: e.kind === 'task' && e.verb !== 'created' ? taskWord(e) : e.verb };
 }
@@ -77,8 +74,8 @@ export function LiveFeedSection(p: {
           const col = () => Math.max(2, 21 - item().idx);
           return <span class="fstreamcell" style={{ 'grid-row': String(item().row), 'grid-column': String(col()) }} data-tone={item().tone}>
             <Button kind="quiet" cls={['fstreammark', chosen() ? 'chosen' : ''].filter(Boolean).join(' ')}
-              label={`${e().title || historyText(e(), hostName)} ${e().verb}`}
-              name={[e().title || historyText(e(), hostName), item().tone === 'read' ? 'Read' : item().statusText].filter(Boolean).join(' · ')}
+              label={`${historyTitle(e()) || historyText(e(), hostName)} ${e().verb}`}
+              name={[historyTitle(e()) || historyText(e(), hostName), item().tone === 'read' ? 'Read' : item().statusText].filter(Boolean).join(' · ')}
               onClick={() => setChosenSeq(chosen() ? null : e().seq)}>
               <span class="barink" aria-hidden="true" />
             </Button>
@@ -93,7 +90,7 @@ export function LiveFeedSection(p: {
         const isRead = () => item().tone === 'read';
         const chosen = () => chosenSeq() === e().seq;
         const to = () => historyPath(e());
-        const subject = () => entryTitle(e()) || historyText(e(), hostName);
+        const subject = () => historyTitle(e(), true) || historyText(e(), hostName);
         const code = () => isRead() ? undefined : subject().match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
         const title = () => code() ? subject().slice(code()!.length + 1) : subject();
         const open = () => {
