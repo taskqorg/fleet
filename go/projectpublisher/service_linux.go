@@ -431,6 +431,12 @@ func validOperation(op Operation) bool {
 	if op.Repo != "" && op.Repo != Repo && (!repositoryName.MatchString(op.Repo) || op.CI != nil) {
 		return false // CI reruns serve Fleet's repository alone
 	}
+	if op.Action == StartRelease { // the workflow and the branch are fixed (startRelease): it takes nothing else
+		return op == Operation{Action: StartRelease, Base: "main"}
+	}
+	if op.ReleaseNow && (op.Action != "mark_ready" || op.Repository() != Repo) {
+		return false
+	}
 	if op.Action == FenceTaskPushes {
 		return op.TaskID != "" && op.Branch == "" && op.Number == 0
 	}
@@ -546,6 +552,8 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		result, err = g.republish(ctx, op, pushPack)
 	case "publish_draft":
 		result, err = g.draft(ctx, op, pushPack)
+	case StartRelease:
+		result, err = g.startRelease(ctx)
 	default:
 		result, err = g.publication(ctx, op)
 	}

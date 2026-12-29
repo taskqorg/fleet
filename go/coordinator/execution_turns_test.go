@@ -2257,6 +2257,26 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s is no write operation", name)
 			}
 		}
+		// Fleet's own release: a person with full access starts it, and the start is recorded with its run.
+		for _, r := range runs {
+			for _, p := range []*Person{e.app.peopleSnapshot().person(testOwnerEmail), {Email: "limited@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: "fleet"}}}} {
+				q, asked := scopedRequest(e.ctx, e.app, p), []projectpublisher.Operation{}
+				if r.run != "" {
+					q.agent = "execution:" + r.run
+				}
+				out, err := startFleetRelease(q, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+					asked = append(asked, op)
+					return projectpublisher.Reply{Result: json.RawMessage(`{"state":"started","release":"v1.2.3","runId":9,"url":"https://github.com/invented/9","appId":1,"installationId":2}`)}, nil
+				})
+				if may := r.run == "" && p.Owner; may != (err == nil) || may != (len(asked) == 1) || may && (asked[0] != projectpublisher.Operation{Action: projectpublisher.StartRelease, Base: "main"} || deref(out.Url) == "") {
+					t.Errorf("Fleet's release started by %s for %s: %v, %v, asked %v", r.name, p.Email, out, err, asked)
+				}
+			}
+		}
+		var starts int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='release_start' AND project_id='fleet' AND value->>'runId'='9'`).Scan(&starts); err != nil || starts != 1 {
+			t.Errorf("recorded starts of Fleet's release: %d, %v", starts, err)
+		}
 		for i, r := range runs { // a project that a bot creates takes only what a new project needs
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
 			if r.run != "" {

@@ -435,6 +435,7 @@ var publishingTools = []any{
 			"properties": M{
 				"requestId":         M{"type": "string"},
 				"expectedHeadSha":   M{"type": "string"},
+				"releaseNow":        M{"type": "boolean", "description": "Only Fleet's own repository, only when something is broken in production now and this change repairs it: puts the label release:now on the request, so its merge is released at once. Repeat the call to add it to a request that is already ready."},
 				"sourceExecutionId": M{"type": "string"},
 			},
 		},
@@ -486,6 +487,7 @@ type publishingArgs struct {
 	Title                 *string `json:"title"`
 	Body                  *string `json:"body"`
 	Replaces              *string `json:"replaces"`
+	ReleaseNow            *bool   `json:"releaseNow"`
 	ExpectedHeadSha       *string `json:"expectedHeadSha"`
 	ArtifactId            *string `json:"artifactId"`
 	PackArtifactId        *string `json:"packArtifactId"`
@@ -2778,7 +2780,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		"publish_draft":        {"requestId": true, "title": true, "body": true, "replaces": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true, "packArtifactId": true},
 		"status":               {"expectedHeadSha": true},
 		"record_code_review":   {"requestId": true, "expectedHeadSha": true, "artifactId": true, "description": true, "sourceExecutionId": true},
-		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
+		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "releaseNow": true, "sourceExecutionId": true},
 		"request_merge":        {"requestId": true, "expectedHeadSha": true, "mergeMethod": true, "sourceExecutionId": true},
 		"cancel_merge_request": {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
 	}
@@ -2814,6 +2816,11 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		}
 	}
 	ctx := typed[forgeContext](context)
+	if a.ReleaseNow != nil && *a.ReleaseNow {
+		if ref, ok := ctx.resolvedRef(); !ok || !projectpublisher.Own(ref) {
+			return nil, errors.New("releaseNow works only in Fleet's own repository; nothing was changed. Call mark_ready without it")
+		}
+	}
 	out, err := executePublishingAction(ctx, name, a)
 	if err != nil {
 		return nil, err

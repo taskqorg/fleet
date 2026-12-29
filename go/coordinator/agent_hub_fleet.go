@@ -18,8 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// hubProjectWrite: the project writes the hub lists only for full access (projectWrite refuses the others).
-func hubProjectWrite(name string) bool { return name == "project_create" || name == "project_update" }
+// hubFullAccess: the writes the hub lists only for full access (projectWrite and publishingReleaseStart refuse the others).
+func hubFullAccess(name string) bool {
+	return name == "project_create" || name == "project_update" || name == releaseStartOp
+}
 
 // A project search and a new project name no granted project.
 var hubUnboundOps = []string{"project_list", "project_create"}
@@ -39,19 +41,19 @@ var hubFleetOps = []string{
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
 	"signals_read", "signals_ack",
-	tightCleanupOperation,
+	tightCleanupOperation, releaseStartOp,
 	agentPreferenceGet, agentPreferenceSet, capacitySet,
 	"catalogue", hubPipelineRun, "pipeline_get",
 }
 
-// The one long operation of the hub: runPipeline checks the connection and records the call in the transaction that starts the run.
+// A long operation of the hub, as is releaseStartOp: runPipeline checks the connection and records the call in the transaction that starts the run.
 const hubPipelineRun = "pipeline_run"
 
 var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId", "role", "requestId", "text", "access", "branch"}
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && (!op.Long || name == hubPipelineRun)
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && (!op.Long || name == hubPipelineRun || name == releaseStartOp)
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
@@ -69,7 +71,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		}
 	}
 	for _, name := range hubUnboundOps {
-		if op, ok := hubFleetOperation(name); ok && (!hubProjectWrite(name) || fullAccess(person)) {
+		if op, ok := hubFleetOperation(name); ok && (!hubFullAccess(name) || fullAccess(person)) {
 			description := op.Description
 			if name == "project_list" {
 				description = "Search your Fleet projects and their repositories. To add a project, call this first and follow the reply's guide. To judge whether a task is worth its next step, follow taskValueGuide."
@@ -88,7 +90,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 	}
 	for _, name := range hubFleetOps {
 		op, ok := hubFleetOperation(name)
-		if !ok || declaredAuth(&Request{person: person}, name) != nil || hubProjectWrite(name) && !fullAccess(person) {
+		if !ok || declaredAuth(&Request{person: person}, name) != nil || hubFullAccess(name) && !fullAccess(person) {
 			continue
 		}
 		scope := projects
@@ -97,6 +99,12 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 				continue
 			}
 			scope = []string{tightCleanupProject}
+		}
+		if name == releaseStartOp {
+			if !slices.Contains(projects, ciProject) {
+				continue
+			}
+			scope = []string{ciProject}
 		}
 		schema := recOf(op.InputSchema)
 		props := recOf(schema["properties"])

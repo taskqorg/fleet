@@ -319,7 +319,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	op := &g.op
 	op.Action, op.Base, op.Head = b.Action, "main", deref(b.ExpectedHeadSha)
 	op.Title, op.Body, op.Description, op.Lease = deref(b.Title), deref(b.Body), deref(b.Description), deref(b.Lease)
-	op.Replaces = deref(b.Replaces)
+	op.Replaces, op.ReleaseNow = deref(b.Replaces), isTrue(b.ReleaseNow)
 	recovery := op.Action == projectpublisher.RepublishDraft
 	push := projectpublisher.PushAction(op.Action)
 	if recovery {

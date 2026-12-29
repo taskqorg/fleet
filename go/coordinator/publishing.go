@@ -29,6 +29,7 @@ func init() {
 	op("publishing_cancel_merge_request", publishingCancelMergeRequest)
 	op("publishing_close_pr", publishingClosePR)
 	op("publishing_forge_hygiene", publishingForgeHygiene)
+	op(releaseStartOp, publishingReleaseStart)
 	hostRoute(contract.RoutePublishingRecord, publishingRecordRoute)
 }
 
@@ -2217,6 +2218,50 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		}
 		return none, nil
 	}
+}
+
+const releaseStartOp = "publishing_release_start"
+
+func publishingReleaseStart(q *Request, _ *contract.PublishingReleaseStartRequest) (contract.PublishingReleaseStartReply, error) {
+	return startFleetRelease(q, projectpublisher.Authorize)
+}
+
+// startFleetRelease asks Fleet's GitHub App to start Fleet's own release workflow on main. A person with full access
+// starts it, also through an outside agent on the Hub; a run does not. The publisher fixes what is started.
+func startFleetRelease(q *Request, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) (contract.PublishingReleaseStartReply, error) {
+	var out contract.PublishingReleaseStartReply
+	if q.agent != "" {
+		return out, closed("start Fleet's own release")
+	}
+	if !fullAccess(q.person) {
+		return out, fail(403, "Starting Fleet's release requires full access")
+	}
+	if q.hubFleet != nil {
+		if err := q.app.store.Read(q.ctx(), q, q.hubFleet.authorizeWrite); err != nil {
+			return out, err
+		}
+	}
+	ctx := context.WithoutCancel(q.ctx()) // a caller that goes away must not hide a started run
+	reply, err := authorize(ctx, projectpublisher.Operation{Action: projectpublisher.StartRelease, Base: "main"})
+	if err == nil {
+		if err = json.Unmarshal(reply.Result, &out); err == nil {
+			err = out.Validate()
+		}
+	}
+	if err != nil {
+		return out, fail(502, "The start of Fleet's release is not confirmed: "+err.Error()+". Read the runs of release.yml before another call")
+	}
+	return out, q.app.store.Write(ctx, q, nil, func(q *Request) error {
+		if out.State == contract.PublishingReleaseStartStateStarted {
+			if err := audit(q, "publishing:"+projectpublisher.Repo, "release_start", nil, out, auditExtra{ProjectID: ptr(ciProject)}); err != nil {
+				return err
+			}
+		}
+		if q.hubFleet != nil { // what runOp does for the hub's other writes
+			return recordHubFleetWrite(q, releaseStartOp, out)
+		}
+		return nil
+	})
 }
 
 func publishingPublishDraft(q *Request, r *contract.PublishingPublishDraftRequest) (contract.PublishingPublishDraftReply, error) {

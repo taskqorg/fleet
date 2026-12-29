@@ -50,6 +50,23 @@ func eachCallerHasItsOperations(t *testing.T) {
 }
 
 func earlierWriterCannotPush(t *testing.T) {
+	// The start of Fleet's release takes no repository, branch, commit or text from its caller.
+	for _, c := range []struct {
+		op       Operation
+		admitted bool
+	}{
+		{Operation{Action: StartRelease, Base: "main"}, true},
+		{Operation{Action: StartRelease, Base: "main", Repo: Owner + "/invented"}, false},
+		{Operation{Action: StartRelease, Base: "main", Head: strings.Repeat("a", 40)}, false},
+		{Operation{Action: StartRelease, Base: "main", Branch: "fleet/invented"}, false},
+		{Operation{Action: "mark_ready", Base: "main", Branch: "fleet/invented", ReleaseNow: true}, true},
+		{Operation{Action: "mark_ready", Base: "main", Branch: "fleet/invented", ReleaseNow: true, Repo: Owner + "/invented"}, false},
+		{Operation{Action: "request_merge", Base: "main", Branch: "fleet/invented", ReleaseNow: true, MergeMethod: "merge"}, false},
+	} {
+		if got := validOperation(c.op); got != c.admitted {
+			t.Errorf("%+v: admitted %t", c.op, got)
+		}
+	}
 	// Another repository of the App's organization has the ordinary operations; a name outside it has none.
 	for repo, admitted := range map[string]bool{"": true, Repo: true, Owner + "/invented": true, "invented/other": false,
 		Owner + "/..": false, Owner + "/a/b": false, Owner + "/": false} {

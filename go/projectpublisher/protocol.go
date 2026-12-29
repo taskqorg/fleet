@@ -37,6 +37,7 @@ const (
 	PackReuseCapability = "publishing-app-pack-reuse-v1:github:github.com:taskqorg/fleet"
 	RepublishDraft      = "republish_draft"
 	EditBody            = "edit_body"
+	StartRelease        = "start_release"
 	FenceRecovery       = "fence_recovery"
 	FenceTaskPushes     = "fence_task_pushes"
 	ResolveMergeTarget  = "resolve_merge_target"
@@ -196,6 +197,7 @@ type Operation struct {
 	Description          string
 	TargetURL            string
 	KeepBranch           bool `json:",omitempty"`
+	ReleaseNow           bool `json:",omitempty"`
 	DraftOnly            bool `json:",omitempty"`
 	RecoverDraftReceipt  bool `json:",omitempty"`
 }
