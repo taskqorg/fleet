@@ -23,6 +23,7 @@ Standing principles:
 - **Shared words.** Use the [Fleet glossary](../../contracts/README.md#fleet-glossary) when naming a control, suggestion or filter. Keep previous names searchable through the same concept.
 - **Useful empty pane.** An idle detail pane shows the page summary, findings or recent history, never "Pick a row" (UR-35).
 - **Infinite lists.** No Show more or less, no `+N` toggles, no page buttons; one request per page; a card preview shows a fixed count and its title opens the full list (OR-65, OR-30).
+- **Predictable interaction (OR-26).** The whole row opens its item. Use one detail area per selection, one filter state and one editor per object type. Follow [row and form behaviour](patterns/app-shell.md#row-and-form-behaviour) and check the return path with the keyboard.
 - **Row facts.** Counts are glyphs with numbers, never words (OR-73); time is the rightmost fact (OR-64); work facts in the quiet form (OR-63); repeats fold into `×N` (OR-58).
 - **Identity colour.** A project's tile carries its code in its own colour; identity colour never means state (OR-72).
 - **Dark first.** Review dark before light, at 1440 and 390 px (UR-48).

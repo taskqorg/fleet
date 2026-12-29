@@ -59,6 +59,15 @@ export function zonedTime(t: number, zone: string): string {
   }
 }
 
+/** Local wall time in ISO date and time fields, without an offset. */
+export function wallTime(time: number, zone: string): string {
+  const format = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+  return format.format(time).replace(' ', 'T');
+}
+
 /** Moment of a message in a copied or pasted text: "11 Nov 14:03", with the year when it is not this year (formats.md "Copy"). */
 export function stamp(t: number, now: number): string {
   const d = new Date(t);

@@ -866,13 +866,75 @@ func (v ScheduleGroup) Valid() bool {
 	return false
 }
 
+type ScheduleHistory struct {
+	Complete        bool          `json:"complete"`
+	From            string        `json:"from"`
+	Jobs            []ScheduleJob `json:"jobs,omitempty"`
+	JobsUnavailable *bool         `json:"jobsUnavailable,omitempty"`
+	Runs            []ScheduleRun `json:"runs"`
+	Through         string        `json:"through"`
+	Today           *TriggerUsage `json:"today,omitempty"`
+	Week            *TriggerUsage `json:"week,omitempty"`
+	Yesterday       *TriggerUsage `json:"yesterday,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ScheduleHistory) Validate() error {
+	for i := range v.Jobs {
+		if err := Check(&v.Jobs[i], "jobs"); err != nil {
+			return err
+		}
+	}
+	if v.Runs == nil {
+		return Missing("runs")
+	}
+	for i := range v.Runs {
+		if err := Check(&v.Runs[i], "runs"); err != nil {
+			return err
+		}
+	}
+	if v.Today != nil {
+		if err := Check(v.Today, "today"); err != nil {
+			return err
+		}
+	}
+	if v.Week != nil {
+		if err := Check(v.Week, "week"); err != nil {
+			return err
+		}
+	}
+	if v.Yesterday != nil {
+		if err := Check(v.Yesterday, "yesterday"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ScheduleJob struct {
+	Name  string  `json:"name"`
+	Open  *string `json:"open,omitempty"`
+	State string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ScheduleJob) Validate() error {
+	return nil
+}
+
 type ScheduleOutsideReply struct {
-	Note *string       `json:"note,omitempty"`
-	Rows []ScheduleRow `json:"rows"`
+	History *ScheduleHistory `json:"history,omitempty"`
+	Note    *string          `json:"note,omitempty"`
+	Rows    []ScheduleRow    `json:"rows"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ScheduleOutsideReply) Validate() error {
+	if v.History != nil {
+		if err := Check(v.History, "history"); err != nil {
+			return err
+		}
+	}
 	if v.Rows == nil {
 		return Missing("rows")
 	}
@@ -885,7 +947,9 @@ func (v *ScheduleOutsideReply) Validate() error {
 }
 
 type ScheduleOutsideRequest struct {
+	EntryId   *string `json:"entryId,omitempty"`
 	ProjectId *string `json:"projectId,omitempty"`
+	RunId     *string `json:"runId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -893,25 +957,72 @@ func (v *ScheduleOutsideRequest) Validate() error {
 	return nil
 }
 
+type ScheduleReason struct {
+	DueAt      *string            `json:"dueAt,omitempty"`
+	GraceMs    *int64             `json:"graceMs,omitempty"`
+	Kind       ScheduleReasonKind `json:"kind"`
+	ObservedAt string             `json:"observedAt"`
+	Revision   *int64             `json:"revision,omitempty"`
+	Text       string             `json:"text"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ScheduleReason) Validate() error {
+	if err := Check(&v.Kind, "kind"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ScheduleReasonKind string
+
+const (
+	ScheduleReasonKindFailure             ScheduleReasonKind = "failure"
+	ScheduleReasonKindLate                ScheduleReasonKind = "late"
+	ScheduleReasonKindUnavailable         ScheduleReasonKind = "unavailable"
+	ScheduleReasonKindRequiredCheckMissed ScheduleReasonKind = "required_check_missed"
+	ScheduleReasonKindActionableProblem   ScheduleReasonKind = "actionable_problem"
+)
+
+// ScheduleReasonKindValues lists every ScheduleReasonKind in schema order.
+var ScheduleReasonKindValues = []ScheduleReasonKind{ScheduleReasonKindFailure, ScheduleReasonKindLate, ScheduleReasonKindUnavailable, ScheduleReasonKindRequiredCheckMissed, ScheduleReasonKindActionableProblem}
+
+// Valid: v is one of the schema's values.
+func (v ScheduleReasonKind) Valid() bool {
+	for _, x := range ScheduleReasonKindValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type ScheduleRow struct {
-	CanChange   bool          `json:"canChange"`
-	Does        string        `json:"does"`
-	Enabled     *bool         `json:"enabled,omitempty"`
-	Evidence    *string       `json:"evidence,omitempty"`
-	Group       ScheduleGroup `json:"group"`
-	Id          string        `json:"id"`
-	LastAt      *string       `json:"lastAt,omitempty"`
-	Name        string        `json:"name"`
-	NextAt      *string       `json:"nextAt,omitempty"`
-	Open        *string       `json:"open,omitempty"`
-	ProblemCode *string       `json:"problemCode,omitempty"`
-	ProjectId   *string       `json:"projectId,omitempty"`
-	Revision    *int64        `json:"revision,omitempty"`
-	SetBy       *string       `json:"setBy,omitempty"`
-	State       ScheduleState `json:"state"`
-	System      *bool         `json:"system,omitempty"`
-	TriggerId   *string       `json:"triggerId,omitempty"`
-	When        string        `json:"when"`
+	CanChange      bool            `json:"canChange"`
+	Does           string          `json:"does"`
+	Enabled        *bool           `json:"enabled,omitempty"`
+	Evidence       *string         `json:"evidence,omitempty"`
+	Group          ScheduleGroup   `json:"group"`
+	HasHistory     *bool           `json:"hasHistory,omitempty"`
+	Id             string          `json:"id"`
+	LastAt         *string         `json:"lastAt,omitempty"`
+	LastResult     *ScheduleRun    `json:"lastResult,omitempty"`
+	Name           string          `json:"name"`
+	NextAt         *string         `json:"nextAt,omitempty"`
+	Open           *string         `json:"open,omitempty"`
+	ProblemCode    *string         `json:"problemCode,omitempty"`
+	ProjectId      *string         `json:"projectId,omitempty"`
+	ReadOnlyTarget *bool           `json:"readOnlyTarget,omitempty"`
+	Reason         *ScheduleReason `json:"reason,omitempty"`
+	Revision       *int64          `json:"revision,omitempty"`
+	SetBy          *string         `json:"setBy,omitempty"`
+	Source         *string         `json:"source,omitempty"`
+	State          ScheduleState   `json:"state"`
+	System         *bool           `json:"system,omitempty"`
+	Target         *string         `json:"target,omitempty"`
+	Timing         *ScheduleTiming `json:"timing,omitempty"`
+	TriggerId      *string         `json:"triggerId,omitempty"`
+	When           string          `json:"when"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -919,9 +1030,43 @@ func (v *ScheduleRow) Validate() error {
 	if err := Check(&v.Group, "group"); err != nil {
 		return err
 	}
+	if v.LastResult != nil {
+		if err := Check(v.LastResult, "lastResult"); err != nil {
+			return err
+		}
+	}
+	if v.Reason != nil {
+		if err := Check(v.Reason, "reason"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.State, "state"); err != nil {
 		return err
 	}
+	if v.Timing != nil {
+		if err := Check(v.Timing, "timing"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ScheduleRun struct {
+	At          string  `json:"at"`
+	Attempt     *int64  `json:"attempt,omitempty"`
+	EndedAt     *string `json:"endedAt,omitempty"`
+	Host        *string `json:"host,omitempty"`
+	Id          string  `json:"id"`
+	Observation *string `json:"observation,omitempty"`
+	Open        *string `json:"open,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
+	Session     *string `json:"session,omitempty"`
+	State       string  `json:"state"`
+	Verdict     *string `json:"verdict,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ScheduleRun) Validate() error {
 	return nil
 }
 
@@ -948,13 +1093,41 @@ func (v ScheduleState) Valid() bool {
 	return false
 }
 
+type ScheduleTiming struct {
+	At        *string     `json:"at,omitempty"`
+	DailyTime *string     `json:"dailyTime,omitempty"`
+	DailyZone *string     `json:"dailyZone,omitempty"`
+	EveryMs   *int64      `json:"everyMs,omitempty"`
+	IfChanged []string    `json:"ifChanged"`
+	When      TriggerWhen `json:"when"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ScheduleTiming) Validate() error {
+	if v.IfChanged == nil {
+		return Missing("ifChanged")
+	}
+	if err := Check(&v.When, "when"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type ScheduleViewReply struct {
-	Passes int64         `json:"passes"`
-	Rows   []ScheduleRow `json:"rows"`
+	CanCreate   *bool               `json:"canCreate,omitempty"`
+	History     *ScheduleHistory    `json:"history,omitempty"`
+	Passes      int64               `json:"passes"`
+	Rows        []ScheduleRow       `json:"rows"`
+	WaitingBots []PausedBotRequests `json:"waitingBots,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ScheduleViewReply) Validate() error {
+	if v.History != nil {
+		if err := Check(v.History, "history"); err != nil {
+			return err
+		}
+	}
 	if v.Rows == nil {
 		return Missing("rows")
 	}
@@ -963,10 +1136,16 @@ func (v *ScheduleViewReply) Validate() error {
 			return err
 		}
 	}
+	for i := range v.WaitingBots {
+		if err := Check(&v.WaitingBots[i], "waitingBots"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 type ScheduleViewRequest struct {
+	EntryId   *string `json:"entryId,omitempty"`
 	ProjectId *string `json:"projectId,omitempty"`
 }
 
@@ -3449,8 +3628,8 @@ func init() {
 		"recommendation_set":        {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Set methodId as the unscoped recommendation for projectId.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"methodId\"],\"type\":\"object\"}")},
 		"recommendation_set_scoped": {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Set methodId as the recommendation for one capability in projectId.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"capability\":{\"type\":\"string\"},\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"methodId\",\"capability\"],\"type\":\"object\"}")},
 		"reply":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Answer an agent question using its id from questions. Host agents can reply in their own session or one they started. A bot can also reply in its own bot sessions or in sessions attached to tasks it created or manages. An unknown, hidden or other-kind question ID returns 404. If the asking session is visible but outside that scope, Fleet returns 403 Session belongs to another agent. For an independently authorized task or project answer, use questions_answer if available.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{},\"questionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"schedule_outside":          {Read: true, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The entries that run outside Fleet, read from where they run when the page is opened or an agent asks; nothing polls it. Listed: the scheduled GitHub workflows of Fleet's own repository, for a reader of project fleet; the timers of every server that has a server connection, for a person with full access only, never for an agent's run, which reads them with server_timers in its own project (note says so to others). A source that does not answer gives one row that says it could not be read, with the time.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"}},\"type\":\"object\"}")},
-		"schedule_view":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Everything set to happen at a time or repeatedly, as the Schedule section lists it: one row per entry with its group, state, schedule in words, next and last time and who set it. Listed so far: triggers, and the dates on tasks, Problems, connection keys and balancing settings, and Fleet's own daily jobs; host timers and scheduled GitHub workflows are read by schedule_outside, and by an outside agent with server_timers and the GitHub tools. projectId narrows it to one project. passes counts the coordinator's own passes, which are not listed.", View: true, Changes: []string{"trigger", "session", "bot", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"}},\"type\":\"object\"}")},
+		"schedule_outside":          {Read: true, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The entries that run outside Fleet, read from where they run when the page is opened or an agent asks; nothing polls it. Listed: the scheduled GitHub workflows of Fleet's own repository, for a reader of project fleet; the timers of every server that has a server connection, for a person with full access only, never for an agent's run, which reads them with server_timers in its own project (note says so to others). A source that does not answer gives one row that says it could not be read, with the time.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"entryId\":{\"type\":\"string\"},\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"schedule_view":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Everything set to happen at a time or repeatedly, as the Schedule section lists it: one row per entry with its group, state, schedule in words, next and last time and who set it. Listed so far: triggers, and the dates on tasks, Problems, connection keys and balancing settings, and Fleet's own daily jobs; host timers and scheduled GitHub workflows are read by schedule_outside, and by an outside agent with server_timers and the GitHub tools. projectId narrows it to one project. passes counts the coordinator's own passes, which are not listed.", View: true, Changes: []string{"trigger", "session", "bot", "problem", "execution", "task"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"entryId\":{\"description\":\"One visible catalog row with its execution history and usage.\",\"type\":\"string\"},\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"}},\"type\":\"object\"}")},
 		"session_archive":           {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Archive a session (sessionId): it leaves the lists and its worktree is torn down", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\"],\"type\":\"object\"}")},
 		"session_command":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Run a composer command for a session (sessionId): text such as `/trigger conversation-check every 10m if changed: <message>` (also pause, resume, run, delete, and `/trigger new <preset> [as <name>] ...`), through trigger_save, trigger_delete or trigger_run. With baseRevision (the preview's) and triggerId, answers 409 when that trigger changed since. A trigger is named by its name in the session (lower case, spaces as '-'), else by its id; a name two triggers share asks for the id. session_command_preview shows what it will do first.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"minimum\":1,\"type\":\"integer\"},\"sessionId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"triggerId\":{\"$comment\":\"the trigger baseRevision is of; another trigger named by text is not checked\",\"type\":\"string\"}},\"required\":[\"sessionId\",\"text\"],\"type\":\"object\"}")},
 		"session_command_preview":   {Read: true, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "What session_command would do with text, nothing saved: the trigger it names as it is now (with its revision) and the changes, field by field. With format (a trigger id) instead of text: the command that sets that trigger to what it is now, for Edit.", Changes: []string{"trigger"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"minimum\":1,\"type\":\"integer\"},\"format\":{\"$comment\":\"a trigger id: answer its command in text instead of reading one\",\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"triggerId\":{\"type\":\"string\"}},\"required\":[\"sessionId\"],\"type\":\"object\"}")},

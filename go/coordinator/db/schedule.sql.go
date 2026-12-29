@@ -7,9 +7,43 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const scheduleActionableProblem = `-- name: ScheduleActionableProblem :one
+SELECT seq, seen_at
+FROM problem
+WHERE source = 'trigger-monitor' AND state = 'open' AND misses = 0 AND tombstoned_at IS NULL
+  AND phase IN ('new', 'working', 'stuck', 'escalated')
+  AND cause IN ('problem:trigger:overdue:' || $1::text, 'problem:trigger:runaway:' || $1::text,
+                'problem:trigger:failed:' || $1::text, 'problem:trigger:nightly:' || $1::text)
+  AND data->>'scheduleRevision' = $2::text
+  AND seen_at >= $3::timestamptz
+ORDER BY seen_at DESC, seq DESC
+LIMIT 1
+`
+
+type ScheduleActionableProblemParams struct {
+	TriggerID  string
+	Revision   string
+	FreshSince pgtype.Timestamptz
+}
+
+type ScheduleActionableProblemRow struct {
+	Seq    int64
+	SeenAt time.Time
+}
+
+// Only current, observed problems of this exact trigger revision. Held, snoozed and
+// clean observations cannot promote an unknown condition.
+func (q *Queries) ScheduleActionableProblem(ctx context.Context, arg ScheduleActionableProblemParams) (ScheduleActionableProblemRow, error) {
+	row := q.db.QueryRow(ctx, scheduleActionableProblem, arg.TriggerID, arg.Revision, arg.FreshSince)
+	var i ScheduleActionableProblemRow
+	err := row.Scan(&i.Seq, &i.SeenAt)
+	return i, err
+}
 
 const scheduleDates = `-- name: ScheduleDates :many
 SELECT 'task'::text AS kind, t.id::text AS id, coalesce(t.code, '')::text AS code, coalesce(t.project_id, '')::text AS project_id,
@@ -62,6 +96,157 @@ func (q *Queries) ScheduleDates(ctx context.Context) ([]ScheduleDatesRow, error)
 			&i.Title,
 			&i.DueAt,
 			&i.SetBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scheduleOperationRuns = `-- name: ScheduleOperationRuns :many
+WITH entries AS MATERIALIZED (
+  SELECT id, created_at, 'trigger:' || id AS target
+  FROM trigger
+  WHERE op <> '' AND ($2::text = '' OR id = $2)
+    AND ($3::text = '' OR project_id = $3)
+), calls AS (
+  SELECT t.id::text AS trigger_id, a.seq::text AS run_id, a.at, (a.value ? 'error')::boolean AS failed,
+         coalesce(a.value->>'scheduleRevision', '')::text AS revision,
+         row_number() OVER (PARTITION BY t.id ORDER BY a.seq DESC) AS position
+  FROM entries t
+  JOIN audit_log a ON a.target = t.target
+  WHERE a.field = 'called'
+    AND a.at >= t.created_at AND a.at >= $4::timestamptz AND a.at < $5::timestamptz
+)
+SELECT trigger_id, run_id, at, failed, revision
+FROM calls WHERE NOT $1::boolean OR position = 1
+ORDER BY at DESC, run_id
+`
+
+type ScheduleOperationRunsParams struct {
+	LatestOnly bool
+	TriggerID  string
+	ProjectID  string
+	FromAt     pgtype.Timestamptz
+	ThroughAt  pgtype.Timestamptz
+}
+
+type ScheduleOperationRunsRow struct {
+	TriggerID string
+	RunID     string
+	At        time.Time
+	Failed    bool
+	Revision  string
+}
+
+// The operation call pass keeps the completed call, including a structured error,
+// on the triggering rule. Never return the stored result text from this query.
+func (q *Queries) ScheduleOperationRuns(ctx context.Context, arg ScheduleOperationRunsParams) ([]ScheduleOperationRunsRow, error) {
+	rows, err := q.db.Query(ctx, scheduleOperationRuns,
+		arg.LatestOnly,
+		arg.TriggerID,
+		arg.ProjectID,
+		arg.FromAt,
+		arg.ThroughAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScheduleOperationRunsRow
+	for rows.Next() {
+		var i ScheduleOperationRunsRow
+		if err := rows.Scan(
+			&i.TriggerID,
+			&i.RunID,
+			&i.At,
+			&i.Failed,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scheduleTriggerRuns = `-- name: ScheduleTriggerRuns :many
+WITH matched AS (
+  SELECT t.id::text AS trigger_id, e.id::text AS execution_id, e.state::text AS state, e.observation::text AS observation,
+         e.started_at, e.ended_at, e.host_id, coalesce(e.problem, '')::text AS problem, coalesce(s.code, '')::text AS session_code,
+         coalesce(e.data->>'automationQuiet', e.data->'botContext'->>'quiet', 'unknown')::text AS verdict,
+         row_number() OVER (PARTITION BY t.id ORDER BY e.started_at DESC, e.id) AS position
+  FROM execution e
+  JOIN trigger t ON t.id = e.data->>'launchTriggerId'
+  JOIN session s ON s.id = e.session_id
+  WHERE ($2::text = '' OR t.id = $2)
+    AND ($3::text = '' OR t.project_id = $3)
+    AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.system_actor IS NULL
+    AND e.started_at >= $4::timestamptz AND e.started_at < $5::timestamptz
+    AND e.started_at >= t.created_at
+    AND (t.session_id = e.session_id OR t.bot_id = e.bot_id)
+)
+SELECT trigger_id, execution_id, state, observation, started_at, ended_at, host_id, problem, session_code, verdict
+FROM matched WHERE NOT $1::boolean OR position = 1
+ORDER BY started_at DESC, execution_id
+`
+
+type ScheduleTriggerRunsParams struct {
+	LatestOnly bool
+	TriggerID  string
+	ProjectID  string
+	FromAt     pgtype.Timestamptz
+	ThroughAt  pgtype.Timestamptz
+}
+
+type ScheduleTriggerRunsRow struct {
+	TriggerID   string
+	ExecutionID string
+	State       string
+	Observation string
+	StartedAt   *time.Time
+	EndedAt     *time.Time
+	HostID      *string
+	Problem     string
+	SessionCode string
+	Verdict     string
+}
+
+// Match the current trigger instance and the same start-day and verdict sources as trigger_usage.
+// The target and execution must both be visible in the caller's transaction.
+func (q *Queries) ScheduleTriggerRuns(ctx context.Context, arg ScheduleTriggerRunsParams) ([]ScheduleTriggerRunsRow, error) {
+	rows, err := q.db.Query(ctx, scheduleTriggerRuns,
+		arg.LatestOnly,
+		arg.TriggerID,
+		arg.ProjectID,
+		arg.FromAt,
+		arg.ThroughAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScheduleTriggerRunsRow
+	for rows.Next() {
+		var i ScheduleTriggerRunsRow
+		if err := rows.Scan(
+			&i.TriggerID,
+			&i.ExecutionID,
+			&i.State,
+			&i.Observation,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.HostID,
+			&i.Problem,
+			&i.SessionCode,
+			&i.Verdict,
 		); err != nil {
 			return nil, err
 		}

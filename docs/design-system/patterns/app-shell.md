@@ -43,6 +43,16 @@ At phone width (760 px and below) the toggle hides, the section actions, the foc
 
 **Private transient state.** Access invalidation removes Spotlight results as well as routed/focus data. `AppShell` keeps its non-private geometry, but closes private search content while validation is pending and keys Spotlight by access generation. The palette's kept query, results, highlighted row and recent items ([Spotlight](../controls/spotlight.md)) belong to one access generation: a new generation starts them empty. The caller also clears its shared search-result cache before identity validation.
 
+## Row and form behaviour
+
+OR-26 applies to the entire path from a list to a record and back. Start from the page's existing destination and shared controls. Keep direct navigation for rows that link to another page. Do not add a disclosure to a navigation link.
+
+* **Inspect.** For inline detail, make the whole row a keyboard-operable disclosure with a leading LiveChevron and an accessible expanded state. Click, Enter and Space toggle it. Use the same alignment, selection and behaviour for child rows. Keep one detail area for a selected item. Select a child explicitly. Never select the first child on the reader's behalf.
+* **Change view.** Use [Choice](../controls/choice.md) for mutually exclusive views of that area. Avoid stacking independent panels. Omit unavailable views and redundant single choices. Keep context and controls in place as content changes. An existing page with independent lists keeps its specified defaults and preferences.
+* **Filter.** A counter or chart that narrows a list applies the same filter as the list itself. Show the selection, the matching count and a way back to the entire set. Clear a selection that falls outside the result. Never introduce a second list for the same records.
+* **Act.** Use named actions for commands and links for destinations. An inner control does not also open its row. Keep destructive actions secondary and confirm them according to the owning contract. Use the same editor for creation and editing, with common field order, validation, preview and save semantics. Show immutable context read-only. Quick changes and agent suggestions must preserve the same draft and unrelated edits.
+* **Return.** Escape dismisses the innermost active interaction first. Respect field editing and native controls. Restore focus to the invoking control or the nearest surviving row, with the same filters, selection and scroll position. Back and Cancel must not apply changes. Make any risk of losing unsaved edits explicit. Keep keyboard focus visible on narrow screens.
+
 ## Person preferences
 
 This interface-wide target covers block visibility, column widths, meaningful toggles, saved views and group disclosures. See [the existing settings operations and fields](../../designs/fleet-people-access.md#limit-history-pool-and-projection) for shipped behavior.

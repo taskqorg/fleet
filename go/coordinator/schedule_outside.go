@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,9 +22,12 @@ func init() { op("schedule_outside", scheduleOutside) }
 // scheduleOutsideLimit: how long one source (GitHub, one server) may take.
 const scheduleOutsideLimit = 8 * time.Second
 
-// scheduledWorkflows: the workflows of Fleet's repository that GitHub starts by time, with their times in words
-// (.github/workflows).
-var scheduledWorkflows = [][2]string{{"pins.yml", "Every day 03:43 UTC"}, {"vuln.yml", "Every day 04:17 UTC"}}
+// The fixed workflow sources in Fleet's repository (.github/workflows).
+var scheduleWorkflows = []struct{ file, event, cadence string }{
+	{"pins.yml", "schedule", "Every day 03:43 UTC"},
+	{"vuln.yml", "schedule", "Every day 04:17 UTC"},
+	{deliveryReleaseWorkflowFile, "workflow_dispatch", "On release dispatch"},
+}
 
 func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.ScheduleOutsideReply, error) {
 	out := contract.ScheduleOutsideReply{Rows: []contract.ScheduleRow{}}
@@ -30,33 +35,48 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 	row := func(id, name, does, when string) contract.ScheduleRow {
 		return contract.ScheduleRow{Id: id, Group: contract.ScheduleGroupOutside, Name: name, Does: does, When: when, State: contract.ScheduleStateUnknown}
 	}
-	unread := func(id, source string, err error) contract.ScheduleRow {
+	unread := func(id, source string) contract.ScheduleRow {
 		u := row(id, source+" could not be read", "Its entries are not shown", "")
-		u.LastAt, u.Evidence = formatTimeOpt(&now), ptr(err.Error())
+		u.Source = &source
+		u.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindUnavailable, "Source unavailable")
 		return u
 	}
 	want := deref(r.ProjectId)
+	entry := deref(r.EntryId)
 	if (want == "" || want == ciProject) && mayAccessProjectID(q.person, ciProject) {
 		ctx, cancel := context.WithTimeout(q.ctx(), scheduleOutsideLimit)
-		for _, w := range scheduledWorkflows {
-			last, err := lastScheduledRun(ctx, q.app, w[0], now)
-			if err != nil {
-				out.Rows = append(out.Rows, unread("github", "GitHub", err))
+		for _, w := range scheduleWorkflows {
+			if entry != "" && entry != "workflow:"+w.file {
+				continue
+			}
+			wf := row("workflow:"+w.file, w.file, "GitHub runs this workflow of "+ciOwner+"/"+ciRepo, w.cadence)
+			if w.event == "workflow_dispatch" {
+				wf.Group = contract.ScheduleGroupNotify
+			}
+			wf.ProjectId, wf.Source, wf.Target, wf.HasHistory = ptr(ciProject), ptr("GitHub"), ptr(ciOwner+"/"+ciRepo), ptr(true)
+			if entry != "" {
+				out.History = scheduleWorkflowHistory(ctx, q.app, w.file, w.event, deref(r.RunId), now)
+				out.Rows = append(out.Rows, wf)
 				break
 			}
-			wf := row("workflow:"+w[0], w[0], "GitHub runs this workflow of "+ciOwner+"/"+ciRepo, w[1])
-			wf.ProjectId, wf.Evidence = ptr(ciProject), ptr("No scheduled run today or yesterday.")
-			if at, err := time.Parse(time.RFC3339, last.CreatedAt); err == nil {
-				wf.LastAt, wf.State, wf.Evidence = formatTimeOpt(&at), contract.ScheduleStateOk, ptr(last.URL)
+			last, err := lastScheduledRun(ctx, q.app, w.file, w.event, now)
+			if err != nil {
+				wf.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindUnavailable, "GitHub could not be read")
+			} else if at, err := time.Parse(time.RFC3339, last.CreatedAt); err == nil {
+				run := scheduleGitHubRun(last)
+				wf.LastAt, wf.State, wf.LastResult, wf.Open = formatTimeOpt(&at), contract.ScheduleStateOk, &run, run.Open
 				if failedRequiredCI(deref(last.Conclusion)) {
 					wf.State = contract.ScheduleStateFailed
+					wf.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindFailure, "Last workflow run failed")
 				}
+			} else {
+				wf.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindUnavailable, "No run reported in two days")
 			}
 			out.Rows = append(out.Rows, wf)
 		}
 		cancel()
 	}
-	if want != "" {
+	if want != "" || entry != "" {
 		return out, nil // a server serves several projects; its timers are not one project's
 	}
 	// An agent's run carries its director's rights, not narrowed to the run's project, while its own server_timers
@@ -108,18 +128,106 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 		rows, err := serverTimerRows(ctx, q, id, servers[id].connection, servers[id].project, row)
 		cancel()
 		if err != nil {
-			rows = []contract.ScheduleRow{unread("server:"+id, "Server "+id, err)}
+			rows = []contract.ScheduleRow{unread("server:"+id, "Server "+id)}
 		}
 		out.Rows = append(out.Rows, rows...)
 	}
 	return out, nil
 }
 
-// lastScheduledRun: the newest finished run that GitHub started by time, today or yesterday; none: a zero run.
-func lastScheduledRun(ctx context.Context, a *App, workflow string, now time.Time) (last dhRun, err error) {
+func scheduleOutsideReason(at time.Time, kind contract.ScheduleReasonKind, text string) *contract.ScheduleReason {
+	return &contract.ScheduleReason{Kind: kind, Text: text, ObservedAt: *formatTimeOpt(&at)}
+}
+
+func scheduleGitHubRun(run dhRun) contract.ScheduleRun {
+	id := strconv.FormatInt(run.ID, 10)
+	link := fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d", ciOwner, ciRepo, run.ID)
+	if run.Attempt > 0 {
+		link += "/attempts/" + strconv.FormatInt(run.Attempt, 10)
+	}
+	row := contract.ScheduleRun{
+		Id: id + ":" + strconv.FormatInt(run.Attempt, 10), At: run.CreatedAt,
+		State: firstString(deref(run.Conclusion), run.Status), Open: &link, Attempt: ptr(run.Attempt),
+	}
+	if run.Status == "completed" {
+		row.EndedAt = optStr(run.UpdatedAt) // GitHub reports the last run update, not an execution end timestamp.
+	}
+	return row
+}
+
+func scheduleWorkflowHistory(ctx context.Context, a *App, workflow, event, runID string, now time.Time) *contract.ScheduleHistory {
+	first := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -6)
+	out := &contract.ScheduleHistory{
+		From: first.Format(time.DateOnly), Through: *formatTimeOpt(&now), Complete: true, Runs: []contract.ScheduleRun{},
+	}
+	read := func(dst any, tool string, args ...string) error {
+		params := map[string]string{"owner": ciOwner, "repo": ciRepo}
+		for i := 0; i < len(args); i += 2 {
+			params[args[i]] = args[i+1]
+		}
+		raw, err := githubReadKeyed(ctx, a, ciProject, tool, params)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, dst)
+	}
+	if runID != "" {
+		out.JobsUnavailable = ptr(true)
+	}
+	seen := map[string]bool{}
+	for day := now.UTC(); day.Format(time.DateOnly) >= out.From; day = day.AddDate(0, 0, -1) {
+		for page := 1; page <= 10; page++ { // GitHub caps a filtered listing at 1,000 runs.
+			var result struct {
+				Runs []dhRun `json:"workflow_runs"`
+			}
+			if err := read(&result, "workflow_runs_day", "workflow", workflow, "event", event,
+				"date", day.Format(time.DateOnly), "page", strconv.Itoa(page)); err != nil {
+				out.Complete = false
+				break
+			}
+			for _, run := range result.Runs {
+				at, err := time.Parse(time.RFC3339, run.CreatedAt)
+				if run.ID <= 0 || err != nil || at.Before(first) || at.After(now) {
+					continue
+				}
+				row := scheduleGitHubRun(run)
+				if !seen[row.Id] {
+					out.Runs, seen[row.Id] = append(out.Runs, row), true
+				}
+				if runID == row.Id && run.Attempt > 0 {
+					var jobs struct {
+						Total int     `json:"total_count"`
+						Jobs  []ciJob `json:"jobs"`
+					}
+					err := read(&jobs, "run_attempt_jobs", "run_id", strconv.FormatInt(run.ID, 10), "attempt", strconv.FormatInt(run.Attempt, 10))
+					out.JobsUnavailable = ptr(err != nil || jobs.Total != len(jobs.Jobs))
+					for _, job := range jobs.Jobs {
+						if job.ID > 0 && job.RunID == run.ID && job.RunAttempt == run.Attempt {
+							link := fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d", ciOwner, ciRepo, run.ID, job.ID)
+							out.Jobs = append(out.Jobs, contract.ScheduleJob{Name: job.Name, State: firstString(deref(job.Conclusion), job.Status), Open: &link})
+						} else {
+							out.JobsUnavailable = ptr(true)
+						}
+					}
+				}
+			}
+			if len(result.Runs) < 100 {
+				break
+			}
+			if page == 10 {
+				out.Complete = false
+			}
+		}
+	}
+	slices.SortFunc(out.Runs, func(a, b contract.ScheduleRun) int { return strings.Compare(b.At, a.At) })
+	return out
+}
+
+// lastScheduledRun: the newest finished run for this event, today or yesterday; none: a zero run.
+func lastScheduledRun(ctx context.Context, a *App, workflow, event string, now time.Time) (last dhRun, err error) {
 	for day := 0; day < 2 && last.ID == 0; day++ {
 		raw, err := githubReadKeyed(ctx, a, ciProject, "workflow_runs_day", map[string]string{"owner": ciOwner, "repo": ciRepo,
-			"workflow": workflow, "event": "schedule", "date": now.AddDate(0, 0, -day).Format(time.DateOnly), "page": "1"})
+			"workflow": workflow, "event": event, "date": now.AddDate(0, 0, -day).Format(time.DateOnly), "page": "1"})
 		if err != nil {
 			return last, err
 		}
@@ -177,14 +285,18 @@ func serverTimerRows(ctx context.Context, q *Request, server, connection, projec
 		}
 		r := row("timer:"+server+"/"+t.Timer, strings.TrimSuffix(t.Timer, ".timer"), "Timer on server "+server, "Set on the server")
 		r.NextAt, r.LastAt = formatTimeOpt(t.NextAt), formatTimeOpt(t.LastAt)
+		r.Source, r.Target = ptr("Server timer"), &server
 		if slices.Contains(systemTimers, r.Name) {
 			r.System = ptr(true)
 		}
 		switch {
 		case t.ServiceState.State == "failed":
 			r.State = contract.ScheduleStateFailed
+			r.Reason = scheduleOutsideReason(time.Now(), contract.ScheduleReasonKindFailure, "Timer service failed")
 		case t.NextAt != nil || t.LastAt != nil:
 			r.State = contract.ScheduleStateOk
+		default:
+			r.Reason = scheduleOutsideReason(time.Now(), contract.ScheduleReasonKindUnavailable, "Timer times unavailable")
 		}
 		rows = append(rows, r)
 	}

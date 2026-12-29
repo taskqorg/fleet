@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Button, ErrorBanner, SearchBox, glossary, plural } from '../../../packages/ui/src/index.ts';
 
 export type SearchChoice = {
@@ -15,6 +15,8 @@ export type SearchChoice = {
 
 /** The grid keeps an input-focused cursor and also exposes its buttons to Tab and touch. */
 export function HistorySearch(p: {
+  label?: string;
+  searchLabel?: string;
   text: string;
   onInput: (text: string) => void;
   open: boolean;
@@ -36,7 +38,8 @@ export function HistorySearch(p: {
   const rows = createMemo(() => p.groups.flatMap(g => g.rows));
   const activeIndex = () => rows().findIndex(r => r.key === active());
   const popup = () => p.open && !!(rows().length || p.editing || p.field || p.error);
-  const popupId = 'history-suggestions';
+  const label = () => p.label ?? 'History';
+  const popupId = label().toLowerCase() + '-suggestions-' + createUniqueId();
   const rowId = (i: number) => `${popupId}-${i}`;
   let area: HTMLDivElement | undefined;
   let suppressOpen = false;
@@ -88,9 +91,9 @@ export function HistorySearch(p: {
   return <div class="history-search" ref={el => { area = el; }}
     onFocusOut={e => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) close(); }}
     onKeyDown={e => { if (!e.defaultPrevented && e.key === 'Escape' && p.open) { focusInput(); close(); } }}>
-    <div class="history-search-line" role="search" aria-label="History">
+    <div class="history-search-line" role="search" aria-label={label()}>
       <Show when={p.conditions.length}>
-        <div class="history-conditions" role="group" aria-label="History conditions">
+        <div class="history-conditions" role="group" aria-label={label() + " conditions"}>
           <For each={p.conditions}>{term => <span class={['history-term', { 'history-term-time': term.timeRange }]}>
             <Show when={term.edit} fallback={<span>{term.label}</span>}>{edit =>
               <Button label={term.label} kind="quiet" onClick={() => run(edit())} />
@@ -99,12 +102,12 @@ export function HistorySearch(p: {
           </span>}</For>
         </div>
       </Show>
-      <SearchBox always label="Search history…" value={p.text}
+      <SearchBox always label={p.searchLabel ?? `Search ${label().toLowerCase()}…`} value={p.text}
         suggestions={{ id: popupId, open: popup(), activeId: popup() && activeIndex() >= 0 ? rowId(activeIndex()) : undefined }}
         onSearchFocus={() => { if (!suppressOpen) p.onOpen(); }} onSearchKey={onKey}
         onInput={value => { setActive(undefined); p.onInput(value); }} />
       <div class={['history-reset', { 'history-reset-idle': !p.reset }]}>
-        <Button label={glossary.resetHistory.label} icon="rotate-ccw" iconOnly kind="quiet" onClick={() => {
+        <Button label={p.label ? "Reset " + label().toLowerCase() + " filters" : glossary.resetHistory.label} icon="rotate-ccw" iconOnly kind="quiet" onClick={() => {
           suppressOpen = true;
           focusInput();
           suppressOpen = false;
@@ -112,7 +115,7 @@ export function HistorySearch(p: {
         }} />
       </div>
       <Show when={popup()}>
-        <div class="history-offers" id={popupId} role="grid" aria-label="History suggestions">
+        <div class="history-offers" id={popupId} role="grid" aria-label={label() + " suggestions"}>
           <Show when={p.editing}>{actions => <div class="history-offer-tools" role="row">
             <Show when={actions().polarity}>{action => <div role="gridcell"><Button label={actions().label} kind="quiet" onClick={() => run(action())} /></div>}</Show>
             <div role="gridcell"><Button label="Remove" kind="quiet" onClick={() => run(actions().remove)} /></div>

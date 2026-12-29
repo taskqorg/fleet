@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -12,12 +13,19 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() { op("schedule_view", scheduleView) }
 
 func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.ScheduleViewReply, error) {
-	out := contract.ScheduleViewReply{Rows: []contract.ScheduleRow{}}
+	project := deref(r.ProjectId)
+	canCreate := mayWriteProject(q.person)
+	if project != "" {
+		canCreate = mayWriteIn(q.person, project)
+	}
+	out := contract.ScheduleViewReply{Rows: []contract.ScheduleRow{}, CanCreate: ptr(canCreate)}
 	passIntervals.Range(func(_, _ any) bool { out.Passes++; return true })
 	triggers, err := q.db().TriggerOverview(q.ctx())
 	if err == nil {
@@ -33,11 +41,37 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		return want == "" || project == want || project == "" && own && q.hubFleetOwn
 	}
 	now := time.Now()
+	entry := deref(r.EntryId)
 	coverage := q.app.observedTriggers(now)
-	var setters []*string
+	from := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -6)
+	latest := map[string]contract.ScheduleRun{}
+	lastCalls := map[string]db.ScheduleOperationRunsRow{}
+	if entry == "" {
+		from := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -6)
+		runs, err := q.db().ScheduleTriggerRuns(q.ctx(), db.ScheduleTriggerRunsParams{
+			ProjectID: deref(r.ProjectId), LatestOnly: true, FromAt: tstz(from), ThroughAt: tstz(now),
+		})
+		if err != nil {
+			return out, err
+		}
+		for _, run := range runs {
+			latest[run.TriggerID] = scheduleRun(run)
+		}
+	}
+	if triggerID, trigger := strings.CutPrefix(entry, "trigger:"); entry == "" || trigger {
+		calls, err := q.db().ScheduleOperationRuns(q.ctx(), db.ScheduleOperationRunsParams{
+			TriggerID: triggerID, ProjectID: deref(r.ProjectId), LatestOnly: true, FromAt: tstz(from), ThroughAt: tstz(now),
+		})
+		if err != nil {
+			return out, err
+		}
+		for _, call := range calls {
+			lastCalls[call.TriggerID] = call
+		}
+	}
 	for _, tr := range triggers {
 		t := tr.Trigger
-		if !listed(deref(t.ProjectID), false) {
+		if !listed(deref(t.ProjectID), false) || entry != "" && entry != "trigger:"+t.ID {
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)
@@ -48,9 +82,24 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			Id: "trigger:" + t.ID, Group: contract.ScheduleGroupRepeating, Name: t.Name, Does: "Wakes " + tr.TargetName,
 			When: scheduleWhen(t), State: contract.ScheduleStateOk, Evidence: optStr(evidence), ProjectId: t.ProjectID,
 			LastAt: formatTimeOpt(t.LastFireAt), SetBy: optStr(t.EnabledBy), TriggerId: &t.ID, Revision: ptr(int64(t.Revision)), Enabled: &t.Enabled,
+			Source: ptr("Fleet"), Target: optStr(tr.TargetName), HasHistory: ptr(true),
 		}
+		settings := triggerSettingsOf(t)
+		row.Timing = &contract.ScheduleTiming{
+			When: settings.When, EveryMs: settings.EveryMs, DailyTime: settings.DailyTime, DailyZone: settings.DailyZone,
+			At: settings.At, IfChanged: settings.IfChanged,
+		}
+		if run, ok := latest[t.ID]; ok {
+			row.LastResult = &run
+		}
+		call, hasCall := lastCalls[t.ID]
 		if t.Op != "" { // it calls an operation and wakes nobody
+			if hasCall {
+				result := scheduleOperationRun(call)
+				row.LastResult = &result
+			}
 			row.Does = triggerDoes(t)
+			row.Target, row.ReadOnlyTarget = ptr("Fleet"), ptr(true)
 			if state == "scheduled" && t.Op == "fleet_job" && jsonPathString(json.RawMessage(t.OpInput), "job") == releaseJob {
 				queue, err := readReleaseQueue(q)
 				if err != nil {
@@ -58,6 +107,9 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 				}
 				row.Evidence = ptr(queue.evidence(now))
 			}
+		}
+		if t.PresetID == youtrackPreset {
+			row.Group, row.Source = contract.ScheduleGroupNotify, ptr("YouTrack")
 		}
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
@@ -72,11 +124,9 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			switch _, done := onceSlot(t); {
 			case !done && t.Enabled:
 				row.NextAt = formatTimeOpt(t.NextAt)
-			case done && (t.NextAt == nil || t.LastFireAt == nil || now.Sub(*t.LastFireAt) > 24*time.Hour):
-				continue // it ran: shown for one day, then left out
-			case done && t.Fires == 1 && ranLate(*t.NextAt, *t.LastFireAt): // a later run by hand is not a late one
+			case done && t.NextAt != nil && t.LastFireAt != nil && t.Fires == 1 && ranLate(*t.NextAt, *t.LastFireAt):
 				row.Evidence = ptr("Ran late.")
-			case done:
+			case done && t.LastFireAt != nil:
 				row.Evidence = ptr("Ran.")
 			}
 		}
@@ -100,19 +150,38 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			row.ProblemCode = ptr(problemCode(seq))
 		}
 		if waits := strings.HasPrefix(deref(t.LastError), triggerWaits); waits {
-			row.Evidence = t.LastError
-		} else if row.State == contract.ScheduleStateOk && deref(t.LastError) != "" {
-			row.State, row.Evidence = contract.ScheduleStateFailed, ptr("The last firing ended with an error.")
-			if t.Op != "" {
-				row.Evidence = ptr("The last call failed: " + *t.LastError)
+			row.Evidence = ptr("The last check deferred the call.")
+		} else if (row.State == contract.ScheduleStateOk || row.State == contract.ScheduleStateUnknown) && deref(t.LastError) != "" {
+			if t.Op == "" && row.State == contract.ScheduleStateOk || hasCall && call.Failed && !call.At.Before(t.EffectiveSince) &&
+				(call.Revision == "" || call.Revision == fmt.Sprint(t.Revision)) {
+				row.State, row.Evidence = contract.ScheduleStateFailed, ptr("The last firing ended with an error.")
 			}
+		}
+		if err := scheduleTriggerReason(q, &row, t, state, now, coverage); err != nil {
+			return out, err
 		}
 		if row.CanChange, err = triggerCanEnable(q, t); err != nil {
 			return out, err
 		}
-		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
+		out.Rows = append(out.Rows, row)
+		if entry != "" {
+			if t.Op == "" {
+				out.History, err = scheduleTriggerHistory(q, tr, now)
+			} else {
+				out.History, err = scheduleOperationHistory(q, t.ID, from, now)
+			}
+			if err != nil {
+				return out, err
+			}
+			if len(out.History.Runs) > 0 {
+				out.Rows[0].LastResult = &out.History.Runs[0]
+			}
+		}
 	}
-	dates, err := q.db().ScheduleDates(q.ctx())
+	var dates []db.ScheduleDatesRow
+	if entry == "" {
+		dates, err = q.db().ScheduleDates(q.ctx())
+	}
 	if err != nil {
 		return out, err
 	}
@@ -121,18 +190,23 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			continue
 		}
 		row := contract.ScheduleRow{Id: d.Kind + ":" + d.ID, Group: contract.ScheduleGroupNext, When: "Once", State: contract.ScheduleStateOk,
-			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt.Time), SetBy: optStr(d.SetBy)}
+			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt.Time), SetBy: optStr(d.SetBy), Source: ptr("Fleet")}
 		switch d.Kind {
 		case "task":
 			row.Name, row.Does, row.Open = d.Title, "Starts task "+d.Code, ptr("/tasks/"+url.PathEscape(d.Code))
 		case "problem":
-			row.Name, row.Does, row.Open = d.Code+" returns to its owner", "The Problem's snooze ends", ptr("/problems/"+url.PathEscape(d.Code))
+			row.Name, row.Does, row.Open = d.Code, "The Problem returns to its owner", ptr("/problems/"+url.PathEscape(d.Code))
+			row.Target, row.When = ptr("Problem owner"), "Snooze ends"
 		case "key":
 			row.Name, row.Does = "Key of connection "+d.Title+" ends", "Fleet opens a Problem 30 days before"
 		case "balance":
 			row.Name, row.Does = "Balancing setting "+d.Title+" ends", "The setting returns to its fallback value"
 		}
-		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
+		out.Rows = append(out.Rows, row)
+	}
+	var setters []*string
+	for i := range out.Rows {
+		setters = append(setters, out.Rows[i].SetBy)
 	}
 	err = signText(q, setters...)
 	for i := range out.Rows { // nobody is recorded for an old entry: the row says nothing instead of "unnamed"
@@ -140,23 +214,170 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			out.Rows[i].SetBy = nil
 		}
 	}
+	if err == nil && entry == "" && deref(r.ProjectId) == "" {
+		out.WaitingBots, err = pausedBotRequests(q, nil, false)
+	}
 	return out, err
+}
+
+// The read derives attention from scheduler and Problem records, never from error strings.
+// A triggerPass can confirm a missed wake. Operation calls run in triggerCallPass, so this
+// inventory provides no evidence that an operation missed its check.
+func scheduleTriggerReason(q *Request, row *contract.ScheduleRow, t db.Trigger, state contract.TriggerMonitorState, now time.Time, coverage *triggerPassCoverage) error {
+	if t.Op == "" && row.State == contract.ScheduleStateOk && state == "scheduled" && coverage != nil &&
+		coverage.through.Sub(coverage.from) < triggerMonitorGrace() {
+		due := triggerOverdueSlot(t, now)
+		if !due.IsZero() && coverage.from.After(due) && coverage.through.Sub(due) >= triggerMonitorGrace() {
+			busy, err := triggerBusy(q, t)
+			if err != nil {
+				return err
+			}
+			if !busy {
+				row.State, row.NextAt = contract.ScheduleStateUnknown, nil
+				row.Reason = &contract.ScheduleReason{
+					Kind: contract.ScheduleReasonKindRequiredCheckMissed, Text: "Required check missed",
+					ObservedAt: *formatTimeOpt(&coverage.completed), Revision: row.Revision,
+					DueAt: formatTimeOpt(&due), GraceMs: ptr(triggerMonitorGrace().Milliseconds()),
+				}
+				row.Evidence = &row.Reason.Text
+				return nil
+			}
+		}
+	}
+	var kind contract.ScheduleReasonKind
+	var text string
+	switch row.State {
+	case contract.ScheduleStateFailed:
+		kind, text = contract.ScheduleReasonKindFailure, "Last firing failed"
+		if state == "runaway" {
+			text = "Too many automatic firings"
+		}
+	case contract.ScheduleStateLate:
+		kind, text = contract.ScheduleReasonKindLate, "Expected check is overdue"
+		if deref(t.LastError) == triggerPermissionWait {
+			text = "Waiting for permission"
+		}
+	case contract.ScheduleStateUnknown:
+		kind, text = contract.ScheduleReasonKindUnavailable, "No current scheduler observation"
+	default:
+		return nil
+	}
+	reason := &contract.ScheduleReason{Kind: kind, Text: text, ObservedAt: *formatTimeOpt(&now), Revision: row.Revision}
+	if kind == contract.ScheduleReasonKindLate && state == "overdue" && deref(t.LastError) != triggerPermissionWait {
+		if due := triggerOverdueSlot(t, now); !due.IsZero() {
+			reason.DueAt = formatTimeOpt(&due)
+		}
+	}
+	row.Reason = reason
+	row.Evidence = &reason.Text
+	if kind != contract.ScheduleReasonKindUnavailable {
+		return nil
+	}
+	fresh := now.Add(-triggerMonitorGrace())
+	if t.LastFireAt != nil && t.LastFireAt.After(fresh) {
+		fresh = *t.LastFireAt
+	}
+	problem, err := q.db().ScheduleActionableProblem(q.ctx(), db.ScheduleActionableProblemParams{
+		TriggerID: t.ID, Revision: fmt.Sprint(t.Revision), FreshSince: tstz(fresh),
+	})
+	if err == nil {
+		reason.Kind, reason.Text = contract.ScheduleReasonKindActionableProblem, "Open Problem needs action"
+		reason.ObservedAt, row.ProblemCode = *formatTimeOpt(&problem.SeenAt), ptr(problemCode(problem.Seq))
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
+func scheduleTriggerHistory(q *Request, tr db.TriggerOverviewRow, now time.Time) (*contract.ScheduleHistory, error) {
+	day := now.UTC().Truncate(24 * time.Hour)
+	from := day.AddDate(0, 0, -6)
+	out := &contract.ScheduleHistory{
+		From: from.Format(time.DateOnly), Through: *formatTimeOpt(&now), Complete: true, Runs: []contract.ScheduleRun{},
+	}
+	runs, err := q.db().ScheduleTriggerRuns(q.ctx(), db.ScheduleTriggerRunsParams{TriggerID: tr.Trigger.ID, FromAt: tstz(from), ThroughAt: tstz(now)})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range runs {
+		out.Runs = append(out.Runs, scheduleRun(r))
+	}
+	yesterday := day.AddDate(0, 0, -1).Format(time.DateOnly)
+	for _, period := range []struct {
+		name string
+		dest **contract.TriggerUsage
+	}{{"7d", &out.Week}, {day.Format(time.DateOnly), &out.Today}, {yesterday, &out.Yesterday}} {
+		usage, err := triggerUsage(q, period.name, now, []db.TriggerOverviewRow{tr})
+		if err != nil {
+			out.Complete = false // Retain readable execution rows if accounting is unavailable.
+			continue
+		}
+		*period.dest = usage[tr.Trigger.ID]
+	}
+	out.Complete = out.Complete && out.Week != nil && out.Week.Runs == int64(len(out.Runs))
+	return out, nil
+}
+
+func scheduleOperationHistory(q *Request, id string, from, now time.Time) (*contract.ScheduleHistory, error) {
+	out := &contract.ScheduleHistory{
+		From: from.Format(time.DateOnly), Through: *formatTimeOpt(&now), Complete: true, Runs: []contract.ScheduleRun{},
+	}
+	calls, err := q.db().ScheduleOperationRuns(q.ctx(), db.ScheduleOperationRunsParams{
+		TriggerID: id, FromAt: tstz(from), ThroughAt: tstz(now),
+	})
+	for _, call := range calls {
+		out.Runs = append(out.Runs, scheduleOperationRun(call))
+	}
+	return out, err
+}
+
+func scheduleOperationRun(r db.ScheduleOperationRunsRow) contract.ScheduleRun {
+	out := contract.ScheduleRun{Id: r.RunID, At: *formatTimeOpt(&r.At), State: "completed"}
+	if r.Failed {
+		out.State, out.Reason = "failed", ptr("Operation call failed")
+	}
+	return out
+}
+
+func scheduleRun(r db.ScheduleTriggerRunsRow) contract.ScheduleRun {
+	out := contract.ScheduleRun{
+		Id: r.ExecutionID, At: deref(formatTimeOpt(r.StartedAt)), EndedAt: formatTimeOpt(r.EndedAt), State: r.State,
+		Observation: optStr(r.Observation), Verdict: &r.Verdict, Host: r.HostID, Session: optStr(r.SessionCode),
+		Open: ptr("/executions/" + url.PathEscape(r.ExecutionID)),
+	}
+	if failure := contract.PlainCause(r.Problem, ""); failure != nil {
+		out.Reason = &failure.Text
+	}
+	return out
 }
 
 // scheduleWhen: a trigger's schedule in words, as a row shows it.
 func scheduleWhen(t db.Trigger) string {
-	every := time.Duration(ms(t.EveryMs)) * time.Millisecond
-	var parts []string // 40516 s reads "11 h 15 min 16 s"
-	rest := every
-	for _, u := range []struct {
-		d    time.Duration
-		name string
-	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "min"}, {time.Second, "s"}} {
-		if n := rest / u.d; n > 0 {
-			parts, rest = append(parts, fmt.Sprintf("%d %s", n, u.name)), rest%u.d
+	if t.PresetID == youtrackPreset {
+		return "YouTrack activity"
+	}
+	every := scheduleDuration(time.Duration(ms(t.EveryMs)) * time.Millisecond)
+	daily := strings.TrimSpace("Every day " + t.DailyTime + " " + t.DailyZone)
+	if t.Op == "fleet_job" {
+		switch jsonPathString(json.RawMessage(t.OpInput), "job") {
+		case releaseJob:
+			if t.WhenKind == "every" {
+				return "Merged change · " + scheduleDuration(releasePatience) + " wait · check every " + every
+			}
+		case "daily-summary":
+			if t.WhenKind == "daily" {
+				return "Owner via Telegram · " + daily
+			}
+		case "paid-check":
+			if t.WhenKind == "daily" {
+				return "Missing amount or price · " + daily
+			}
+		case "price-refresh":
+			if t.WhenKind == "daily" {
+				return "Price changes → Problem · " + daily
+			}
 		}
 	}
-	words := strings.Join(parts, " ")
 	condition := ""
 	if len(t.IfChanged) > 0 {
 		condition = ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
@@ -167,9 +388,22 @@ func scheduleWhen(t db.Trigger) string {
 	case t.WhenKind == "at" && t.NextAt != nil:
 		return "Once, " + t.NextAt.UTC().Format("2 Jan 2006 15:04 UTC") + condition
 	case t.WhenKind == "daily":
-		return strings.TrimSpace("Every day "+t.DailyTime+" "+t.DailyZone) + condition
+		return daily + condition
 	case condition != "":
-		return "Checks every " + words + condition
+		return "Checks every " + every + condition
 	}
-	return "Every " + words
+	return "Every " + every
+}
+
+func scheduleDuration(rest time.Duration) string {
+	var parts []string // 40516 s reads "11 h 15 min 16 s"
+	for _, u := range []struct {
+		d    time.Duration
+		name string
+	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "min"}, {time.Second, "s"}} {
+		if n := rest / u.d; n > 0 {
+			parts, rest = append(parts, fmt.Sprintf("%d %s", n, u.name)), rest%u.d
+		}
+	}
+	return strings.Join(parts, " ")
 }

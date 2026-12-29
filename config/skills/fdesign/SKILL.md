@@ -7,6 +7,12 @@ description: Fleet-only method for fdesign, interactive UI alternatives, owner d
 
 Use this skill only for a task in the Fleet project (`fleet`). Confirm the task’s project, or the selected project at PM intake, before following either role’s instructions. If the task belongs to another project or its project is unknown, stop using this skill and follow the task project’s own workflow.
 
+## Interaction review
+
+Apply [row and form behaviour](../../../docs/design-system/patterns/app-shell.md#row-and-form-behaviour) before proposing variants and again before handoff. PM identifies the existing user journeys. The designer records the current and proposed route for each intent, the shared component reused, and any reason for divergence. The writer checks the same journeys against the selected revision.
+
+Walk from a populated list through a child record, filtered subset, reset and return. For forms, compare create and edit side by side, then try quick edit, agent proposal, invalid input, save draft, reopen and cancel where available. Check keyboard focus, scroll, retained inputs, access and narrow layout. Name regressions, extra steps and untested cases. A still image cannot prove a transition. Use the page contract for labels and available views.
+
 ## PM
 
 Keep one project task and its source link across channels. Record the user decision, affected route, realistic data and states, constraints, owner, and stop condition. State whether the request ends at design selection or includes delivery. Record timing from intake through the first preview, revisions and owner decision. Track delivery separately. Name the mandatory page context command (`node scripts/ui-context.ts live` for Live) and ask for the shared-component evidence in [consistency and zoom review](../design-first-ui/SKILL.md#consistency-and-zoom-review).

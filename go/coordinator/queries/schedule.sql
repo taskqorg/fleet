@@ -20,3 +20,61 @@ WHERE ((a.field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights', 'switc
         AND a.value ? 'until' AND (a.value->>'until')::bigint > (extract(epoch FROM now()) * 1000)::bigint))
   AND NOT EXISTS (SELECT 1 FROM audit_log n WHERE n.target = a.target AND n.field = a.field AND n.seq > a.seq)
 ORDER BY due_at, id;
+
+-- name: ScheduleTriggerRuns :many
+-- Match the current trigger instance and the same start-day and verdict sources as trigger_usage.
+-- The target and execution must both be visible in the caller's transaction.
+WITH matched AS (
+  SELECT t.id::text AS trigger_id, e.id::text AS execution_id, e.state::text AS state, e.observation::text AS observation,
+         e.started_at, e.ended_at, e.host_id, coalesce(e.problem, '')::text AS problem, coalesce(s.code, '')::text AS session_code,
+         coalesce(e.data->>'automationQuiet', e.data->'botContext'->>'quiet', 'unknown')::text AS verdict,
+         row_number() OVER (PARTITION BY t.id ORDER BY e.started_at DESC, e.id) AS position
+  FROM execution e
+  JOIN trigger t ON t.id = e.data->>'launchTriggerId'
+  JOIN session s ON s.id = e.session_id
+  WHERE (@trigger_id::text = '' OR t.id = @trigger_id)
+    AND (@project_id::text = '' OR t.project_id = @project_id)
+    AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.system_actor IS NULL
+    AND e.started_at >= @from_at::timestamptz AND e.started_at < @through_at::timestamptz
+    AND e.started_at >= t.created_at
+    AND (t.session_id = e.session_id OR t.bot_id = e.bot_id)
+)
+SELECT trigger_id, execution_id, state, observation, started_at, ended_at, host_id, problem, session_code, verdict
+FROM matched WHERE NOT @latest_only::boolean OR position = 1
+ORDER BY started_at DESC, execution_id;
+
+
+-- name: ScheduleActionableProblem :one
+-- Only current, observed problems of this exact trigger revision. Held, snoozed and
+-- clean observations cannot promote an unknown condition.
+SELECT seq, seen_at
+FROM problem
+WHERE source = 'trigger-monitor' AND state = 'open' AND misses = 0 AND tombstoned_at IS NULL
+  AND phase IN ('new', 'working', 'stuck', 'escalated')
+  AND cause IN ('problem:trigger:overdue:' || @trigger_id::text, 'problem:trigger:runaway:' || @trigger_id::text,
+                'problem:trigger:failed:' || @trigger_id::text, 'problem:trigger:nightly:' || @trigger_id::text)
+  AND data->>'scheduleRevision' = @revision::text
+  AND seen_at >= @fresh_since::timestamptz
+ORDER BY seen_at DESC, seq DESC
+LIMIT 1;
+
+-- name: ScheduleOperationRuns :many
+-- The operation call pass keeps the completed call, including a structured error,
+-- on the triggering rule. Never return the stored result text from this query.
+WITH entries AS MATERIALIZED (
+  SELECT id, created_at, 'trigger:' || id AS target
+  FROM trigger
+  WHERE op <> '' AND (@trigger_id::text = '' OR id = @trigger_id)
+    AND (@project_id::text = '' OR project_id = @project_id)
+), calls AS (
+  SELECT t.id::text AS trigger_id, a.seq::text AS run_id, a.at, (a.value ? 'error')::boolean AS failed,
+         coalesce(a.value->>'scheduleRevision', '')::text AS revision,
+         row_number() OVER (PARTITION BY t.id ORDER BY a.seq DESC) AS position
+  FROM entries t
+  JOIN audit_log a ON a.target = t.target
+  WHERE a.field = 'called'
+    AND a.at >= t.created_at AND a.at >= @from_at::timestamptz AND a.at < @through_at::timestamptz
+)
+SELECT trigger_id, run_id, at, failed, revision
+FROM calls WHERE NOT @latest_only::boolean OR position = 1
+ORDER BY at DESC, run_id;
