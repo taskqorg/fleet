@@ -145,13 +145,23 @@ try {
     const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
     const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
-    })).status, [...people, viewer]);
+    })).status, [...people, viewer, { ...viewer, email: 'reader@trial.test', roles: ['operator'], grants: [{ kind: 'project', id: 'fleet' }] }]);
     assert.equal(added, 200, 'the owner adds a viewer');
     for (const person of ['member@trial.test', 'viewer@trial.test']) {
       const other = await liveOf(person);
       await checks(other, false).waitFor();
       assert.equal(await other.getByText('fixture-').count(), 0, `${person} sees no work of a project without a grant`);
     }
+    // A run that dispatch moved to another host says so on its own line, at the default transcript depth.
+    seed.sql(`INSERT INTO execution(id,kind,state,project_id,session_id,host_id,harness,started_at,ended_at,data) VALUES('fixture-moved-run','agent_run','succeeded','fleet',${lit(session)},'pds18','claude',now(),now(),'{}');
+      INSERT INTO route_decision(execution_id,project_id,candidates,winner) VALUES('fixture-moved-run','fleet','[]',
+        '{"host":"pds18","move":{"fromHost":"windows","cause":"host:windows:offline","reason":"windows is offline\\nsecond line"}}')`);
+    await page.goto(url);
+    await page.getByText('Moved from windows to pds18: windows is offline', { exact: true }).waitFor();
+    // A reader with a project scope gets the move without its reason.
+    const reader = await (await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': 'reader@trial.test' } })).newPage();
+    await reader.goto(url);
+    await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
     // A bot whose one failed run is older than the 50 runs its page loads first, with newer shadow wakes, which are no problem.
     seed.sql(`INSERT INTO bot(id,project_id,director,revision) VALUES('fixture-bot','fleet',${lit(OWNER)},1);
       INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES('fixture-bot',1,'Fixture bot','Watch the fixture','coding-worker','','');

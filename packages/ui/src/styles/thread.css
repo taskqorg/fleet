@@ -49,6 +49,7 @@
   .th-boundary-info { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
   .th-file-index { flex: none; font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
   .th-boundary-info, .th-boundary .th-svc { flex-wrap: wrap; }
+  .th-move { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .th-copy, .th-row .md .code-copy { opacity: 0; }
   .th-row:hover .th-copy, .th-copy:focus-within, .th-row .md .code:hover .code-copy, .th-row .code-copy:focus-within { opacity: 1; }
   @media (any-pointer: coarse) {

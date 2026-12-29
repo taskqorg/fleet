@@ -175,7 +175,7 @@ export function foldBlocks(blocks: Block[], executions: ReadonlyMap<string, stri
     flush();
     if (b.kind === 'boundary') {
       exec = b.executionId;
-      if (b.state === 'failed' || b.reviewNote || b.waitDetail || b.waitReason || b.state === 'preparing') rows.push(b);
+      if (b.state === 'failed' || b.reviewNote || b.moveNote || b.waitDetail || b.waitReason || b.state === 'preparing') rows.push(b);
       continue;
     }
     // Open questions sit in the card above the transcript; withdrawn and expired ones are internal notices.
