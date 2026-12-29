@@ -42,17 +42,21 @@ func gitReadToken(q *Request, b *contract.GitReadRequest) (contract.GitReadReply
 		}) {
 			return fail(403, "Project "+project+" does not read "+ref.Slug+" through Fleet")
 		}
-		return nil
+		conn, err := apiConnectionMaybe(rq, "connection:"+contract.FleetGitConnection)
+		if err == nil && (conn == nil || !connAllowedFor(*conn, mintRun{ProjectID: &project})) {
+			err = fail(403, "Project "+project+" may not use Fleet's GitHub connection")
+		}
+		return err
 	}); err != nil {
 		return none, err
 	}
 	owner, name, _ := strings.Cut(ref.Slug, "/")
 	body, err := readForgeGateway(q.ctx(), q.app, "github", contract.FleetGitConnection, project, repoReadTokenTool, map[string]string{"owner": owner, "repo": name})
 	if err != nil {
-		// Asking again changes nothing when the project has no access, intake is closed, the App does not cover the
-		// repository or its key is refused.
+		// Asking again changes nothing when the App does not cover the repository or its key is refused. A connection whose
+		// intake is closed opens again.
 		var refused *HTTPError
-		if asHTTP(err, &refused) || errors.Is(err, errConnUnavailable) || errors.Is(err, errNotGranted) || errors.Is(err, errGitHubAppAuth) {
+		if asHTTP(err, &refused) || errors.Is(err, errNotGranted) || errors.Is(err, errGitHubAppAuth) {
 			return none, fail(403, "Fleet got no read token for "+ref.Slug+": "+err.Error())
 		}
 		return none, fail(503, "Fleet cannot get a read token for "+ref.Slug+" now: "+err.Error())

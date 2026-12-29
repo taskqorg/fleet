@@ -70,7 +70,7 @@ func CheckoutSettingStep(reason string) string {
 		return ""
 	}
 	return "Remove the Git setting " + section + "." + key + " from the project's checkout on the host. This command in the checkout shows its file: " +
-		"git config --show-origin --get-regexp '^" + section + `\.(.*\.)?` + key + "$'"
+		"git config --show-origin --name-only --get-regexp '^" + section + `\.(.*\.)?` + key + "$' | cut -f1"
 }
 
 // RouteTest: Repair asks for the one safe repair (prune) before the test.
