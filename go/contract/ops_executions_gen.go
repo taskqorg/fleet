@@ -3047,6 +3047,7 @@ func (v *PipelineAuthority) Validate() error {
 type PipelineCanonicalResult struct {
 	Artifact            PipelineArtifactRef    `json:"artifact"`
 	ControlArtifact     *PipelineArtifactRef   `json:"controlArtifact,omitempty"`
+	Files               []PipelineArtifactRef  `json:"files,omitempty"`
 	Inputs              []PipelineInputBinding `json:"inputs"`
 	Mode                PipelineResultMode     `json:"mode"`
 	ProducerExecutionId string                 `json:"producerExecutionId"`
@@ -3061,6 +3062,11 @@ func (v *PipelineCanonicalResult) Validate() error {
 	}
 	if v.ControlArtifact != nil {
 		if err := Check(v.ControlArtifact, "controlArtifact"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Files {
+		if err := Check(&v.Files[i], "files"); err != nil {
 			return err
 		}
 	}

@@ -221,6 +221,15 @@ UPDATE execution SET data=jsonb_set(data,'{requiredArtifacts}',(SELECT coalesce(
 -- name: ArtMarkRequired :exec
 UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @name AND role<>'blocked-diagnostic';
 
+-- name: ArtOriginals :many
+-- Of these artifacts the originals: no thumbnail, no diagnostic.
+SELECT id,content_hash FROM artifact WHERE id=ANY(@ids::text[]) AND role='original';
+
+-- name: ArtMarkResult :exec
+-- A run's result file carries the run's task and one line that names it; a task or a line it already has stays.
+UPDATE artifact SET task_id=coalesce(task_id,sqlc.narg(task_id)::text),summary=coalesce(summary,sqlc.narg(summary)::text)
+WHERE id= @id;
+
 -- name: ArtReadableStores :many
 -- Stores with a verified copy; a store with a purge pending serves nothing.
 SELECT c.store_id FROM artifact_copy c WHERE c.artifact_id=$1 AND c.state='verified'

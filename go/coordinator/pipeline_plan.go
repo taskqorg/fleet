@@ -987,8 +987,66 @@ func bindPipelineResult(q *Request, run *runRecord) error {
 		}
 		result.Mode, result.SelectedSources = "finalizer", selected
 	}
+	stored, err := run.outputFiles(q, -1)
+	if err != nil {
+		return err
+	}
+	ids := []string{}
+	for _, file := range stored {
+		ids = append(ids, file.ArtifactID)
+	}
+	originals, err := q.db().ArtOriginals(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	hash := map[string]string{}
+	for _, x := range originals {
+		hash[x.ID] = x.ContentHash
+	}
+	stored = slices.DeleteFunc(stored, func(f fileRef) bool { return hash[f.ArtifactID] == "" })
+	files := pipelineResultFiles(result, stored)
+	for _, file := range files {
+		if err := q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{ID: file.ArtifactID, TaskID: strPtr(run.TaskID), Summary: strPtr(run.resultSummary(file, len(files) > 1))}); err != nil {
+			return err
+		}
+		result.Files = append(result.Files, contract.PipelineArtifactRef{ArtifactId: file.ArtifactID, Sha256: hash[file.ArtifactID]})
+	}
 	run.CanonicalResult = result
 	return nil
+}
+
+// resultSummary: the line that names a result file: the method, the file when the run has several, the brief. None for a
+// Lab run, whose files are trials, nor for a JSON file.
+func (run *runRecord) resultSummary(file fileRef, several bool) string {
+	if run.ExperimentID != "" || path.Ext(file.Path) == ".json" {
+		return ""
+	}
+	line := "Result of " + firstString(run.SelectedMethod, run.PipelineID)
+	if _, name, _ := strings.Cut(file.Path, "/"); several {
+		line += ", " + name
+	}
+	if brief := oneLine(agentView[struct{ Query string }](run.Example).Query); brief != "" {
+		line += ": " + clipRunes(brief, 120)
+	}
+	return line
+}
+
+// pipelineResultFiles: of the stored files of the run's steps those that are its result: the sources a finalizer
+// selected, else the files of the result step. Never an output.json or a log, nor the JSON that only describes a file
+// of the same name (image.json beside image.png).
+func pipelineResultFiles(result *contract.PipelineCanonicalResult, stored []fileRef) []fileRef {
+	stem := func(f fileRef) string { return strings.TrimSuffix(f.Path, path.Ext(f.Path)) }
+	files, named := []fileRef{}, map[string]int{}
+	for _, f := range stored {
+		own := strings.HasPrefix(f.Path, result.StepId+"/")
+		if result.Mode == "finalizer" {
+			own = slices.ContainsFunc(result.SelectedSources, func(b contract.PipelineInputBinding) bool { return b.ArtifactId == f.ArtifactID })
+		}
+		if own && !slices.Contains([]string{"output.json", "script.stdout", "script.stderr"}, path.Base(f.Path)) && !diagnosticFile(f.Path) {
+			files, named[stem(f)] = append(files, f), named[stem(f)]+1
+		}
+	}
+	return slices.DeleteFunc(files, func(f fileRef) bool { return path.Ext(f.Path) == ".json" && named[stem(f)] > 1 })
 }
 
 func (run *runRecord) planShape() error {

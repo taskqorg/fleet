@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -40,6 +41,42 @@ func TestPipelineStep(t *testing.T) {
 		}
 		if code != want {
 			t.Errorf("rerun of a call that is %s: %d, want %d", observation, code, want)
+		}
+	}
+
+	// The result of a run is its picture or clip, not the JSON or the logs beside it.
+	stored := []fileRef{}
+	for _, name := range []string{"gen/output.json", "gen/image.png", "check/output.json", "check/script.stdout", "check/image.json", "check/image.png", "check/notes.json"} {
+		stored = append(stored, fileRef{ArtifactID: name, Path: name})
+	}
+	for _, c := range []struct {
+		result contract.PipelineCanonicalResult
+		want   string
+	}{
+		{contract.PipelineCanonicalResult{Mode: "static", StepId: "check"}, "check/image.png check/notes.json"},
+		{contract.PipelineCanonicalResult{Mode: "static", StepId: "none"}, ""},
+		{contract.PipelineCanonicalResult{Mode: "finalizer", StepId: "check", SelectedSources: []contract.PipelineInputBinding{{ArtifactId: "gen/image.png"}, {ArtifactId: "gen/output.json"}}}, "gen/image.png"},
+	} {
+		got := []string{}
+		for _, f := range pipelineResultFiles(&c.result, stored) {
+			got = append(got, f.Path)
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("the result files of %s %s: %v, want %s", c.result.Mode, c.result.StepId, got, c.want)
+		}
+	}
+
+	for _, c := range []struct {
+		experiment, file string
+		several          bool
+		want             string
+	}{
+		{"", "gen/image.png", false, "Result of image-quick: a red boat"}, {"", "gen/image.png", true, "Result of image-quick, image.png: a red boat"},
+		{"", "gen/notes.json", true, ""}, {"lab", "gen/image.png", false, ""},
+	} {
+		run := &runRecord{ExperimentID: c.experiment, SelectedMethod: "image-quick", Example: json.RawMessage(`{"query":"a red\nboat"}`)}
+		if got := run.resultSummary(fileRef{Path: c.file}, c.several); got != c.want {
+			t.Errorf("the summary of %s: %q, want %q", c.file, got, c.want)
 		}
 	}
 
