@@ -170,8 +170,11 @@ func checkStatementPlans(t *testing.T, e *testCoordEnv) {
 	}
 	if len(unsure) > 0 {
 		slices.Sort(unsure)
-		fmt.Printf("::notice title=Row security and a schema change::This change alters the schema or a migration, so every statement was planned. %d read a table without its key because of row security. The list may be old: %s\n",
-			len(unsure), strings.Join(unsure, ", "))
+		fmt.Printf("::notice title=Row security and a schema change::This change alters the schema or a migration, so every statement was planned. %d read a table without its key because of row security. The list may be old; the log of this job names them.\n", len(unsure))
+		// One line each: go test -json cuts a line of over 1 KB, and scripts/go-test-cost.ts prints only lines that start so.
+		for _, name := range unsure {
+			fmt.Printf("check: row security takes a key from %s\n", name)
+		}
 	}
 	fmt.Printf("check: plan check: %d new or changed statements, %d with a newly lost key; %d planned, %d could not be planned%s\n",
 		len(fresh), len(found), planned-len(failed), len(failed), planList(failed))

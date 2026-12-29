@@ -469,7 +469,7 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 		return nil
 	}
 	id := newID()
-	if err := q.db().LabExperimentInsert(q.ctx(), db.LabExperimentInsertParams{ID: id, ProjectID: projectID, Kind: kind, PipelineID: pipelineID, Examples: jsonBytes(examples),
+	if err := experimentInsert(q, db.LabExperimentInsertParams{ID: id, ProjectID: projectID, Kind: kind, PipelineID: pipelineID, Examples: jsonBytes(examples),
 		Variants: jsonBytes(variants), Repeats: int32(repeats), Evaluators: jsonBytes(evaluators), PrimaryEvaluator: text("primaryEvaluator"), Budgets: jsonBytes(budgets),
 		Goal: text("goal"), Hypothesis: text("hypothesis"), DecisionRule: text("decisionRule"), LabGroup: text("labGroup"),
 		RequestedBy: &q.person.Email, Gate: r.Gate != nil && *r.Gate, Title: labTitleArg(r.Title), RequestedByExecution: requestAgentRun(q)}); err != nil {
