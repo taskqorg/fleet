@@ -12,7 +12,7 @@ export const iconSvg = (name: IconName): string => (icons as Record<string, stri
 export * from './states.ts';
 import { states, type Tone, type Family, type StateOf, type StateDef } from './states.ts';
 
-/** Workspaces and their navigation anchors (OR-3): the one list of screens. `nav: true` marks the seven rail sections in
+/** Workspaces and their navigation anchors (OR-3): the one list of screens. `nav: true` marks the nine rail sections in
  * rail order (OR-46, docs/designs/fleet-ia-and-journeys.md §1); `root` is the screen a section opens. Every other entry is
  * a screen inside one `section` (its own page, a facet or a tree root), which stays highlighted while it is open (OR-57)
  * and which Spotlight lists as a page. The address bar shows target routes (app/src/routes.ts); inside the app a screen's

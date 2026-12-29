@@ -3,7 +3,7 @@
 // never waits for it.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { Ago, Empty, ErrorBanner, exact, GroupHeader, LiveRow, PickMenu, Skeleton, timeOf } from '../../../packages/ui/src/index.ts';
-import type { IconName, Tone } from '../../../packages/ui/src/index.ts';
+import type { IconName, Life } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp, useView } from '../store.ts';
@@ -14,7 +14,8 @@ const GROUPS: readonly { id: string; label: string; icon: IconName }[] = [
   { id: 'repeating', label: 'Repeating', icon: 'repeat' }, { id: 'change', label: 'On change', icon: 'activity' },
   { id: 'notify', label: 'Notifications to you', icon: 'messages-square' }, { id: 'outside', label: 'Outside Fleet', icon: 'panels-top-left' },
 ];
-const TONE: Record<Row['state'], Tone> = { ok: 'success', late: 'attention', failed: 'danger', paused: 'neutral', unknown: 'neutral' };
+// The dot's tone comes from the one state vocabulary (OR-55); the word beside it is the schedule's own.
+const LIFE: Record<Row['state'], Life> = { ok: 'done', late: 'waiting', failed: 'failed', paused: 'stopped', unknown: 'asleep' };
 const WORD: Record<Row['state'], string> = { ok: 'On time', late: 'Late', failed: 'Failed', paused: 'Paused', unknown: 'Unknown' };
 
 export function Schedule() {
@@ -34,14 +35,16 @@ export function Schedule() {
   });
   const facts = (r: Row) => {
     const next = timeOf(r.nextAt), last = timeOf(r.lastAt);
-    return <>
+    return <span class="row-facts">
       <span class="lr-fact">{WORD[r.state]}</span>
       <Show when={r.projectId}><span class="lr-fact">{r.projectId}</span></Show>
       <Show when={next != null}><span class="lr-fact">Next {exact(next!)}</span></Show>
       <Show when={r.setBy}><span class="lr-fact">{r.setBy}</span></Show>
       <Show when={last != null}><Ago t={last!} /></Show>
-    </>;
+    </span>;
   };
+  // A link in the evidence (a workflow's run) is not part of the sentence.
+  const said = (r: Row) => [r.does, r.when, r.evidence && !/^https?:/.test(r.evidence) ? r.evidence : ''].filter(Boolean).join(' · ');
   return (
     <div class="live" data-ui="schedule">
       <div class="fbar">
@@ -51,16 +54,18 @@ export function Schedule() {
         </div>
       </div>
       <section class="panel">
-        <Show when={!read.error} fallback={<ErrorBanner text="The schedule is unavailable." onRetry={read.reload} />}>
+        <Show when={!read.error || read.data} fallback={<ErrorBanner text="The schedule is unavailable." onRetry={read.reload} />}>
           <Show when={read.data} fallback={<Skeleton rows={5} />}>
             <For each={groups()}>{g =>
               <Show when={g.rows.length > 0 || g.id === 'outside'}>
                 <GroupHeader icon={g.icon} label={g.label} count={g.rows.length} open={!closed()[g.id]} tone={g.id === 'look' ? 'danger' : undefined}
                   onToggle={() => setClosed(old => ({ ...old, [g.id]: !old[g.id] }))} />
                 <Show when={!closed()[g.id]}>
-                  <For each={g.rows}>{r =>
-                    <LiveRow kind="route" tone={TONE[r.state]} name={r.name} fact={[r.does, r.when, r.evidence].filter(Boolean).join(' · ')}
-                      trouble={r.state === 'failed'} facts={facts(r)} />}</For>
+                  <ul class="live-list">
+                    <For each={g.rows}>{r =>
+                      <LiveRow kind="event" layout="work" state={LIFE[r.state]} stateLabel={WORD[r.state]} title={r.name}
+                        facts={facts(r)} workStatus={said(r)} />}</For>
+                  </ul>
                   <Show when={g.id === 'outside'}>
                     <Show when={outside.error}><ErrorBanner text="The entries outside Fleet could not be read." onRetry={outside.reload} /></Show>
                     <Show when={!outside.data && !outside.error}><Skeleton rows={2} /></Show>

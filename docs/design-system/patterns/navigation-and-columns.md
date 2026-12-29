@@ -38,7 +38,7 @@ A panel never gets its own toggle in a page head, its own resize or state kept i
 
 ## 4. Navigation and column causality
 
-The `NavRail` lists the seven sections of the [information architecture](../../designs/fleet-ia-and-journeys.md#1-closed-information-architecture); until that rail is built it keeps the Work and System groups.
+The `NavRail` lists the nine sections (OR-46 below) of the [information architecture](../../designs/fleet-ia-and-journeys.md#1-closed-information-architecture); until that rail is built it keeps the Work and System groups.
 
 * **No second shell bar (`OR-46`):** Horizontal `<nav class="sub-nav">` bars above columns are forbidden. One `NavRail` and one `ShellHeader` serve every screen.
 * **No mode tabs in the Control Column (`OR-46`, `OR-48`):** Object navigation inside `Lab` (`Use Cases`, `Runs`), `Library` (`Methods`, `Pipelines`, `Agents`, `Skills`), and `Infrastructure` (`Hosts`, `Accounts`, `Connections & API keys`, `Runners`) lives in one unified `CatalogueTree` inside the Control Column (`ListPagePanel` serves `Overview`, `Conversations`, `Projects`, `Tasks`, and `Delivery`; `Spend` and `Runners` omit a catalogue).

@@ -13,6 +13,7 @@ Fleet is used by talking to sessions ([owner principles](../design-system/owner-
 | Section | Core question answered | Control column | Work area (idle) | Work area (open item) |
 |---|---|---|---|---|
 | **Live** | What runs where right now, and what is broken? | none (full width) | Hosts with worker slots and 24 h run strips, projects in flight, delivery, CI, recent events; red only for trouble (`OR-56`); readable on a wall screen | Host, task or pull request detail |
+| **Schedule** | What is set to happen at a time or repeatedly, and did the last run go well? | none (full width) | One list in groups: Needs a look, Next, Repeating, On change, Notifications to you, Outside Fleet ([page](../design-system/pages/schedule.md)) | none yet |
 | **Conversations** | Every session, past and present | Session list with saved views and query search | Summary by project and state | The session's conversation (`OR-51`) |
 | **Questions** | What decisions need my attention? | Scoped open questions | Queue scope | The named decision and its receipt |
 | **Projects** | What are our products, their rules, methods and outputs? | Project list | Cross-project summary | Project with facets: Sessions · Tasks · Delivery · Results · Rules & methods |
