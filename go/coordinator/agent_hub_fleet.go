@@ -141,6 +141,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if name == hubPipelineRun {
 			delete(props, "wait")
 			delete(props, "notify")
+			props["taskId"] = json.RawMessage(`{"type":"string","description":"The task of the named project that the result is for, by id or code. It gets the result files and the cost; its state does not change."}`)
 			description = "Start an enabled method from catalogue for the project; it may cost the project money. Pass capability for its default method, or methodId. The answer is the started run: check it with pipeline_get, then fetch outcome.files with artifact_get. The same requestId answers the same run."
 		}
 		if name == "access_grant_check" {
@@ -162,6 +163,7 @@ type hubFleetCall struct {
 	sessionID string
 	started   time.Time
 	recordID  string // the record of this call, when the call needs it before it ends
+	taskID    string // the task a pipeline_run is for: it stands on the call's record, never on the run, which is no work of the task
 }
 
 const outsideSessionPrefix = "agent-connection:"
@@ -213,6 +215,11 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	body, err := openObject(args)
 	if err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	if name == hubPipelineRun { // the hub's own field: the operation has none
+		call.taskID = body.text("taskId")
+		delete(body, "taskId")
+		args = jsonBytes(body)
 	}
 	if err := refuseUnknownFields(name, args, "projectId"); err != nil {
 		return hubToolOutcome{}, err
@@ -432,7 +439,7 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 	if name == "project_person_groups_change" {
 		project = optStr(jsonPathString(q.body, "projectId"))
 	}
-	out := hubToolOutcome{recordID: q.hubFleet.recordID, connection: "agent-hub", projectID: project, status: 200, outcome: contract.CallOutcomeOk}
+	out := hubToolOutcome{recordID: q.hubFleet.recordID, taskID: optStr(q.hubFleet.taskID), connection: "agent-hub", projectID: project, status: 200, outcome: contract.CallOutcomeOk}
 	switch v := result.(type) {
 	case taskCreateReply:
 		out.taskID = strPtr(v.Id)
