@@ -377,6 +377,7 @@ func (a *App) serveStream(q *Request, w http.ResponseWriter) error {
 		case <-timer:
 		case <-ping.C:
 			sw.begin()
+			sw.write([]byte(": ping\n\n"))
 			send("pulse", struct{}{}, -1)
 			if err := sw.flush(); err != nil {
 				return nil

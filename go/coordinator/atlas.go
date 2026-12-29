@@ -187,6 +187,11 @@ func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]con
 			if reads, ok := jsonBool(row.Detail["reads"]); ok {
 				fact.Read = &reads
 			}
+			if row.Kind == "task" && (row.Verb == "paused" || row.Verb == "cancelled") {
+				if reason, ok := jsonText(row.Detail["reason"]); ok {
+					fact.Reason = atlasLabel(reason)
+				}
+			}
 			facts = append(facts, fact)
 		}
 		if reply.NextCursor == nil {
@@ -292,9 +297,11 @@ func atlasOutcome(outcome, verb string) contract.AtlasOutcome {
 	case "failed":
 		return contract.AtlasOutcomeError
 	case "stopped", "info":
-		switch verb {
+		switch strings.TrimSuffix(verb, " before its start") {
 		case "cancelled", "stopped":
 			return contract.AtlasOutcomeCancelled
+		case "paused":
+			return contract.AtlasOutcomeWaiting
 		default:
 			return contract.AtlasOutcomeObserved
 		}

@@ -173,10 +173,10 @@ export function action(r: Mark): string {
   return r.tool || r.route || kindLabel(r) + ' · ' + r.verb;
 }
 
-export function key(r: Mark, lens: Lens): string {
+export function key(r: Mark, lens: Lens, classify = family): string {
   switch (lens) {
     case 'runs': return r.run ?? r.layer;
-    case 'streams': return family(r).group(r);
+    case 'streams': return classify(r).group(r);
     case 'work': return r.task ?? r.tool ?? kindLabel(r);
     case 'ops': return action(r);
     case 'conversation': return value(r, 'conversation') ?? 'Unspecified';

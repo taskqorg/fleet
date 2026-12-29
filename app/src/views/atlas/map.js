@@ -25,23 +25,23 @@ import {
 } from "./svg.js";
 
 let mapId = 0;
+const checkpointKey = "atlas-run-layout-v1";
+// Maximum observations in one reply: 800 History and 2,000 from each span source.
+const checkpointSlotLimit = 4800;
 const fail = (r) => r.outcome === "error";
 const denied = (r) => r.outcome === "refused";
 const cancelled = (r) => r.outcome === "cancelled";
 const response = (r) => outcomes[r.outcome]?.name ?? "Unknown";
 const cl = (t) => new Date(t).toISOString().slice(11, 19);
 
-export function createMap(extensions = {}) {
+export function createMap(extensions = {}, storage) {
   const instance = ++mapId;
   let S, w, h, L, ev, bins, pos, areas, points, deep, diveMarks;
   const layoutCache = new Map();
+  let savedFingerprint;
   const classify = grammar(extensions.families);
-  const key = (r) =>
-    S.lens === "streams" ? classify(r).group(r) : groupKey(r, S.lens);
-  const matches = (r, f) =>
-    !f ||
-    (f.lens === "streams" ? classify(r).group(r) : groupKey(r, f.lens)) ===
-      f.key;
+  const key = (r, lens = S.lens) => groupKey(r, lens, classify);
+  const matches = (r, f) => !f || key(r, f.lens) === f.key;
   const tint = (r) =>
     denied(r)
       ? tone("waiting")
@@ -121,20 +121,89 @@ export function createMap(extensions = {}) {
       '" stroke-opacity=".44"/>'
     );
   }
+  const territoryId = (provisional = !!S.provisional) =>
+    JSON.stringify([
+      w,
+      h,
+      S.lens,
+      S.layoutKey,
+      provisional,
+      S.from,
+      S.span,
+    ]);
+
+  // Only coordinates and ordinal geometry reach storage. The current scoped
+  // facts provide every label and event identifier when restoring a checkpoint.
+  const fingerprint = () =>
+    hash(JSON.stringify([territoryId(false), ev.map((r) => [r.id, key(r)])]));
+
+  function restoreCheckpoint(scale) {
+    if (!S.remember || !storage) return;
+    try {
+      const raw = storage.getItem(checkpointKey);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (
+        saved.fingerprint !== fingerprint() ||
+        !Number.isFinite(saved.start) || saved.start > L || L - saved.start >= S.span ||
+        !Array.isArray(saved.roots) || saved.roots.length !== bins.length ||
+        new Set(saved.roots.map((root) => root[0])).size !== bins.length
+      ) return;
+      const roots = saved.roots.map(([i, x, y, offset, arms, slots, phases]) => {
+        const bin = bins[i], n = bin?.a.length;
+        const ordinals = (values) => Array.isArray(values) && values.length === n &&
+          values.every((v) => Number.isSafeInteger(v) && v >= 0);
+        if (
+          !Number.isInteger(i) || !bin || !Number.isFinite(x) || x < 16 || x > w - 16 ||
+          !Number.isFinite(y) || y < 33 || y > h - 34 ||
+          !Number.isSafeInteger(offset) || offset < 0 ||
+          (arms !== null && (!Number.isSafeInteger(arms) || arms < 1)) ||
+          !ordinals(slots) || slots.some((slot) => slot >= checkpointSlotLimit) || !ordinals(phases)
+        ) throw new Error("Invalid Atlas geometry");
+        const ids = bin.a.map((r) => r.id);
+        return {
+          k: bin.k, x, y, offset, arms: arms ?? undefined, ids, first: ids[0],
+          n, r: scale * (8 + Math.sqrt(n) * 7.8),
+          slots: new Map(ids.map((id, j) => [id, slots[j]])),
+          phases: new Map(ids.map((id, j) => [id, phases[j]])),
+        };
+      });
+      return {
+        start: L, ids: ev.map((r) => r.id), n: ev.length, roots,
+        lookup: new Map(roots.map((root) => [root.k, root])),
+      };
+    } catch {
+      // Stale, blocked or malformed tab storage falls back to normal packing.
+    }
+  }
+
+  function saveCheckpoint(state) {
+    if (!S.remember || S.provisional || !storage) return;
+    const signature = fingerprint();
+    if (signature === savedFingerprint) return;
+    const indexes = new Map(bins.map((bin, i) => [bin.k, i]));
+    try {
+      storage.setItem(checkpointKey, JSON.stringify({
+        fingerprint: signature,
+        start: L,
+        roots: state.roots.map((root) => [
+          indexes.get(root.k), root.x, root.y, root.offset || 0, root.arms ?? null,
+          root.ids.map((id) => root.slots.get(id)), root.ids.map((id) => root.phases.get(id)),
+        ]),
+      }));
+      savedFingerprint = signature;
+    } catch {
+      // A browser may disable or exhaust tab storage.
+    }
+  }
+
   function territory(w, h) {
     const scale = Math.min(1.3, Math.sqrt((w * h) / 550000)),
       left = 16,
       right = w - 16,
       top = 33,
       bottom = h - 34;
-    let territoryKey = JSON.stringify([
-      w,
-      h,
-      S.lens,
-      S.layoutKey,
-      S.from,
-      S.span,
-    ]);
+    const territoryKey = territoryId();
     let state = layoutCache.get(territoryKey);
     if (state && L < state.start) {
       state = undefined;
@@ -153,7 +222,7 @@ export function createMap(extensions = {}) {
       state.n = 0;
     }
     if (!state) {
-      state = { n: 0, roots: [], lookup: new Map() };
+      state = restoreCheckpoint(scale) ?? { n: 0, roots: [], lookup: new Map() };
       if (layoutCache.size > 12) layoutCache.clear();
       layoutCache.set(territoryKey, state);
     }
@@ -232,16 +301,18 @@ export function createMap(extensions = {}) {
         if (!z.phases.has(id)) z.phases.set(id, i + (z.offset || 0));
       Object.assign(b, z);
     }
+    return state;
   }
   function layout() {
     pos = new Map();
     areas = [];
     if (!ev.length) return;
-    territory(w, h);
+    const state = territory(w, h);
     for (const b of bins) {
       areas.push(b);
       grow(b, b.r);
     }
+    saveCheckpoint(state);
   }
 
   const rules = [
@@ -272,15 +343,12 @@ export function createMap(extensions = {}) {
         let total = b.a.length,
           arms = b.arms ?? Math.ceil(Math.sqrt(total * 0.52)),
           m = (b.perArm = Math.ceil(total / arms));
-        let record = layoutCache
-          .get(JSON.stringify([w, h, S.lens, S.layoutKey, S.from, S.span]))
-          ?.lookup.get(b.k);
+        let record = layoutCache.get(territoryId())?.lookup.get(b.k);
         if (record) record.arms = arms;
         b.twigs = [];
-        for (let j = 0; j < arms; j++) {
+        for (let j = 0; j < arms && j * m < total; j++) {
           let line = a.slice(j * m, (j + 1) * m),
             start = phi + (j * tau) / arms;
-          if (!line.length) continue;
           b.twigs.push({ line, start });
           line.forEach((r, i) => {
             let f = (i + 0.45) / m,
@@ -1312,7 +1380,7 @@ export function createMap(extensions = {}) {
       h = S.height;
       L = S.start;
       ev = S.marks;
-      bins = Object.entries(Object.groupBy(ev, key))
+      bins = Object.entries(Object.groupBy(ev, (r) => key(r)))
         .map(([k, a]) => ({
           k,
           a,
@@ -1321,6 +1389,9 @@ export function createMap(extensions = {}) {
         .sort((a, b) => b.a.length - a.a.length || a.k.localeCompare(b.k));
       return paint();
     },
+    key,
+    matches,
+    tone: (r) => tone(familyTone(r, classify)),
     picked(x, y) {
       if (!points) return undefined;
       for (const [id, p] of points)

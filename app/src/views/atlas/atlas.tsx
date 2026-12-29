@@ -5,10 +5,10 @@ import { RouteFrameContext, useSearch } from '../../router.ts';
 import { useView } from '../../store.ts';
 import { Go } from '../project-overview.tsx';
 import {
-  accepts, action, familyTone, fields, key, lensLabels, marks, matches, outcomes, sources, tone, value, windowMs,
+  accepts, action, fields, lensLabels, marks, outcomes, sources, value, windowMs,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
-import { createMap } from './map.js';
+import { createMap, type Extensions } from './map.js';
 
 const periods = [windowMs, 5 * 60_000, 60_000];
 const perspectives: readonly Lens[] = ['work', 'task', 'actor', 'host', 'ops'];
@@ -45,7 +45,11 @@ const searchId = 'atlas-suggestions';
 
 type Choice = { id: string; label: string; count?: number; pressed?: boolean; select: () => void };
 
-export function Atlas() {
+function tabStorage() {
+  try { return window.sessionStorage; } catch { return undefined; }
+}
+
+export function Atlas(props: { extensions?: Extensions }) {
   const search = useSearch();
   const relation = createMemo(() => {
     const params = new URLSearchParams(search());
@@ -71,7 +75,8 @@ export function Atlas() {
   const [clock, setClock] = createSignal(Date.now());
   let root: HTMLElement | undefined, panel: HTMLElement | undefined, canvas: HTMLElement | undefined;
   let gesture: { x: number; y: number; cx: number; cy: number; moved: boolean } | undefined;
-  const map = createMap();
+  const map = createMap(props.extensions, tabStorage());
+  const { key, matches } = map;
 
   const scope = createMemo(() => JSON.stringify(scopeIds()));
   const request = () => prefsRead.value && active() && !frozen() ? scopeIds() : null;
@@ -147,7 +152,10 @@ export function Atlas() {
       z: state.z, cx: state.cx, cy: state.cy, arrivals: arrivals(), empty: empty(),
       // A restored document may be shown while the live read is pending. Its
       // layout must not seed the authoritative window or another project.
-      layoutKey: JSON.stringify([scope(), feed.restored, state.query, state.filters]),
+      layoutKey: JSON.stringify([scope(), relation(), state.query, state.filters]),
+      provisional: feed.restored,
+      remember: !relation() && state.lens === 'runs' && !state.query && !state.filters.length
+        && state.from === 0 && state.span === windowMs,
     });
   });
 
@@ -295,11 +303,11 @@ export function Atlas() {
     patch({ focus: { lens, key: name }, inside, event: undefined, bundle: undefined, panel: true });
     if (panel) panel.scrollTop = 0;
   };
-  const pick = (id: string, opener?: Element) => {
+  const pick = (id: string, opener?: Element, showPanel = true) => {
     const r = visible().find(m => m.id === id);
     if (!r) return;
     push(opener);
-    patch({ event: id, bundle: undefined, panel: true, focus: { lens: view().lens, key: key(r, view().lens) }, inside: true });
+    patch({ event: id, bundle: undefined, panel: showPanel || view().panel, focus: { lens: view().lens, key: key(r, view().lens) }, inside: true });
   };
   const openBundle = (ids: readonly string[]) => {
     if (ids.length === 1) { pick(ids[0]); return; }
@@ -309,7 +317,7 @@ export function Atlas() {
   };
   const command = (target: Element) => {
     const dot = target.closest('[data-i]')?.getAttribute('data-i');
-    if (dot) { pick(dot); return; }
+    if (dot) { pick(dot, undefined, false); return; }
     const cmd = target.closest('[data-do]')?.getAttribute('data-do');
     if (cmd?.startsWith('group:')) group(cmd.slice(6), view().lens, true, target.closest('[data-do]') ?? undefined);
     else if (cmd?.startsWith('follow:task:')) group(cmd.slice(12), 'task', false, target.closest('[data-do]') ?? undefined);
@@ -543,7 +551,7 @@ export function Atlas() {
               </Show>
               <Button cls="atlas-item" kind="quiet" label={g.name} returnKey={'atlas-group:' + g.name} onClick={e => group(g.name, view().lens, true, e.currentTarget as Element)}>
               <i data-family="" class={failures(g.rows) ? 'atlas-failed' : undefined}
-                style={{ '--atlas-family-tone': tone(familyTone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0])) }} aria-hidden="true" /><span>
+                style={{ '--atlas-family-tone': map.tone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0]) }} aria-hidden="true" /><span>
                 <b>{[g.rows.find(r => r.run && r.host)?.host, g.name].filter(Boolean).join(' · ')}</b>
                 <small>{[g.rows.find(r => r.task)?.task, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
                   refusals(g.rows) ? refusals(g.rows) + ' refused' : '', failures(g.rows) ? failures(g.rows) + ' failed' : ''].filter(Boolean).join(' · ')}</small>
@@ -556,7 +564,7 @@ export function Atlas() {
               <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
             </Button>}</For>
             <For each={[...chosen()].reverse()}>{r => <Button cls="atlas-item" kind="quiet" label={action(r)} pressed={view().event === r.id} returnKey={'atlas-event:' + r.id} onClick={e => pick(r.id, e.currentTarget as Element)}>
-              <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': tone(familyTone(r)) }} aria-hidden="true" /><span><b>{action(r)}</b><small>{eventMeta(r)}</small></span>
+              <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': map.tone(r) }} aria-hidden="true" /><span><b>{action(r)}</b><small>{eventMeta(r)}</small></span>
               <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
             </Button>}</For>
           </Show>

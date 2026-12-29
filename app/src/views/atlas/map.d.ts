@@ -10,7 +10,7 @@ type Rule = {
   when(mark: Mark, lens: Lens): boolean;
   shape(mark: Mark, lens: Lens): string;
 };
-type Extensions = {
+export type Extensions = {
   families?: readonly Family[];
   shapes?: Readonly<Record<string, Shape>>;
   rules?: readonly Rule[];
@@ -23,6 +23,8 @@ export type MapState = {
   span: number;
   lens: Lens;
   layoutKey: string;
+  provisional?: boolean;
+  remember?: boolean;
   marks: readonly Mark[];
   focus?: Focus;
   inside: boolean;
@@ -33,7 +35,10 @@ export type MapState = {
   arrivals: ReadonlySet<string>;
   empty: string;
 };
-export function createMap(extensions?: Extensions): {
+export function createMap(extensions?: Extensions, storage?: Pick<Storage, 'getItem' | 'setItem'>): {
+  key(mark: Mark, lens: Lens): string;
+  matches(mark: Mark, focus?: Focus): boolean;
+  tone(mark: Mark): string;
   paint(state: MapState): string;
   picked(x: Point[0], y: Point[1]): string | undefined;
 };
