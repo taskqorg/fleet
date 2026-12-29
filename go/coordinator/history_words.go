@@ -58,6 +58,7 @@ var historyWords = map[string]string{
 	"host paused":                     "paused|resumed",
 	"host release":                    "updated{from}{to}",
 	"host state":                      "{value}",
+	"installation capacity":           "capacity numbers changed",
 	"people cloudflare-access":        "sign-in access changed",
 	"people people":                   "changed",
 	"person agentConnectionsRevoked":  strings.ToLower(contract.Vocabulary.Glossary["connection"].Plural) + " revoked",
@@ -164,6 +165,8 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 				}
 			}
 			what = strings.Join(agents, ", ")
+		case field == capacityField && e.Subject == installationBalanceTarget:
+			what = capacityWords(e.Detail["previous"], e.Detail["value"])
 		}
 		if what != "" {
 			e.Verb += ": " + what

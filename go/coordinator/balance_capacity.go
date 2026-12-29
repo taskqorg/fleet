@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"fleet/contract"
 
@@ -21,18 +23,20 @@ const (
 
 func init() { op(capacitySet, balanceCapacitySet) }
 
-// capacityRanges keep out a slip of the hand, not a choice: outside them a host takes everything or nothing.
+// capacityRanges keep out a slip of the hand. They protect nothing else: a high number inside them can stop new work on
+// every host. words and unit are for the sentence in History.
 var capacityRanges = map[string]struct {
-	of       func(*admissionNumbers) *float64
-	min, max float64
+	of          func(*admissionNumbers) *float64
+	min, max    float64
+	words, unit string
 }{
-	"freeMemoryGiB":   {func(n *admissionNumbers) *float64 { return &n.FreeMemoryGiB }, 0, 1024},
-	"freeMemoryShare": {func(n *admissionNumbers) *float64 { return &n.FreeMemoryShare }, 0, 0.9},
-	"loadPerCpu":      {func(n *admissionNumbers) *float64 { return &n.LoadPerCpu }, 0.1, 100},
-	"memoryPressure":  {func(n *admissionNumbers) *float64 { return &n.MemoryPressure }, 0.1, 100},
-	"pagingGiB":       {func(n *admissionNumbers) *float64 { return &n.PagingGiB }, 0, 1024},
-	"startGiB":        {func(n *admissionNumbers) *float64 { return &n.StartGiB }, 0, 1024},
-	"startMinutes":    {func(n *admissionNumbers) *float64 { return &n.StartMinutes }, 0, 1440},
+	"freeMemoryGiB":   {func(n *admissionNumbers) *float64 { return &n.FreeMemoryGiB }, 0, 1024, "free memory that stays", " GiB"},
+	"freeMemoryShare": {func(n *admissionNumbers) *float64 { return &n.FreeMemoryShare }, 0, 0.9, "share of memory that stays free", ""},
+	"loadPerCpu":      {func(n *admissionNumbers) *float64 { return &n.LoadPerCpu }, 0.1, 100, "highest load per CPU", ""},
+	"memoryPressure":  {func(n *admissionNumbers) *float64 { return &n.MemoryPressure }, 0.1, 100, "highest memory pressure", "%"},
+	"pagingGiB":       {func(n *admissionNumbers) *float64 { return &n.PagingGiB }, 0, 1024, "more free memory while the host swaps", " GiB"},
+	"startGiB":        {func(n *admissionNumbers) *float64 { return &n.StartGiB }, 0, 1024, "memory for a starting run", " GiB"},
+	"startMinutes":    {func(n *admissionNumbers) *float64 { return &n.StartMinutes }, 0, 1440, "time that memory is kept for it", " min"},
 }
 
 // admissionOf: the numbers in force. One that is not stored, does not read or is out of range is Fleet's own.
@@ -45,6 +49,19 @@ func admissionOf(stored json.RawMessage) admissionNumbers {
 		}
 	}
 	return n
+}
+
+// capacityWords: each changed number with what was in force before and after: "free memory that stays 3 to 5 GiB".
+func capacityWords(previous, value json.RawMessage) string {
+	from, to := admissionOf(previous), admissionOf(value)
+	var out []string
+	for _, r := range capacityRanges {
+		if a, b := *r.of(&from), *r.of(&to); a != b {
+			out = append(out, fmt.Sprintf("%s %g to %g%s", r.words, a, b, r.unit))
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, ", ")
 }
 
 func balanceCapacitySet(q *Request, r *contract.BalanceCapacitySetRequest) (contract.BalanceCapacitySetReply, error) {

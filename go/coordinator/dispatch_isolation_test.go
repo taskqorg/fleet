@@ -1417,12 +1417,15 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 
 		// The capacity numbers: a run that the owner directs changes one, the journal names both, the next placement
 		// uses it, and the change can be taken back.
-		capacity := func(body doc) (contract.BalanceCapacitySetReply, error) {
+		as := func(body doc, who func(*Request)) (contract.BalanceCapacitySetReply, error) {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
-			q.agent = "execution:" + activeIDs[0]
+			who(q)
 			out, err := e.app.runOp(q, capacitySet, jsonBytes(body), nil)
 			reply, _ := out.(contract.BalanceCapacitySetReply)
 			return reply, err
+		}
+		capacity := func(body doc) (contract.BalanceCapacitySetReply, error) {
+			return as(body, func(q *Request) { q.agent = "execution:" + activeIDs[0] })
 		}
 		inForce := func(want admissionNumbers) {
 			t.Helper()
@@ -1448,6 +1451,17 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("capacity preview: %+v, %v", tried, err)
 		}
 		inForce(defaultAdmission)
+		// The queued run waits for another reason then. An outside agent sees only the runs of the project it named.
+		previews := func(p contract.BalancePreview) bool { return p.ExecutionId == seventhID }
+		outside, err := as(doc{"capacity": doc{"freeMemoryGiB": 1000}, "dryRun": true}, func(q *Request) {
+			q.hubFleet, q.hubProject = &hubFleetCall{auth: &hubAuthContext{person: q.person}}, "invented"
+		})
+		if err != nil || !slices.ContainsFunc(tried.Preview, previews) || slices.ContainsFunc(outside.Preview, previews) {
+			t.Fatalf("capacity preview of a run %+v, of an outside agent %+v, %v", tried.Preview, outside.Preview, err)
+		}
+		if _, err := as(doc{"capacity": doc{"freeMemoryGiB": 1000}}, func(q *Request) { q.agent, q.botHome = "execution:"+activeIDs[0], "invented" }); err == nil || !strings.Contains(err.Error(), "This bot changes nothing outside") {
+			t.Errorf("a bot of one project changed the capacity numbers: %v", err)
+		}
 		set, err := capacity(doc{"capacity": doc{"freeMemoryGiB": 1000}, "reason": "invented"})
 		if err != nil || set.ChangeId == nil {
 			t.Fatalf("capacity change: %+v, %v", set, err)
@@ -1459,6 +1473,9 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 		if undone, err := capacity(doc{"undo": *set.ChangeId}); err != nil || undone.Capacity != contract.BalanceCapacity(defaultAdmission) {
 			t.Fatalf("capacity undo: %+v, %v", undone, err)
+		}
+		if _, err := capacity(doc{"undo": *set.ChangeId}); err == nil || !strings.Contains(err.Error(), "newer setting change") {
+			t.Errorf("undo of a change that is not the latest: %v", err)
 		}
 		inForce(defaultAdmission)
 

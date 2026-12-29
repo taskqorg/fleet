@@ -139,13 +139,13 @@ Installation preference cards belong to the installation and do not hold a task.
 
 #### Capacity numbers of placement
 
-`balance_capacity_set` changes when a host takes no new run and what a starting run reserves. The numbers are the same for every host: `loadPerCpu`, `memoryPressure`, `freeMemoryShare`, `freeMemoryGiB`, `pagingGiB`, `startGiB` and `startMinutes` ([what each does](../work-allocation.md#host-overload)). A person with full installation access may call it, and so may an agent that acts for one, without an approval card (owner decision 2026-12-29). It carries no share, cap or budget. A bot that is bound to one project changes nothing with it. The Hub requires an allowed `projectId`, which scopes the call; the setting applies to the installation.
+`balance_capacity_set` changes when a host takes no new run and what a starting run reserves. The numbers are the same for every host: `loadPerCpu`, `memoryPressure`, `freeMemoryShare`, `freeMemoryGiB`, `pagingGiB`, `startGiB` and `startMinutes` ([what each does](../work-allocation.md#host-overload)). A person with full installation access may call it, and so may an agent that acts for one, without an approval card (owner decision 2026-12-29). It carries no share, cap or budget. A bot that is bound to one project changes nothing with it in its own run; a task worker acts for its director and may. The Hub requires an allowed `projectId`, which scopes the call; the setting applies to the installation.
 
 - `{capacity: {loadPerCpu: 1.5}, reason?}` changes the named numbers and leaves the others. `null` returns a number to Fleet's own. A number outside its range is refused with the range.
 - `dryRun: true` changes nothing. The reply holds the numbers in force (`before`), the numbers after the change (`capacity`) and the queued runs that would be placed differently (`preview`). On the Hub these are the runs of the named project.
-- Each change is in the journal with who made it and for whom. The reply's `changeId` takes it back: `{undo: changeId}`, while no newer change of these numbers exists. For a person `balance_undo` does the same.
+- Each change is in the journal with who made it and for whom, and History names each number with its old and new value. The reply's `changeId` takes it back: `{undo: changeId}`, while no newer change of these numbers exists. For a person `balance_undo` does the same.
 
-A change has no end time. It reaches the next placement pass and running work goes on.
+A high number inside its range can stop new work on every host, so look at the preview first. A change has no end time. It reaches the next placement pass and running work goes on.
 
 A bot's run is a run in the bot's conversation or one that works on the bot's behalf: work that a bot started keeps the bot's two limits above and its attribution. Fleet answers it when it inserts the execution, and keeps the answer in `works_for_bot_id`, empty for nobody. The placement of a run on a task asks once more, because the run gets the task's text as it reads then (`bot_id` and `spend_bot_id` stay the attribution of runs and cost). The bot goes with everything a run starts:
 
