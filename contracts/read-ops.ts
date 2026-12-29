@@ -7,6 +7,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "account_hosts",
   "account_list",
   "account_login_handoff",
+  "account_month",
   "agent_compatibility",
   "agent_connections_list",
   "agent_effective",

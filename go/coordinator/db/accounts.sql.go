@@ -697,6 +697,51 @@ func (q *Queries) AccountListInspections(ctx context.Context, accountIds []strin
 	return items, nil
 }
 
+const accountMonth = `-- name: AccountMonth :one
+WITH runs AS MATERIALIZED (
+  SELECT s.execution_id, s.cost_value, s.tokens_input, s.tokens_output, s.cost_currency = 'USD' AND s.cost_basis = 'subscription' AS priced,
+    s.stale OR s.payload IS NOT NULL OR s.cost_unpriced > 0 AS partial
+  FROM execution_spend s
+  WHERE s.account_id = ANY ($1::text[]) AND s.is_sub AND s.started_at >= $2::pg_catalog.timestamptz
+)
+SELECT count(*)::bigint AS runs, coalesce(sum(r.cost_value) FILTER (WHERE r.priced), 0)::float8 AS subscription_usd,
+  coalesce(bool_or(r.partial OR r.priced IS NOT TRUE OR r.cost_value IS NULL), false)::bool AS partial,
+  coalesce(sum(r.tokens_input), 0)::bigint AS tokens_input, coalesce(sum(r.tokens_output), 0)::bigint AS tokens_output,
+  coalesce(sum(t.tokens_cache_read), 0)::bigint AS tokens_cache_read, coalesce(sum(t.tokens_cache_write), 0)::bigint AS tokens_cache_write
+FROM runs r LEFT JOIN execution_totals t ON t.execution_id = r.execution_id
+`
+
+type AccountMonthParams struct {
+	AccountIds []string
+	Since      time.Time
+}
+
+type AccountMonthRow struct {
+	Runs             int64
+	SubscriptionUsd  float64
+	Partial          bool
+	TokensInput      int64
+	TokensOutput     int64
+	TokensCacheRead  int64
+	TokensCacheWrite int64
+}
+
+// The subscription runs of these account ids since @since. The materialized step finishes them before the join (S2a).
+func (q *Queries) AccountMonth(ctx context.Context, arg AccountMonthParams) (AccountMonthRow, error) {
+	row := q.db.QueryRow(ctx, accountMonth, arg.AccountIds, arg.Since)
+	var i AccountMonthRow
+	err := row.Scan(
+		&i.Runs,
+		&i.SubscriptionUsd,
+		&i.Partial,
+		&i.TokensInput,
+		&i.TokensOutput,
+		&i.TokensCacheRead,
+		&i.TokensCacheWrite,
+	)
+	return i, err
+}
+
 const accountNameTaken = `-- name: AccountNameTaken :one
 
 SELECT EXISTS (SELECT 1 FROM managed_account WHERE name=$1)
@@ -981,6 +1026,31 @@ func (q *Queries) AccountQuotaReadingsLatest(ctx context.Context, arg AccountQuo
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const accountRetired = `-- name: AccountRetired :many
+SELECT id FROM managed_account WHERE quota_account_id = $1::text AND tombstoned_at IS NOT NULL
+`
+
+// The hidden records of account ids that were joined into this account; read them with deleted rows shown.
+func (q *Queries) AccountRetired(ctx context.Context, accountID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, accountRetired, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

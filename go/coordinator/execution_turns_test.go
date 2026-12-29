@@ -10956,6 +10956,28 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
+		// A record joined into this account: hidden from every list, but its runs count in the account's month. The fee is in no figure.
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,intake,payload,quota_account_id,tombstoned_at) VALUES('percent-old','Percent old',$1,'claude','all','{"billing":"subscription"}','percent',now())`, testOwnerEmail)
+		for _, account := range []string{"percent", "percent-old"} {
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,account_id,started_at) VALUES($1||'-month','agent_run','succeeded',$1,now())", account)
+			lifecycleSQL(t, e, "INSERT INTO execution_totals(execution_id,tokens_input,tokens_output,tokens_cache_read,billing_basis) VALUES($1||'-month',30,12,500,'subscription')", account)
+			lifecycleSQL(t, e, `INSERT INTO execution_spend(execution_id,started_at,kind,state,purpose,account_id,is_sub,tokens_input,tokens_output,cost_currency,cost_basis,cost_value)
+				VALUES($1||'-month',now(),'agent_run','succeeded','work',$1,true,30,12,'USD','subscription',2)
+				ON CONFLICT (execution_id) DO UPDATE SET stale=false,payload=NULL,cost_unpriced=0,account_id=$1,is_sub=true,tokens_input=30,tokens_output=12,cost_currency='USD',cost_basis='subscription',cost_value=2`, account)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/account_update", doc{"accountId": "percent", "monthlyFeeUsd": 200}, e.ownerHeaders()); code != 200 || !strings.Contains(string(jsonBytes(reply)), `"monthlyFeeUsd":200`) {
+			t.Errorf("the monthly fee: %d %s", code, jsonBytes(reply))
+		}
+		var month contract.AccountMonthReply
+		e.opInto(t, "account_month", doc{"accountId": "percent"}, e.ownerHeaders(), &month)
+		if month.From = 0; month != (contract.AccountMonthReply{Runs: 2, SubscriptionUsd: 4, TokensInput: 60, TokensOutput: 24, TokensCacheRead: 1000}) {
+			t.Errorf("the month of an account and its old record: %+v", month)
+		}
+		for _, op := range []string{"account_list", "subscription_limits", "access_status"} {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, doc{}, e.ownerHeaders()); strings.Contains(string(jsonBytes(reply)), "percent-old") {
+				t.Errorf("%s shows a joined record as an account", op)
+			}
+		}
 	})
 
 	t.Run("delivery check after installed repair", func(t *testing.T) {

@@ -41,7 +41,7 @@ const DEFAULT_STALL_MS = 60_000;
 const DEFAULT_ANSWER_MS = 120_000;
 const DEFAULT_COOLDOWN_S = 60;
 const DEFAULT_QUOTA_COOLDOWN_S = 3600;
-const BILLING_OPTIONS: { id: Billing; label: string }[] = [
+export const BILLING_OPTIONS: { id: Billing; label: string }[] = [
   { id: 'subscription', label: 'Subscription' },
   { id: 'per_use', label: 'Per use' },
   { id: 'unknown', label: 'Unknown' },
