@@ -407,7 +407,6 @@ var hubSummaryReads = []struct{ name, focus string }{
 	{"delivery_status", "projectIds"},
 	{"daily_summary_view", ""},
 	{"schedule_view", "projectId"},
-	{"schedule_outside", "projectId"},
 	{"publishing_status", "projectId"},
 	{"search", "projectIds"},
 	{"thread_search", ""},
@@ -428,7 +427,9 @@ func hubServesFleetOwn(name, project string) bool {
 }
 
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
-var hubSpanReads = []string{"telemetry_query", "telemetry_trace"}
+// The hub's long reads. schedule_outside asks GitHub, so it is long, and always takes one project: without one it
+// would read every server's timers, which are not one project's.
+var hubSpanReads = []string{"telemetry_query", "telemetry_trace", "schedule_outside"}
 
 func hubSummaryReadAllowed(op contract.Operation, p *Person) bool {
 	return op.Read && !op.Long && op.Agent != "no" && (op.Auth == "person" || op.Auth == "owner" && p.Owner)
@@ -1405,6 +1406,9 @@ func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hu
 		return hubToolOutcome{}, fail(403, "Project "+pid+" is not accessible to your outside agent")
 	}
 	q := &Request{app: a, r: r.WithContext(ctx), person: auth.person, hubSpanProjects: allowed}
+	if name == "schedule_outside" && pid == "" {
+		return hubToolOutcome{}, fail(400, "projectId is required")
+	}
 	if name == "telemetry_trace" {
 		delete(args, "projectId") // the hub's own field: a trace is not read by project
 		rawArgs = jsonBytes(args)

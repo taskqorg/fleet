@@ -4307,7 +4307,7 @@ func TestSQLRules(t *testing.T) {
 				switch op {
 				case "problems_list":
 					body = jsonBytes(doc{"projectId": c.project, "limit": 200})
-				case "schedule_view":
+				case "schedule_view", "schedule_outside":
 					body = jsonBytes(doc{"projectId": c.project})
 				case "problem_update":
 					body = jsonBytes(doc{"projectId": c.project, "id": id, "note": "On it"})
