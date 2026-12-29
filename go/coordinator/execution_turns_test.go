@@ -4409,22 +4409,26 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		observe(first, ptr("completed"), true)
+		review := func(q *Request, head string) (run, report string, err error) { // a Fail
+			run, report = newID(), newID()
+			_, err = q.tx.Exec(q.ctx(), "INSERT INTO execution(id,kind,state,observation,project_id,review_task_id,started_at,ended_at) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,now(),now())", run, project, task)
+			_, err2 := q.tx.Exec(q.ctx(), "INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state) VALUES($1,$2,'prod','h',1,'text/plain','review.md',$3,$4,'stored')", report, project, run, task)
+			_, err3 := q.tx.Exec(q.ctx(), "INSERT INTO review_result_work(execution_id,status,review_head,verdict,artifact_id,delivered_at) VALUES($1,'completed',$2,'fail',$3,now())", run, head, report)
+			return run, report, errors.Join(err, err2, err3)
+		}
 		// A later Fail of the same commit ends its Pass. A card says that a merge deploys only where deploy jobs are on record.
 		_ = write(worker, func(q *Request) error {
 			owner(q)
-			run2, report := newID(), newID()
-			_, err := q.tx.Exec(q.ctx(), "INSERT INTO execution(id,kind,state,observation,project_id,review_task_id,started_at,ended_at) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,now(),now())", run2, project, task)
-			_, err2 := q.tx.Exec(q.ctx(), "INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state) VALUES($1,$2,'prod','h',1,'text/plain','review.md',$3,$4,'stored')", report, project, run2, task)
-			_, err3 := q.tx.Exec(q.ctx(), "INSERT INTO review_result_work(execution_id,status,review_head,verdict,artifact_id,delivered_at) VALUES($1,'completed',$2,'fail',$3,now())", run2, first, report)
+			run2, report, err := review(q, first)
 			again := &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: "live-deploy", What: "A change.", Where: "live", Version: &first, Rollback: ptr("Revert it.")}
 			var refused *HTTPError
-			if _, err := approvalAsk(q, again); !errors.As(err, &refused) || refused.Code != 409 {
+			if _, err := approvalAsk(q, again); !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, report) {
 				t.Errorf("asked after a later failed review: %v", err)
 			}
 			_, err4 := q.tx.Exec(q.ctx(), "UPDATE review_result_work SET verdict='pass' WHERE execution_id=$1", run2)
 			_, err5 := q.tx.Exec(q.ctx(), "UPDATE definition_revision SET content=(content::jsonb #- '{settings,delivery}')::text WHERE kind='project' AND id=$1", project)
 			reply, err6 := approvalAsk(q, again)
-			if err := errors.Join(err, err2, err3, err4, err5, err6); err != nil {
+			if err := errors.Join(err, err4, err5, err6); err != nil {
 				t.Error(err)
 				return err
 			}
@@ -4552,6 +4556,23 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("after the yes: %+v, %v", same, err)
 		}
 		merges(1)
+		// The host asks once more before it merges. A review that failed since the yes stops the merge there.
+		_ = write(func(*Request) {}, func(q *Request) error {
+			q.host = &authHost{HostID: "merge-host"}
+			var command string
+			err := q.tx.QueryRow(q.ctx(), "SELECT id FROM command WHERE project_id=$1 ORDER BY seq DESC LIMIT 1", project).Scan(&command)
+			c, err2 := commandGet(q, command)
+			look := body
+			look.HostId, look.Action, look.RequestId = "merge-host", ptr(contract.ForgeMergeScopeCheck), ptr(ownerMergeRequest+*card.QuestionId)
+			_, before := recordLegacyMergePermission(q, &look, c, "")
+			_, report, err3 := review(q, third)
+			_, after := recordLegacyMergePermission(q, &look, c, "")
+			var refused *HTTPError
+			if err := errors.Join(err, err2, err3, before); err != nil || !errors.As(after, &refused) || !strings.Contains(refused.Msg, report) {
+				t.Errorf("the last look of the host: %v; after a failed review: %v", err, after)
+			}
+			return errors.New("rolled back")
+		})
 		// The forge refuses: the worker gets the reason, once, and the owner can be asked again.
 		body.RequestId, body.Error = ptr(ownerMergeRequest+*card.QuestionId), ptr("Invented refusal.")
 		var told []agentQueued
