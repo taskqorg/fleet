@@ -72,7 +72,7 @@ func TestZZLost(t *testing.T) {
 		"unhanded": {"e.state='preparing'", "e.zz_open AND e.state='preparing'"},
 	}
 	show := func(phase string, column bool) {
-		for _, name := range []string{"lost", "stalled", "unhanded", "stranded"} {
+		for _, name := range []string{"stranded", "unhanded"} {
 			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 				rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
 				sub := *q
@@ -106,16 +106,10 @@ func TestZZLost(t *testing.T) {
 		}
 	}
 	show("TODAY", false)
-	for _, sql := range []string{
-		"ALTER TABLE execution ADD COLUMN zz_open boolean GENERATED ALWAYS AS (state IN ('preparing','running','waiting')) STORED",
-		"CREATE INDEX zz_open_seq ON execution (seq) WHERE zz_open", "ANALYZE execution",
-	} {
-		owner("postgres", sql)
-	}
-	show("COLUMN", true)
-	owner("postgres", "ALTER TABLE execution DROP COLUMN zz_open")
+	owner("postgres", "CREATE INDEX zz_open_start ON command (execution_id) WHERE kind = 'start' AND status IN ('accepted','started')")
+	show("INDEX", false)
+	owner("postgres", "DROP INDEX zz_open_start")
 	owner("postgres", "ALTER FUNCTION pg_catalog.enum_eq(anyenum, anyenum) LEAKPROOF")
-	owner("postgres", "ANALYZE execution")
 	show("LEAKPROOF", false)
 	t.Error("the plans above are the result")
 }
