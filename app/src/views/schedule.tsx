@@ -67,7 +67,7 @@ export function Schedule(props: { project?: string }) {
           act(r, 'switch', () => op('trigger_save', { ...base, settings: { enabled: !r.enabled } }));
         }} />
       <Show when={r.enabled}><Button label="Run now" busy={busy() === r.id + 'run'} onClick={() => act(r, 'run', () => op('trigger_run', { id }).then(reply => {
-        if (!reply.sent) throw new Error('Nothing was sent: the target did not take the run.');
+        if (!reply.sent) throw new Error('Nothing was sent.');
       }))} /></Show>
       <Show when={asked() === r.id} fallback={<Button label="Delete" kind="danger" onClick={() => {
         // The confirmation ends by itself after 6 s (controls/button.md), unless the delete already runs.
