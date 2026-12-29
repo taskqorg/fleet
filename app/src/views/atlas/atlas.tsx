@@ -90,8 +90,8 @@ export function Atlas() {
   const snapshot = createMemo(() => frozen() ?? held() ?? feed.data ?? retained());
   createEffect(snapshot, (next, previous) => {
     const known = new Set(previous?.facts.map(f => f.id));
-    const added = next && previous && next.at > previous.at && !frozen()
-      ? next.facts.filter(f => !known.has(f.id) && f.at > previous.at - 20_000).map(f => f.id) : [];
+    const added = next && previous && next.at > previous.at && next.at - previous.at < 60_000 && !frozen()
+      ? next.facts.filter(f => !known.has(f.id) && f.at > next.at - 20_000).map(f => f.id) : [];
     setArrivals(new Set(added));
     if (added.length) {
       const timer = setTimeout(() => setArrivals(new Set<string>()), 4_500);
@@ -211,7 +211,7 @@ export function Atlas() {
       count: new Set(rangeMarks().map(r => value(r, k)).filter(Boolean)).size,
       select: () => { setField(k); setDraft(''); setActiveChoice(-1); },
     });
-    const available = fieldKeys.filter(k => !['tool', 'outcome', 'layer', 'actor', 'app', 'run', 'task', 'host'].includes(k));
+    const available = fieldKeys.filter(k => !['tool', 'outcome', 'layer', 'actor', 'app', 'run', 'task', 'host', 'conversation'].includes(k));
     return [
       { heading: 'Frequent', items: popular('tool', 4) },
       { heading: 'What', grid: true, items: (['tool', 'outcome', 'layer'] as const).map(facet) },
@@ -357,7 +357,10 @@ export function Atlas() {
   const relatedGroups = createMemo(() => {
     const focus = view().focus;
     if (!focus || view().inside || focus.lens === view().lens || selected()) return [];
-    return Object.entries(Object.groupBy(chosen(), r => key(r, view().lens)))
+    const lens = view().lens;
+    const totals = Object.groupBy(visible(), r => key(r, lens));
+    return Object.entries(Object.groupBy(chosen(), r => key(r, lens)))
+      .sort(([a], [b]) => (totals[b]?.length ?? 0) - (totals[a]?.length ?? 0))
       .map(([name, events]) => ({ name, count: events?.length ?? 0 }));
   });
   const details = createMemo(() => {

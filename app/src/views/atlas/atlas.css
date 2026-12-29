@@ -155,7 +155,7 @@
 }
 
 .atlas-separate { margin: 0; padding: 13px 12px 6px; font-size: 13px; font-weight: 550; color: var(--fg-muted); }
-.atlas-item span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.atlas-item span { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .atlas-item b { font-weight: 530; }
 .atlas-item small, .atlas-item time { display: block; color: var(--fg-muted); font-size: 12px; }
 .atlas-item time { white-space: nowrap; }
@@ -210,6 +210,7 @@
   .atlas-top, .atlas-scale { padding-inline: 7px; }
   .atlas-lens { padding-inline: 3px; }
   .atlas-lens .btn, .atlas-keys .btn { padding-inline: 4px; font-size: 11px; }
+  .atlas-open .atlas-detail { inset: 0 0 0 25px; width: auto; }
   .atlas-window { display: none; }
   .atlas-choice-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .atlas-time-plot { height: 52px; }

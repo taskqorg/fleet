@@ -182,7 +182,7 @@ export const fields: Record<ConditionField, string> = {
 
 export function value(r: Mark, field: ConditionField): string | undefined {
   if (field === 'outcome') return r.outcome === 'error' ? 'Failed' : outcomes[r.outcome]?.name;
-  if (field === 'tool') return action(r);
+  if (field === 'tool') return r.tool;
   if (field === 'conversation') return r.conversation ? r.fact.conversationCode ?? 'Conversation' : undefined;
   return r[field];
 }
