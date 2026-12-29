@@ -6963,7 +6963,7 @@ func TestSQLRules(t *testing.T) {
 			var question string
 			write(func(q *Request) (err error) {
 				q.person, q.hubFleet = person, hub
-				if question, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, Text: "Invented question?", AskedBy: ptr("agent-connection:" + conn)}); err != nil {
+				if question, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, Text: "Invented question?", Data: jsonBytes(doc{"invented": true}), AskedBy: ptr("agent-connection:" + conn)}); err != nil {
 					return err
 				}
 				_, err = recordQuestionAnswer(q, db.Question{ID: question, ProjectID: ptr(project)}, "Yes", person.Email)
