@@ -33,7 +33,15 @@ const rank = (r: Row) => r.state === 'failed' ? 0 : r.state === 'late' ? 1 :
     (r.reason?.kind === 'required_check_missed' || r.reason?.kind === 'actionable_problem') ? 2 : 3;
 const group = (r: Row) => r.state === 'paused' ? 'Paused' : rank(r) < 3 ? 'Needs a look' :
   r.system ? 'Timers of the operating system' : r.group === 'next' ? 'Once' : r.group === 'change' ? 'On change' :
-    r.group === 'notify' || r.source === 'YouTrack' ? 'On event' : r.source === 'GitHub' ? 'Recurring' : r.group === 'outside' ? 'Outside Fleet' : r.timing?.when === 'manual' ? 'On demand' : 'Recurring';
+    r.source === 'GitHub' ? 'Recurring' : r.group === 'notify' ? 'On event' : r.group === 'outside' ? 'Outside Fleet' : r.timing?.when === 'manual' ? 'On demand' : 'Recurring';
+const nextTime = (r: Row) => {
+  if (r.state === 'paused') return 'Paused';
+  if (r.state === 'late' && r.reason?.dueAt) return 'Due ' + date(r.reason.dueAt);
+  if (r.nextAt) return (r.group === 'change' ? 'Check ' : '') + date(r.nextAt);
+  if (r.group === 'notify') return 'On event';
+  if (r.timing?.when === 'manual') return 'On demand';
+  return r.source === 'GitHub' ? 'Time unknown' : '—';
+};
 const groups = ['Needs a look', 'Once', 'On change', 'On event', 'Recurring', 'On demand', 'Outside Fleet', 'Timers of the operating system', 'Paused'];
 const availableFilters = {
   Health: (r: Row) => stateWord[r.state],
@@ -230,9 +238,7 @@ export function Schedule(props: { project?: string }) {
                     <span class="schedule-result"><b class={r().state === 'ok' && r().lastResult && failed(r().lastResult!) ? 'schedule-failed'
                         : r().state === 'ok' && ['success', 'succeeded'].includes(r().lastResult?.state ?? '') ? 'schedule-completed' : 'schedule-' + r().state}>{r().state !== 'ok' ? stateWord[r().state] : r().lastResult ? result(r().lastResult!) : r().lastAt ? r().readOnlyTarget || r().source === 'Server timer' ? 'Ran' : 'Woke' : '—'}</b>
                       <Show when={r().lastResult?.at || r().lastAt}><time datetime={r().lastResult?.at || r().lastAt} title={r().lastResult?.at || r().lastAt}>{date(r().lastResult?.at || r().lastAt)}</time></Show></span>
-                    <span class="schedule-next" title={r().nextAt}>{r().state === 'paused' ? 'Paused' : r().reason?.dueAt && r().state === 'late' ? 'Due ' + date(r().reason?.dueAt) : r().nextAt ? date(r().nextAt)
-                      : r().source === 'YouTrack' || r().id === 'workflow:release.yml' ? 'On event'
-                        : r().timing?.when === 'manual' ? 'On demand' : r().source === 'GitHub' ? 'Time unknown' : '—'}</span>
+                    <span class="schedule-next" title={r().nextAt}>{nextTime(r())}</span>
                   </Button>
                   <Show when={expanded()}><ScheduleDetails row={r} project={project()} close={close}
                     edit={value => launch(value, r())} draft={drafts().find(d => d.rowId === id)}
@@ -368,19 +374,18 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
           <Chart history={h()} day={day()} open={toHistory} />
         </div>
       </div>}</Show>
-      <div class="schedule-info">
+      <Disclosure summary="Details"><div class="schedule-info">
         <span><strong>{r().target || r().does}</strong> · {r().source ?? 'Fleet'}</span>
         <span>{r().when || r().does}</span><Show when={r().projectId}><span>Project {r().projectId}</span></Show>
         <span>{r().setBy ? 'Set by ' + r().setBy : 'Initiator not recorded'}</span>
-        <Show when={!history()}><span>Last wake {date(r().lastAt, true)}</span></Show>
+        <span>Last wake {date(r().lastAt, true)}</span>
         <span>Last run {date(history()?.runs[0]?.at || r().lastResult?.at, true)}</span>
         <span>Next {date(r().nextAt, true)}</span>
         <span>{r().canChange ? 'Can change' : 'Read only'}<Show when={r().revision !== undefined}> · Revision {r().revision}</Show></span>
         <Show when={r().reason}><span>Observed {date(r().reason?.observedAt, true)}</span></Show>
         <Show when={r().evidence && r().evidence !== r().reason?.text && !/^https?:/.test(r().evidence!)}><span>{r().evidence}</span></Show>
         <Show when={r().reason?.dueAt}><span>Due {date(r().reason?.dueAt, true)}</span></Show>
-      </div>
-      {links()}
+      </div>{links()}</Disclosure>
     </Show>
     <Show when={view() === 'History' && history()}>
       <Chart history={history()!} day={day()} open={toHistory} />
@@ -480,7 +485,10 @@ function Chart(p: { history: History; day: string; open: (day?: string, failed?:
           disabledReason={!point.count && !p.history.complete ? 'Day unavailable' : undefined}
           name={point.day + ' · ' + count() + ' runs' + (point.failures ? ' · ' + point.failures + ' failed' : '')}
           onClick={() => p.open(p.day === point.day ? '' : point.day)}>
-          <span>{count()}</span><i class={point.failures ? 'failed' : ''} style={{ height: point.count / max() * 24 + 'px' }} />
+          <span>{count()}</span>
+          <span class="schedule-day-bar" aria-hidden="true" style={{ height: point.count / max() * 24 + 'px' }}>
+            <Show when={point.failures}><i style={{ height: point.failures / point.count * 100 + '%' }} /></Show>
+          </span>
           <span>{Number(point.day.slice(8))}</span>
         </Button>;
       }}</For>

@@ -50,6 +50,9 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 				continue
 			}
 			wf := row("workflow:"+w.file, w.file, "GitHub runs this workflow of "+ciOwner+"/"+ciRepo, w.cadence)
+			if w.event == "workflow_dispatch" {
+				wf.Group = contract.ScheduleGroupNotify
+			}
 			wf.ProjectId, wf.Source, wf.Target, wf.HasHistory = ptr(ciProject), ptr("GitHub"), ptr(ciOwner+"/"+ciRepo), ptr(true)
 			if entry != "" {
 				out.History = scheduleWorkflowHistory(ctx, q.app, w.file, w.event, deref(r.RunId), now)

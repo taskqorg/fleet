@@ -108,16 +108,19 @@ func (q *Queries) ScheduleDates(ctx context.Context) ([]ScheduleDatesRow, error)
 }
 
 const scheduleOperationRuns = `-- name: ScheduleOperationRuns :many
-WITH calls AS (
+WITH entries AS MATERIALIZED (
+  SELECT id, created_at, 'trigger:' || id AS target
+  FROM trigger
+  WHERE op <> '' AND ($2::text = '' OR id = $2)
+    AND ($3::text = '' OR project_id = $3)
+), calls AS (
   SELECT t.id::text AS trigger_id, a.seq::text AS run_id, a.at, (a.payload ? 'error')::boolean AS failed,
          coalesce(a.payload->>'scheduleRevision', '')::text AS revision,
          row_number() OVER (PARTITION BY t.id ORDER BY a.seq DESC) AS position
-  FROM trigger t
-  JOIN audit_log a ON a.target = 'trigger:' || t.id
-  WHERE t.op <> '' AND a.field = 'called'
-    AND a.at >= t.created_at AND a.at >= $2::timestamptz AND a.at < $3::timestamptz
-    AND ($4::text = '' OR t.id = $4)
-    AND ($5::text = '' OR t.project_id = $5)
+  FROM entries t
+  JOIN audit_log a ON a.target = t.target
+  WHERE a.field = 'called'
+    AND a.at >= t.created_at AND a.at >= $4::timestamptz AND a.at < $5::timestamptz
 )
 SELECT trigger_id, run_id, at, failed, revision
 FROM calls WHERE NOT $1::boolean OR position = 1
@@ -126,10 +129,10 @@ ORDER BY at DESC, run_id
 
 type ScheduleOperationRunsParams struct {
 	LatestOnly bool
-	FromAt     pgtype.Timestamptz
-	ThroughAt  pgtype.Timestamptz
 	TriggerID  string
 	ProjectID  string
+	FromAt     pgtype.Timestamptz
+	ThroughAt  pgtype.Timestamptz
 }
 
 type ScheduleOperationRunsRow struct {
@@ -145,10 +148,10 @@ type ScheduleOperationRunsRow struct {
 func (q *Queries) ScheduleOperationRuns(ctx context.Context, arg ScheduleOperationRunsParams) ([]ScheduleOperationRunsRow, error) {
 	rows, err := q.db.Query(ctx, scheduleOperationRuns,
 		arg.LatestOnly,
-		arg.FromAt,
-		arg.ThroughAt,
 		arg.TriggerID,
 		arg.ProjectID,
+		arg.FromAt,
+		arg.ThroughAt,
 	)
 	if err != nil {
 		return nil, err

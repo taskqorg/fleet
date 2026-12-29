@@ -348,18 +348,31 @@ func scheduleRun(r db.ScheduleTriggerRunsRow) contract.ScheduleRun {
 
 // scheduleWhen: a trigger's schedule in words, as a row shows it.
 func scheduleWhen(t db.Trigger) string {
-	every := time.Duration(ms(t.EveryMs)) * time.Millisecond
-	var parts []string // 40516 s reads "11 h 15 min 16 s"
-	rest := every
-	for _, u := range []struct {
-		d    time.Duration
-		name string
-	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "min"}, {time.Second, "s"}} {
-		if n := rest / u.d; n > 0 {
-			parts, rest = append(parts, fmt.Sprintf("%d %s", n, u.name)), rest%u.d
+	if t.PresetID == youtrackPreset {
+		return "YouTrack activity"
+	}
+	every := scheduleDuration(time.Duration(ms(t.EveryMs)) * time.Millisecond)
+	daily := strings.TrimSpace("Every day " + t.DailyTime + " " + t.DailyZone)
+	if t.Op == "fleet_job" {
+		switch jsonPathString(json.RawMessage(t.OpInput), "job") {
+		case releaseJob:
+			if t.WhenKind == "every" {
+				return "Merged change · " + scheduleDuration(releasePatience) + " wait · check every " + every
+			}
+		case "daily-summary":
+			if t.WhenKind == "daily" {
+				return "Owner via Telegram · " + daily
+			}
+		case "paid-check":
+			if t.WhenKind == "daily" {
+				return "Missing amount or price · " + daily
+			}
+		case "price-refresh":
+			if t.WhenKind == "daily" {
+				return "Price changes → Problem · " + daily
+			}
 		}
 	}
-	words := strings.Join(parts, " ")
 	condition := ""
 	if len(t.IfChanged) > 0 {
 		condition = ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
@@ -370,9 +383,22 @@ func scheduleWhen(t db.Trigger) string {
 	case t.WhenKind == "at" && t.NextAt != nil:
 		return "Once, " + t.NextAt.UTC().Format("2 Jan 2006 15:04 UTC") + condition
 	case t.WhenKind == "daily":
-		return strings.TrimSpace("Every day "+t.DailyTime+" "+t.DailyZone) + condition
+		return daily + condition
 	case condition != "":
-		return "Checks every " + words + condition
+		return "Checks every " + every + condition
 	}
-	return "Every " + words
+	return "Every " + every
+}
+
+func scheduleDuration(rest time.Duration) string {
+	var parts []string // 40516 s reads "11 h 15 min 16 s"
+	for _, u := range []struct {
+		d    time.Duration
+		name string
+	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "min"}, {time.Second, "s"}} {
+		if n := rest / u.d; n > 0 {
+			parts, rest = append(parts, fmt.Sprintf("%d %s", n, u.name)), rest%u.d
+		}
+	}
+	return strings.Join(parts, " ")
 }

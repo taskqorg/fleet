@@ -2647,6 +2647,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .schedule-row small { font-size: var(--font-size-sm); }
   .schedule-name small { display: block; color: var(--fg-muted); }
   .schedule-row:has(.schedule-name small) { min-block-size: 3.5rem; }
+  .schedule-name > span:not(.live-chevron) { min-inline-size: 0; }
   .schedule-name strong { font-weight: var(--font-weight-medium); }
   .schedule-target small, .schedule-result time, .schedule small:not([class]) { color: var(--fg-muted); }
   .schedule-result .schedule-completed { color: var(--success-fg); font-weight: var(--font-weight-medium); }
@@ -2688,8 +2689,8 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
     font-size: var(--font-size-sm);
   }
   .schedule-days button:disabled { cursor: default; color: var(--fg-muted); }
-  .schedule-days i { inline-size: 80%; background: var(--success-fg); }
-  .schedule-days i.failed { background: var(--danger-fg); }
+  .schedule-day-bar { inline-size: 80%; background: var(--success-fg); overflow: hidden; }
+  .schedule-day-bar i { display: block; min-block-size: 3px; background: var(--danger-fg); }
   .schedule-run { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-2); }
   .schedule-run > * { overflow-wrap: anywhere; }
   .schedule-jobs > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); padding: var(--space-1); border-block-end: 1px solid var(--line); }

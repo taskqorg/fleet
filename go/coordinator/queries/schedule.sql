@@ -61,16 +61,19 @@ LIMIT 1;
 -- name: ScheduleOperationRuns :many
 -- The operation call pass keeps the completed call, including a structured error,
 -- on the triggering rule. Never return the stored result text from this query.
-WITH calls AS (
+WITH entries AS MATERIALIZED (
+  SELECT id, created_at, 'trigger:' || id AS target
+  FROM trigger
+  WHERE op <> '' AND (@trigger_id::text = '' OR id = @trigger_id)
+    AND (@project_id::text = '' OR project_id = @project_id)
+), calls AS (
   SELECT t.id::text AS trigger_id, a.seq::text AS run_id, a.at, (a.payload ? 'error')::boolean AS failed,
          coalesce(a.payload->>'scheduleRevision', '')::text AS revision,
          row_number() OVER (PARTITION BY t.id ORDER BY a.seq DESC) AS position
-  FROM trigger t
-  JOIN audit_log a ON a.target = 'trigger:' || t.id
-  WHERE t.op <> '' AND a.field = 'called'
+  FROM entries t
+  JOIN audit_log a ON a.target = t.target
+  WHERE a.field = 'called'
     AND a.at >= t.created_at AND a.at >= @from_at::timestamptz AND a.at < @through_at::timestamptz
-    AND (@trigger_id::text = '' OR t.id = @trigger_id)
-    AND (@project_id::text = '' OR t.project_id = @project_id)
 )
 SELECT trigger_id, run_id, at, failed, revision
 FROM calls WHERE NOT @latest_only::boolean OR position = 1
