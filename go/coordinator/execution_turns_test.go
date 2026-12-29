@@ -4190,7 +4190,7 @@ func TestSQLRules(t *testing.T) {
 			pubMu.Unlock()
 		}
 		change := forgeChange{project, contract.RepoRef{Provider: "gitlab", Host: host, Slug: repo}, 7}
-		var live forgeChangeRead // what the forge says now, when no status is known
+		live := forgeChangeRead{err: errors.New("invented")} // what the forge says now
 		stops := []forgeStopEvent{{"1", forgeMergeOff, "anna", time.Now().Add(-time.Hour)}}
 		write := func(who func(*Request), f func(q *Request) error) error {
 			return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -4324,7 +4324,7 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// The yes reads everything again. After a restart no status is known, and the forge is read.
+		// The yes reads everything again. After a restart Fleet knows no status, only what the forge says.
 		refused := func(why, want string) {
 			t.Helper()
 			var no *HTTPError
@@ -4337,16 +4337,17 @@ func TestSQLRules(t *testing.T) {
 		pubRecords = map[string]cachedPublishingRecord{}
 		pubMu.Unlock()
 		refused("unknown checks", "cannot read that the checks")
-		live.pr.HeadSHA, live.pr.checks = third, "running"
+		live.err, live.pr.HeadSHA, live.pr.checks = nil, third, "running"
 		refused("running checks", "cannot read that the checks")
 		live.pr.checks = "success"
 		stops = append(stops, forgeStopEvent{"2", forgeDraft, "boris", time.Now()})
 		refused("a later stop", "boris set it to draft")
 		stops = stops[:1]
-		where := `UPDATE question SET data=jsonb_set(data,'{approval,where}',to_jsonb($2::text)) WHERE id=$1`
-		lifecycleSQL(t, e, where, *card.QuestionId, "https://"+host+"/other")
-		refused("another change", changedDeliveryHead)
-		lifecycleSQL(t, e, where, *card.QuestionId, body.Url)
+		lifecycleSQL(t, e, `UPDATE question SET data=jsonb_set(data,'{approval,where}','"https://other.example.test/7"') WHERE id=$1`, *card.QuestionId)
+		refused("another change", changedDeliveryHead) // and that card is withdrawn
+		if card, err = ask(third, "A change."); err != nil {
+			t.Fatal(err)
+		}
 		lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress' WHERE id=$1", task)
 		if err := answer(owner, *card.QuestionId, ownerMergeYes); !errors.Is(err, errPausedTaskMerge) {
 			t.Errorf("a yes while the task is paused: %v", err)

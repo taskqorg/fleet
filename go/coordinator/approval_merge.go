@@ -53,20 +53,22 @@ func ownerMergeChange(project string, pr db.TaskLatestPublishedPRRow) forgeChang
 	return forgeChange{project, contract.RepoRef{Provider: pr.Provider, Host: pr.Host, Slug: pr.Repo}, pr.Number}
 }
 
-// ownerMergeForge reads what only the forge knows: the result of the commit's checks, from the last status or else from
-// the forge now, and who stopped the change before.
+// ownerMergeForge reads what only the forge knows: the result of the commit's checks, from GitLab now or else from the
+// last status, and who stopped the change before.
 func ownerMergeForge(q *Request, project, task string, pr db.TaskLatestPublishedPRRow) (wait, stop string, err error) {
 	c := ownerMergeChange(project, pr)
 	pubMu.Lock()
 	rec := pubRecords[publishingRecordKey(project, contract.PublishingRecord{Provider: contract.PublishingProvider(pr.Provider), Host: pr.Host, Repo: pr.Repo, Number: pr.Number})]
 	pubMu.Unlock()
 	state, head := deref(rec.ChecksState), deref(rec.HeadSha)
-	if _, known := observedPublishingCheck(state); !known || head != pr.HeadSha {
+	if pr.Provider == "gitlab" {
 		read, ok := q.forgeReads[c]
 		if !ok {
 			return "", "", &forgeReadNeeded{c}
 		}
-		state, head = read.pr.checks, read.pr.HeadSHA
+		if read.err == nil {
+			state, head = read.pr.checks, read.pr.HeadSHA
+		}
 	}
 	if stage, known := observedPublishingCheck(state); !known || head != pr.HeadSha || stage != contract.ThreadDeliveryStagePrOpen {
 		return "Fleet cannot read that the checks of this commit passed", "", nil
