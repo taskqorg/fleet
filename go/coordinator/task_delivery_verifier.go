@@ -190,7 +190,7 @@ func deliveryCheckVerifier(q *Request, t db.Task, gap *agentExecution, reads []s
 			continue
 		}
 		if _, refusal := deliveryCheckOperations(jsonBytes(profile), person, reads); refusal != "" {
-			if agentView[dispatchAgentProfile](jsonBytes(profile)).FleetOperations {
+			if agentView[dispatchAgentProfile](profile).FleetOperations {
 				why = refusal
 			}
 			continue

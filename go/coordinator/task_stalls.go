@@ -253,6 +253,8 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 		}
 		reason := row.Reason
 		switch row.Observation {
+		case "": // an open Problem
+			reason = viewerStallReason(q, row.Kind, row.Reason)
 		case "preparing":
 			reason = preparingStallReason(row, unhanded[row.ExecutionID], now, scopeOf(q.person) == nil)
 		case "waiting":
@@ -426,8 +428,16 @@ func viewerWait(q *Request, detail string, row db.WorkStallsViewRow, start db.Ex
 	return short
 }
 
-// visibleHandoffStall: a Problem's text and data as this reader may see them. The reason of a hand-out stall quotes the
+// viewerStallReason: a stall's recorded reason as this reader may see it. The reason of a hand-out stall quotes the
 // run's recorded wait, so a reader with a project scope gets it as short as that wait (viewerWait); the stored one stays.
+func viewerStallReason(q *Request, kind, reason string) string {
+	if kind != handoffStall || reason == "" || scopeOf(q.person) == nil {
+		return reason
+	}
+	return viewerWait(q, reason, db.WorkStallsViewRow{HostID: "placed", WaitDetail: reason}, db.ExecutionUnhandedStartsRow{Status: "pending"}) + "."
+}
+
+// visibleHandoffStall: a Problem's text and data with the reason of viewerStallReason.
 func visibleHandoffStall(q *Request, p db.Problem) (string, json.RawMessage) {
 	if p.Source != "task-recovery" || scopeOf(q.person) == nil || jsonPathString(p.Data, "stallKind") != handoffStall {
 		return p.Text, p.Data
@@ -437,7 +447,7 @@ func visibleHandoffStall(q *Request, p db.Problem) (string, json.RawMessage) {
 	if err != nil || reason == "" {
 		return p.Text, p.Data
 	}
-	short := viewerWait(q, reason, db.WorkStallsViewRow{HostID: "placed", WaitDetail: reason}, db.ExecutionUnhandedStartsRow{Status: "pending"}) + "."
+	short := viewerStallReason(q, handoffStall, reason)
 	data["reason"], data["rootReason"] = jsonBytes(short), jsonBytes(short)
 	return strings.ReplaceAll(p.Text, reason, short), jsonBytes(data)
 }

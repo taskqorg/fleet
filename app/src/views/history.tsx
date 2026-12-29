@@ -30,6 +30,25 @@ function untitled(e: Entry): string {
   return e.kind === 'run' && typeof k === 'string' && k in RUN_WORDS ? RUN_WORDS[k] : KIND_WORDS[e.kind] ?? '';
 }
 
+/** A failure's stored code, or its HTTP status, in a few words. A value outside these tables adds nothing. */
+const FAILED_WORDS: Record<string, string> = {
+  nothing_delivered: 'nothing delivered', 'query-refused': 'query refused', 'bad-query': 'query refused',
+};
+const SQL_WORDS: Record<string, string> = {
+  '42703': 'unknown column', '42P01': 'unknown table', '42883': 'unknown function', '42501': 'no permission',
+  '42601': 'syntax error', '22P02': 'invalid value',
+};
+const STATUS_WORDS: Record<string, string> = {
+  400: 'wrong input', 401: 'no access', 403: 'no access', 404: 'not found', 409: 'conflict', 413: 'too large', 429: 'too many calls',
+  500: 'internal error', 502: 'service failed', 503: 'service unavailable', 504: 'timed out',
+};
+/** What an outside agent's failed call asked for, by code, and why it failed. */
+export function failedReason(e: Entry): string {
+  const d = e.detail ?? {}, sql = SQL_WORDS[String(d.sqlState)];
+  const why = FAILED_WORDS[String(d.errorCode ?? d.problem)] ?? STATUS_WORDS[String(d.status)];
+  return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
+}
+
 /** The row's sentence: the subject's title and what happened to it. */
 export function historyText(e: Entry, hostName: (id: string) => string = id => id): string {
   const what = e.title || untitled(e);
@@ -61,7 +80,8 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
-    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}`;
+    const reason = e.detail?.agentConnectionId && e.outcome === 'failed' ? failedReason(e) : '';
+    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}${reason && ` · ${reason}`}`;
   }
   return `${what} ${e.verb}`;
 }

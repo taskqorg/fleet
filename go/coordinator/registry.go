@@ -280,10 +280,10 @@ func namedFold(named map[string]bool, k string) bool {
 }
 
 // asT: rows and records read as open values, as their contract type. For values whose map keys are fixed by the query or the
-// builder (a SELECT column list); a reply built field by field names its struct directly.
+// builder (a SELECT column list); a reply built field by field names its struct directly. A []byte is already JSON text.
 func asT[T any](v any) (T, error) {
 	var t T
-	err := json.Unmarshal(jsonBytes(v), &t)
+	err := json.Unmarshal(jsonTextOf(v), &t)
 	return t, err
 }
 

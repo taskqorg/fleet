@@ -1751,7 +1751,7 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 				base := firstStr(pr.BaseRefName, ctx.Base)
 				return contract.MergePermissionError(reply.StatusCode, base, a.mergePermission(ctx, base))
 			case http.StatusMethodNotAllowed, http.StatusConflict, http.StatusUnprocessableEntity:
-				return fmt.Errorf("%s GitLab HTTP %d (merge state %s, pipeline %s). Nothing was merged or set to merge. Wait until status shows the head mergeable, then request the merge again",
+				return fmt.Errorf("%s GitLab HTTP %d (merge state %s, pipeline %s). This call merged nothing and set nothing to merge. An earlier request may have done so: read status first. If the change is still open, wait until its head is mergeable, then request the merge again",
 					contract.PublishingMergeRefused, reply.StatusCode, firstStr(pr.MergeStateStatus, "unknown"), firstStr(pr.ChecksState, "unknown"))
 			}
 		}

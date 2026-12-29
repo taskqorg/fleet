@@ -16,8 +16,9 @@ A route with no row is `healthy`. An observation that proves nothing changes not
 
 | Input | Effect |
 |---|---|
-| A run got its agent started (its start receipt, or its confirmed end) | The route is `healthy`, proven by `run`. A run that began before the route fell says nothing. |
-| A run failed before its agent started with a host cause (`host-checkout`, `host-setting`, `host-remote`, `host-not-ready`, `host-files`, `preparation`) | `healthy` → `suspect`; the same cause again → `down`. A different cause replaces the stored one. |
+| A run succeeded (its confirmed end) | The route is `healthy`, proven by `run`. A run that began before the route fell says nothing. |
+| A run only started, was cancelled, or failed after its agent started (for example `nothing_delivered`) | Nothing. A started run can still be lost, and an agent that answered without a result says nothing about the host. |
+| A run failed before its agent started with a host cause (`host-checkout`, `host-setting`, `host-remote`, `host-forge-login`, `host-not-ready`, `host-files`, `preparation`) | `healthy` → `suspect`; the same cause again → `down`. A different cause replaces the stored one. |
 | A run its host lost (`abandoned`) | A failure like the one above. The lost run keeps its unknown outcome; recovery of the task does not change. |
 | A route test passed | `healthy`, proven by `test`. |
 | A route test failed | `down`. |
@@ -56,13 +57,13 @@ A route that no test can answer for (no project or no project settings, a host t
 1.  The first failed test is followed at once by one safe repair and a second test: the job reads readiness afresh, runs `git worktree prune`, and fetches. Fleet touches no key, login, money or access.
 2.  A second failure opens one Problem (source `route-health`) that names the host, agent kind, account, project, the cause and the last test. Routes of one host with the same failed check on the same repository share it, and so do all routes that cannot write the host's folder for worktrees. The duty bot's Problem trigger is made due at once, so it wakes also when no work waits.
 3.  When the duty bot's own run waits on a route that is `down`, the Problem goes to the coordinator's list.
-4.  The Problem closes only when no route names it, so only on a passing test or a run that started (or when its host is removed).
+4.  The Problem closes only when no route names it, so only on a passing test or a run that succeeded (or when its host is removed).
 
 A route that fails again within 30 minutes of a passing test goes `down` and gets its Problem at once, with both facts. Tests still run, but a passing one opens it only after those 30 minutes: it does not flip.
 
 ## Placement
 
-Placement skips a `down` route and nothing else; there are no shares. A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout` or `host-remote` fault: such a route does not skip it, and its start does not prove the route. A run that only reads may start on the local copy ([below](#no-start-without-origin)), so its start does not prove such a route either. When no route is eligible the run waits with cause `route:<host>:down`. The ordinary dispatch stall Problem is not opened for that cause: the route's Problem owns it.
+Placement skips a `down` route and nothing else; there are no shares. A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout`, `host-setting`, `host-remote` or `host-forge-login` fault: such a route does not skip it, and its success does not prove the route. A run that only reads may start on the local copy ([above](#no-start-without-origin)) and needs no forge login, so its success does not prove such a route either. When no route is eligible the run waits with cause `route:<host>:down`. The ordinary dispatch stall Problem is not opened for that cause: the route's Problem owns it.
 
 ## The page
 
