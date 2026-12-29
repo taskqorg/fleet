@@ -1030,11 +1030,16 @@ func migrateLocked(ctx context.Context, conn *pgx.Conn, isolation pgx.TxIsoLevel
 // the coordinator's own host and account choice inside a person's request sees every row,
 // and filters in code (people-access §2).
 func unscoped[T any](q *Request, fn func() (T, error)) (T, error) {
+	return unscopedFrom(q, func() (db.TxScopeRow, error) { return q.db().TxScope(q.ctx()) }, fn)
+}
+
+// unscopedFrom can reuse the saved scope when each step starts in the same transaction scope.
+func unscopedFrom[T any](q *Request, savedScope func() (db.TxScopeRow, error), fn func() (T, error)) (T, error) {
 	var zero T
 	if q.tx == nil || q.person == nil || requestDatabaseScope(q) == nil {
 		return fn()
 	}
-	was, err := q.db().TxScope(q.ctx())
+	was, err := savedScope()
 	if err != nil {
 		return zero, err
 	}
