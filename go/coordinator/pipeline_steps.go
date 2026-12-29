@@ -108,9 +108,6 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			}
 			// Queued steps take no slot (work-allocation B7), but a host full with running and queued work is skipped, so a
 			// burst of unpinned steps spreads over the hosts instead of queueing on the first.
-			load := k.loads[id]
-			slots := hostConcurrencyLimit(h, load, now)
-			active := k.running[id] + queued[id]
 			allowed, err := holderMayRun(q, deref(h.Holder), projectID, director)
 			if err != nil {
 				return "", err
@@ -118,22 +115,16 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 			if !allowed {
 				continue
 			}
-			if reason := k.diskBudgetWait(id, now); reason != "" {
-				if diskWait == "" {
-					diskWait = scriptPlacementWait("disk_budget: " + reason)
+			if r := k.hostRoom(id, now, queued[id], false, nil); r != nil {
+				switch r.code {
+				case RefusalHostDiskBudget:
+					diskWait = cmp.Or(diskWait, r.scriptWait())
+				case RefusalHostOverloaded:
+					memoryWait = cmp.Or(memoryWait, r.scriptWait())
 				}
 				continue
 			}
-			if reason := k.memory.wait(id, load, now, active, slots); reason != "" {
-				if memoryWait == "" {
-					memoryWait = scriptPlacementWait(reason)
-				}
-				continue
-			}
-			if slotsFull(active, slots, nil, nil) {
-				continue
-			}
-			if load.busy(now) {
+			if k.loads[id].busy(now) {
 				busy = cmp.Or(busy, id)
 				continue
 			}
@@ -159,6 +150,13 @@ type scriptPlacementWait string
 
 func (w scriptPlacementWait) Error() string { return string(w) }
 
+func (r *hostRefusal) scriptWait() scriptPlacementWait {
+	if r.code == RefusalHostDiskBudget {
+		return scriptPlacementWait("disk_budget: " + r.text)
+	}
+	return scriptPlacementWait(r.text)
+}
+
 func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, error) {
 	k, err := loadDispatchContext(q, context.Background())
 	if err != nil {
@@ -174,14 +172,9 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 		return "", err
 	}
 	// The pinned and default routes bypass general overload screening, but count toward memory reservations.
-	now := nowMs()
-	if reason := k.diskBudgetWait(hostID, now); reason != "" {
-		return "", scriptPlacementWait("disk_budget: " + reason)
-	}
-	load := k.loads[hostID]
-	slots := hostConcurrencyLimit(k.hosts[hostID], load, now)
-	if reason := k.memory.wait(hostID, load, now, k.running[hostID], slots); reason != "" {
-		return "", scriptPlacementWait(reason)
+	// checkScriptHost has counted the slots.
+	if r := k.hostRoom(hostID, nowMs(), 0, false, nil); r != nil && r.code != RefusalHostConcurrency {
+		return "", r.scriptWait()
 	}
 	return hostID, nil
 }

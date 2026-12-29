@@ -165,11 +165,12 @@ func TestPlacement(t *testing.T) {
 	t.Cleanup(func() { databaseHostDisk.Store(nil) })
 	// What placement asks of a host's resources, in its order: disk first, then the rest. The first reason is the text.
 	refusal := func(host string, load *hostLoadObservation, active int64) string {
-		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}}
-		if reason := k.diskBudgetWait(host, now); reason != "" {
-			return reason
+		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}, running: map[string]int64{host: active},
+			hosts: map[string]dispatchHost{host: {ID: host, MaxConcurrent: ptr(int64(24)), RescueTaskID: ptr("rescue")}}}
+		if r := k.hostRoom(host, now, 0, false, ptr("rescue")); r != nil {
+			return r.text
 		}
-		return k.memory.wait(host, load, now, active, 24)
+		return ""
 	}
 	for _, c := range []struct {
 		name   string
@@ -193,6 +194,8 @@ func TestPlacement(t *testing.T) {
 		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, "h is overloaded (memory PSI some avg10 26.00%)"},
 		{"load and memory pressure", paging(15*gb, 31.55, 26, 0, 0), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
 		{"too little memory, load and pressure", paging(0, 31.55, 26, 0, 0), 0, 1, "h cannot admit a new start (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"every slot taken, for the task approved for recovery", load(15*gb, 500*gb), 0, 24, ""},
+		{"one slot over the limit", load(15*gb, 500*gb), 0, 25, "h is at concurrency limit (25/24 active)"},
 		{"full disk and too little memory", load(0, 0), 0, 24, "free disk 0.0 GB, below the 50.0 GB floor for new work"},
 	} {
 		if got := refusal("h", hostLoadFromContract(c.load, now-c.age), c.active); got != c.want {
