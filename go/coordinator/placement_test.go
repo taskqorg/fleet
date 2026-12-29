@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -381,6 +382,13 @@ func checkPublicLimitsSnapshot(t *testing.T) {
 		{at: now - 10*hourMs, status: ptr("allowed")},
 		{at: now - hourMs, pct: ptr(0.0), resetsAt: ptr(now + 2*hourMs)},
 		{at: now - 1, status: ptr("invented-secret@example.invalid raw vendor error")},
+	}
+	history := func(xs []limitObs) map[string]map[string][]limitObs {
+		return map[string]map[string][]limitObs{"a": {"weekly": xs}}
+	}
+	// The older read misses the last sample; the newer one repeats the sample at the cut.
+	if joined := joinLimitHistory(history(samples[:3]), history(samples[2:]), now-hourMs); !reflect.DeepEqual(joined, history(samples)) {
+		t.Fatalf("expected every sample once and in order: %v", joined)
 	}
 	bars := publicLimitsFold(samples, now, 24*hourMs)
 	if valueOr(bars[0]) != 96 || bars[1] != nil || bars[12] != nil || bars[21] == nil || *bars[21] != 0 {
