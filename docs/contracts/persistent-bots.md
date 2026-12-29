@@ -108,7 +108,7 @@ A saved bot has a director, allowed projects, Fleet profile, versioned instructi
 An agent may do what the person it works for may do, except one list that is closed to every agent: every run and every outside agent, a bot's or not (owner decision 2026-12-25). Fleet refuses these with 403 at the gate of every operation and does not offer them in a tool list. A run is also not offered `project_forge_hygiene_apply`, which [no managed run may call](execution-and-dispatch.md). A new operation is open unless it gets a line there. The list is `closedToAgents` in [`go/coordinator/closed_ops.go`](../../go/coordinator/closed_ops.go):
 
 - key values;
-- money and budgets, subscriptions, prices and general balancing included (see the [installation agent-type exception](#owner-delegated-agent-type-preference));
+- money and budgets, subscriptions, prices and general balancing included (two exceptions: the [installation agent-type preference](#owner-delegated-agent-type-preference) and the [capacity numbers of placement](#capacity-numbers-of-placement));
 - the access of people: people, groups, grants, service grants, project apps;
 - removing anything for good, triggers and closing a pull request included (it deletes its branch), and archiving a project. The [one-time Tight cleanup](../designs/fleet-people-access.md#limit-history-pool-and-projection) has its own fixed scope and installation-owner check;
 - messages to live users: no Fleet operation sends one today;
@@ -136,6 +136,16 @@ Read the stored and effective preference, optional expiry and current revision w
 To request and apply the change, call the same set operation with `dryRun` omitted or false and supply a stable `requestId`. Fleet opens an approval card for the owner in person, for that exact harness, value, expiry and base revision. Only the same Hub connection or Fleet conversation acting for the same director can retry it. Approval changes no setting by itself. Retry the same arguments after approval, then read the setting back. A repeated committed request returns its recorded result while its revision is current. A different current revision or different arguments for the same request return a conflict. A new proposal needs a fresh preview and request ID. `balance_set` and `balance_undo` remain closed to agents.
 
 Installation preference cards belong to the installation and do not hold a task. A stale base revision or expired deadline makes the card unavailable for approval. Fleet withdraws such a card when an answer or retry reaches it. General bots retain their [project write boundary](#general-bots).
+
+#### Capacity numbers of placement
+
+`balance_capacity_set` changes when a host takes no new run and what a starting run reserves. The numbers are the same for every host: `loadPerCpu`, `memoryPressure`, `freeMemoryShare`, `freeMemoryGiB`, `pagingGiB`, `startGiB` and `startMinutes` ([what each does](../work-allocation.md#host-overload)). A person with full installation access may call it, and so may an agent that acts for one, without an approval card (owner decision 2026-12-29). It carries no share, cap or budget. A bot that is bound to one project changes nothing with it in its own run; a task worker acts for its director and may. The Hub requires an allowed `projectId`, which scopes the call; the setting applies to the installation.
+
+- `{capacity: {loadPerCpu: 1.5}, reason?}` changes the named numbers and leaves the others. `null` returns a number to Fleet's own. A number outside its range is refused with the range.
+- `dryRun: true` changes nothing. The reply holds the numbers in force (`before`), the numbers after the change (`capacity`) and the queued runs that would be placed differently (`preview`). On the Hub these are the runs of the named project.
+- Each change is in the journal with who made it and for whom, and History names each number with its old and new value. The reply's `changeId` takes it back: `{undo: changeId}`, while no newer change of these numbers exists. For a person `balance_undo` does the same.
+
+A high number inside its range can stop new work on every host, so look at the preview first. A change has no end time. It reaches the next placement pass and running work goes on.
 
 A bot's run is a run in the bot's conversation or one that works on the bot's behalf: work that a bot started keeps the bot's two limits above and its attribution. Fleet answers it when it inserts the execution, and keeps the answer in `works_for_bot_id`, empty for nobody. The placement of a run on a task asks once more, because the run gets the task's text as it reads then (`bot_id` and `spend_bot_id` stay the attribution of runs and cost). The bot goes with everything a run starts:
 

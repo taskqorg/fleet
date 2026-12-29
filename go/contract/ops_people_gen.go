@@ -242,6 +242,85 @@ func (v BalanceAgentPreferenceValue) Valid() bool {
 	return false
 }
 
+type BalanceCapacity struct {
+	FreeMemoryGiB   float64 `json:"freeMemoryGiB"`
+	FreeMemoryShare float64 `json:"freeMemoryShare"`
+	LoadPerCpu      float64 `json:"loadPerCpu"`
+	MemoryPressure  float64 `json:"memoryPressure"`
+	PagingGiB       float64 `json:"pagingGiB"`
+	StartGiB        float64 `json:"startGiB"`
+	StartMinutes    float64 `json:"startMinutes"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceCapacity) Validate() error {
+	return nil
+}
+
+type BalanceCapacityPatch struct {
+	FreeMemoryGiB   *float64 `json:"freeMemoryGiB,omitempty"`
+	FreeMemoryShare *float64 `json:"freeMemoryShare,omitempty"`
+	LoadPerCpu      *float64 `json:"loadPerCpu,omitempty"`
+	MemoryPressure  *float64 `json:"memoryPressure,omitempty"`
+	PagingGiB       *float64 `json:"pagingGiB,omitempty"`
+	StartGiB        *float64 `json:"startGiB,omitempty"`
+	StartMinutes    *float64 `json:"startMinutes,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceCapacityPatch) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceCapacityPatch) Closed() bool { return true }
+
+type BalanceCapacitySetReply struct {
+	Before   BalanceCapacity  `json:"before"`
+	Capacity BalanceCapacity  `json:"capacity"`
+	ChangeId *string          `json:"changeId,omitempty"`
+	Preview  []BalancePreview `json:"preview"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceCapacitySetReply) Validate() error {
+	if err := Check(&v.Before, "before"); err != nil {
+		return err
+	}
+	if err := Check(&v.Capacity, "capacity"); err != nil {
+		return err
+	}
+	if v.Preview == nil {
+		return Missing("preview")
+	}
+	for i := range v.Preview {
+		if err := Check(&v.Preview[i], "preview"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BalanceCapacitySetRequest struct {
+	Capacity *BalanceCapacityPatch `json:"capacity,omitempty"`
+	DryRun   *bool                 `json:"dryRun,omitempty"`
+	Reason   *string               `json:"reason,omitempty"`
+	Undo     *string               `json:"undo,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceCapacitySetRequest) Validate() error {
+	if v.Capacity != nil {
+		if err := Check(v.Capacity, "capacity"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*BalanceCapacitySetRequest) Closed() bool { return true }
+
 type BalanceChange struct {
 	Reason *string `json:"reason"`
 	SetAt  *int64  `json:"setAt"`
@@ -3395,6 +3474,7 @@ func init() {
 		"agent_connections_revoke_person": {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Revoke all active agent connections, OAuth tokens and personal gateway run tokens of a person.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"}},\"required\":[\"email\"],\"type\":\"object\"}")},
 		"balance_agent_preference_get":    {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Read a single installation agent-type preference (effective, stored, until and revision). Requires full installation access.", InputSchema: json.RawMessage("{\"properties\":{\"harness\":{\"enum\":[\"codex\",\"claude\",\"antigravity\",\"acp\"],\"type\":\"string\"}},\"required\":[\"harness\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_agent_preference_set":    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Preview or request an owner-delegated installation preference for one agent type. Use the revision from balance_agent_preference_get, value prefer, normal or avoid, and omit until for permanence. Preview uses dryRun: true. To apply, submit a stable requestId and retry the same arguments after the Fleet owner personally approves the card.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"expectedRevision\":{\"type\":\"string\"},\"harness\":{\"enum\":[\"codex\",\"claude\",\"antigravity\",\"acp\"],\"type\":\"string\"},\"requestId\":{\"$comment\":\"Required for a change request. Retry the same arguments after approval.\",\"type\":\"string\"},\"until\":{\"$comment\":\"Future Unix milliseconds. Omit for a permanent preference.\",\"type\":\"integer\"},\"value\":{\"enum\":[\"prefer\",\"normal\",\"avoid\"],\"type\":\"string\"}},\"required\":[\"harness\",\"value\",\"expectedRevision\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_capacity_set":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Preview, set or undo the capacity numbers of placement, the same for every host: when a host takes no new run (load, memory pressure, free memory) and what a starting run reserves. Name only the numbers to change in capacity; null returns one to Fleet's own. dryRun: true changes nothing and shows the numbers in force and the queued runs that would be placed differently. The reply's changeId takes the change back with undo. Requires full installation access; every change is in the journal.", InputSchema: json.RawMessage("{\"properties\":{\"capacity\":{\"properties\":{\"freeMemoryGiB\":{\"$comment\":\"GiB of free memory that stay on a host, at least\",\"type\":[\"number\",\"null\"]},\"freeMemoryShare\":{\"$comment\":\"Share of total memory that stays free, 0.1 is 10%\",\"type\":[\"number\",\"null\"]},\"loadPerCpu\":{\"$comment\":\"One-minute load per CPU above which a host takes no new run\",\"type\":[\"number\",\"null\"]},\"memoryPressure\":{\"$comment\":\"Memory pressure (some avg10, percent) from which it takes none\",\"type\":[\"number\",\"null\"]},\"pagingGiB\":{\"$comment\":\"GiB more that stay free while the host swaps\",\"type\":[\"number\",\"null\"]},\"startGiB\":{\"$comment\":\"GiB reserved for a run that starts\",\"type\":[\"number\",\"null\"]},\"startMinutes\":{\"$comment\":\"Minutes for which that reserve counts\",\"type\":[\"number\",\"null\"]}},\"type\":\"object\",\"unevaluatedProperties\":false},\"dryRun\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"},\"undo\":{\"$comment\":\"The changeId of the latest change, sent alone.\",\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_roles":                   {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Default order and visible daily runs by Balancing role and agent for 14 UTC dates, with median observed wall time.", View: true, Changes: []string{"execution", "definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"project\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"balance_set":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Set weights on installation/balancing as ten whole tokens in Codex, Antigravity, Claude order, or null to restore preference order. For “six Antigravity, four Codex until Friday” send weights [4,6,0] in one balance_set with the resolved return time. Set switchPct on a subscription to a positive percentage at most 100, or null to clear it. Harness and model preferences default to installation scope (owner authority). Set preferenceScope to director to narrow your own work. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\",\"weights\",\"switchPct\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\",\"installation\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"preferenceScope\":{\"enum\":[\"installation\",\"director\"],\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":0,\"type\":[\"number\",\"null\"]},{\"items\":{\"minimum\":0,\"type\":\"integer\"},\"type\":\"array\"},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_summary":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Count occupied slots, queued agent runs and out-of-intake hosts visible to the caller.", View: true, Changes: []string{"execution", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},

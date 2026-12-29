@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,6 +25,7 @@ type admissionNumbers struct {
 	StartMinutes float64
 }
 
+// defaultAdmission: Fleet's own numbers. The setting "capacity" replaces single ones (balance_capacity.go).
 var defaultAdmission = admissionNumbers{FreeMemoryGiB: 3, FreeMemoryShare: 0.10, LoadPerCpu: 1.25, MemoryPressure: 5, PagingGiB: 1, StartGiB: 2, StartMinutes: 5}
 
 const gib = 1 << 30
@@ -49,6 +51,14 @@ func (m *placementMemory) load(q *Request) error {
 	for _, row := range rows {
 		m.assigned[row.HostID] = append(m.assigned[row.HostID], row)
 	}
+	stored, err := unscoped(q, func() ([]byte, error) {
+		return q.db().PersonSettingPayload(q.ctx(), "person-setting:"+installationBalanceKey)
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	m.numbers = ptr(admissionOf(recOf(json.RawMessage(stored))[capacityField]))
+	q.app.admission.Store(m.numbers) // for the flag at a host's poll, which reads no database
 	return nil
 }
 
@@ -175,7 +185,7 @@ func (r oomRetry) allows(host string, load *hostLoadObservation, now int64) bool
 func (r oomRetry) refusal(host string, load *hostLoadObservation) hostRefusal {
 	out := hostRefusal{code: RefusalHostOverloaded, cause: "host:" + host + ":overloaded", Check: "memory after out of memory",
 		Text: host + " cannot provide a larger free-memory budget after the OOM"}
-	if !r.excludes(host) && load != nil {
+	if !r.excludes(host) && load != nil && load.MemFree != nil && *load.MemFree <= r.Free { // an old reading refuses by its age, not by its figure
 		out.Value, out.Limit = load.MemFree, &r.Free
 	}
 	return out

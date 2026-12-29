@@ -482,7 +482,8 @@ BEGIN
      OR (namespace = 'host' AND r.field IN ('intake', 'paused', 'autoUpdate', 'harnesses', 'maxConcurrent', 'state'))
      OR (namespace = 'bot' AND r.field IN ('settingsRevision', 'paused', 'identity', 'avatar'))
      OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference'))
-     OR (namespace = 'telegram-room' AND r.field = 'projectHint') THEN 'settings'
+     OR (namespace = 'telegram-room' AND r.field = 'projectHint')
+     OR (r.target = 'installation:balancing' AND r.field = 'capacity') THEN 'settings'
   END;
   IF k IS NULL THEN RETURN NULL; END IF;
   IF k = 'release' THEN hid := substr(r.target, length('host:') + 1); END IF;

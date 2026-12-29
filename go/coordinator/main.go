@@ -81,6 +81,7 @@ type App struct {
 	balancePending      atomic.Int64
 	dispatchDoneGen     uint64
 	subscriptionStalls  atomic.Pointer[dispatchStalls]
+	admission           atomic.Pointer[admissionNumbers] // the capacity numbers of the last placement; nil before the first
 	defectProducer      *PlacementDefectProducer
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}

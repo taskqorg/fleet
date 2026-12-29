@@ -381,7 +381,7 @@ type candidate struct {
 	Host               string                 `json:"host"`
 	Skipped            string                 `json:"skipped,omitempty"`
 	Cause              string                 `json:"cause,omitempty"`
-	Refusals           []hostRefusal          `json:"refusals,omitempty"` // every check of the host's room that refused; Skipped and Cause are the first
+	Refusals           []hostRefusal          `json:"refusals,omitempty"` // every check of the host's room that refused, the first reason first; a later rule may put its own text in Skipped
 	Warnings           []string               `json:"warnings"`
 	Loan               *candidateLoan         `json:"loan,omitempty"`
 	Stop               bool                   `json:"stop,omitempty"`

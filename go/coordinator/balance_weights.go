@@ -36,10 +36,11 @@ func validBalanceWeights(weights []int64) bool {
 	return sum == 10
 }
 
-func loadBalanceWeights(q *Request, lock bool) (balanceResource, error) {
-	r := balanceResource{target: installationBalanceTarget, field: "weights"}
+// loadInstallationSetting: the shares ("weights") or the capacity numbers of placement (capacityField).
+func loadInstallationSetting(q *Request, field string, lock bool) (balanceResource, error) {
+	r := balanceResource{target: installationBalanceTarget, field: field}
 	if q.person != nil && !fullAccess(q.person) {
-		return r, fail(403, "Owner authority is required to change installation shares")
+		return r, fail(403, "Owner authority is required to change an installation setting")
 	}
 	if lock {
 		if err := acquireTxLock(q, "person-setting:"+installationBalanceKey); err != nil {
@@ -50,17 +51,21 @@ func loadBalanceWeights(q *Request, lock bool) (balanceResource, error) {
 	if err != nil {
 		return r, err
 	}
-	r.previous = nullRaw(payload["weights"])
+	r.previous = nullRaw(payload[field])
 	r.put = func(value json.RawMessage) error {
 		if isNull(value) {
-			delete(payload, "weights")
+			delete(payload, field)
 		} else {
-			payload["weights"] = value
+			payload[field] = value
 		}
 		_, err := unscoped(q, func() (struct{}, error) {
 			return struct{}{}, putPersonSettingPayload(q, installationBalanceKey, jsonBytes(payload))
 		})
 		return err
+	}
+	if field == capacityField {
+		r.apply = func(k *dispatchContext, value json.RawMessage) { k.memory.numbers = ptr(admissionOf(value)) }
+		return r, nil
 	}
 	r.apply = func(k *dispatchContext, value json.RawMessage) {
 		k.shares = &sharesExpiry{} // a preview carries no end time of the setting it replaces

@@ -1113,7 +1113,7 @@ func agentMay(p *Person, name string) bool {
 	if name == tightCleanupOperation {
 		return p != nil && p.Owner
 	}
-	if name == agentPreferenceGet || name == agentPreferenceSet {
+	if name == agentPreferenceGet || name == agentPreferenceSet || name == capacitySet {
 		return declaredAuth(&Request{person: p}, name) == nil
 	}
 	if !resourceOperationAdvertised(name) {

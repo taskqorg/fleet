@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -206,11 +207,11 @@ func TestPlacement(t *testing.T) {
 		}
 	}
 	// The flag at a host's poll: the host itself is full, before any reservation.
-	check("a host with a full disk is overloaded", hostOverloaded("h", hostLoadFromContract(load(15*gb, 0), now), now), true)
-	check("a host below its free memory is overloaded", hostOverloaded("h", hostLoadFromContract(load(3*gb, 500*gb), now), now), true)
-	check("a host with room for less than one run is overloaded", hostOverloaded("h", hostLoadFromContract(load(4*gb, 500*gb), now), now), false)
-	check("a host under pressure is overloaded", hostOverloaded("h", hostLoadFromContract(paging(15*gb, 11.73, 26, 0, 0), now), now), true)
-	check("a host with an old reading is overloaded", hostOverloaded("h", hostLoadFromContract(load(0, 0), now-hostLoadStaleMs), now), false)
+	check("a host with a full disk is overloaded", hostOverloaded("h", hostLoadFromContract(load(15*gb, 0), now), now, defaultAdmission), true)
+	check("a host below its free memory is overloaded", hostOverloaded("h", hostLoadFromContract(load(3*gb, 500*gb), now), now, defaultAdmission), true)
+	check("a host with room for less than one run is overloaded", hostOverloaded("h", hostLoadFromContract(load(4*gb, 500*gb), now), now, defaultAdmission), false)
+	check("a host under pressure is overloaded", hostOverloaded("h", hostLoadFromContract(paging(15*gb, 11.73, 26, 0, 0), now), now, defaultAdmission), true)
+	check("a host with an old reading is overloaded", hostOverloaded("h", hostLoadFromContract(load(0, 0), now-hostLoadStaleMs), now, defaultAdmission), false)
 	// The record of a refusal keeps every check that refused, with the value and the limit; a figure that nobody read is absent.
 	everything := paging(1*gb, 36, 26, 0, 0)
 	everything.DiskFree = ptr(20 * gb)
@@ -234,6 +235,16 @@ func TestPlacement(t *testing.T) {
 			t.Errorf("recorded reasons %q, want %q", strings.Join(got, ", "), want)
 		}
 	}
+	// The setting replaces single numbers. What is missing, unreadable or out of range is Fleet's own.
+	changed := defaultAdmission
+	changed.LoadPerCpu, changed.StartGiB = 2, 0
+	for stored, want := range map[string]admissionNumbers{"": defaultAdmission, "null": defaultAdmission, "[1]": defaultAdmission,
+		`{"loadPerCpu":"2","memoryPressure":null,"freeMemoryGiB":9999,"startMinutes":-1}`: defaultAdmission,
+		`{"loadPerCpu":2,"startGiB":0,"pagingGiB":-1}`:                                    changed} {
+		check("stored capacity numbers "+stored, admissionOf(json.RawMessage(stored)) == want, true)
+	}
+	refused := (&placementMemory{numbers: &changed}).wait("h", hostLoadFromContract(paging(15*gb, 50, 0, 0, 0), now), now, 0, 24)
+	check("a refusal names the number in force", len(refused) == 1 && refused[0].Text == "h is overloaded (one-minute load 50.00 exceeds 2 × 24 CPUs)", true)
 	// After running out of memory the run needs a fresh reading above the one at the failure; the failed host only when a
 	// person asked for it.
 	for _, c := range []struct {
@@ -249,6 +260,8 @@ func TestPlacement(t *testing.T) {
 		{"more free memory on the failed host", oomRetry{Host: "h", Free: 9 * gb}, 15 * gb, 0, false},
 		{"more free memory on the failed host, asked by a person", oomRetry{Host: "h", Free: 9 * gb, SameHost: true}, 15 * gb, 0, true},
 	} {
+		figures := c.retry.refusal("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age)).Value != nil
+		check("figures after out of memory, "+c.name, figures, c.free <= c.retry.Free)
 		check("after out of memory, "+c.name, c.retry.allows("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age), now), c.want)
 	}
 	// Free disk below which new work is refused: 30 GB, and on the database host what its nightly jobs took. As long as
