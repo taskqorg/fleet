@@ -339,19 +339,22 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	// A kind has its own rate: thinking is text, a list that does not fit its total is left out. An agent stands in for a model
 	// that the reply does not name, and so does the request's model where the catalogue says so.
 	images := contract.GatewayUsageFields{Input: "usage.input_tokens", Output: "usage.output_tokens", Model: "model", ModelInRequest: ptr(true), InputKinds: ptr("usage.input_tokens_details")}
+	written := contract.GatewayUsageFields{Input: "usage.input_tokens", Output: "usage.output_tokens", Model: "model", ModelInRequest: ptr(true), InputHasCacheRead: ptr(true),
+		CacheRead: ptr("usage.input_tokens_details.cached_tokens"), CacheWrite: ptr("usage.input_tokens_details.cache_write_tokens")}
 	for _, c := range []struct {
 		fields       contract.GatewayUsageFields
 		reply, model string
-		output       int64
+		input, out   int64
 		kinds        map[string]int64
 	}{
 		{interactionFields, `{"model":"m","usage":{"total_input_tokens":10,"total_cached_tokens":4,"input_tokens_by_modality":[{"modality":"text","tokens":10}],"total_output_tokens":70,"total_thought_tokens":5,"output_tokens_by_modality":[{"modality":"video","tokens":60},{"modality":"text","tokens":10}]}}`,
-			"m", 75, map[string]int64{"text_input_tokens": 6, "text_cache_read_tokens": 4, "video_output_tokens": 60, "text_output_tokens": 15}},
-		{interactionFields, `{"agent":"deep-research","usage":{"total_input_tokens":1,"total_output_tokens":2,"output_tokens_by_modality":[{"modality":"text","tokens":3}]}}`, "deep-research", 2, nil},
-		{images, `{"usage":{"input_tokens":5,"output_tokens":9,"input_tokens_details":{"text_tokens":2,"image_tokens":3}}}`, "asked", 9, map[string]int64{"text_input_tokens": 2, "image_input_tokens": 3}},
+			"m", 6, 75, map[string]int64{"text_input_tokens": 6, "text_cache_read_tokens": 4, "video_output_tokens": 60, "text_output_tokens": 15}},
+		{interactionFields, `{"agent":"deep-research","usage":{"total_input_tokens":1,"total_output_tokens":2,"output_tokens_by_modality":[{"modality":"text","tokens":3}]}}`, "deep-research", 1, 2, nil},
+		{images, `{"usage":{"input_tokens":5,"output_tokens":9,"input_tokens_details":{"text_tokens":2,"image_tokens":3}}}`, "asked", 5, 9, map[string]int64{"text_input_tokens": 2, "image_input_tokens": 3}},
+		{written, `{"usage":{"input_tokens":50,"output_tokens":9,"input_tokens_details":{"cached_tokens":7,"cache_write_tokens":40}}}`, "asked", 3, 9, nil},
 	} {
 		tokens, model, ok := tokensAt([]byte(c.reply), []byte(`{"model":"asked"}`), &c.fields)
-		if !ok || model != c.model || tokens.Output != c.output || !maps.Equal(tokens.Kinds, c.kinds) {
+		if !ok || model != c.model || tokens.Input != c.input || tokens.Output != c.out || !maps.Equal(tokens.Kinds, c.kinds) {
 			t.Errorf("%s: %q, %+v", c.reply, model, tokens)
 		}
 	}

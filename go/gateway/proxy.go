@@ -2006,11 +2006,12 @@ func tokensAt(data, request []byte, f *contract.GatewayUsageFields) (*contract.C
 			return nil, "", false
 		}
 	}
-	if f.InputHasCacheRead != nil && *f.InputHasCacheRead && cacheRead != nil {
-		if *cacheRead > input {
+	if f.InputHasCacheRead != nil && *f.InputHasCacheRead {
+		cached, ok := tokenSum(ptrValue(cacheRead), ptrValue(cacheWrite))
+		if !ok || cached > input {
 			return nil, "", false
 		}
-		input -= *cacheRead
+		input -= cached
 	}
 	if reasoning != nil && (f.OutputHasReasoning == nil || !*f.OutputHasReasoning) {
 		var ok bool
