@@ -3598,7 +3598,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		}
 		if err == nil {
 			d.Stall = &contract.WorkStallRow{
-				TaskId: id, Code: t.Code, Title: t.Title, Reason: stall.Reason, Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
+				TaskId: id, Code: t.Code, Title: t.Title, Reason: viewerStallReason(q, stall.Kind, stall.Reason), Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
 			}
 		}
 	}
