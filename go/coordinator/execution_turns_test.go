@@ -8474,8 +8474,8 @@ func TestSQLRules(t *testing.T) {
 					came = entry.At
 				}
 			}
-			var rows []db.FplanHistoryRow
-			var wants []string
+			var revisions []db.FplanHistoryRow
+			var recorders []string
 			for _, entry := range reply.Entries {
 				if acts[entry.Seq] == "" {
 					continue
@@ -8485,14 +8485,14 @@ func TestSQLRules(t *testing.T) {
 					by := fplanActor(&Request{hubFleet: hub})
 					plan.Items[0].ReportedBy, plan.GoalEvidence = by, &fplanEvidence{Actor: by}
 				}
-				rows = append(rows, db.FplanHistoryRow{Revision: int32(len(rows)), RecordedBy: sessions[entry.Seq], RecordedAt: time.UnixMilli(int64(entry.At)), Snapshot: jsonBytes(plan)})
-				wants = append(wants, acts[entry.Seq])
+				revisions = append(revisions, db.FplanHistoryRow{Revision: int32(len(revisions)), RecordedBy: sessions[entry.Seq], RecordedAt: time.UnixMilli(int64(entry.At)), Snapshot: jsonBytes(plan)})
+				recorders = append(recorders, acts[entry.Seq])
 			}
 			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-				signed, err := signPlan(q, rows, &fplanSnapshot{})
+				signed, err := signPlan(q, revisions, &fplanSnapshot{})
 				for i := range signed {
-					if got := rows[i].RecordedBy; got != wants[i] {
-						t.Errorf("an earlier revision reads %q, want %q", got, wants[i])
+					if got := revisions[i].RecordedBy; got != recorders[i] {
+						t.Errorf("an earlier revision reads %q, want %q", got, recorders[i])
 					}
 					if by, check := signed[i].Items[0].ReportedBy, signed[i].GoalEvidence; check != nil && (by != kept || check.Actor != kept) {
 						t.Errorf("a revision names the report of %q and the check of %q, want %q", by, check.Actor, kept)
