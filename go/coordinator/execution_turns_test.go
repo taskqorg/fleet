@@ -4147,6 +4147,34 @@ func TestSQLRules(t *testing.T) {
 			if err := ready(); err != nil {
 				t.Errorf("mark ready after the release: %v", err)
 			}
+			// One request to merge is sent once, until the forge definitely refuses it: then the same request may ask again.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				b := &contract.PublishingHostRecord{ProjectId: ptr(project), RequestId: ptr(newID()), Provider: "gitlab", Host: "gitlab.example.test",
+					Repo: repo, BaseBranch: ptr("main"), Branch: "fleet/" + run, Number: 7, HeadSha: head}
+				command := agentCommand{ID: newID()}
+				stable, binding := mergeRequestBinding(project, b), mergeReceiptBinding(project, command.ID, b)
+				for i, want := range []bool{false, true, false, true} {
+					admitted, err := legacyMergeAlreadyAdmitted(q, project, command.ID, b, stable, binding)
+					if err != nil {
+						return err
+					}
+					if admitted != want {
+						t.Errorf("merge request, step %d: admitted %v, want %v", i, admitted, want)
+					}
+					if admitted {
+						err = releaseMergeAdmission(q, b, command)
+					} else {
+						err = errors.Join(audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}),
+							audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}))
+					}
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			// An agent releases it like a person (fleet.md R7): a machine login, an outside agent on a person's connection and
 			// a run of other work. The task's own run and a retry leave the stop in force.
 			otherRun := newID()
