@@ -1298,7 +1298,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case hubConnectionTools, hubConnectionCall:
 		return a.dispatchHubConnection(ctx, auth, tool, rawArgs)
 
-	case "telemetry_query", "telemetry_trace":
+	case "telemetry_query", "telemetry_trace", "schedule_outside":
 		return a.dispatchHubSpanRead(ctx, r, auth, tool, rawArgs)
 
 	default:
