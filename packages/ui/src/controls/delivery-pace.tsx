@@ -887,7 +887,7 @@ export function DeliveryPace(p: {
           <Plot mode="checks" hours={slots()} days={[]} max={checks().max} stack={checks().stack} />
           <Show when={checks().worst}>{worst => <span class="dv-check-max mono" aria-hidden="true" style={{ left: x(worst().index) + '%' }}>{worst().failed}</span>}</Show>
         </div>
-        <span class="dv-stage-value mono">{(hour => hour ? `${hour.failed} of ${hour.failed + hour.passed} failed` : 'No data')(checks().by.get(index()))}</span>
+        {(hour => <span class="dv-stage-value mono" title={hour() ? `${hour()!.failed} of ${hour()!.failed + hour()!.passed} checks failed` : 'No data for this hour'}>{hour() ? `${hour()!.failed}/${hour()!.failed + hour()!.passed}` : '–'}</span>)(() => checks().by.get(index()))}
       </div></Show>
       <For each={plots()} keyed={false}>{(plot, row) => {
         const i = row;
