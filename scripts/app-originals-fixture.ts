@@ -302,7 +302,6 @@ const liveReads = [
       { name: 'fixture-runner-2', status: 'online', busy: false, labels: ['linux'] }], problems: [] }, true),
   response('work_stalls_view', {}, { stalls: [{ taskId: questionTask.id, code: questionTask.code!, title: questionTask.title,
     reason: 'Waits for an answer', since: midnight - 2 * hour, kind: 'question', cause: 'question' }] }, true),
-  response('history_view', { section: 'work', fold: true, excludeVerbs: ['started', 'wrote'], limit: 5 }, { entries: liveEvents, nextCursor: null, scopeTitle: null }, true),
   response('analytics_live_indices', { triad: true }, liveIndices, true),
   response('route_health_list', {}, { serverNow: clock, routes: hostIds.map(host => ({ host, agentKind: 'claude', account: 'fixture-claude',
     project: '', state: 'healthy' as const, lastCause: '', detail: '', failures: 0, since: iso(liveFrom), provenBy: 'run' as const, note: 'working' })) }, true),
@@ -360,8 +359,12 @@ function liveAccessCase(path: keyof typeof liveAccessRoutes, responses: FixtureR
 
 export const liveFixture = {
   version: 1, clock, cases: [
-    liveAccessCase('/live', liveReads),
-    liveAccessCase('/live?wall', liveReads),
+    liveAccessCase('/live', [...liveReads,
+      response('history_view', { section: 'work', eventTime: true, inspect: true, limit: 20 },
+        { entries: liveEvents, nextCursor: null, scopeTitle: null }, true)]),
+    liveAccessCase('/live?wall', [...liveReads,
+      response('history_view', { section: 'work', fold: true, excludeVerbs: ['started', 'wrote', 'placed', 'not placed'], limit: 5 },
+        { entries: liveEvents, nextCursor: null, scopeTitle: null }, true)]),
   ],
 };
 

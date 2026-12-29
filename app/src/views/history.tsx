@@ -156,14 +156,23 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
   return `${what} ${e.verb}`;
 }
 
-const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+export const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
+export function runFailureReason(e: Entry): string {
+  const detail = e.detail?.failure;
+  return failedReason(e) || (typeof detail === 'string' ? detail : '') || stopReason(e);
+}
+
+export function callStatus(e: Entry): string {
+  if (e.outcome === 'failed') return ['Failed', failedReason(e) || SQL_WORDS[String(e.detail?.sqlState)]].filter(Boolean).join(' · ');
+  if (e.outcome === 'ok' && e.detail?.reads === true) return '';
+  if (e.outcome === 'ok' && e.detail?.reads === false) return 'Changed';
+  return capital(e.verb);
+}
 
 function historySentence(e: Entry, hostName: (id: string) => string): JSX.Element {
   if (e.kind === 'call') {
-    const status = e.outcome === 'failed' ? ['Failed', failedReason(e) || SQL_WORDS[String(e.detail?.sqlState)]].filter(Boolean).join(' · ')
-      : e.outcome === 'ok' && e.detail?.reads === true ? ''
-      : e.outcome === 'ok' && e.detail?.reads === false ? 'Changed'
-      : capital(e.verb);
+    const status = callStatus(e);
     const operation = historyTitle(e, true);
     return [operation, status].filter(Boolean).join(' · ');
   }
@@ -193,6 +202,45 @@ export function historyPath(e: Entry, inside?: 'task'): string | null {
 /** A day heading's words (board screens/history.bl): Today, Yesterday, else the date. */
 const dayLabel = (t: number, now: number) => t >= dayStart(now) ? 'Today' : t >= dayStart(now, -1) ? 'Yesterday' : day(t, now);
 
+/** Keep a disclosed event stationary as its list changes. Short panes need
+ * temporary scroll room past the last row to absorb a prepend. */
+export function useEventRowAnchor(opener: () => HTMLButtonElement | undefined) {
+  let reserved: HTMLElement | undefined;
+  let pending = false;
+  const clear = () => {
+    reserved?.removeAttribute('data-event-scroll-room');
+    reserved?.style.removeProperty('--event-scroll-room');
+    reserved = undefined;
+  };
+  onCleanup(clear);
+  return {
+    clear,
+    beforeUpdate() {
+      if (pending) return;
+      const row = untrack(opener);
+      const pane = row?.closest<HTMLElement>('.work-route:not([inert])');
+      if (!pane || !row?.getClientRects().length) return;
+      const top = row.getBoundingClientRect().top;
+      pending = true;
+      queueMicrotask(() => {
+        pending = false;
+        if (opener() !== row || !row.isConnected) {
+          if (opener() === row) clear();
+          return;
+        }
+        if (pane.inert) return;
+        const target = Math.max(0, pane.scrollTop + row.getBoundingClientRect().top - top);
+        if (target > pane.scrollHeight - pane.clientHeight) {
+          pane.style.setProperty('--event-scroll-room', `${Math.ceil(target)}px`);
+          pane.setAttribute('data-event-scroll-room', '');
+          reserved = pane;
+        }
+        pane.scrollTop = target;
+      });
+    },
+  };
+}
+
 /** The rows of a history list: state icon, sentence, actor and ×N, age rightmost; with days, a heading where the day
  *  changes; still (Live's wall) opens nothing. */
 type EventFilter = NonNullable<Entry['filters']>[number];
@@ -203,33 +251,80 @@ type CardActions = {
   preload?: () => void;
 };
 
+/** Shared history_view inspection for lists on both routes. Only the server-supplied facets become conditions. */
+export function InspectHistoryEvent(p: {
+  id: string; entry: Entry; href: string | null; opener?: HTMLButtonElement;
+  actions: CardActions; close: () => void; live?: boolean;
+}) {
+  const [, go] = useLocation();
+  const facets = (fields: readonly EventFilter['field'][]) => fields.flatMap(field => {
+    const value = p.entry.filters?.find(f => f.field === field);
+    if (!value) return [];
+    const label = field === 'sqlState' ? `SQLSTATE ${value.label}`
+      : field === 'outcome' ? value.value === 'ok' ? 'Done' : capital(value.value)
+      : field === 'whom' ? `for ${value.label}`
+      : field === 'kind' ? HISTORY_KINDS.find(kind => kind.id === value.value)?.label ?? capital(value.label)
+      : field === 'section' ? capital(value.label)
+      : field === 'session' ? p.entry.kind === 'call' ? glossary.mcpSession.label : glossary.conversation.label
+      : value.label;
+    return [{ label, field: fieldLabel(field), selected: p.actions.selected(value), toggle: () => {
+      if (!p.live) p.close();
+      p.actions.toggle(value);
+    } }];
+  });
+  const related = () => {
+    const href = p.href;
+    if (!href) return undefined;
+    const label = ({ tasks: 'Open task', conversations: 'Open conversation', problems: 'Open Problem',
+      questions: 'Open question', lab: 'Open experiment', hosts: 'Open host' } as Record<string, string>)[href.split('/')[1]] ?? 'Open related item';
+    return { href, label, open: () => go(href, { retainSource: true, opener: p.opener }) };
+  };
+  const detailText = (key: string) => {
+    const value = p.entry.detail?.[key];
+    return typeof value === 'string' && value ? value : undefined;
+  };
+  const duration = () => {
+    const ms = p.entry.detail?.ms;
+    return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+  };
+  const operation = () => !!detailText('tool');
+  const signatureFacets = () => {
+    const { agent, work, whom } = p.entry.signature ?? {};
+    const represented = agent ? ['whom'] as const : whom && whom !== work ? ['anyRole'] as const : [];
+    return facets(['agent', 'work', ...represented, 'host']);
+  };
+  return <HistoryEventCard id={p.id} at={p.entry.at} live={p.live}
+    connection={detailText('connection')} status={detailText('status')} ms={duration()}
+    failure={p.entry.kind === 'run' && p.entry.outcome === 'failed'
+      ? p.live
+        ? runFailureReason(p.entry) ? undefined : 'Failure reason unavailable'
+        : detailText('failure') ?? (!stopReason(p.entry) ? 'Failure reason unavailable' : undefined)
+      : undefined}
+    filters={[facets([operation() ? 'operation' : 'kind', 'outcome', 'sqlState']), signatureFacets()]}
+    more={facets(operation() ? ['kind', 'section', 'session'] : ['section', 'session'])}
+    related={related()} around={() => {
+      const { at, seq } = p.entry;
+      if (!p.live) p.close();
+      p.actions.around(at, seq);
+    }} close={p.close} />;
+}
+
 export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; inside?: 'task'; days?: boolean; compactLive?: boolean; relatedTaskId?: string; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
   const hostName = useHostName();
   const [, go] = useLocation();
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
   const [opened, setOpened] = createSignal<{ seq: number; opener: HTMLButtonElement }>();
-  let anchorPending = false;
+  const anchor = useEventRowAnchor(() => opened()?.opener);
   const bySeq = createMemo(() => {
     const rows = p.entries;
-    const opener = untrack(opened)?.opener;
-    const pane = opener?.closest<HTMLElement>('.work-route:not([inert])');
-    if (!anchorPending && pane && opener?.isConnected) {
-      const top = opener.getBoundingClientRect().top;
-      // The memo can run again before the DOM correction. Keep the pre-insert position.
-      anchorPending = true;
-      queueMicrotask(() => {
-        anchorPending = false;
-        if (opener.isConnected && untrack(opened)?.opener === opener) {
-          pane.scrollTop += opener.getBoundingClientRect().top - top;
-        }
-      });
-    }
+    anchor.beforeUpdate();
     return new Map(rows.map(e => [e.seq, e]));
   });
   const close = () => {
     const opener = opened()?.opener;
     setOpened(undefined);
+    anchor.clear();
     opener?.focus({ preventScroll: true });
   };
   const row = (entry: () => Entry, i: () => number, seq: number) => {
@@ -264,41 +359,11 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
     const chosen = (button: HTMLButtonElement) => {
       if (expanded()) close();
       else {
+        anchor.clear();
         setOpened({ seq, opener: button });
         card?.preload?.();
       }
     };
-    const facets = (fields: readonly EventFilter['field'][]) => fields.flatMap(field => {
-      const value = entry().filters?.find(f => f.field === field);
-      if (!value || !card) return [];
-      const label = field === 'sqlState' ? `SQLSTATE ${value.label}`
-        : field === 'outcome' ? value.value === 'ok' ? 'Done' : capital(value.value)
-        : field === 'whom' ? `for ${value.label}`
-        : field === 'kind' ? HISTORY_KINDS.find(kind => kind.id === value.value)?.label ?? capital(value.label)
-        : field === 'section' ? capital(value.label)
-        : field === 'session' ? entry().kind === 'call' ? glossary.mcpSession.label : glossary.conversation.label
-        : value.label;
-      return [{ label, field: fieldLabel(field), selected: card.selected(value), toggle: () => {
-        close();
-        card.toggle(value);
-      } }];
-    });
-    const related = () => {
-      const href = to();
-      if (!href) return undefined;
-      const label = ({ tasks: 'Open task', conversations: 'Open conversation', problems: 'Open Problem',
-        questions: 'Open question', lab: 'Open experiment', hosts: 'Open host' } as Record<string, string>)[href.split('/')[1]] ?? 'Open related item';
-      return { href, label, open: () => go(href, { retainSource: true, opener: opened()?.opener }) };
-    };
-    const detailText = (key: string) => {
-      const value = entry().detail?.[key];
-      return typeof value === 'string' && value ? value : undefined;
-    };
-    const duration = () => {
-      const ms = entry().detail?.ms;
-      return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
-    };
-    const operation = () => !!detailText('tool');
     return <>
       <Show when={head()}><li class="history-day" data-ui="history-day"><h3>{dayLabel(entry().at, now)}</h3></li></Show>
       <LiveRow kind="event" at={entry().at} state={LIFE[entry().outcome]}
@@ -313,14 +378,9 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
           }
         } : undefined}
         facts={<WorkFacts attempts={attempts()} attemptsFence={fence()} by={entry().signature} code={shownTaskCode(entry().title)} />}
-        details={<Show when={expanded() ? card : undefined}>{actions => <HistoryEventCard id={id} at={entry().at}
-          connection={detailText('connection')} status={detailText('status')} ms={duration()}
-          failure={entry().kind === 'run' && entry().outcome === 'failed'
-            ? detailText('failure') ?? (!stopReason(entry()) ? 'Failure reason unavailable' : undefined) : undefined}
-          filters={[facets([operation() ? 'operation' : 'kind', 'outcome', 'sqlState']),
-            facets(['agent', 'work', entry().signature?.agent ? 'whom' : 'anyRole', 'host'])]}
-          more={facets(operation() ? ['kind', 'section', 'session'] : ['section', 'session'])}
-          related={related()} around={() => { const at = entry().at; close(); actions().around(at, seq); }} close={close} />
+        details={<Show when={expanded() ? card : undefined}>{actions =>
+          <InspectHistoryEvent id={id} entry={entry()} href={to()} opener={opened()?.opener}
+            actions={actions()} close={close} />
         }</Show>} />
     </>;
   };
@@ -360,7 +420,7 @@ export function HistoryFeed(p: { request: () => Req | null; label: string; insid
     const { state, generation } = access.value;
     const retained = p.trackReturns && previous?.generation === generation ? previous : undefined;
     const data = paged.first.data, bounds = data?.period ?? request();
-    const days = bounds?.since == null || (bounds.until ?? Date.now()) - bounds.since > historyDay;
+    const days = bounds?.since == null || (bounds.until ?? Date.now()) - bounds.since >= historyDay;
     return {
       generation, days: !data && retained ? retained.days : days,
       rows: state === 'open' && !readAccessLost(paged.first.status) ? data ? paged.pages.rows : retained?.rows ?? [] : [],
@@ -482,6 +542,13 @@ function aroundEvent(params: URLSearchParams, at: number) {
   params.delete('buckets');
   params.set('since', String(Math.floor(at) - 300_000));
   params.set('until', String(Math.floor(at) + 300_000));
+}
+
+export function liveHistoryPath(at: number, facet?: EventFilter) {
+  const params = new URLSearchParams();
+  aroundEvent(params, at);
+  if (facet) params.append('condition', tokenFor(facet));
+  return '/history?' + params;
 }
 
 function scopedCard(scope: () => URLSearchParams): CardActions {
@@ -987,7 +1054,7 @@ export function History() {
         <HistorySearch text={text()} onInput={value => { setText(value); setSessionsOpen(false); showSuggestions(); }}
           open={open()} onOpen={showSuggestions} onClose={close} editing={editingActions()}
           field={selectedField() && fieldLabel(selectedField()!)} onFields={() => { setEditing(undefined); chooseField(); }}
-          reset={q().size > 0 || !!text()} onReset={() => clear()}
+          reset={q().size > 0 || !!text() || !!calendarDraft()} onReset={() => clear()}
           onEnter={commitText} onBackspace={() => {
             const last = terms().at(-1);
             if (last) remove(last); else if (failed()) set('outcome', null);

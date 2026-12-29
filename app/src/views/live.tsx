@@ -22,7 +22,7 @@ import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, savePrefs, scopeIds, setPanel, outsideFocus } from '../prefs.ts';
 import { inboxRequest } from '../nav-counts.ts';
 import { ShellStatus } from '../../../packages/ui/src/patterns.tsx';
-import { op } from '../api.ts';
+import { op, readAccessLost } from '../api.ts';
 import { access } from '../access.ts';
 import { previousVisit } from '../dashboard-visit.ts';
 import { problemPath } from './problem-signals.ts';
@@ -969,11 +969,20 @@ export function Live(props: { wall: boolean }) {
       color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
       pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
   };
-  // Runs under way have their own rows above, so their starts and placements are not read, nor the messages that start them.
-  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', fold: true, excludeVerbs: ['started', 'wrote', 'placed', 'not placed'], limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
-  const events = createMemo(() => recent.data?.entries ?? []);
-  const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
-    e.outcome === 'ok' && !!e.title && e.detail?.executionKind !== 'host_job');
+  const recent = useOp('history_view', () => {
+    if (!prefsRead.value) return null;
+    const { projectIds, excludeProjectIds } = scopeIds();
+    return {
+      section: 'work',
+      ...(props.wall ? { fold: true, excludeVerbs: ['started', 'wrote', 'placed', 'not placed'], limit: FEED }
+        : { eventTime: true, inspect: true, limit: 20 }),
+      ...(projectIds?.length ? { projectIds } : {}),
+      ...(excludeProjectIds?.length ? { excludeProjectIds } : {}),
+    };
+  }, { revalidate: true });
+  const feedScope = () => access.value.state === 'open' && !readAccessLost(recent.status)
+    ? JSON.stringify([access.value.generation, scopeIds()]) : undefined;
+  const events = () => feedScope() ? recent.data?.entries ?? [] : [];
   // Feeds are previews of their latest FEED rows, no toggle (OR-30, OR-65): the heading opens the full list where one exists.
   const feed = <T,>(xs: readonly T[]) => xs.slice(0, FEED);
   const head = (label: string, n: number | undefined, to?: string): JSX.Element => (
@@ -1428,14 +1437,16 @@ export function Live(props: { wall: boolean }) {
               </>}</Show>
             </section>
           </Show>
-          <Show when={events().length}>
-            <LiveFeedSection
-              heading={head('Just now', events().length, '/history')}
-              entries={events()}
-              wall={props.wall}
-              relatedTaskId={relatedCurrentTask()?.id}
-              onOpen={(href, opener) => go(href, { retainSource: true, opener })}
-            />
+          <Show when={feedScope()} keyed>
+            <Show when={events().length > 0}>
+              <LiveFeedSection
+                heading={head('Just now', events().length, '/history')}
+                entries={events()}
+                wall={props.wall}
+                relatedTaskId={relatedCurrentTask()?.id}
+                onOpen={(href, opener) => go(href, { retainSource: true, opener })}
+              />
+            </Show>
           </Show>
         </aside>
       </div>

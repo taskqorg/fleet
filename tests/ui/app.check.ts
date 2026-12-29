@@ -108,6 +108,29 @@ try {
     await page.getByRole('group', { name: /^Failed starts 6h: 1(,|$)/ }).waitFor();
     for (const [, name, , , words] of failures)
       assert.equal(await page.locator('.feedgd .lrow', { hasText: name }).locator('.lr-work-status').innerText(), words);
+    // A recorded SQL failure opens the shared card first. Its condition uses the
+    // stored SQLSTATE, and Back restores the selected row and its focus.
+    const failedRow = page.locator('.feedgd .lrow', { hasText: 'fixture_column' }).locator('button.lr-in');
+    await failedRow.press('Enter');
+    assert.equal(new URL(page.url()).pathname, '/live');
+    const card = page.getByRole('article', { name: 'Event details' });
+    await card.getByText('Filter in History', { exact: true }).waitFor();
+    const at = Date.parse((await card.locator('time').getAttribute('datetime'))!);
+    const sqlCondition = card.getByRole('button', { name: 'Filter in History · SQL state · SQLSTATE 42703' });
+    await sqlCondition.scrollIntoViewIfNeeded();
+    const listScroll = await failedRow.evaluate(row => row.closest('.work-route')!.scrollTop);
+    await sqlCondition.click();
+    await page.waitForURL(url => url.pathname === '/history');
+    const params = new URL(page.url()).searchParams;
+    assert.equal(Number(params.get('since')), at - 300_000);
+    assert.equal(Number(params.get('until')), at + 300_000);
+    assert.deepEqual(JSON.parse(params.get('condition')!).slice(0, 2), ['sqlState', '42703']);
+    await page.goBack();
+    await card.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches('.feedgd button[aria-expanded=true]'));
+    assert.equal(await failedRow.evaluate(row => row.closest('.work-route')!.scrollTop), listScroll);
+    await failedRow.press('Escape');
+    await card.waitFor({ state: 'hidden' });
     const dot = (task: string) => page.locator('.live-main .lrow', { hasText: task }).locator('[data-ui=state-dot]').innerText();
     assert.equal(await dot('fixture-asks'), 'Waiting for you');
     assert.equal(await dot('fixture-installed'), 'Waiting for you');

@@ -17,7 +17,7 @@
 
 ### Work and event rows
 
-The target for In work and Just now shares `LiveRow`, [`StateDot`](state-badge.md#dot-and-word), [`WorkFacts`](work-facts.md) and [`AgeChip`](number.md#rules-kept-here). Place state first (OR-22), followed by the quiet entity code when available and the subject title. Keep attempts or repeats and the harness mark before the trailing tabular time. Align the trailing time to the right across rows (OR-64). The task time is elapsed work or waiting time, while the event time is age since the event. Keep their distinct accessible names and the state, count and harness labels.
+The target for In work and Just now shares `LiveRow`, [`StateDot`](state-badge.md#dot-and-word), [`WorkFacts`](work-facts.md) and [`AgeChip`](number.md#rules-kept-here). Place state first (OR-22), followed by the quiet entity code when available and the subject title. Keep attempts or repeats and the harness mark before the trailing tabular time. Align the trailing time to the right across rows (OR-64). In History and Just now, reserve at least four tabular characters for the age. The task time is elapsed work or waiting time, while the event time is age since the event. Keep their distinct accessible names and the state, count and harness labels.
 
 Use the same left edge as the title for detail and action beneath it. Who acted is a work fact and stays on one line; a long title wraps beside it. Create the second line only when it has content. Keep the action or event verb out of the title. A failed event reads `Failed` and, when its stored code is known, the reason in a few words (`Failed · query refused: unknown column`, `Failed · nothing delivered`); an unknown code reads only `Failed`. A failed call of an external agent also names the Fleet code it asked for, when the reader may see what that code names (`Failed · P-5742 · not found`); History adds the same words to its sentence. A held, paused or cancelled task keeps the reason given then: History writes it after the state and wraps the row to show all of it; Just now shows only `Held`, `Paused` or `Cancelled`. Wrap long titles within their own space so facts stay aligned. When the row as a whole reflows at narrow widths, keep the order and time alignment within its facts line (OR-66).
 
@@ -46,3 +46,5 @@ A task row's variant for grouped stalls: the existing list subheading (`live-h`)
 **Do.** Keep a single line for a short title and its facts when the row carries no detail or action. **Don't.** Add row buttons ([OR-37](../patterns/list-view.md#rules-kept-here)).
 
 **Used in.** [Live](../pages/live.md) side column.
+
+The Just now row discloses the same event card as History. On Live the card uses **Filter in History** and **History ±5m**, and the related object link remains in the card. The row keeps its viewport position through incoming entries while the card is open, even in a short list, and remains available until closed if it leaves the recent window.
