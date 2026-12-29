@@ -22,6 +22,19 @@ FROM bot b
 JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.id = ANY(@ids::text[]);
 
+-- name: HistoryChangedNames :many
+-- The names of the things that changed settings, access and hosts are about, by audit target (OR-38). Row security leaves out
+-- what the caller may not see.
+SELECT ('bot:' || b.id)::text AS target, r.name::text AS name
+FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision WHERE b.id = ANY(@ids::text[])
+UNION ALL SELECT 'trigger:' || id, name FROM trigger WHERE id = ANY(@ids::text[])
+UNION ALL SELECT 'account:' || id, coalesce(name, '') FROM managed_account WHERE id = ANY(@ids::text[])
+UNION ALL SELECT 'host:' || host_id, coalesce(payload->>'name', '') FROM host WHERE host_id = ANY(@ids::text[])
+UNION ALL SELECT 'person-group:' || id, name FROM person_group WHERE id = ANY(@ids::text[])
+UNION ALL SELECT 'agent-connection:' || id, label FROM agent_connection WHERE id = ANY(@ids::text[])
+UNION ALL SELECT 'access-grant:' || id, 'of ' || project_id || ' to ' || kind || coalesce(' on ' || server_id, '')
+FROM access_grant WHERE id = ANY(@ids::text[]);
+
 -- name: BotNames :many
 SELECT r.name FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision WHERE b.tombstoned_at IS NULL;
 

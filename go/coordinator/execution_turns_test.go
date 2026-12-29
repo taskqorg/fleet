@@ -8814,6 +8814,62 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("merges outside Fleet in History after %v: %v %s", c.set, err, jsonBytes(merged))
 				}
 			}
+			// A changed setting or access, a release and a delivery step read as a sentence with the name of the thing, never its id.
+			const uuid = "0a1b2c3d-0000-4000-8000-000000000001"
+			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('"+uuid+"','Readers')")
+			lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,state) VALUES ('long-words','agent_question',$1,repeat('q',400),'withdrawn')", project)
+			changes := []struct {
+				target, field string
+				prev, next    any
+				want          string
+			}{
+				{"bot:signed-bot", "paused", false, true, "Bot Renamed paused"}, {"bot:signed-bot", "paused", true, false, "Bot Renamed resumed"},
+				{"definition:project/fin", "revision", 8, 9, "Project fin saved as revision 9"}, {"trigger:" + uuid, "revision", 1, 2, "Trigger saved as revision 2"},
+				{"host:invented-host", "release", "1.2", "1.3", "Host invented-host updated from 1.2 to 1.3"}, {"host:invented-host", "maxConcurrent", 3, nil, "Host invented-host run limit removed"},
+				{"account:" + uuid, "intake", "all", "paused", "Account intake changed from all to paused"}, {"access-grant:grant:" + uuid, "state", "asked", "provisioning", "Access grant being set up"},
+				{"person-group:" + uuid, "member:" + testOwnerEmail, false, true, "Group Readers member Owner added"}, {"person-group:" + uuid, "project:fin", true, false, "Group Readers no longer has project fin"},
+				{"publishing:invented/repo", "mark_ready", nil, doc{"number": 7, "title": "Draft: Invented", "body": strings.Repeat("x", 3000)}, "Invented · invented/repo#7 marked ready"},
+			}
+			write(func(q *Request) (err error) {
+				for _, c := range changes {
+					err = errors.Join(err, audit(q, c.target, c.field, c.prev, c.next, auditExtra{ProjectID: ptr(project)}))
+				}
+				return err
+			})
+			var said contract.HistoryViewReply
+			_, words := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"settings", "access", "release", "delivery", "question"}, "projectIds": []string{project}, "limit": 50}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(words), &said)
+			var lines []string
+			for _, x := range said.Entries {
+				lines = append(lines, x.Title+" "+x.Verb)
+			}
+			for _, c := range append(changes, struct {
+				target, field string
+				prev, next    any
+				want          string
+			}{want: strings.Repeat("q", 300) + "… asked"}) {
+				if !slices.Contains(lines, c.want) {
+					t.Errorf("History has no %q for %s %s:\n%s", c.want, c.target, c.field, strings.Join(lines, "\n"))
+				}
+			}
+			// Equal calls of one session side by side are one row with ×N, only when the reader folds.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data)
+				SELECT 'alike-'||n,'tool_run','succeeded',$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
+				FROM (VALUES (1,'one','thread_entries'),(2,'one','thread_entries'),(3,'one','sql_query'),(4,'two','sql_query')) c(n,session,tool) ORDER BY n`, project, testOwnerEmail)
+			for _, c := range []struct {
+				fold, calls bool
+				want        []int64
+			}{{false, false, []int64{1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1}}, {true, true, []int64{1, 1, 2}}} {
+				var calls contract.HistoryViewReply
+				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want)}, e.ownerHeaders())
+				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {
+					t.Errorf("equal calls with fold %v and foldCalls %v: %v %s", c.fold, c.calls, err, jsonBytes(alike))
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'alike-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'alike-%'")
+			lifecycleSQL(t, e, "DELETE FROM question WHERE id='long-words'")
+			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id='"+uuid+"'")
 			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
 			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
 		}()
@@ -8870,6 +8926,9 @@ func TestSQLRules(t *testing.T) {
 							t.Errorf("%s of %s answers a conversation of %s: %.500s", tool, own, foreign, got)
 						}
 					}
+				}
+				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"access"}}); err != nil || strings.Contains(got, "being set up") != (own == project) || strings.Contains(got, "person-group") {
+					t.Errorf("access changes of %s for a reader who is not the owner: %v %.2000s", own, err, got)
 				}
 				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
 					t.Errorf("a page over the reply cap: %v", err)
