@@ -8758,11 +8758,22 @@ func TestSQLRules(t *testing.T) {
 				}
 				return err
 			})
-			var merges contract.HistoryViewReply
-			_, merged := e.callJSON(t, "POST", "/api/ops/history_view", doc{"actor": "github:dev", "kinds": []string{"delivery"}}, e.ownerHeaders())
-			if err := json.Unmarshal(jsonBytes(merged), &merges); err != nil || len(merges.Entries) != 2 || deref(merges.Entries[0].Actor) != "Cl Session for dev" || deref(merges.Entries[1].Actor) != "dev" ||
-				merges.Entries[0].Verb+" "+merges.Entries[0].Title != "merged Invented change · invented/repo#2" {
-				t.Errorf("merges outside Fleet in History: %v %s", err, jsonBytes(merged))
+			// It names the person who has the login in their settings, and nobody once a second person has it.
+			for _, c := range []struct {
+				set    doc
+				status int
+				whom   string
+			}{{doc{"githubLogin": "not a login"}, 400, "dev"}, {doc{"githubLogin": "Dev"}, 200, "Owner"}, {doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 200, "dev"},
+				{doc{"githubLogin": "", "email": "outsider@trial.test"}, 200, "Owner"}, {doc{"githubLogin": ""}, 200, "dev"}} {
+				if status, out := e.callJSON(t, "POST", "/api/ops/person_settings_set", c.set, e.ownerHeaders()); status != c.status {
+					t.Errorf("a GitHub login in the settings, %v: %d %s", c.set, status, jsonBytes(out))
+				}
+				var merges contract.HistoryViewReply
+				_, merged := e.callJSON(t, "POST", "/api/ops/history_view", doc{"actor": "github:dev", "kinds": []string{"delivery"}}, e.ownerHeaders())
+				if err := json.Unmarshal(jsonBytes(merged), &merges); err != nil || len(merges.Entries) != 2 || deref(merges.Entries[0].Actor) != "Cl Session for "+c.whom || deref(merges.Entries[1].Actor) != c.whom ||
+					merges.Entries[0].Verb+" "+merges.Entries[0].Title != "merged Invented change · invented/repo#2" {
+					t.Errorf("merges outside Fleet in History after %v: %v %s", c.set, err, jsonBytes(merged))
+				}
 			}
 			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
 			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
