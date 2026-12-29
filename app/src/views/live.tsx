@@ -135,10 +135,11 @@ export function Live(props: { wall: boolean }) {
   // The chip is red while any stall is trouble, amber when every stall waits on a person or a prerequisite.
   const dangerCount = createMemo(() => stallGroups().filter(g => g.cause.tone === 'danger').reduce((n, g) => n + g.rows.length, 0));
   const stallsConfirmed = () => !!stalls.data && !stalls.restored && !stalls.error && stalls.state !== 'offline' && stalls.state !== 'signed-out';
-  // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
+  // Hourly charts over complete hours: reread on changes at most every five minutes, not on every execution change
+  // (FLT-91). A new hour is read at once (refreshIndices).
   const indices = useView('analytics_live_indices', () => access.value.state === 'open' && prefsRead.value
     ? {triad: true, ...scopeIds(), ...scopeIds(false)} : null,
-  { quiet: 60_000, revalidate: true });
+  { quiet: 5 * MIN, revalidate: true });
 
   const me = useOp('me', {});
   const canShowChecks = () => !props.wall && me.data?.roles?.some(role => role !== 'viewer');
@@ -419,9 +420,10 @@ export function Live(props: { wall: boolean }) {
   });
   const deliveryHistory = useOp('live_delivery_history', () => Number.isFinite(chartEnd())
     ? {...scopeIds(), seriesVersion: 1, hours: chartHours(), toMs: chartEnd()} : null, { revalidate: true });
+  // Under Focus or Ignore the figures also show the open hour, so they keep a minute.
   const series = (metric: AnalyticsSeriesMetric, project?: string) => useOp('analytics_series', () => Number.isFinite(chartEnd())
     ? { ...scopeIds(), ...(project !== undefined ? { projectIds: [project] } : {}), metric, hours: chartHours(), toMs: chartEnd() } : null,
-    { quiet: 60_000, revalidate: true });
+    { quiet: () => restricted() ? MIN : 5 * MIN, revalidate: true });
   const figureSeries = {
     working: series('executions_working'),
     runs: series('executions_started'),
