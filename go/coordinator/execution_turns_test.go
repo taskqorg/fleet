@@ -8817,11 +8817,14 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data)
 				SELECT 'alike-'||n,'tool_run','succeeded',$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
 				FROM (VALUES (1,'one','thread_entries'),(2,'one','thread_entries'),(3,'one','sql_query'),(4,'two','sql_query')) c(n,session,tool) ORDER BY n`, project, testOwnerEmail)
-			for fold, want := range map[bool][]int64{false: {1, 1, 1, 1}, true: {1, 1, 2}} {
+			for _, c := range []struct {
+				fold, calls bool
+				want        []int64
+			}{{false, false, []int64{1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1}}, {true, true, []int64{1, 1, 2}}} {
 				var calls contract.HistoryViewReply
-				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": fold, "limit": len(want)}, e.ownerHeaders())
-				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {
-					t.Errorf("equal calls with fold %v: %v %s", fold, err, jsonBytes(alike))
+				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want)}, e.ownerHeaders())
+				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {
+					t.Errorf("equal calls with fold %v and foldCalls %v: %v %s", c.fold, c.calls, err, jsonBytes(alike))
 				}
 			}
 			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'alike-%'")

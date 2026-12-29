@@ -268,7 +268,7 @@ export function History() {
     if (actor) r.actor = actor;
     if (hours > 0) r.since = Math.floor(Date.now() / 60_000 - hours * 60) * 60_000;
     if (failed()) r.outcome = 'failed';
-    if (folded()) r.fold = true;
+    if (folded()) r.fold = r.foldCalls = true;
     return r;
   });
   const hosts = useOp('hosts_list', {}, { quiet: 30_000 });

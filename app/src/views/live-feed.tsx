@@ -117,7 +117,7 @@ export function LiveFeedSection(p: {
               <span class="sr-only">{e().verb}</span>
             </Show>
           </span>}
-          facts={<WorkFacts attempts={e().verb === 'trials' ? 1 : e().n} by={e().signature} code={isRead() ? undefined : shownTaskCode(subject())} time={<AgeChip t={e().at} />} />} />;
+          facts={<WorkFacts attempts={isRead() || e().verb === 'trials' ? 1 : e().n} by={e().signature} code={isRead() ? undefined : shownTaskCode(subject())} time={<AgeChip t={e().at} />} />} />;
       }}</For>
     </ul>
   </section>;

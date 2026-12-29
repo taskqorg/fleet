@@ -109,7 +109,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			if reads, known := callReads(tool); known {
 				s.e.Detail["reads"] = jsonBytes(reads)
 			}
-			if fold && s.e.Outcome != "failed" { // equal calls of one session are repeats; each failure stays a row
+			if fold && valueOr(r.FoldCalls) && s.e.Outcome != "failed" { // equal calls of one session are repeats; each failure stays a row
 				if session, ok := outsideSessionOf(s.e); ok {
 					s.group = session.titleTarget() + " " + s.e.Title
 				}
