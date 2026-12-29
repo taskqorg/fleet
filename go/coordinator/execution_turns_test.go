@@ -8293,7 +8293,7 @@ func TestSQLRules(t *testing.T) {
 			write(func(q *Request) error {
 				return insertHubToolRun(q, &as, "ms_1a2bcdef.signature", "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
 			})
-			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+whom+`"`) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+whom+`"`) || !strings.Contains(string(jsonBytes(reply)), `"reads":true`) {
 				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
 			}
 		}
@@ -8495,6 +8495,49 @@ func TestSQLRules(t *testing.T) {
 				want := map[string]string{"signed-1": "Cx " + code + " for InvPM", "signed-2": "Cl " + code + "/2" + whom, "signed-3": "Cl " + code + "/3 for InvPM"}[x.ID]
 				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
 					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
+				}
+			}
+			// Every move and every host job is signed: Fleet's own also where it borrows a person's rights, the owner's by him.
+			lifecycleSQL(t, e, `INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')`, project)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state) SELECT 'signed-ask-'||n,'operator_decision',$1,'Invented','fleet','open' FROM generate_series(1,2) n`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) SELECT 'signed-job-'||n,'host_job','succeeded',$1,$2,now(),now(),
+				jsonb_build_object('startedBy',jsonb_build_array(CASE n WHEN 1 THEN 'fleet:host-job' ELSE 'execution:signed-1' END)) FROM generate_series(1,2) n`, project, testOwnerEmail)
+			write(func(q *Request) error {
+				if err := questionsWithdraw(q, []string{"signed-ask-1"}); err != nil {
+					return err
+				}
+				if err := pinsAsOwner(q); err != nil || q.person.Email != person.Email {
+					return errors.Join(err, errors.New("the qualification does not act as the owner"))
+				}
+				if _, err := experimentTransition(q, "signed-lab", experimentEvent{To: "running"}); err != nil {
+					return err
+				}
+				_, err := questionTransition(q, "signed-ask-2", questionEvent{To: "withdrawn"})
+				return err
+			})
+			write(func(q *Request) error {
+				q.person = person
+				return experimentsStop(q, []string{"signed-lab"}, "invented")
+			})
+			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			signedBy, act, name := map[string]string{}, "", (*string)(nil)
+			if _, err := pgx.ForEachRow(rows, []any{&act, &name}, func() error { signedBy[act] = deref(name); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			for act, want := range map[string]string{"experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
+				"question:signed-ask-2 withdrawn": "fleet", "execution:signed-job-1 finished": "fleet:host-job", "execution:signed-job-2 finished": "execution:signed-1"} {
+				if signedBy[act] != want {
+					t.Errorf("%s is signed %q, want %q", act, signedBy[act], want)
+				}
+			}
+			// What a call did is told by the table that declares its tool, never by its name.
+			for tool, want := range map[string]string{"thread_entries": "read", "my_access": "read", "connection_tools": "read", "run_jobs": "read", "web_search": "read", "bugsink_issues": "read", "youtrack_issue_get": "read",
+				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", "get_updates": "change", "sql_query": "read", "server_logs": "read", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {
+				if reads, known := callReads(tool); known != (want != "") || known && reads != (want == "read") {
+					t.Errorf("a call of %s reads %v, known %v, want %q", tool, reads, known, want)
 				}
 			}
 			// A message that a run wrote is that run's, though the row keeps the person whose rights it has.

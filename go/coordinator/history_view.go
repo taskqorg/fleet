@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -102,6 +103,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 					s.e.Title += " · " + d
 				}
 			}
+			if reads, known := callReads(tool); known {
+				s.e.Detail["reads"] = jsonBytes(reads)
+			}
 		}
 		s.e.FirstAt, s.e.N = s.e.At, 1
 		all = append(all, s)
@@ -177,6 +181,27 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		return out, err
 	}
 	return out, nil
+}
+
+// callReads: whether an outside agent's call of tool only read, as the table that declares the tool says: the operations'
+// contract, the hub's own tools or the providers' catalogue. known is false where the record alone cannot say it: a site
+// call reads or writes by the site's own operation, project_readiness by its mode.
+func callReads(tool string) (reads, known bool) {
+	if op, ok := contract.Operations[tool]; ok {
+		return op.Read || slices.Contains(generalBotReads, tool), tool != projectReadinessTool && tool != siteCallTool
+	}
+	if tool == hubConnectionTools || hubToolClass(tool, false) == "read" {
+		return true, true
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(tool, "youtrack_"), "bugsink_")
+	reads = true
+	for id, provider := range gatewayProviders {
+		if t, ok := provider.Tools[name]; ok {
+			known = id != contract.ProjectHTTPProvider
+			reads = reads && (t.Method == http.MethodGet || string(t.Rest["reads"]) == "true")
+		}
+	}
+	return reads, known
 }
 
 // statedNameChar: what a name that a client states keeps in a row, so it cannot pass for a stored actor ("bot:",
