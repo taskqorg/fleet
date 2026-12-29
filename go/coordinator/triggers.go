@@ -592,7 +592,7 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	}
 	// A trigger that creates a task: only someone who may create a task in that project sets or changes the project.
 	if p := deref(s.TaskProject); p != "" && (!exists || deref(current.TaskProjectID) != p) {
-		if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, p) {
+		if q.person == nil || !mayWriteIn(q.person, p) {
 			return none, fail(403, "Only someone who may create a task in project "+p+" sets it as taskProject")
 		}
 		if live, err := q.db().AgentProjectLive(q.ctx(), p); err != nil {
