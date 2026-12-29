@@ -39,6 +39,9 @@ type gitLabInstallation struct {
 	Jobs      map[string]int64 `json:"jobs"`
 	HealthSHA string           `json:"healthSha,omitempty"`
 	At        string           `json:"at"`
+	// Observations of one merge that is not installed; no Pipeline goes with them.
+	FailedJob  string `json:"failedJob,omitempty"`
+	RolledBack bool   `json:"rolledBack,omitempty"` // the health address names a commit without the merge
 }
 
 var gitLabDeployRef = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,200}$`)
@@ -113,80 +116,111 @@ func observeGitLabInstallation(ctx context.Context, read gitLabDeliveryRead, d g
 	if head.Name != branch || !validCommitSHA(sha) {
 		return nil, errors.New("GitLab returned no exact deploy branch head")
 	}
-	pipeline, err := gitLabDeployPipeline(ctx, read, d.DeployJobs, branch, sha)
-	if err != nil || pipeline == nil {
+	pipeline, failedJob, err := gitLabDeployPipeline(ctx, read, d.DeployJobs, branch, sha)
+	if err != nil {
 		return nil, err
 	}
-	pipeline.Policy = d.policyKey()
-	if d.HealthURL != "" {
-		pipeline.HealthSHA, err = health(ctx, d.HealthURL)
-		if err != nil || pipeline.HealthSHA != sha {
-			return nil, err
-		}
-	}
-	finished, _ := time.Parse(time.RFC3339Nano, pipeline.At)
-	checked := map[string]bool{}
+	var healthSHA string
 	var readErr error
+	if d.HealthURL != "" {
+		healthSHA, readErr = health(ctx, d.HealthURL)
+	}
+	var finished time.Time
+	if pipeline != nil && (d.HealthURL == "" || readErr == nil && healthSHA == sha) {
+		pipeline.Policy, pipeline.HealthSHA = d.policyKey(), healthSHA
+		finished, _ = time.Parse(time.RFC3339Nano, pipeline.At)
+	}
+	contains := func(merge, commit string) (bool, error) {
+		if merge == commit {
+			return true, nil
+		}
+		var base struct {
+			ID string `json:"id"`
+		}
+		err := readGitLabDelivery(ctx, read, "delivery_merge_base", map[string]string{"merge": merge, "head": commit}, &base)
+		if err == nil && !validCommitSHA(base.ID) {
+			err = errors.New("GitLab returned no merge base")
+		}
+		return base.ID == merge, err
+	}
 	for _, mr := range merges {
 		merged, err := time.Parse(time.RFC3339Nano, mr.MergedAt)
-		if !mr.Delivered || !mr.gitLabExactMerge || !validCommitSHA(mr.MergeSHA) || err != nil ||
-			finished.Before(merged) || checked[mr.MergeSHA] {
+		if !mr.Delivered || !mr.gitLabExactMerge || !validCommitSHA(mr.MergeSHA) || err != nil || qualified[mr.MergeSHA] != nil {
 			continue
 		}
-		checked[mr.MergeSHA] = true
-		if mr.MergeSHA != sha {
-			var base struct {
-				ID string `json:"id"`
-			}
-			if err := readGitLabDelivery(ctx, read, "delivery_merge_base", map[string]string{"merge": mr.MergeSHA, "head": sha}, &base); err != nil {
+		seen, inHead := &gitLabInstallation{}, false
+		installed := !finished.IsZero() && !finished.Before(merged)
+		if installed || failedJob != "" {
+			if inHead, err = contains(mr.MergeSHA, sha); err != nil {
 				readErr = errors.Join(readErr, err)
 				continue
 			}
-			if base.ID != mr.MergeSHA {
+		}
+		switch {
+		case installed && inHead:
+			seen = pipeline
+		case inHead:
+			seen.FailedJob = failedJob
+		}
+		// A missing or null commit is unknown, never a rollback.
+		if seen != pipeline && validCommitSHA(healthSHA) {
+			ok, err := contains(mr.MergeSHA, healthSHA)
+			if err != nil {
+				readErr = errors.Join(readErr, err)
 				continue
 			}
+			seen.RolledBack = !ok
 		}
-		qualified[mr.MergeSHA] = pipeline
+		qualified[mr.MergeSHA] = seen
 	}
 	return qualified, readErr
 }
 
-func gitLabDeployPipeline(ctx context.Context, read gitLabDeliveryRead, required []string, branch, sha string) (*gitLabInstallation, error) {
+// gitLabDeployPipeline returns the successful deployment of the branch head, else the link to the deploy job
+// that failed in the newest pipeline holding a required job. A job nobody started is neither.
+func gitLabDeployPipeline(ctx context.Context, read gitLabDeliveryRead, required []string, branch, sha string) (*gitLabInstallation, string, error) {
 	var pipelines []glPipeline
 	if err := readGitLabDelivery(ctx, read, "delivery_pipelines", map[string]string{"ref": branch, "sha": sha}, &pipelines); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	slices.SortFunc(pipelines, func(a, b glPipeline) int { return strings.Compare(b.UpdatedAt, a.UpdatedAt) })
+	decided, failedJob := false, ""
 	for _, p := range pipelines {
 		at := deliveryTimestamp(p.UpdatedAt)
-		if p.Status != "success" || p.Ref != branch || p.SHA != sha || p.ID <= 0 || at == "" {
+		if decided && p.Status != "success" || p.Ref != branch || p.SHA != sha || p.ID <= 0 || at == "" {
 			continue
 		}
 		var jobs []struct {
 			ID     int64  `json:"id"`
 			Name   string `json:"name"`
 			Status string `json:"status"`
+			URL    string `json:"web_url"`
 		}
 		if err := readGitLabDelivery(ctx, read, "pipeline_jobs", map[string]string{"pipeline_id": strconv.FormatInt(p.ID, 10)}, &jobs); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		observed := make(map[string]int64, len(required))
-		failed := false
+		unfinished := false
+		newest := !decided
 		for _, job := range jobs {
 			if !slices.Contains(required, job.Name) {
 				continue
 			}
+			decided = true
+			if newest && job.Status == "failed" {
+				failedJob = firstString(job.URL, job.Name)
+			}
 			if job.Status != "success" || job.ID <= 0 {
-				failed = true
-				break
+				unfinished = true
+				continue
 			}
 			observed[job.Name] = job.ID
 		}
-		if !failed && len(observed) == len(required) {
-			return &gitLabInstallation{Branch: branch, SHA: sha, Pipeline: p.ID, Jobs: observed, At: at}, nil
+		if p.Status == "success" && !unfinished && len(observed) == len(required) {
+			return &gitLabInstallation{Branch: branch, SHA: sha, Pipeline: p.ID, Jobs: observed, At: at}, failedJob, nil
 		}
 	}
-	return nil, nil
+	return nil, failedJob, nil
 }
 
 // The probe gets no provider credential. Check each resolved address before
@@ -253,6 +287,9 @@ func applyGitLabInstallation(d *gitLabDeployment, pr deliveryMergedPR, installed
 		return pr
 	}
 	pr.Stage, pr.Delivered, pr.DeliveredAt, pr.GitLab = string(contract.DeliveryStageInstalling), false, "", nil
+	if installed != nil {
+		pr.gitLabSeen, pr.gitLabRolledBack, pr.GitLabFailedJob = true, installed.RolledBack, installed.FailedJob
+	}
 	if installed != nil && installed.Policy == d.policyKey() && installed.Pipeline > 0 &&
 		validCommitSHA(installed.SHA) && installed.Branch != "" && (d.Branch == "" || d.Branch == installed.Branch) &&
 		(d.HealthURL == "" || installed.HealthSHA == installed.SHA) &&

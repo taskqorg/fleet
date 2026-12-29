@@ -1878,10 +1878,10 @@ const providersJSON = `
     "coordinatorRequires": "pipelines_recent",
     "serviceActor": "coordinator",
     "method": "GET",
-    "path": "/api/v4/projects/{project_id}/pipelines?ref={ref}&sha={sha}&status=success&per_page=100",
+    "path": "/api/v4/projects/{project_id}/pipelines?ref={ref}&sha={sha}&per_page=100",
     "unit": "requests",
     "charge": "free", "idempotent": true,
-    "description": "Successful pipelines for an exact deploy branch and commit.",
+    "description": "Pipelines of every status for an exact deploy branch and commit.",
     "inputSchema": {"type": "object", "required": ["project_id", "ref", "sha"], "properties": {"project_id": {"type": "string"}, "ref": {"type": "string"}, "sha": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "ref": "^[A-Za-z0-9_.%/-]{1,600}$", "sha": "^[a-f0-9]{40}$"}
    },

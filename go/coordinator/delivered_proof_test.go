@@ -129,8 +129,43 @@ func TestDeliveredProof(t *testing.T) {
 				}
 				return nil, errors.New("unexpected read " + tool)
 			}, deploy, "main", merges, func(context.Context, string) (string, error) { return c.health, nil })
-			if err != nil || (proofs[merge] != nil) != c.want {
+			if err != nil || (proofs[merge] != nil && proofs[merge].Pipeline > 0) != c.want {
 				t.Errorf("%s: proof %+v, %v, want %v", c.name, proofs[merge], err, c.want)
+			}
+		}
+	})
+
+	// GitLab: a failed deploy job and a site without the merge are told apart from a deployment nobody started.
+	t.Run("GitLab failure and rollback", func(t *testing.T) {
+		const job = "https://gitlab.example.com/o/r/-/jobs/2"
+		deploy := gitLabDeployment{DeployJobs: []string{"deploy"}, HealthURL: "https://example.test/health"}
+		_, merges := gitlabDeliveryStages("p", "gitlab.example.com", "o/r", glRepo{merged: []glMR{{State: "merged", SHA: merge, MergedAt: ptr("2026-12-04T12:00:00Z")}}}, time.Now())
+		for _, c := range []struct {
+			name, status, health, failed string
+			rolledBack                   bool
+		}{
+			{"failed job", "failed", "", job, false},
+			{"job not started", "manual", "", "", false},
+			{"null commit", "success", "", "", false},
+			{"foreign commit", "success", other, "", true},
+		} {
+			seen, err := observeGitLabInstallation(t.Context(), func(_ context.Context, tool string, args map[string]string) ([]byte, error) {
+				switch tool {
+				case "delivery_branch":
+					return jsonBytes(doc{"name": args["branch"], "commit": doc{"id": head}}), nil
+				case "delivery_pipelines":
+					return jsonBytes([]glPipeline{{ID: 204, Status: c.status, SHA: head, Ref: "main", UpdatedAt: "2026-12-04T12:01:00Z"}}), nil
+				case "pipeline_jobs":
+					return jsonBytes([]doc{{"id": 2, "name": "deploy", "status": c.status, "web_url": job}}), nil
+				}
+				if args["head"] == head {
+					return jsonBytes(doc{"id": merge}), nil
+				}
+				return jsonBytes(doc{"id": head}), nil // the health commit forked before the merge
+			}, deploy, "main", merges, func(context.Context, string) (string, error) { return c.health, nil })
+			got := seen[merge]
+			if err != nil || got == nil || got.Pipeline != 0 || got.FailedJob != c.failed || got.RolledBack != c.rolledBack {
+				t.Errorf("%s: %+v, %v", c.name, got, err)
 			}
 		}
 	})
