@@ -9449,6 +9449,28 @@ func TestSQLRules(t *testing.T) {
 			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "pipeline_get", jsonBytes(doc{"projectId": project, "runId": "hub-foreign-run"})); err == nil || strings.Contains(string(jsonBytes(out.result))+err.Error(), "fleet") {
 				t.Errorf("a run of another project on the hub: %v %s", err, jsonBytes(out.result))
 			}
+			// A revoked connection starts nothing. A run names its project, person and session, and stands under the call's record.
+			for _, revoked := range []bool{true, false} {
+				lifecycleSQL(t, e, "UPDATE agent_connection SET revoked_at=CASE WHEN $2 THEN now() END WHERE id=$1", conn, revoked)
+				out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "pipeline_run", jsonBytes(doc{"projectId": project, "requestId": "hub-run", "methodId": "coding-task", "query": "Invented"}))
+				if revoked {
+					if err == nil || !strings.Contains(err.Error(), "revoked") {
+						t.Errorf("a run by a revoked connection: %v", err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				run, _ := out.result.(contract.PipelineRunReply)
+				var got string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT concat_ws(' ', x.project_id, x.directed_by, h.actor, c.data->>'tool', c.data->>'agentConnectionId') FROM execution x JOIN execution c ON c.id=x.parent_execution_id
+					JOIN activity h ON h.subject='execution:'||x.id AND h.verb='started' WHERE x.id=$1`, run.Id).Scan(&got); err != nil || got != strings.Join([]string{project, testOwnerEmail, hub.session(), "pipeline_run", conn}, " ") || run.State != "running" || run.Example != nil {
+					t.Errorf("a run through the hub: %q (%v) %s", got, err, jsonBytes(run))
+				}
+				lifecycleSQL(t, e, "DELETE FROM pipeline_work WHERE run_id=$1", run.Id)
+				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',ended_at=now() WHERE id=$1", run.Id)
+			}
 			if slices.Contains(hubFleetOps, "task_live_check_attach") {
 				t.Error("an outside session must not attach evidence for its own work")
 			}

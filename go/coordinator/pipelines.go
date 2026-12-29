@@ -64,6 +64,7 @@ type runRecord struct {
 	DeliveryID        string                            `json:"deliveryId,omitempty"`
 	SessionID         string                            `json:"sessionId,omitempty"`
 	DirectedBy        string                            `json:"directedBy,omitempty"`
+	ActingSession     string                            `json:"actingSession,omitempty"` // the outside session that started it, for the signature
 	ExperimentID      string                            `json:"experimentId,omitempty"`
 	Variant           string                            `json:"variant,omitempty"`
 	Signature         string                            `json:"signature,omitempty"`

@@ -408,8 +408,9 @@ BEGIN
    -- A start that failed on one host is a failed copy of the run that went on (hostfault.go): no failure of the work.
    IF r.data ? 'hostFaultOf' THEN v := 'start failed, moved on'; o := 'info';
    ELSIF r.started_at IS NULL AND r.kind <> 'host_job' THEN v := v || ' before its start'; END IF;
-   -- A host job is named by who started it (Fleet, a run or a person); directed_by is only whose rights it has.
-   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, CASE WHEN r.kind = 'host_job' THEN r.data->'startedBy'->>0 END, r.directed_by);
+   -- A host job is named by who started it (Fleet, a run or a person), a pipeline by the outside session that did; directed_by
+   -- is only whose rights it has.
+   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, CASE r.kind WHEN 'host_job' THEN r.data->'startedBy'->>0 WHEN 'pipeline_run' THEN r.data->>'actingSession' END, r.directed_by);
    sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
    det := jsonb_strip_nulls(jsonb_build_object('executionKind', r.kind, 'harness', r.harness, 'model', r.model, 'startedAt', r.started_at, 'problem', r.problem));
   END IF;

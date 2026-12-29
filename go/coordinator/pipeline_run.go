@@ -131,6 +131,10 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 		// The parent's dispatch director can be the subscription holder.
 		run.ParentExecutionID, run.TaskID, run.SessionID, run.DirectedBy = source, deref(parent.TaskID), deref(parent.SessionID), q.person.Email
 	}
+	if q.hubFleet != nil { // the outside session's call stands above the run, as a run stands above what it starts
+		q.hubFleet.recordID = newHubRecordID()
+		run.ParentExecutionID, run.ActingSession = q.hubFleet.recordID, q.hubFleet.session()
+	}
 	if q.caller != nil {
 		// A project app runs only the pipelines it was approved for, as its approver (fleet-project-apps.md).
 		raw, err := q.db().ProjectAppPayload(q.ctx(), q.caller.ID)
@@ -1011,7 +1015,17 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 	}
 	var run *runRecord
 	old := false
-	err = q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
+	err = q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) (err error) {
+		if q.hubFleet != nil { // what runOp does for the hub's other writes
+			if err := q.hubFleet.authorizeWrite(q); err != nil {
+				return err
+			}
+			defer func() {
+				if err == nil {
+					err = recordHubFleetWrite(q, hubPipelineRun, run)
+				}
+			}()
+		}
 		prev, err := runsOf(q)(q.db().PipelineRunsByProjectRequest(q.ctx(), db.PipelineRunsByProjectRequestParams{ProjectID: projectID, RequestID: rid}))
 		if err != nil {
 			return err
