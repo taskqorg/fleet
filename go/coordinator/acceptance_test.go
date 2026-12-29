@@ -180,6 +180,13 @@ func TestAcceptance(t *testing.T) {
 		}
 	}
 
+	summary := contract.DailySummaryViewReply{Delivered: contract.DailySummaryDelivered{Count: 1, Rows: []contract.DailySummaryDelivery{{Title: "Invented", NotChecked: ptr(true)}}}}
+	for _, text := range []string{dailySummaryHTML(summary), dailySummaryPlain(summary)} {
+		if !strings.Contains(text, "No live check configured") || strings.Contains(text, "unproven") {
+			t.Errorf("a task without a live check reads %q in the daily summary", text)
+		}
+	}
+
 	run, other := "run", "other"
 	page := contract.BrowserTargetObservation{TargetId: "dev", ProjectId: "a", ExecutionId: &run, Generation: "g1", ReasonCode: "verified", VerifiedPaths: []string{"/orders"}}
 	otherRun, otherProject, oldGrant, noGrant, otherPerson, otherPage := page, page, page, page, page, page

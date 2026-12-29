@@ -5500,8 +5500,8 @@ func TestSQLRules(t *testing.T) {
 						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
 						{name: "design chosen by an execution", person: owner, prepare: `UPDATE question SET answered_by='execution:'||(data->>'designBuildExecution')
 							WHERE task_id=$1 AND data ? 'designUnsealedSelection'`, want: 403},
-						{name: "failed attached check", person: owner, prepare: `INSERT INTO task_live_check_attestation(id,task_id,outcome,complete,observed,installed_version,recorded_by)
-							VALUES('failed-'||$1,$1,'failed',true,'The page is empty.','v1.2.3','site-agents')`, want: 403},
+						{name: "failed attached check", person: owner, prepare: `INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,recorded_by)
+							SELECT 'failed-'||id,id,project_id,'failed',true,'The page is empty.','v1.2.3','site-agents' FROM task WHERE id=$1`, want: 403},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						undo := errors.New("rollback visual review")
