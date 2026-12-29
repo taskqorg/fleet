@@ -3764,7 +3764,7 @@ func TestSQLRules(t *testing.T) {
 		}); !errors.Is(err, takenBack) {
 			t.Fatal(err)
 		}
-		// Fleet's own Problem has no project. Only a person with full access reads it through the hub, under project fleet.
+		// Fleet's own Problem has no project. Only a person with full access reads and takes it through the hub, under project fleet.
 		for id, settings := range map[string]string{
 			"fleet":           `"name":"Fleet","repos":[]`,
 			"invented-closed": `"name":"Invented closed","data":"personal","repos":[{"id":"main","remote":"git@git.invented:group/closed-repo.git"}]`,
@@ -3787,9 +3787,14 @@ func TestSQLRules(t *testing.T) {
 			auth := *taker.auth
 			auth.person = c.reader
 			call := func(op, id string) (string, error) {
-				body, hub := jsonBytes(doc{"projectId": c.project, "id": id}), &hubFleetCall{auth: &auth, started: time.Now()}
-				if op == "problems_list" {
+				body, hub := jsonBytes(doc{"projectId": c.project, "id": id}), &hubFleetCall{auth: &auth, sessionID: taker.sessionID, started: time.Now()}
+				switch op {
+				case "problems_list":
 					body = jsonBytes(doc{"projectId": c.project, "limit": 200})
+				case "problem_update":
+					body = jsonBytes(doc{"projectId": c.project, "id": id, "note": "On it"})
+				case "problem_recover":
+					body = jsonBytes(doc{"projectId": c.project, "id": id, "action": "retry", "reason": "Invented"})
 				}
 				if slices.Contains(hubFleetOps, op) {
 					out, err := e.app.dispatchHubFleetOp(e.ctx, request, hub, op, body)
@@ -3801,10 +3806,14 @@ func TestSQLRules(t *testing.T) {
 			for _, op := range []string{"problem_get", "problem_history", "problem_update"} {
 				_, unknown := call(op, "hub-none")
 				got, err := call(op, "hub-own")
-				if sees := c.sees && op != "problem_update"; sees && (err != nil || op == "problem_get" && !strings.Contains(got, `"fleetOwn":true`)) ||
-					!sees && (err == nil || unknown == nil || err.Error() != unknown.Error()) {
+				if c.sees && (err != nil || op == "problem_get" && !strings.Contains(got, `"fleetOwn":true`) || op == "problem_update" && !strings.Contains(got, `"by":"`+name+`"`)) ||
+					!c.sees && (err == nil || unknown == nil || err.Error() != unknown.Error()) {
 					t.Errorf("%s of Fleet's own Problem by %s under %s: %v (unknown: %v) %s", op, c.reader.Email, c.project, err, unknown, got)
 				}
+			}
+			_, unknown := call("problem_recover", "hub-none")
+			if _, err := call("problem_recover", "hub-own"); err == nil || unknown == nil || strings.Contains(err.Error(), "task recovery actions do not apply") != c.sees || !c.sees && err.Error() != unknown.Error() {
+				t.Errorf("problem_recover of Fleet's own Problem by %s under %s: %v (unknown: %v)", c.reader.Email, c.project, err, unknown)
 			}
 			// A host's release is Fleet's own too; no other entry without a project is.
 			if got, err := call("history_view", ""); err != nil || strings.Contains(got, "host:hub-own") != c.sees || strings.Contains(got, "host:hub-setting") {
@@ -3819,9 +3828,10 @@ func TestSQLRules(t *testing.T) {
 			}
 			// A Problem that names a project closed to outside agents gives its code and state, not its words.
 			if one, err := call("problem_get", "hub-closed"); c.sees {
-				for _, got := range []string{one, list} {
-					if err != nil || !strings.Contains(got, `"id":"hub-closed"`) || !strings.Contains(got, "The details are on the site.") || strings.Contains(got, "closed-repo") || strings.Contains(got, "signal:hub-closed") {
-						t.Errorf("a Problem that names a closed project: %v %s", err, got)
+				changed, refused := call("problem_update", "hub-closed")
+				for _, got := range []string{one, list, changed} {
+					if err != nil || refused != nil || !strings.Contains(got, `"id":"hub-closed"`) || !strings.Contains(got, "The details are on the site.") || strings.Contains(got, "closed-repo") || strings.Contains(got, "signal:hub-closed") {
+						t.Errorf("a Problem that names a closed project: %v %v %s", err, refused, got)
 					}
 				}
 			}
@@ -9456,13 +9466,10 @@ func TestSQLRules(t *testing.T) {
 				for asked, want := range wants {
 					tool, id, _ := strings.Cut(asked, " ")
 					body := doc{"projectId": project, "id": id}
-					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT 'P-' || seq FROM problem WHERE id=$1", id).Scan(&id); err == nil {
-						body["id"] = id
-					}
-					if tool == "problem_update" {
-						body["note"] = "Invented"
-					} else if !strings.HasPrefix(tool, "problem_") {
+					if !strings.HasPrefix(tool, "problem_") {
 						body = doc{"projectId": project, "taskId": id}
+					} else if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT 'P-' || seq FROM problem WHERE id=$1", id).Scan(&id); err == nil {
+						body["id"] = id
 					}
 					res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "ms_sought.signature", tool, jsonBytes(body))
 					if rpcErr != nil || !res.IsError || res.Content[0].Text != want {
@@ -9472,7 +9479,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			const elsewhere = " in this project. It belongs to project desiign: ask again with projectId desiign"
 			sought("for a reader of both projects", map[string]string{
-				"problem_get hubrow-desiign": "Not found" + elsewhere, "problem_update hubrow-desiign": "Not found" + elsewhere,
+				"problem_get hubrow-desiign": "Not found" + elsewhere, "problem_history hubrow-desiign": "Not found" + elsewhere,
 				"task_get hubrow-desiign": "Not found" + elsewhere, "fplan_get hubrow-desiign": "Not found" + elsewhere,
 				"task_get " + code: "Not found" + elsewhere, "problem_get hubrow-elsewhere": "Not found", "problem_get hubrow-none": "Not found", "problem_get P-999999999": "Not found",
 			})

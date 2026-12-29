@@ -876,7 +876,13 @@ func init() {
 		return out, err
 	})
 	op("problem_history", problemHistoryOp)
-	op("problem_update", problemUpdateOp)
+	op("problem_update", func(q *Request, r *contract.ProblemUpdateRequest) (contract.ProblemUpdateReply, error) {
+		out, err := problemUpdateOp(q, r)
+		if err == nil {
+			out.Problem, err = hubProblem(q, out.Problem)
+		}
+		return out, err
+	})
 	op("problem_escalate", problemEscalateOp)
 	op("problem_talk", problemTalkOp)
 }
@@ -1042,6 +1048,18 @@ func withheldProblem(p contract.ProblemRow, closed func(any) bool) contract.Prob
 		Severity: p.Severity, Lifecycle: p.Lifecycle, State: p.State, Phase: p.Phase, Count: p.Count, Reopened: p.Reopened,
 		RecurrenceCount: p.RecurrenceCount, OpenedAt: p.OpenedAt, SeenAt: p.SeenAt, PhaseAt: p.PhaseAt, ClosedAt: p.ClosedAt,
 		SnoozedUntil: p.SnoozedUntil, Text: "This Problem names a project that is closed to outside agents. The details are on the site."}
+}
+
+// hubProblem: Fleet's own Problem in the answer to a change on the hub, withheld as problem_get withholds it.
+func hubProblem(q *Request, p contract.ProblemRow) (contract.ProblemRow, error) {
+	if !valueOr(p.FleetOwn) {
+		return p, nil
+	}
+	closed, err := namesClosedProject(q)
+	if err == nil && closed(p) {
+		p = withheldProblem(p, closed)
+	}
+	return p, err
 }
 
 func problemOwnerInfo(q *Request, id string, owners map[string]db.ProblemOwnerInfoRow) (db.ProblemOwnerInfoRow, bool) {

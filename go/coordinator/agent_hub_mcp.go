@@ -419,10 +419,10 @@ var hubRowReads = []string{"search", "thread_search", "thread_entries", "artifac
 
 const hubRowLimit, hubRowMaxLimit = 10, 50
 
-// hubReadsFleetOwn: a Problem without a project is Fleet's own. The hub reads it under project fleet, for a person with
-// full access (refreshRequestAccess). These reads only: the wider row scope holds for the whole operation.
-func hubReadsFleetOwn(name, project string) bool {
-	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history"}, name)
+// hubServesFleetOwn: a Problem without a project is Fleet's own. The hub reads and updates it under project fleet, for a
+// person with full access (refreshRequestAccess). These operations only: the wider row scope holds for the whole operation.
+func hubServesFleetOwn(name, project string) bool {
+	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history", "problem_update", "problem_recover"}, name)
 }
 
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
@@ -908,7 +908,7 @@ func (a *App) hubElsewhere(ctx context.Context, p *Person, tool string, args jso
 			return err
 		}
 		own := deref(problem.ProjectID) + deref(task.ProjectID)
-		if own == "" && problem.ID != "" && fullAccess(person) && hubReadsFleetOwn(tool, contract.ProductionBrowserProject) {
+		if own == "" && problem.ID != "" && fullAccess(person) && hubServesFleetOwn(tool, contract.ProductionBrowserProject) {
 			own = contract.ProductionBrowserProject
 		}
 		allowed, err := agentHubAllowedProjects(q, p)
@@ -1378,7 +1378,7 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 		person:      scopedPerson(auth.person, pid),
 		hubProject:  pid,
 		hubRows:     rows,
-		hubFleetOwn: hubReadsFleetOwn(name, pid),
+		hubFleetOwn: hubServesFleetOwn(name, pid),
 	}
 	res, err := a.runOp(q, name, jsonBytes(args), nil)
 	if err == nil && rows && limit > 1 && len(jsonBytes(res)) > agentHubMaxReplyBytes { // a cut page would lose its cursor
