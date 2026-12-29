@@ -254,6 +254,51 @@ func (q *Queries) YoutrackBindingsForSelector(ctx context.Context, arg YoutrackB
 	return items, nil
 }
 
+const youtrackCardPlans = `-- name: YoutrackCardPlans :many
+SELECT t.id, t.code, (SELECT r.snapshot FROM fplan_revision r WHERE r.task_id = t.id ORDER BY r.revision DESC LIMIT 1)::jsonb AS snapshot
+FROM task t
+WHERE t.id IN (
+  SELECT p.task_id FROM fplan_tracker p WHERE p.binding_id = $1::text AND p.issue_id = $2::text
+  UNION ALL
+  SELECT l.task_id FROM youtrack_task l WHERE l.binding_id = $1::text AND l.issue_id = $2::text
+  UNION ALL
+  SELECT f.task_id FROM youtrack_follow_up f WHERE f.binding_id = $1::text AND f.issue_id = $2::text
+) AND t.state <> 'cancelled' AND t.tombstoned_at IS NULL AND EXISTS (SELECT 1 FROM fplan_revision r WHERE r.task_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+type YoutrackCardPlansParams struct {
+	BindingID string
+	IssueID   string
+}
+
+type YoutrackCardPlansRow struct {
+	ID       string
+	Code     *string
+	Snapshot []byte
+}
+
+// The current agreed plans behind an issue: its summary is there, or its anchor task is linked. A cancelled anchor ends its plan.
+func (q *Queries) YoutrackCardPlans(ctx context.Context, arg YoutrackCardPlansParams) ([]YoutrackCardPlansRow, error) {
+	rows, err := q.db.Query(ctx, youtrackCardPlans, arg.BindingID, arg.IssueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []YoutrackCardPlansRow
+	for rows.Next() {
+		var i YoutrackCardPlansRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.Snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const youtrackClearTriggerError = `-- name: YoutrackClearTriggerError :exec
 UPDATE trigger SET last_error = NULL WHERE id = $1 AND last_error IS NOT NULL
 `

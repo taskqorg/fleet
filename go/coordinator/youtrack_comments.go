@@ -250,7 +250,7 @@ func (p youtrackPosted) valid() bool {
 type youtrackCommentResult struct {
 	Post              youtrackPosted
 	ResolutionVersion *int64
-	LeftOpen          bool // another task of the card is unfinished: the notice is done and the card stays open
+	LeftOpen          bool // youtrackHolders names a reason: the notice is done and the card stays open
 	Err               error
 }
 
@@ -416,7 +416,7 @@ func youtrackCommentText(w db.YoutrackCommentWork, task string, holders []string
 	case "accepted":
 		title = "The Fleet task was accepted."
 		if len(holders) > 0 {
-			title += " This issue stays open for now: " + strings.Join(holders, ", ") + " is not finished."
+			title += " This issue stays open for now: " + strings.Join(holders, "; ") + "."
 		}
 	case "gap":
 		title = "The Fleet task ended with a gap. Fleet leaves this issue open for now and closes it when a later linked task is accepted without a gap. Not confirmed: " + youtrackGapText(deref(w.Detail))
@@ -525,16 +525,46 @@ func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id
 	return youtrackCommentResult{Post: post, ResolutionVersion: &issue.Updated}
 }
 
-// youtrackHolders: the other tasks that keep the issue open, by code. Its last clean acceptance closes it.
+// youtrackHolders: what keeps the issue open, in words: its other unfinished tasks, and each agreed plan behind it whose
+// goal is not confirmed, with the outcomes still to verify.
 func youtrackHolders(q *Request, b db.YoutrackBinding, issue, taskID string) ([]string, error) {
 	tasks, err := q.db().YoutrackUnfinishedTasks(q.ctx(), db.YoutrackUnfinishedTasksParams{BindingID: b.ID, IssueID: &issue})
-	var out []string
+	if err != nil {
+		return nil, err
+	}
+	var open, out []string
 	for _, t := range tasks {
 		if t.ID != taskID {
-			out = append(out, firstString(deref(t.Code), t.ID))
+			open = append(open, firstString(deref(t.Code), t.ID))
 		}
 	}
-	return out, err
+	if len(open) > 0 {
+		out = append(out, strings.Join(open, ", ")+" is not finished")
+	}
+	plans, err := q.db().YoutrackCardPlans(q.ctx(), db.YoutrackCardPlansParams{BindingID: b.ID, IssueID: issue})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range plans {
+		var plan fplanSnapshot
+		if err := json.Unmarshal(p.Snapshot, &plan); err != nil {
+			return nil, err
+		}
+		if err := fplanProjectStatus(q, &plan); err != nil {
+			return nil, err
+		}
+		if plan.Confirmed {
+			continue
+		}
+		var left []string
+		for _, item := range plan.Items {
+			if item.Status != "confirmed" && item.Status != "replaced" {
+				left = append(left, item.Id)
+			}
+		}
+		out = append(out, "the agreed plan of "+firstString(deref(p.Code), p.ID)+" is not confirmed: "+strings.Join(append(left, "goal"), ", "))
+	}
+	return out, nil
 }
 
 func youtrackDefiniteRefusal(line contract.CallLine) bool {
