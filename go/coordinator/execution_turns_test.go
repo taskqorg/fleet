@@ -3552,6 +3552,47 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s reads the holder %q of %s through the hub, want %q: %s", c.reader.Email, c.text, c.holder, c.want, jsonBytes(out.result))
 			}
 		}
+		// The stall of a run that its host did not take quotes the run's wait, which can name an account of others. The
+		// record keeps it; a reader with a project scope gets the short text. The transaction is taken back.
+		takenBack := errors.New("the invented stall is taken back")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, run := newID(), newID()
+			for _, sql := range []string{
+				"INSERT INTO task(id,project_id,title,state) VALUES ($1,'" + project + "','Invented '||$2::text,'in_progress')",
+				"INSERT INTO execution(id,kind,state,observation,task_id,project_id,host_id,data) VALUES ($2,'agent_run','preparing','confirmed',$1,'" + project + "','invented-host',jsonb_build_object('waitDetail','" + (&handoutAccountLock{"invented-account"}).Error() + "'))",
+				"INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload) VALUES ($1,$2,'invented-host','start','pending',false,'{}')",
+			} {
+				if _, err := q.tx.Exec(q.ctx(), sql, task, run); err != nil {
+					return err
+				}
+			}
+			if err := recordTaskStallSignal(q, task, time.Now().Add(2*executionHandoffLimit), false); err != nil {
+				return err
+			}
+			for _, reader := range []*Person{nil, limitedPerson} {
+				q.person = reader
+				got, err := problemGetOp(q, &contract.ProblemGetRequest{Cause: ptr(taskRecoveryCause(task, "stalled"))})
+				if err != nil {
+					return err
+				}
+				if reply := string(jsonBytes(got)); strings.Contains(reply, "invented-account") == (reader != nil) || strings.Contains(reply, "Waiting for the account row lock.") != (reader != nil) {
+					t.Errorf("problem_get of a hand-out stall for a scoped reader (%t): %s", reader != nil, reply)
+				}
+				home, err := homeProblemsList(q, db.HomeProblemsSummaryParams{})
+				if err != nil {
+					return err
+				}
+				if i := slices.IndexFunc(home, func(p db.Problem) bool { return p.ID == got.Problem.Id }); i < 0 || strings.Contains(home[i].Text, "invented-account") == (reader != nil) {
+					t.Errorf("the home view of the stall for a scoped reader (%t): %+v", reader != nil, home)
+				}
+				if status, err := executionStatus(q, &contract.ExecutionStatusRequest{ExecutionId: run}); err != nil || strings.Contains(string(jsonBytes(status)), "invented-account") == (reader != nil) {
+					t.Errorf("execution_status of the same run for a scoped reader (%t): %s, %v", reader != nil, jsonBytes(status), err)
+				}
+			}
+			return takenBack
+		}); !errors.Is(err, takenBack) {
+			t.Fatal(err)
+		}
 		delete(people, limited) // later cases count the people of the project
 		e.app.publishPeople(people)
 		lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", limited)
