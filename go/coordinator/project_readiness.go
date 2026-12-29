@@ -47,6 +47,20 @@ type readinessInputs struct {
 	refused  map[db.AccountHostHarnessRefusedRow]bool // harnesses a live host refuses
 	owner    *Person
 	stored   map[string]*readinessStored // by project, when read for all at once; else projectReadinessOf reads its own
+	profiles map[string]rawObject        // by id, nil for an invalid one; see profile
+}
+
+// profile reads and validates an agent profile once: most projects name the same ones.
+func (in *readinessInputs) profile(q *Request, id string) rawObject {
+	p, read := in.profiles[id]
+	if !read {
+		p, _ = readTrustedProfile(q, id) // nil with an error
+		if in.profiles == nil {
+			in.profiles = map[string]rawObject{}
+		}
+		in.profiles[id] = p
+	}
+	return p
 }
 
 // readinessStored: what is stored about one project.
@@ -377,14 +391,14 @@ func readinessHostJobs(in *readinessInputs, stored *readinessStored, settings ra
 }
 
 // readinessRoles: the harnesses the project's roles need, each with its roles.
-func readinessRoles(q *Request, settings rawObject) map[string][]string {
+func readinessRoles(q *Request, in *readinessInputs, settings rawObject) map[string][]string {
 	out := map[string][]string{}
 	for role, id := range presetSettingsOf(settings).Roles {
 		if id == "" {
 			continue
 		}
 		harness := "codex"
-		if profile, err := readTrustedProfile(q, id); err == nil {
+		if profile := in.profile(q, id); profile != nil {
 			harness = firstString(agentView[agentProfile](profile).Harness, harness)
 		}
 		out[harness] = append(out[harness], role)
@@ -870,7 +884,7 @@ func readinessServices(q *Request, in *readinessInputs, pid string, settings raw
 		profiles = append(profiles, cfg.Execution.Profiles...)
 	}
 	for _, id := range profiles {
-		if profile, err := readTrustedProfile(q, id); err == nil {
+		if profile := in.profile(q, id); profile != nil {
 			for _, name := range agentView[struct {
 				Connections []string `json:"connections"`
 			}](profile).Connections {
@@ -992,7 +1006,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	report := readinessReport{causes: map[string]string{}, ownerMissing: map[string][]string{}}
 	cfg := agentView[runSettings](settings)
 	prep := agentView[preparationSettings](settings)
-	roles := readinessRoles(q, settings)
+	roles := readinessRoles(q, in, settings)
 	items := []readinessItem{}
 	saved := in.stored[pid]
 	if saved == nil {
