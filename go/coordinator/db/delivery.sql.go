@@ -1162,6 +1162,67 @@ func (q *Queries) LiveDeliveryHistoryCoverage(ctx context.Context, projectID str
 	return i, err
 }
 
+const liveDeliveryPrPayloads = `-- name: LiveDeliveryPrPayloads :many
+SELECT payload FROM delivery_pr
+WHERE project_id = $1 AND greatest(payload->>'merged', payload->>'released',
+  payload->'installed'->>'coordinator', payload->>'uiOnSite') >= $2::text
+ORDER BY id
+`
+
+type LiveDeliveryPrPayloadsParams struct {
+	ProjectID string
+	Since     string
+}
+
+func (q *Queries) LiveDeliveryPrPayloads(ctx context.Context, arg LiveDeliveryPrPayloadsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, liveDeliveryPrPayloads, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		items = append(items, payload)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const liveDeliveryRunPayloads = `-- name: LiveDeliveryRunPayloads :many
+SELECT payload FROM delivery_run WHERE project_id = $1 AND payload->>'completed' >= $2::text ORDER BY id
+`
+
+type LiveDeliveryRunPayloadsParams struct {
+	ProjectID string
+	Since     string
+}
+
+func (q *Queries) LiveDeliveryRunPayloads(ctx context.Context, arg LiveDeliveryRunPayloadsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, liveDeliveryRunPayloads, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		items = append(items, payload)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const liveDeliveryTaskLinks = `-- name: LiveDeliveryTaskLinks :many
 WITH publications AS MATERIALIZED (
  SELECT a.publishing_number, a.project_id,
