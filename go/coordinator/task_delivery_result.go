@@ -2711,8 +2711,16 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 		return recoveryBlocked, time.Time{}, nil
 	}
-	if e != nil && e.terminal() && e.Report != nil && e.Report.Outcome == "failed" &&
-		slices.ContainsFunc(attempts, func(a db.TaskDeliveryVerification) bool { return a.ExecutionID == e.ID }) {
+	failedCheck := false
+	if e != nil && e.terminal() && e.Report != nil && e.Report.Outcome == "failed" {
+		failedCheck = slices.ContainsFunc(attempts, func(a db.TaskDeliveryVerification) bool { return a.ExecutionID == e.ID })
+		if !failedCheck && e.Report.LiveCheckGap == nil {
+			if failedCheck, err = observedDelivery(q, e, pr); err != nil {
+				return "", time.Time{}, err
+			}
+		}
+	}
+	if failedCheck {
 		run, err := returnFailedDeliveryCheck(q, t, e, pr, requirement, key)
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {

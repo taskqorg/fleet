@@ -98,6 +98,19 @@ func returnFailedDeliveryCheck(q *Request, t db.Task, e *agentExecution, pr deli
 		func(next *agentSession) { next.Access, next.Branch = s.Access, s.Branch })
 }
 
+// observedDelivery: a scheduled observation of this installed change started the run.
+func observedDelivery(q *Request, e *agentExecution, pr deliveryMergedPR) (bool, error) {
+	landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if err != nil || e.LaunchTriggerID == "" || e.CreatedAt <= landed.UnixMilli() {
+		return false, nil
+	}
+	schedule, err := q.db().TriggerGet(q.ctx(), e.LaunchTriggerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && observationMatchesInstalledChange(schedule, pr), err
+}
+
 // responsibleSession: the conversation that published the delivered change, nil when no run of the task did.
 func responsibleSession(q *Request, t db.Task, pr deliveryMergedPR) (*agentSession, error) {
 	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
