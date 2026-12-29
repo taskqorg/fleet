@@ -151,7 +151,7 @@ A task whose text names an absolute path that exists on one platform only is pla
 
 Linux memory readings respect cgroup v2 limits. Total memory is capped by the smallest visible limit. Free memory is capped by the smallest remaining headroom in the cgroup hierarchy.
 
-New placement keeps the greater of 10% of total memory and 3 GiB free after reservations. Admission also refuses a fresh reading with one-minute load above 1.25 times the CPU count, memory PSI `some avg10` at or above 5%, or simultaneous swap-in and swap-out at the active swap-thrash threshold. A new sample reevaluates the refusal. Missing pressure fields are unknown. Swap occupancy is diagnostic.
+New placement keeps the greater of 10% of total memory and 3 GiB free after reservations. Admission also refuses a fresh reading with one-minute load above 1.25 times the CPU count or memory PSI `some avg10` at or above 5%. A new sample reevaluates the refusal. Missing pressure fields are unknown. Swap occupancy and swap paging are diagnostic: a host can page while no work waits for memory, and PSI measures that wait.
 
 A memory reservation refusal says the host cannot admit a new start and gives the reservation calculation. A refusal due to observed pressure names the observed signal. Running work follows its own stop instructions and resource guards.
 

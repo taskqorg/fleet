@@ -147,9 +147,6 @@ func (load *hostLoadObservation) activePressure(now int64) string {
 	if v := load.MemorySomeAvg10; v != nil && *v >= defaultHostHealth.MemoryPSI && *v <= 100 {
 		return fmt.Sprintf("memory PSI some avg10 %.2f%%", *v)
 	}
-	if swapThrashing(load.SwapInPages, load.SwapOutPages) {
-		return fmt.Sprintf("active swap paging (%d pages in, %d out)", *load.SwapInPages, *load.SwapOutPages)
-	}
 	return ""
 }
 

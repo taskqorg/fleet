@@ -153,6 +153,12 @@ func TestPlacement(t *testing.T) {
 	load := func(free, disk float64) *contract.HostLoad {
 		return &contract.HostLoad{MemFree: &free, MemTotal: ptr(30 * gb), DiskFree: &disk, DiskTotal: ptr(1000 * gb)}
 	}
+	// pds18-native on 26 December 2026 (UTC) while its memory ran out, and on 29 December with paging and no pressure.
+	paging := func(free, load1, psi float64, in, out int64) *contract.HostLoad {
+		l := load(free, 500*gb)
+		l.Cpus, l.Load1, l.MemorySomeAvg10, l.SwapInPages, l.SwapOutPages = ptr(int64(24)), &load1, &psi, &in, &out
+		return l
+	}
 	for _, c := range []struct {
 		name   string
 		load   *contract.HostLoad
@@ -166,6 +172,10 @@ func TestPlacement(t *testing.T) {
 		{"old reading with room", load(15*gb, 0), hostLoadStaleMs, 1, false},
 		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, true},
 		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, true},
+		{"paging without pressure", paging(9.31*gb, 17.54, 0.07, 16504, 52532), 0, 1, false},
+		{"the load of 06:21", paging(6.7*gb, 31.55, 0.21, 166772, 178908), 0, 1, true},
+		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, true},
+		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, true},
 	} {
 		check("host with "+c.name+" waits", (&placementMemory{}).wait("h", hostLoadFromContract(c.load, now-c.age), now, c.active, 24, true) != "", c.waits)
 	}
