@@ -475,16 +475,18 @@ func hostArtifactList(q *Request, b *contract.HostArtifactListRequest) (any, err
 	}
 	if ref := deref(bf.TaskId); ref != "" {
 		id := ref
-		if taskCodeRef.MatchString(ref) {
-			if id, err = taskIDByCode(q, ref); err != nil {
-				return nil, err
+		if err := a.store.Read(ctx, q, func(q *Request) (err error) { // a long route holds no transaction of its own
+			if taskCodeRef.MatchString(ref) {
+				if id, err = taskIDByCode(q, ref); err != nil {
+					return err
+				}
 			}
-		}
-		t, err := taskLoad(q, id)
-		if errors.Is(err, errNotFound) || err == nil && deref(t.ProjectID) != deref(e.ProjectID) {
-			return nil, outside("task", ref)
-		}
-		if err != nil {
+			t, err := taskLoad(q, id)
+			if errors.Is(err, errNotFound) || err == nil && deref(t.ProjectID) != deref(e.ProjectID) {
+				return outside("task", ref)
+			}
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		bf.TaskId = &id

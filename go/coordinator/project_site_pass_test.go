@@ -190,7 +190,7 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id=$1", task.ID).Scan(&taskCode); err != nil {
 		t.Fatal(err)
 	}
-	for ref, want := range map[string]int{taskCode: http.StatusOK, foreign: http.StatusBadRequest} {
+	for ref, want := range map[string]int{taskCode: http.StatusOK, task.ID: http.StatusOK, foreign: http.StatusBadRequest} {
 		code, reply := e.callJSON(t, "POST", contract.RouteArtifactsList.Path, contract.HostArtifactListRequest{ExecutionId: run, HostId: host,
 			Filter: &contract.HostArtifactListFilter{TaskId: &ref}}, headers)
 		if code != want || want == http.StatusOK && !strings.Contains(string(jsonBytes(reply)), listed) {
