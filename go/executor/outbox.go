@@ -86,6 +86,7 @@ type answer struct {
 	text        string // edge detail, reject body or retry error
 	timeout     bool   // the request ran out of time
 	unreachable bool   // no connection to the coordinator could be made (dial refused or timed out)
+	cancelled   bool   // this executor ended the request itself
 }
 
 type class int
@@ -137,7 +138,8 @@ func outcome(err error) answer {
 	var ne net.Error
 	var op *net.OpError
 	var te transportError
-	a := answer{kind: answerReject, text: err.Error(), timeout: errors.As(err, &ne) && ne.Timeout(), unreachable: errors.As(err, &op) && op.Op == "dial"}
+	a := answer{kind: answerReject, text: err.Error(), timeout: errors.As(err, &ne) && ne.Timeout(), unreachable: errors.As(err, &op) && op.Op == "dial",
+		cancelled: errors.Is(err, context.Canceled)}
 	if errors.As(err, &te) || errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ENOTCONN) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) ||

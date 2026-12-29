@@ -736,7 +736,7 @@ func git(ctx context.Context, dir string, stdin io.Reader, secret string, args .
 	}
 	select {
 	case <-ctx.Done():
-		proc.Kill()
+		proc.End(ctx.Err())
 	case <-proc.Done():
 	}
 	if err = proc.Wait(); err != nil {

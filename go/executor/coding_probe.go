@@ -37,7 +37,7 @@ func boundedRunContext(ctx context.Context, c *exec.Cmd, wait time.Duration) err
 	select {
 	case <-p.Done():
 	case <-ctx.Done():
-		p.Kill()
+		p.End(ctx.Err())
 	}
 	err = p.Wait()
 	if ctx.Err() != nil {

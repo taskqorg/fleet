@@ -640,11 +640,13 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 	}
 	protocol := newACPSession(work, "", profile, nil)
 	protocol.useDefaultModel = true
-	if err := antigravityProbeTurn(ctx, cmd, protocol, func(ctx context.Context, write func() error) error {
+	return antigravityProbeTurn(ctx, cmd, protocol, func(ctx context.Context, write func() error) error {
 		return sendPrompt(ctx, protocol.defaultModel, write)
-	}); err != nil {
-		return err
-	}
+	}, func() error { return antigravityProbeProof(work, base) })
+}
+
+// antigravityProbeProof reads the probe commit once the turn completed.
+func antigravityProbeProof(work, base string) error {
 	history, err := antigravityProbeGit(work, "rev-list", "--first-parent", "--max-count=2", "refs/heads/"+antigravityProbeBranch)
 	if err != nil {
 		return antigravityProbeUnavailable("could not read the scratch branch after the probe")
@@ -763,7 +765,10 @@ func antigravityProbeModeDetail(result jsonValue, primaryID string) string {
 		optionsHaveAuto(jArr(modes, "availableModes"), "id"), antigravityProbeJSONType(modes, "availableModes"))
 }
 
-func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSession, sendPrompt func(context.Context, func() error) error) error {
+// antigravityProofError is what the proof said after a completed turn.
+type antigravityProofError struct{ error }
+
+func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSession, sendPrompt func(context.Context, func() error) error, proof func() error) error {
 	var stage atomic.Int32 // The RPC reader can outlive the wait when the deadline expires.
 	diagnostic := func(stage int32, class string) antigravityProbeUnavailable {
 		return antigravityProbeUnavailable("ACP sandbox probe " + antigravityProbeStage(stage) + ": " + class)
@@ -807,9 +812,18 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		if done && event["type"] != "turn.completed" {
 			return nil, false, diagnostic(currentStage, "turn-not-completed")
 		}
+		if done {
+			if err := proof(); err != nil { // before the CLI is ended, so that its span is an error without a proof
+				return nil, false, antigravityProofError{err}
+			}
+		}
 		stage.Store(int32(session.stage))
 		return next, done, nil
 	}, sendPrompt)
+	var unproven antigravityProofError
+	if errors.As(err, &unproven) {
+		return unproven.error
+	}
 	switch err.(type) {
 	case nil, antigravityProbeUnavailable, antigravityProbeDenial, antigravityQuotaError:
 		return err
