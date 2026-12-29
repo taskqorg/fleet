@@ -3893,7 +3893,7 @@ func TestSQLRules(t *testing.T) {
 			for _, op := range []string{"problem_get", "problem_history", "problem_update"} {
 				_, unknown := call(op, "hub-none")
 				got, err := call(op, "hub-own")
-				if c.sees && (err != nil || op == "problem_get" && !strings.Contains(got, `"fleetOwn":true`) || op == "problem_update" && !strings.Contains(got, `"by":"`+name+`"`)) ||
+				if c.sees && (err != nil || op == "problem_get" && !strings.Contains(got, `"fleetOwn":true`) || op == "problem_update" && !strings.Contains(got, `"by":"Later`+strings.TrimPrefix(name, "Session")+`"`)) ||
 					!c.sees && (err == nil || unknown == nil || err.Error() != unknown.Error()) {
 					t.Errorf("%s of Fleet's own Problem by %s under %s: %v (unknown: %v) %s", op, c.reader.Email, c.project, err, unknown, got)
 				}
