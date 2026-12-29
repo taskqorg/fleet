@@ -4397,23 +4397,16 @@ func TestSQLRules(t *testing.T) {
 					return err
 				})
 			}
-			shown := func(want string) { // the open wake is the ended task's next action
+			shown := func(want string) { // the open wake is the ended task's next action, in task_get's read-only transaction
 				t.Helper()
-				write(func(q *Request) error {
-					row, err := taskLoad(q, task)
-					if err != nil {
-						return err
-					}
-					next, err := taskNextAction(q, row, contract.TaskDetail{})
-					var got string
-					if next != nil {
-						got = string(next.Kind) + ": " + deref(next.Error)
-					}
-					if got != want {
-						t.Errorf("%s: next action %q, want %q", trigger, got, want)
-					}
-					return err
-				})
+				code, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders())
+				var got string
+				if next, _ := reply["nextAction"].(map[string]any); next != nil {
+					got = fmt.Sprintf("%v: %v", next["kind"], next["error"])
+				}
+				if code != 200 || got != want {
+					t.Errorf("%s: task_get %d %v, next action %q, want %q", trigger, code, reply["error"], got, want)
+				}
 			}
 			receipt("publish_draft", run)
 			receipt("request_merge", run)
