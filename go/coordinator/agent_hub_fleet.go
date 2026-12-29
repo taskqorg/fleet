@@ -142,10 +142,6 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if name == "task_create" {
 			description += " Use task_release to start work."
 		}
-		if name == "task_update" { // confirms Stop on live runs, which no outside agent may stop (agentMayStop)
-			delete(props, "expectedPausedRuns")
-			description = strings.Replace(description, " To confirm Stop on a paused task, cancel with expectedPausedRuns from task_get.", "", 1)
-		}
 		if name == hubPipelineRun {
 			delete(props, "wait")
 			delete(props, "notify")

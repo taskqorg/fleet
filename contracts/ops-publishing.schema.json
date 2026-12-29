@@ -84,7 +84,7 @@
       "errors": [400, 403, 404, 409, 502],
       "auth": "person",
       "agent": "tool",
-      "description": "Close an unmerged GitHub pull request or GitLab merge request. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Closed to agents."
+      "description": "Close an unmerged GitHub pull request or GitLab merge request. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. The branch stays."
     },
     "publishing_release_start": {
       "read": false,

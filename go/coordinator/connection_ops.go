@@ -124,6 +124,9 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 		}
 	}
 	if provider == contract.ProjectHTTPProvider {
+		if err := agentMayCall(q, "connections_set_http"); err != nil { // it says where the key goes
+			return nil, err
+		}
 		if !fullAccess(q.person) {
 			return nil, fail(403, "Configuring the HTTP destination requires Fleet administration access")
 		}
