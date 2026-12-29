@@ -1285,15 +1285,12 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 }
 
 // listedReadiness: visibleReadiness as the last readiness pass judged it, for a caller who sees every row; anyone else may
-// learn only what his own rows say. It judges now while a project has no stored answer, and when the pass is late: each
-// pass renews seen_at of its open Problems.
+// learn only what his own rows say. It judges now while a project has no stored answer, and when no pass has committed for
+// five minutes or since the start.
 func listedReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
-	if sc := requestDatabaseScope(q); !fullAccess(q.person) || sc != nil && sc.ProjectIDs != "*" {
+	if sc := requestDatabaseScope(q); !fullAccess(q.person) || sc != nil && sc.ProjectIDs != "*" ||
+		nowMs()-q.app.readinessPassAt.Load() >= 5*60*1000 {
 		return visibleReadiness(q)
-	}
-	open, err := q.db().ProblemsOpenOfSource(q.ctx(), readinessProblemSource)
-	if err != nil {
-		return nil, err
 	}
 	keys, err := projectIDs(q)
 	if err != nil {
@@ -1317,7 +1314,7 @@ func listedReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 				State: contract.ProjectSetupState(s.State), Since: ptr(s.Since), Missing: s.Missing})
 		}
 	}
-	if len(out) < len(keys) || !slices.ContainsFunc(open, func(p db.ProblemsOpenOfSourceRow) bool { return nowMs()-p.SeenAt.UnixMilli() < 5*60*1000 }) {
+	if len(out) < len(keys) {
 		return visibleReadiness(q)
 	}
 	return out, nil

@@ -794,17 +794,19 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		for _, c := range []struct {
 			name, change string
 			person       *Person
+			passAge      time.Duration
 			stored       bool
 		}{
-			{"the same words", `SELECT 1`, nil, false},
-			{"a project without a stored answer", `UPDATE system_setting SET value=value #- ARRAY['','missing'] WHERE key='project_readiness_since:` + bare + `'`, nil, false},
-			{"another stored answer", `UPDATE system_setting SET value=jsonb_set(value, ARRAY['','missing'], '[]') WHERE key LIKE 'project_readiness_since:%'`, nil, true},
-			{"a member of one project", `SELECT 1`, member, false},
-			{"a pass that stopped", `UPDATE problem SET seen_at=now()-interval '6 minutes' WHERE source='readiness'`, nil, false},
+			{"the same words", `SELECT 1`, nil, 0, false},
+			{"a project without a stored answer", `UPDATE system_setting SET value=value #- ARRAY['','missing'] WHERE key='project_readiness_since:` + bare + `'`, nil, 0, false},
+			{"another stored answer", `UPDATE system_setting SET value=jsonb_set(value, ARRAY['','missing'], '[]') WHERE key LIKE 'project_readiness_since:%'`, nil, 0, true},
+			{"a member of one project", `SELECT 1`, member, 0, false},
+			{"a pass that stopped", `SELECT 1`, nil, 6 * time.Minute, false},
 		} {
 			if _, err := q.tx.Exec(q.ctx(), c.change); err != nil {
 				t.Fatal(err)
 			}
+			q.app.readinessPassAt.Store(nowMs() - c.passAge.Milliseconds())
 			var words [2]string // judged now, listed
 			for n, read := range []func(*Request) ([]contract.ProjectReadinessSummary, error){visibleReadiness, listedReadiness} {
 				sub := *q

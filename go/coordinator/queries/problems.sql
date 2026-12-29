@@ -207,7 +207,7 @@ SELECT id, cause, misses, target_kind, target_id, defect_class, seen_at FROM pro
 ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data, seen_at FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening, data FROM problem WHERE state = 'open' AND source = @source::text ORDER BY id;
 
 -- name: ProblemsSlow :many
 -- The open slowness cards. What the database does names other projects' work, so a card of a project is left out.
