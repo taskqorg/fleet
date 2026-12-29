@@ -33,9 +33,11 @@ type CatalogueMethod struct {
 	ConfigRef        *string                    `json:"configRef,omitempty"`
 	Description      *string                    `json:"description,omitempty"`
 	Id               string                     `json:"id"`
+	Marks            []MethodMark               `json:"marks,omitempty"`
 	Name             string                     `json:"name"`
 	Overrides        map[string]json.RawMessage `json:"overrides,omitempty"`
 	Pipeline         string                     `json:"pipeline"`
+	ReplacedBy       *string                    `json:"replacedBy,omitempty"`
 	Scope            string                     `json:"scope"`
 	SourceExperiment *string                    `json:"sourceExperiment,omitempty"`
 	Status           *CatalogueMethodStatus     `json:"status,omitempty"`
@@ -43,6 +45,11 @@ type CatalogueMethod struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *CatalogueMethod) Validate() error {
+	for i := range v.Marks {
+		if err := Check(&v.Marks[i], "marks"); err != nil {
+			return err
+		}
+	}
 	if v.Status != nil {
 		if err := Check(v.Status, "status"); err != nil {
 			return err
@@ -80,10 +87,12 @@ type CatalogueMethodView struct {
 	Description      *string                    `json:"description,omitempty"`
 	Evidence         *MethodEvidence            `json:"evidence,omitempty"`
 	Id               string                     `json:"id"`
+	Marks            []MethodMark               `json:"marks,omitempty"`
 	Name             string                     `json:"name"`
 	Overrides        map[string]json.RawMessage `json:"overrides,omitempty"`
 	Pipeline         string                     `json:"pipeline"`
 	RecommendedFor   []string                   `json:"recommendedFor"`
+	ReplacedBy       *string                    `json:"replacedBy,omitempty"`
 	Revision         *int64                     `json:"revision,omitempty"`
 	Scope            string                     `json:"scope"`
 	SourceExperiment *string                    `json:"sourceExperiment,omitempty"`
@@ -97,6 +106,11 @@ func (v *CatalogueMethodView) Validate() error {
 	}
 	if v.Evidence != nil {
 		if err := Check(v.Evidence, "evidence"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Marks {
+		if err := Check(&v.Marks[i], "marks"); err != nil {
 			return err
 		}
 	}
@@ -592,6 +606,17 @@ func (v *MethodAssessment) Validate() error {
 	return nil
 }
 
+// MethodChoice: The method a run would take or took.
+type MethodChoice struct {
+	MethodId string `json:"methodId"`
+	Reason   string `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MethodChoice) Validate() error {
+	return nil
+}
+
 // MethodEvidence: A method's figures in the comparison of its capability (catalogue with capability). Every figure is over the same trials: succeeded, scored by the comparison's evaluator, on the tasks all compared methods have a score for under one evaluator version. A null figure is unknown, never zero.
 type MethodEvidence struct {
 	Cost              *SpendMoney `json:"cost,omitempty"`
@@ -620,6 +645,27 @@ func (v *MethodEvidence) Validate() error {
 		return Missing("revisions")
 	}
 	return nil
+}
+
+type MethodMark string
+
+const (
+	MethodMarkCheap     MethodMark = "cheap"
+	MethodMarkFast      MethodMark = "fast"
+	MethodMarkRealistic MethodMark = "realistic"
+)
+
+// MethodMarkValues lists every MethodMark in schema order.
+var MethodMarkValues = []MethodMark{MethodMarkCheap, MethodMarkFast, MethodMarkRealistic}
+
+// Valid: v is one of the schema's values.
+func (v MethodMark) Valid() bool {
+	for _, x := range MethodMarkValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // OpError: Body of every failed operation (writeError in go/coordinator/main.go).

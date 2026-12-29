@@ -1043,7 +1043,7 @@ func boundPipelineReply(run contract.PipelineRunReply) (contract.PipelineRunRepl
 		Id: run.Id, State: run.State, Observation: run.Observation, PlanVersion: run.PlanVersion,
 		PlanSummary: run.PlanSummary, ProjectId: run.ProjectId, PipelineId: run.PipelineId,
 		RequestId: run.RequestId, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
-		DurationMs: run.DurationMs, Truncated: ptr(true),
+		DurationMs: run.DurationMs, SelectedMethod: run.SelectedMethod, SelectionSource: run.SelectionSource, Truncated: ptr(true),
 	}
 	if run.CanonicalResult != nil {
 		summary.ResultArtifact = &run.CanonicalResult.Artifact
@@ -1060,7 +1060,7 @@ func boundPipelineReply(run contract.PipelineRunReply) (contract.PipelineRunRepl
 
 func init() {
 	op("pipeline_run", func(q *Request, r *contract.PipelineRunRequest) (contract.PipelineRunReply, error) {
-		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, r.Inputs, r.Notify, r.Wait == nil || *r.Wait))
+		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, string(valueOr(r.Mark)), r.Inputs, r.Notify, r.Wait == nil || *r.Wait))
 		if err != nil {
 			return contract.PipelineRunReply{}, err
 		}
@@ -1068,7 +1068,7 @@ func init() {
 		return run, err
 	})
 	op("direct_search", func(q *Request, r *contract.DirectSearchRequest) (contract.DirectSearchReply, error) {
-		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, nil, nil, true))
+		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, "", nil, nil, true))
 	})
 }
 

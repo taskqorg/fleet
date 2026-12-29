@@ -37,7 +37,7 @@
       "name": "Meshy 3D prop",
       "pipeline": "meshy-prop.json",
       "scope": "shared",
-      "status": "experimental"
+      "status": "recommended"
     },
     {
       "capability": "3d-character",
@@ -46,16 +46,42 @@
       "name": "Character multiview 3D",
       "pipeline": "character-multiview.json",
       "scope": "shared",
+      "status": "recommended"
+    },
+    {
+      "capability": "image-generation",
+      "description": "One image from a brief with Gemini 3.1 Flash Image, one API call; the size, alpha and colour profile are read back.",
+      "id": "image-quick",
+      "name": "Quick image",
+      "pipeline": "image-brief.json",
+      "scope": "shared",
+      "status": "recommended"
+    },
+    {
+      "capability": "image-generation",
+      "description": "One image from a brief with Gemini 3 Pro Image, one API call; for a title picture or text inside the picture.",
+      "id": "image-detailed",
+      "name": "Detailed image",
+      "overrides": {
+        "arguments": {
+          "gen": {
+            "model": "gemini-3-pro-image"
+          }
+        }
+      },
+      "pipeline": "image-brief.json",
+      "scope": "shared",
       "status": "experimental"
     },
     {
       "capability": "image-generation",
-      "description": "Generate an image to a visual brief and validate dimensions, alpha, and color profile.",
+      "description": "The earlier name of image-quick.",
       "id": "image-brief",
       "name": "Image brief generation",
       "pipeline": "image-brief.json",
+      "replacedBy": "image-quick",
       "scope": "shared",
-      "status": "experimental"
+      "status": "deprecated"
     },
     {
       "capability": "bot-avatar",
@@ -64,7 +90,7 @@
       "name": "Bot avatar",
       "pipeline": "avatar-make.json",
       "scope": "shared",
-      "status": "experimental"
+      "status": "recommended"
     },
     {
       "capability": "video-clip",
@@ -73,7 +99,7 @@
       "name": "Video clip",
       "pipeline": "video-make.json",
       "scope": "shared",
-      "status": "experimental"
+      "status": "recommended"
     },
     {
       "capability": "language-verification",
@@ -82,7 +108,7 @@
       "name": "Language verification (Jev)",
       "pipeline": "lang-check-jev.json",
       "scope": "shared",
-      "status": "experimental"
+      "status": "recommended"
     },
     {
       "capability": "document-recognition",
