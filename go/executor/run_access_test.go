@@ -879,9 +879,12 @@ func antigravitySeesGoHelper(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	noErr(t, err)
 	tool := filepath.Join(root, "fleet-executor")
-	noErr(t, os.WriteFile(tool, nil, 0o700))
+	noErr(t, os.WriteFile(tool, []byte("tool"), 0o700))
 	wrapper, lock, err := prepareWorkerGoTool(root, tool)
 	noErr(t, err)
+	if st, err := os.Lstat(wrapper); err != nil || !st.Mode().IsRegular() || st.Size() != 4 {
+		t.Fatalf("the helper must be a file of its own, a link leads out of the sandbox: %v %v", st, err)
+	}
 	for _, tc := range []struct {
 		name, harness, guarded string
 		readOnly, want         bool

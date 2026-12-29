@@ -78,7 +78,12 @@ func prepareWorkerGoTool(root, targetExe string) (wrapperPath, lockPath string, 
 	}
 	tmp := filepath.Join(toolDir, fmt.Sprintf(".%s-%d", goToolexecName, os.Getpid()))
 	_ = os.Remove(tmp)
-	if err := os.Symlink(targetExe, tmp); err != nil {
+	// A copy, not a link: Antigravity's sandbox shows this folder and hides the release folder a link would lead to.
+	program, err := os.ReadFile(targetExe)
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.WriteFile(tmp, program, 0o555); err != nil {
 		return "", "", err
 	}
 	if err := os.Rename(tmp, wrapperPath); err != nil {
@@ -285,7 +290,8 @@ func trustedGoToolBindPaths(wrapper, lock string) (string, string, bool) {
 
 // addAntigravityGoTool names the helper's folder to Antigravity, whose terminal sandbox shows of the data folder only
 // what `--add-dir` names: without the helper of GOFLAGS no go command builds. The folder holds the helper and its lock,
-// nothing else. `--add-dir` also asks for writing, so only a folder that the guard around the CLI binds read-only (an
+// nothing else. The capability probe names it too, so a CLI that refused the folder fails there and not in a task.
+// `--add-dir` also asks for writing, so only a folder that the guard around the CLI binds read-only (an
 // install path, bwrapGuardArgs) is named.
 func addAntigravityGoTool(cmd *exec.Cmd) {
 	flags, _ := envLookup(cmd.Env, "GOFLAGS")
