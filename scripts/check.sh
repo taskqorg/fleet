@@ -128,11 +128,11 @@ go_test_checks() {
 # number is the wave's column "Now"; a new copy raises it, a removed one lowers it there.
 signature_check() {
   local found now
-  found=$(git grep -nE "split\(.@|indexOf\(.@|startsWith\(.execution:|(By|[aA]ctor) === .[a-z]+:|[aA]ctor(\.startsWith\(| === .[a-z])|onBehalfOf \?\?|personName\(|(Cut|SplitN?|Index)\(([a-zA-Z.]*Email|[a-zA-Z]+), \"@\"|(acting for|agent of) (%s|\" \+)" -- \
+  found=$(git grep -nE "split\(.@|indexOf\(.@|startsWith\(.execution:|(By|[aA]ctor) === .[a-z]+:|[aA]ctor(\.startsWith\(| === .[a-z])|onBehalfOf \?\?|personName\(|(Cut|SplitN?|Index)\(([a-zA-Z]+|[a-zA-Z.(]*([eE]mail|[bB]y|[aA]ctor)\)*), \"@\"|(acting for|agent of) (%s|\" \+)" -- \
     app/src packages/ui/src 'go/coordinator/*.go' ':!*_test.go' ':!go/coordinator/signature.go' ':!go/coordinator/approvals.go' ':!app/src/views/keys.tsx' || true)
   now=$(awk -F ' [|] ' '/^[|] Signature/ { print $5 }' docs/waves.md)
   echo "$found"
-  [ "$(grep -c . <<< "$found")" = "$now" ] || { echo "check: the lines above are not the $now of docs/waves.md. Name who acted with go/coordinator/signature.go (docs/contracts/signature.md), or lower the number"; return 1; }
+  [ "$(grep -c . <<< "$found")" = "$now" ] || { echo "check: the lines above are not the $now of docs/waves.md. Name who acted with go/coordinator/signature.go (docs/contracts/signature.md); if a copy is gone, lower the number; if a line names no person who acted, exclude it in signature_check"; return 1; }
 }
 app_checks() {
   step signature_check
