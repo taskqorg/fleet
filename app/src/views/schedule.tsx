@@ -151,7 +151,24 @@ export function Schedule(props: { project?: string }) {
   })));
 
   const refresh = () => read.refresh();
-  return <div class="live schedule" data-ui="schedule" ref={root}>
+  const revealFocus = (e: FocusEvent) => {
+    const target = e.target;
+    if (!(target instanceof HTMLElement) || !target.closest('.schedule-chart')) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== target) return;
+      const scroll = pane();
+      const search = root.querySelector('.schedule-search');
+      if (!scroll || !search) return;
+      const viewport = scroll.getBoundingClientRect();
+      const top = Math.max(viewport.top, search.getBoundingClientRect().bottom);
+      const bottom = viewport.top + scroll.clientHeight;
+      const chart = target.closest('.schedule-overview-chart')?.getBoundingClientRect();
+      const area = chart && chart.height <= bottom - top ? chart : target.getBoundingClientRect();
+      if (area.top < top) scroll.scrollTop += area.top - top;
+      else if (area.bottom > bottom) scroll.scrollTop += area.bottom - bottom;
+    });
+  };
+  return <div class="live schedule" data-ui="schedule" ref={root} onFocusIn={revealFocus}>
     <div hidden={!!editor()}>
       <Show when={!editor() && (props.project === undefined || read.data?.canCreate)}>
         <ShellActions>
@@ -180,12 +197,12 @@ export function Schedule(props: { project?: string }) {
               remove: () => changeTerms(terms().filter(t => t !== editingTerm())),
             } : undefined} />
         </div>
-        <div class="schedule-bar">
-          <span role="status">{shown().length} {shown().length === 1 ? 'rule' : 'rules'}</span>
-          <Button kind="quiet" label={'Paused ' + all().filter(r => r.state === 'paused').length} pressed={paused()}
-            onClick={() => { setPaused(!paused()); resetSelection(); closeSearch(); }} />
-        </div>
       </header>
+      <div class="schedule-bar schedule-counts">
+        <span role="status">{shown().length} {shown().length === 1 ? 'rule' : 'rules'}</span>
+        <Button kind="quiet" label={'Paused ' + all().filter(r => r.state === 'paused').length} pressed={paused()}
+          onClick={() => { setPaused(!paused()); resetSelection(); closeSearch(); }} />
+      </div>
       <Show when={notice()}><p role="status">{notice()}</p></Show>
       <For each={visibleDrafts()}>{draft => <div class="schedule-saved">
         <Button label={draft.value.name} cls="schedule-draft" kind="quiet" onClick={e => launch(draft, undefined, (e.currentTarget as HTMLElement | null) ?? undefined)}>
@@ -383,7 +400,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
       <Show when={error()}><ErrorBanner text="Run history is unavailable." onRetry={isGit() ? external.reload : internal.reload} /></Show>
       <Show when={history()}>{h => <div class={['schedule-overview', { 'schedule-overview-pair': !!h().week }]}>
         <Show when={h().week}><Usage history={h()} /></Show>
-        <div>
+        <div class="schedule-overview-chart">
           <span><strong>{stateWord[r().state]}</strong><Show when={r().lastAt}> · Last wake {date(r().lastAt, true)}</Show></span>
           <Chart history={h()} day={day()} open={toHistory} />
         </div>

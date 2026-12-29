@@ -2589,7 +2589,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   }
   .schedule-filter .history-search { flex: 1 1 14rem; min-inline-size: 0; }
   .schedule-bar { justify-content: space-between; min-block-size: var(--size-chip); }
-  .schedule-search > .schedule-bar { min-block-size: 2rem; justify-content: start; color: var(--fg-muted); font-size: var(--font-size-sm); }
+  .schedule-counts { min-block-size: 2rem; justify-content: start; color: var(--fg-muted); font-size: var(--font-size-sm); }
   .schedule-columns {
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) minmax(0, .76fr) minmax(0, 1.48fr) minmax(0, 1.18fr) minmax(0, .7fr);
