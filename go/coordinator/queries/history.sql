@@ -24,7 +24,8 @@ WHERE b.id = ANY(@ids::text[]);
 
 -- name: HistoryChangedNames :many
 -- The names of the things that changed settings, access and hosts are about, by audit target (OR-38). Row security leaves out
--- what the caller may not see.
+-- what the caller may not see. A person group has none: sqlHistoryPage gives only the groups that person_groups gives, and
+-- a name is read only for an entry on the page.
 SELECT ('bot:' || b.id)::text AS target, r.name::text AS name
 FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision WHERE b.id = ANY(@ids::text[])
 UNION ALL SELECT 'trigger:' || id, name FROM trigger WHERE id = ANY(@ids::text[])

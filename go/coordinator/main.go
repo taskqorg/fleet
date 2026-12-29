@@ -582,6 +582,7 @@ type Request struct {
 	asker            string    // the actor whose act Fleet carries out here, when it is not the caller (asks)
 	hubFleet         *hubFleetCall
 	hubProject       string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	hubReader        *Person  // the person of an outside agent's read before that boundary narrows them (refreshRequestAccess)
 	hubRows          bool     // an outside agent's read of the project's rows only (refreshRequestAccess)
 	hubFleetOwn      bool     // an outside agent's read of Fleet's own Problems, for a person with full access only (refreshRequestAccess)
 	hubSpanProjects  []string // an outside agent's span reads: the projects the hub allows it (spanFilter)

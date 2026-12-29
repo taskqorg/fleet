@@ -168,7 +168,7 @@ func wordHistoryChange(q *Request, e *contract.HistoryEntry, name string) {
 			Title  string
 			Number int64
 		}](e.Detail["value"])
-		if thing = "A change in"; change.Number > 0 {
+		if thing, name = "A change in", id; change.Number > 0 {
 			thing, name = "", strings.TrimPrefix(change.Title, "Draft: ")
 			if name != "" {
 				name += " · "

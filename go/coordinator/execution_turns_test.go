@@ -8537,6 +8537,66 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='signed-bot'")
+			// Whoever person_groups gives a group reads its history too, and no other group's. The people list's own audit
+			// stays the owner's; on the History page it is for whoever reads the roster.
+			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('near','Invented near'),('shared','Invented shared'),('foreign','Invented foreign')")
+			lifecycleSQL(t, e, "INSERT INTO project_person_group(project_id,group_id) VALUES ($1,'near'),($1,'shared'),('desiign','shared'),('elsewhere','foreign')", project)
+			write(func(q *Request) error {
+				q.person = person
+				return errors.Join(auditPersonGroup(q, "near", "name", nil, "Invented near"), auditPersonGroup(q, "foreign", "name", nil, "Invented foreign"),
+					// All were given the project that every reader here sees, so row security alone would show these.
+					audit(q, "person-group:near", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "person-group:shared", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "person-group:foreign", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "people", "invented", nil, true, auditExtra{}))
+			})
+			for email, role := range map[string]string{"architect@invented.test": "architect", "operator@invented.test": "operator"} {
+				lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{`+role+`}')`, email)
+				lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, email, project)
+			}
+			groupsSeen := func(who, page string, sees []string) {
+				for _, id := range []string{"near", "shared", "foreign"} {
+					if want := slices.Contains(sees, "person-group:"+id); strings.Contains(page, "person-group:"+id) != want || strings.Contains(page, "Invented "+id) != want {
+						t.Errorf("%s reads the group %s in History, want %t: %s", who, id, want, page)
+					}
+				}
+			}
+			agents := &Person{Email: "site-agents", AccessCommonName: "invented.access", Roles: []string{"operator", "architect"}, Grants: []personGrant{{Kind: "*"}}}
+			for _, c := range []struct {
+				who    *Person
+				roster bool
+				sees   []string
+			}{
+				{person, true, []string{"person-group:near", "person-group:shared", "person-group:foreign", "people"}},
+				{agents, true, []string{"person-group:near", "person-group:shared", "person-group:foreign"}},
+				{&Person{Email: "architect@invented.test", Roles: []string{"architect"}, Grants: []personGrant{{"project", project}}}, false, []string{"person-group:near"}},
+				{&Person{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}, false, nil},
+			} {
+				for _, target := range []string{"person-group:near", "person-group:shared", "person-group:foreign", "people"} {
+					for _, body := range []doc{{"target": target}, {"limit": 100}} { // the target alone, and among all changes
+						reply, err := e.app.runOp(&Request{app: e.app, person: c.who}, "setting_changes", jsonBytes(body), nil)
+						if got := strings.Contains(string(jsonBytes(reply)), `"target":"`+target+`"`); err != nil || got != slices.Contains(c.sees, target) {
+							t.Errorf("%s reads the history of %s with %v: %t, %v", c.who.Email, target, body, got, err)
+						}
+					}
+				}
+				page, err := e.app.runOp(&Request{app: e.app, person: c.who}, "history_view", jsonBytes(doc{"kinds": []string{"access"}, "limit": 200}), nil)
+				if got := strings.Contains(string(jsonBytes(page)), `"subject":"people"`); err != nil || got != c.roster {
+					t.Errorf("%s reads the changes of the people list in History: %t, %v", c.who.Email, got, err)
+				}
+				groupsSeen(c.who.Email, string(jsonBytes(page)), c.sees)
+			}
+			// An outside session of the owner reads one project, and there the groups that person_groups gives that session: also
+			// one with a second project, not one with a project closed to outside agents.
+			page, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), auth, "history_view", jsonBytes(doc{"projectId": project, "kinds": []string{"access"}}))
+			if err != nil {
+				t.Error(err)
+			}
+			groupsSeen("an outside session", string(jsonBytes(page.result)), []string{"person-group:near", "person-group:shared"})
+			lifecycleSQL(t, e, "DELETE FROM project_person_group WHERE group_id IN ('near','shared','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id IN ('near','shared','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email LIKE '%@invented.test'")
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email LIKE '%@invented.test'")
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,review_task_id,works_for_bot_id,spend_bot_id) VALUES
 				('signed-1','agent_run','succeeded',$1,'codex',$2,'signed-task',NULL,'signed-bot',NULL),
@@ -8804,6 +8864,24 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// A review's verdict is one entry of its task, signed by the reviewer; the same verdict read again and an unreadable one add none.
+			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,delivered_at) SELECT id,'completed',now() FROM execution WHERE id IN ('signed-1','signed-2','signed-3')")
+			for _, x := range [][2]string{{"signed-1", "Fail. One place is missed"}, {"signed-2", "Pass"}, {"signed-2", "Pass"}, {"signed-3", "Unclear"}} {
+				write(func(q *Request) error {
+					_, err := recordReviewVerdict(q, &agentSession{ReviewTaskID: "signed-task"}, &agentExecution{ID: x[0], ProjectID: project}, "## Verdict\n\n"+x[1]+"\n")
+					return err
+				})
+			}
+			var reviews contract.HistoryViewReply
+			_, reviewed := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": "signed-task", "kinds": []string{"delivery"}, "excludeVerbs": []string{"merge admitted"}}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(reviewed), &reviews)
+			var verdicts []string
+			for _, x := range reviews.Entries {
+				verdicts = append(verdicts, strings.Join([]string{deref(x.Actor), string(x.Section), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
+			}
+			if want := []string{"Cl " + code + "/2" + whom + " | system | " + titled + " | review passed | ok | ", "Cx " + code + " for InvPM | system | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
+				t.Errorf("the review verdicts in History: %q, want %q", verdicts, want)
+			}
 			// A host's update that did not succeed is an entry with its reason; one under way or done is none.
 			lifecycleSQL(t, e, "INSERT INTO host(id,host_id,state) VALUES('host:invented-host','invented-host','active')")
 			defer lifecycleSQL(t, e, "DELETE FROM host WHERE id='host:invented-host'")
@@ -8861,6 +8939,7 @@ func TestSQLRules(t *testing.T) {
 				{"account:" + uuid, "intake", "all", "paused", "Account intake changed from all to paused"}, {"access-grant:grant:" + uuid, "state", "asked", "provisioning", "Access grant being set up"},
 				{"person-group:" + uuid, "member:" + testOwnerEmail, false, true, "Group Readers member Owner added"}, {"person-group:" + uuid, "project:fin", true, false, "Group Readers no longer has project fin"},
 				{"publishing:invented/repo", "mark_ready", nil, doc{"number": 7, "title": "Draft: Invented", "body": strings.Repeat("x", 3000)}, "Invented · invented/repo#7 marked ready"},
+				{"publishing:Invented/My_Repo", "request_merge", nil, nil, "A change in Invented/My_Repo merge requested"},
 			}
 			write(func(q *Request) (err error) {
 				for _, c := range changes {
@@ -8884,14 +8963,14 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("History has no %q for %s %s:\n%s", c.want, c.target, c.field, strings.Join(lines, "\n"))
 				}
 			}
-			// Equal calls of one session side by side are one row with ×N, only when the reader folds.
+			// Equal calls of one session side by side are one row with ×N, only when the reader folds; a failed one stays a row.
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data)
-				SELECT 'alike-'||n,'tool_run','succeeded',$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
-				FROM (VALUES (1,'one','thread_entries'),(2,'one','thread_entries'),(3,'one','sql_query'),(4,'two','sql_query')) c(n,session,tool) ORDER BY n`, project, testOwnerEmail)
+				SELECT 'alike-'||n,'tool_run',c.state::execution_state,$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
+				FROM (VALUES (1,'one','thread_entries','succeeded'),(2,'one','thread_entries','succeeded'),(3,'one','sql_query','succeeded'),(4,'two','sql_query','succeeded'),(5,'two','sql_query','failed'),(6,'two','sql_query','failed')) c(n,session,tool,state) ORDER BY n`, project, testOwnerEmail)
 			for _, c := range []struct {
 				fold, calls bool
 				want        []int64
-			}{{false, false, []int64{1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1}}, {true, true, []int64{1, 1, 2}}} {
+			}{{false, false, []int64{1, 1, 1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1, 1, 1}}, {true, true, []int64{1, 1, 1, 1, 2}}} {
 				var calls contract.HistoryViewReply
 				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want)}, e.ownerHeaders())
 				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {

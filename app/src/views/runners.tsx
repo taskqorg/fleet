@@ -17,6 +17,8 @@ import type { CiJob, RunnerRun } from '../../../contracts/generated/ops.ts';
 
 const DAY = 864e5;
 const isActive = (r: RunnerRun) => r.state === 'preparing' || r.state === 'running' || r.state === 'waiting';
+// No column takes its width from a row's own content: every strip starts and ends at the same place (time-strip.md).
+const RUN_COLS = '1.25rem minmax(0,1fr) minmax(6rem,12rem) minmax(0,22rem)';
 const KINDS: Record<string, string> = { agent_run: 'Agent runs', child_agent: 'Child agents', host_job: 'Host jobs', tool_run: 'Tool calls' };
 const m = (v: number | null | undefined, basis: Measured['basis'] = 'measured'): Measured => ({ value: v ?? null, basis: v == null ? 'unavailable' : basis });
 
@@ -72,7 +74,7 @@ export function Runners(props: { onClose?: () => void } = {}) {
                   <span class="grow" />
                   <span class="muted">24h</span>
                 </header>
-                <div class="vl-wrap runner-rows" style={{ '--cols': '1.25rem minmax(0,1fr) minmax(6rem,12rem) auto' }}>
+                <div class="vl-wrap runner-rows" style={{ '--cols': RUN_COLS }}>
                   <For each={runs()}>{r => {
                     // Gateway calls are one run per connection (`calls:/conn:<name>`): the connection names the row, not the kind (OR-17).
                     const conn = r.kind === 'tool_run' && typeof r.id === 'string' ? /^calls:\/conn:(.+)$/.exec(r.id)?.[1] : undefined;
@@ -95,7 +97,7 @@ export function Runners(props: { onClose?: () => void } = {}) {
                             e.preventDefault();
                             go(href, { retainSource: true, opener: e.currentTarget });
                           }}>{title}</a> : <span class="title">{title}</span>}
-                          {!conn && <EntityCode id={r.id} kind="execution" />}
+                          {!conn && <EntityCode id={r.id} kind="execution" shownState={state() === r.state ? undefined : state()} />}
                           {r.parentExecutionId && <EntityCode id={r.parentExecutionId} kind="execution" />}
                           {r.problem && <span class={['chip', { 't-danger': state() !== 'succeeded' }]} data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
                         </span>
@@ -225,7 +227,7 @@ function Ci(props: { now: number; clockOffsetMs: number }) {
           </div>
         </Show>
         <Show when={jobs().size > 0}>
-          <div class="vl-wrap runner-rows" style={{ '--cols': '1.25rem minmax(0,1fr) minmax(6rem,12rem) auto' }}>
+          <div class="vl-wrap runner-rows" style={{ '--cols': RUN_COLS }}>
             <For each={[...jobs().keys()]}>{id => {
               const job = () => jobs().get(id);
               return <Show when={job()}>{j => {

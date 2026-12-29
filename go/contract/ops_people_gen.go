@@ -2413,6 +2413,7 @@ type MeReply struct {
 	ManagesPeople          *bool    `json:"managesPeople,omitempty"`
 	Name                   *string  `json:"name"`
 	Owner                  bool     `json:"owner"`
+	ReadsGroups            *bool    `json:"readsGroups,omitempty"`
 	Roles                  []string `json:"roles"`
 }
 

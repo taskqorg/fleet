@@ -245,7 +245,7 @@ func refreshRequestAccess(q *Request) error {
 			return fail(403, "Project "+project+" is not accessible to your outside agent")
 		}
 		if q.hubFleet == nil {
-			p = scopedPerson(p, project)
+			q.hubReader, p = p, scopedPerson(p, project)
 		} else {
 			context, err := projectContext(q, project)
 			if err != nil {

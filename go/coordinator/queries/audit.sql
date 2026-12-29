@@ -7,13 +7,14 @@ VALUES (@id::text, @target::text, @field::text, sqlc.narg(previous)::jsonb, sqlc
  sqlc.narg(on_behalf_of)::text, sqlc.narg(holder)::text, sqlc.narg(project_id)::text, @payload::jsonb);
 
 -- name: AuditRecords :many
--- setting_changes: newest first, optionally of one target; the people list's own audit only for the owner.
+-- setting_changes: newest first, optionally of one target; the people list's own audit only for the owner, a person
+-- group's for the owner and for whoever person_groups gives the group.
 SELECT seq, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target', target, 'field', field, 'actor', actor,
  'onBehalfOf', on_behalf_of, 'holder', holder, 'projectId', project_id, 'at', (extract(epoch FROM at) * 1000)::bigint))
  || jsonb_build_object('previous', previous, 'value', value))::jsonb AS data
 FROM audit_log
 WHERE (@target::text = '' OR target = @target::text)
- AND (@owner::boolean OR (target <> 'people' AND split_part(target, ':', 1) <> 'person-group'))
+ AND (@owner::boolean OR target <> 'people' AND (split_part(target, ':', 1) <> 'person-group' OR target = ANY(@groups::text[])))
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
 ORDER BY seq DESC LIMIT @lim::int;
 
