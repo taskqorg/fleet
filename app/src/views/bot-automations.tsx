@@ -26,8 +26,8 @@ function settingsOf(t: Automation): Settings {
 
 /** A trigger whose schedule the simple editor can represent: daily, manual, or a check each pass (every passMs, the server's pass, or less) on
  *  questions or execution problems (others are changed through the API, trigger_save). */
-const canEditSchedule = (t: Automation, passMs: number) => t.settings.when !== 'every' || ((t.settings.everyMs ?? 0) <= passMs &&
-  t.settings.ifChanged.length > 0 && t.settings.ifChanged.every(k => k === 'question' || k === 'execution'));
+const canEditSchedule = (t: Automation, passMs: number) => t.settings.when !== 'at' && (t.settings.when !== 'every' || ((t.settings.everyMs ?? 0) <= passMs &&
+  t.settings.ifChanged.length > 0 && t.settings.ifChanged.every(k => k === 'question' || k === 'execution')));
 
 /** The trigger settings of the form; Needs you checks every pass (passMs, from trigger_list). */
 function triggerOf(s: Settings, passMs: number): TriggerPatch {
@@ -209,8 +209,8 @@ export function BotAutomations(props: {
                     ] : []),
                     { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
                     { label: current() ? 'Revision' : 'Last observed revision', value: String(item().revision) },
-                    { label: 'Trigger', value: item().settings.when === 'every' && everyMs()
-                      ? `Every ${duration(everyMs() / 1000).text}`
+                    { label: 'Trigger', value: item().settings.when === 'at' ? 'Once'
+                      : item().settings.when === 'every' && everyMs() ? `Every ${duration(everyMs() / 1000).text}`
                       : triggerOptions.find(t => t.id === set().kind)?.label },
                     ...(item().settings.ifChanged.length ? [{
                       label: 'Events', value: item().settings.ifChanged.join(', '),
