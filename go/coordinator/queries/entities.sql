@@ -122,7 +122,7 @@ SELECT count(*) FROM task t LEFT JOIN task_derived d ON d.task_id=t.id
 -- Question hits: ids, else the search by text or code; the focus first, open ones first, then recently asked.
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE (sqlc.narg(ids)::text[] IS NULL OR x.id=ANY(sqlc.narg(ids)::text[]))
- AND (NOT @exclude_problem_decisions::boolean OR NOT (x.data ? 'problemDecision'))
+ AND question_wire_visible(x, @exclude_problem_decisions::boolean, sqlc.narg(outside_project)::text)
  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
  AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE sqlc.narg(project)::text)
  AND (sqlc.narg(state)::text IS NULL OR x.state::text=sqlc.narg(state)::text)

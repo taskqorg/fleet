@@ -197,7 +197,7 @@ func searchQuestions(q *Request, s searchQuery, limit int) ([]contract.Found, er
 	}
 	t := s.terms()
 	named, none := projectsOut(s.ignored)
-	rs, err := q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{ExcludeProblemDecisions: delegatedProblemDecisionRead(q), Words: t.words, Project: t.project, State: t.state,
+	rs, err := q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{ExcludeProblemDecisions: delegatedProblemDecisionRead(q) || q.hubProject != "", OutsideProject: optStr(q.hubProject), Words: t.words, Project: t.project, State: t.state,
 		Ignored: named, IgnoreNone: none, Focus: s.focusOf(), Lim: int32(limit)})
 	return questionHits(rs), err
 }
@@ -289,7 +289,7 @@ func searchDefinitions(kind contract.FoundKind) searchProvider {
 			fields = append(fields, "agent")
 		}
 		// Definitions are the architect's to read (people.go architectOps); an agent without a person passes, as for definition_list.
-		if !s.only(fields...) || q.person != nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
+		if !s.only(fields...) || q.hubProject != "" || q.person != nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
 			return nil, nil
 		}
 		xs, err := definitionRows(q, "d.kind=$1 AND d.retired_at IS NULL", 0, string(kind))
@@ -341,7 +341,7 @@ func searchCodes(q *Request, s searchQuery, limit int) ([]contract.Found, error)
 	}
 	var qs []db.EntSearchQuestionsRow
 	if len(questions) > 0 {
-		if qs, err = q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{ExcludeProblemDecisions: delegatedProblemDecisionRead(q), Ids: questions, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil {
+		if qs, err = q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{ExcludeProblemDecisions: delegatedProblemDecisionRead(q) || q.hubProject != "", OutsideProject: optStr(q.hubProject), Ids: questions, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil {
 			return nil, err
 		}
 	}
@@ -435,7 +435,7 @@ func init() {
 		if s.text == "" && len(s.fields) == 0 {
 			return contract.SearchReply{Hits: hits, Counts: counts}, nil
 		}
-		if q.person != nil && q.agent == "" {
+		if q.person != nil && q.agent == "" && q.hubProject == "" { // the hub names its project
 			// A failed read fails the search: the operation's transaction cannot go on after a failed statement.
 			ps, err := personSettings(q, q.person.Email)
 			if err != nil {

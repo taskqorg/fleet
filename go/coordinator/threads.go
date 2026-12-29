@@ -435,6 +435,10 @@ func streamTextRead(q *Request, executionID, id string) (string, bool, error) {
 // expand: the blocks of one row, in index order.
 func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 	if r.src == "question" {
+		var kind struct{ Kind db.QuestionKind }
+		if q.hubProject != "" && json.Unmarshal(r.v, &kind) == nil && kind.Kind == db.QuestionKindSecret {
+			return nil, nil // a request for a secret is not an outside agent's to read
+		}
 		b, err := questionBlock(q, r.v, r.seq)
 		return []threadBlock{b}, err
 	}
