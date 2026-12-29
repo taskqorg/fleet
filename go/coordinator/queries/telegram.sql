@@ -542,22 +542,23 @@ CROSS JOIN LATERAL (VALUES (CASE
 CROSS JOIN LATERAL (VALUES (base_history.id ||
   CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) history(id)
 LEFT JOIN history_outbox prior_history ON prior_history.id = history.id
--- Keep the original message ID when repairing acknowledged private history.
-CROSS JOIN LATERAL (VALUES (CASE
-  WHEN q.state='answered'
+-- OFFSET 0 here works the reply out once per card: edit(id) is inline, so its text stands four times in the plan.
+CROSS JOIN LATERAL (SELECT q.state='answered'
     AND EXISTS (SELECT 1 FROM waiting_history w
       WHERE w.base_id=base_history.id AND w.chat_id=o.chat_id AND w.telegram_message_id=o.telegram_message_id)
     -- OFFSET 0 keeps the message lookup first, by its sessions: joined freely, every run was read per answered card.
-    -- The request id comes from an array: under row security '||' in the condition keeps message_request from serving it,
-    -- and every message of the session was read for each waiting card.
+    -- The request id is a scalar subquery: under row security '||' in the condition keeps message_request from serving
+    -- it, and for an array of unknown length the planner read every message of the session instead.
     AND EXISTS (SELECT 1 FROM (
         SELECT m.execution_id FROM message m
         WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
             UNION ALL SELECT s.id FROM session s WHERE q.session_id IS NULL AND s.task_id=q.task_id))
-          AND m.request_id=ANY(ARRAY(SELECT 'reply:'||q.id)) AND m.source='wake' AND m.tombstoned_at IS NULL OFFSET 0
-      ) reply JOIN execution x ON x.id=reply.execution_id
-      WHERE x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
-  THEN base_history.id || ':delivered'
+          AND m.request_id=(SELECT 'reply:'||q.id) AND m.source='wake' AND m.tombstoned_at IS NULL OFFSET 0
+      ) woken JOIN execution x ON x.id=woken.execution_id
+      WHERE x.started_at IS NOT NULL AND x.tombstoned_at IS NULL) AS started OFFSET 0) reply
+-- Keep the original message ID when repairing acknowledged private history.
+CROSS JOIN LATERAL (VALUES (CASE
+  WHEN reply.started THEN base_history.id || ':delivered'
   WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
     AND prior_history.telegram_message_id=o.telegram_message_id AND (
       (q.kind='secret' OR q.data ?| ARRAY['access','budgetAsk'] OR q.data->>'escalation'='only-you')
