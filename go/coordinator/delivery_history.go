@@ -1588,6 +1588,10 @@ func deliveryHistory(q *Request, r *contract.DeliveryHistoryRequest) (contract.D
 	if err := deliveryMay(q); err != nil {
 		return out, err
 	}
+	// The history holds one repository: a number of another project would name an unrelated pull request.
+	if project, _ := jsonText(r.Rest["projectId"]); project != "" && project != ciProject {
+		return out, fail(400, "delivery_history holds only "+out.Repo+"; read publishing_status with projectId "+project+" instead")
+	}
 	now := time.Now()
 	from, err := deliveryTime(deref(r.Since), now.AddDate(0, 0, -7))
 	if err != nil {

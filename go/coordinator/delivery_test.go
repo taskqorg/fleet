@@ -69,6 +69,10 @@ func TestDeliveryReplyScoped(t *testing.T) {
 		len(history.Prs)+len(history.Runs)+len(history.Releases) != 0 {
 		t.Fatalf("restricted exact PR history: error %v, reply %+v", err, history)
 	}
+	if _, err := deliveryHistory(&Request{}, &contract.DeliveryHistoryRequest{Number: ptr(int64(377)),
+		Rest: map[string]json.RawMessage{"projectId": json.RawMessage(`"p1"`)}}); !errors.As(err, &denied) || denied.Code != http.StatusBadRequest {
+		t.Fatalf("a number of another project was read from the Fleet repository: %v", err)
+	}
 	if _, err := liveDeliveryHistory(&Request{}, &contract.LiveDeliveryHistoryRequest{ProjectIds: []string{"p1"}}); err == nil {
 		t.Fatal("Fleet delivery aggregates leaked outside project focus")
 	}

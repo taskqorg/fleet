@@ -181,6 +181,22 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	pngID := newID()
 	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
 		VALUES($1,$2,'prod','h',1,$3,'marked.png',$4,$5,'stored')`, pngID, project, contract.SiteScreenshotMediaType, run, task.ID)
+	// An agent lists a task's files by the task's code. A task of another project is refused, never listed as empty.
+	listed, foreign := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+		VALUES($1,$2,'prod','h',1,'text/plain','listed.txt',$3,$4,'stored')`, listed, project, run, task.ID)
+	lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','queued',$3)", foreign, other, testOwnerEmail)
+	var taskCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id=$1", task.ID).Scan(&taskCode); err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]int{taskCode: http.StatusOK, task.ID: http.StatusOK, foreign: http.StatusBadRequest} {
+		code, reply := e.callJSON(t, "POST", contract.RouteArtifactsList.Path, contract.HostArtifactListRequest{ExecutionId: run, HostId: host,
+			Filter: &contract.HostArtifactListFilter{TaskId: &ref}}, headers)
+		if code != want || want == http.StatusOK && !strings.Contains(string(jsonBytes(reply)), listed) {
+			t.Errorf("files of task %s: %d %v, want %d", ref, code, reply, want)
+		}
+	}
 	for _, person := range []*Person{
 		{Email: "member@trial.test", Grants: []personGrant{{Kind: "project", ID: project}}},
 		{Email: testOwnerEmail, Owner: true},
