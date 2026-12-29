@@ -1459,6 +1459,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if r.Close != nil && p.Source == stuckClusterSource {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the affected Problems. Fleet clears the summary when no member remains stuck.")
 	}
+	if bot != "" && r.Close != nil && strings.TrimSpace(deref(r.Note)) == "" {
+		return contract.ProblemUpdateReply{}, fail(400, "A bot closes a Problem with a note: what was done, or why there is nothing to do")
+	}
+	var stillOpen *string // the finding is usually right and only early: closed now, the rule would reopen it in its next pass
+	if r.Close != nil && *r.Close == contract.ProblemCloseNothingToDo && p.Source == "rules" && p.Lifecycle == string(problemCondition) && !problemClearing(p) {
+		watched := *r
+		watched.Close, watched.Phase, r = nil, ptr(contract.ProblemSetPhaseWatching), &watched
+		stillOpen = ptr("The rule still measures this, last at " + p.SeenAt.UTC().Format("15:04") + " UTC. Your finding is saved; Fleet closes the Problem 30 minutes after the last reading over the limit.")
+	}
 	var phase *string
 	if r.Phase != nil {
 		phase = ptr(string(*r.Phase))
@@ -1512,9 +1521,6 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")
 		}
 	}
-	if bot != "" && r.Close != nil && strings.TrimSpace(deref(r.Note)) == "" {
-		return contract.ProblemUpdateReply{}, fail(400, "A bot closes a Problem with a note: what was done, or why there is nothing to do")
-	}
 	if r.Close != nil && *r.Close == contract.ProblemCloseTracked {
 		effectiveWork := strings.TrimSpace(p.Work)
 		if r.Work != nil {
@@ -1547,7 +1553,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if q.app != nil {
 			afterCommit(q, q.app.wakeBots)
 		}
-	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil) && r.Close == nil && !byRun {
+	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil) && r.Close == nil && stillOpen == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
 		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
 			return contract.ProblemUpdateReply{}, err
@@ -1569,7 +1575,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	if phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
-			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, Observation: observation, WakeOwner: q.agent == "",
+			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, Observation: observation, WakeOwner: q.agent == "" && stillOpen == nil,
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
@@ -1596,6 +1602,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			}
 		}
 		extra := auditExtra{ProjectID: p.ProjectID}
+		if stillOpen != nil {
+			extra.Reason = deref(r.Note)
+		}
 		if phase != nil && p.Phase != *phase {
 			if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
 				return contract.ProblemUpdateReply{}, err
@@ -1666,7 +1675,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 	}
 	p, err = q.db().ProblemGet(q.ctx(), p.ID)
-	return contract.ProblemUpdateReply{Problem: problemOut(q, p)}, err
+	return contract.ProblemUpdateReply{Problem: problemOut(q, p), StillOpen: stillOpen}, err
 }
 
 func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract.ProblemEscalateReply, error) {
