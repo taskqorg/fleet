@@ -9270,6 +9270,18 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// An entry whose run is gone takes its title from the entry's own task, else from its conversation. A message that is
+			// gone is no entry.
+			lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,project_id,task_id,session_id,group_key) VALUES
+				('run','finished','ok','work','execution:signed-gone',$1,'signed-task','signed-talk','signed-gone'),
+				('run','finished','ok','work','execution:signed-gone',$1,NULL,'signed-talk','signed-gone'),
+				('conversation','wrote','info','work','message:signed-gone',$1,NULL,'signed-talk','signed-gone')`, project)
+			var gone contract.HistoryViewReply
+			_, left := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "signed-talk", "limit": 2}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(left), &gone); err != nil || len(gone.Entries) != 2 || gone.Entries[0].Title != "Invented talk" || gone.Entries[1].Title != titled {
+				t.Errorf("entries whose run or message is gone: %v %s", err, jsonBytes(left))
+			}
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE group_key='signed-gone'")
 			for _, body := range []doc{{"taskId": "T-ZZ-1"}, {"taskId": "no-such-task"}, {"sessionId": code}} {
 				if status, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); status != 400 {
 					t.Errorf("History of %v, which nobody can read: %d %s", body, status, jsonBytes(reply))
