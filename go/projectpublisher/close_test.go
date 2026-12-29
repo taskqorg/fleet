@@ -18,6 +18,7 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, branch, defaultBranch                           string
 		protected, fork, moved, protectAfter, moveOnResume, resumeOK bool
+		stranger                                                     bool
 		wantErr                                                      string
 		writes                                                       []string
 	}{
@@ -29,12 +30,22 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 		{name: "merged", state: "merged", wantErr: "unmerged"},
 		{name: "fork", fork: true, wantErr: "binding"},
 		{name: "newer commit", moved: true, wantErr: "head changed"},
+		{name: "closed by somebody else", stranger: true, wantErr: "closure actor differs", writes: []string{"close"}},
 		{name: "protected after close", protectAfter: true, wantErr: "protection", writes: []string{"close"}},
 		{name: "retry", resumeOK: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
 		{name: "newer commit before retry", moveOnResume: true, wantErr: "closed the request", writes: []string{"close", "delete"}},
 	} {
-		for _, provider := range []string{"github", "gitlab"} {
+		for _, provider := range []string{"github", "gitlab", "github app"} {
 			t.Run(tc.name+" "+provider, func(t *testing.T) {
+				provider, app := strings.CutSuffix(provider, " app")
+				actor, appActor := "invented-fleet", ""
+				if app {
+					actor, appActor = Actor, Actor
+				}
+				closer := actor
+				if tc.stranger {
+					closer = "invented-person"
+				}
 				ref := contract.RepoRef{Provider: provider, Host: provider + ".example", Slug: "invented/project"}
 				op := Operation{Action: ClosePR, Number: 42, Branch: "fleet/work", Prefix: "fleet", Base: "main",
 					Head: strings.Repeat("a", 40), Body: "Invented closing comment"}
@@ -56,7 +67,7 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 					defaultBranch = "main"
 				}
 				absent, moved, deleteFails := false, tc.moved, tc.resumeOK || tc.moveOnResume
-				const closedAt, actor = "2026-12-07T21:00:00Z", "invented-fleet"
+				const closedAt, eventAt = "2026-12-07T21:00:00Z", "2026-12-07T21:00:01Z" // GitHub's event is often a second later
 				retirement := contract.PublishingRetirementReply{State: "new"}
 				checkpoint := func(req contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
 					switch req.Checkpoint {
@@ -88,8 +99,11 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 					case path == "/graphql":
 						return closeTestJSON(out, map[string]any{"data": map[string]any{"node": map[string]any{
 							"id": "invented-node", "timelineItems": map[string]any{"nodes": []any{
-								map[string]any{"__typename": "ClosedEvent", "createdAt": closedAt, "actor": map[string]any{"login": actor}},
+								map[string]any{"__typename": "ClosedEvent", "createdAt": eventAt, "actor": map[string]any{"login": closer}},
 							}}}}})
+					case app && path == repo+"/issues/42/events?per_page=100&page=1":
+						return closeTestJSON(out, []any{map[string]any{"event": "labeled"},
+							map[string]any{"event": "closed", "created_at": eventAt, "actor": map[string]any{"login": closer, "type": "Bot"}}})
 					case path == repo:
 						return closeTestJSON(out, map[string]any{"id": 12, "default_branch": defaultBranch})
 					case path == repo+request:
@@ -100,7 +114,7 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 						if provider == "gitlab" {
 							return closeTestJSON(out, map[string]any{"iid": 42, "web_url": prefix + "/-/merge_requests/42", "state": state,
 								"source_project_id": source, "target_project_id": 12, "source_branch": op.Branch, "target_branch": op.Base,
-								"sha": op.Head, "closed_at": closed, "closed_by": map[string]any{"username": actor}})
+								"sha": op.Head, "closed_at": closed, "closed_by": map[string]any{"username": closer}})
 						}
 						shown := state
 						if state == "merged" {
@@ -140,7 +154,7 @@ func closeDeletesOnlyItsBranch(t *testing.T) {
 				}
 				run := func() error {
 					_, err := RunRetirement(ref, op, func(step Operation) (RetirementObservation, error) {
-						return ManagedRetirementStep(t.Context(), ref, step, api, "", remove)
+						return ManagedRetirementStep(t.Context(), ref, step, api, appActor, remove)
 					}, checkpoint)
 					return err
 				}
