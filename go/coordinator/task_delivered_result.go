@@ -59,9 +59,22 @@ type acceptanceBasis struct {
 	reviewed    []string // the design, conditions and findings of an agent's acceptance
 }
 
-func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
-	decided := q != nil && q.person != nil && (by == q.person.Email && answersInPerson(q) || b.policy == "" && by == actor(q, q.person.Email))
-	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}, ResultId: strPtr(b.resultID)}
+// record is what the task keeps of its acceptance: who acted, as the signature of now, and what was checked. The row's
+// accepted_by and the audit keep the login by; an older record has the login as its actor.
+func (b acceptanceBasis) record(q *Request, by string) (contract.TaskAcceptanceEvidence, error) {
+	who := by
+	if q.hubFleet != nil && by == q.person.Email {
+		who = q.hubFleet.session()
+	}
+	signed, err := signedAs(q, who, 0)
+	if err != nil {
+		return contract.TaskAcceptanceEvidence{}, err
+	}
+	if signed != nil {
+		who = firstString(signed.Text, by) // never empty: youtrackOutcome reads that as a completion outside Fleet
+	}
+	decided := q.person != nil && (by == q.person.Email && answersInPerson(q) || b.policy == "" && by == actor(q, q.person.Email))
+	out := contract.TaskAcceptanceEvidence{Actor: who, Checked: []string{}, ResultId: strPtr(b.resultID)}
 	if b.delivery != nil {
 		p := b.delivery
 		fact := fmt.Sprintf("%s change #%d, %s", p.Repo, p.Number, p.Stage)
@@ -84,9 +97,9 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 		out.Checked = append(out.Checked, "nothing")
 	}
 	if !decided { // nobody, person or agent, asked for this acceptance
-		out.AutomaticBy = strPtr(firstString(b.policy, by))
+		out.AutomaticBy = strPtr(firstString(b.policy, who))
 	}
-	return out
+	return out, nil
 }
 
 func taskAcceptanceEvidenceFor(t db.Task) *contract.TaskAcceptanceEvidence {
