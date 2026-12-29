@@ -1417,7 +1417,19 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	bot, _ := problemCaller(q)
 	handedUp := bot != "" && p.HeldAt != nil
 	if handedUp && (r.Close != nil || r.Proof != nil || r.Restored != nil || r.DecisionSettlement != nil || r.Phase != nil || r.SnoozedUntil != nil) { // a quiet watch closes
-		return contract.ProblemUpdateReply{}, fail(409, "This Problem is handed up. Go on with it by naming an open repair task or a run that you started in work, or leave it to the coordinator, who decides how it ends.")
+		// The run that was woken because nobody took the hand-up may end it. problemMayAct refused it if somebody has taken it.
+		untaken := false
+		if r.Close != nil && r.DecisionSettlement == nil && r.Phase == nil && r.SnoozedUntil == nil {
+			if untaken, err = q.db().RunWokenUntaken(q.ctx(), db.RunWokenUntakenParams{ExecutionID: strings.TrimPrefix(q.agent, "execution:"), ProblemID: p.ID}); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+		}
+		if !untaken {
+			return contract.ProblemUpdateReply{}, fail(409, "This Problem is handed up. Go on with it by naming an open repair task or a run that you started in work, or leave it to the coordinator, who decides how it ends.")
+		}
+		if r.Proof == nil {
+			return contract.ProblemUpdateReply{}, fail(400, "Close a hand-up that nobody took with proof: the version checked, the check of the original manifestation and its evidence")
+		}
 	}
 	returning := valueOr(r.GiveBack)
 	if err := checkProblemTakeover(q, p, r.Takeover, returning); err != nil {
@@ -2371,7 +2383,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		case wakeRunEnded:
 			what = "the run that its work names has ended: problem"
 		case wakeUntaken:
-			what = "MASTER has not taken your hand-up. Go on with your four actions (note, retry, repair task, run) or say in note what is missing. Start nothing when its project is on hold or the owner has to decide: problem"
+			what = "MASTER has not taken your hand-up. Go on with your four actions (note, retry, repair task, run), say in note what is missing, or, if the fault is gone, close it with a note and proof. Start nothing when its project is on hold or the owner has to decide: problem"
 		}
 		own, below, found := strings.Cut(p.Text, databaseMark)
 		slow[p.ID] = found

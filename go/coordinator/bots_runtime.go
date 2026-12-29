@@ -825,6 +825,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunR
 		wake.Generated = []string{text}
 	}
 	var problems, questions []string
+	below := ""
 	if req.Thread == problemsSubject && req.Source == "trigger" {
 		if activeExec != nil {
 			refusal = obs.ReasonConflict
@@ -848,6 +849,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunR
 			return nil, s.ID, false, err
 		}
 		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", n, b.ProjectId, strings.Join(lines, "\n\n"))
+		if below, err = errorsBelowBar(q, b.Id); err != nil {
+			return nil, s.ID, false, err
+		}
+		if below != "" {
+			text += "\n\n" + below
+		}
 		wake.Generated = []string{text} // replaces the caller's head
 	}
 	if t := req.Trigger; t != nil {
@@ -905,6 +912,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (run *contract.BotRunR
 	}
 	if len(questions) > 0 {
 		if err := q.db().RunQuestionsGiven(q.ctx(), db.RunQuestionsGivenParams{Ids: questions, ExecutionID: e.ID}); err != nil {
+			return nil, "", false, err
+		}
+	}
+	if below != "" {
+		if err := audit(q, "bot:"+b.Id, "errors-below-bar", nil, e.ID, auditExtra{ProjectID: &b.ProjectId}); err != nil {
 			return nil, "", false, err
 		}
 	}

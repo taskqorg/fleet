@@ -283,7 +283,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	}
 	if r := e.Report; r != nil {
 		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) &&
-			deref(r.LiveCheck) == deref(b.LiveCheck) && valueOr(r.LiveCheckGap) == valueOr(b.LiveCheckGap) &&
+			deref(r.Verdict) == deref(b.Verdict) && deref(r.LiveCheck) == deref(b.LiveCheck) && valueOr(r.LiveCheckGap) == valueOr(b.LiveCheckGap) &&
 			sameBlockedConnection(r.BlockedConnection, b.BlockedConnection) && slices.EqualFunc(r.Requirements, b.Requirements, func(x, y contract.WorkerRequirement) bool { return string(jsonBytes(x)) == string(jsonBytes(y)) }) {
 			report, yes := *r, true
 			return contract.WorkerDoneReply{Action: "accepted", ExecutionId: eid, Report: &report, Duplicate: &yes}, nil
@@ -302,8 +302,8 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if b.LiveCheckGap != nil && (outcome != "failed" || strings.TrimSpace(deref(summary)) == "" || !validDigest(deref(b.LiveCheck))) {
 		return reject("invalid_live_check", "A live-check gap needs a failed outcome, an evidence summary and the exact check key.")
 	}
-	if b.LiveCheckGap == nil && b.LiveCheck != nil && (outcome != "succeeded" || strings.TrimSpace(deref(summary)) == "" || !validDigest(*b.LiveCheck)) {
-		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")
+	if b.LiveCheckGap == nil && b.LiveCheck != nil && (outcome != "succeeded" || firstString(deref(b.Verdict), "pass") != "pass" || strings.TrimSpace(deref(summary)) == "" || !validDigest(*b.LiveCheck)) {
+		return reject("invalid_live_check", "A live check needs a successful outcome, no verdict below pass, evidence summary and exact check key.")
 	}
 	if b.LiveCheck != nil {
 		key := *b.LiveCheck
@@ -345,6 +345,13 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return none, err
 		}
 		if taskID := deref(link.TaskID); taskID != "" {
+			if !lateReport { // nobody is left to correct a late one
+				if reason, err := verdictRefusal(q, taskID, b); err != nil {
+					return none, err
+				} else if reason != "" {
+					return reject("invalid_verdict", reason)
+				}
+			}
 			incoming := deref(summary) // the report being submitted, never an earlier one
 			var refused *HTTPError
 			if err := experimentRefusal(q, taskID, &incoming); errors.As(err, &refused) && refused.Code == 409 {
@@ -381,7 +388,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 
 	report := contract.WorkerReport{
 		Outcome: outcome, Summary: summary, At: nowMs(),
-		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection, Requirements: b.Requirements,
+		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection, Requirements: b.Requirements, Verdict: b.Verdict,
 	}
 	e.Report = &report
 	if err := executionPut(q, &e); err != nil {
@@ -417,6 +424,27 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	}
 	id, at := newID(), nowMs()
 	return record(contract.WorkerDoneReply{Id: &id, ExecutionId: eid, Action: "accepted", Reason: optStr(completionAdvice), Report: &report, At: &at})
+}
+
+// verdictRefusal: what a succeeded report still has to say about its check; "" when nothing. A task that completes on the
+// report alone needs the verdict as a value, and a verdict below pass needs its parts by name: Fleet reads no prose, so a
+// failure that stands only there is lost when the task closes.
+func verdictRefusal(q *Request, taskID string, b *contract.WorkerDoneRequest) (string, error) {
+	switch deref(b.Verdict) {
+	case "pass":
+		return "", nil
+	case "partial", "fail":
+		if len(mergeNamedParts([][]contract.WorkerRequirement{b.Requirements})) > 0 {
+			return "", nil
+		}
+		return "Name each part that failed or was not done in requirements as {id, missing}: Fleet then gives it to a follow-up task.", nil
+	case "":
+		t, err := taskLoad(q, taskID)
+		if err != nil || !isEvidenceOnlyResult(t, deliveryPolicyForProject(q, deref(t.ProjectID)), true) {
+			return "", err
+		}
+	}
+	return "Send verdict: pass, partial or fail. For partial or fail, also name each part that failed or was not done in requirements as {id, missing}.", nil
 }
 
 func sameBlockedConnection(a, b *contract.WorkerBlockedConnection) bool {

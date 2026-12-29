@@ -334,3 +334,13 @@ func (q *Queries) RouteTestResult(ctx context.Context, executionID string) (Rout
 	err := row.Scan(&i.State, &i.CreatedMs, &i.Data)
 	return i, err
 }
+
+const routeWatchEnd = `-- name: RouteWatchEnd :exec
+UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now() WHERE id = $1::text
+`
+
+// A watch on a route Problem ends before its term (routeWatchEnds), like one whose term ended with events (ProblemsExpireWatching).
+func (q *Queries) RouteWatchEnd(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, routeWatchEnd, id)
+	return err
+}

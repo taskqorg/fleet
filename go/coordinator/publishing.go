@@ -326,11 +326,7 @@ func hostHolderAllowsProject(q *Request, holder, projectID string) bool {
 	if holder == "" || projectID == "" {
 		return true
 	}
-	p := q.peopleSnapshot().person(holder)
-	if p == nil {
-		return false
-	}
-	return fullAccess(p) || mayAccessProjectID(p, projectID)
+	return mayAccessProjectID(q.peopleSnapshot().person(holder), projectID)
 }
 
 // autoMerge: the project grants merge requests.
@@ -1505,7 +1501,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		mayObserve := true
 		if action == "request_merge" && outcome == "completed" {
 			var err error
-			mayObserve, err = mayObserveMergeReceipt(wq, b, command)
+			mayObserve, err = mergeReceiptAdmitted(wq, b, command)
 			if err != nil {
 				return err
 			}

@@ -57,7 +57,7 @@ func init() {
 		return contract.EntityResolveManyReply{Codes: out}, err
 	})
 	op("project_code_set", func(q *Request, r *contract.ProjectCodeSetRequest) (contract.ProjectCodeSetReply, error) {
-		if q.person == nil || (!fullAccess(q.person) && !hasRole(q.person, "operator")) { // projectWrite's gate
+		if !mayEditProject(q) { // projectWrite's gate
 			return contract.ProjectCodeSetReply{}, fail(403, "Authenticated operator required")
 		}
 		if !mayAccessProjectID(q.person, r.ProjectId) { // as project_update: another project's code is not this operator's

@@ -418,11 +418,17 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		names[a.ID] = deref(a.Name)
 	}
 	var current []Problem
+	wake := false
 	for _, cause := range slices.Sorted(maps.Keys(grouped)) {
 		list := grouped[cause]
 		first := list[0]
-		var routes []string
+		var routes, causes []string
+		var tested *time.Time
 		for _, r := range list {
+			causes = append(causes, r.LastCause)
+			if r.PassedAt == nil && r.TestedAt != nil && (tested == nil || r.TestedAt.After(*tested)) {
+				tested = r.TestedAt
+			}
 			routes = append(routes, fmt.Sprintf("%s · %s · project %s", r.AgentKind, firstString(names[r.AccountID], r.AccountID, "no account"), r.ProjectID))
 		}
 		stamp := func(t *time.Time) string {
@@ -438,6 +444,11 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 				why = fmt.Sprintf("It failed soon after a passing test (%s); the last test at %s failed too.", first.LastCause, stamp(first.TestedAt))
 			}
 		}
+		ended, err := routeWatchEnds(q, cause, causes, tested)
+		if err != nil {
+			return err
+		}
+		wake = wake || ended
 		data := struct {
 			HostID string   `json:"hostId"`
 			Routes []string `json:"routes"`
@@ -457,10 +468,9 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, false, nil }); err != nil {
 		return err
 	}
-	opened := false
 	for _, p := range current {
 		isNew := !slices.ContainsFunc(open, func(o db.ProblemsOpenOfSourceRow) bool { return o.Cause == p.Cause })
-		opened = opened || isNew
+		wake = wake || isNew
 		row, err := q.db().ProblemOpenByCause(q.ctx(), p.Cause)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
@@ -490,8 +500,33 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 			}
 		}
 	}
-	if opened && q.app != nil {
+	if wake && q.app != nil {
 		afterCommit(q, q.app.wakeBots) // at once, also when no work waits
 	}
 	return nil
+}
+
+// routeWatchEnds ends the watch on a route's Problem when the route fails for another reason, or when a test after the start of
+// the watch failed and work names no open task. problem_update refuses a new watch by the same rule (problemWorkOpenTask), so
+// the same failure, tested about every 10 minutes, wakes nobody again.
+func routeWatchEnds(q *Request, cause string, causes []string, failed *time.Time) (bool, error) {
+	row, err := q.db().ProblemOpenByCause(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	p, err := q.db().ProblemGet(q.ctx(), row.ID)
+	if err != nil || p.Phase != "watching" {
+		return false, err
+	}
+	if slices.Contains(causes, jsonPathString(p.Data, "routeCause")) {
+		if failed == nil || !failed.After(p.PhaseAt) {
+			return false, nil
+		}
+		if open, err := problemWorkOpenTask(q, p.Work); err != nil || open {
+			return false, err
+		}
+	}
+	return true, q.db().RouteWatchEnd(q.ctx(), p.ID)
 }

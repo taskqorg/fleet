@@ -60,7 +60,7 @@ func accessForgeLogins(q *Request) ([]contract.AccessItem, error) {
 	needs := map[string]*need{}
 	needsApp := false
 	for _, id := range ids {
-		if q.person != nil && !q.person.mayAccess(id) {
+		if q.person != nil && !mayAccessProjectID(q.person, id) {
 			continue
 		}
 		var s runSettings

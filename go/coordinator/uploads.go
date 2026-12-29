@@ -255,7 +255,8 @@ func uploadBegin(q *Request, b *contract.ArtifactUploadBeginRequest) (contract.A
 	} else if b.ProjectId != nil && *b.ProjectId != "" {
 		projectID = b.ProjectId
 	}
-	if !mayAccessProject(q.person, projectID) {
+	// An architect may also upload outside any project.
+	if !mayAccessProjectID(q.person, deref(projectID)) && (projectID != nil || !hasRole(q.person, "architect")) {
 		return none, fail(404, "Unknown project")
 	}
 	u, err := uploadInsert(q, q.person.Email, b.Name, deref(b.MediaType), b.Size, sessionID, projectID)

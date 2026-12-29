@@ -239,4 +239,13 @@ func personalAntigravitySettingsStay(t *testing.T) {
 	if got := enc(decM(string(b))); got != `{"permissions":{"allow":["mcp(own/*)","mcp(fleet-postgres/*)"],"deny":["x"]},"trustedWorkspaces":["/w"]}` {
 		t.Errorf("settings: %s", got)
 	}
+	// Uninstall removes the token file of the client it names, never another client's.
+	t.Setenv("HOME", home)
+	write(t, a.file, "invented")
+	if err := localAgentCLI([]string{"uninstall", "claude", a.name}); err == nil || !isFile(a.file) {
+		t.Errorf("uninstall for the wrong client: %v, token file kept: %t", err, isFile(a.file))
+	}
+	if err := localAgentCLI([]string{"uninstall", a.harness, a.name}); err != nil || isFile(a.file) {
+		t.Errorf("uninstall for the right client: %v, token file kept: %t", err, isFile(a.file))
+	}
 }

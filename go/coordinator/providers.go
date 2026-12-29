@@ -1267,7 +1267,7 @@ const providersJSON = `
     "unit": "requests",
     "charge": "free", "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "Jobs of one workflow run, with runner name, labels and times.",
+    "description": "Jobs of one workflow run, with runner name, labels and times, and every step with its start, end and result. Get run_id from workflow_runs_sha or workflow_runs_day.",
     "inputSchema": {"type": "object", "required": ["owner", "repo", "run_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "run_id": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$"}
    },

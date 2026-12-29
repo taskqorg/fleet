@@ -1522,8 +1522,9 @@ const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
 // scoped page starts from its index.
 func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster, releases bool, groups, actors []string) (string, []any) {
 	// A message is an entry only for a reader who can read the message itself now. A subquery and no EXISTS: the planner may
-	// answer an EXISTS by reading every message.
-	const message = "FROM message m WHERE m.id = substr(activity.subject, length('message:') + 1)"
+	// answer an EXISTS by reading every message. The id is a finished value (SELECT substr): under row security substr() in
+	// the condition itself is not leakproof, and each message entry read every message.
+	const message = "FROM message m WHERE m.id = (SELECT substr(activity.subject, length('message:') + 1))"
 	c := []string{"(subject NOT LIKE 'message:%' OR (SELECT true " + message + "))"}
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }

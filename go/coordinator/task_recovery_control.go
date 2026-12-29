@@ -315,8 +315,7 @@ func recoveryAuthorityRefusal(action string) error {
 }
 
 func recoveryOperatorAllowed(q *Request, p db.Problem, directorRetry bool) (bool, error) {
-	if q.person == nil || isViewer(q.person) ||
-		deref(p.ProjectID) == "" || !mayAccessProjectID(q.person, *p.ProjectID) || p.Source != "task-recovery" {
+	if deref(p.ProjectID) == "" || !mayWriteIn(q.person, *p.ProjectID) || p.Source != "task-recovery" {
 		return false, nil
 	}
 	var evidence struct {
@@ -335,8 +334,8 @@ func recoveryOperatorAllowed(q *Request, p db.Problem, directorRetry bool) (bool
 }
 
 func recoveryDirectorAllowed(q *Request, t db.Task) bool {
-	return q.person != nil && !isViewer(q.person) && taskAwaitingRecovery(t) &&
-		deref(t.DirectedBy) == q.person.Email && mayAccessProjectID(q.person, deref(t.ProjectID))
+	return mayWriteIn(q.person, deref(t.ProjectID)) && taskAwaitingRecovery(t) &&
+		deref(t.DirectedBy) == q.person.Email
 }
 
 // recoveryOperatorRetry: an operator's retry of a task that waits for recovery, whose change is closed, or whose
