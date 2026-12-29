@@ -9043,7 +9043,7 @@ func TestSQLRules(t *testing.T) {
 	t.Run("spend of an outside agent", func(t *testing.T) {
 		const project, conn = "specq", "agent-spend"
 		const token = "run-token:agent-spend"
-		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:paid','paid','tavily','{"intake":"all","tools":["web_search"],"access":{"projects":["specq"]}}')`)
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:paid','paid','tavily','{"intake":"all","billing":"per_use","tools":["web_search"],"access":{"projects":["specq"]}}')`)
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('spend-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','spend-client','fixture',$3)`, conn, testOwnerEmail, token)
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: conn}
@@ -10374,6 +10374,21 @@ func TestSQLRules(t *testing.T) {
 			}()
 			if cost := sums["x\x00x"].Cost; err != nil || want == 1 && (len(cost) != 1 || deref(cost[0].Reason) != unreportedCostReason || cost[0].Value != nil) || want == 0 && len(cost) == 1 && cost[0].Value == nil {
 				t.Errorf("%s: cost %s (%v)", id, jsonBytes(cost), err)
+			}
+		}
+		// A call takes the mark its connection had and keeps it. Risk: a changed mark turns past paid calls into subscription use.
+		early := record("agent-spend", "usage", contract.CallOutcomeOk, nil)
+		for _, mark := range []contract.Billing{contract.BillingSubscription, contract.BillingUnknown, contract.BillingPerUse} {
+			var view contract.ConnectionView
+			e.opInto(t, "connections_set_intake", doc{"connection": "paid", "intake": "all", "billing": mark}, e.ownerHeaders(), &view)
+			late, got := record("agent-spend", "usage", contract.CallOutcomeOk, nil), ""
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(fleet_billing_basis(NULL,'paid')||' '||coalesce(billing_basis,'none'),', ' ORDER BY execution_id=$2)
+				FROM execution_totals WHERE execution_id IN ($1,$2)`, early, late).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			now := map[contract.Billing]string{contract.BillingSubscription: "subscription", contract.BillingUnknown: "unavailable", contract.BillingPerUse: "metered"}[mark]
+			if want := now + " metered, " + now + " " + now; got != want || valueOr(view.Billing) != mark || view.BillingSince == nil {
+				t.Errorf("marked %s: %q, want %q; the view says %s", mark, got, want, jsonBytes(view))
 			}
 		}
 		check := func(when, want string, days int) {

@@ -6,7 +6,7 @@ import { AgeChip, Button, Choice, CostFigures, DetailSection, Disclosure, Empty,
 import { op, type OpName, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { GroupChoices } from './person-groups.tsx';
-import type { ConnectionView, ConnectionKey } from '../../../contracts/generated/ops.ts';
+import type { Billing, ConnectionView, ConnectionKey } from '../../../contracts/generated/ops.ts';
 import type { GatewayKeyStrategy } from '../../../contracts/generated/gateway.ts';
 
 /** A connection as the screen shows it: the lists the reply omits when empty filled in. */
@@ -41,6 +41,12 @@ const DEFAULT_STALL_MS = 60_000;
 const DEFAULT_ANSWER_MS = 120_000;
 const DEFAULT_COOLDOWN_S = 60;
 const DEFAULT_QUOTA_COOLDOWN_S = 3600;
+const BILLING_OPTIONS: { id: Billing; label: string }[] = [
+  { id: 'subscription', label: 'Subscription' },
+  { id: 'per_use', label: 'Per use' },
+  { id: 'unknown', label: 'Unknown' },
+];
+
 const KEY_STRATEGY_OPTIONS: { id: GatewayKeyStrategy; label: string }[] = [
   { id: 'sticky', label: 'Sticky' },
   { id: 'round_robin', label: 'Round robin' },
@@ -282,6 +288,8 @@ export function KeyDetail(props: {
           </Show>
           <SettingField label="Experiments" value={sel().access.experiments.join(', ')} help="Lab experiment ids" now={now} status={{ kind: 'applied', at: updatedAt() }}
             onSave={v => run('connections_set_access', { connection: sel().name, access: { ...sel().access, experiments: ids(v) } })} />
+          <KvRow icon="activity" label="Paid" meta={sel().billingSince ? `Since ${new Date(sel().billingSince!).toISOString().slice(0, 10)}; earlier calls keep their own mark` : 'Calls keep the mark they had'}
+            value={<Choice label="How this connection is paid" options={BILLING_OPTIONS} value={sel().billing ?? 'unknown'} onChange={id => run('connections_set_intake', { connection: sel().name, intake: sel().intake === 'paused' ? 'paused' : 'all', billing: id as Billing })} />} />
           <KvRow icon="activity" label="Intake" value={<Button label={sel().intake === 'all' ? 'Pause' : 'Resume'} icon={sel().intake === 'all' ? 'pause' : 'play'} onClick={() => run('connections_set_intake', { connection: sel().name, intake: sel().intake === 'all' ? 'paused' : 'all' })} />} />
         </DetailSection>
         <DetailSection title="Key balancing & failover">

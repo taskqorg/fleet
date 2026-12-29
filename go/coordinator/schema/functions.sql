@@ -636,6 +636,28 @@ CREATE OR REPLACE FUNCTION public.fleet_artifact_change()
  LANGUAGE plpgsql
 AS $function$ DECLARE r record; k text; i text; t text; s text; h text; p text; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_TABLE_NAME = 'store' THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - 'observed_at' - 'updated_at') IS NOT DISTINCT FROM (to_jsonb(NEW) - 'observed_at' - 'updated_at') THEN RETURN NULL; END IF; k := 'host'; i := r.host_id; h := r.host_id; ELSE IF TG_TABLE_NAME = 'artifact_copy' THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - 'lease_expires_at' - 'updated_at') IS NOT DISTINCT FROM (to_jsonb(NEW) - 'lease_expires_at' - 'updated_at') THEN RETURN NULL; END IF; i := r.artifact_id; ELSE i := r.id; END IF; k := 'artifact'; p := r.project_id; SELECT coalesce(a.task_id, e.task_id), coalesce(a.session_id, e.session_id) INTO t, s FROM artifact a LEFT JOIN execution e ON e.id = a.execution_id WHERE a.id = i; IF TG_TABLE_NAME = 'artifact' THEN s := coalesce(s, r.session_id); END IF; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op) VALUES (k, i, t, s, h, p, left(TG_OP, 1)); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_billing_basis(aid text, conn_name text)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+-- How a run or call is paid: the stored mark of its connection, else of its subscription, in the words of
+-- execution_totals.billing_basis. Read once, when its totals are first written; a later change of the mark leaves it.
+DECLARE prev text := current_setting('fleet.project_ids', true); mark text;
+BEGIN
+ PERFORM set_config('fleet.project_ids', '*', true);
+ BEGIN
+  SELECT coalesce((SELECT c.payload->>'billing' FROM api_connection c WHERE c.id = 'connection:' || conn_name),
+   (SELECT c.payload->>'billing' FROM api_connection c WHERE c.id = aid),
+   (SELECT a.payload->>'billing' FROM managed_account a WHERE a.id = aid)) INTO mark;
+ EXCEPTION WHEN OTHERS THEN
+  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
+ END;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN CASE mark WHEN 'subscription' THEN 'subscription' WHEN 'per_use' THEN 'metered' ELSE 'unavailable' END;
+END $function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_change()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -689,28 +711,6 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
    'owner', coalesce(NEW.given_to, NEW.held_by, 'bot:' || NEW.owner_bot_id));
  END IF;
  k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state, work_state, work_observation, work_snapshot) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal, work_state, work_observation, work); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
-
-CREATE OR REPLACE FUNCTION public.fleet_billing_basis(aid text, conn_name text)
- RETURNS text
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
--- How a run or call is paid: the stored mark of its subscription, else of its connection, in the words of
--- execution_totals.billing_basis. Read once, when its totals are first written; a later change of the mark leaves it.
-DECLARE prev text := current_setting('fleet.project_ids', true); mark text;
-BEGIN
- PERFORM set_config('fleet.project_ids', '*', true);
- BEGIN
-  SELECT coalesce((SELECT a.payload->>'billing' FROM managed_account a WHERE a.id = aid),
-   (SELECT c.payload->>'billing' FROM api_connection c WHERE c.id = aid),
-   (SELECT c.payload->>'billing' FROM api_connection c WHERE c.id = 'connection:' || conn_name)) INTO mark;
- EXCEPTION WHEN OTHERS THEN
-  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
- END;
- PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
- RETURN CASE mark WHEN 'subscription' THEN 'subscription' WHEN 'per_use' THEN 'metered' ELSE 'unavailable' END;
-END $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_conn_meta_all()
  RETURNS TABLE(id text, provider text)
