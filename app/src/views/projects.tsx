@@ -408,7 +408,10 @@ function ProjectWork(props: {
           <Match when={props.facet === 'pipelines'}>
             <ProjectPipelines projectId={props.id} />
           </Match>
-          <Match when={props.facet === 'schedule'}><Schedule project={props.id} /></Match>
+          <Match when={props.facet === 'schedule'}>
+            {/* The facet brings its own scroller, as History does. */}
+            <article class="detail" data-ui="detail" tabindex={-1} aria-label="Schedule"><Schedule project={props.id} /></article>
+          </Match>
           <Match when={props.facet === 'history'}>
             <ProjectHistory projectId={props.id} />
           </Match>

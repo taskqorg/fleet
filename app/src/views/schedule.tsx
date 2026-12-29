@@ -23,9 +23,11 @@ const WORD: Record<Row['state'], string> = { ok: 'On time', late: 'Late', failed
 type Usage = NonNullable<Ops['trigger_overview']['reply']['rows'][number]['usage']>;
 // What a trigger used in one period. The cost is what its runs would cost by a subscription's measure, not money paid.
 const used = (label: string, u: Usage | undefined) => !u ? `${label}: unknown` : `${label}: ${u.runs} ${u.runs === 1 ? 'run' : 'runs'}, `
-  + `${u.noAction} without action${u.runs && !u.unknownVerdicts ? ` (${Math.round(100 * u.noAction / u.runs)}%)` : ''}, `
+  + `${u.noAction} without action${u.unknownVerdicts ? ` (${u.unknownVerdicts} more have no recorded verdict)` : u.runs ? ` (${Math.round(100 * u.noAction / u.runs)}%)` : ''}, `
   + `subscription-equivalent cost ${u.subscriptionUsd == null ? 'unknown' : money(u.subscriptionUsd).text}, `
   + `model time ${u.modelMs == null ? 'unknown' : duration(u.modelMs / 1000).text}`;
+// Every run touches the use; it is reread at most once a minute.
+const USE_QUIET = { quiet: 60_000 };
 const utcDay = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
 
 /** The whole schedule, or one project's as that project's Schedule tab (`project` given: no project choice). */
@@ -40,9 +42,9 @@ export function Schedule(props: { project?: string }) {
   const [openRow, setOpenRow] = createSignal(''), [busy, setBusy] = createSignal(''), [asked, setAsked] = createSignal(''), [failure, setFailure] = createSignal('');
   // What the triggers used: the last 7 days with the page, on its own (it also names paused bots with requests
   // waiting); today and yesterday when a row is opened.
-  const week = useView('trigger_overview', () => ({ period: '7d' }));
-  const today = useView('trigger_overview', () => openRow() ? { period: utcDay(0) } : null);
-  const yesterday = useView('trigger_overview', () => openRow() ? { period: utcDay(1) } : null);
+  const week = useView('trigger_overview', () => ({ period: '7d' }), USE_QUIET);
+  const today = useView('trigger_overview', () => openRow() ? { period: utcDay(0) } : null, USE_QUIET);
+  const yesterday = useView('trigger_overview', () => openRow() ? { period: utcDay(1) } : null, USE_QUIET);
   const usage = (read: typeof week, id: string) => read.data?.rows.find(t => t.id === id)?.usage;
   const act = (r: Row, name: string, call: () => Promise<unknown>) => {
     setBusy(r.id + name); setFailure('');
@@ -53,7 +55,7 @@ export function Schedule(props: { project?: string }) {
   const mine = (r: Row) => !!r.triggerId;
   const acts = (r: Row) => {
     const id = r.triggerId!, base = { id, baseRevision: r.revision! };
-    const line = (label: string, from: typeof week) => <p class="muted">{from.data ? used(label, usage(from, id)) : `${label}: reading`}</p>;
+    const line = (label: string, from: typeof week) => <p class="muted">{from.data ? used(label, usage(from, id)) : `${label}: ${from.error ? 'could not be read' : 'reading'}`}</p>;
     return <div class="stack-pad">
       {line('Today', today)}{line('Yesterday', yesterday)}{line('Last 7 days', week)}
       <div class="mth-actions">
@@ -152,7 +154,7 @@ export function Schedule(props: { project?: string }) {
                 </Show>
                 </div>
               </Show>}</For>
-            <Show when={(read.data?.passes ?? 0) > 0}>
+            <Show when={props.project === undefined && (read.data?.passes ?? 0) > 0}>
               <Empty text={`Fleet's ${read.data!.passes} internal passes are not listed.`} />
             </Show>
           </Show>
