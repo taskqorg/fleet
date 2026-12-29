@@ -153,6 +153,10 @@ func dehydrateWorkspace(dir, w, top, session string, project contract.ProjectCon
 func clearDehydratedWorktree(dir, w, top string) error {
 	var ledger cleanupLedger
 	defer func() { ledger.record("dehydrate") }()
+	left, _ := filepath.Glob(filepath.Join(dir, ".sweep-worktree-*")) // of a crash during an earlier removal
+	for _, old := range left {
+		_ = ledger.removeDir(old)
+	}
 	gone, err := os.MkdirTemp(dir, ".sweep-worktree-")
 	if err != nil {
 		return err
