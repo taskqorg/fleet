@@ -6009,6 +6009,23 @@ func TestSQLRules(t *testing.T) {
 			if len(runs) != 2 || deref(current.WaitReason) != c.wait || c.problem == "" && len(problems) > 0 || c.problem != "" && !slices.Contains(problems, c.problem) {
 				t.Errorf("%s: %d runs, task waits for %q, Problems %v; want 2, %q, %q", c.name, len(runs), deref(current.WaitReason), problems, c.wait, c.problem)
 			}
+			// A list row says what the latest run landed while the task is unfinished, not after it.
+			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_set(data,'{runHealth,work,since}',CASE WHEN id=$2 THEN '2' ELSE '1' END::jsonb) WHERE task_id=$1`, task, turn)
+			for _, want := range []int64{2, 0} {
+				if want == 0 {
+					lifecycleSQL(t, e, "UPDATE task SET state='completed',wait_reason=NULL WHERE id=$1", task)
+				}
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					sql, args, err := sqlTaskRows(rowFilter{}, taskGroups["none"], taskSorts["changed"], []string{task})
+					rows, err := taskListRows(q, sql, args, err)
+					if err == nil && (len(rows) != 1 || (rows[0].RunWork != nil) != (want > 0) || want > 0 && rows[0].RunWork.Since != want) {
+						t.Errorf("%s: list rows %+v, want the work of run %d", c.name, rows, want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+			}
 		}
 	})
 

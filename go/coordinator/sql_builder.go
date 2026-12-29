@@ -965,13 +965,15 @@ const sqlScheduledWait = `CASE WHEN task_scheduled(t.state, t.not_before, now())
 
 // sqlTaskListCols: the columns of taskListDBRow (tasks.go), then its group key g and sort key sk. last_started_at: the
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.
+// run_work: of an unfinished task only (no page shows it after the end). The latest run is picked before its data is
+// opened: in one step, a plan that sorts opens the data (about 40 KB) of every run of the task.
 var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason," + sqlScheduledWait + " AS wait_reason,t.priority," +
 	sqlJSONTime("t.created_at") + " AS created_at," + sqlJSONTime("t.updated_at") + " AS updated_at,d.agent,d.host," +
 	sqlJSONTime("d.started_at") + " AS started_at,(SELECT count(*) FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::bigint AS open_questions," +
 	"EXISTS (SELECT 1 FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_asks_person(oq) AND NOT (oq.data ? 'taskFailureTriage') AND question_subject_live(oq.id, oq.task_id, oq.data)) AS asks_you," + sqlJSONTime("t.state_at") +
 	" AS state_at,coalesce(d.executions,0)::bigint AS executions,d.last_agent," +
 	"(SELECT " + sqlJSONTime("le.started_at") + " FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' AND le.started_at IS NOT NULL ORDER BY le.seq DESC LIMIT 1) AS last_started_at," +
-	"(SELECT le.data#>'{runHealth,work}' FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' ORDER BY le.seq DESC LIMIT 1) AS run_work," +
+	"CASE WHEN t.state NOT IN ('completed','cancelled') THEN (SELECT le.data#>'{runHealth,work}' FROM (SELECT data FROM execution WHERE task_id=t.id AND kind='agent_run' ORDER BY seq DESC LIMIT 1) le) END AS run_work," +
 	"ae.active_state,ae.active_started_at,ae.active_observation,ae.active_last_seen_at,coalesce(ae.active_stalled,false) AS active_stalled," + sqlRunBudgetRuns
 
 // sqlTaskPage: one task_page page of at most limit rows after the sort key after (nil: the first page).
