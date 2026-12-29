@@ -1344,7 +1344,7 @@ export function Live(props: { wall: boolean }) {
                                 </Show>
                                 <Show when={!props.wall && job().name === 'go-test' && job().runAttempt}>
                                   {' '}
-                                  <Button kind="quiet" label="Test report" expanded={testReportJob() === job().id}
+                                  <Button kind="quiet" label="Test report" name={`Test report, run ${job().runId}, attempt ${job().runAttempt}`} expanded={testReportJob() === job().id}
                                     onClick={() => setTestReportJob(open => open === job().id ? undefined : job().id)} />
                                 </Show>
                               </span>
