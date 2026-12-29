@@ -8831,7 +8831,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		// Work on a completed task: a read-only site visit leaves the ratio of the Waste alert, a writing run and a failed visit stay.
 		visited := newID()
-		lifecycleSQL(t, e, "INSERT INTO task(id,title,state,project_id,accepted_at) VALUES($1,$1,'completed',$2,'2026-06-01T09:00:00Z')", visited, project)
+		lifecycleSQL(t, e, "INSERT INTO task(id,title,state,project_id,created_at,accepted_at) VALUES($1,$1,'completed',$2,'2026-06-01T08:00:00Z','2026-06-01T09:00:00Z')", visited, project)
 		for access, runs := range map[string]map[string]float64{"read": {"succeeded": 1, "failed": 4}, "write": {"succeeded": 2}} {
 			for state, usd := range runs {
 				run := visited + access + state
@@ -8844,6 +8844,9 @@ func TestSQLRules(t *testing.T) {
 					ON CONFLICT (execution_id) DO UPDATE SET stale=false,payload=NULL,cost_unpriced=0,cost_currency='USD',cost_basis='subscription',cost_value=$2::float8`, run, usd)
 			}
 		}
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,project_id,directed_by) VALUES($1||'review','agent_run','succeeded','confirmed',$1,$2,$3)`, visited, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO review_result_work(execution_id,status,review_head,verdict,delivered_at) VALUES($1||'review','completed','one','fail',now()),
+			($1||'readsucceeded','completed','one','pass',now()), ($1||'writesucceeded','completed','two','pass',now()), ($1||'readfailed','failed','three',NULL,now())`, visited)
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			hour := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 			rows, err := q.db().LiveWasteSpend(q.ctx(), db.LiveWasteSpendParams{WinFrom: hour, WinTo: hour.Add(time.Hour), TaskIds: []string{visited}})
@@ -8854,11 +8857,19 @@ func TestSQLRules(t *testing.T) {
 			if got != "failed 4 excluded 0;unattributed 3 excluded 1;" {
 				t.Errorf("spend on a completed task: %s", got)
 			}
+			if err != nil {
+				return err
+			}
+			// The work report counts one round for each head with a verdict, whether the run names the task as reviewed or as its own.
+			flow, err := q.db().WorkReportTaskFlow(q.ctx(), db.WorkReportTaskFlowParams{WinFrom: hour.Add(-36 * time.Hour), WinMid: hour.Add(-12 * time.Hour), WinTo: hour.Add(12 * time.Hour), ProjectID: ptr(project)})
+			if want := (db.WorkReportTaskFlowRow{Opened: 1, Closed: 1, Reviewed: 1, Rounds: 2}); flow != want {
+				t.Errorf("the task flow of the report: %+v, want %+v", flow, want)
+			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		lifecycleSQL(t, e, "DELETE FROM execution WHERE task_id=$1", visited)
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE task_id=$1 OR review_task_id=$1", visited)
 		lifecycleSQL(t, e, "DELETE FROM session WHERE task_id=$1", visited)
 		lifecycleSQL(t, e, "DELETE FROM task WHERE id=$1", visited)
 		// History shows the signature of the session that called. A session that Fleet never named reads as one, with the
