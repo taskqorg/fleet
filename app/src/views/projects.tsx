@@ -19,7 +19,7 @@ import { projectIdOf, projectSegment, type ListFacet } from '../routes.ts';
 import type { Frame } from '../list-page.tsx';
 import { isCode } from '../codes.ts';
 import { idOf } from './delivery-model.tsx';
-import { ProjectEditor, VISUAL_ACCEPTANCE_SCOPE, str, visualAcceptance, type ProjectDetailData } from './projects-editor.tsx';
+import { ProjectEditor, str, visualAcceptance, visualAcceptanceScope, type ProjectDetailData } from './projects-editor.tsx';
 import { Tasks } from './tasks.tsx';
 import { Results } from './results.tsx';
 import { Delivery } from './delivery.tsx';
@@ -613,10 +613,10 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
             </DetailSection>
             <DetailSection title="Visible results" action={edit('visible results')}>
               <div class="pw-list">
-                <div class="pw-line"><span class="pw-k">Accepted by</span><span class="pw-line-m">{visual().person ? 'A person' : 'Another agent, by the approved design'}</span></div>
+                <div class="pw-line"><span class="pw-k">Accepted by</span><span class="pw-line-m">{visual().person ? 'A person' : 'Another agent'}</span></div>
                 <Show when={!visual().person}><div class="pw-line"><span class="pw-k">Conditions</span><span class="pw-line-m">{visual().conditions}</span></div></Show>
               </div>
-              <p class="muted">{VISUAL_ACCEPTANCE_SCOPE}</p>
+              <p class="muted">{visualAcceptanceScope(visual().person)}</p>
             </DetailSection>
             <DetailSection title="Where agents work" action={edit('environments')}>
               <Show when={envs().length > 0} fallback={<p class="muted">No environment yet.</p>}>

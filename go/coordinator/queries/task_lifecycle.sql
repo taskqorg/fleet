@@ -1391,6 +1391,11 @@ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sq
    )))
  );
 
+-- name: TaskInstalledCheckKeys :many
+-- The keys of the checks that ended after an installation. An edited check text has a new key.
+SELECT DISTINCT v.verification_key FROM task_delivery_verification v JOIN execution e ON e.id=v.execution_id AND e.task_id=v.task_id
+WHERE v.task_id=sqlc.arg(task_id)::text AND e.tombstoned_at IS NULL AND e.ended_at>=sqlc.arg(installed_at)::timestamptz;
+
 -- name: TaskOutcomeGaps :many
 -- A report-backed Problem records a disposition of an earlier observation.
 -- For a disposition made directly by an operator, opened_at is the observation.

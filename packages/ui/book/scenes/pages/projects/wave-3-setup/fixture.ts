@@ -19,6 +19,6 @@ export const source = [
 ];
 
 export const visible = [
-  { label: 'Accepted by', value: 'Another agent, by the approved design' },
+  { label: 'Accepted by', value: 'Another agent' },
   { label: 'Conditions', value: 'Matches the approved design. Deviations go to the owner.' },
 ];

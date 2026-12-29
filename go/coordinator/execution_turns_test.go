@@ -5726,7 +5726,7 @@ func TestSQLRules(t *testing.T) {
 				}
 				// An independent agent accepts a visual result against its approved design, under the project's conditions, and
 				// says what was not checked. A departure, a failed check and a missing design stay with a person.
-				if c.impact == "visual" && (offer.HumanOnly || human) {
+				if c.impact == "visual" {
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
 					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
@@ -5753,8 +5753,17 @@ func TestSQLRules(t *testing.T) {
 							WHERE task_id=$1 AND data ? 'designUnsealedSelection'`, want: 403},
 						{name: "failed attached check", person: owner, prepare: `INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,recorded_by)
 							SELECT 'failed-'||id,id,project_id,'failed',true,'The page is empty.','v1.2.3','site-agents' FROM task WHERE id=$1`, want: 403},
+						{name: "failed check, then its text edited", person: owner, prepare: `WITH run AS (
+							INSERT INTO execution(id,kind,state,observation,task_id,project_id,started_at,ended_at,data)
+							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
+							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
+							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
+						const byPerson = "a project that wants a person"
+						if !offer.HumanOnly && !human && r.name != byPerson { // complete evidence
+							continue
+						}
 						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
 						hub := r.agent == "" && r.person == owner
 						if hub {
@@ -5784,6 +5793,9 @@ func TestSQLRules(t *testing.T) {
 								return err
 							}
 							next := deliveredDecision(q, before, nil)
+							if view := deliveredTaskResultFor(q, before); r.name == byPerson && (view.CanSettle || next.Owner == "coordinator") {
+								return fmt.Errorf("an agent may decide: %+v, %+v", view, next)
+							}
 							code, err := 200, accept(r.departure)
 							var denied *HTTPError
 							if errors.As(err, &denied) {

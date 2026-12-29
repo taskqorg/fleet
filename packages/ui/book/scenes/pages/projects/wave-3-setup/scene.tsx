@@ -24,7 +24,6 @@ export default function Scene(props: SceneProps) {
           </PolicyObservation>
           <DetailSection title="Visible results" action={mode() === '-readonly' ? undefined : <Button label="Edit visible results" icon="pencil" iconOnly />}>
             <ConfigurationFacts rows={visible} />
-            <p class="muted">This applies when evidence is missing. Only project Fleet keeps approved designs, so in other projects a person decides such a result.</p>
           </DetailSection>
           <DetailSection title="Access grants">
             <ConfigurationFacts rows={[

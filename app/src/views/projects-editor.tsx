@@ -31,7 +31,8 @@ export function visualAcceptance(settings: Record<string, unknown>) {
   return { person: integration.visualAcceptance === 'person',
     conditions: typeof integration.visualConditions === 'string' ? integration.visualConditions : 'Matches the approved design. Deviations go to the owner.' };
 }
-export const VISUAL_ACCEPTANCE_SCOPE = 'This applies when evidence is missing. Only project Fleet keeps approved designs, so in other projects a person decides such a result.';
+export const visualAcceptanceScope = (person: boolean) => person ? 'Only a person accepts a visible result, also when the evidence is complete.'
+  : 'When evidence is missing, the agent needs an approved design to compare with. Only project Fleet keeps these, so in other projects a person decides such a result. A person also decides after a failed check or a deviation.';
 
 type ListReconciliation = { fields: Set<string>; useDraft: boolean };
 
@@ -609,7 +610,7 @@ export function ProjectEditor(props: {
               <TextField label="Conditions" multiline value={visual().conditions} onChange={v => setVisual('visualConditions', v)}
                 help="The agent reads this text before it accepts." />
             </Show>
-            <p class="muted">{VISUAL_ACCEPTANCE_SCOPE}</p>
+            <p class="muted">{visualAcceptanceScope(visual().person)}</p>
           </DetailSection>
           {renderBindings('environments', 'Environment', ['hostId', 'checkoutPath', 'repo'])}
           {roleFields()}

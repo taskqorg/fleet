@@ -213,14 +213,31 @@ func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key st
 }
 
 // installedCheckVerdict: the last verdict that a check of this installation recorded, "" when none did. A check that could
-// not run records none, so it does not cover an earlier failure; a failed check attached from outside counts too.
+// not run records none, so it does not cover an earlier failure. A failure counts under every text the check has had, so an
+// edit does not hide it; a failed check attached from outside counts too.
 func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed time.Time) (string, error) {
-	var observations []taskProofObservation
+	present := ""
 	if check, err := taskLiveCheck(t); err != nil {
 		return "", err
 	} else if check != "" {
-		if observations, err = taskCheckObservations(q, t, pr, deliveryCheckKey(t.ID, check, pr), installed); err != nil {
+		present = deliveryCheckKey(t.ID, check, pr)
+	}
+	keys, err := q.db().TaskInstalledCheckKeys(q.ctx(), db.TaskInstalledCheckKeysParams{TaskID: t.ID, InstalledAt: pgtype.Timestamptz{Time: installed, Valid: true}})
+	if err != nil {
+		return "", err
+	}
+	if present != "" && !slices.Contains(keys, present) {
+		keys = append(keys, present) // an attached check has no run
+	}
+	var observations []taskProofObservation
+	for _, key := range keys {
+		found, err := taskCheckObservations(q, t, pr, key, installed)
+		if err != nil {
 			return "", err
+		}
+		found = slices.DeleteFunc(found, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
+		if last := latestTaskProof(found); len(found) > 0 && (key == present || last.verdict == "not_yet_proven") {
+			observations = append(observations, last)
 		}
 	}
 	attached, err := q.db().TaskLiveCheckAttestations(q.ctx(), t.ID)
@@ -236,7 +253,6 @@ func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed
 			observations = append(observations, taskProofObservation{id: a.ID, at: at, verdict: "not_yet_proven"})
 		}
 	}
-	observations = slices.DeleteFunc(observations, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
 	if len(observations) == 0 {
 		return "", nil
 	}

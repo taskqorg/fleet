@@ -197,7 +197,7 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 		return none, nil
 	}
 	project := deliveryPolicyForProject(q, deref(t.ProjectID))
-	if !project.visualByAgent {
+	if project.visualByPerson {
 		return none, nil
 	}
 	_, pr, installed, err := retainedTaskInstallation(q, t, nil)
@@ -261,7 +261,7 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 	if !ok {
 		return nil
 	}
-	person := offer.HumanOnly || offer.Departure != "" || taskRequiresHuman(t)
+	person := offer.HumanOnly || offer.Departure != "" || taskRequiresHuman(t) || visualByPerson(q, t)
 	if !person {
 		// Evidence that cannot be read is incomplete, as for canSettle; task_get still answers.
 		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
@@ -269,8 +269,8 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 	}
 	if review, err := visualReviewOf(q, t, offer); err == nil && review.design.ID != "" {
 		return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: "coordinator", Reference: offer.ResultID,
-			ReleaseCondition: "An independent agent compares the installed version with approved design " + review.name() +
-				" and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
+			ReleaseCondition: "An independent agent compares the installed version with approved design " + review.name() + ", chosen by " +
+				deref(review.design.AnsweredBy) + ", and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
 				"It reports a departure there, and a person decides it. Conditions of this project: " + review.conditions}
 	}
 	owner, actor := "coordinator", "An independent authorized reviewer"
@@ -304,6 +304,11 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 		humanOnly = ptr(true)
 	}
 	summary := offer.Summary
+	if designImpactOf(t.CompletionRequirements) == "visual" {
+		if design, err := designSelection(q, t); err == nil && hasDesignSelection(design) {
+			summary += "\n\nApproved design " + visualReviewSubject{design: design}.name() + ", chosen by " + deref(design.AnsweredBy) + "."
+		}
+	}
 	if offer.Departure != "" {
 		summary += "\n\nDeparture from the approved design: " + offer.Departure
 	}
