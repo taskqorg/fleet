@@ -352,7 +352,7 @@ func modelCostsMore(q *Request, current, next string) (string, error) {
 // modelLineAsk asks the owner about one move.
 func modelLineAsk(q *Request, request, profile string, line contract.ModelLineInfo, current, next, why string) error {
 	project := ciProject
-	bots, err := q.db().BotList(q.ctx(), db.BotListParams{})
+	bots, err := botRows(q, db.BotListParams{})
 	if err != nil {
 		return err
 	}
