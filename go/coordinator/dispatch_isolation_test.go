@@ -785,6 +785,43 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The projects list shows what the pass stored to a caller who sees every row, while the pass runs; else it judges now.
+	_ = e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { // rolled back
+		if err := errors.Join(syncReadinessProblems(q, nowMs()), syncReadinessProblems(q, nowMs())); err != nil { // the second knows each since
+			t.Fatal(err)
+		}
+		member := &Person{Email: "member@example.test", Grants: []personGrant{{Kind: "project", ID: bare}}}
+		for _, c := range []struct {
+			name, change string
+			person       *Person
+			stored       bool
+		}{
+			{"the same words", `SELECT 1`, nil, false},
+			{"a project without a stored answer", `UPDATE system_setting SET value=value #- ARRAY['','missing'] WHERE key='project_readiness_since:` + bare + `'`, nil, false},
+			{"another stored answer", `UPDATE system_setting SET value=jsonb_set(value, ARRAY['','missing'], '[]') WHERE key LIKE 'project_readiness_since:%'`, nil, true},
+			{"a member of one project", `SELECT 1`, member, false},
+			{"a pass that stopped", `UPDATE problem SET seen_at=now()-interval '6 minutes' WHERE source='readiness'`, nil, false},
+		} {
+			if _, err := q.tx.Exec(q.ctx(), c.change); err != nil {
+				t.Fatal(err)
+			}
+			var words [2]string // judged now, listed
+			for n, read := range []func(*Request) ([]contract.ProjectReadinessSummary, error){visibleReadiness, listedReadiness} {
+				sub := *q
+				sub.person = c.person
+				all, err := read(&sub)
+				at := slices.IndexFunc(all, func(s contract.ProjectReadinessSummary) bool { return s.ProjectId == bare })
+				if err != nil || at < 0 {
+					t.Fatalf("%s: %d answers (%v)", c.name, len(all), err)
+				}
+				words[n] = string(jsonBytes(all[at]))
+			}
+			if (words[0] != words[1]) != c.stored {
+				t.Errorf("%s: judged now and listed: %s", c.name, words)
+			}
+		}
+		return errors.New("rolled back")
+	})
 	// A held host is checked daily while nothing waits, whatever another host could do; a waiting start finds its
 	// 31 minutes old check due at once. The gate calls the other host free, yet no start gets there.
 	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
