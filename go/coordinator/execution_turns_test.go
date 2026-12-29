@@ -3206,6 +3206,43 @@ func TestSQLRules(t *testing.T) {
 				code != "beside an offer, a person's message, reply:"+question+", verdict, child's end" {
 				t.Errorf("the turns were %q, %v", code, err)
 			}
+			// The question comes after the admission: a start no host has taken goes back and starts after the answer.
+			var run string
+			if err := q.tx.QueryRow(q.ctx(), "SELECT id FROM execution WHERE session_id=$1 AND state='preparing'", session).Scan(&run); err != nil {
+				t.Fatal(err)
+			}
+			do("UPDATE execution SET host_id='invented-notice-host' WHERE id=$1", run)
+			do("INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload,handed_out) VALUES($1,$2,$3,'invented-notice-host','start','pending','{}',false)", newID(), run, session)
+			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES($1,'agent_question',$2,$3,'Invented','invented','open')", "late-"+question, project, task)
+			if _, err := e.app.replaceUnhandedStart(q, run, nil); err != nil {
+				t.Fatal(err)
+			}
+			if placed, err := executionGetAs[dispatchExecution](q, run); err != nil || placed.HostID != nil {
+				t.Errorf("the start keeps its host: %v, %v", placed.HostID, err)
+			} else if back, err := takeBackNotice(q, &placed); err != nil || !back {
+				t.Errorf("the start was taken back: %t, %v", back, err)
+			}
+			next("")
+			do("UPDATE question SET state='answered',answer='Invented',answered_at=now() WHERE id=$1", "late-"+question)
+			next("child's end")
+			// The audit wakes a dependent when every required task is ready, or one of them cannot become ready any more.
+			other := newID()
+			do("INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", other, project, testOwnerEmail)
+			do("UPDATE task SET state='waiting',wait_reason='dependency' WHERE id=$1", task)
+			do("INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$4),($1,$3,'blocks',$4)", task, blocker, other, project)
+			do("INSERT INTO task_delivery_result(task_id,project_id,verification_key,proof) VALUES($1,$2,'invented','{}')", blocker, project)
+			for _, c := range []struct {
+				first, second  string
+				accepted, wake bool
+			}{{"completed", "in_progress", true, false}, {"completed", "completed", false, false}, {"completed", "completed", true, true}, {"failed", "in_progress", false, true}} {
+				do("UPDATE task SET state=$2::task_state,accepted_at=CASE WHEN $3 THEN now() END WHERE id=$1", blocker, c.first, c.accepted)
+				do("UPDATE task SET state=$2::task_state WHERE id=$1", other, c.second)
+				do("DELETE FROM task_wake WHERE task_id=$1", task)
+				ids, err := q.db().TaskWakeAuditTasks(q.ctx(), db.TaskWakeAuditTasksParams{Lim: 10000, RecoveryWindowSeconds: 3600})
+				if err != nil || slices.Contains(ids, task) != c.wake {
+					t.Errorf("required tasks %+v: %v", c, err)
+				}
+			}
 			return undo
 		}); !errors.Is(err, undo) {
 			t.Error(err)

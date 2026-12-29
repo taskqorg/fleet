@@ -1203,6 +1203,12 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			if blocked, err := taskStartBlocked(wq, cv.ExecutionID); err != nil || blocked {
 				return nil, err
 			}
+			// The dispatch pass takes this start back (replaceUnhandedStart).
+			if _, err := noticeStartWaits(wq, cv.ExecutionID); taskTurnStopped(err) {
+				return nil, nil
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		allowed, deadline, err := taskAutomaticStartAllowed(wq, cv.ExecutionID)
 		if err != nil || !allowed {
