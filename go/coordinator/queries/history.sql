@@ -55,6 +55,11 @@ LEFT JOIN LATERAL (SELECT v.name FROM bot_revision v WHERE v.bot_id = b.id
  ORDER BY v.created_at <= coalesce(e.started_at, now()) DESC, v.revision DESC LIMIT 1) r ON true
 WHERE e.id = ANY(@ids::text[]);
 
+-- name: HistoryRevisions :many
+-- The texts of saved definitions, by "<kind>/<id> <revision>": what a saved revision changed is read from it and the one before.
+SELECT (kind || '/' || id || ' ' || revision)::text AS saved, content FROM definition_revision
+WHERE (kind || '/' || id || ' ' || revision) = ANY(@saved::text[]);
+
 -- name: HistoryRunTitles :many
 -- Refresh only fallback titles, with the usual session and task visibility rules.
 SELECT a.seq, left(CASE

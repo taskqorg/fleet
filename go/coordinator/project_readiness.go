@@ -944,8 +944,9 @@ func readinessSite(t contract.ProjectSiteAccessTarget) readinessItem {
 }
 
 type readinessSince struct {
-	State string `json:"state"`
-	Since int64  `json:"since"`
+	State   string          `json:"state"`
+	Since   int64           `json:"since"`
+	Missing []readinessItem `json:"missing,omitzero"` // only of the project's own state (key ""), for listedReadiness
 }
 
 func storedReadinessSince(q *Request, pid string) (map[string]readinessSince, error) {
@@ -977,7 +978,7 @@ func rememberReadinessSince(q *Request, pid string, r readinessReport, now int64
 	for _, i := range all {
 		next[readinessItemKey(i)] = readinessSince{State: readinessStateKey(i), Since: cmp.Or(valueOr(i.Since), now)}
 	}
-	next[""] = readinessSince{State: string(r.setup.State), Since: cmp.Or(valueOr(r.setup.Since), now)}
+	next[""] = readinessSince{State: string(r.setup.State), Since: cmp.Or(valueOr(r.setup.Since), now), Missing: readinessSummary(pid, r.setup).Missing}
 	if sameJSON(jsonBytes(stored), jsonBytes(next)) {
 		return nil
 	}
@@ -1281,6 +1282,42 @@ func visibleReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
 		}
 		return out, nil
 	})
+}
+
+// listedReadiness: visibleReadiness as the last readiness pass judged it, for a caller who sees every row; anyone else may
+// learn only what his own rows say. It judges now while a project has no stored answer, and when no pass has committed for
+// five minutes or since the start.
+func listedReadiness(q *Request) ([]contract.ProjectReadinessSummary, error) {
+	if sc := requestDatabaseScope(q); !fullAccess(q.person) || sc != nil && sc.ProjectIDs != "*" ||
+		nowMs()-q.app.readinessPassAt.Load() >= 5*60*1000 {
+		return visibleReadiness(q)
+	}
+	keys, err := projectIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	for n := range keys {
+		keys[n] = readinessSinceKey + keys[n]
+	}
+	rows, err := q.db().SystemSettingsByKeys(q.ctx(), keys)
+	if err != nil {
+		return nil, err
+	}
+	out := []contract.ProjectReadinessSummary{}
+	for _, row := range rows {
+		var stored map[string]readinessSince
+		if err := json.Unmarshal(row.Value, &stored); err != nil {
+			return nil, err
+		}
+		if s := stored[""]; s.Missing != nil {
+			out = append(out, contract.ProjectReadinessSummary{ProjectId: strings.TrimPrefix(row.Key, readinessSinceKey),
+				State: contract.ProjectSetupState(s.State), Since: ptr(s.Since), Missing: s.Missing})
+		}
+	}
+	if len(out) < len(keys) {
+		return visibleReadiness(q)
+	}
+	return out, nil
 }
 
 // projectReadinessProblems: the Problems of missing readiness, written from projectReadinessOf: one per project, and one

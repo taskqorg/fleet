@@ -14,8 +14,8 @@ import { accountHosts, accountName, nearLimit, readinessText, tightest, useAccou
 import { dailySeries, partialTaskCost, spendRequest } from './spend.tsx';
 import { profileGaps, type CompatAccount, type CompatProfile } from '../compat.ts';
 import type { navigate } from '../router.ts';
-import { needsAttention, problemDestination, problemPausedOwnerLabel, snoozeRequest } from './problem-signals.ts';
-import { phaseOf, problemTitle, useProblemPhaseUpdate } from './problems.tsx';
+import { needsAttention, problemDestination, problemPausedOwnerLabel, problemTitle, snoozeRequest } from './problem-signals.ts';
+import { phaseOf, useProblemPhaseUpdate } from './problems.tsx';
 
 const HOUR = 36e5;
 /** A telemetry finding without its sentence (every rule writes one): the generic words, never the cause code. */

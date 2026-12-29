@@ -3,7 +3,7 @@
 Checked-in configuration the coordinator loads at start.
 
 * `harness-pins.json`: version, vendor URL and digest of every release-managed CLI target. Activation follows [self-update](../docs/designs/fleet-self-update.md#managed-agent-clis).
-* `tool-pins.json`: the same for host tools (node, pnpm, gh, glab), refreshed by `deploy/refresh-tool-pins.mjs`; while `enabled` is false hosts keep their own tools; it turns true only in a release after every host's `fleet-update` carries tool support (this release) ([host updates](../docs/designs/fleet-host-updates.md#3-per-kind)).
+* `tool-pins.json`: the same for host tools (node, pnpm, gh, glab), refreshed by `deploy/refresh-tool-pins.mjs`; while `enabled` is false hosts keep their own tools; it turns true only in a release after every host's `fleet-update` carries tool support (this release) ([host updates](../docs/designs/fleet-host-updates.md#3-per-kind)). `skip` names versions that are never proposed: the watch adds a version it reverted, and one can be put in by hand. Remove the `playwright` entry `1.66.1` when Chrome for Testing Stable is 161 or newer.
 * `catalogue.json`: the capability catalogue: methods for a capability (for example `web-research`) and the pipeline file each one runs.
 * `agents/*.json`: agent profiles (model, effort, instructions, MCP servers).
 * `skills/<id>/SKILL.md`: shipped skills selected by agent profiles, including [Fleet operations duty](skills/fleet-ops-cycle/SKILL.md).

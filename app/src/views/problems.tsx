@@ -13,7 +13,7 @@ import { outsideFocus } from '../prefs.ts';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
 import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
-import { problemPath as path } from './problem-signals.ts';
+import { problemPath as path, problemTitle } from './problem-signals.ts';
 import {
   problemAssignedDutyLabel, problemConfirmedActionLabel, problemGroupKey, problemNextStepLabel,
   problemQuestionButtonLabel, problemQuestionTarget, problemResponsibilityChip, problemWaitExitLabels,
@@ -178,15 +178,6 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
       </Show>}
     />
   );
-}
-
-/** A problem's title: its first sentence without a generic lead ("Agents lack something: "), a link or the counts that
- * follow, at most 90 characters. */
-export function problemTitle(text: string): string {
-  const body = text.replace(/^Agents lack something:\s*/, '');
-  const s = (/^.*?\.(\s|$)/.exec(body)?.[0] ?? body).replace(/\.\s*$/, '').trim() || body;
-  const short = s.replace(/,\s*\d[\d,]* failures? in .*$/, '').replace(/:?\s*https?:\/\/.*$/, '');
-  return short.length > 90 ? `${short.slice(0, 87)}…` : short;
 }
 
 /** A problem's links from its data (delivery: links, Bugsink: url), named by what they open. */

@@ -155,12 +155,16 @@ func init() {
 			if err := a.recheckDailyReadiness(ctx); err != nil {
 				return errors.Join(retryErr, err)
 			}
-			return errors.Join(retryErr, a.store.Write(ctx, nil, nil, func(q *Request) error {
+			err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 				if err := syncReadinessProblems(q, nowMs()); err != nil {
 					return err
 				}
 				return reconcilePendingProjectPreparations(q)
-			}))
+			})
+			if err == nil {
+				a.readinessPassAt.Store(nowMs())
+			}
+			return errors.Join(retryErr, err)
 		})
 	})
 }

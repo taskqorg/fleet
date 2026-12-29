@@ -320,6 +320,37 @@ func (q *Queries) HistoryOutsideSessions(ctx context.Context, ids []string) ([]H
 	return items, nil
 }
 
+const historyRevisions = `-- name: HistoryRevisions :many
+SELECT (kind || '/' || id || ' ' || revision)::text AS saved, content FROM definition_revision
+WHERE (kind || '/' || id || ' ' || revision) = ANY($1::text[])
+`
+
+type HistoryRevisionsRow struct {
+	Saved   string
+	Content string
+}
+
+// The texts of saved definitions, by "<kind>/<id> <revision>": what a saved revision changed is read from it and the one before.
+func (q *Queries) HistoryRevisions(ctx context.Context, saved []string) ([]HistoryRevisionsRow, error) {
+	rows, err := q.db.Query(ctx, historyRevisions, saved)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryRevisionsRow
+	for rows.Next() {
+		var i HistoryRevisionsRow
+		if err := rows.Scan(&i.Saved, &i.Content); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyRunTitles = `-- name: HistoryRunTitles :many
 SELECT a.seq, left(CASE
   WHEN a.experiment_id IS NOT NULL THEN coalesce(coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial', 'Trial')

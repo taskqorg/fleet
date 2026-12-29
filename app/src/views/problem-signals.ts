@@ -2,6 +2,15 @@ import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/genera
 
 export const problemPath = (code: string) => `/system/problems/${encodeURIComponent(code)}`;
 
+/** A problem's title: its first sentence without a generic lead ("Agents lack something: "), a link or the counts that
+ * follow, at most 90 characters, cut between words. */
+export function problemTitle(text: string): string {
+  const body = text.replace(/^Agents lack something:\s*/, '');
+  const s = (/^.*?(?<!\be\.g|\bi\.e)\.(\s|$)/.exec(body)?.[0] ?? body).replace(/\.\s*$/, '').trim() || body;
+  const short = s.replace(/,\s*\d[\d,]* failures? in .*$/, '').replace(/:?\s*https?:\/\/.*$/, '') || s;
+  return short.length > 90 ? `${short.slice(0, 87).replace(/\s+\S*$/, '')}…` : short;
+}
+
 export function problemDestination(p: Pick<ProblemRow, 'code' | 'data'>) {
   const data = p.data as { connection?: unknown; hostId?: unknown } | null | undefined;
   if (typeof data?.connection === 'string' && data.connection) {

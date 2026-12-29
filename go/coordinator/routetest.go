@@ -128,7 +128,12 @@ func (s routeSeen) row(q *Request, r db.RouteHealth) (contract.RouteHealthRow, e
 		}
 		return out, nil
 	}
-	why := s.untestable(q, r)
+	why := ""
+	// A down route with a Problem has been tested, and the test pass asks this again at each due test (routeTestEvery), so
+	// the list does not read the project's settings for it. After a test without a verdict the pause can be longer.
+	if r.State != RouteDown || r.ProblemCause == "" || r.UnknownTests > 0 {
+		why = s.untestable(q, r)
+	}
 	switch {
 	case why != "":
 		out.Note = "cannot be tested (" + why + "); only a run proves it"
