@@ -1459,6 +1459,7 @@ type ConnectionKey struct {
 	ConnectionId   *string                 `json:"connectionId,omitempty"`
 	DisabledAt     *float64                `json:"disabledAt,omitempty"`
 	DisabledReason *string                 `json:"disabledReason,omitempty"`
+	ExpiresAt      *string                 `json:"expiresAt,omitempty"`
 	Fingerprint    string                  `json:"fingerprint"`
 	Id             string                  `json:"id"`
 	Kind           *string                 `json:"kind,omitempty"`
