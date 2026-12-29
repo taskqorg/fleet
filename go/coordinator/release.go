@@ -166,6 +166,14 @@ type mergedUpdate struct {
 	Parts map[string]*contract.UpdateResult `json:"parts"`
 }
 
+// executor: the host's own last update; PDS18 reports it as a part beside the coordinator's.
+func (u *mergedUpdate) executor() *contract.UpdateResult {
+	if len(u.Parts) > 0 {
+		return u.Parts["executor"]
+	}
+	return &u.UpdateResult
+}
+
 // mergeUpdate: the worse of the polled result and the PDS18 parts; parts lists coordinator and executor results.
 func mergeUpdate(polled any) any {
 	st, ok := readPDS18State()

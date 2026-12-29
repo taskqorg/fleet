@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -293,6 +294,8 @@ func TestRequestDecoding(t *testing.T) {
 	// caller's projects, runs under its limits, and says when it was cut or refused.
 	t.Run("span questions", func(t *testing.T) {
 		var sql, params string
+		reply := `{"Name":"a","DurationNs":1}
+{"Name":"b","DurationNs":1}`
 		status := 200
 		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, _ := io.ReadAll(r.Body)
@@ -302,8 +305,7 @@ func TestRequestDecoding(t *testing.T) {
 				w.WriteHeader(status)
 				return
 			}
-			_, _ = io.WriteString(w, `{"Name":"a","DurationNs":1}
-{"Name":"b","DurationNs":1}`)
+			_, _ = io.WriteString(w, reply)
 		}))
 		defer fake.Close()
 		store := spanStore
@@ -328,6 +330,26 @@ func TestRequestDecoding(t *testing.T) {
 		if err := readTraceSpans(reader, &trace, "name = 'host.disk'", map[string]string{}, 1); err != nil ||
 			!strings.Contains(sql, "attrs['fleet.disk.project_scope'] = 'exclusive'") {
 			t.Errorf("a scoped trace read was missing the exclusive disk filter: %v: %s", err, sql)
+		}
+		// FLT-117: every request's root span carries a decision. A Hub reader with full access has the span without it, a
+		// trace counts what its reader does not see, and a question about decisions counts only spans with a project.
+		hub := &Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Owner: true}, hubSpanProjects: []string{"mine"}}
+		reply = `{"Name":"task_get","Kind":"server","Visible":1,"Attrs":{"fleet.decision.version":"1","http.route":"task_get"}}
+{"Name":"other"}`
+		trace = contract.TelemetryTraceReply{}
+		if err := readTraceSpans(hub, &trace, "trace_id = {t:String}", map[string]string{"t": "1"}, 9); err != nil || trace.Hidden != 1 ||
+			len(trace.Spans) != 1 || !maps.Equal(trace.Spans[0].Attrs, map[string]string{"http.route": "task_get"}) ||
+			!strings.Contains(sql, "FROM span WHERE trace_id = {t:String} ORDER BY") || strings.Contains(sql, "fleet.decision") {
+			t.Errorf("a trace read through the Hub: %+v, %v: %s", trace, err, sql)
+		}
+		question := contract.TelemetryQueryRequest{At: &from, Name: ptr("task_get")}
+		if out, err := telemetryQuery(hub, &question); err != nil || len(out.Spans) != 2 || out.Spans[0].Attrs["http.route"] == "" ||
+			out.Spans[0].Attrs["fleet.decision.version"] != "" || strings.Contains(sql, "fleet.decision") {
+			t.Errorf("a root span read through the Hub: %+v, %v: %s", out, err, sql)
+		}
+		question.Where = []contract.TelemetryAttributeFilter{{Key: "fleet.decision.version"}}
+		if _, err := telemetryQuery(hub, &question); err != nil || !strings.Contains(sql, "mapContains(attrs, {w0:String}) AND notEmpty(ifNull(project_id, ''))") {
+			t.Errorf("a question about decisions through the Hub: %v: %s", err, sql)
 		}
 		if _, err := ask(contract.TelemetryQueryRequest{At: &from}); err != nil || !strings.Contains(sql, "start <= {at:") {
 			t.Errorf("a moment: %v: %s", err, sql)

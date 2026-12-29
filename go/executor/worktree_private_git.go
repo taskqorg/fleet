@@ -197,7 +197,7 @@ func verifyPublishedWorktreeHead(project contract.ProjectContext, repo *contract
 	if err != nil {
 		return errors.New("source Git object format could not be resolved")
 	}
-	stage, err := os.MkdirTemp("", "fleet-published-worktree-")
+	stage, err := fetchTempDir()
 	if err != nil {
 		return errors.New("publication verification repository could not be created")
 	}

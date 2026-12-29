@@ -373,9 +373,21 @@ func sweepKeepsUnstoredResults(t *testing.T) {
 		t.Fatal("quarantine reused proof from before an accepted and completed command")
 	}
 
+	// The temporary Git folders of publishing servers: one a crash left goes, one in use and every other file stay, also
+	// when an executor starts beside a running server.
+	spool := func(name string) string { return filepath.Join(e.root, "spool", name) }
+	for _, name := range []string{publishingTemp + "left", publishingTemp + "used", "upload"} {
+		mustWriteCleanup(t, filepath.Join(spool(name), "HEAD"), "invented")
+		age(t, spool(name), 48*time.Hour)
+	}
+	noErr(t, os.Chtimes(filepath.Join(spool(publishingTemp+"used"), "HEAD"), time.Now(), time.Now()))
+	cleanupAtStart(e.root, nil)
 	e.sweepLocal(e.sessionSweepRoots(), false, 0)
 	if exists(stored) {
 		t.Fatal("the sweep kept an idle directory with matching stored bytes")
+	}
+	if exists(spool(publishingTemp+"left")) || !exists(spool(publishingTemp+"used")) || !exists(spool("upload")) {
+		t.Error("the sweep of the spool removed a wrong folder")
 	}
 	for _, session := range []string{"missing-proof", "legacy", "verifying"} {
 		if !exists(filepath.Join(e.sessions, session, "output", "result.json")) {
@@ -390,7 +402,7 @@ func sweepTmpKeepsFreshFiles(t *testing.T) {
 	mustWriteCleanup(t, filepath.Join(dir, "fresh/a/f"), "")
 	age(t, dir, 48*time.Hour)
 	noErr(t, os.Chtimes(filepath.Join(dir, "fresh/a/f"), time.Now(), time.Now()))
-	if c := sweepTmp(dir, 24*time.Hour, time.Now()); c.dirs != 1 || exists(filepath.Join(dir, "stale")) || !exists(filepath.Join(dir, "fresh")) {
+	if c := sweepTmp(dir, "", 24*time.Hour, time.Now()); c.dirs != 1 || exists(filepath.Join(dir, "stale")) || !exists(filepath.Join(dir, "fresh")) {
 		t.Fatalf("%+v", c)
 	}
 }

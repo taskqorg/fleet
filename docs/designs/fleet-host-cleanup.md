@@ -71,6 +71,8 @@ Each run gets `TMPDIR=<executor data dir>/run-tmp/<execution>`, mode 0700, creat
 
 With `FLEET_TMP_SWEEP=owned` in `executor.env`, the executor removes top-level entries of `/tmp` that its user owns and that were last modified more than `FLEET_TMP_SWEEP_AGE_HOURS` (default 1) ago. It runs this sweep at start and every hour, in the same pass as the session sweep (section 9). Only pds18 sets it: there the executor runs as the dedicated user `fleet-agent`, so everything that user owns is Fleet's.
 
+On every host the same pass applies the same age to the temporary Git folders of publishing servers, `<executor data dir>/spool/.private-publishing-*`. A server removes its folder itself; the sweep takes what a crash left. The age keeps the folder of a push that runs while an executor starts.
+
 ### 4. `mcp connection` lifetime
 
 An `mcp connection` server exits on stdin EOF once in-flight calls finish and checks once a minute whether its parent pid has changed since start (its owner exited and it was reparented). A managed run's server (started with a run file or `FLEET_EXECUTION_ID`) also checks whether its executable still exists and exits within a minute if its release directory is removed. A local agent's server (started without a run file or run marker via `~/releases/current/fleet-executor mcp connection <name>`) does not exit on release binary deletion, so long-lived Codex, Claude Code and Antigravity sessions keep working across Fleet release updates without restarting the chat or re-authenticating; new sessions start from `~/releases/current/fleet-executor` without re-running `local-agent`, and `fleet-update` still prunes old release directories normally.
