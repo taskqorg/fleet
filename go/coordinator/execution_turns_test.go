@@ -5971,8 +5971,8 @@ func TestSQLRules(t *testing.T) {
 							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
 							}
-							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail {
-								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail || deref(accepted.AcceptedBy) != shown {
+								return fmt.Errorf("an outside agent's acceptance is shown as %q by %q", shown, deref(accepted.AcceptedBy))
 							}
 							var gap string
 							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||

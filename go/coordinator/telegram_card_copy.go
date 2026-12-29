@@ -205,17 +205,11 @@ func telegramAnswerCopy(kind, answer, lang string) string {
 
 func telegramAnswerHistory(q *Request, question, kind, answer, actor string, at *time.Time, lang, zone string) (*telegramCardAnswer, error) {
 	who := say(lang, "decisionUnknownActor", "")
-	acts, err := outsideActs(q, nil, []string{question})
+	by, err := answererOf(q, question, actor)
 	if err != nil {
 		return nil, err
 	}
-	if by := deref(personOr(&actor, acts, "question:"+question+" answered")); by != actor {
-		who = by
-	} else if by, err := signedAs(q, actor, 0); err != nil {
-		return nil, err
-	} else if by != nil {
-		who = by.Text
-	}
+	who = firstString(by, who)
 	when := say(lang, "decisionUnknownTime", "")
 	if at != nil {
 		when = telegramCardTime(*at, lang, zone)

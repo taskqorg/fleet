@@ -126,6 +126,9 @@ func TestAuthority(t *testing.T) {
 	}
 
 	check("a design is approved without a person", designChoiceAuthority(&Request{}), false)
+	pictures := &unsealedDesign{Note: "Invented"}
+	told := unsealedDesignQuestion(db.Task{Title: "Invented"}, pictures, "unnamed") + unsealedDesignNotice(db.Question{ID: "q"}, pictures, "unnamed")
+	check("a design choice names who made it, not the owner", strings.Count(told, "unnamed") == 3 && !strings.Contains(strings.ToLower(told), "owner"), true)
 
 	// Adding a project: an outside agent changes no merge grant, and only full access takes a needed item away.
 	before := json.RawMessage(`{"repos":[{"remote":"r"}]}`)

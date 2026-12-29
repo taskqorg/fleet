@@ -1411,9 +1411,22 @@ func botTasksOp(q *Request, r *contract.BotTasksRequest) (contract.BotTasksReply
 		out.HasMore = true
 		rows = rows[:limit]
 	}
+	var accepted []string
+	for _, row := range rows {
+		if strings.Contains(deref(row.AcceptedBy), "@") {
+			accepted = append(accepted, row.TaskID)
+		}
+	}
+	acts, err := outsideActs(q, accepted, nil)
+	if err != nil {
+		return out, err
+	}
 	for _, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
+		}
+		if row.AcceptedBy, err = accepterOf(q, row.TaskID, row.AcceptedBy, acts); err != nil {
+			return out, err
 		}
 		out.Tasks = append(out.Tasks, botTaskRowToContract(row))
 	}
