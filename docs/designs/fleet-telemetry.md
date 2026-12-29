@@ -692,7 +692,7 @@ With a disconnected reader, record failure and recovery, then read both work tra
 |---|---|---|---|
 | `launch` | dispatcher | Check why placement refused and the time to start | runs that wait for a host (`preparing` with a wait reason), placement Problems |
 | `services` | duty | See which executor, gateway or browser refused and which work it hit | failed or unconfirmed runs from a host, provider or preparation cause, other Problems |
-| `tools` | agent | Fix the parameters, permission or conflict, or take the allowed next step | runs refused for input, permission, secret, key, budget or reference, agent gap Problems |
+| `tools` | agent | Fix the parameters, permission or conflict, or take the allowed next step | runs refused for input, permission, secret, key, budget or reference, a push whose result is unknown, agent gap Problems |
 | `results` | task owner | Check the required result and resume the work | task transitions, runs that delivered nothing or ended otherwise, result recovery Problems |
 | `completeness` | master | See lag, gap or an uncovered source and start reconciliation | absence and telemetry Problems; `gap`, `held` and `notes` of every reply |
 

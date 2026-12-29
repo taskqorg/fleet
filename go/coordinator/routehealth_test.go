@@ -38,6 +38,22 @@ func TestRouteState(t *testing.T) {
 				t.Errorf("%s: host fault %q, want %q", problem, got, want)
 			}
 		}
+		// The same texts of a failed run as the duty feed reports them: the cause and who acts (fleet-telemetry.md, channels).
+		for problem, want := range map[string]string{
+			contract.RunOutOfMemory:                                                                    "out-of-memory services",
+			oomRetry{Host: "invented"}.noRouteReason():                                                 "out-of-memory services",
+			"project-push-unconfirmed; inspect remote branch before retry":                             "push-unconfirmed tools",
+			"rebase recovery push refused or unconfirmed; read status before retrying: invented words": "push-unconfirmed tools",
+			"authority_denied":       "authority-denied tools",
+			"something not foreseen": "other services",
+		} {
+			if cause, channel := signalRunCause(problem); cause+" "+string(channel) != want {
+				t.Errorf("%s: reported as %s to %s, want %s", problem, cause, channel, want)
+			}
+		}
+		if got := signalProblemCause(signalObserved{Source: deliveryGapSource, Cause: deliveryGapCause("0a1b2c3d")}); got != deliveryGapSource {
+			t.Errorf("four tasks with one delivery gap are four groups: %s", got)
+		}
 		empty, login := nothingDelivered, "preparation failed: forge-actor-auth-unready"
 		for name, c := range map[string]struct {
 			run            db.Execution

@@ -33,6 +33,9 @@
     {"id": "agent-turn", "match": ["turn.failed"], "text": "The agent reported that its turn failed. Read the detail and the conversation, then answer or run again."},
     {"id": "unregistered", "match": ["unregistered host", "unregistered account", "no registered environment"], "text": "The run names a host, account or environment that Fleet does not know. Register it or change the project settings, then run again."},
     {"id": "bot-no-operations", "match": ["bot-no-operations"], "text": "The run started without its Fleet operations. Check the Fleet connection on the host it ran on."},
+    {"id": "out-of-memory", "match": ["out of memory", "The run ran out of memory"], "text": "The host ran out of memory, so the run was ended. Free memory on that host or run fewer agents there, then run again."},
+    {"id": "push-unconfirmed", "match": ["project-push-unconfirmed", "rebase recovery push refused or unconfirmed"], "text": "A push to the project's repository was refused, or its result is unknown. Read the branch there before you push again."},
+    {"id": "authority-denied", "match": ["authority_denied"], "text": "Whoever started the pipeline has no right to one of its steps. Its plan names the missing right: grant it, or start the pipeline as somebody who has it."},
     {"id": "unreported", "match": ["unknown:unreported"], "text": "The run failed without reporting a cause. The host's error is in the run's detail: read it, fix the cause, then run again."},
     {"id": "step", "match": ["step:", "unknown:", "infra:"], "text": "A step failed. Read the detail, fix the cause, then run again."},
     {"id": "other", "match": [""], "text": "The run failed. Read the detail."}

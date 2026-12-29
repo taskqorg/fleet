@@ -142,7 +142,7 @@ func (r oomRetry) noRouteReason() string {
 	if r.SameHost {
 		where = "an eligible host"
 	}
-	return fmt.Sprintf("The run on %s ran out of memory. Recovery needs %s with a fresh free-memory reading above %.2f GiB", r.Host, where, r.Free/(1<<30))
+	return fmt.Sprintf("The run ran out of memory on %s. Recovery needs %s with a fresh free-memory reading above %.2f GiB", r.Host, where, r.Free/(1<<30))
 }
 
 func automaticOOMRetry(run *agentExecution, started bool) (*oomRetry, error) {
