@@ -2,7 +2,7 @@
 // schedule_view gives the rows Fleet holds; schedule_outside reads the rest from where it runs, on its own, so the page
 // never waits for it.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { Button, Empty, ErrorBanner, exact, GroupHeader, LiveRow, PickMenu, Skeleton, timeOf } from '../../../packages/ui/src/index.ts';
+import { Button, Empty, ErrorBanner, exact, GroupHeader, Icon, LiveRow, PickMenu, Skeleton, timeOf } from '../../../packages/ui/src/index.ts';
 import type { IconName, Life } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
@@ -30,8 +30,8 @@ export function Schedule() {
   // One trigger row is open at a time and shows its acts; `asked` is the row whose Delete waits for the second press.
   const [openRow, setOpenRow] = createSignal(''), [busy, setBusy] = createSignal(''), [asked, setAsked] = createSignal(''), [failure, setFailure] = createSignal('');
   const act = (r: Row, name: string, call: () => Promise<unknown>) => {
-    setBusy(r.id + name); setFailure(''); setAsked('');
-    call().catch(e => setFailure(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(''); read.reload(); });
+    setBusy(r.id + name); setFailure('');
+    call().catch(e => setFailure(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(''); setAsked(''); read.reload(); });
   };
   // A trigger the reader may change opens its acts; its time is changed where it is set, behind Open. A late entry
   // with an open Problem opens the Problem; any other row what it is about.
@@ -42,11 +42,22 @@ export function Schedule() {
       <Show when={r.open}><Button label="Open" onClick={() => go(r.open!)} /></Show>
       <Show when={r.problemCode}>{code => <Button label={`Open ${code()}`} onClick={() => go('/problems/' + encodeURIComponent(code()))} />}</Show>
       <Button label={r.enabled ? 'Pause' : 'Resume'} busy={busy() === r.id + 'switch'}
-        onClick={() => act(r, 'switch', () => op('trigger_save', { ...base, settings: { enabled: !r.enabled } }))} />
-      <Show when={r.enabled}><Button label="Run now" busy={busy() === r.id + 'run'} onClick={() => act(r, 'run', () => op('trigger_run', { id }))} /></Show>
-      <Show when={asked() === r.id} fallback={<Button label="Delete" kind="danger" onClick={() => setAsked(r.id)} />}>
-        <Button label="Delete for good" kind="danger" busy={busy() === r.id + 'delete'} onClick={() => act(r, 'delete', () => op('trigger_delete', base))} />
+        onClick={() => {
+          // A paused row moves to the Paused group, which opens so that the row and its Resume stay in view.
+          if (r.enabled) setClosed(old => ({ ...old, paused: false }));
+          act(r, 'switch', () => op('trigger_save', { ...base, settings: { enabled: !r.enabled } }));
+        }} />
+      <Show when={r.enabled}><Button label="Run now" busy={busy() === r.id + 'run'} onClick={() => act(r, 'run', () => op('trigger_run', { id }).then(reply => {
+        if (!reply.sent) throw new Error('Nothing was sent: the target did not take the run.');
+      }))} /></Show>
+      <Show when={asked() === r.id} fallback={<Button label="Delete" kind="danger" onClick={() => {
+        // The confirmation ends by itself after 6 s (controls/button.md), unless the delete already runs.
+        setAsked(r.id);
+        setTimeout(() => { if (asked() === r.id && !busy()) setAsked(''); }, 6000);
+      }} />}>
+        {/* Keep stands where Delete stood, so a double click never deletes. */}
         <Button label="Keep" onClick={() => setAsked('')} />
+        <Button label="Delete for good" kind="danger" busy={busy() === r.id + 'delete'} onClick={() => act(r, 'delete', () => op('trigger_delete', base))} />
       </Show>
       <Show when={failure()}><ErrorBanner text={failure()} /></Show>
     </div>;
@@ -65,6 +76,7 @@ export function Schedule() {
   const facts = (r: Row) => <span class="row-facts">
     <span class="lr-fact">{WORD[r.state]}</span>
     <Show when={r.projectId}><span class="lr-fact">{r.projectId}</span></Show>
+    <Show when={mine(r)}><Icon name={openRow() === r.id ? 'chevron-down' : 'chevron-right'} /></Show>
   </span>;
   // The age of the last run in words; older than two days, its date.
   const lastRun = (t: number) => {
