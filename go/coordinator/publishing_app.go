@@ -110,7 +110,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			g.packChainReady && os.Getenv("FLEET_PUBLISH_INCREMENTAL_PACKS") == "1" {
 			ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 			defer cancel()
-			ready := projectpublisher.Probe(ctx)
+			ready := projectpublisher.Probe(ctx, g.ref.Slug)
 			offer.IncrementalPack = ready.Ready && ready.IncrementalPack
 			if offer.IncrementalPack && g.packSession != "" {
 				err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
@@ -198,7 +198,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	if g.op.Action == "capabilities" {
 		ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 		defer cancel()
-		reply.Result = jsonBytes(projectpublisher.Probe(ctx))
+		reply.Result = jsonBytes(projectpublisher.Probe(ctx, g.ref.Slug))
 		return reply, nil
 	}
 	var evidence contract.ForgeReviewReply

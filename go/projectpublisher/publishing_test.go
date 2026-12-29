@@ -53,6 +53,9 @@ func repositoryServesItsOwnProject(t *testing.T) {
 	other := ref("github", Host, Owner+"/other")
 	served[other.Slug] = "other"
 	defer delete(served, other.Slug)
+	if operationKind("/readiness?merge=main&repo=taskqorg%2Fother") != "readiness.merge" || operationKind("/readiness?push=dry-run&repo=taskqorg%2Fother") != "readiness.push" {
+		t.Error("a probe of another repository loses its name in telemetry")
+	}
 	if !Serves("other", other) || Serves("fleet", other) || Own(other) || !Own(ref("github", Host, Repo)) {
 		t.Error("a second repository belongs to its own project and inherits no rule of Fleet's own repository")
 	}

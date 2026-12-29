@@ -3016,7 +3016,7 @@ func publishingReadinessContext(prepare, observation context.Context, remote, fo
 		if parent == nil {
 			parent = context.Background()
 		}
-		if v := appProbeContext(parent, 5*time.Second); !v.Ready {
+		if v := appProbeContext(parent, ref.Slug, 5*time.Second); !v.Ready {
 			return firstStr(v.Reason, "repository-app-publisher-unready")
 		}
 		return ""

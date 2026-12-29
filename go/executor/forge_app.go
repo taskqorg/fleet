@@ -21,14 +21,14 @@ import (
 	"fleet/projectpublisher"
 )
 
-func appProbe(wait time.Duration) projectpublisher.Readiness {
-	return appProbeContext(context.Background(), wait)
+func appProbe(repo string, wait time.Duration) projectpublisher.Readiness {
+	return appProbeContext(context.Background(), repo, wait)
 }
 
-func appProbeContext(parent context.Context, wait time.Duration) projectpublisher.Readiness {
+func appProbeContext(parent context.Context, repo string, wait time.Duration) projectpublisher.Readiness {
 	ctx, cancel := context.WithTimeout(parent, wait)
 	defer cancel()
-	return projectpublisher.Probe(ctx)
+	return projectpublisher.Probe(ctx, repo)
 }
 
 func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args publishingArgs) (M, error) {
@@ -39,7 +39,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if action == "capabilities" && ctx.HostId == projectpublisher.Executor {
 		out := publishingCapabilitiesReply(ctx, ref, githubAdapter{host: ref.Host})
 		out["publicationIdentity"], out["providerActor"] = projectpublisher.Mode, projectpublisher.Actor
-		ready := appProbe(3 * time.Second)
+		ready := appProbe(ref.Slug, 3*time.Second)
 		out["appReadiness"] = ready
 		if !ready.Ready {
 			out["actions"] = []string{"capabilities", "ci_logs"}
@@ -339,7 +339,7 @@ func appPush(ctx forgeContext, head, ticket string) (projectpublisher.Reply, err
 	}
 	c, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	defer cancel()
-	return projectpublisher.Push(c, ticket, pack)
+	return projectpublisher.Push(c, ctx.Repo, ticket, pack)
 }
 
 func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) {
