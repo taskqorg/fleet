@@ -33,6 +33,15 @@ func actingNow(q *Request, fallback string) string {
 	return actor(q, fallback)
 }
 
+// actingSession: the outside session that acts, "" for anybody else. It is kept beside traceActor for the signature
+// (senderOf); rights read traceActor, which stays the person.
+func actingSession(q *Request) string {
+	if by := actingNow(q, ""); strings.HasPrefix(by, outsideSessionPrefix) {
+		return by
+	}
+	return ""
+}
+
 // audit records that target's field changed from prev to next.
 func audit(q *Request, target, field string, prev, next any, extra auditExtra) error {
 	_, err := auditChange(q, target, field, prev, next, extra)

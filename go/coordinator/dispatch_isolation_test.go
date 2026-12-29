@@ -490,6 +490,22 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"task": probed}, "limit": 20}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Session for Owner"`) {
 		t.Errorf("the message of an outside session: %s", jsonBytes(thread))
 	}
+	// A message of it that waits behind that run keeps the session for the run it starts later.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		q.person, q.hubFleet = owner, outside.hubFleet
+		sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session.SessionId, RequestId: ptr("waits"), Text: ptr("Invented.")}, "", asks(q, fleetWake))
+		q.person, q.hubFleet = nil, nil
+		if err == nil && sent.execution == nil {
+			if _, err = q.tx.Exec(q.ctx(), "UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1", run); err == nil {
+				err = agentPromoteOnly(q, session.SessionId)
+			}
+		}
+		var by string
+		if err = errors.Join(err, q.tx.QueryRow(q.ctx(), "SELECT coalesce(data->>'actingSession','') FROM execution WHERE session_id=$1 AND id<>$2", session.SessionId, run).Scan(&by)); err != nil || by != outside.hubFleet.session() {
+			t.Errorf("the run of a message that waited names %q, %v", by, err)
+		}
+		return errors.New("rolled back")
+	})
 	gapProblem(0)
 	// A delivery check of the verifier role gets the reads its gap report named and, behind an accepted agreement, the
 	// plan that its start text sends it to.

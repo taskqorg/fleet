@@ -589,8 +589,8 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 			return err
 		}
 		e["traceparent"], e["traceActor"] = jsonBytes(tp), jsonBytes(actor(q, "fleet"))
-		if by := actingNow(q, ""); strings.HasPrefix(by, outsideSessionPrefix) {
-			e["actingSession"] = jsonBytes(by) // for the signature (senderOf); rights read traceActor
+		if by := actingSession(q); by != "" {
+			e["actingSession"] = jsonBytes(by)
 		}
 	}
 	project := firstString(e.text("projectId"), sess.ProjectID)
