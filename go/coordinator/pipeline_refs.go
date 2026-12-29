@@ -260,6 +260,20 @@ type refPart struct {
 	Partial    *bool  `json:"partial,omitempty"`
 }
 
+// refInputUnread: why the gateway did not send input's file, in its own words.
+func refInputUnread(input string, line contract.CallLine) error {
+	code, reason := 503, deref(line.ErrorCode) // may work later
+	switch reason {
+	case "bad-path", "file-not-found", "file-refused", "reply-too-large":
+		code = 400 // the gateway's: outside the grant, no such file, or over the connection's limit
+	}
+	var said struct{ Text, Reason string }
+	if json.Unmarshal(line.Output, &said) == nil && said.Text+said.Reason != "" {
+		reason += ": " + firstString(said.Text, said.Reason)
+	}
+	return refInputError(code, input, firstString(reason, "the read failed"))
+}
+
 // pipelineRefRead downloads ref into dir with a read token of projectID and answers the local file.
 func pipelineRefRead(ctx context.Context, a *App, projectID, director, input string, ref contract.PipelineRunRef, dir string) (string, refFile, error) {
 	token, release, err := readTokenForPerson(ctx, a, ref.Connection, projectID, director)
@@ -272,21 +286,7 @@ func pipelineRefRead(ctx context.Context, a *App, projectID, director, input str
 	}{ref.Path}), contract.Download{Root: dir})
 	grantRefused(ref.Connection, "files_get", line)
 	if line.Outcome != contract.CallOutcomeOk {
-		code, reason := 503, deref(line.ErrorCode) // may work later
-		switch reason {
-		case "bad-path", "file-refused", "reply-too-large":
-			code = 400 // the gateway's: outside the grant, no such file, or over the connection's limit
-		}
-		var text struct {
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(line.Output, &text) == nil && text.Text != "" {
-			reason += ": " + text.Text
-		}
-		if reason == "" {
-			reason = "the read failed"
-		}
-		return "", refFile{}, refInputError(code, input, reason)
+		return "", refFile{}, refInputUnread(input, line)
 	}
 	var out struct {
 		Path string `json:"path"`
