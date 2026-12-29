@@ -114,8 +114,8 @@ WITH entries AS MATERIALIZED (
   WHERE op <> '' AND ($2::text = '' OR id = $2)
     AND ($3::text = '' OR project_id = $3)
 ), calls AS (
-  SELECT t.id::text AS trigger_id, a.seq::text AS run_id, a.at, (a.payload ? 'error')::boolean AS failed,
-         coalesce(a.payload->>'scheduleRevision', '')::text AS revision,
+  SELECT t.id::text AS trigger_id, a.seq::text AS run_id, a.at, (a.value ? 'error')::boolean AS failed,
+         coalesce(a.value->>'scheduleRevision', '')::text AS revision,
          row_number() OVER (PARTITION BY t.id ORDER BY a.seq DESC) AS position
   FROM entries t
   JOIN audit_log a ON a.target = t.target

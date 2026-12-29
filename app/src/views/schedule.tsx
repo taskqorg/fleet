@@ -303,6 +303,17 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
   const quickDraft = createMemo(() => p.draft ?? initialSchedule(p.project, r()));
   const error = () => isGit() ? external.error : internal.error;
   const run = () => history()?.runs.find(v => v.id === runId());
+  const editRule = () => {
+    const selected = run(), draft = quickDraft();
+    p.edit({
+      ...draft,
+      ask: view() === 'Agent' ? ask() || draft.ask : draft.ask,
+      reference: selected ? selected.open ?? selected.id : draft.reference,
+    });
+  };
+  const compareReads = [compareFirst, compareSecond];
+  const jobNames = createMemo(() => [...new Set(compareReads.flatMap(read =>
+    read.data?.history?.jobs?.map(job => job.name) ?? []))]);
   const filtered = () => history()?.runs.filter(v => (!failedOnly() || failed(v)) && (!day() || v.at.startsWith(day()))) ?? [];
   const toHistory = (d = '', f = false) => {
     setView('History'); setDay(d); setFailedOnly(f); setRunId(''); setComparison([]);
@@ -359,11 +370,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
         </Show>
       </Show>
       <div class="schedule-actions">
-        <Show when={r().canChange && r().timing}><Button label="Edit" kind="quiet" onClick={() => {
-          const selected = run();
-          if (selected) p.edit({ ...(p.draft ?? initialSchedule(p.project, r())), reference: selected.open ?? selected.id });
-          else p.edit();
-        }} /></Show>
+        <Show when={view() !== 'Agent' && r().canChange && r().timing}><Button label="Edit" kind="quiet" onClick={editRule} /></Show>
         <Button label="Ask agent" kind="quiet" icon="messages-square" pressed={view() === 'Agent'} onClick={e => toSecondary('Agent', (e.currentTarget as HTMLElement | null) ?? undefined)} />
         <Show when={r().canChange}><Button label="Actions" kind="quiet" pressed={view() === 'Actions'} onClick={e => toSecondary('Actions', (e.currentTarget as HTMLElement | null) ?? undefined)} /></Show>
       </div>
@@ -401,14 +408,28 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
         <div class="schedule-actions">
           <Button label="Compare pins" kind="quiet" pressed={!!comparison().length} onClick={() => setComparison(comparison().length ? [] : history()!.runs.slice(0, 2).map(v => v.id))} />
         </div>
-        <Show when={comparison().length}><div class="schedule-compare">
-          <For each={comparison()}>{(id, i) => <section>
-            <PickMenu label={'Run ' + (i() + 1)} icon="clock" value={id} options={history()!.runs.map(v => [v.id, date(v.at, true)] as const)}
-              onChange={value => setComparison(old => old.map((key, index) => index === i() ? value : key))} />
-            <WorkflowJobs history={i() ? compareSecond.data?.history : compareFirst.data?.history}
-              error={i() ? compareSecond.error : compareFirst.error} />
-          </section>}</For>
-        </div></Show>
+        <Show when={comparison().length}>
+          <DataTable label="Compare pin jobs" cls="schedule-job-comparison" keepColumns head={<tr><th scope="col">Job</th>
+            <For each={compareReads}>{(read, i) => <th scope="col">
+              <PickMenu label={'Run ' + (i() + 1)} icon="clock" value={comparison()[i()]}
+                options={history()!.runs.filter(v => v.id !== comparison()[1 - i()]).map(v => [v.id, date(v.at, true)] as const)}
+                onChange={value => setComparison(old => value === old[1 - i()] ? old : old.map((key, index) => index === i() ? value : key))} />
+              <Show when={read.error || read.data?.history?.jobsUnavailable}><small>Jobs unavailable or incomplete</small></Show>
+              <Show when={!read.error && !read.data?.history}><small>Loading jobs…</small></Show>
+            </th>}</For>
+          </tr>}>
+            <For each={jobNames()} fallback={<Show when={compareReads.every(read => read.data?.history && !read.data.history.jobsUnavailable)}>
+              <tr><td colspan={3}>No jobs recorded.</td></tr>
+            </Show>}>{name => <tr><th scope="row">{name}</th>
+              <For each={compareReads}>{read => <td>
+                <For each={read.data?.history?.jobs?.filter(job => job.name === name)}
+                  fallback={read.error || read.data?.history?.jobsUnavailable ? 'Unavailable' : read.data?.history ? 'Not recorded' : 'Loading…'}>
+                  {job => <div><a href={job.open} target="_blank" rel="noopener noreferrer">{resultWords[job.state] ?? 'Unknown'}</a></div>}
+                </For>
+              </td>}</For>
+            </tr>}</For>
+          </DataTable>
+        </Show>
       </Show>
       <For each={filtered()}>{v => <div>
         <Button label={date(v.at, true)} kind="quiet" cls="schedule-run" expanded={runId() === v.id}
@@ -449,6 +470,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
     </Show>
     <Show when={view() === 'Agent'}>
       <TextField label="Request to agent" value={ask()} onChange={setAsk} multiline />
+      <Show when={r().canChange && r().timing}><Button label="Preview in editor" kind="quiet" onClick={editRule} /></Show>
       <Button label="Copy request" icon="copy" kind="quiet" onClick={async () => {
         const item = r(), selected = run();
         const brief = ['Fleet Schedule · ' + item.name, item.projectId, 'Source · ' + (item.source ?? 'Fleet'),

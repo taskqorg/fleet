@@ -216,10 +216,10 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 }
 
 // The read derives attention from scheduler and Problem records, never from error strings.
-// An inventory pass starting after the expected slot can confirm the slot is still unserved
-// without proving continuous scheduler coverage. With no fresh inventory, the slot alone is not evidence.
+// A triggerPass can confirm a missed wake. Operation calls run in triggerCallPass, so this
+// inventory provides no evidence that an operation missed its check.
 func scheduleTriggerReason(q *Request, row *contract.ScheduleRow, t db.Trigger, state contract.TriggerMonitorState, now time.Time, coverage *triggerPassCoverage) error {
-	if row.State == contract.ScheduleStateOk && state == "scheduled" && coverage != nil &&
+	if t.Op == "" && row.State == contract.ScheduleStateOk && state == "scheduled" && coverage != nil &&
 		coverage.through.Sub(coverage.from) < triggerMonitorGrace() {
 		due := triggerOverdueSlot(t, now)
 		if !due.IsZero() && coverage.from.After(due) && coverage.through.Sub(due) >= triggerMonitorGrace() {

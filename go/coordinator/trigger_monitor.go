@@ -344,6 +344,7 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 				}
 				if failed != nil && failed.Text != "" {
 					failed.Data = map[string]int32{"scheduleRevision": t.Revision}
+					failed.RefreshData = true
 					current = append(current, *failed)
 				} else if failed != nil {
 					running[failed.Cause] = true

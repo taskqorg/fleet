@@ -58,7 +58,7 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
   const d = p.draft, edit = !!d.rowId;
   const [value, setValue] = createSignal(d.value);
   const [ask, setAsk] = createSignal(d.ask ?? '');
-  const [agent, setAgent] = createSignal(false);
+  const [agent, setAgent] = createSignal(!!d.ask);
   const [search, setSearch] = createSignal('');
   const [confirm, setConfirm] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -148,10 +148,11 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
   const conflict = () => edit && p.current()?.revision !== d.revision;
   const apply = async () => {
     if (busy() || invalid() || conflict()) return;
-    setBusy(true); setFeedback('');
+    const submitted = request(), title = value().name.trim();
+    setBusy(true); setFeedback('Applying rule…');
     try {
-      await writeOnce('trigger_save', request(), () => setFeedback('Confirming the save…'));
-      await p.applied(d.id, value().name.trim());
+      await writeOnce('trigger_save', submitted, () => setFeedback('Confirming the save…'));
+      await p.applied(d.id, title);
     } catch (e) { setFeedback(e instanceof Error ? e.message : 'Save could not be confirmed.'); }
     finally { setBusy(false); }
   };
@@ -189,9 +190,9 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
     <header class="schedule-bar"><div class="schedule-actions">
       <Button label="Return to Schedule" icon="arrow-left" iconOnly kind="quiet" onClick={cancel} />
       <h2>{edit ? d.base.name : 'New rule'}</h2><span class="muted">Draft</span>
-    </div><Button label="Ask agent" icon="messages-square" pressed={agent()} kind="quiet" onClick={() => setAgent(!agent())} /></header>
+    </div><Button label="Ask agent" icon="messages-square" pressed={agent()} kind="quiet" disabledReason={busy() ? 'Applying rule…' : undefined} onClick={() => setAgent(!agent())} /></header>
     <div class="schedule-editor-grid">
-      <div class="schedule-fields">
+      <div class="schedule-fields" inert={busy()}>
         <Show when={agent()}>
           <TextField label="Request to agent" value={ask()} onChange={setAsk} multiline />
           <div class="schedule-actions">
@@ -275,7 +276,7 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
       <Show when={confirm()} fallback={<>
         <small role="status">{invalid() || 'Local draft'}</small>
         <div class="schedule-actions"><Button label="Cancel" kind="quiet" onClick={cancel} />
-          <Button label="Save draft" disabledReason={invalid()} onClick={() => p.save({ ...d, value: value(), ask: ask() })} />
+          <Button label="Save draft" disabledReason={busy() ? 'Applying rule…' : invalid()} onClick={() => p.save({ ...d, value: value(), ask: ask() })} />
           <Button label="Apply rule" kind="primary" busy={busy()} disabledReason={invalid() || (conflict() ? 'Revision changed' : undefined)} onClick={() => void apply()} /></div>
       </>}>
         <span>Discard unsaved changes?</span><div class="schedule-actions" ref={keep}>
