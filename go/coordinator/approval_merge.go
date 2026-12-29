@@ -43,9 +43,8 @@ func ownerMergeState(q *Request, project, task string, card approvalScope) (pr d
 			return pr, "Whether this merge deploys has changed since this card", "", err
 		}
 	}
-	failed, err := failedReviewForHead(q, task, pr.HeadSha)
-	if err != nil {
-		return pr, "", "", err
+	if wait, err = failedReviewRefusal(q, task, pr.HeadSha); err != nil || wait != "" {
+		return pr, "", wait, err
 	}
 	changes, err := selectTaskDeliveryChanges(q, []string{task}, true, nil)
 	if err != nil {
@@ -53,10 +52,19 @@ func ownerMergeState(q *Request, project, task string, card approvalScope) (pr d
 	}
 	reviewed, err := recordedPublishingReview(q, project, ownerMergeChange(project, pr).ref, pr.Branch, pr.HeadSha, true)
 	// A coordinator that has not read the forge since its start knows no stage: the host and the forge still check the head.
-	if c := changes[task]; !reviewed || failed.ArtifactID != "" || c.head == pr.HeadSha && (c.draft || c.stage != contract.DeliveryStagePrOpen) {
+	if c := changes[task]; !reviewed || c.head == pr.HeadSha && (c.draft || c.stage != contract.DeliveryStagePrOpen) {
 		wait = "This commit is not ready to merge: it needs a ready change, passed checks and a passed independent review"
 	}
 	return pr, "", wait, err
+}
+
+// failedReviewRefusal says that the commit's newest delivered independent review is a Fail, and names its report.
+func failedReviewRefusal(q *Request, task, head string) (string, error) {
+	r, err := failedReviewForHead(q, task, head)
+	if err != nil || r.ArtifactID == "" {
+		return "", err
+	}
+	return "The newest independent review of this commit failed (report " + r.ArtifactID + ")", nil
 }
 
 // ownerMergeOnly: the target branch, when the project's settings name no deploy jobs for it; "" when the merge deploys.
