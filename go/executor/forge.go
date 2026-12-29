@@ -435,7 +435,7 @@ var publishingTools = []any{
 			"properties": M{
 				"requestId":         M{"type": "string"},
 				"expectedHeadSha":   M{"type": "string"},
-				"releaseNow":        M{"type": "boolean", "description": "Only Fleet's own repository, only when something is broken in production now and this change repairs it: puts the label release:now on the request, so its merge is released at once. Repeat the call to add it to a request that is already ready."},
+				"releaseNow":        M{"type": "string", "pattern": "^P-[1-9][0-9]{0,11}$", "description": "Only Fleet's own repository: the number of the open Problem that this change repairs, as P-123. Puts the label release:now on the request, so its merge is released at once. The Problem must be older than the run that first published this change. If there is no Problem, or this work found it, leave the field out and say in your report that a person with full access must call publishing_release_start after the merge. Repeat the call to add the label to a request that is already ready."},
 				"sourceExecutionId": M{"type": "string"},
 			},
 		},
@@ -487,7 +487,7 @@ type publishingArgs struct {
 	Title                 *string `json:"title"`
 	Body                  *string `json:"body"`
 	Replaces              *string `json:"replaces"`
-	ReleaseNow            *bool   `json:"releaseNow"`
+	ReleaseNow            *string `json:"releaseNow"`
 	ExpectedHeadSha       *string `json:"expectedHeadSha"`
 	ArtifactId            *string `json:"artifactId"`
 	PackArtifactId        *string `json:"packArtifactId"`
@@ -2816,7 +2816,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		}
 	}
 	ctx := typed[forgeContext](context)
-	if a.ReleaseNow != nil && *a.ReleaseNow {
+	if a.ReleaseNow != nil {
 		if ref, ok := ctx.resolvedRef(); !ok || !projectpublisher.Own(ref) {
 			return nil, errors.New("releaseNow works only in Fleet's own repository; nothing was changed. Call mark_ready without it")
 		}

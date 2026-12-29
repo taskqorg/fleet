@@ -218,6 +218,19 @@ LEFT JOIN session s ON s.id = e.session_id
 WHERE coalesce(e.task_id, s.task_id) IS NOT NULL
 ORDER BY a.seq DESC LIMIT 1;
 
+-- name: ChangeFirstRunStart :one
+-- When the run started that first published the newest change of a branch.
+WITH receipts AS MATERIALIZED (
+ SELECT a.seq, a.publishing_number, coalesce(nullif(a.value->>'sourceExecutionId',''), a.value->>'executionId') AS source_id
+ FROM audit_log a
+ WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text) AND a.value->>'branch' = @branch::text
+   AND a.field IN ('publish_draft', 'publish_draft_superseded') AND coalesce(a.value->>'error', '') = ''
+)
+SELECT e.started_at::timestamptz AS started_at
+FROM receipts r JOIN execution e ON e.id = r.source_id
+WHERE e.started_at IS NOT NULL AND r.publishing_number = (SELECT publishing_number FROM receipts ORDER BY seq DESC LIMIT 1)
+ORDER BY r.seq LIMIT 1;
+
 -- name: ChangeMergeStop :one
 -- The newest reason to switch a change's merge off (its task stopped, or Fleet requested a merge) and the commands
 -- queued for it since. by_runs (an ended task): only the merge requests of runs

@@ -186,7 +186,7 @@ A host that runs version `v` therefore runs the current host part when `v` is no
 The release `gate` job classifies the batch (`deploy/release-urgency.sh`): all commits from the previous native release to the released commit.
 
 * **Immediate** when any of these holds:
-  * a pull request merged in the batch has the label `release:now` (a fix for broken work, or anything the author wants out now; a Fleet run sets it with [`mark_ready`](../contracts/project-publishing.md) and `releaseNow`);
+  * a pull request merged in the batch has the label `release:now` (a fix for broken work, or anything the author wants out now; a Fleet run sets it with [`mark_ready`](../contracts/project-publishing.md) and `releaseNow`, the number of an open Problem);
   * a pull request merged in the batch has the label `security`;
   * `contracts/host-protocol.schema.json` or `contracts/host-files.schema.json` changed (a host protocol change).
 * **Normal** otherwise.

@@ -94,7 +94,7 @@
         "packArtifactId": {"type":"string"},
         "description": {"type":"string"},
         "replaces": {"type":"string"},
-        "releaseNow": {"type":"boolean"}
+        "releaseNow": {"type":"string", "$comment": "the open Problem that the change repairs, as P-123"}
       }
     },
     "PublishingAppReply": {

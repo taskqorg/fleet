@@ -255,6 +255,9 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	if g.request != "" {
 		m["requestId"] = jsonBytes(g.request)
 	}
+	if g.op.ReleaseNow {
+		m["releaseNow"] = jsonBytes(*b.ReleaseNow)
+	}
 	if g.op.Action == "record_code_review" {
 		m["artifactId"], m["artifactSha256"], m["fleetActor"] = jsonBytes(evidence.ArtifactId), jsonBytes(evidence.ArtifactSha256), jsonBytes(evidence.Actor)
 		m["githubActor"], m["independentReview"] = jsonBytes(projectpublisher.Actor), jsonBytes(evidence.Independent)
@@ -319,7 +322,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	op := &g.op
 	op.Action, op.Base, op.Head = b.Action, "main", deref(b.ExpectedHeadSha)
 	op.Title, op.Body, op.Description, op.Lease = deref(b.Title), deref(b.Body), deref(b.Description), deref(b.Lease)
-	op.Replaces, op.ReleaseNow = deref(b.Replaces), isTrue(b.ReleaseNow)
+	op.Replaces, op.ReleaseNow = deref(b.Replaces), b.ReleaseNow != nil
 	recovery := op.Action == projectpublisher.RepublishDraft
 	push := projectpublisher.PushAction(op.Action)
 	if recovery {
@@ -548,6 +551,14 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, err
 		}
 	}
+	if op.ReleaseNow {
+		if hostJob || op.Action != "mark_ready" {
+			return g, fail(403, "releaseNow is for a run that marks its own change ready")
+		}
+		if err := checkReleaseNow(q, person, projectID, ref.Slug, op.Branch, *b.ReleaseNow); err != nil {
+			return g, err
+		}
+	}
 	if op.Action != "status" && op.Action != "capabilities" {
 		if !hostJob || deref(payload.SourceExecutionId) != "" {
 			g.writerSession = session.ID
@@ -624,6 +635,34 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			Description: op.Description, GithubActor: projectpublisher.Actor, RequestId: optStr(g.request), SourceExecutionId: &g.source}
 	}
 	return g, nil
+}
+
+// checkReleaseNow admits the label release:now for the repair of a known break: an open Problem that is older than the run
+// that first published the change. So neither a commit text nor a Problem raised by the same work passes the gathering.
+func checkReleaseNow(q *Request, person *Person, project, repo, branch, code string) error {
+	const other = ". Nothing was changed. Call mark_ready without releaseNow, and ask a person with full access for publishing_release_start after the merge if this cannot wait"
+	if !problemCodePattern.MatchString(code) {
+		return fail(400, "releaseNow takes the number of the open Problem that this change repairs, as P-123"+other)
+	}
+	seq, _ := strconv.ParseInt(strings.TrimPrefix(code, "P-"), 10, 64)
+	p, err := q.db().ProblemBySeq(q.ctx(), seq)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && p.ProjectID != nil && !mayAccessProjectID(person, *p.ProjectID) {
+		return fail(404, "There is no Problem "+code+other)
+	}
+	if err != nil {
+		return err
+	}
+	if p.State != "open" {
+		return fail(409, code+" is closed"+other)
+	}
+	wrote, err := q.db().ChangeFirstRunStart(q.ctx(), db.ChangeFirstRunStartParams{ProjectID: project, Target: "publishing:" + repo, Branch: branch})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fail(409, "Fleet has no record of the run that wrote this change"+other)
+	}
+	if err == nil && !p.OpenedAt.Before(wrote.Time) {
+		err = fail(409, code+" is younger than the run that wrote this change"+other)
+	}
+	return err
 }
 
 func publicationExecutionBranch(prefix string, e agentExecution) string {
