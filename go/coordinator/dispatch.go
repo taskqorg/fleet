@@ -2405,7 +2405,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		queued.End(err)
 		ids = rows
 		if err == nil && polling == "" {
-			placed, err = q.db().DispPlacedUnhandedIDs(q.ctx())
+			placed, err = walkingIndex(q, func() ([]string, error) { return q.db().DispPlacedUnhandedIDs(q.ctx()) })
 		}
 		if err != nil || len(ids)+len(placed) == 0 {
 			return err
