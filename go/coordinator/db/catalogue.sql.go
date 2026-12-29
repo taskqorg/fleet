@@ -66,18 +66,19 @@ const catalogueMethodRuns = `-- name: CatalogueMethodRuns :many
 SELECT r.method::text AS method, r.id::text AS id, r.state::text AS state, r.revision::bigint AS revision,
  r.started_at::pg_catalog.timestamptz AS started_at, r.wall_ms::bigint AS wall_ms, r.problem::text AS problem
 FROM (
- SELECT e.config_ref->>'method' AS method, e.id, e.state, coalesce(e.pipeline_revision, 0) AS revision, e.started_at,
+ SELECT c.method, e.id, e.state, coalesce(e.pipeline_revision, 0) AS revision, e.started_at,
   extract(epoch FROM e.ended_at - e.started_at) * 1000 AS wall_ms, coalesce(e.problem, '') AS problem,
-  row_number() OVER (PARTITION BY e.config_ref->>'method' ORDER BY e.started_at DESC, e.seq DESC) AS n
- FROM execution e
- WHERE e.kind = 'pipeline_run' AND e.project_id = $1::text AND e.experiment_id IS NULL
-  AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL AND e.config_ref->>'method' = ANY($2::text[])
+  row_number() OVER (PARTITION BY c.method ORDER BY e.started_at DESC, e.seq DESC) AS n
+ FROM execution e CROSS JOIN LATERAL (SELECT coalesce(e.config_ref->>'method', $1::jsonb->>e.pipeline_id) AS method) c
+ WHERE e.kind = 'pipeline_run' AND e.project_id = $2::text AND e.experiment_id IS NULL
+  AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL AND c.method = ANY($3::text[])
 ) r
 WHERE r.n <= 50
 ORDER BY r.method, r.n
 `
 
 type CatalogueMethodRunsParams struct {
+	Sole      []byte
 	ProjectID string
 	Methods   []string
 }
@@ -93,8 +94,9 @@ type CatalogueMethodRunsRow struct {
 }
 
 // The ended runs of these methods in a project outside the Lab, newest first, the last 50 of each (catalogue_card.go).
+// A run started by its pipeline names no method; it counts for the one method that uses that pipeline (sole).
 func (q *Queries) CatalogueMethodRuns(ctx context.Context, arg CatalogueMethodRunsParams) ([]CatalogueMethodRunsRow, error) {
-	rows, err := q.db.Query(ctx, catalogueMethodRuns, arg.ProjectID, arg.Methods)
+	rows, err := q.db.Query(ctx, catalogueMethodRuns, arg.Sole, arg.ProjectID, arg.Methods)
 	if err != nil {
 		return nil, err
 	}

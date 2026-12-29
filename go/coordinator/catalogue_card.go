@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -12,14 +13,21 @@ import (
 // showed. It never orders methods.
 func methodCards(q *Request, project string, methods []labMethod) ([]contract.MethodCard, error) {
 	cards, ids := make([]contract.MethodCard, len(methods)), []string{}
+	sole := map[string]string{} // a pipeline without its suffix, and its method when no other uses it
 	for i, m := range methods {
 		paid, err := methodPayment(q, m)
 		if err != nil {
 			return nil, err
 		}
 		cards[i].Paid, ids = paid, append(ids, m.ID)
+		pipeline := strings.TrimSuffix(m.Pipeline, ".json")
+		if _, shared := sole[pipeline]; shared {
+			sole[pipeline] = ""
+		} else {
+			sole[pipeline] = m.ID
+		}
 	}
-	rows, err := q.db().CatalogueMethodRuns(q.ctx(), db.CatalogueMethodRunsParams{ProjectID: project, Methods: ids})
+	rows, err := q.db().CatalogueMethodRuns(q.ctx(), db.CatalogueMethodRunsParams{Sole: jsonBytes(sole), ProjectID: project, Methods: ids})
 	if err != nil {
 		return nil, err
 	}
