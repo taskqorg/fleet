@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -147,10 +148,12 @@ func startSignalReplay(q *Request, now time.Time, c deliveryCheckCase) error {
 
 // signalReplayMark keeps of an event only what the comparison needs: whether it failed or cleared, and its id.
 func signalReplayMark(e contract.SignalEvent) string {
-	switch e.Consequence {
-	case contract.SignalConsequenceFailed, contract.SignalConsequenceBlocked:
+	switch {
+	case e.Consequence == contract.SignalConsequenceFailed:
 		return "f" + e.Id
-	case contract.SignalConsequenceResolved, contract.SignalConsequenceSucceeded, contract.SignalConsequenceProgress:
+	// Waiting and held are not cleared, and cancelled work only ended.
+	case e.Consequence == contract.SignalConsequenceResolved, e.Consequence == contract.SignalConsequenceSucceeded,
+		e.Consequence == contract.SignalConsequenceProgress && e.State != "cancelled":
 		return "r" + e.Id
 	}
 	return "-" + e.Id
@@ -278,11 +281,10 @@ func advanceSignalReplay(q *Request, row db.TelemetryCheckRead, f telemetryMeasu
 	case !signalReplayRepeats(open.First, open.Page):
 		final("The repeated delivery lost, added, reordered or doubled events of the first.")
 	default:
-		events, tail, episodes := len(open.First), len(open.Page)-len(open.First), signalReplayCleared(open.First)
-		final("")
-		f.Reason, f.Complete, f.Count = nil, true, int64(events)
-		sample = ptr(string(jsonBytes(map[string]any{"result": "Two deliveries from one position held the same events in the same order.",
-			"events": events, "newTail": tail, "clearedEpisodes": episodes, "note": "A cleared episode does not show that its cause is removed."})))
+		// The whole result is in the facts every reader of the task gets; the composite check also wants a kept sample.
+		final(fmt.Sprintf("Two deliveries from one position held the same %d events in the same order. Failed and later cleared episodes: %d. New tail: %d. A cleared episode does not show that its cause is removed.",
+			len(open.First), signalReplayCleared(open.First), len(open.Page)-len(open.First)))
+		f.Complete, f.Count, sample = true, int64(len(open.First)), ptr("{}")
 	}
 	return q.db().TelemetryCheckReadUpdate(q.ctx(), db.TelemetryCheckReadUpdateParams{ID: row.ID, ObservedAt: at, Facts: jsonBytes(f), Sample: sample})
 }
