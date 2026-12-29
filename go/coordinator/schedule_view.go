@@ -66,7 +66,7 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 				row.NextAt = formatTimeOpt(t.NextAt)
 			case done && (t.NextAt == nil || t.LastFireAt == nil || now.Sub(*t.LastFireAt) > 24*time.Hour):
 				continue // it ran: shown for one day, then left out
-			case done && ranLate(*t.NextAt, *t.LastFireAt):
+			case done && t.Fires == 1 && ranLate(*t.NextAt, *t.LastFireAt): // a later run by hand is not a late one
 				row.Evidence = ptr("Ran late.")
 			case done:
 				row.Evidence = ptr("Ran.")

@@ -9064,6 +9064,28 @@ func TestSQLRules(t *testing.T) {
 			if names, err := localAgentWanted(q, "invented-claude"); err != nil || !slices.Contains(names, "youtrack") || strings.Contains(strings.Join(names, " "), "own-") {
 				t.Errorf("a local agent's connections: %v (%v)", names, err)
 			}
+			// The gateway refuses them to a personal token made before, and still serves them to a Fleet run.
+			asked := []string{"youtrack"}
+			for _, provider := range hubOnlyProviders {
+				asked = append(asked, "own-"+provider)
+			}
+			for _, c := range []struct {
+				run  mintRun
+				want []string
+			}{{mintRun{DirectedBy: ptr(testOwnerEmail), Personal: ptr("invented-codex")}, asked[:1]}, {mintRun{DirectedBy: ptr(testOwnerEmail), ProjectID: ptr(project)}, asked}} {
+				grant, err := mintGrantFor(q, c.run, asked)
+				if err != nil || grant.Token == nil {
+					t.Fatalf("no token: %v", err)
+				}
+				snap, err := connSnapshot(q)
+				if err != nil {
+					return err
+				}
+				i := slices.IndexFunc(snap.Tokens, func(tok contract.GatewayRunToken) bool { return tok.Sha256 == sha256hex([]byte(*grant.Token)) })
+				if i < 0 || !slices.Equal(snap.Tokens[i].Connections, c.want) {
+					t.Errorf("the gateway serves a token (personal: %t) at %d of %s, want %v", c.run.Personal != nil, i, jsonBytes(snap.Tokens), c.want)
+				}
+			}
 			return undo
 		}); !errors.Is(err, undo) {
 			t.Fatal(err)
