@@ -760,7 +760,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 	}
 	switch action {
 	case "cancel":
-		return cancelTask(q, t.ID)
+		return cancelTask(q, t.ID, "The work stood still: cancelled from its recovery question")
 	case "retry":
 		if err := reauthorizeTaskRecovery(q, t); err != nil {
 			return err
