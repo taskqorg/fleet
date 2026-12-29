@@ -5496,16 +5496,30 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET rule='absence-pass' WHERE cause='problem:absence:pass.watch'")
 		// A cause that is gone keeps its Problem for problemQuiet: open, off the coordinator's list and without a bot wake,
-		// unless it is critical. A reading over the limit brings it back to the list.
+		// unless it is critical. Meanwhile no rule for a Problem that nobody acts on counts it: silent (reader watch), counted and
+		// down (its bot is not working), critical (the owner is asked) and ownerless (a bot turn). A reading over the limit brings it
+		// back to the list, with new time to act on it.
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) SELECT 'quiet-bot',id,$1,1 FROM project LIMIT 1", testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ('quiet-bot',1,'Invented','','pm','','','','',false,'{}')`)
+		lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data) VALUES ($1,'duty:quiet-bot:down','watchdog','Invented','{}')", newID()) // its health is read
+		defer lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='duty:quiet-bot:down'")
+		var fill string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause='problem:store:x:fill'").Scan(&fill); err != nil {
+			t.Fatal(err)
+		}
 		for _, step := range []struct{ name, change, want string }{
-			{"gone", "UPDATE problem SET owner_bot_id='quiet-bot',wake_reason='new' WHERE cause='problem:store:x:fill'", "open=true listed=false woken=false"},
-			{"gone and critical", "UPDATE problem SET severity='critical' WHERE cause='problem:store:x:fill'", "open=true listed=false woken=true"},
-			{"back", "UPDATE problem SET severity='normal',misses=0 WHERE cause='problem:store:x:fill'", "open=true listed=true woken=true"},
-			{"gone for 30 minutes", "UPDATE problem SET seen_at=now()-interval '30 minutes' WHERE source='rules'", "open=false listed=false woken=false"},
+			{"gone", "UPDATE problem SET owner_bot_id='quiet-bot',wake_reason='new',opened_at=now()-interval '1 year',phase_at=now()-interval '1 year' WHERE id=$1", "open=true listed=false woken=false due=[]"},
+			{"gone and critical", "UPDATE problem SET severity='critical' WHERE id=$1", "open=true listed=false woken=true due=[]"},
+			{"gone, critical and without a bot", "UPDATE problem SET owner_bot_id=NULL WHERE id=$1", "open=true listed=false woken=false due=[]"},
+			{"back", "UPDATE problem SET severity='normal',owner_bot_id='quiet-bot' WHERE id=$1", "open=true listed=true woken=true due=[counted]"},
+			{"not acted on", "UPDATE problem SET severity='critical',data=data-'readerMovedAt' WHERE id=$1", "open=true listed=true woken=true due=[silent counted down critical]"},
+			{"not acted on and without a bot", "UPDATE problem SET owner_bot_id=NULL WHERE id=$1", "open=true listed=true woken=false due=[critical ownerless]"},
+			{"gone for 30 minutes", "UPDATE problem SET severity='normal',opened_at=now(),seen_at=now()-interval '30 minutes' WHERE source='rules' AND $1::text<>''", "open=false listed=false woken=false due=[]"},
 		} {
-			lifecycleSQL(t, e, step.change)
+			lifecycleSQL(t, e, step.change, fill)
 			for range problemCleanRuns {
-				if step.name == "back" {
+				if !strings.HasPrefix(step.name, "gone") {
 					break
 				}
 				if err := rulesPass(e.ctx, e.app); err == nil {
@@ -5513,18 +5527,60 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			var open, listed, woken bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state='open',problem_waiting_since(jsonb_populate_record(p,'{"held_at":"2026-01-01T00:00:00Z","held_by":"fleet"}')) IS NOT NULL
-				FROM problem p WHERE cause='problem:store:x:fill'`).Scan(&open, &listed); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
-				at := time.Now()
-				woken, err = q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: "quiet-bot", BatchAt: tsOf(&at)})
+			due := []string{}
+			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+				now := time.Now()
+				limit := tstz(now.Add(-dutyNewMinutes * time.Minute))
+				if step.name == "back" {
+					if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: fill}); err != nil {
+						return err
+					}
+				}
+				readers, err := q.db().ProblemsBotAddressees(q.ctx())
+				if err != nil {
+					return err
+				}
+				if slices.ContainsFunc(readers, func(p db.ProblemsBotAddresseesRow) bool {
+					return p.ID == fill && p.ReaderSince.Time.Before(limit.Time)
+				}) {
+					due = append(due, "silent")
+				}
+				bots, err := q.db().ProblemDutyHealth(q.ctx())
+				if err != nil {
+					return err
+				}
+				for _, b := range bots {
+					if b.ID == "quiet-bot" && b.Waiting > 0 {
+						due = append(due, "counted")
+					}
+					if b.ID == "quiet-bot" && b.OldestNew.Valid && b.OldestNew.Time.Before(limit.Time) {
+						due = append(due, "down")
+					}
+				}
+				critical, err := q.db().ProblemsCriticalDue(q.ctx(), limit)
+				if err != nil {
+					return err
+				}
+				if slices.ContainsFunc(critical, func(p db.Problem) bool { return p.ID == fill }) {
+					due = append(due, "critical")
+				}
+				ownerless, err := q.db().ProblemsOwnerDue(q.ctx(), db.ProblemsOwnerDueParams{Before: limit, Started: tstz(now.AddDate(-2, 0, 0))}) // the oldest first
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if ownerless.ID == fill {
+					due = append(due, "ownerless")
+				}
+				woken, err = q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: "quiet-bot", BatchAt: tstz(now)})
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got := fmt.Sprintf("open=%t listed=%t woken=%t", open, listed, woken); got != step.want {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state='open',problem_waiting_since(jsonb_populate_record(p,'{"held_at":"2026-01-01T00:00:00Z","held_by":"fleet"}')) IS NOT NULL
+				FROM problem p WHERE id=$1`, fill).Scan(&open, &listed); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("open=%t listed=%t woken=%t due=%v", open, listed, woken, due); got != step.want {
 				t.Errorf("%s: %s, want %s", step.name, got, step.want)
 			}
 		}
