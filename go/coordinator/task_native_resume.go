@@ -41,7 +41,7 @@ func replaceRejectedTaskResume(q *Request, e *agentExecution, c *agentCommand, c
 		return false, err
 	}
 	t, err := taskLoad(q, *id)
-	if err != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+	if err != nil || !openTask[string(t.State)] || taskStopped(t) {
 		return false, err
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: id})

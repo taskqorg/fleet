@@ -1119,7 +1119,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 		return err
 	}
 	t, err := taskLoad(q, *id)
-	if err != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+	if err != nil || !openTask[string(t.State)] || taskStopped(t) {
 		return err
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: id})
