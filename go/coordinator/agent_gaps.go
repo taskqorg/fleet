@@ -36,7 +36,7 @@ import (
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		everyWake(ctx, "agent-gaps", time.Hour, nil, true, func(ctx context.Context, _ bool) error { return agentGapsCatchUp(ctx, a) })
+		every(ctx, "agent-gaps", time.Hour, func(ctx context.Context) error { return agentGapsCatchUp(ctx, a) })
 	})
 	op("agent_gaps", agentGaps)
 	op("agent_gaps_reclassify", agentGapsReclassify)

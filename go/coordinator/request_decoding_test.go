@@ -227,6 +227,9 @@ func TestRequestDecoding(t *testing.T) {
 {"Name":"nav_counts","Calls":199,"P95":90}`)
 			case strings.Contains(string(sql), "AS Longest") && noLongest:
 				w.WriteHeader(400)
+			case strings.Contains(string(sql), "AS Idle"):
+				_, _ = io.WriteString(w, `{"Name":"pass.invented","Idle":2400.5}
+{"Name":"pass.invented-new","Idle":4000}`)
 			case strings.Contains(string(sql), "AS Longest"):
 				_, _ = io.WriteString(w, `{"Name":"pass.invented","Longest":13.8}`)
 			case strings.Contains(string(sql), "AS ClickHouseClockUs"):
@@ -276,7 +279,14 @@ func TestRequestDecoding(t *testing.T) {
 			}
 			passIntervals.Delete(c.pass)
 		}
-		// A program that must report is silent also when the table has no row of it.
+		// A long pass waits out the rest of its interval after a start: 20 of 60 minutes when its last run ended 40
+		// minutes ago. One that is overdue, or has no run on record, runs after the minute, never a full interval later.
+		ends, err := readPassLastEnds(ctx)
+		for pass, want := range map[string]time.Duration{"pass.invented": 20 * time.Minute, "pass.invented-new": time.Minute, "pass.never": time.Minute} {
+			if got := passFirstWait(time.Hour, ends[pass]).Round(time.Minute); err != nil || got != want {
+				t.Errorf("first wait of %s after a start: %v, %v; want %v", pass, got, err, want)
+			}
+		}
 		updateSpanDir = t.TempDir()
 		silentOnes, err := spanRules(ctx, &passHistory{})
 		silence := ""

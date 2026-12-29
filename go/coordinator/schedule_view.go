@@ -157,14 +157,14 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			{"price-refresh", "Price refresh", "Reads the providers' prices; a changed price waits in a Problem"},
 			{"paid-check", "Paid use check", "Keeps one Problem per service whose billed use lacks an amount or a price"},
 		} {
-			period, ok := passIntervals.Load(job[0])
+			due, ok := passDue.Load(job[0])
 			if !ok { // registered in production only
 				continue
 			}
 			row := contract.ScheduleRow{Id: "job:" + job[0], Group: contract.ScheduleGroupRepeating, Name: job[1], Does: job[2], When: "Every day",
 				State: contract.ScheduleStateUnknown, Evidence: ptr("This job stores nothing that shows it ran.")}
-			if since, running, ok := passSince(job[0]); ok && !running {
-				row.NextAt = formatTimeOpt(ptr(now.Add(period.(time.Duration) - since)))
+			if _, running, ok := passSince(job[0]); ok && !running { // the timer's own time: right after a restart too
+				row.NextAt = formatTimeOpt(ptr(due.(time.Time)))
 			}
 			out.Rows = append(out.Rows, row)
 		}
