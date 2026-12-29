@@ -218,7 +218,7 @@ func atlasLabel(text string) *string {
 }
 
 func atlasLinks(q *Request, facts []contract.AtlasFact) error {
-	runIDs, taskIDs, labIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	runIDs, taskIDs, labIDs, sessionIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, fact := range facts {
 		if fact.RunId != nil {
 			runIDs[*fact.RunId] = true
@@ -229,6 +229,9 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 		if fact.ExperimentId != nil {
 			labIDs[*fact.ExperimentId] = true
 		}
+		if fact.SessionId != nil {
+			sessionIDs[*fact.SessionId] = true
+		}
 	}
 	runs, err := q.db().AtlasExecutions(q.ctx(), slices.Collect(maps.Keys(runIDs)))
 	if err != nil {
@@ -237,6 +240,14 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 	tasks, err := q.db().AtlasTaskCodes(q.ctx(), slices.Collect(maps.Keys(taskIDs)))
 	if err != nil {
 		return err
+	}
+	conversations, err := q.db().AtlasConversationCodes(q.ctx(), slices.Collect(maps.Keys(sessionIDs)))
+	if err != nil {
+		return err
+	}
+	sessionCodes := make(map[string]*string, len(conversations))
+	for _, session := range conversations {
+		sessionCodes[session.ID] = session.Code
 	}
 	labCodes := map[string]string{}
 	lab := fullAccess(q.person) || hasRole(q.person, "architect")
@@ -264,9 +275,15 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 		} else {
 			f.TaskId = nil
 		}
-		f.ExperimentCode = atlasLabel(labCodes[deref(f.ExperimentId)])
-		if f.ExperimentCode == nil {
+		if code, ok := labCodes[deref(f.ExperimentId)]; ok {
+			f.ExperimentCode = atlasLabel(code)
+		} else {
 			f.ExperimentId = nil
+		}
+		if code, ok := sessionCodes[deref(f.SessionId)]; ok {
+			f.ConversationCode = code
+		} else {
+			f.SessionId = nil
 		}
 		index, exists := byID[deref(f.RunId)]
 		if !exists || deref(runs[index].ProjectID) != deref(f.ProjectId) {
@@ -290,13 +307,13 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 		}
 		f.Formation = &formation
 		if f.SessionId == nil {
-			f.SessionId = run.SessionID
+			f.SessionId, f.ConversationCode = run.SessionID, run.SessionCode
 		}
-		if f.ExperimentId == nil && lab && run.ExperimentCode != "" {
+		if f.ExperimentId == nil && lab && run.ExperimentID != "" {
 			f.ExperimentId, f.ExperimentCode = atlasLabel(run.ExperimentID), atlasLabel(run.ExperimentCode)
 		}
 		f.PipelineRunId, f.PipelineStepId = atlasLabel(run.PipelineRunID), atlasLabel(run.PipelineStepID)
-		f.PipelineId, f.PipelineStepKey = run.PipelineID, run.StepID
+		f.PipelineId, f.PipelineStepKey = atlasLabel(run.PipelineID), atlasLabel(run.StepID)
 	}
 	return nil
 }

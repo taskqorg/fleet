@@ -87,7 +87,7 @@ export const outcomes = {
 } as const satisfies Record<Fact['outcome'], { name: string; motion: string; glyph: string }>;
 
 export const lensLabels = {
-  runs: 'Runs', streams: 'Sources', work: 'Work', task: 'Tasks', actor: 'Actors',
+  runs: 'Runs', streams: 'Streams', work: 'Work', task: 'Tasks', actor: 'Actors',
   host: 'Hosts', ops: 'Actions', experiment: 'Lab', conversation: glossary.conversation.label, app: 'Harness',
 } as const;
 export type Lens = keyof typeof lensLabels;
@@ -160,28 +160,30 @@ export function key(r: Mark, lens: Lens): string {
     case 'streams': return family(r).group(r);
     case 'work': return r.task ?? r.tool ?? kindLabel(r);
     case 'ops': return action(r);
-    case 'conversation': return r.fact.sessionId ? 'Conversation' : 'Unspecified';
+    case 'conversation': return value(r, 'conversation') ?? 'Unspecified';
     default: return r[lens] ?? 'Unspecified';
   }
 }
 
 export type Focus = { lens: Lens; key: string };
-export type ConditionField = 'tool' | 'host' | 'actor' | 'task' | 'layer' | 'outcome' | 'app' | 'run' | 'experiment';
+export type ConditionField = 'tool' | 'host' | 'actor' | 'task' | 'layer' | 'outcome' | 'app' | 'run' | 'experiment' | 'conversation';
 export const fields: Record<ConditionField, string> = {
   tool: glossary.operation.label,
   outcome: glossary.outcome.label,
   layer: 'Source',
   task: 'Task',
   run: 'Run',
-  actor: 'Who',
+  actor: 'Agent',
   host: 'Host',
   app: 'Harness',
   experiment: 'Experiment',
+  conversation: glossary.conversation.label,
 };
 
 export function value(r: Mark, field: ConditionField): string | undefined {
   if (field === 'outcome') return r.outcome === 'error' ? 'Failed' : outcomes[r.outcome]?.name;
   if (field === 'tool') return action(r);
+  if (field === 'conversation') return r.conversation ? r.fact.conversationCode ?? 'Conversation' : undefined;
   return r[field];
 }
 

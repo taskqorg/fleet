@@ -40,6 +40,7 @@
   border-radius: 6px;
 }
 
+.atlas-hidden { visibility: hidden; }
 .atlas-finder:focus-within { border-color: var(--id-sky); }
 .atlas-finder .search { flex: 1 1 110px; min-width: 0; }
 .atlas-finder .search input { width: 100%; background: transparent; border: 0; }
@@ -71,6 +72,9 @@
   overflow-wrap: anywhere;
 }
 
+.atlas-choice-heading { display: block; color: var(--fg-muted); margin: 8px 8px 3px; }
+.atlas-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); }
+.atlas-choice-grid .btn { padding-inline: 10px; }
 .atlas-suggestions .active { background: var(--neutral-bg); border-radius: 5px; }
 .atlas-workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(290px, 26%, 375px); min-height: 0; position: relative; }
 .atlas-world { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; min-width: 0; position: relative; }
@@ -114,7 +118,19 @@
 .atlas-heading-line { justify-content: space-between; }
 .atlas-heading h2 { margin: 0; font-size: 14px; font-weight: 550; }
 .atlas-heading p { margin: 3px 0; color: var(--fg-muted); font-size: 12px; }
-.atlas-heading .atlas-outcome { display: block; margin: 10px 0 5px; }
+.atlas-heading .atlas-outcome { display: block; margin: 10px 0 5px; padding: 11px 12px; background: var(--neutral-bg); border-inline-start: 3px solid currentColor; }
+.atlas-heading .atlas-outcome[data-outcome='refused'] { background: color-mix(in srgb, var(--attention-fg) 10%, var(--bg)); }
+.atlas-heading .atlas-outcome[data-outcome='error'] { background: color-mix(in srgb, var(--danger-fg) 10%, var(--bg)); }
+.atlas-exchange { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 0; height: 36px; color: var(--id-sky); padding-inline: 12px; }
+.atlas-exchange i { z-index: 1; width: 8px; height: 8px; border: 1px solid currentColor; border-radius: 50%; }
+.atlas-exchange b { position: absolute; inset-inline: 14px; height: 2px; background: currentColor; }
+.atlas-exchange[data-outcome='refused'] { color: var(--attention-fg); }
+.atlas-exchange[data-outcome='refused'] i:last-child { width: 6px; height: 28px; border-radius: 4px; background: currentColor; }
+.atlas-exchange[data-outcome='error'] { color: var(--danger-fg); }
+.atlas-exchange[data-outcome='cancelled'] i:last-child { border-radius: 0; border-width: 0 0 0 2px; transform: rotate(32deg); }
+.atlas-heading .atlas-fact-link { display: flex; justify-content: space-between; width: 100%; min-height: 25px; text-align: start; }
+.atlas-fact-link small { color: var(--id-sky); }
+.atlas-heading:has(.atlas-outcome) { max-height: 72%; overflow: auto; }
 .atlas-outcome[data-outcome='refused'], .atlas-keys .atlas-refusal { color: var(--attention-fg); }
 .atlas-outcome[data-outcome='error'], .atlas-keys .atlas-failure { color: var(--danger-fg); }
 .atlas-interval { display: flex; gap: 6px; flex-wrap: wrap; justify-content: space-between; }
@@ -162,10 +178,13 @@
 .atlas-time-bin [data-event='error'] { background: var(--danger-fg); transform: rotate(45deg); }
 .atlas-time-bin [data-event='refused'] { background: var(--attention-fg); }
 .atlas-time-labels { display: flex; justify-content: space-between; color: var(--fg-muted); font-size: 10px; }
-.atlas-trail + .atlas-time .atlas-time-plot { height: 23px; }
-.atlas-trail { position: relative; margin-top: 5px; height: 34px; }
-.atlas-trail::before { content: ''; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--line); }
+.atlas-trail-active + .atlas-time .atlas-time-plot { height: 16px; }
+.atlas-trail { position: relative; }
+.atlas-trail-active { margin-top: 5px; height: 34px; }
+.atlas-trail-active::before { content: ''; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--line); }
 .atlas-trail > span { position: absolute; top: 50%; transform: translate(-50%, -50%); }
+.atlas-trail [data-outcome='error'] .atlas-trail-mark { border-color: var(--danger-fg); }
+.atlas-trail [data-outcome='refused'] .atlas-trail-mark { border-color: var(--attention-fg); }
 .atlas-trail .atlas-trail-mark { min-width: 24px; min-height: 24px; padding: 0 4px; border: 1px solid var(--id-sky); border-radius: 12px; background: var(--bg); font-size: 11px; }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -192,6 +211,7 @@
   .atlas-lens { padding-inline: 3px; }
   .atlas-lens .btn, .atlas-keys .btn { padding-inline: 4px; font-size: 11px; }
   .atlas-window { display: none; }
+  .atlas-choice-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .atlas-time-plot { height: 52px; }
   .atlas-time-labels time:nth-child(even) { display: none; }
 }
