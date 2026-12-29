@@ -18,7 +18,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **An activity entry** (table `activity`) records an event surfaced in History. It holds:
 
-- `kind`: `run`, `task`, `question`, `lab`, `settings`, `access`, `delivery`, `release` or `problem`;
+- `kind`: `run`, `task`, `question`, `lab`, `settings`, `access`, `delivery`, `release`, `problem` or `conversation`;
 - `verb`, such as finished, failed, created, answered or changed;
 - `outcome`: `ok`, `failed`, `stopped`, `waiting`, `running` or `info`;
 - `section`: `work`, `lab` or `system`;
@@ -30,7 +30,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment` and `audit_log`, in the same transaction as the write it records. It records:
 
-- an agent run or pipeline run starting and ending, and a host job ending. `/live` shows what runs now, so its Just now leaves the starts out;
+- an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. `/live` shows what runs now, so its Just now leaves the starts out;
 - a task created or moving state. A task held, paused or cancelled keeps the reason given then in the entry (`detail.reason`, `detail.held`), also after the task moves on and forgets it; without one the entry says `no reason given`. Entries from before 29 December 2026 have no reason, and none is made up for them. Every move names who made it: the person, the run, the outside session, or Fleet for its own;
 - a question asked, answered or withdrawn;
 - an experiment created, moving state or decided;
@@ -45,6 +45,8 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | A Problem opened, returned or closed, with its task; a closing says how (cleared, fixed, …), never the free text | `problem` |
 | A host switching to a new release | `release` |
 | A task moving from visual to minor UI or nonvisual | `task` |
+| A task edited (which fields), its hold reason changed later, a dependency changed, its acceptance refused, each with the reason given | `task` |
+| A conversation archived or opened again; the entry takes its project and task from the conversation | `conversation` |
 
 All audit records stay in `audit_log`. Publishing status reads, the steps between a Problem's opening and closing, personal preferences and other audit changes outside the allowlist have no activity entry.
 
@@ -64,11 +66,11 @@ The initial migration backfills from what the source tables still hold. The sema
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 
 - Narrow with `section`, `projectIds` (`-`: outside projects) or one object (`taskId`, `sessionId`, `hostId`, `botId`, `experimentId`).
-- Filter with `kinds`, `excludeKinds`, `actor` and `outcome`. One kind reads from the index on kind and sequence.
+- Filter with `kinds`, `excludeKinds`, `actor`, `outcome` and time (`since`, `until`, in ms). Kind, actor and time have an index each.
 - Page older entries with `before` set to the reply's `nextCursor`.
 - Every stored entry is one entry of the reply. Fold repeats with `fold: true`; the default is off (owner, 2026-12-29).
 
-Scope filters use the activity indexes ([data layer](fleet-data-layer.md)).
+The outside agents' hub tool `history_view` takes the same filters and pages for one project; what the page can ask, an agent can. Scope filters use the activity indexes ([data layer](fleet-data-layer.md)).
 
 **Folding, only with `fold`.** The History page has it as a switch; Live's Just now and Lab's empty pane always ask for it (OR-58). Consecutive entries of one kind and group with the same verb, outcome and reason fold together. Completed turns of the same task, or the same session for taskless work, fold within a page even when other entries intervene. The newest turn determines the row position and identity, the oldest determines `firstAt`, and `n` counts distinct runs. A failure takes precedence over a stop, then a successful finish. Filters apply to stored entries before folding. A start does not fold into completed turns. Lab trials still fold by experiment and count outcomes in `detail`, with those still running.
 
