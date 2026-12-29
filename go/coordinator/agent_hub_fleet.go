@@ -41,14 +41,17 @@ var hubFleetOps = []string{
 	"signals_read", "signals_ack",
 	tightCleanupOperation,
 	agentPreferenceGet, agentPreferenceSet, capacitySet,
-	"catalogue", "pipeline_get",
+	"catalogue", hubPipelineRun, "pipeline_get",
 }
+
+// The one long operation of the hub: runPipeline checks the connection and records the call in the transaction that starts the run.
+const hubPipelineRun = "pipeline_run"
 
 var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId", "role", "requestId", "text", "access", "branch"}
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && (!op.Long || name == hubPipelineRun)
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
@@ -135,6 +138,11 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			delete(props, "expectedPausedRuns")
 			description = strings.Replace(description, " To confirm Stop on a paused task, cancel with expectedPausedRuns from task_get.", "", 1)
 		}
+		if name == hubPipelineRun {
+			delete(props, "wait")
+			delete(props, "notify")
+			description = "Start an enabled method from catalogue for the project; it may cost the project money. Pass capability for its default method, or methodId. The answer is the started run: check it with pipeline_get, then fetch outcome.files with artifact_get. The same requestId answers the same run."
+		}
 		if name == "access_grant_check" {
 			delete(props, "provision")
 			description = "Tests a ready grant again (grant: its id): read must work, write must fail for a read grant. It gives no right. The test runs in the background; read the result with access_grants."
@@ -153,6 +161,7 @@ type hubFleetCall struct {
 	auth      *hubAuthContext
 	sessionID string
 	started   time.Time
+	recordID  string // the record of this call, when the call needs it before it ends
 }
 
 const outsideSessionPrefix = "agent-connection:"
@@ -260,6 +269,8 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
+	case hubPipelineRun: // submit, then check: a run outlasts a call
+		body["wait"] = json.RawMessage("false")
 	case "project_update", "project_readiness", "access_grant_ask", "question_ask", "bot_directive_save", "catalogue", "pipeline_get": // their own input names the project
 	default:
 		delete(body, "projectId")
@@ -274,7 +285,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	}
 	switch {
 	case err != nil:
-	case name == "pipeline_get": // an outside agent checks a run by the answer that pipeline_run gives
+	case name == "pipeline_get", name == hubPipelineRun:
 		out, err = hubPipelineAnswer(out)
 	case name == "catalogue" && len(jsonBytes(out)) > agentHubMaxReplyBytes:
 		err = fail(400, "The catalogue is over 64 KiB. Pass capability to read the methods of one purpose")
@@ -421,7 +432,7 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 	if name == "project_person_groups_change" {
 		project = optStr(jsonPathString(q.body, "projectId"))
 	}
-	out := hubToolOutcome{connection: "agent-hub", projectID: project, status: 200, outcome: contract.CallOutcomeOk}
+	out := hubToolOutcome{recordID: q.hubFleet.recordID, connection: "agent-hub", projectID: project, status: 200, outcome: contract.CallOutcomeOk}
 	switch v := result.(type) {
 	case taskCreateReply:
 		out.taskID = strPtr(v.Id)

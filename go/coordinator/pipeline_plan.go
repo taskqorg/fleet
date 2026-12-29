@@ -1109,6 +1109,7 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 	}
 	delete(out, "steps")
 	delete(out, "reviewWait")
+	delete(out, "actingSession")
 	if wait := run.placementWait(); wait != nil {
 		// The run is still active. Keep its lifecycle state for pipeline clients that poll it.
 		out["waitDetail"] = jsonBytes(viewerPlacementWait(q, *wait))
