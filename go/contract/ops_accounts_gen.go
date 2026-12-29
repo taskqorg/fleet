@@ -1214,6 +1214,7 @@ type AccountUpdateReply = map[string]json.RawMessage
 // AccountUpdateRequest: Holder or owner; switchPct null clears it; take {projects}; holder: owner only.
 type AccountUpdateRequest struct {
 	AccountId  string          `json:"accountId"`
+	Billing    *Billing        `json:"billing,omitempty"`
 	Comment    *string         `json:"comment,omitempty"`
 	Holder     *string         `json:"holder,omitempty"`
 	Intake     *Intake         `json:"intake,omitempty"`
@@ -1243,12 +1244,39 @@ func (v *AccountUpdateRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccountUpdateRequest) Validate() error {
+	if v.Billing != nil {
+		if err := Check(v.Billing, "billing"); err != nil {
+			return err
+		}
+	}
 	if v.Intake != nil {
 		if err := Check(v.Intake, "intake"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Billing: How a subscription or API key is paid: a fixed fee, whatever is used; each use at its price; or nobody has said. A run or call takes it when its totals are first written and keeps it.
+type Billing string
+
+const (
+	BillingSubscription Billing = "subscription"
+	BillingPerUse       Billing = "per_use"
+	BillingUnknown      Billing = "unknown"
+)
+
+// BillingValues lists every Billing in schema order.
+var BillingValues = []Billing{BillingSubscription, BillingPerUse, BillingUnknown}
+
+// Valid: v is one of the schema's values.
+func (v Billing) Valid() bool {
+	for _, x := range BillingValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // Budget: scope person, project or connection; action warn, pause or stop, a connection budget in anything but calls only warn; period day, week, month or null (all time). spend only in budgets_list.
@@ -1597,28 +1625,35 @@ func (v *ConnectionSpend) Validate() error {
 
 // ConnectionView: An API connection; keys, spend and history only in connections_list.
 type ConnectionView struct {
-	Access    ConnectionAccess             `json:"access"`
-	Comment   string                       `json:"comment"`
-	CreatedAt float64                      `json:"createdAt"`
-	History   []map[string]json.RawMessage `json:"history,omitempty"`
-	Holder    string                       `json:"holder"`
-	Http      *ProjectHTTPConfig           `json:"http,omitempty"`
-	Id        string                       `json:"id"`
-	Intake    string                       `json:"intake"`
-	KeyPolicy *GatewayKeyPolicy            `json:"keyPolicy,omitempty"`
-	Keys      []ConnectionKey              `json:"keys,omitempty"`
-	Limits    *GatewayLimits               `json:"limits,omitempty"`
-	Name      string                       `json:"name"`
-	Provider  string                       `json:"provider"`
-	Spend     *ConnectionSpend             `json:"spend,omitempty"`
-	Tools     []string                     `json:"tools,omitempty"`
-	UpdatedAt *float64                     `json:"updatedAt,omitempty"`
+	Access       ConnectionAccess             `json:"access"`
+	Billing      *Billing                     `json:"billing,omitempty"`
+	BillingSince *int64                       `json:"billingSince,omitempty"`
+	Comment      string                       `json:"comment"`
+	CreatedAt    float64                      `json:"createdAt"`
+	History      []map[string]json.RawMessage `json:"history,omitempty"`
+	Holder       string                       `json:"holder"`
+	Http         *ProjectHTTPConfig           `json:"http,omitempty"`
+	Id           string                       `json:"id"`
+	Intake       string                       `json:"intake"`
+	KeyPolicy    *GatewayKeyPolicy            `json:"keyPolicy,omitempty"`
+	Keys         []ConnectionKey              `json:"keys,omitempty"`
+	Limits       *GatewayLimits               `json:"limits,omitempty"`
+	Name         string                       `json:"name"`
+	Provider     string                       `json:"provider"`
+	Spend        *ConnectionSpend             `json:"spend,omitempty"`
+	Tools        []string                     `json:"tools,omitempty"`
+	UpdatedAt    *float64                     `json:"updatedAt,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ConnectionView) Validate() error {
 	if err := Check(&v.Access, "access"); err != nil {
 		return err
+	}
+	if v.Billing != nil {
+		if err := Check(v.Billing, "billing"); err != nil {
+			return err
+		}
 	}
 	if v.Http != nil {
 		if err := Check(v.Http, "http"); err != nil {
@@ -1895,10 +1930,11 @@ func (*ConnectionsSetHttpRequest) Closed() bool { return true }
 
 type ConnectionsSetIntakeReply = ConnectionView
 
-// ConnectionsSetIntakeRequest: intake all or paused.
+// ConnectionsSetIntakeRequest: intake all or paused; billing: how the calls are paid from now on.
 type ConnectionsSetIntakeRequest struct {
-	Connection string `json:"connection"`
-	Intake     Intake `json:"intake"`
+	Billing    *Billing `json:"billing,omitempty"`
+	Connection string   `json:"connection"`
+	Intake     Intake   `json:"intake"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -1920,6 +1956,11 @@ func (v *ConnectionsSetIntakeRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ConnectionsSetIntakeRequest) Validate() error {
+	if v.Billing != nil {
+		if err := Check(v.Billing, "billing"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Intake, "intake"); err != nil {
 		return err
 	}
@@ -3076,7 +3117,7 @@ func init() {
 		"account_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Managed subscription accounts with their inspections, checks and setting history, and each host's native account catalogue", Changes: []string{"host", "managed-account"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"account_login_handoff":       {Read: true, Long: false, Errors: []int{409}, Auth: "holder:account", Agent: "tool", Description: "What a person runs on a host to log a binding of an account in (accountId, hostId, binding); Fleet changes no authentication itself", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"hostId\"],\"type\":\"object\"}")},
 		"account_quotas_link":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Apply an approved set of Codex quota links after native identity verification. Use unlink: true to explicitly unlink a routing record.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"links\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"quotaAccountId\":{\"type\":\"string\"},\"unlink\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"links\"],\"type\":\"object\"}")},
-		"account_update":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "holder:account", Agent: "tool", Description: "Holder or owner; switchPct null clears it; take {projects}; holder: owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner; switchPct null clears it; take {projects}; holder: owner only.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"},\"lowPct\":{\"$comment\":\"warn when left falls below this percent in any period; null is off (default)\",\"type\":[\"number\",\"null\"]},\"plan\":{\"type\":\"string\"},\"planWeight\":{\"$comment\":\"plan size relative to a base plan (default 1)\",\"type\":\"number\"},\"switchPct\":{\"type\":[\"number\",\"null\"]},\"take\":{}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
+		"account_update":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "holder:account", Agent: "tool", Description: "Holder or owner; switchPct null clears it; take {projects}; holder: owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner; switchPct null clears it; take {projects}; holder: owner only.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"billing\":{\"$comment\":\"How a subscription or API key is paid: a fixed fee, whatever is used; each use at its price; or nobody has said. A run or call takes it when its totals are first written and keeps it.\",\"enum\":[\"subscription\",\"per_use\",\"unknown\"],\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"},\"lowPct\":{\"$comment\":\"warn when left falls below this percent in any period; null is off (default)\",\"type\":[\"number\",\"null\"]},\"plan\":{\"type\":\"string\"},\"planWeight\":{\"$comment\":\"plan size relative to a base plan (default 1)\",\"type\":\"number\"},\"switchPct\":{\"type\":[\"number\",\"null\"]},\"take\":{}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
 		"budget_ask":                  {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks the owner to raise a budget above its current limit.", InputSchema: json.RawMessage("{\"$comment\":\"Asks the owner to raise a budget above its current limit.\",\"additionalProperties\":true,\"properties\":{\"budgetId\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"budgetId\",\"limit\"],\"type\":\"object\"}")},
 		"budget_delete":               {Read: false, Long: false, Errors: []int{403, 404}, Auth: "owner", Agent: "tool", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"budget_set":                  {Read: false, Long: false, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner only. No id: a new budget. action defaults to warn.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. No id: a new budget. action defaults to warn.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"period\":{\"type\":[\"string\",\"null\"]},\"scope\":{\"type\":\"string\"},\"scopeId\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"scope\",\"scopeId\",\"unit\",\"limit\"],\"type\":\"object\"}")},
@@ -3091,7 +3132,7 @@ func init() {
 		"connections_list":            {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Connections visible to the caller: provider, tools, access, intake, limits and key state, never key values", Changes: []string{"api-connection", "connection-key", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"connections_set_access":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "access: {people, groups, projects, experiments}, each a list of ids. Closed to agents.", InputSchema: json.RawMessage("{\"$comment\":\"access: {people, groups, projects, experiments}, each a list of ids.\",\"additionalProperties\":true,\"properties\":{\"access\":{\"$comment\":\"Who besides the holder may use the API key: people (emails), projects and experiments.\",\"additionalProperties\":false,\"properties\":{\"experiments\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"groups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"people\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},\"connection\":{\"type\":\"string\"}},\"required\":[\"connection\",\"access\"],\"type\":\"object\"}")},
 		"connections_set_http":        {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Fleet administration access required. Replace a project-http policy in full: HTTPS baseUrl, bearer or header auth, and method/path allow rules. Keep the key value in connections_key_add.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"http\":{\"additionalProperties\":false,\"properties\":{\"allow\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"type\":\"string\"},\"path\":{\"$comment\":\"Exact request path or a subtree with a terminal /**.\",\"type\":\"string\"}},\"required\":[\"method\",\"path\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"auth\":{\"enum\":[\"bearer\",\"header\"],\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"},\"header\":{\"type\":\"string\"}},\"required\":[\"baseUrl\",\"auth\",\"allow\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"http\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"connections_set_intake":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "intake all or paused.", InputSchema: json.RawMessage("{\"$comment\":\"intake all or paused.\",\"additionalProperties\":true,\"properties\":{\"connection\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"}},\"required\":[\"connection\",\"intake\"],\"type\":\"object\"}")},
+		"connections_set_intake":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "intake all or paused; billing: how the calls are paid from now on.", InputSchema: json.RawMessage("{\"$comment\":\"intake all or paused; billing: how the calls are paid from now on.\",\"additionalProperties\":true,\"properties\":{\"billing\":{\"$comment\":\"How a subscription or API key is paid: a fixed fee, whatever is used; each use at its price; or nobody has said. A run or call takes it when its totals are first written and keeps it.\",\"enum\":[\"subscription\",\"per_use\",\"unknown\"],\"type\":\"string\"},\"connection\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"}},\"required\":[\"connection\",\"intake\"],\"type\":\"object\"}")},
 		"connections_set_key_policy":  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "Holder or owner. keyPolicy replaces the stored key balancing and failover policy as a whole; an omitted field returns to its default.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner. keyPolicy replaces the stored key balancing and failover policy as a whole; an omitted field returns to its default.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"keyPolicy\":{\"$comment\":\"Key balancing and failover policy of a connection (connections_set_key_policy); an absent field takes its default: strategy sticky, no failover statuses, cooldownSeconds 60, quotaCooldownSeconds 3600.\",\"additionalProperties\":false,\"properties\":{\"cooldownSeconds\":{\"$comment\":\"Cooldown duration in seconds after a failover status.\",\"minimum\":1,\"type\":\"integer\"},\"failoverStatuses\":{\"$comment\":\"HTTP status codes (400..599) that cool down the key and fail over to the next candidate.\",\"items\":{\"minimum\":400,\"type\":\"integer\"},\"type\":\"array\"},\"quotaCooldownSeconds\":{\"$comment\":\"Cooldown duration in seconds after a quota exhaustion status (HTTP 432).\",\"minimum\":1,\"type\":\"integer\"},\"strategy\":{\"$comment\":\"Key selection strategy for a connection.\",\"enum\":[\"sticky\",\"round_robin\",\"least_used\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"keyPolicy\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_set_limits":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "Holder or owner. limits replaces the stored file tool limits as a whole; an omitted field returns to its default; each given value is a positive integer.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner. limits replaces the stored file tool limits as a whole; an omitted field returns to its default; each given value is a positive integer.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"limits\":{\"$comment\":\"File tool limits of a connection (connections_set_limits); an absent field takes its default: fileBytes and replyBytes no cap, stallMs 60000, answerMs 120000.\",\"additionalProperties\":false,\"properties\":{\"answerMs\":{\"$comment\":\"Wait from the last byte sent to the provider's response headers (file tools).\",\"minimum\":1,\"type\":\"integer\"},\"fileBytes\":{\"$comment\":\"Largest upload in bytes.\",\"minimum\":1,\"type\":\"integer\"},\"replyBytes\":{\"$comment\":\"Largest download in bytes.\",\"minimum\":1,\"type\":\"integer\"},\"stallMs\":{\"$comment\":\"Longest time without progress in either direction.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"limits\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_set_tools":       {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Owner-only explicit recognized provider tool grant; does not change people/project/experiment access. Closed to agents.", InputSchema: json.RawMessage("{\"$comment\":\"Owner-only explicit recognized provider tool grant; does not change people/project/experiment access.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"tools\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"connection\",\"tools\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

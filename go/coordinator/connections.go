@@ -77,6 +77,7 @@ type apiConnection struct {
 	Limits           json.RawMessage             `json:"limits,omitempty"`
 	KeyPolicy        json.RawMessage             `json:"keyPolicy,omitempty"`
 	HTTP             *contract.ProjectHTTPConfig `json:"http,omitempty"`
+	billingMark
 }
 
 type apiConnectionPayload struct {
@@ -90,6 +91,7 @@ type apiConnectionPayload struct {
 	Limits           json.RawMessage             `json:"limits,omitempty"`
 	KeyPolicy        json.RawMessage             `json:"keyPolicy,omitempty"`
 	HTTP             *contract.ProjectHTTPConfig `json:"http,omitempty"`
+	billingMark
 }
 
 func apiConnectionOf(r db.ApiConnection) (apiConnection, error) {
@@ -100,7 +102,7 @@ func apiConnectionOf(r db.ApiConnection) (apiConnection, error) {
 	return apiConnection{
 		ID: r.ID, Name: r.Name, Provider: deref(r.Provider), Holder: deref(r.Holder), ProjectID: r.ProjectID,
 		Access: p.Access, Intake: p.Intake, Tools: p.Tools, Comment: p.Comment, healthProbeAfter: p.HealthProbeAfter,
-		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Limits: p.Limits, KeyPolicy: p.KeyPolicy, HTTP: p.HTTP,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Limits: p.Limits, KeyPolicy: p.KeyPolicy, HTTP: p.HTTP, billingMark: p.billingMark,
 	}, nil
 }
 
@@ -144,7 +146,7 @@ func apiConnectionPut(q *Request, c apiConnection) error {
 	}
 	p := apiConnectionPayload{
 		Access: c.Access, Intake: c.Intake, Tools: c.Tools, Comment: c.Comment,
-		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, Limits: c.Limits, KeyPolicy: c.KeyPolicy, HTTP: c.HTTP,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, Limits: c.Limits, KeyPolicy: c.KeyPolicy, HTTP: c.HTTP, billingMark: c.billingMark,
 	}
 	rows, err := q.db().APIConnectionPut(q.ctx(), db.APIConnectionPutParams{
 		ID:        c.ID,

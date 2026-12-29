@@ -2527,11 +2527,11 @@ CREATE FUNCTION classify_question(kind text, data jsonb) RETURNS text LANGUAGE s
 CREATE FUNCTION execution_dispatch_workspace_key(payload jsonb) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION execution_never_started(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION execution_offline_reclaimable(x execution, offline_secs double precision) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_billing_basis(aid text, conn_name text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conn_meta_all() RETURNS TABLE(id text, provider text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conversation_state(sid text) RETURNS TABLE(state text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_deleted_projects() RETURNS text[] LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_enqueue_wake(ch text, body text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION fleet_exec_conn_meta(conn_name text, aid text) RETURNS TABLE(provider text, is_api_conn boolean) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_execution_watch_signal(state execution_state, observation observation, problem text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_free_call(kind text, data jsonb, cost jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_issue_code(p_type text, p_project text, p_entity text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;

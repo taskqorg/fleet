@@ -138,9 +138,9 @@ func accessConnectionTools(g accessGrant) []string {
 func accessConnectionPut(q *Request, g accessGrant, name string, old *apiConnection) error {
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: accessProvider(g.Kind), Holder: ownerEmail(q),
 		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: accessConnectionTools(g),
-		Comment: "Project access grant " + g.ID + " on " + g.ServerID, CreatedAt: jsonBytes(nowMs())}
+		Comment: "Project access grant " + g.ID + " on " + g.ServerID, billingMark: billingFrom(contract.BillingPerUse), CreatedAt: jsonBytes(nowMs())}
 	if old != nil {
-		c.CreatedAt, c.Limits, c.KeyPolicy = old.CreatedAt, old.Limits, old.KeyPolicy
+		c.CreatedAt, c.Limits, c.KeyPolicy, c.billingMark = old.CreatedAt, old.Limits, old.KeyPolicy, old.billingMark
 	}
 	if err := apiConnectionPut(q, c); err != nil {
 		return err

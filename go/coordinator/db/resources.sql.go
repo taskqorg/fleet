@@ -175,7 +175,7 @@ leaf AS MATERIALIZED (
   e.ended_at,
   coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
   (t.execution_id IS NOT NULL) AS has_totals,
-  (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND NOT coalesce(conn.is_api_conn, false))) AS is_sub,
+  (coalesce(t.billing_basis, '') = 'subscription') AS is_sub,
   t.tokens_input,
   coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
   t.tokens_reasoning,
@@ -247,8 +247,7 @@ leaf AS MATERIALIZED (
  LEFT JOIN LATERAL (
   SELECT coalesce(
    (SELECT coalesce(provider,payload->>'provider') FROM api_connection WHERE id='connection:'||(e.data->>'connection')),
-   (SELECT coalesce(provider,payload->>'provider') FROM api_connection WHERE id=e.account_id)) AS provider,
-   EXISTS(SELECT 1 FROM api_connection WHERE id=e.account_id) AS is_api_conn
+   (SELECT coalesce(provider,payload->>'provider') FROM api_connection WHERE id=e.account_id)) AS provider
  ) conn ON true WHERE e.id=$1::text)
 SELECT (SELECT coalesce(array_agg(work_id::text ORDER BY work_id),'{}'::text[]) FROM claimed)::text[] AS claimed,
  CASE WHEN EXISTS(SELECT 1 FROM claimed) THEN (SELECT jsonb_build_object(
@@ -287,7 +286,7 @@ type ResourceClaimSnapshotRow struct {
 // statement snapshot; later work is neither observed as claimed nor deleted. The source part holds the source,
 // classification, old contribution and cost items in ONE statement snapshot (the leaf is the analytics leaf
 // projection with exact numerics, its connection metadata joined directly so that classification shares the snapshot;
-// the SECURITY DEFINER helper fleet_exec_conn_meta can take fresh ones). Only work rows are claimed; no source row is
+// a SECURITY DEFINER helper can take fresh ones). Only work rows are claimed; no source row is
 // locked by replacement.
 func (q *Queries) ResourceClaimSnapshot(ctx context.Context, arg ResourceClaimSnapshotParams) (ResourceClaimSnapshotRow, error) {
 	row := q.db.QueryRow(ctx, resourceClaimSnapshot, arg.ExecutionID, arg.Now)

@@ -442,7 +442,7 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   e.ended_at,
   coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
   (` + hasTotals + `) AS has_totals,
-  (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND NOT EXISTS (SELECT FROM conn_meta c WHERE c.id = e.account_id))) AS is_sub,
+  (coalesce(t.billing_basis, '') = 'subscription') AS is_sub,
   t.tokens_input,
   coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
   t.tokens_reasoning,

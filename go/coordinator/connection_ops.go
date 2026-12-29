@@ -156,7 +156,7 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 		comment = comment[:2000]
 	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: provider, Holder: holder, Access: connAccess{}.stored(),
-		Intake: "all", Tools: defaultConnectionTools(provider), Comment: comment, CreatedAt: jsonBytes(nowMs()), HTTP: r.Http}
+		Intake: "all", Tools: defaultConnectionTools(provider), Comment: comment, CreatedAt: jsonBytes(nowMs()), HTTP: r.Http, billingMark: billingFrom(contract.BillingPerUse)}
 	if err := apiConnectionPut(q, c); err != nil {
 		return nil, err
 	}
@@ -343,6 +343,15 @@ func connectionsSetIntake(q *Request, r *contract.ConnectionsSetIntakeRequest) (
 			return nil, err
 		}
 		c.Intake = in
+		if err := connUpdated(q, c); err != nil {
+			return nil, err
+		}
+	}
+	if r.Billing != nil && *r.Billing != valueOr(c.Billing) {
+		if err := connChange(q, c, "billing", c.Billing, r.Billing); err != nil {
+			return nil, err
+		}
+		c.billingMark = billingFrom(*r.Billing)
 		if err := connUpdated(q, c); err != nil {
 			return nil, err
 		}
