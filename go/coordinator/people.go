@@ -304,7 +304,8 @@ func init() {
 	op("people_update", peopleUpdate)
 	// setting_changes: the audit of settings, newest first, optionally of one target (host:<id>, people, ...).
 	op("setting_changes", func(q *Request, r *contract.SettingChangesRequest) (contract.SettingChangesReply, error) {
-		// The people list is the owner's: its audit (with service-token client IDs) is not shown to architects or site-agents.
+		// The people list is the owner's: its audit is not shown to architects or site-agents. It holds no service-token client ID
+		// (redactPeople).
 		// A person group's audit goes to whoever person_groups gives the group.
 		owner, target := q.person.Owner, deref(r.Target)
 		var groups []string

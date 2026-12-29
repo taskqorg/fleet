@@ -8512,6 +8512,9 @@ func TestSQLRules(t *testing.T) {
 			write(func(q *Request) error {
 				q.person = person
 				return errors.Join(auditPersonGroup(q, "near", "name", nil, "Invented near"), auditPersonGroup(q, "foreign", "name", nil, "Invented foreign"),
+					// Both were given the project that every reader here sees, so row security alone would show these two.
+					audit(q, "person-group:near", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "person-group:foreign", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
 					audit(q, "people", "invented", nil, true, auditExtra{}))
 			})
 			for email, role := range map[string]string{"architect@invented.test": "architect", "operator@invented.test": "operator"} {
@@ -8534,6 +8537,13 @@ func TestSQLRules(t *testing.T) {
 						if got := strings.Contains(string(jsonBytes(reply)), `"target":"`+target+`"`); err != nil || got != slices.Contains(c.sees, target) {
 							t.Errorf("%s reads the history of %s with %v: %t, %v", c.who.Email, target, body, got, err)
 						}
+					}
+				}
+				page, err := e.app.runOp(&Request{app: e.app, person: c.who}, "history_view", jsonBytes(doc{"kinds": []string{"access"}, "limit": 200}), nil)
+				for target, name := range map[string]string{"person-group:near": "Invented near", "person-group:foreign": "Invented foreign"} {
+					got, sees := string(jsonBytes(page)), slices.Contains(c.sees, target)
+					if err != nil || strings.Contains(got, target) != sees || strings.Contains(got, name) != sees {
+						t.Errorf("%s reads %s in History, want %t: %v %s", c.who.Email, target, sees, err, got)
 					}
 				}
 			}

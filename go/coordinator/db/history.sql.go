@@ -87,7 +87,8 @@ type HistoryChangedNamesRow struct {
 }
 
 // The names of the things that changed settings, access and hosts are about, by audit target (OR-38). Row security leaves out
-// what the caller may not see.
+// what the caller may not see. A person group has none: sqlHistoryPage gives only the groups that person_groups gives, and
+// a name is read only for an entry on the page.
 func (q *Queries) HistoryChangedNames(ctx context.Context, ids []string) ([]HistoryChangedNamesRow, error) {
 	rows, err := q.db.Query(ctx, historyChangedNames, ids)
 	if err != nil {

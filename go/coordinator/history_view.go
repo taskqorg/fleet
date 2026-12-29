@@ -69,7 +69,15 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if fold {
 		raw = limit*historyRaw + 1
 	}
-	sql, args := sqlHistoryPage(r, before, raw, q.person != nil && q.person.Owner)
+	owner := q.person != nil && q.person.Owner && q.hubFleet == nil // an outside session reads the groups that person_groups gives it
+	var groups []string
+	if !owner {
+		var err error
+		if groups, err = groupAuditTargets(q); err != nil {
+			return out, err
+		}
+	}
+	sql, args := sqlHistoryPage(r, before, raw, owner, groups)
 	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
 	if err != nil {
