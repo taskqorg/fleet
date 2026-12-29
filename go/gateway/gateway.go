@@ -538,13 +538,16 @@ func serve(c *config, listener net.Listener, stop <-chan struct{}) error {
 	errtrack.Go("gateway.refresh", func() {
 		defer close(refreshed)
 		tick := time.NewTicker(c.refreshEvery)
+		drops := time.NewTicker(time.Minute)
 		expire := time.NewTicker(time.Hour)
 		defer tick.Stop()
+		defer drops.Stop()
 		defer expire.Stop()
 		for {
 			select {
 			case <-tick.C:
 				g.refresh(false)
+			case <-drops.C:
 				if lock := obs.LockSpool(spanDir); lock != nil {
 					capDrops, counted := obs.SpoolCapDrops(lock)
 					lock.Close()
