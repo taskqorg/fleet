@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -104,7 +105,7 @@ const historyTitleStored = 300 // fleet_activity() cuts a title there
 // finds; a thing without a readable name is only its kind, never its id (OR-38). A title cut when stored says so.
 func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 	var changed []*contract.HistoryEntry
-	var ids []string
+	var ids, saved []string
 	for _, e := range entries {
 		if utf8.RuneCountInString(e.Title) == historyTitleStored {
 			e.Title += "…"
@@ -116,6 +117,9 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 			continue
 		}
 		changed, ids = append(changed, e), append(ids, id)
+		if space == "definition" {
+			saved = append(saved, id+" "+string(e.Detail["value"]), id+" "+string(e.Detail["previous"]))
+		}
 	}
 	if len(changed) == 0 {
 		return nil
@@ -130,10 +134,93 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 	for _, row := range rows {
 		names[row.Target] = row.Name
 	}
+	contents := map[string]map[string]any{}
+	if len(saved) > 0 {
+		revisions, err := q.db().HistoryRevisions(q.ctx(), saved)
+		if err != nil {
+			return err
+		}
+		for _, row := range revisions {
+			contents["definition:"+row.Saved] = definitionFields(row.Content)
+		}
+	}
 	for _, e := range changed {
 		wordHistoryChange(q, e, names[e.Subject])
+		field, _ := jsonText(e.Detail["field"])
+		what := ""
+		switch {
+		case field == "revision" && strings.HasPrefix(e.Subject, "definition:"):
+			from, to := contents[e.Subject+" "+string(e.Detail["previous"])], contents[e.Subject+" "+string(e.Detail["value"])]
+			if from != nil && to != nil {
+				what = fieldWords(changedFields(from, to))
+			}
+		case field == "harnesses" && strings.HasPrefix(e.Subject, "host:"):
+			from, _ := jsonAs[map[string]any](e.Detail["previous"])
+			to, _ := jsonAs[map[string]any](e.Detail["value"])
+			agents := changedFields(from, to)
+			for i, agent := range agents {
+				if now, ok := jsonAs[struct{ Allowed *bool }](jsonBytes(to[agent])); ok && now.Allowed != nil {
+					agents[i] += map[bool]string{true: " allowed", false: " not allowed"}[*now.Allowed]
+				}
+			}
+			what = strings.Join(agents, ", ")
+		}
+		if what != "" {
+			e.Verb += ": " + what
+		}
 	}
 	return nil
+}
+
+// definitionFields: the fields of a saved definition, those of a project's settings by their own names. A name that both have
+// (contextFiles: the texts outside, the paths in the settings) stands for both.
+func definitionFields(content string) map[string]any {
+	var fields map[string]any
+	if json.Unmarshal([]byte(content), &fields) != nil {
+		return nil
+	}
+	if settings, ok := fields["settings"].(map[string]any); ok {
+		delete(fields, "settings")
+		for name, value := range settings {
+			if outer, both := fields[name]; both {
+				value = []any{outer, value}
+			}
+			fields[name] = value
+		}
+	}
+	return fields
+}
+
+func changedFields(from, to map[string]any) []string {
+	var changed []string
+	for field := range to {
+		if !reflect.DeepEqual(from[field], to[field]) {
+			changed = append(changed, field)
+		}
+	}
+	for field := range from {
+		if _, kept := to[field]; !kept {
+			changed = append(changed, field)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// fieldWords: field names as words, at most four of them: "live check, repos".
+func fieldWords(fields []string) string {
+	words := make([]string, 0, 5)
+	for _, field := range fields[:min(len(fields), 4)] {
+		words = append(words, plainField(field))
+	}
+	if more := len(fields) - 4; more > 0 {
+		words = append(words, strconv.Itoa(more)+" more")
+	}
+	return strings.Join(words, ", ")
+}
+
+func plainField(field string) string {
+	return strings.TrimSpace(strings.NewReplacer("_", " ", "-", " ").Replace(historyUpper.ReplaceAllStringFunc(field, func(x string) string { return " " + strings.ToLower(x) })))
 }
 
 func wordHistoryChange(q *Request, e *contract.HistoryEntry, name string) {
@@ -159,6 +246,8 @@ func wordHistoryChange(q *Request, e *contract.HistoryEntry, name string) {
 		thing, id = strings.ToUpper(kind[:min(len(kind), 1)])+kind[min(len(kind), 1):], of
 	case "person", "telegram-person":
 		name = person(id)
+	case "deleted-account": // only its last entry still has the name
+		name = historyPlainValue(e.Detail["previous"])
 	case "people":
 		if arg != "" {
 			thing, name = "", arg
@@ -183,7 +272,7 @@ func wordHistoryChange(q *Request, e *contract.HistoryEntry, name string) {
 	to, from := historyPlainValue(value), historyPlainValue(previous)
 	key := space + " " + field
 	words := firstString(historyWords[key+" "+to], historyWords[key],
-		strings.NewReplacer("_", " ", "-", " ").Replace(historyUpper.ReplaceAllStringFunc(field, func(x string) string { return " " + strings.ToLower(x) }))+" {set}{from}{to}")
+		plainField(field)+" {set}{from}{to}")
 	set := "changed"
 	if !historyGiven(value) {
 		set, from = "removed", ""

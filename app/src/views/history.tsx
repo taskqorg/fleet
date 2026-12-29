@@ -13,7 +13,7 @@ import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
-import { problemPath } from './problem-signals.ts';
+import { problemPath, problemTitle } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -61,7 +61,7 @@ function stopReason(e: Entry): string {
   const why = e.kind === 'task' || e.kind === 'release' || e.kind === 'delivery' ? e.detail?.reason : undefined;
   return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
 }
-const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
+export const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
 
 /** The task code that a row's title already shows, alone or after its conversation's code, so the signature leaves it out
  *  (docs/contracts/signature.md, rule 11). */
@@ -107,7 +107,7 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
   if (e.kind === 'problem') {
     const how = e.detail?.value;
-    return `Problem ${e.verb}${e.verb === 'closed' && typeof how === 'string' ? `, ${how.replaceAll('-', ' ')}` : ''}: ${what}`;
+    return `Problem ${e.verb}${e.verb === 'closed' && typeof how === 'string' ? `, ${how.replaceAll('-', ' ')}` : ''}: ${what.replace(/^(P-\d+ )?([\s\S]*)$/, (_, code = '', text) => code + problemTitle(text))}`;
   }
   // Who wrote is the row's signature; the conversation, which the row opens, has the full text.
   if (e.kind === 'conversation' && e.verb === 'wrote') return `Message in ${what}: ${String(e.detail?.text ?? '')}`;
