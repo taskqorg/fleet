@@ -217,7 +217,8 @@ try {
     await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
     // Every live check made outside Fleet offers the record id that the acceptance record names, each its own.
     seed.sql(`INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by)
-      SELECT 'fixture-record-'||n,'fixture-installed','fleet','affirmative',true,'Seen.','v1.2.3',now(),${lit(OWNER)} FROM generate_series(1,2) n`);
+      SELECT 'fixture-record-'||n,'fixture-installed','fleet','affirmative',true,'Seen.','v1.2.3',now(),${lit(OWNER)} FROM generate_series(1,2) n;
+      UPDATE task SET acceptance_evidence='{"actor":"A person","checked":["live check: passed, attached by A person (record 0f9d1c52-6f0e-4b7a-9d0e-5f1a2b3c4d5e)"]}' WHERE id='fixture-installed'`);
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.goto(`${origin}/tasks/fixture-installed`);
     for (const id of ['fixture-record-1', 'fixture-record-2']) {
@@ -225,6 +226,12 @@ try {
       await page.getByRole('status').filter({ hasText: `record id: ${id} copied` }).waitFor({ state: 'attached' });
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), id, 'a live check copies its own record id');
     }
+    const acceptance = page.locator('[data-ui=detail-section]').filter({ has: page.getByRole('heading', { name: 'Acceptance', exact: true }) });
+    const copyRecord = acceptance.getByRole('button', { name: 'Copy id', exact: true });
+    await copyRecord.waitFor();
+    assert.match(await acceptance.innerText(), /attached by A person \(record\s*\)/, 'the acceptance record shows no id as text');
+    await copyRecord.click();
+    await page.waitForFunction(async () => await navigator.clipboard.readText() === '0f9d1c52-6f0e-4b7a-9d0e-5f1a2b3c4d5e');
     // A bot whose one failed run is older than the 50 runs its page loads first, with newer shadow wakes, which are no problem.
     seed.sql(`INSERT INTO bot(id,project_id,director,revision) VALUES('fixture-bot','fleet',${lit(OWNER)},1);
       INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES('fixture-bot',1,'Fixture bot','Watch the fixture','coding-worker','','');
