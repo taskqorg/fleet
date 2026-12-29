@@ -97,7 +97,7 @@ Each `topCpu` entry adds `cpuPct` to the same fields. CPU time gained between sa
 
 The poll's `load` and the `host.heartbeat` span carry these readings. The heartbeat keeps them in `fleet.swap_used`, `fleet.swap_total`, `fleet.mem_compressed`, `fleet.tmp_used` and `fleet.top` (a short `command:memMB` list). The span stores `topCpu` as JSON in consecutive numbered `fleet.top_cpu.*` attributes, split at UTF-8 boundaries to fit the span attribute size. `fleet.top_cpu_workers` carries the PIDs in that list observed with a run marker. The marker value stays on the host.
 
-Linux heartbeats also report [paging and memory stalls](fleet-telemetry.md#linux-memory-activity). Swap occupancy is the space in use at sample time. Swap-in and swap-out deltas show activity during the interval, and stall deltas show time spent waiting for memory. The swap deltas feed the active swap-thrashing rule. Memory stalls remain diagnostic.
+Linux heartbeats also report [paging and memory stalls](fleet-telemetry.md#linux-memory-activity). Swap occupancy is the space in use at sample time. Swap-in and swap-out deltas show activity during the interval, and stall deltas show time spent waiting for memory. Both are diagnostic; no rule reads them.
 
 ### 6. `host-saturation`
 
@@ -111,12 +111,11 @@ The free-memory reading already holds what running agents use. Past peaks are no
 
 Reservation release uses the acquisition time of the memory sample. A poll repeating a cached sample retains its original timestamp. Record the identity of a future-dated poll sample so repeats stay uncertain after an intervening heartbeat or after coordinator time passes that timestamp. A reading without a usable acquisition time can report current pressure but cannot confirm that it reflects a run's ramp-up. A heartbeat timestamps its own sample when it reads memory. Keep recent memory readings and their timestamps together when polls and heartbeats arrive out of acquisition order. For pressure ordering alone, keep a legacy sample's original poll receipt time with its memory values. With periodic pipeline ticks disabled, a new memory sample or an execution-end wake reconsiders scripts waiting for placement. The wake is ordered with the pipeline transaction that parks a retry.
 
-Two additional findings use the same five most recent heartbeats. Each adjacent pair must be at most 90 seconds apart and the latest heartbeat must be less than three minutes old.
+One more finding uses the same five most recent heartbeats. Each adjacent pair must be at most 90 seconds apart and the latest heartbeat must be less than three minutes old.
 
 * `host-cpu-hog` fires when one process without an observed run marker ranks in `topCpu` and uses at least 80% of one logical CPU in every heartbeat. Match PID, user, program and estimated start time. Fleet infrastructure is eligible and retains its Fleet attribution, except the CI guest (user `fleet-ci-vm`): its load is CI jobs, so it is a worker.
-* `host-swap-thrash` fires when Linux reports at least 1,024 pages swapped in and 1,024 pages swapped out in every heartbeat. Unavailable activity cannot satisfy the rule.
 
-`FLEET_RULE_HOST_CPU_PCT` and `FLEET_RULE_HOST_SWAP_PAGES` configure the two activity thresholds. Each finding uses the latest heartbeat as its exemplar and names the latest top three CPU and top three RAM consumers with attribution.
+`FLEET_RULE_HOST_CPU_PCT` configures its threshold. The finding uses the latest heartbeat as its exemplar and names the latest top three CPU and top three RAM consumers with attribution.
 
 ### 7. Cleanup ledger
 
@@ -358,7 +357,8 @@ The coordinator checks requested transcript IDs in a separate read after the inv
 ## Alternatives Considered
 
 *   **Kill by process group or cgroup only.** `setsid` leaves the group. Cgroups exist on Linux only. The environment marker works on both platforms and survives every fork.
-*   **A separate rule for swap occupancy.** `host-saturation` owns occupancy. The active swap-thrashing rule observes swap movement in both directions.
+*   **A separate rule for swap occupancy.** `host-saturation` owns occupancy.
+*   **A rule for swap movement.** Removed: of 46 paging episodes on PDS18 from 26 to 29 December 2026, 5 had memory pressure (PSI `some avg10`) of 10% or more. The heartbeat keeps the page counts.
 *   **A per-worktree check from each host.** Rejected: hundreds of requests an hour; the inventory batch asks once per host per hour.
 *   **Time-based worktree expiry.** Still rejected ([system management](fleet-system-management.md#time-based-worktree-expiry)): settlement and closure establish release eligibility.
 *   **Keep N releases or N days of sessions.** Rejected: a count or a horizon is an invented limit; rollback needs `previous`, and a session directory is needed while it has a worktree or a run.

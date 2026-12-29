@@ -48,8 +48,6 @@ type hostLoadObservation struct {
 	MemTimeUncertain bool                       `json:"memTimeUncertain,omitempty"`
 	FutureMemPollAt  int64                      `json:"futureMemPollAt,omitempty"`
 	MemorySomeAvg10  *float64                   `json:"memorySomeAvg10,omitempty"`
-	SwapInPages      *int64                     `json:"swapInPages,omitempty"`
-	SwapOutPages     *int64                     `json:"swapOutPages,omitempty"`
 	SwapUsed         *float64                   `json:"swapUsed,omitempty"`
 	SwapTotal        *float64                   `json:"swapTotal,omitempty"`
 	MemCompressed    *float64                   `json:"memCompressed,omitempty"`
@@ -84,8 +82,6 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 		MemPressureAt:    pressureAt,
 		MemTimeUncertain: memAt > now,
 		MemorySomeAvg10:  l.MemorySomeAvg10,
-		SwapInPages:      l.SwapInPages,
-		SwapOutPages:     l.SwapOutPages,
 		SwapUsed:         l.SwapUsed,
 		SwapTotal:        l.SwapTotal,
 		MemCompressed:    l.MemCompressed,
@@ -133,15 +129,11 @@ func usableHostLoad(load *hostLoadObservation, now int64) bool {
 
 func (n admissionNumbers) memory(load *hostLoadObservation, assigned, candidate float64) *hostRefusal {
 	free, total := *load.MemFree, *load.MemTotal
-	floor, paging := max(n.FreeMemoryShare*total, n.FreeMemoryGiB*gib), ""
-	if swapThrashing(load.SwapInPages, load.SwapOutPages) {
-		floor += n.PagingGiB * gib
-		paging = fmt.Sprintf(", %g GiB higher while the host swaps memory (%d pages in, %d out)", n.PagingGiB, *load.SwapInPages, *load.SwapOutPages)
-	}
+	floor := max(n.FreeMemoryShare*total, n.FreeMemoryGiB*gib)
 	remaining := free - assigned - candidate
 	if remaining < floor {
-		return &hostRefusal{Check: "memory", Value: &remaining, Limit: &floor, Text: fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor%s",
-			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib, paging)}
+		return &hostRefusal{Check: "memory", Value: &remaining, Limit: &floor, Text: fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor",
+			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib)}
 	}
 	return nil
 }
@@ -478,7 +470,7 @@ func (load *hostLoadObservation) setMemory(from *hostLoadObservation) {
 	load.MemFree, load.MemTotal = from.MemFree, from.MemTotal
 	load.MemSampleAt, load.MemTimeUncertain = from.MemSampleAt, from.MemTimeUncertain
 	load.MemPressureAt = from.MemPressureAt
-	load.MemorySomeAvg10, load.SwapInPages, load.SwapOutPages = from.MemorySomeAvg10, from.SwapInPages, from.SwapOutPages
+	load.MemorySomeAvg10 = from.MemorySomeAvg10
 }
 
 func (a *App) effectiveHostLoad(hostID string, dbLoad *hostLoadObservation) *hostLoadObservation {

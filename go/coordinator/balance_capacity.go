@@ -34,7 +34,6 @@ var capacityRanges = map[string]struct {
 	"freeMemoryShare": {func(n *admissionNumbers) *float64 { return &n.FreeMemoryShare }, 0, 0.9, "share of memory that stays free", ""},
 	"loadPerCpu":      {func(n *admissionNumbers) *float64 { return &n.LoadPerCpu }, 0.1, 100, "highest load per CPU", ""},
 	"memoryPressure":  {func(n *admissionNumbers) *float64 { return &n.MemoryPressure }, 0.1, 100, "highest memory pressure", "%"},
-	"pagingGiB":       {func(n *admissionNumbers) *float64 { return &n.PagingGiB }, 0, 1024, "more free memory while the host swaps", " GiB"},
 	"startGiB":        {func(n *admissionNumbers) *float64 { return &n.StartGiB }, 0, 1024, "memory for a starting run", " GiB"},
 	"startMinutes":    {func(n *admissionNumbers) *float64 { return &n.StartMinutes }, 0, 1440, "time that memory is kept for it", " min"},
 }
