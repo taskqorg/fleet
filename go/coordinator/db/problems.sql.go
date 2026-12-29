@@ -1030,19 +1030,6 @@ func (q *Queries) ProblemGiveBack(ctx context.Context, arg ProblemGiveBackParams
 	return result.RowsAffected(), nil
 }
 
-const problemHeldFor = `-- name: ProblemHeldFor :one
-SELECT coalesce(on_behalf_of, '')::text AS person FROM audit_log
-WHERE target = $1::text AND field = 'holder' AND value = '"coordinator"' ORDER BY seq DESC LIMIT 1
-`
-
-// The person for whom an agent took or handed up the Problem last, from the audit record of that act.
-func (q *Queries) ProblemHeldFor(ctx context.Context, target string) (string, error) {
-	row := q.db.QueryRow(ctx, problemHeldFor, target)
-	var person string
-	err := row.Scan(&person)
-	return person, err
-}
-
 const problemHold = `-- name: ProblemHold :execrows
 UPDATE problem SET held_by = $1::text, held_at = coalesce(held_at, now()), held_need = CASE WHEN held_at IS NULL THEN $2::text ELSE held_need END, wake_reason = NULL
 WHERE id = $3 AND state = 'open' AND CASE WHEN held_at IS NULL THEN $2::text <> '' OR problem_waiting_since(problem) IS NOT NULL
@@ -1064,6 +1051,27 @@ func (q *Queries) ProblemHold(ctx context.Context, arg ProblemHoldParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const problemHoldAct = `-- name: ProblemHoldAct :one
+SELECT a.at, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
+WHERE a.target = $1::text AND a.field = 'holder' AND a.value = '"coordinator"'
+  AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = a.target AND o.field = 'open' AND o.at = a.at)
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type ProblemHoldActRow struct {
+	At     time.Time
+	Person string
+}
+
+// The act by which the present holder got the Problem: its time, and the person for whom an agent did it. A reopening
+// that puts the holder back records that in one transaction with the opening; it is not the holder's act.
+func (q *Queries) ProblemHoldAct(ctx context.Context, target string) (ProblemHoldActRow, error) {
+	row := q.db.QueryRow(ctx, problemHoldAct, target)
+	var i ProblemHoldActRow
+	err := row.Scan(&i.At, &i.Person)
+	return i, err
 }
 
 const problemInsert = `-- name: ProblemInsert :one

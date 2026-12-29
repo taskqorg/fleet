@@ -72,10 +72,12 @@ func applyProblemResponsibility(q *Request, p db.Problem, evidence db.ProblemRes
 	row.Responsibility = view
 	if view.CoordinatorHold {
 		view.RecordedAction = ptr("held")
+		view.ActionAt = formatTimePtr(p.HeldAt)
 		if problemTaken(p) == nil {
 			view.RecordedAction = ptr("handed_up")
+		} else if row.Held != nil {
+			view.ActionAt = &row.Held.Since
 		}
-		view.ActionAt = formatTimePtr(p.HeldAt)
 		view.Exits = append(view.Exits, contract.ProblemWaitExit{Kind: "give_back"})
 	} else {
 		view.RunId = optStr(evidence.RunID)
