@@ -78,7 +78,7 @@ function waitingLabel(task: WorkTask): string {
   if (task.openQuestions || task.waitReason === 'question') return 'Waiting for an answer';
   if (task.outcome?.state === 'delivered' && task.outcome.proof === 'cannot_be_proven') return 'Test evidence incomplete';
   if (task.waitReason === 'delivered') return 'Waiting for acceptance';
-  if (task.outcome?.state === 'delivered' && task.outcome.proof !== 'proven') return 'Awaiting delivery proof';
+  if (task.outcome?.state === 'delivered' && task.outcome.proof !== 'proven' && task.outcome.proof !== 'not_checked') return 'Awaiting delivery proof';
   return taskWait(task)?.label ?? 'Waiting';
 }
 

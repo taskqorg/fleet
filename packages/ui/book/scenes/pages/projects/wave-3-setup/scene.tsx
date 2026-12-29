@@ -3,7 +3,7 @@ import {
   Button, ConfigurationFacts, ConfigurationSource, DetailSection, PolicyObservation,
 } from '../../../../../src/index.ts';
 import type { SceneProps } from '../../../../scene-shell.tsx';
-import { readiness, retention, source } from './fixture.ts';
+import { readiness, retention, source, visible } from './fixture.ts';
 
 export default function Scene(props: SceneProps) {
   const mode = () => props.path.replace('/projects/wave-3-setup', '');
@@ -22,6 +22,9 @@ export default function Scene(props: SceneProps) {
               : mode() === '-pending' ? 'Saved · apply pending. The store has no confirmation for this rule.'
                 : 'Confirmed store policy for this rule. Individual results are checked separately.'}</p>
           </PolicyObservation>
+          <DetailSection title="Visible results" action={mode() === '-readonly' ? undefined : <Button label="Edit visible results" icon="pencil" iconOnly />}>
+            <ConfigurationFacts rows={visible} />
+          </DetailSection>
           <DetailSection title="Access grants">
             <ConfigurationFacts rows={[
               { label: 'Design evidence files', value: 'Read-only · Fleet preview results' },

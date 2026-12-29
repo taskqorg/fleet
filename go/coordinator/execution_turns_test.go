@@ -5481,6 +5481,7 @@ func TestSQLRules(t *testing.T) {
 			{"missing site proof", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"explicit human acceptance", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
+			{"live check not run", "visual", "Owner's design choice recorded on this task", nil, false, false},
 			{"contradiction followed by readback", "visual", "merged pull request in taskqorg/fleet", nil, false, true},
 			{"backend-only minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
 			{"UI-touching minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Previous: "app/pill.tsx", Status: "renamed"}}, false, false},
@@ -5498,7 +5499,7 @@ func TestSQLRules(t *testing.T) {
 					lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, project)
 				}
 				waiver := strings.HasPrefix(c.name, "owner waiver")
-				if c.contradicted || waiver {
+				if c.contradicted || waiver || c.name == "live check not run" {
 					check = "Read back the installed change"
 				}
 				if waiver {
@@ -5724,7 +5725,7 @@ func TestSQLRules(t *testing.T) {
 								}
 								var denied *HTTPError
 								if eligible != actorCase.allow || actorCase.allow && actionErr != nil ||
-									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403) {
+									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403 && denied.Code != 409) { // 409: an agent reviews it first
 									return fmt.Errorf("eligible=%t, want %t, acceptance error=%v", eligible, actorCase.allow, actionErr)
 								}
 								row, err = taskLoad(q, task)
@@ -5752,6 +5753,152 @@ func TestSQLRules(t *testing.T) {
 							if !errors.Is(err, undo) {
 								t.Errorf("%s (legacy question=%t): %v", actorCase.name, legacy, err)
 							}
+						}
+					}
+				}
+				// An independent agent accepts a visual result against its approved design, under the project's conditions, and
+				// says what was not checked. A departure, a failed check and a missing design stay with a person.
+				if c.impact == "visual" {
+					owner := e.app.peopleSnapshot().person(testOwnerEmail)
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
+						Grants: []personGrant{{Kind: "project", ID: project}}}
+					ok := 200
+					if human {
+						ok = 403
+					}
+					setting := func(key, value string) string {
+						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
+					}
+					for _, r := range []struct {
+						name, agent, departure, unsaid, prepare, conditions string
+						person                                              *Person
+						want                                                int
+					}{
+						{name: "outside agent", person: owner, want: ok},
+						{name: "machine login", person: machine, want: ok},
+						{name: "the author", person: owner, agent: "execution:" + publisher, want: 403},
+						{name: "nothing said to be unchecked", person: owner, unsaid: "yes", want: map[bool]int{true: 403, false: 409}[human]},
+						{name: "the project's own conditions", person: owner, prepare: setting("visualConditions", "Compare the phone layout."), conditions: "Compare the phone layout.", want: ok},
+						{name: "a project that wants a person", person: owner, prepare: setting("visualAcceptance", "person"), want: 403},
+						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
+						{name: "design chosen by an execution", person: owner, prepare: `UPDATE question SET answered_by='execution:'||(data->>'designBuildExecution')
+							WHERE task_id=$1 AND data ? 'designUnsealedSelection'`, want: 403},
+						{name: "failed attached check", person: owner, prepare: `INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,recorded_by)
+							SELECT 'failed-'||id,id,project_id,'failed',true,'The page is empty.','v1.2.3','site-agents' FROM task WHERE id=$1`, want: 403},
+						{name: "failed check, then its text edited", person: owner, prepare: `WITH run AS (
+							INSERT INTO execution(id,kind,state,observation,task_id,project_id,started_at,ended_at,data)
+							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
+							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
+							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
+						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
+					} {
+						const byPerson = "a project that wants a person"
+						if !offer.HumanOnly && !human && r.name != byPerson { // complete evidence
+							continue
+						}
+						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
+						hub := r.agent == "" && r.person == owner
+						if hub {
+							ctx = context.WithValue(ctx, actorKey{}, call.session())
+						}
+						q := scopedRequest(ctx, e.app, r.person)
+						if q.agent = r.agent; hub {
+							q.hubFleet, q.hubProject = call, project
+						}
+						err := e.app.store.Write(ctx, q, nil, func(q *Request) error {
+							if r.prepare != "" {
+								if err := unscopedNoVal(q, func() error { return exec(q, r.prepare, task) }); err != nil {
+									return err
+								}
+							}
+							var accepted contract.TaskDetail
+							accept := func(departure string) (err error) {
+								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
+								if r.unsaid != "" {
+									review.NotChecked = " "
+								}
+								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
+								return err
+							}
+							before, err := taskLoad(q, task)
+							if err != nil {
+								return err
+							}
+							next := deliveredDecision(q, before, nil)
+							if view := deliveredTaskResultFor(q, before); r.name == byPerson && (view.CanSettle || next.Owner == "coordinator") {
+								return fmt.Errorf("an agent may decide: %+v, %+v", view, next)
+							}
+							code, err := 200, accept(r.departure)
+							var denied *HTTPError
+							if errors.As(err, &denied) {
+								code = denied.Code
+							} else if err != nil {
+								return err
+							}
+							row, loadErr := taskLoad(q, task)
+							if loadErr != nil {
+								return loadErr
+							}
+							if code != r.want || (row.State == db.TaskStateCompleted) != (code == 200 && r.departure == "") {
+								return fmt.Errorf("HTTP %d, want %d, task %s: %v", code, r.want, row.State, err)
+							}
+							if code != 200 {
+								return undo
+							}
+							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
+							if !strings.HasSuffix(next.ReleaseCondition, conditions) || next.Owner != "coordinator" {
+								return fmt.Errorf("the agent does not read the conditions before it accepts: %+v", next)
+							}
+							if r.departure != "" {
+								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
+									return fmt.Errorf("the departure is not with the owner: %+v", view)
+								}
+								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
+									return fmt.Errorf("an agent overrode a departure: %v", err)
+								}
+								if err := retainDeliveredResult(q, task, "", "Offered again.", deliveryActor, jsonBytes(questionData{HumanOnly: true, Delivery: &pr}), nil); err != nil {
+									return err
+								}
+								if row, err = taskLoad(q, task); err != nil {
+									return err
+								}
+								if again, _ := deliveredTaskResultOf(row); again.ResultID == offer.ResultID || again.Departure == "" {
+									return fmt.Errorf("a new offer of the same installation lost the departure: %+v", again)
+								}
+								return undo
+							}
+							var stored storedTaskAcceptance
+							if err := json.Unmarshal(row.AcceptanceEvidence, &stored); err != nil {
+								return err
+							}
+							checked := strings.Join(stored.Checked, "\n")
+							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", "live check: not checked"} {
+								if !strings.Contains(checked, said) {
+									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
+								}
+							}
+							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
+								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
+							}
+							if shown := accepted.AcceptanceEvidence.Actor; hub != strings.HasPrefix(shown, "outside agent session, for ") || shown == testOwnerEmail {
+								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							}
+							var gap string
+							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||
+								!strings.Contains(gap, "an independent agent accepted") {
+								return fmt.Errorf("the gap names the wrong decider: %q, %v", gap, err)
+							}
+							facts, err := taskOutcomes(q, []string{task})
+							if err == nil && check == "" && deref(facts[task].Proof) != "not_checked" {
+								err = fmt.Errorf("a task without a live check reads %q", deref(facts[task].Proof))
+							}
+							if err != nil {
+								return err
+							}
+							return undo
+						})
+						if !errors.Is(err, undo) {
+							t.Errorf("visual review by %s: %v", r.name, err)
 						}
 					}
 				}
@@ -5842,6 +5989,18 @@ func TestSQLRules(t *testing.T) {
 					offer = request()
 					if offer.HumanOnly || offer.ExecutionID != publisher {
 						t.Fatalf("readback should restore ordinary acceptance of the reportless publisher: %+v", offer)
+					}
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						row, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						if review, err := visualReviewOf(q, row, offer); err != nil || review.design.ID != choice || !review.checked {
+							return fmt.Errorf("a passing check did not lift the earlier failure: %+v, %v", review, err)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
 					}
 				}
 				if c.impact == "nonvisual" {
