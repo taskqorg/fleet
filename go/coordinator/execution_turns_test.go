@@ -5573,7 +5573,7 @@ func TestSQLRules(t *testing.T) {
 								}
 								var denied *HTTPError
 								if eligible != actorCase.allow || actorCase.allow && actionErr != nil ||
-									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403) {
+									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403 && denied.Code != 409) { // 409: an agent reviews it first
 									return fmt.Errorf("eligible=%t, want %t, acceptance error=%v", eligible, actorCase.allow, actionErr)
 								}
 								row, err = taskLoad(q, task)
@@ -5635,12 +5635,16 @@ func TestSQLRules(t *testing.T) {
 							SELECT 'failed-'||id,id,project_id,'failed',true,'The page is empty.','v1.2.3','site-agents' FROM task WHERE id=$1`, want: 403},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
-						undo := errors.New("rollback visual review")
-						q := scopedRequest(e.ctx, e.app, r.person)
-						if q.agent = r.agent; r.agent == "" && r.person == owner {
-							q.hubFleet, q.hubProject = &hubFleetCall{auth: &hubAuthContext{connID: "invented", label: "Mac"}}, project
+						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
+						hub := r.agent == "" && r.person == owner
+						if hub {
+							ctx = context.WithValue(ctx, actorKey{}, call.session())
 						}
-						err := e.app.store.Write(e.ctx, q, nil, func(q *Request) error {
+						q := scopedRequest(ctx, e.app, r.person)
+						if q.agent = r.agent; hub {
+							q.hubFleet, q.hubProject = call, project
+						}
+						err := e.app.store.Write(ctx, q, nil, func(q *Request) error {
 							if r.prepare != "" {
 								if err := unscopedNoVal(q, func() error { return exec(q, r.prepare, task) }); err != nil {
 									return err
@@ -5712,7 +5716,7 @@ func TestSQLRules(t *testing.T) {
 							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
 							}
-							if shown := accepted.AcceptanceEvidence.Actor; (r.person == owner) == (shown == testOwnerEmail) {
+							if shown := accepted.AcceptanceEvidence.Actor; hub != strings.HasPrefix(shown, "outside agent session, for ") || shown == testOwnerEmail {
 								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
 							}
 							var gap string
