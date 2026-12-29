@@ -454,9 +454,11 @@ func normalizeTriggerSettings(s *contract.TriggerSettings) error {
 		}
 		s.EveryMs, s.At = nil, nil
 	case "at":
-		if _, err := time.Parse(time.RFC3339, deref(s.At)); err != nil {
+		at, err := time.Parse(time.RFC3339, deref(s.At))
+		if err != nil {
 			return fail(400, "Enter at, the one time, as RFC 3339 (2027-01-05T09:00:00Z)")
 		}
+		s.At = formatTimeOpt(&at) // one spelling, so a repeated save compares equal
 		s.EveryMs, s.DailyTime, s.DailyZone = nil, nil, nil
 	case "manual":
 		s.EveryMs, s.DailyTime, s.DailyZone, s.At = nil, nil, nil, nil
@@ -1090,6 +1092,10 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		}
 	}
 	commit := func(q *Request, sent bool) error {
+		// A one-time wake that was not sent (a paused bot, an archived conversation) stays due: it has no next time.
+		if t.WhenKind == "at" && len(t.IfChanged) == 0 && !manual && !sent {
+			return nil
+		}
 		if sharedScan && st.ChangeCursor != t.ChangeCursor {
 			oldest, err := q.db().StreamOldestCursor(q.ctx(), []int64{t.ChangeCursor, st.ChangeCursor})
 			if err != nil {

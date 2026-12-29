@@ -1579,6 +1579,13 @@ func TestSQLRules(t *testing.T) {
 			!strings.HasPrefix(schedule.Rows[i].When, "Once, ") || deref(schedule.Rows[i].NextAt) != onceAt.Format(time.RFC3339Nano) {
 			t.Errorf("schedule_view lists the one-time trigger under Next with its time: %+v", schedule.Rows)
 		}
+		// A served one-time trigger changed to daily fires again: its old slot does not block the days.
+		lifecycleSQL(t, e, `UPDATE trigger SET last_slot='at:1' WHERE id=$1`, once)
+		var daily contract.TriggerSaveReply
+		e.opInto(t, "trigger_save", doc{"id": once, "baseRevision": 1, "settings": doc{"when": "daily", "dailyTime": "09:00", "dailyZone": "UTC"}}, e.ownerHeaders(), &daily)
+		if daily.Trigger.NextAt == nil {
+			t.Errorf("a served one-time trigger saved as daily has a next time: %+v", daily.Trigger)
+		}
 		armed := db.Trigger{Enabled: true, WhenKind: "at", NextAt: &onceAt}
 		slot, early := triggerDue(armed, onceAt.Add(-time.Second))
 		_, late := triggerDue(armed, onceAt.Add(6*time.Hour)) // Fleet stood still over the time

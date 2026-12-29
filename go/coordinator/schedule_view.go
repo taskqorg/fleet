@@ -55,9 +55,11 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			switch _, done := onceSlot(t); {
 			case !done && t.Enabled:
 				row.NextAt = formatTimeOpt(t.NextAt)
-			case done && t.LastFireAt != nil && t.NextAt != nil && ranLate(*t.NextAt, *t.LastFireAt):
+			case done && (t.NextAt == nil || t.LastFireAt == nil || now.Sub(*t.LastFireAt) > 24*time.Hour):
+				continue // it ran: shown for one day, then left out
+			case done && ranLate(*t.NextAt, *t.LastFireAt):
 				row.Evidence = ptr("Ran late.")
-			case done && t.NextAt != nil:
+			case done:
 				row.Evidence = ptr("Ran.")
 			}
 		}
