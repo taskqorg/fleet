@@ -5769,10 +5769,15 @@ func TestSQLRules(t *testing.T) {
 					setting := func(key, value string) string {
 						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
+					passedBy := func(by string) string { // a check that failed, then passed, both attached
+						return `INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
+							SELECT o||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute','` + by + `','` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
+							FROM task, (VALUES ('failed',9),('affirmative',5)) c(o,m) WHERE id=$1`
+					}
 					for _, r := range []struct {
-						name, agent, departure, unsaid, prepare, conditions string
-						person                                              *Person
-						want                                                int
+						name, agent, departure, unsaid, prepare, conditions, passed string
+						person                                                      *Person
+						want                                                        int
 					}{
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
@@ -5790,10 +5795,13 @@ func TestSQLRules(t *testing.T) {
 							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
 							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
 							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
+						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email), want: 403},
+						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:" + publisher), want: 403},
+						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email), want: ok},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						const byPerson = "a project that wants a person"
-						if !offer.HumanOnly && !human && r.name != byPerson { // complete evidence
+						if !offer.HumanOnly && !human && r.name != byPerson || r.passed != "" && check == "" { // complete evidence; no check
 							continue
 						}
 						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
@@ -5871,8 +5879,11 @@ func TestSQLRules(t *testing.T) {
 							if err := json.Unmarshal(row.AcceptanceEvidence, &stored); err != nil {
 								return err
 							}
-							checked := strings.Join(stored.Checked, "\n")
-							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", "live check: not checked"} {
+							checked, live := strings.Join(stored.Checked, "\n"), "live check: not checked"
+							if r.passed != "" {
+								live = "live check: passed, attached by " + r.passed
+							}
+							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
 								if !strings.Contains(checked, said) {
 									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
 								}

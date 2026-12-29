@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"fleet/contract"
@@ -15,6 +16,7 @@ var taskOutcomeSince = time.Date(2026, 12, 11, 8, 25, 40, 0, time.UTC)
 
 type taskProofObservation struct {
 	id, verdict, reason string
+	by                  string // who attached this pass; "" for the record of a run
 	at                  time.Time
 }
 
@@ -212,19 +214,20 @@ func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key st
 	return latestTaskProof(observations), nil
 }
 
-// installedCheckVerdict: the last verdict that a check of this installation recorded, "" when none did. A check that could
+// installedCheckVerdict: the last verdict that a check of this installation recorded, empty when none did. A check that could
 // not run records none, so it does not cover an earlier failure. A failure counts under every text the check has had, so an
-// edit does not hide it; a failed check attached from outside counts too.
-func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed time.Time) (string, error) {
+// edit does not hide it; a failed check attached from outside counts too. An attached pass lifts a failure only when neither
+// the task's own work nor whoever decides now (q) attached it.
+func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed time.Time) (none taskProofObservation, _ error) {
 	present := ""
 	if check, err := taskLiveCheck(t); err != nil {
-		return "", err
+		return none, err
 	} else if check != "" {
 		present = deliveryCheckKey(t.ID, check, pr)
 	}
 	keys, err := q.db().TaskInstalledCheckKeys(q.ctx(), db.TaskInstalledCheckKeysParams{TaskID: t.ID, InstalledAt: pgtype.Timestamptz{Time: installed, Valid: true}})
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	if present != "" && !slices.Contains(keys, present) {
 		keys = append(keys, present) // an attached check has no run
@@ -233,16 +236,18 @@ func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed
 	for _, key := range keys {
 		found, err := taskCheckObservations(q, t, pr, key, installed)
 		if err != nil {
-			return "", err
+			return none, err
 		}
 		found = slices.DeleteFunc(found, func(o taskProofObservation) bool { return o.verdict == "cannot_be_proven" })
-		if last := latestTaskProof(found); len(found) > 0 && (key == present || last.verdict == "not_yet_proven") {
+		if key == present {
+			observations = append(observations, found...)
+		} else if last := latestTaskProof(found); len(found) > 0 && last.verdict == "not_yet_proven" {
 			observations = append(observations, last)
 		}
 	}
 	attached, err := q.db().TaskLiveCheckAttestations(q.ctx(), t.ID)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	for _, a := range attached {
 		at := a.RecordedAt
@@ -254,9 +259,17 @@ func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed
 		}
 	}
 	if len(observations) == 0 {
-		return "", nil
+		return none, nil
 	}
-	return latestTaskProof(observations).verdict, nil
+	last := latestTaskProof(observations)
+	independent := slices.DeleteFunc(observations, func(o taskProofObservation) bool {
+		run, isRun := strings.CutPrefix(o.by, "execution:")
+		return isRun && workOfTask(q, run, t.ID) || o.by != "" && q.person != nil && (o.by == q.person.Email || o.by == actor(q, ""))
+	})
+	if proof := latestTaskProof(independent); len(independent) > 0 && proof.verdict == "not_yet_proven" {
+		return proof, nil
+	}
+	return last, nil
 }
 
 // taskCheckObservations reads the recognized execution and external checks for an installation.
@@ -284,7 +297,7 @@ func taskCheckObservations(q *Request, t db.Task, pr deliveryMergedPR, key strin
 		observations = append(observations, observation)
 	}
 	for _, a := range external {
-		observations = append(observations, taskProofObservation{id: a.ID, at: *a.CheckedAt, verdict: "proven"})
+		observations = append(observations, taskProofObservation{id: a.ID, at: *a.CheckedAt, verdict: "proven", by: a.RecordedBy})
 	}
 	return observations, nil
 }
