@@ -1049,7 +1049,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			capView, err := liveHostCapacity(q, "cap-4cpu", nowMs(), recs, obs)
+			capView, err := liveHostCapacity(q, "cap-4cpu", recs, obs)
 			if err != nil {
 				return err
 			}
