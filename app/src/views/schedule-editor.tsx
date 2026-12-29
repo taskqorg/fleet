@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { Button, Choice, ErrorBanner, PickMenu, RowCheck, TextField, utcExact, wallTime } from '../../../packages/ui/src/index.ts';
 import { writeOnce, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
@@ -53,6 +54,10 @@ function localInstants(local: string, zone: string): number[] {
   return [...new Set(offsets)].map(offset => stamp - offset).filter(value => wall(value) === canonical).sort((a, b) => a - b);
 }
 
+function EditorField(p: { label: string; children: JSX.Element }) {
+  return <div class="schedule-field"><span>{p.label}</span><div>{p.children}</div></div>;
+}
+
 export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => ScheduleRow | undefined; canCreate: boolean;
   cancel: () => void; save: (draft: ScheduleDraft) => void; applied: (id: string, title: string) => Promise<void> }) {
   const d = p.draft, edit = !!d.rowId;
@@ -60,10 +65,10 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
   const [ask, setAsk] = createSignal(d.ask ?? '');
   const [agent, setAgent] = createSignal(!!d.ask);
   const [search, setSearch] = createSignal('');
-  const [confirm, setConfirm] = createSignal(false);
+  const [confirm, setConfirm] = createSignal<'discard' | 'apply'>();
   const [busy, setBusy] = createSignal(false);
   const [feedback, setFeedback] = createSignal('');
-  let lastField: HTMLElement | undefined, keep!: HTMLDivElement;
+  let lastField: HTMLElement | undefined, keep!: HTMLDivElement, applyArea!: HTMLDivElement;
   const canEdit = () => edit ? !!p.current()?.canChange : p.canCreate;
   const event = () => p.current()?.source === 'YouTrack';
   const operation = () => !!p.current()?.readOnlyTarget;
@@ -146,10 +151,11 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
     };
   };
   const conflict = () => edit && p.current()?.revision !== d.revision;
+  const applyDisabled = () => invalid() || (conflict() ? 'Revision changed' : undefined);
   const apply = async () => {
-    if (busy() || invalid() || conflict()) return;
+    if (confirm() !== 'apply' || busy() || applyDisabled()) return;
     const submitted = request(), title = value().name.trim();
-    setBusy(true); setFeedback('Applying rule…');
+    setConfirm(undefined); setBusy(true); setFeedback('Applying rule…');
     try {
       await writeOnce('trigger_save', submitted, () => setFeedback('Confirming the save…'));
       await p.applied(d.id, title);
@@ -159,9 +165,13 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
   const cancel = () => {
     if (busy()) return;
     if (JSON.stringify(value()) === JSON.stringify(d.value) && ask() === (d.ask ?? '')) p.cancel();
-    else { setConfirm(true); requestAnimationFrame(() => keep?.querySelector('button')?.focus()); }
+    else { setConfirm('discard'); requestAnimationFrame(() => keep?.querySelector('button')?.focus()); }
   };
-  const keepEditing = () => { setConfirm(false); requestAnimationFrame(() => lastField?.focus({ preventScroll: true })); };
+  const keepEditing = () => {
+    const applying = confirm() === 'apply';
+    setConfirm(undefined);
+    requestAnimationFrame(() => (applying ? applyArea?.querySelector('button') : lastField)?.focus({ preventScroll: true }));
+  };
   const originalRate = () => 86400000 / interval(d.base);
   const rate = () => 86400000 / interval(value());
   const count = (value: number) => value.toLocaleString('en', { maximumFractionDigits: 2 });
@@ -192,7 +202,7 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
       <h2>{edit ? d.base.name : 'New rule'}</h2><span class="muted">Draft</span>
     </div><Button label="Ask agent" icon="messages-square" pressed={agent()} kind="quiet" disabledReason={busy() ? 'Applying rule…' : undefined} onClick={() => setAgent(!agent())} /></header>
     <div class="schedule-editor-grid">
-      <div class="schedule-fields" inert={busy()}>
+      <div class="schedule-fields" inert={busy() || confirm() === 'apply'}>
         <Show when={agent()}>
           <TextField label="Request to agent" value={ask()} onChange={setAsk} multiline />
           <div class="schedule-actions">
@@ -201,18 +211,18 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
           </div>
         </Show>
         <TextField label="Name" value={value().name} onChange={name => update({ name })} />
-        <Show when={!edit} fallback={<p><span class="muted">Target </span><strong>{p.current()?.target ?? 'Unavailable'}</strong></p>}>
+        <EditorField label="Target"><Show when={!edit} fallback={<strong>{p.current()?.target ?? 'Unavailable'}</strong>}>
           <TextField label="Find a bot or conversation" value={search()} onChange={setSearch} />
           <PickMenu label="Target" icon="messages-square" value={selectedTarget() ? selectedTarget()!.kind + ':' + selectedTarget()!.id : ''}
             options={[[ '', 'Choose a target' ], ...targets().map(t => [t.kind + ':' + t.id, t.label] as const)]}
             onChange={key => update({ target: targets().find(t => t.kind + ':' + t.id === key) })} />
           <Show when={bots.error || conversations.error}><p>Some targets could not be read.</p></Show>
-        </Show>
-        <Show when={!event()} fallback={<p>Runs on verified YouTrack activity.</p>}>
+        </Show></EditorField>
+        <EditorField label="When"><Show when={!event()} fallback={<span>Verified YouTrack activity</span>}>
           <Choice label="When" options={timingChoices} wrapLabels value={value().when}
             onChange={when => update({ when: when as Value['when'], ...(when === 'daily' && !/^\d\d:\d\d$/.test(value().local) ? { local: '09:00' } : {}) })} />
           <Show when={value().when === 'every'}>
-            <div class="schedule-actions"><TextField label="Interval" value={value().interval} onChange={interval => update({ interval })} />
+            <div class="schedule-actions schedule-interval-field"><TextField label="Interval" type="number" value={value().interval} onChange={interval => update({ interval })} />
               <PickMenu label="Interval unit" icon="clock" value={value().unit} options={units} onChange={unit => update({ unit: unit as Unit })} /></div>
           </Show>
           <Show when={value().when === 'daily' || value().when === 'at'}>
@@ -226,41 +236,42 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
               options={instants().map((t, i) => ({ id: i ? 'second' : 'first', label: utcExact(t) }))}
               onChange={v => update({ occurrence: v as Value['occurrence'] })} /></Show>
           </Show>
+        </Show></EditorField>
+        <Show when={!event()}>
           <Show when={value().when !== 'manual' && !operation()}>
-            <fieldset class="schedule-conditions">
-              <legend>On change</legend>
+            <EditorField label="On change"><fieldset class="schedule-conditions">
+              <legend class="sr-only">On change</legend>
               <For each={[...new Set([...kinds.filter(k => k !== 'problem' || edit || value().target?.kind === 'bot'), ...d.base.kinds])]}>{k =>
                 <label><RowCheck checked={value().kinds.includes(k)} label={cap(k)}
                   onToggle={() => update({ kinds: value().kinds.includes(k) ? value().kinds.filter(v => v !== k) : [...value().kinds, k] })} />{cap(k)}</label>
               }</For>
-            </fieldset>
+            </fieldset></EditorField>
           </Show>
-          <Show when={!operation()}>
+          <Show when={!operation()}><EditorField label="Message">
             <Show when={!edit || value().message !== undefined} fallback={<div class="schedule-actions">
               <span>Keep current message</span><Button label="Replace" kind="quiet" onClick={() => update({ message: '' })} />
             </div>}>
               <TextField label="Message" multiline value={value().message ?? ''} onChange={message => update({ message })} />
               <Show when={edit}><Button label="Keep current message" kind="quiet" onClick={() => update({ message: undefined })} /></Show>
             </Show>
-          </Show>
+          </EditorField></Show>
         </Show>
-        <Choice label="State" value={value().enabled ? 'enabled' : 'paused'} options={[{ id: 'enabled', label: 'Enabled' }, { id: 'paused', label: 'Paused' }]}
-          onChange={v => update({ enabled: v === 'enabled' })} />
+        <EditorField label="State"><Choice label="State" value={value().enabled ? 'enabled' : 'paused'} options={[{ id: 'enabled', label: 'Enabled' }, { id: 'paused', label: 'Paused' }]}
+          onChange={v => update({ enabled: v === 'enabled' })} /></EditorField>
       </div>
       <aside class="schedule-effect">
-        <Show when={edit}><p class="muted">Revision {d.revision}</p>
+        <Show when={edit}><div class="schedule-changes"><p class="muted">Revision {d.revision}</p>
           <div class="schedule-delta-columns muted" aria-hidden="true"><span>Setting</span><span>Live</span><span>Draft</span></div>
           <dl><For each={difference()}>{([name, before, after]) => <div class="schedule-delta-columns">
             <dt>{name}</dt><dd>{before || '—'}</dd><dd><strong>{after || '—'}</strong></dd>
-          </div>}</For></dl>
+          </div>}</For></dl></div>
         </Show>
         <div aria-live="polite">
           <Show when={effect()} fallback={<p>{!value().enabled ? 'Paused' : value().when === 'manual' ? 'Only on request'
             : value().when === 'at' ? at() ? utcExact(at()) : 'Choose a local time' : scheduleTiming(value())}</p>}>
-            <strong>{value().kinds.length ? 'Checks / day' : 'Scheduled wakes / day'}</strong>
-            <Show when={compareRate()} fallback={<p>{count(rate())}</p>}>
+            <Show when={compareRate()} fallback={<p>{count(rate())} {value().kinds.length ? 'checks / day' : 'scheduled wakes / day'}</p>}>
               <div class="schedule-interval-effect">
-                <p>{count(originalRate())} → <strong>{count(rate())}</strong>{' · '}{count((rate() / originalRate() - 1) * 100)}%</p>
+                <p class="schedule-bar">Checks / day <strong>{count((rate() / originalRate() - 1) * 100)}%</strong></p>
                 <For each={[{ label: 'Live', count: originalRate() }, { label: 'Draft', count: rate() }]}>{row =>
                   <div><span>{row.label}</span><span aria-hidden="true"><i style={{ width: 100 * row.count / Math.max(rate(), originalRate()) + '%' }} /></span>
                     <strong>{count(row.count)}</strong></div>
@@ -273,17 +284,36 @@ export function ScheduleEditor(p: { draft: ScheduleDraft; current: () => Schedul
         <Show when={conflict()}><ErrorBanner text="The rule changed after this draft was opened. Your draft is preserved." /></Show>
         <Show when={feedback()}><p role="status">{feedback()}</p></Show>
         <footer class="schedule-bar">
-      <Show when={confirm()} fallback={<>
-        <small role="status">{invalid() || 'Local draft'}</small>
-        <div class="schedule-actions"><Button label="Cancel" kind="quiet" onClick={cancel} />
-          <Button label="Save draft" disabledReason={busy() ? 'Applying rule…' : invalid()} onClick={() => p.save({ ...d, value: value(), ask: ask() })} />
-          <Button label="Apply rule" kind="primary" busy={busy()} disabledReason={invalid() || (conflict() ? 'Revision changed' : undefined)} onClick={() => void apply()} /></div>
-      </>}>
-        <span>Discard unsaved changes?</span><div class="schedule-actions" ref={keep}>
-          <Button label="Keep editing" kind="quiet" onClick={keepEditing} /><Button label="Discard changes" kind="danger" onClick={p.cancel} />
-        </div>
-      </Show>
+          <Show when={confirm() === 'discard'} fallback={<>
+            <small role="status">{invalid() || 'Local draft'}</small>
+            <div class="schedule-actions" inert={confirm() === 'apply'}>
+              <Button label="Cancel" kind="quiet" onClick={cancel} />
+              <Button label="Save draft" kind="primary" disabledReason={busy() ? 'Applying rule…' : invalid()} onClick={() => p.save({ ...d, value: value(), ask: ask() })} />
+            </div>
+          </>}>
+            <span>Discard unsaved changes?</span>
+            <div class="schedule-actions" ref={keep}>
+              <Button label="Keep editing" kind="quiet" onClick={keepEditing} />
+              <Button label="Discard changes" kind="danger" onClick={p.cancel} />
+            </div>
+          </Show>
         </footer>
+        <Show when={confirm() !== 'discard'}>
+          <div class="schedule-apply" ref={applyArea}>
+            <Show when={confirm() === 'apply'} fallback={
+              <Button label="Apply rule" kind="quiet" busy={busy()} disabledReason={applyDisabled()} onClick={() => {
+                setConfirm('apply');
+                requestAnimationFrame(() => applyArea?.querySelector('button')?.focus());
+              }} />
+            }>
+              <p>This applies the displayed changes to the Fleet rule.</p>
+              <div class="schedule-actions">
+                <Button label="Keep editing" kind="quiet" onClick={keepEditing} />
+                <Button label="Confirm apply" kind="primary" disabledReason={applyDisabled()} onClick={() => void apply()} />
+              </div>
+            </Show>
+          </div>
+        </Show>
       </aside>
     </div>
   </section>;

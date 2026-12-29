@@ -2697,19 +2697,35 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .schedule-job-comparison { table-layout: fixed; }
   .schedule-job-comparison .pick-b { block-size: auto; min-block-size: var(--size-control); }
   .schedule-editor-grid { display: grid; gap: var(--space-4); }
-  .schedule-editor-grid { max-inline-size: 68rem; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); margin-block: var(--space-4); }
+  .schedule-editor-grid { max-inline-size: 65rem; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); margin-block: var(--space-4); }
   .schedule-editor h2 { margin: 0; font-size: var(--font-size-lg); overflow-wrap: anywhere; }
   .schedule-fields { display: grid; justify-items: start; gap: var(--space-3); min-inline-size: 0; }
   .schedule-fields > :is(.text-field, .schedule-actions) { inline-size: 100%; }
   .schedule-fields .text-field label { color: var(--fg-muted); }
-  .schedule-fields > .text-field { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: baseline; gap: var(--space-2); }
+  .schedule-fields > .text-field, .schedule-field { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: baseline; gap: var(--space-2); }
   .schedule-fields > .text-field :is(.muted, [role=alert]) { grid-column: 2; }
+  .schedule-field { inline-size: 100%; }
+  .schedule-field > span { color: var(--fg-muted); }
+  .schedule-field > div { display: grid; justify-items: start; min-inline-size: 0; gap: var(--space-2); }
+  .schedule-interval-field .text-field { inline-size: 5.5rem; }
+  .schedule-interval-field .text-field label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   .schedule-effect { min-inline-size: 0; border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-4); overflow-wrap: anywhere; }
+  .schedule-changes { border-block-end: 1px solid var(--line); }
+  .schedule-changes > p { margin-block-start: 0; }
   .schedule-delta-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
   .schedule-interval-effect > div { display: grid; grid-template-columns: 3rem minmax(0, 1fr) minmax(3rem, auto); align-items: center; gap: var(--space-2); }
-  .schedule-interval-effect i { display: block; height: var(--space-2); background: var(--success-fg); border-radius: var(--radius-sm); }
+  .schedule-interval-effect > div > span:nth-child(2) { background: var(--line); }
+  .schedule-interval-effect i { display: block; height: var(--space-2); background: var(--fg-muted); }
+  .schedule-interval-effect > div:last-child i { background: var(--fg); }
   .schedule-effect dd { margin: 0; }
-  .schedule-editor footer { margin-block-start: var(--space-3); border-block-start: 1px solid var(--line); padding-block: var(--space-3); }
+  .schedule-editor footer, .schedule-apply { margin-block-start: var(--space-3); border-block-start: 1px solid var(--line); padding-block: var(--space-3); }
+  .schedule-apply p { margin-block-start: 0; }
   .schedule-saved { display: flex; gap: var(--space-2); border-block-end: 1px solid var(--line); }
   .schedule-draft { padding: var(--space-2); overflow-wrap: anywhere; }
   .schedule-draft > * { margin-inline-end: var(--space-2); }
@@ -2723,8 +2739,6 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
     .schedule-result { padding-inline-start: var(--space-5); }
     .schedule-detail, .schedule-run-detail { padding-inline: var(--space-2); }
     .schedule-usage :is(th, td) { padding-inline: var(--space-1); font-size: var(--font-size-xs); }
-    .schedule-fields > .text-field { grid-template-columns: 1fr; }
-    .schedule-fields > .text-field :is(.muted, [role=alert]) { grid-column: 1; }
     .schedule-editor-grid, .schedule-overview-pair { grid-template-columns: minmax(0, 1fr); }
     .schedule-effect { border-inline-start: none; border-block-start: 1px solid var(--line); padding-inline-start: 0; }
   }
