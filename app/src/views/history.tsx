@@ -5,7 +5,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, harnesses, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
@@ -19,10 +19,6 @@ type Entry = Ops['history_view']['reply']['entries'][number];
 /** An entry's outcome in the one state vocabulary (OR-55); a plain record (a change, a created task) is neutral. */
 const LIFE: Record<Entry['outcome'], Life> = { ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep' };
 const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', completed: 'done', cancelled: 'cancelled', waiting: 'waiting', paused: 'paused', failed: 'failed', queued: 'queued' };
-
-/** An actor as a row shows it: a person by the name part of their email, an agent execution as "agent", never a raw UUID (OR-38). */
-const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
@@ -103,7 +99,6 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
-      const actor = e.actor && !(e.actor in harnesses) ? shortActor(e.actor) : undefined;
       const sentence = p.groupedFinished ? e.title : historyText(e, hostName);
       const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
       const simple = e.title && sentence === e.title + ' ' + verb;
@@ -112,20 +107,16 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
       const action = simple ? verb.replaceAll('_', ' ') : undefined;
       return <LiveRow kind="event" layout="work" related={!!p.relatedTaskId && e.taskId === p.relatedTaskId} state={LIFE[e.outcome]}
         code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
-        workStatus={[action && action[0].toUpperCase() + action.slice(1), actor].filter(Boolean).join(' · ')}
+        workStatus={action && action[0].toUpperCase() + action.slice(1)}
         returnKey={returnKey} onOpen={open}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} time={<AgeChip t={e.at} />} />} />;
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={code} time={<AgeChip t={e.at} />} />} />;
     }
     const prev = i() > 0 ? p.entries[i() - 1] : null;
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
       <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open}
-        facts={<>
-          {/* A harness shows as its mark in the work facts; a person, bot or system actor as a quiet name. */}
-          <Show when={e.actor && !(e.actor in harnesses)}><span class="lr-fact muted">{shortActor(e.actor!)}</span></Show>
-          <WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} />
-        </>} />
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={e.title.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0]} />} />
     </>;
   }}</For>;
 }

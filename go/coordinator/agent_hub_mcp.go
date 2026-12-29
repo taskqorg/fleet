@@ -849,17 +849,19 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if class != "unknown" { // a registered name only; the caller chooses the string
 		dispatchSpan.Set("fleet.mcp.tool", tool)
 	}
-	if tool == hubDoctorTool || tool == hubRepairTool {
+	call := &hubFleetCall{auth: auth, sessionID: sessionID, started: started}
+	if tool == "my_access" {
+		callErr = a.stateSession(dispatchCtx, r, call, rawArgs)
+	}
+	a.nameSession(dispatchCtx, r, call, tool == "my_access" && jsonPathString(rawArgs, "sessionTitle") != "")
+	if callErr != nil {
+		// refused before the tool ran
+	} else if tool == hubDoctorTool || tool == hubRepairTool {
 		out, callErr = a.dispatchHubDoctor(dispatchCtx, auth, sessionID, tool, rawArgs)
 	} else if fleet {
-		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
+		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, call, tool, rawArgs)
 	} else {
-		if tool == "my_access" {
-			callErr = a.stateSession(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID}, rawArgs)
-		}
-		if callErr == nil {
-			out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
-		}
+		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
