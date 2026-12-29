@@ -51,10 +51,10 @@ export function failedReason(e: Entry): string {
   return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
 }
 
-/** Why a task was held, paused or cancelled, or a host's update did not succeed, as given then; an entry written before
- *  reasons were kept has none. */
+/** Why a task was held, paused or cancelled, or a host's update did not succeed, as given then, or a review's own summary
+ *  of its verdict; an entry written before reasons were kept has none. */
 function stopReason(e: Entry): string {
-  const why = e.kind === 'task' || e.kind === 'release' ? e.detail?.reason : undefined;
+  const why = e.kind === 'task' || e.kind === 'release' || e.kind === 'delivery' ? e.detail?.reason : undefined;
   return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
 }
 const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
@@ -95,6 +95,10 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
   if (e.kind === 'release' && e.detail?.field === 'update') {
     const why = stopReason(e);
     return `${what}${e.hostId ? ` on ${hostName(e.hostId)}` : ''} ${e.verb}${why && `: ${why}`}`;
+  }
+  if (e.kind === 'delivery') {
+    const why = stopReason(e);
+    return `${what} ${e.verb}${why && `: ${why}`}`;
   }
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
   if (e.kind === 'problem') {

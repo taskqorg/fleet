@@ -547,6 +547,9 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 				if head == "" && verdict != reviewPass {
 					head = run.reviewHead()
 				}
+				if err := reviewVerdictHistory(q, step.ExecutionID, run.ProjectID, run.TaskID, verdict, summary); err != nil {
+					return err
+				}
 				if err := q.db().ReviewResultRecordPipeline(q.ctx(), db.ReviewResultRecordPipelineParams{
 					ExecutionID: step.ExecutionID, Status: "completed", ArtifactID: reportArtifactID,
 					ReviewHead: head, Verdict: verdict, VerdictSummary: summary,

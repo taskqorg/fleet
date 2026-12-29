@@ -44,6 +44,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
 | A merge admitted or refused (`publishing-merge:`), with its task where a receipt names one. The admission is stored twice; the row of its command is the entry | `delivery` |
 | A pull request of Fleet's own repository merged outside Fleet (`outside-merge:`), written by the delivery history pass when it first sees the merge, within about ten minutes | `delivery` |
+| A review's verdict, Pass or Fail (`review-verdict:`), on the task it judges, with the reviewer's run as the actor and the verdict's one-line summary as the reason. It is written where the verdict is stored, so a retry adds none. A Fail is a judgement and no fault: its outcome is `stopped`, as for a refused acceptance. A review without a readable verdict has no entry | `delivery` |
 | A Problem opened, returned or closed, with its task; a closing says how (cleared, fixed, …), never the free text | `problem` |
 | A host switching to a new release; a host's update that failed, was rolled back, refused or held, with its reason. An update under way has no entry | `release` |
 | A task moving from visual to minor UI or nonvisual | `task` |
@@ -111,7 +112,10 @@ The board is `docs/design-system/board/drafts/history.bl`.
 The following have no entry yet:
 
 - delivery stages (`delivery_pr` is a GitHub mirror without an actor);
-- trigger quiet checks;
+- a trigger's firing: a run it starts is the entry. About 137 a day at most on 28 December 2026, from 6 triggers; a quiet check starts nothing and has nothing to read;
+- wakes: about 15,700 a day at most, and a wake says nothing that the run it starts does not;
+- host commands: 6,843 in the day, 3,095 of them failed `teardown` commands, which are repaired first. Later their failures only;
+- placement decisions: 1,819 in the day for 1,030 runs. Later only a run that found no host;
 - Telegram turns.
 
-Each joins through `fleet_activity()` when its source table gets a trigger.
+Each joins through `fleet_activity()` when its source table gets a trigger. A new source is counted for one day before it is switched on: review verdicts were at most 215 on 28 December 2026 (calls of the statement that stores a verdict, `ReviewResultSetVerdict`, in Fleet's telemetry; a retry and an unreadable verdict count there too), against about 16,600 entries that day.
