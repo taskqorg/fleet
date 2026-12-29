@@ -26,11 +26,11 @@ A status line is an icon plus the words that say a fault or a status reason, in 
 
 **Error glyph.** An error status line (banner, list, card and field errors, a failed event, a failed delivery row, a failure problem row) uses `triangle-alert`. A warning problem row uses `circle-alert`, so the two severities differ without colour. A Live Just now operation keeps its `triangle-alert` in the axis slot, and the neutral axis breaks around it; the chosen row is marked by its background and keyboard focus by a ring.
 
-**Used by.** `ErrorBanner`, `ListEnd`, entity card error, code editor problems, command preview, `ProblemRow`, `LiveRow` (failed events and delivery), In work stall reason and Queued/Paused chip, alert `KvRow` icons, host pressure, daily summary, public limits freshness, external agent tool state.
+**Used by.** `ErrorBanner`, `ListEnd`, entity card error, code editor problems, command preview, `ProblemRow`, `LiveRow` (failed events and delivery), In work stall reason and Queued/Paused chip, alert `KvRow` icons and `KvRow status` (the Definitions compatibility checked / failed / not checked rows), host pressure, daily summary, public limits freshness, external agent tool state.
 
 **Not a status line.** Buttons and navigation, independent signals (the task lifecycle dot beside a stall reason, the time warning), state vocabulary badges (`StateBadge`, `StageChip`, [state badge](state-badge.md)), counters and counts, one-line chips (offline marker, run stalled), type icons, charts. These keep their own rules.
 
-**Guard.** `packages/ui/scripts/design-sources.mjs` (CI `app` job) fails a bare `<Icon>` as the first child of the error banner, list error, card error, problem line or problem row.
+**Guard.** `packages/ui/scripts/design-sources.mjs` (CI `app` job) fails a bare `<Icon>` as the first child of the error banner, list error, card error, problem line or problem row, and a failure glyph passed as a `KvRow` type icon.
 
 ## Rules kept here
 

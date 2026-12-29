@@ -28,7 +28,7 @@ function sources(root, dir) {
 
 // A status line draws its icon through StatusMarker or MarkedStatus, so it stays one marker on the first line
 // (docs/design-system/controls/status-states.md#status-line).
-const bareStatusIcon = /(?:class="(?:err-banner|list-error|ec-err|problem-line[^"]*)"|data-ui="problem-row")[^\n]*\n\s*<Icon\b/;
+const bareStatusIcon = /(?:class="(?:err-banner|list-error|ec-err|problem-line[^"]*)"|data-ui="problem-row")[^\n]*\n\s*<Icon\b|<KvRow\b[^<]*?\sicon=\{?[^}\n]*?["'](?:circle-x|octagon-x)["']/;
 
 export function problemsInSource(path, source, scene, icons) {
   const failures = [];
@@ -107,7 +107,7 @@ export function designSourceProblems(root) {
       // The status-line rule reads app and shared UI text; the control rules above stay with app and scene sources.
       const statusLines = ['app/src', 'packages/ui/src'].flatMap(dir => sources(root, dir))
         .filter(path => bareStatusIcon.test(readFileSync(join(root, path), 'utf8')))
-        .map(path => `${path}: bare <Icon> in a status line; use StatusMarker or MarkedStatus`);
+        .map(path => `${path}: bare status icon in a status line; use StatusMarker, MarkedStatus or KvRow status`);
       return statusLines.concat(checks.flatMap(([program, path, scene]) => {
         const file = program.getSourceFile(join(root, path));
         if (!file) throw new Error(`${path}: missing from the TypeScript program`);

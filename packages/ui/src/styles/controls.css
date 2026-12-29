@@ -766,5 +766,9 @@
   .problem > :is(.status-marker, b) { align-self: start; }
   .problem:has(> .btn) > :is(.status-marker, b) { margin-block-start: max(0px, calc((var(--size-control) - 1lh) / 2)); }
   .kv-row:has(> .status-marker) { align-items: start; align-content: center; }
+  /* Label and meta share one column beside the marker, so they wrap under the text, never under or below the icon. */
+  .kv-row > .kv-status-text { flex: 1 1 12ch; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); }
+  .kv-status-text > * { min-inline-size: 0; overflow-wrap: anywhere; }
+  .kv-status-text ~ * { margin-inline-start: auto; }
   .live .lrow[data-kind=delivery] > .lr-in > .status-marker { align-self: start; font-size: inherit; line-height: inherit; }
 }

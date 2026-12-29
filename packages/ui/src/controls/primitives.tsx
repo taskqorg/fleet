@@ -705,13 +705,18 @@ export function DetailSection(p: { title: string; count?: number; href?: string;
     </section>
   );
 }
-export function KvRow(p: { icon?: IconName; lead?: JSX.Element; label: string; meta?: JSX.Element; value?: JSX.Element }) {
+/** `status` draws the icon as the status marker; the alert icons always do (controls/status-states.md#status-line). */
+export function KvRow(p: { icon?: IconName; status?: IconName; lead?: JSX.Element; label: string; meta?: JSX.Element; value?: JSX.Element }) {
+  const mark = () => p.status ?? (p.icon === 'triangle-alert' || p.icon === 'circle-alert' ? p.icon : undefined);
+  const text = () => <>
+    <b>{p.label}</b>
+    <Show when={p.meta} keyed>{m => <span class="muted">{m}</span>}</Show>
+  </>;
   return (
     <div class="kv-row">
-      {p.lead ?? (!p.icon ? null : p.icon === 'triangle-alert' || p.icon === 'circle-alert' ? <StatusMarker icon={p.icon} /> : <Icon name={p.icon} />)}
-      <b>{p.label}</b>
-      <Show when={p.meta} keyed>{m => <span class="muted">{m}</span>}</Show>
-      <span class="grow" />
+      <Show when={mark()} keyed fallback={<>{p.lead ?? (p.icon ? <Icon name={p.icon} /> : null)}{text()}<span class="grow" /></>}>
+        {icon => <><StatusMarker icon={icon} /><span class="kv-status-text">{text()}</span></>}
+      </Show>
       {p.value}
     </div>
   );
