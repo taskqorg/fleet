@@ -2047,10 +2047,10 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 				// The card: two good runs and a failed one on the newest revision, 0.5 USD paid each time, 4% of a week in one; an
-				// older revision and a Lab run do not count.
+				// older revision and a Lab run do not count; the failed run was started by its pipeline and names no method.
 				for _, sql := range []string{
 					`INSERT INTO execution(id,kind,state,observation,project_id,config_ref,pipeline_id,pipeline_revision,experiment_id,problem,started_at,ended_at,data)
-						SELECT 'card-'||id,'pipeline_run',state::execution_state,'confirmed','desiign','{"method":"image-quick"}','image-brief',revision,nullif(lab,''),nullif(problem,''),at::timestamptz,at::timestamptz+wall::interval,'{}'
+						SELECT 'card-'||id,'pipeline_run',state::execution_state,'confirmed','desiign',CASE id WHEN 'b' THEN '{}' ELSE '{"method":"image-quick"}' END::jsonb,'image-brief',revision,nullif(lab,''),nullif(problem,''),at::timestamptz,at::timestamptz+wall::interval,'{}'
 						FROM (VALUES ('a','succeeded',3,'','','2026-06-03T10:00:00Z','10 s'), ('b','failed',3,'','provider refused','2026-06-02T10:00:00Z','1 s'),
 							('c','succeeded',3,'','','2026-06-01T10:00:00Z','20 s'), ('old','succeeded',2,'','','2026-05-01T10:00:00Z','90 s'),
 							('lab','succeeded',4,'card-lab','','2026-06-04T10:00:00Z','90 s')) r(id,state,revision,lab,problem,at,wall)`,

@@ -112,13 +112,13 @@
       "id": "image-quick",
       "inputs": [
         {
-          "description": "The brief of one picture.",
+          "description": "The brief of one picture, in at most 2000 characters.",
           "name": "query"
         }
       ],
       "name": "Quick image",
       "pipeline": "image-brief.json",
-      "result": "One PNG picture",
+      "result": "One picture, usually JPEG",
       "scope": "shared",
       "status": "recommended",
       "useWhen": "An ordinary picture: a draft, an illustration, a background."
@@ -129,7 +129,7 @@
       "id": "image-detailed",
       "inputs": [
         {
-          "description": "The brief of one picture.",
+          "description": "The brief of one picture, in at most 2000 characters.",
           "name": "query"
         }
       ],
@@ -142,7 +142,7 @@
         }
       },
       "pipeline": "image-brief.json",
-      "result": "One PNG picture",
+      "result": "One picture, usually JPEG",
       "scope": "shared",
       "status": "experimental",
       "useWhen": "A title picture, or a picture with readable text in it."
@@ -153,7 +153,7 @@
       "id": "image-subscription",
       "inputs": [
         {
-          "description": "The brief of one picture.",
+          "description": "The brief of one picture, in at most 2000 characters.",
           "name": "query"
         }
       ],
