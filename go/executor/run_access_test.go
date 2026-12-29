@@ -557,6 +557,7 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	}
 	home, work := installFixture(t)
 	noErr(t, ensureInstallPaths())
+	checkout := fixtureRepo(t)
 	command := func(script string) *exec.Cmd {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
@@ -594,7 +595,7 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
 	}
 	// The publishing server of a guarded agent is behind the same guard.
-	if out, err := command("'" + selfPath + "' git-apart '" + fixtureRepo(t) + "' '" + filepath.Join(dataDirIn(home), "journal.sqlite") + "'").CombinedOutput(); err != nil {
+	if out, err := command("'" + selfPath + "' git-apart '" + checkout + "' '" + filepath.Join(dataDirIn(home), "journal.sqlite") + "'").CombinedOutput(); err != nil {
 		t.Errorf("a guarded publishing server cannot prepare a push: %v %s", err, out)
 	}
 	if runtime.GOOS == "linux" {
