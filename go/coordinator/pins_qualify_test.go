@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -155,6 +156,14 @@ func TestPinProposal(t *testing.T) {
 		proposal.Body = body
 		if got := pinsProblems([]ghPull{proposal}, nil); (len(got) == 1) != (want != "") || want != "" && !strings.Contains(got[0].Text, want) {
 			t.Errorf("body %q: %+v, want a line with %q", body, got, want)
+		}
+	}
+	tool := pr(githubPublicRepo, "automation/tool-pins", "main")
+	tool.Body = pinsPassed
+	for hours, want := range map[time.Duration]int{23: 0, 25: 1} {
+		tool.CreatedAt = time.Now().Add(-hours * time.Hour).Format(time.RFC3339)
+		if got := pinsProblems([]ghPull{tool}, nil); len(got) != want {
+			t.Errorf("a tool proposal that passed offline, open for %d hours: %+v, want %d lines", hours, got, want)
 		}
 	}
 	if err := pinsPublish(t.Context(), nil, proposal, "failure", "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {

@@ -196,7 +196,7 @@ jobs:
           } else if (waiting.length) {
             lines.push(`**Offline qualification is not checked: no ${waiting.join(' and ')} runner.** GitHub gave the job no machine. The next daily run checks this proposal again.`, '');
           } else {
-            lines.push('**Offline qualification passed** against the current pins on linux-amd64 and darwin-arm64. Next: qualification on the hosts with real accounts (step 4); the coordinator merges the proposal when that passes.', '');
+            lines.push('**Offline qualification passed** against the current pins on linux-amd64 and darwin-arm64. Next: ' + (process.env.KIND === 'cli' ? 'qualification on the hosts with real accounts (step 4); the coordinator merges the proposal when that passes.' : 'the coordinator reviews and merges it by hand.'), '');
           }
           lines.push(`Run: ${process.env.RUN}`);
           console.log(lines.join('\n'));

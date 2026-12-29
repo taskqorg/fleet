@@ -18,6 +18,7 @@ const (
 	pinsBranchPrefix = "automation/"
 	pinsBranchSuffix = "-pins"
 	pinsFailed       = "<!-- fleet-pins-qualification:failed -->"
+	pinsPassed       = "<!-- fleet-pins-qualification:offline-passed -->"
 	pinsSummary      = "<!-- fleet-pins-qualification-summary -->"
 	pinsSummaryEnd   = "<!-- /fleet-pins-qualification-summary -->"
 	pinsNoRunnerDays = 3 // daily runs in a row without a runner before the wait is a line: one or two are usual
@@ -40,8 +41,8 @@ func pinsProblemCause(kind string, number int64) string {
 }
 
 // pinsProblems: one line per open proposal that does not go on: its offline qualification failed or got no runner for
-// pinsNoRunnerDays, or waits says why the hosts hold its head. A normal Problem without a bot is on the coordinator's
-// list and never asks the owner.
+// pinsNoRunnerDays, waits says why the hosts hold its head, or it is a tool proposal older than a day that passed offline (the
+// coordinator merges those by hand). A normal Problem without a bot is on the coordinator's list and never asks the owner.
 func pinsProblems(open []ghPull, waits map[string]string) []Problem {
 	out := []Problem{}
 	for _, pr := range open {
@@ -58,11 +59,15 @@ func pinsProblems(open []ghPull, waits map[string]string) []Problem {
 		if strings.Contains(pr.Body, pinsFailed) {
 			why = "its offline qualification failed: " + pinsList(pinsBodyFailures(pr.Body))
 		}
+		at, err := time.Parse(time.RFC3339, pr.CreatedAt)
+		if why == "" && kind == "tool" && strings.Contains(pr.Body, pinsPassed) && err == nil && time.Since(at) > 24*time.Hour {
+			why = "it passed the offline qualification and the coordinator merges tools by hand"
+		}
 		if why == "" {
 			continue
 		}
 		name, since := map[string]string{"cli": "CLI", "tool": "Tool"}[kind]+" update", pr.CreatedAt
-		if at, err := time.Parse(time.RFC3339, pr.CreatedAt); err == nil {
+		if err == nil {
 			since = at.UTC().Format("2 January 2006")
 		}
 		out = append(out, Problem{Cause: pinsProblemCause(kind, pr.Number), Unowned: true, RefreshText: true, Count: 1,
