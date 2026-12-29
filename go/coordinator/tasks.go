@@ -330,6 +330,22 @@ func openDependency(q *Request, id string) (bool, error) {
 	return unscoped(q, func() (bool, error) { return q.db().TaskHasOpenDependency(q.ctx(), id) })
 }
 
+// taskMove writes the move under the name of who made it. A run and an outside session name every transaction of their
+// call; the owner's and Fleet's own transactions carry no name (scopeOf), so History would sign their moves by nobody.
+func taskMove(q *Request, set db.TaskSetStateParams) (int64, error) {
+	if named, _ := q.ctx().Value(actorKey{}).(string); named != "" {
+		return q.db().TaskSetState(q.ctx(), set)
+	}
+	if err := q.db().TxSetActor(q.ctx(), actor(q, "fleet")); err != nil {
+		return 0, err
+	}
+	changed, err := q.db().TaskSetState(q.ctx(), set)
+	if err != nil {
+		return 0, err
+	}
+	return changed, q.db().TxSetActor(q.ctx(), "")
+}
+
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	return taskTransitionBy(q, id, trigger, reason, "", "")
 }
@@ -476,7 +492,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 			return "", err
 		}
 	}
-	changed, err := q.db().TaskSetState(q.ctx(), set)
+	changed, err := taskMove(q, set)
 	if err != nil {
 		return "", err
 	}
