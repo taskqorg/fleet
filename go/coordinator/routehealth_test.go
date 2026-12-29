@@ -122,6 +122,32 @@ func TestRouteState(t *testing.T) {
 		}
 	})
 
+	t.Run("readiness repeat", func(t *testing.T) {
+		gate := func(hosts map[string]string, second bool) readinessGate {
+			return readinessGate{ReadyAt: 1, Hosts: hosts, Recheck: second}
+		}
+		for name, c := range map[string]struct {
+			gate readinessGate
+			want bool
+		}{
+			"another host takes the work":       {gate(map[string]string{"a": "no podman", "b": ""}, false), false},
+			"every host is held":                {gate(map[string]string{"a": "no podman", "b": "no checkout"}, false), true},
+			"the free host is offline":          {gate(map[string]string{"a": "no podman", "b": "no checkout", "c": ""}, false), true},
+			"a refusal waits for a second look": {gate(map[string]string{"a": "", "b": ""}, true), true},
+		} {
+			if got := c.gate.recheckSoon("a", []string{"a", "b"}); got != c.want {
+				t.Errorf("%s: checked again soon %t, want %t", name, got, c.want)
+			}
+		}
+		for reason, unread := range map[string]bool{"unknown: rules" + contract.ForgeRepositoryVisible: true, "unknown: API read timed out": false} {
+			r := contract.Readiness{Checks: []contract.ReadinessCheck{{Check: "forge-merge", Status: contract.CheckStatusUnknown, Reason: &reason}}}
+			row := db.ProjectHostPreparationLatestRow{ExecutionState: db.ExecutionStateFailed, ReadinessData: jsonBytes(r)}
+			if r.HostPasses() != unread || readinessForgeUnknown(row) == unread {
+				t.Errorf("%s: host passes %t, repeated %t", reason, r.HostPasses(), readinessForgeUnknown(row))
+			}
+		}
+	})
+
 	t.Run("placement", func(t *testing.T) {
 		k := routeKey{host: "a", kind: "claude", project: "app"}
 		for _, c := range []struct {

@@ -261,7 +261,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return nil, err
 				}
-				due = old || (gate.Recheck || gate.holds(host) != "") && now-row.CreatedAtMs >= readinessRecheckMs || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
+				due = old || gate.recheckSoon(host, bound) && now-row.CreatedAtMs >= readinessRecheckMs || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings) ||
 					!sameJSON(checkedMark, accessMark(pid, settings))
 				at = row.CreatedAtMs
 			}

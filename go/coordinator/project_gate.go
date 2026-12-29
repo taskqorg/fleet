@@ -50,6 +50,12 @@ func (g readinessGate) holds(host string) string {
 	return firstString(g.Other, readinessNotReady+"no checkout of the project (Fleet owner)")
 }
 
+// recheckSoon: the check of host repeats after 30 minutes instead of a day: a refusal waits for its second look, or host
+// is held and none of the project's online hosts may start its work.
+func (g readinessGate) recheckSoon(host string, online []string) bool {
+	return g.Recheck || g.holds(host) != "" && !slices.ContainsFunc(online, func(h string) bool { return g.holds(h) == "" })
+}
+
 func storedReadinessGate(q *Request, pid string) (readinessGate, error) {
 	var g readinessGate
 	raw, err := unscoped(q, func() (json.RawMessage, error) {
