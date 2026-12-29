@@ -579,10 +579,9 @@ func missingCheckoutText(reason, repoSlug, conn string) (string, bool) {
 }
 
 func missingRemoteText(reason, repoSlug, conn string) (string, bool) {
-	if step := contract.CheckoutSettingStep(reason); step != "" {
-		return step, true
-	}
 	switch {
+	case reason == contract.CheckoutLayout:
+		return contract.CheckoutLayoutStep, true
 	case reason == contract.GitReadBlocked:
 		return "Let this host reach Fleet: POST " + contract.RouteGitRead.Path + " must pass the sign-in of Fleet's public address, as the other /api/hosts paths do", true
 	case reason == contract.GitReadRefused:

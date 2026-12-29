@@ -1269,7 +1269,7 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		if x, err := getExecution(q, xid); err != nil || x.ReadinessOfSessionID == "" || x.ReadinessOfSessionID != own {
 			a["executionId"] = jsonBytes(executionID)
 		}
-	case name == "ask" || name == "worker_done" || name == "execution_status" || name == "task_wait_set":
+	case name == "ask" || name == "approval_ask" || name == "worker_done" || name == "execution_status" || name == "task_wait_set":
 		a["executionId"] = jsonBytes(executionID)
 	case name == "reply":
 		qid, _ := jsonText(a["questionId"])

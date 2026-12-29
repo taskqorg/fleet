@@ -808,35 +808,37 @@ func withPushedHead(pr pubView, pushed string) pubView {
 	return pr
 }
 
-func checkCleanTransportConfig(ctx forgeContext) error {
-	// Git can resolve a literal URL as a configured remote name.
-	return checkGitTransport(forgeCommand(ctx, "git", gitTransportSettings...))
+// gitApart is ctx for a Git process with a login: it works in a Git folder of the executor (gitFolderApart), so no
+// setting of the checkout takes part. done removes the folder.
+func (ctx forgeContext) gitApart() (_ forgeContext, done func(), _ error) {
+	folder, err := teardownGit(ctx.Workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return ctx, nil, errors.New("the Git folder of the checkout is unknown")
+	}
+	ctx.Workdir, err = publishingTempDir(ctx.Journal)
+	if err != nil {
+		return ctx, nil, err
+	}
+	done = func() { _ = removeTree(ctx.Workdir) }
+	if err := gitFolderApart(ctx.Workdir, folder); err != nil {
+		done()
+		return ctx, nil, err
+	}
+	return ctx, done, nil
 }
 
-// forgePushArgs: a pinned source (a full commit SHA) is pushed as is; otherwise HEAD, or the branch ref under a lease.
-func forgePushArgs(branch, remote, leaseSHA, pinned string) []string {
-	ref := "refs/heads/" + branch
+// pushArgs pushes the commit pushSource. A bare SHA could match a local ref of that name first; "^{commit}" is never a
+// valid ref name, so git resolves it as the object.
+func (ctx forgeContext) pushArgs(remote, leaseSHA string) []string {
+	ref := "refs/heads/" + ctx.Branch
 	args := []string{"-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no"}
-	source := "HEAD"
+	if ctx.dryRun {
+		args = append(args, "--dry-run")
+	}
 	if leaseSHA != "" {
 		args = append(args, "--force-with-lease="+ref+":"+leaseSHA)
-		source = ref
 	}
-	if validForgeHex40(pinned) {
-		// A bare SHA could match a local ref of that name first; "^{commit}" is never a valid ref name, so git
-		// resolves it as the object.
-		source = pinned + "^{commit}"
-	}
-	return append(args, "--", remote, source+":"+ref)
-}
-
-// pushArgs: forgePushArgs as this context pushes.
-func (ctx forgeContext) pushArgs(remote, leaseSHA string) []string {
-	args := forgePushArgs(ctx.Branch, remote, leaseSHA, ctx.pushSource)
-	if ctx.dryRun {
-		args = slices.Insert(args, slices.Index(args, "push")+1, "--dry-run")
-	}
-	return args
+	return append(args, "--", remote, ctx.pushSource+"^{commit}:"+ref)
 }
 
 // runPush runs a push command; a failed dry run answers why, as a reason code.
@@ -865,6 +867,7 @@ func pushDryRun(parent context.Context, repo contract.ProjectRepo, ref contract.
 		Connection: str0(repo.Connection), ConnectionsDir: connectionsDir(), Store: store, GlabStore: resolveGlabStore(store),
 		CredentialHome: os.Getenv("HOME"), Home: os.TempDir(), Workdir: checkout, Branch: "fleet/readiness-check",
 		observation: parent, dryRun: true}
+	ctx.pushSource = forgeLocalHead(ctx)
 	failed := "forge-credential-store-missing"
 	if ctx.hasCredentialStore(ref.Provider) {
 		failed = ""
@@ -957,9 +960,11 @@ func (a githubAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
 }
 
 func (a githubAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseSHA string) error {
-	if err := checkCleanTransportConfig(ctx); err != nil {
+	ctx, done, err := ctx.gitApart()
+	if err != nil {
 		return err
 	}
+	defer done()
 	args := ctx.pushArgs("https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"}, args...)...)
 	limitGit(c)
@@ -1411,9 +1416,11 @@ func gitlabPushError(out []byte, err error, leaseSHA string) error {
 }
 
 func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseSHA string) error {
-	if err := checkCleanTransportConfig(ctx); err != nil {
+	ctx, done, err := ctx.gitApart()
+	if err != nil {
 		return err
 	}
+	defer done()
 	// If the repo binds an SSH remote and its Git connection key exists, push using the connection's SSH key.
 	if (strings.HasPrefix(ctx.Remote, "git@") || strings.HasPrefix(ctx.Remote, "ssh://")) && ctx.Connection != "" && ctx.ConnectionsDir != "" {
 		proj := contract.ProjectContext{}

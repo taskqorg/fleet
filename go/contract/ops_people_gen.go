@@ -1854,6 +1854,7 @@ type HistoryEntry struct {
 	Detail       map[string]json.RawMessage `json:"detail"`
 	ExperimentId *string                    `json:"experimentId"`
 	FirstAt      float64                    `json:"firstAt"`
+	FirstSeq     *int64                     `json:"firstSeq,omitempty"`
 	HostId       *string                    `json:"hostId"`
 	Kind         HistoryKind                `json:"kind"`
 	N            int64                      `json:"n"`

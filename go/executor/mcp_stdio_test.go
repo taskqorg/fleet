@@ -38,6 +38,14 @@ func TestMain(m *testing.M) {
 			}
 			main()
 			os.Exit(0)
+		case "git-apart": // <checkout> <journal>: the first step of a push in a publishing server
+			_, done, err := forgeContext{Workdir: os.Args[2], Journal: os.Args[3]}.gitApart()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			done()
+			os.Exit(0)
 		case "mcp-fixture":
 			mcpFixture()
 			os.Exit(0)

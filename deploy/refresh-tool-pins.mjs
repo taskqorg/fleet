@@ -15,7 +15,7 @@ async function get(url, headers = {}) {
   if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
   return response;
 }
-const github = repo => get(`https://api.github.com/repos/${repo}/releases/latest`, process.env.GH_TOKEN ? { authorization: `Bearer ${process.env.GH_TOKEN}` } : {}).then(r => r.json());
+const github = (repo, release = 'latest') => get(`https://api.github.com/repos/${repo}/releases/${release}`, process.env.GH_TOKEN ? { authorization: `Bearer ${process.env.GH_TOKEN}` } : {}).then(r => r.json());
 
 function version(value) {
   if (!/^\d+\.\d+\.\d+(\.\d+)?$/.test(value)) throw Error(`Invalid stable version: ${value}`);
@@ -68,10 +68,12 @@ const nodeVersion = version(lts.version.replace(/^v/, ''));
 const nodeSums = await get(`https://nodejs.org/dist/v${nodeVersion}/SHASUMS256.txt`).then(r => r.text());
 const sums = text => Object.fromEntries(text.trim().split('\n').map(line => line.trim().split(/\s+/).reverse()));
 
+// pnpm: the version that package.json pins, not the newest. Another pnpm first downloads the pinned one into the home of
+// whoever runs it, and a host whose executor has no such copy fails every check of its pnpm store.
+const pnpmVersion = version(JSON.parse(await readFile(new URL('../package.json', import.meta.url))).packageManager.match(/^pnpm@([^+]+)/)?.[1] ?? '');
 const [pnpm, gh, jq, rg, python] = await Promise.all([
-  github('pnpm/pnpm'), github('cli/cli'), github('jqlang/jq'), github('BurntSushi/ripgrep'), github('astral-sh/python-build-standalone'),
+  github('pnpm/pnpm', `tags/v${pnpmVersion}`), github('cli/cli'), github('jqlang/jq'), github('BurntSushi/ripgrep'), github('astral-sh/python-build-standalone'),
 ]);
-const pnpmVersion = version(pnpm.tag_name.replace(/^v/, ''));
 const ghVersion = version(gh.tag_name.replace(/^v/, ''));
 const jqVersion = version(jq.tag_name.replace(/^jq-/, ''));
 const rgVersion = version(rg.tag_name);
@@ -108,7 +110,11 @@ for (const [target, p] of Object.entries(platform)) {
     version: nodeVersion, url: `https://nodejs.org/dist/v${nodeVersion}/${nodeFile}`,
     sha256: digest(sums(nodeSums)[nodeFile]), entry: `node-v${nodeVersion}-${p.node}/bin/node`,
   }, 'node');
-  current.pnpm = keepNewer(current.pnpm, { version: pnpmVersion, ...githubAsset(pnpm, `pnpm-${p.pnpm}.tar.gz`), entry: 'pnpm' }, 'pnpm');
+  // pnpm 10 publishes the bare program, later versions an archive.
+  const pnpmArchive = `pnpm-${p.pnpm}.tar.gz`;
+  if (!pins.skip?.pnpm?.includes(pnpmVersion)) current.pnpm = pnpm.assets.some(a => a.name === pnpmArchive)
+    ? { version: pnpmVersion, ...githubAsset(pnpm, pnpmArchive), entry: 'pnpm' }
+    : { version: pnpmVersion, ...githubAsset(pnpm, `pnpm-${p.pnpm.replace('darwin', 'macos')}`) };
   const ghDir = `gh_${ghVersion}_${p.gh[0]}`;
   current.gh = keepNewer(current.gh, { version: ghVersion, ...githubAsset(gh, `${ghDir}.${p.gh[1]}`), entry: `${ghDir}/bin/gh` }, 'gh');
   const glabFile = `glab_${glabVersion}_${p.glab}.tar.gz`;

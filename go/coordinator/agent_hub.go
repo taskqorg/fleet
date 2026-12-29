@@ -35,7 +35,7 @@ import (
 
 const (
 	agentHubTokenPrefix        = "agent-conn:"
-	agentHubServerInstruction  = "In the main session, call my_access first with a short sessionTitle and your machine; Fleet names you by them. Quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide. Before you create, hold, merge or drop a task, call project_list and follow its taskValueGuide. Use a local connector only where my_access routes says local, and none for a project it does not list"
+	agentHubServerInstruction  = "In the main session, call my_access first with a short sessionTitle and, as machine, the id of your Fleet host; Fleet names you by them. Quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide. Before you create, hold, merge or drop a task, call project_list and follow its taskValueGuide. Use a local connector only where my_access routes says local, and none for a project it does not list"
 	agentHubScope              = "fleet:read"
 	agentHubAuthCodeTTL        = 5 * time.Minute
 	agentHubAccessTokenTTL     = time.Hour
