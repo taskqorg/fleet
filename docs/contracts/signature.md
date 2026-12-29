@@ -2,7 +2,7 @@
 
 Every place that names who acted shows one short signature. A person who reads it knows at a glance which agent it is, what it works on and for whom.
 
-The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. The names of outside sessions on tasks, questions and conversations show the text form. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. So are a task's accepter (a person's own acceptance still shows the address) and whoever chose a design's pictures. `Not built:` every other place below, and the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
+The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. Tasks, questions, conversations, Problems, access grants and project apps show the text form: who created, held, accepted, asked, answered, checked or wrote. The replies carry it instead of the stored login; the login stays in the row, where rights read it. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. So is whoever chose a design's pictures. `Not built:` who decided in the Lab, sent a bot its message or changed a bot, a trigger, a definition, a connection or the balance, and the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
 
 ## Form
 
@@ -39,6 +39,7 @@ Three parts in one order: **agent · work · for whom**.
 9. **Outside Fleet a signature comes with its record**, as a link or as a second line with the record's id.
 10. **A bare person's name** means only that the action came under that person's own sign-in. A sign-in that several share names no person: it reads `unnamed`.
 11. **All parts are on the row.** A row whose title starts with the run's task code shows the icon, the `/2` if any and "for whom" beside the title, and does not print the code twice.
+12. **A renamed bot** changes no signature of its earlier runs: a run keeps the name its bot had when the run started.
 
 In text one ASCII space separates the words, and no word is empty or holds a space:
 

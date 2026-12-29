@@ -128,9 +128,14 @@ func TestAuthority(t *testing.T) {
 	check("a design is approved without a person", designChoiceAuthority(&Request{}), false)
 	view := &Request{app: &App{}}
 	view.app.publishPeople(map[string]*Person{"bot@invented.test": {Email: "bot@invented.test", AccessCommonName: "x.access"}, "p@invented.test": {Email: "p@invented.test"}})
-	for login, want := range map[string]string{"bot@invented.test": "unnamed", "p@invented.test": "p@invented.test", "site-agents": "unnamed"} {
-		by, err := accepterOf(view, "t", &login, nil)
+	for login, want := range map[string]string{"bot@invented.test": "unnamed", "p@invented.test": "p", "site-agents": "unnamed", "youtrack": "Fleet"} {
+		names, err := outsideActs(view, nil, nil, &login)
+		by := personOr(&login, names, "task:t completed")
 		check("accepted by "+login+" reads "+want, err == nil && deref(by) == want, true)
+	}
+	for _, c := range [][3]string{{"p@invented.test", "execution:x", "execution:x"}, {"site-agents", "execution:x", "execution:x"}, {"Fleet", "execution:x", "Fleet"}, {"fleet", "execution:x", "fleet"},
+		{"p@invented.test", "p@invented.test", "p@invented.test"}, {"p@invented.test", "", "p@invented.test"}} {
+		check("a message of "+c[0]+" by "+c[1]+" is sent by "+c[2], senderOf(c[0], c[1]) == c[2], true)
 	}
 	pictures := &unsealedDesign{Note: "Invented"}
 	told := unsealedDesignQuestion(db.Task{Title: "Invented"}, pictures, "unnamed") + unsealedDesignNotice(db.Question{ID: "q"}, pictures, "unnamed")

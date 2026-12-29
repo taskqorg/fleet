@@ -78,7 +78,8 @@ FROM execution e
 LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task t ON t.id = coalesce(e.task_id, e.review_task_id)
 LEFT JOIN bot b ON b.id = coalesce(e.works_for_bot_id, e.bot_id, e.spend_bot_id, s.bot_id)
-LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+LEFT JOIN LATERAL (SELECT v.name FROM bot_revision v WHERE v.bot_id = b.id
+ ORDER BY v.created_at <= coalesce(e.started_at, now()) DESC, v.revision DESC LIMIT 1) r ON true
 WHERE e.id = ANY($1::text[])
 `
 
@@ -93,7 +94,7 @@ type HistoryExecutionActorsRow struct {
 }
 
 // Both execution and bot lookup use the caller's visibility. bot_name: the bot the run works for, as ExecutionBot reads it
-// (an empty works_for_bot_id is nobody). bot_talk: the run is the bot's own conversation. number: which run of its task it is,
+// (an empty works_for_bot_id is nobody), by its name when the run started. bot_talk: the run is the bot's own conversation. number: which run of its task it is,
 // reviews included.
 func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]HistoryExecutionActorsRow, error) {
 	rows, err := q.db.Query(ctx, historyExecutionActors, ids)
@@ -202,14 +203,16 @@ const historyOutsideActs = `-- name: HistoryOutsideActs :many
 SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor, at::timestamptz AS at FROM (
  SELECT subject, verb, actor, at, seq FROM activity WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question')
  UNION ALL
- SELECT target, 'answered', actor, at, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value = '"answered"'
+ SELECT subject, verb, actor, at, seq FROM activity WHERE subject = ANY($2::text[]) AND kind = 'question'
+ UNION ALL
+ SELECT target, value #>> '{}', actor, at, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value IN ('"asked"', '"answered"')
 ) act WHERE actor LIKE 'agent-connection:%'
 ORDER BY subject, verb, seq DESC
 `
 
 type HistoryOutsideActsParams struct {
-	TaskIds   []string
-	Questions []string
+	TaskIds  []string
+	Subjects []string
 }
 
 type HistoryOutsideActsRow struct {
@@ -219,11 +222,11 @@ type HistoryOutsideActsRow struct {
 	At      pgtype.Timestamptz
 }
 
-// The newest act of each kind that an outside session did to these tasks and their questions, and who answered these
-// questions, also those without a task. If a closed question or task can ever be opened again, the newest act of anyone
+// The newest act of each kind that an outside session did to these tasks and their questions, and who asked and answered
+// these subjects: questions, also those without a task, and access grants. If a closed question or task can ever be opened again, the newest act of anyone
 // must come first.
 func (q *Queries) HistoryOutsideActs(ctx context.Context, arg HistoryOutsideActsParams) ([]HistoryOutsideActsRow, error) {
-	rows, err := q.db.Query(ctx, historyOutsideActs, arg.TaskIds, arg.Questions)
+	rows, err := q.db.Query(ctx, historyOutsideActs, arg.TaskIds, arg.Subjects)
 	if err != nil {
 		return nil, err
 	}
