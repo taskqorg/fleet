@@ -41,6 +41,7 @@ var hubFleetOps = []string{
 	"signals_read", "signals_ack",
 	tightCleanupOperation,
 	agentPreferenceGet, agentPreferenceSet, capacitySet,
+	"catalogue", "pipeline_get",
 }
 
 var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId", "role", "requestId", "text", "access", "branch"}
@@ -259,7 +260,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
-	case "project_update", "project_readiness", "access_grant_ask", "question_ask", "bot_directive_save": // their own input names the project
+	case "project_update", "project_readiness", "access_grant_ask", "question_ask", "bot_directive_save", "catalogue", "pipeline_get": // their own input names the project
 	default:
 		delete(body, "projectId")
 	}
@@ -271,11 +272,33 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	if err == nil && name == "signals_read" {
 		err = a.observeSignalReplay(ctx, r, call, project, jsonBytes(body), out)
 	}
+	switch {
+	case err != nil:
+	case name == "pipeline_get": // an outside agent checks a run by the answer that pipeline_run gives
+		out, err = hubPipelineAnswer(out)
+	case name == "catalogue" && len(jsonBytes(out)) > agentHubMaxReplyBytes:
+		err = fail(400, "The catalogue is over 64 KiB. Pass capability to read the methods of one purpose")
+	}
 	if v, ok := out.(contract.AccessGrantView); ok { // connection details are never read by an outside agent
 		v.Recipe, v.Credential, v.User, v.Error, v.Probe, v.People, v.Groups = []string{}, nil, "", nil, nil, nil, nil
 		out = v
 	}
 	return hubToolOutcome{projectID: &project, result: out}, err
+}
+
+// hubPipelineAnswer: a run in its short form, without the result when that is over the hub's reply cap: resultArtifact and
+// outcome.files then name what artifact_get reads.
+func hubPipelineAnswer(full any) (contract.PipelineRunReply, error) {
+	run, err := asT[contract.PipelineRunReply](full)
+	if err != nil {
+		return run, err
+	}
+	short, err := pipelineShort(run)
+	if err == nil && len(jsonBytes(short)) > agentHubMaxReplyBytes {
+		short = pipelineRunSummary(run)
+		short.Truncated = ptr(true)
+	}
+	return short, err
 }
 
 // hubGithubLogin: the owner's outside agent reads and sets one field of the owner's own settings, the GitHub login. Another
