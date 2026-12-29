@@ -88,6 +88,26 @@ SELECT project_id, payload FROM delivery_pr
 WHERE payload->>'merged' >= sqlc.arg(merged_from)::text AND payload->>'merged' < sqlc.arg(merged_to)::text
 ORDER BY id;
 
+-- name: WorkReportPrRuns :many
+-- The task and session of the runs that published the pull requests merged in [merged_from, merged_to), by Fleet's
+-- publishing receipts, with each published head that has a review verdict. A pull request without a row has no Fleet run.
+-- Materialized steps finish the number and the run id first, so row security can use the keys of audit_log and execution (S2a).
+WITH merged AS MATERIALIZED (
+  SELECT p.project_id, p.number, p.number::text AS number_text
+  FROM delivery_pr p
+  WHERE p.payload->>'merged' >= sqlc.arg(merged_from)::text AND p.payload->>'merged' < sqlc.arg(merged_to)::text
+), receipts AS MATERIALIZED (
+  SELECT m.project_id, m.number, a.value->>'sourceExecutionId' AS execution_id, a.value->>'headSha' AS head
+  FROM merged m
+  JOIN audit_log a ON a.project_id = m.project_id AND a.publishing_target = sqlc.arg(target)::text AND a.publishing_number = m.number_text
+  WHERE a.field IN ('publish_draft', 'republish_draft') AND coalesce(a.value->>'error', '') = ''
+)
+SELECT DISTINCT r.project_id, r.number, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id, coalesce(e.session_id, '')::text AS session_id,
+  coalesce(CASE WHEN r.head IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN r.head END, '')::text AS reviewed_head
+FROM receipts r
+JOIN execution e ON e.id = r.execution_id
+LEFT JOIN session s ON s.id = e.session_id;
+
 -- name: WorkReportTaskFlow :one
 -- Tasks opened (created) and closed (completed at their acceptance, failed or cancelled) in [win_mid, win_to) and in the
 -- window before it [win_from, win_mid), and those created before win_to and not closed by then. rounds: the review rounds
