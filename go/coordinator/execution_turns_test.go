@@ -7556,9 +7556,8 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	// An armed watch keeps the task waiting. Its own plain failure ends the wait and goes to the author; one from before its last run does not.
 	watch, watched := newID(), newID()
 	for name, c := range map[string]struct{ fired, want string }{"watch failed": {"1 minute", author}, "watch has not run since the failure": {"-1 minute", ""}} {
-		decided(name, `WITH coded AS (UPDATE task SET code='T-INV-1' WHERE id=$1),
-			armed AS (INSERT INTO trigger(id,session_id,project_id,revision,name,text,when_kind,daily_time,daily_zone,enabled,last_fire_at)
-				VALUES($2,$3,$4,1,'Invented watch','Observe T-INV-1: PR #156300 after installation','daily','03:00','UTC',true,now()-$5::text::interval) ON CONFLICT DO NOTHING)
+		decided(name, `WITH armed AS (INSERT INTO trigger(id,session_id,project_id,revision,name,text,when_kind,daily_time,daily_zone,enabled,last_fire_at)
+				SELECT $2,$3,$4,1,'Invented watch','Observe '||code||': PR #156300 after installation','daily','03:00','UTC',true,now()-$5::text::interval FROM task WHERE id=$1 ON CONFLICT DO NOTHING)
 			INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,host_id,started_at,ended_at,data)
 			VALUES($6,'agent_run','succeeded','confirmed',$1,$3,$4,$7,$8,now(),now(),jsonb_build_object('createdAt',(extract(epoch FROM now())*1000)::bigint,
 				'launchTriggerId',$2::text,'report',jsonb_build_object('outcome','failed','summary','Invented rare event went wrong'))) ON CONFLICT DO NOTHING`,
