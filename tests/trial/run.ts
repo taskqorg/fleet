@@ -806,7 +806,7 @@ await step('S9 page: Live, Conversations and Tasks open in Chromium with data an
   } finally { await chrome.close(); }
 });
 
-await step('S6 kill: coordinator and executor die during a run; it ends once, a run that ended meanwhile is known, and the queued message starts', async () => {
+await step('S6 kill: coordinator and executor die during a run; it ends once, a run that ended meanwhile is known, and the queued message and the recorded answer each start one run', async () => {
   const start = (text: string) => op('session_start', {requestId: randomUUID(), projectId: B, profileId: 'pm', text});
   const [held, short] = [await start('smoke:held'), await start('smoke:short')];
   const [turn, brief] = [await w.turn('smoke:held'), await w.turn('smoke:short')];
@@ -888,9 +888,15 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
     await op('session_update', {sessionId: held.sessionId, projectIds: []});
   }
   await op('message_send', {sessionId: held.sessionId, requestId: randomUUID(), text: 'smoke:next', delivery: 'queue'});
+  // The answer is recorded for the busy conversation and has not started a run when everything dies.
+  const {id: questionId} = await brief.tool('fleet', 'question_ask', {projectId: B, requestId: randomUUID(), text: `May the ${MARK} check go on?`});
+  const answer = () => op('question_answer', {questionId, answer: 'smoke:answered'});
+  await answer();
+  await until('the recorded answer', 20_000, () => count(`task_wake WHERE id=${lit('reply:' + questionId)} AND disposition='ordinary message recorded'`) === 1);
   await Promise.all([w.halt('SIGKILL', 5_000), w.killExecutor()]);
   brief.finish('Ended while Fleet was down.');
   await w.start();
+  await answer();
   const history = await op('live_host_history', {hostId: HOST, hours: 24, toMs: Math.floor(Date.now() / HOUR_MS) * HOUR_MS, projectIds: [B]});
   assert.ok(history.hourly.recent15m.starts >= 2, 'starts survive coordinator restart');
   let listed = false;
@@ -903,12 +909,14 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   assert.equal(state(held.executionId), 'running');
   turn.finish('Ended after the restart.');
   await succeeds(held.executionId);
+  (await w.turn('smoke:answered')).finish();
   (await w.turn('smoke:next')).finish();
   const next = sql(`SELECT id FROM execution WHERE kind='agent_run' AND session_id=${lit(held.sessionId)} AND id<>${lit(held.executionId)}`);
   await succeeds(next);
+  await succeeds(sql(`SELECT id FROM execution WHERE kind='agent_run' AND session_id=${lit(short.sessionId)} AND id<>${lit(short.executionId)}`));
   await until('the changes after the restart on the stream', 5_000, () => w.changes.seen.some(e => e.id === next));
   const turns = w.turns.map(t => /smoke:\w+/.exec(t.text.slice(t.text.lastIndexOf('smoke:')))?.[0]).sort();
-  assert.deepEqual(turns, ['smoke:file', 'smoke:held', 'smoke:next', 'smoke:publish', 'smoke:repeat', 'smoke:short'], 'each turn ran once');
+  assert.deepEqual(turns, ['smoke:answered', 'smoke:file', 'smoke:held', 'smoke:next', 'smoke:publish', 'smoke:repeat', 'smoke:short'], 'each turn ran once');
 
   // Wait facts on Live: stated with and without a question, and gone once the task's next run takes over.
   const waiting = await op('task_create', {projectId: B, title: `Wait on a ${MARK} check, smoke:wait`, expectedOutcome: 'A wait.'});
