@@ -8785,9 +8785,9 @@ func TestSQLRules(t *testing.T) {
 			_ = json.Unmarshal(jsonBytes(reviewed), &reviews)
 			var verdicts []string
 			for _, x := range reviews.Entries {
-				verdicts = append(verdicts, strings.Join([]string{deref(x.Actor), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
+				verdicts = append(verdicts, strings.Join([]string{deref(x.Actor), string(x.Section), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
 			}
-			if want := []string{"Cl " + code + "/2" + whom + " | " + titled + " | review passed | ok | ", "Cx " + code + " for InvPM | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
+			if want := []string{"Cl " + code + "/2" + whom + " | system | " + titled + " | review passed | ok | ", "Cx " + code + " for InvPM | system | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
 				t.Errorf("the review verdicts in History: %q, want %q", verdicts, want)
 			}
 			// A host's update that did not succeed is an entry with its reason; one under way or done is none.

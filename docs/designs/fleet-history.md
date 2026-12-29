@@ -118,4 +118,4 @@ The following have no entry yet:
 - placement decisions: 1,819 in the day for 1,030 runs. Later only a run that found no host;
 - Telegram turns.
 
-Each joins through `fleet_activity()` when its source table gets a trigger. A new source is counted for one day before it is switched on: review verdicts were about 215 on 28 December 2026, against about 16,600 entries that day.
+Each joins through `fleet_activity()` when its source table gets a trigger. A new source is counted for one day before it is switched on: review verdicts were at most 215 on 28 December 2026 (calls of the statement that stores a verdict, `ReviewResultSetVerdict`, in Fleet's telemetry; a retry and an unreadable verdict count there too), against about 16,600 entries that day.

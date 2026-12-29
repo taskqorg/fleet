@@ -511,7 +511,7 @@ BEGIN
    -- The reviewer's judgement of the work. A Fail is no fault of Fleet or of the run, so it is not a failed entry.
    v := CASE WHEN r.value = '"pass"' THEN 'review passed' ELSE 'review failed' END;
    o := CASE WHEN r.value = '"pass"' THEN 'ok' ELSE 'stopped' END;
-   act := 'execution:' || substr(r.target, length('review-verdict:') + 1); tid := r.payload->>'taskId'; sec := 'work';
+   act := 'execution:' || substr(r.target, length('review-verdict:') + 1); tid := r.payload->>'taskId';
    det := jsonb_strip_nulls(jsonb_build_object('reason', r.payload->>'reason'));
   END IF;
  ELSE RETURN NULL; END IF;
