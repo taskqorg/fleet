@@ -1155,6 +1155,7 @@ type dispatchExecution struct {
 	requireProbedModels bool
 	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
 	postgreSQLFixture   bool
+	hostTools           []string
 	avoidBotHost        string // preferOtherBotHost's second ranking
 	switchedFromHost    string // previous host when bindModelCandidate switched a class-backed continuation's harness
 	switchedFromHarness string // previous harness when bindModelCandidate switched a class-backed continuation's harness
@@ -1807,6 +1808,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			} else if requirements != nil {
 				tools = requirements.Tools
 			}
+			tools = slices.Concat(tools, e.hostTools)
 			missingTool := ""
 			for _, tool := range tools {
 				if tool == "browser" && browserToolAdvisory(design, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil, deref(projectID), siteTargetID) {
@@ -3302,6 +3304,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			if strings.HasSuffix(cause, browserGrantCause) {
 				s.ask, s.fix = "", browserGrantFix // the owner acts, not the host's holder
+			}
+			if strings.HasSuffix(cause, taskCapabilityCause) {
+				s.fix = "Fleet starts the task by itself once this is repaired."
 			}
 			if eligibility {
 				s.reason, s.fix = eligibilityCause, eligibilityFix

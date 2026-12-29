@@ -459,12 +459,23 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			return nil, err
 		}
 		e.environmentBlockers = blockers
-		if deref(e.Dispatch.ProjectID) == "fleet" {
-			t, err := taskLoad(q, *e.TaskID)
-			if err != nil {
-				return nil, err
+		t, err := taskLoad(q, *e.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		e.postgreSQLFixture = deref(e.Dispatch.ProjectID) == "fleet" && taskNeedsPostgreSQLFixture(t, blockers)
+		if gap, err := taskCapabilityGap(q, t); err != nil {
+			return nil, err
+		} else if gap != "" {
+			c := &candidate{}
+			skipCandidate(c, RefusalPlacementTaskCapability, "placement:task:"+t.ID+taskCapabilityCause, deref(t.Code)+": "+strings.TrimSuffix(gap, "."))
+			return []*candidate{c}, nil
+		}
+		e.hostTools = nil
+		for _, name := range taskRequiredCapabilities(t) {
+			if tool, ok := strings.CutPrefix(name, hostToolCapability); ok {
+				e.hostTools = append(e.hostTools, tool)
 			}
-			e.postgreSQLFixture = taskNeedsPostgreSQLFixture(t, blockers)
 		}
 	}
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {

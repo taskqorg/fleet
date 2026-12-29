@@ -74,6 +74,7 @@ const (
 	RefusalPlacementRequestedSubscription RefusalCode = "placement_requested_subscription"
 	RefusalHostRequested                  RefusalCode = "host_requested"
 	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
+	RefusalPlacementTaskCapability        RefusalCode = "placement_task_capability"
 
 	// Defect causes: something is missing or broken on a resource.
 	RefusalForgePermissionDenied       RefusalCode = "forge_permission_denied"
@@ -151,6 +152,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalPlacementRequestedSubscription, Class: ClassIntendedSetting},
 	{Code: RefusalHostRequested, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementReviewAuthority, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementTaskCapability, Class: ClassIntendedSetting}, // the dispatch stall Problem of the task names it
 
 	// Defects
 	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
@@ -424,6 +426,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementReviewProfile, "placement"
 	case cause == "placement:review:binding":
 		return RefusalPlacementReviewBinding, "placement"
+	case strings.HasPrefix(cause, "placement:task:") && strings.HasSuffix(cause, taskCapabilityCause):
+		return RefusalPlacementTaskCapability, "placement"
 	case cause == balanceSharesCause:
 		return RefusalPlacementBalanceShares, "placement"
 	case strings.HasPrefix(cause, "connection:"):

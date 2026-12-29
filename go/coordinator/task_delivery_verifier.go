@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -276,6 +277,11 @@ func deliveryVerifierAhead(q *Request, t db.Task, author *agentExecution) (deliv
 	// A criterion Fleet cannot read names no operation; the installed check says what is wrong with it.
 	requirement, _ := taskLiveCheck(t)
 	reads := deliveryNamedRead.FindAllString(requirement, -1)
+	for _, name := range taskRequiredCapabilities(t) {
+		if slices.Contains(deliveryReads, name) {
+			reads = append(reads, name)
+		}
+	}
 	if len(reads) == 0 {
 		return none, nil
 	}
@@ -315,4 +321,82 @@ func deliveryVerifierNotice(q *Request, taskID, sessionID string) (string, error
 		return "", err
 	}
 	return "Live check verifier, before publication: " + ahead.message, nil
+}
+
+func taskRequiredCapabilities(t db.Task) []string {
+	var req taskCompletionReq
+	if cr, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &req)
+	}
+	return req.RequiredCapabilities
+}
+
+const (
+	hostToolCapability  = "tool:"
+	taskCapabilityCause = ":capability" // ends the wait cause placement:task:<task>:capability
+)
+
+// checkRequiredCapabilities refuses a name that nothing can ever answer: a typing error would hold the task for good.
+func checkRequiredCapabilities(names []string) error {
+	for _, name := range names {
+		tool, host := strings.CutPrefix(name, hostToolCapability)
+		if name != "browser" && name != contract.PostgreSQLFixtureTool && !(host && idPattern.MatchString(tool)) && !contract.Operations[name].Read {
+			return fail(400, "Unknown required capability "+name+": name browser, "+contract.PostgreSQLFixtureTool+", a Fleet read operation, or "+hostToolCapability+"<name> for a tool of a host")
+		}
+	}
+	return nil
+}
+
+// taskCapabilityGap: the first capability the task declares that nobody can give its work or its live check, and who
+// repairs it; "" when none or once a run has started. Nothing is stored, so a repair releases the task by itself.
+// Placement judges browser and postgresql-fixture per host.
+func taskCapabilityGap(q *Request, t db.Task) (string, error) {
+	names := slices.DeleteFunc(taskRequiredCapabilities(t), func(name string) bool {
+		return name == "browser" || name == contract.PostgreSQLFixtureTool
+	})
+	if len(names) == 0 || !openTask[string(t.State)] {
+		return "", nil
+	}
+	if started, err := q.db().DispTaskStarted(q.ctx(), &t.ID); err != nil || started {
+		return "", err
+	}
+	project, director := deref(t.ProjectID), deref(t.DirectedBy)
+	profile := jsonBytes(roleProfile(q, presetSettingsOf(projectSettingsOf(q, project)).Roles["worker"]))
+	person, err := resolvePersonLive(q, director)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		if tool, ok := strings.CutPrefix(name, hostToolCapability); ok {
+			hosts, err := q.db().HostObservations(q.ctx())
+			if err != nil {
+				return "", err
+			}
+			if !slices.ContainsFunc(hosts, func(h db.HostObservationsRow) bool {
+				var seen hostSeen
+				return lenientDecode(h.Payload, &seen) == nil && contract.HasCapability(seen.Capabilities, contract.ToolCapability(tool))
+			}) {
+				return "Missing capability " + name + ": no host has this tool. Problems duty installs it on a host or adds a host that has it.", nil
+			}
+			continue
+		}
+		if !contract.Operations[name].Read {
+			continue // a task from before the names were checked
+		}
+		if person != nil && mayAccessProjectID(person, project) {
+			if _, refusal := deliveryCheckOperations(profile, person, []string{name}); refusal == "" || slices.Contains(taskWorkerOperationNames(q, t.ID, person), name) {
+				continue
+			}
+		}
+		why := "The worker role of project " + project + " does not have it. Responsible: the task director " + director + "."
+		if slices.Contains(deliveryReads, name) && designImpactOf(t.CompletionRequirements) == "nonvisual" && !minorUITask(t) {
+			if _, why, err = deliveryCheckVerifier(q, t, &agentExecution{AgentConfig: profile}, []string{name}); err != nil {
+				return "", err
+			} else if why == "" {
+				continue
+			}
+		}
+		return "Missing capability " + name + ": " + why, nil
+	}
+	return "", nil
 }

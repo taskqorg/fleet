@@ -3508,6 +3508,11 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 			d.WaitReason = outcome.Reason
 		}
 	}
+	if gap, err := taskCapabilityGap(q, t); err != nil {
+		return none, err
+	} else if gap != "" {
+		d.WaitReason = &gap
+	}
 	if d.LiveCheckAttestations, err = taskLiveCheckAttestationFacts(q, t); err != nil {
 		return none, err
 	}
