@@ -2079,6 +2079,13 @@ func TestSQLRules(t *testing.T) {
 					`"paid":[{"basis":"per_use","name":"google-ai"}],"revision":3,"runs":3,"wallMsMedian":10000,"weekPctPerGood":2},{"good":0,"paid":[{"basis":"subscription","name":"Codex"}],"runs":0}]`; got != want {
 					t.Errorf("the cards: %s, want %s", got, want)
 				}
+				outcome, err := pipelineOutcome(q, "card-a", "succeeded", "mark:fast", &contract.PipelineCanonicalResult{Files: []contract.PipelineArtifactRef{{ArtifactId: "deleted"}}})
+				if err != nil {
+					return err
+				}
+				if got, want := string(jsonBytes(outcome)), `{"cost":{"billedUsd":0.5,"subscriptionUsd":0},"files":[],"reason":"it carries the mark fast"}`; got != want {
+					t.Errorf("the outcome of a run: %s, want %s", got, want)
+				}
 				shipped, _, err := headText(q, "catalogue", "catalogue")
 				if err != nil {
 					return err

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -221,6 +222,23 @@ type pipelineResult struct {
 	Native  json.RawMessage            `json:"native,omitempty"`
 	Sources []pipelineSource           `json:"sources"`
 	Error   json.RawMessage            `json:"error,omitempty"`
+}
+
+// readable: r with each output above 64 KiB (a picture or a clip as base64) replaced by the artifact that stores it.
+func (r *pipelineResult) readable(entries []contract.PipelinePlanEntry) *pipelineResult {
+	const inline = 64 << 10
+	out := *r
+	out.Outputs = map[string]json.RawMessage{}
+	for id, output := range r.Outputs {
+		if i := slices.IndexFunc(entries, func(e contract.PipelinePlanEntry) bool { return e.Id == id }); len(output) > inline && i >= 0 && entries[i].Output != nil {
+			output = jsonBytes(entries[i].Output)
+		}
+		out.Outputs[id] = output
+	}
+	if len(out.Native) > inline {
+		out.Native = nil
+	}
+	return &out
 }
 
 type pipelineSource struct {
@@ -1039,15 +1057,8 @@ func boundPipelineReply(run contract.PipelineRunReply) (contract.PipelineRunRepl
 	if len(wire) <= maxPipelineReplyBytes {
 		return run, len(wire), nil
 	}
-	summary := contract.PipelineRunReply{
-		Id: run.Id, State: run.State, Observation: run.Observation, PlanVersion: run.PlanVersion,
-		PlanSummary: run.PlanSummary, ProjectId: run.ProjectId, PipelineId: run.PipelineId,
-		RequestId: run.RequestId, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
-		DurationMs: run.DurationMs, SelectedMethod: run.SelectedMethod, SelectionSource: run.SelectionSource, Truncated: ptr(true),
-	}
-	if run.CanonicalResult != nil {
-		summary.ResultArtifact = &run.CanonicalResult.Artifact
-	}
+	summary := pipelineRunSummary(run)
+	summary.Truncated = ptr(true)
 	wire, err = json.Marshal(mcpserve.Result(nil, summary))
 	if err != nil {
 		return contract.PipelineRunReply{}, 0, err
@@ -1058,10 +1069,100 @@ func boundPipelineReply(run contract.PipelineRunReply) (contract.PipelineRunRepl
 	return summary, len(wire), nil
 }
 
+// pipelineRunSummary: run without its plan, definitions, example and result.
+func pipelineRunSummary(run contract.PipelineRunReply) contract.PipelineRunReply {
+	summary := contract.PipelineRunReply{
+		Id: run.Id, State: run.State, Observation: run.Observation, PlanVersion: run.PlanVersion,
+		PlanSummary: run.PlanSummary, ProjectId: run.ProjectId, PipelineId: run.PipelineId, TaskId: run.TaskId,
+		RequestId: run.RequestId, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+		DurationMs: run.DurationMs, SelectedMethod: run.SelectedMethod, SelectionSource: run.SelectionSource, Outcome: run.Outcome,
+	}
+	if run.CanonicalResult != nil {
+		summary.ResultArtifact = &run.CanonicalResult.Artifact
+	}
+	if wait := run.Rest["waitDetail"]; wait != nil {
+		summary.Rest = map[string]json.RawMessage{"waitDetail": wait}
+	}
+	return summary
+}
+
+// pipelineAnswer: run as pipeline_run answers it: its summary, outcome and result, of the outputs only the result step's.
+// The cost of a call is counted a second or two after its end, so an answer without any figure waits up to four.
+func pipelineAnswer(q *Request, run contract.PipelineRunReply) (contract.PipelineRunReply, error) {
+	for waited := 0; ; waited++ {
+		if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
+			run.Outcome, err = pipelineOutcome(q, run.Id, string(run.State), deref(run.SelectionSource), run.CanonicalResult)
+			return err
+		}); err != nil {
+			return contract.PipelineRunReply{}, err
+		}
+		if q.tx != nil || waited == 4 || run.Outcome.Cost != nil || !valueOr(run.Outcome.CostAtLeast) {
+			break
+		}
+		select {
+		case <-q.ctx().Done():
+			return contract.PipelineRunReply{}, q.ctx().Err()
+		case <-time.After(time.Second):
+		}
+	}
+	answer := pipelineRunSummary(run)
+	answer.CanonicalResult = run.CanonicalResult
+	var result pipelineResult
+	if !isNull(run.Result) {
+		if err := json.Unmarshal(run.Result, &result); err != nil {
+			return contract.PipelineRunReply{}, err
+		}
+		outputs := result.Outputs
+		result.Outputs, result.Native = map[string]json.RawMessage{}, nil // native repeats a search step's output
+		if c := run.CanonicalResult; c != nil && outputs[c.StepId] != nil {
+			result.Outputs[c.StepId] = outputs[c.StepId]
+		}
+		answer.Result = jsonBytes(result)
+	}
+	return answer, nil
+}
+
+// pipelineOutcome: why a run's method was chosen, what the ended run cost, and its result files that are still there.
+func pipelineOutcome(q *Request, id, state, source string, result *contract.PipelineCanonicalResult) (*contract.PipelineRunOutcome, error) {
+	out := &contract.PipelineRunOutcome{Reason: strPtr(methodReason(source)), Files: []contract.PipelineResultFile{}}
+	if !executionEnds(state) {
+		return out, nil
+	}
+	lineage, err := q.db().LabTrialsLineage(q.ctx(), []string{id})
+	if err != nil {
+		return nil, err
+	}
+	spent, err := summarizeResourceQuery(q, lineage.Scopes, lineage.ScopeKeys, lineage.LeafIds)
+	if err != nil {
+		return nil, err
+	}
+	cost, whole, _ := usdSpend(spent["trial\x00"+id].Cost)
+	if out.Cost = cost; !whole {
+		out.CostAtLeast = ptr(true)
+	}
+	if result == nil {
+		return out, nil
+	}
+	for _, ref := range result.Files {
+		x, err := artifactRow(withTx(q), q.app, ref.ArtifactId)
+		var he *HTTPError
+		if errors.As(err, &he) { // deleted since
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		out.Files = append(out.Files, contract.PipelineResultFile{ArtifactId: x.ID, Code: x.Code, Name: x.Name, MediaType: x.MediaType, Size: x.Size})
+	}
+	return out, nil
+}
+
 func init() {
 	op("pipeline_run", func(q *Request, r *contract.PipelineRunRequest) (contract.PipelineRunReply, error) {
 		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, string(valueOr(r.Mark)), r.Inputs, r.Notify, r.Wait == nil || *r.Wait))
 		if err != nil {
+			return contract.PipelineRunReply{}, err
+		}
+		if run, err = pipelineAnswer(q, run); err != nil {
 			return contract.PipelineRunReply{}, err
 		}
 		run, _, err = boundPipelineReply(run)

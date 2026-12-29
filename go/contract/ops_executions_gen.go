@@ -3317,6 +3317,7 @@ type PipelineGetReply struct {
 	Id                string                   `json:"id"`
 	Invocation        *string                  `json:"invocation,omitempty"`
 	Observation       *PipelineObservation     `json:"observation,omitempty"`
+	Outcome           *PipelineRunOutcome      `json:"outcome,omitempty"`
 	Overrides         json.RawMessage          `json:"overrides,omitempty"`
 	ParentExecutionId *string                  `json:"parentExecutionId,omitempty"`
 	Pipeline          *string                  `json:"pipeline,omitempty"`
@@ -3372,6 +3373,11 @@ func (v *PipelineGetReply) Validate() error {
 	}
 	if v.Observation != nil {
 		if err := Check(v.Observation, "observation"); err != nil {
+			return err
+		}
+	}
+	if v.Outcome != nil {
+		if err := Check(v.Outcome, "outcome"); err != nil {
 			return err
 		}
 	}
@@ -3690,6 +3696,19 @@ func (v *PipelineRerunRequest) Validate() error {
 	return nil
 }
 
+type PipelineResultFile struct {
+	ArtifactId string  `json:"artifactId"`
+	Code       *string `json:"code,omitempty"`
+	MediaType  string  `json:"mediaType"`
+	Name       string  `json:"name"`
+	Size       int64   `json:"size"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PipelineResultFile) Validate() error {
+	return nil
+}
+
 type PipelineResultMode string
 
 const (
@@ -3772,6 +3791,32 @@ func (v *PipelineRunNotify) Validate() error {
 	return nil
 }
 
+// PipelineRunOutcome: What a caller needs of a run besides its state, method and time.
+type PipelineRunOutcome struct {
+	Cost        *SpendMoney          `json:"cost,omitempty"`
+	CostAtLeast *bool                `json:"costAtLeast,omitempty"`
+	Files       []PipelineResultFile `json:"files"`
+	Reason      *string              `json:"reason,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PipelineRunOutcome) Validate() error {
+	if v.Cost != nil {
+		if err := Check(v.Cost, "cost"); err != nil {
+			return err
+		}
+	}
+	if v.Files == nil {
+		return Missing("files")
+	}
+	for i := range v.Files {
+		if err := Check(&v.Files[i], "files"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PipelineRunRef: A file Fleet reads for pipeline_run: connection is a ready files grant connection of the run's project (for example dam-files); path is the server's own path under a granted folder.
 type PipelineRunRef struct {
 	Connection string `json:"connection"`
@@ -3783,7 +3828,7 @@ func (v *PipelineRunRef) Validate() error {
 	return nil
 }
 
-// PipelineRunReply: One current-format pipeline run. When truncated is true, use pipeline_get with id to read the full plan.
+// PipelineRunReply: One current-format pipeline run. pipeline_run answers it without the plan and with the result step's output only; pipeline_get with id reads the rest. truncated: a run too large for one reply.
 type PipelineRunReply struct {
 	Authority         json.RawMessage          `json:"authority,omitempty"`
 	CanonicalResult   *PipelineCanonicalResult `json:"canonicalResult,omitempty"`
@@ -3798,6 +3843,7 @@ type PipelineRunReply struct {
 	Id                string                   `json:"id"`
 	Invocation        *string                  `json:"invocation,omitempty"`
 	Observation       *PipelineObservation     `json:"observation,omitempty"`
+	Outcome           *PipelineRunOutcome      `json:"outcome,omitempty"`
 	Overrides         json.RawMessage          `json:"overrides,omitempty"`
 	ParentExecutionId *string                  `json:"parentExecutionId,omitempty"`
 	Pipeline          *string                  `json:"pipeline,omitempty"`
@@ -3854,6 +3900,11 @@ func (v *PipelineRunReply) Validate() error {
 	}
 	if v.Observation != nil {
 		if err := Check(v.Observation, "observation"); err != nil {
+			return err
+		}
+	}
+	if v.Outcome != nil {
+		if err := Check(v.Outcome, "outcome"); err != nil {
 			return err
 		}
 	}

@@ -1171,6 +1171,9 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 		}
 		view.Entries = append(view.Entries, entry)
 	}
+	if run.Result != nil {
+		out["result"] = jsonBytes(run.Result.readable(view.Entries))
+	}
 	out["plan"], out["planSummary"] = jsonBytes(view), jsonBytes(planSummary(run.entries()))
 	return out, nil
 }

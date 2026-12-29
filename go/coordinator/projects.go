@@ -1290,7 +1290,12 @@ func init() {
 				return contract.PipelineGetReply{}, fail(403, "Pipeline belongs to another project")
 			}
 		}
-		return asT[contract.PipelineGetReply](run)
+		reply, err := asT[contract.PipelineGetReply](run)
+		if err != nil {
+			return contract.PipelineGetReply{}, err
+		}
+		reply.Outcome, err = pipelineOutcome(q, reply.Id, string(reply.State), deref(reply.SelectionSource), reply.CanonicalResult)
+		return reply, err
 	})
 	op("pipeline_history", pipelineHistory)
 	addProjectOps("project_detail", "project_resources", "project_resource_items", "project_list", "project_context", "catalogue",
