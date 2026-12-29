@@ -52,7 +52,7 @@ func browserThatDidNotStartSaysSo(t *testing.T) {
 	dir := browserFixture(t, "module.exports={chromium:{connectOverCDP:()=>new Promise(()=>{})}};", enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
 	chromium := filepath.Join(dir, "chromium")
 	noErr(t, os.WriteFile(chromium, []byte("#!/bin/sh\nfor a; do case $a in --user-data-dir=*) printf '9\\n/devtools/browser/00000000-0000-0000-0000-000000000000' > \"${a#*=}/DevToolsActivePort\";; esac; done\nexec sleep 30\n"), 0o700))
-	cfg, err := browserConfig(M{"projectId": "site"}, "", "")
+	cfg, err := browserConfig(M{"projectId": "site"}, "")
 	noErr(t, err)
 	cfg["executable"], cfg["timeoutMs"] = chromium, 1000
 	c := browserCommand(cfg, dir, false)
@@ -140,18 +140,18 @@ require('node:child_process').spawn=()=>{
 };
 module.exports={chromium:{}};
 `, enc(M{"": M{"previewOrigins": []string{browserTestPreview}}, "project": M{"previewOrigins": []string{browserTestPreview}}}))
-	cfg, err := browserConfig(M{"projectId": "project"}, "", "")
+	cfg, err := browserConfig(M{"projectId": "project"}, "")
 	noErr(t, err)
 	for name, payload := range map[string]M{
 		"another project": {"projectId": "other", "project": M{"id": "project"}},
 		"no identity":     {"project": M{"id": "project"}},
 		"empty identity":  {"projectId": "", "project": M{"id": "project"}},
 	} {
-		if _, err := browserConfig(payload, "", ""); err == nil {
+		if _, err := browserConfig(payload, ""); err == nil {
 			t.Errorf("%s got the browser of the project", name)
 		}
 	}
-	if _, err := browserConfig(M{"projectId": "other"}, contract.ProductionBrowserOrigin, ""); err == nil {
+	if _, err := browserConfig(M{"projectId": "other"}, contract.ProductionBrowserOrigin); err == nil {
 		t.Error("another project got the production of Fleet")
 	}
 	// The host reports the grant of the projects that ask for it, so the coordinator sends no run it must refuse.
@@ -781,7 +781,7 @@ page.evaluate = async (fn, arg) => {
   return null;
 };
 `, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
-	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin)
 	noErr(t, err)
 	cfg["captureDir"] = dir
 	cfg["captureMatrix"] = true
@@ -889,7 +889,7 @@ page.evaluate = async (fn, arg) => {
 
 func browserKeepsCredentials(t *testing.T) {
 	dir := browserFixture(t, browserSiteFixture+browserInteractionFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
-	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin)
 	noErr(t, err)
 	cfg["timeoutMs"] = 3000
 	browserReplies(t, cfg, dir, browserTestAccess(browserTestOrigin), []browserStep{
@@ -921,7 +921,7 @@ func browserTestAccess(origin string) M {
 func browserHidesPrivatePages(t *testing.T) {
 	const dam = "https://revilio.com"
 	dir := browserFixture(t, browserSiteFixture+browserPrivateFixture, enc(M{"dam": M{"previewOrigins": []string{browserTestPreview}}}))
-	cfg, err := browserConfig(M{"projectId": "dam"}, dam, "")
+	cfg, err := browserConfig(M{"projectId": "dam"}, dam)
 	noErr(t, err)
 	cfg["timeoutMs"], cfg["captureDir"] = 3000, dir
 	const loaded = `{"loaded":true}`
@@ -978,7 +978,7 @@ global.fetch = async (url, options) => {
 };
 `, enc(M{"fleet": M{"previewOrigins": []string{browserTestPreview}}}))
 	payload := M{"projectId": contract.ProductionBrowserProject}
-	cfg, err := browserConfig(payload, origin, contract.ProductionBrowserTarget)
+	cfg, err := browserConfig(payload, origin)
 	noErr(t, err)
 	if cfg["production"].(M)["capture"] != nil {
 		t.Fatal("target identity alone enabled Fleet production capture")

@@ -8485,6 +8485,18 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s')`
 	repairs := fmt.Sprintf(turns, author, first, written)
 	decided("archived author", "UPDATE session SET archived_at=now() WHERE id=$1", []any{author}, repairs, "1 write f")
+	// The new conversation keeps the site target of the old one, except an operator target in a read-only one.
+	sites := fmt.Sprintf(`SELECT concat_ws(' ',count(*),max(s.payload->>'access'),max(s.payload->>'siteTargetId')) FROM execution e JOIN session s ON s.id=e.session_id
+		WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s')`, first, written)
+	for _, c := range []struct{ access, scope, want string }{
+		{"read", "operator", "1 read"}, {"write", "operator", "1 write invented-site"}, {"read", "verify_read_only", "1 read invented-site"},
+	} {
+		decided(c.access+" conversation with "+c.scope+" site", `WITH archived AS (UPDATE session SET archived_at=now(),payload=payload||jsonb_build_object('access',$2::text,'branch',false,'siteTargetId','invented-site') WHERE id=$1)
+			UPDATE definition_revision r SET content=jsonb_set(r.content::jsonb,'{settings,agentSiteAccess}',$3::jsonb)::text FROM definition d
+			WHERE d.kind='project' AND d.id=$4 AND r.kind=d.kind AND r.id=d.id AND r.revision=d.head`,
+			[]any{author, c.access, string(jsonBytes(doc{"mode": "web", "targets": []doc{{"id": "invented-site", "origin": "https://site.example.invalid", "scope": c.scope,
+				"authKind": "none", "roles": []string{"worker"}, "probe": doc{"path": "/", "method": "GET", "expectedStatus": 200}}}})), project}, sites, c.want)
+	}
 	decided("archived author whose end is unproven", `WITH archived AS (UPDATE session SET archived_at=now() WHERE id=$1)
 		UPDATE execution SET observation='unconfirmed' WHERE id=$2`, []any{author, written}, repairs, "0")
 	decided("repair turn withdrawn before its start", "UPDATE execution SET state='cancelled',ended_at=now() WHERE task_id=$1 AND state='preparing'", []any{task}, repairs, "1 write t")
