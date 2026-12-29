@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -84,9 +85,14 @@ func gitReadAccess(project contract.ProjectContext, remote string) (string, erro
 	t := gitReadKept(key)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_ = t.refused.SetReadDeadline(time.Now().Add(time.Millisecond))
-	if n, _ := t.refused.Read(make([]byte, 64)); n > 0 {
-		t.value = ""
+	// One read that never waits, and without a deadline: one that passes before the read hides a refusal.
+	if pipe, err := t.refused.SyscallConn(); err == nil {
+		_ = pipe.Read(func(fd uintptr) bool {
+			if n, _ := syscall.Read(int(fd), make([]byte, 64)); n > 0 {
+				t.value = ""
+			}
+			return true
+		})
 	}
 	if t.value != "" && time.Until(t.ends) > 10*time.Minute {
 		return gitReadMark + key, nil
