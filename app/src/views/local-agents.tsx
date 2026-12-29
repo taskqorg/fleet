@@ -4,7 +4,7 @@
 // connections with their last success and failure, Refresh and Disconnect. Connect picks a machine and harnesses and
 // shows one command per harness (local_agent_connect); a new token's value is inside its command, shown once.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { AgeChip, Button, Choice, CopyButton, DataTable, DetailSection, ErrorBanner, KvRow, TableRow, focusOnMount, harnesses } from '../../../packages/ui/src/index.ts';
+import { glossary, AgeChip, Button, Choice, CopyButton, DataTable, DetailSection, ErrorBanner, KvRow, TableRow, focusOnMount, harnesses } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 
@@ -19,7 +19,7 @@ const HARNESS = (id: string) => harnesses[id]?.label ?? id;
 function sentence(a: Agent): string {
   switch (a.state) {
     case 'refresh': return `${a.missing.join(', ')} ${a.missing.length === 1 ? 'is' : 'are'} new for you: refresh, then run the command`;
-    case 'unused': return 'Connected; no call yet. Run the command on the machine, or open a new session';
+    case 'unused': return 'Connected; no call yet. Run the command on the machine, or start a new session in the agent app';
     case 'disconnected': return 'Disconnected: its token is revoked';
     default: {
       const failed = a.connections.filter(c => c.failAt && (!c.okAt || c.failAt > c.okAt)).length;
@@ -90,9 +90,9 @@ function localEvidenceCell(a: Agent): { text: string; tone: '' | 't-attention' |
 
 export function LocalAgentRefresh(props: { model: LocalAgentModel; onClose: () => void }) {
   return <Show when={props.model.busy() === 'drift' || props.model.refresh()}>
-    <DetailSection title="Refresh local agents">
+    <DetailSection title={`Refresh ${glossary.localAgent.plural.toLowerCase()}`}>
       <div class="stack access-detail" tabindex={-1} ref={focusOnMount}>
-        <Show when={props.model.busy() === 'drift'}><span role="status">Refreshing local agents…</span></Show>
+        <Show when={props.model.busy() === 'drift'}><span role="status">Refreshing {glossary.localAgent.plural.toLowerCase()}…</span></Show>
         <For each={props.model.refresh()?.errors}>{error => <ErrorBanner text={error} />}</For>
         <For each={props.model.refresh()?.commands}>{command =>
           <div class="stack"><strong>{HARNESS(command.harness)}</strong><Command c={command} /></div>
@@ -109,14 +109,14 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
   const { agents, busy, err, readErr, reload, commands, connect, disconnect } = props.model;
   const [open, setOpen] = createSignal('');
   const [connecting, setConnecting] = createSignal(false);
-  return <DetailSection title="Local agents" count={agents().length || undefined}
-    action={<Button label="Connect a local agent" icon="plus" kind="primary" onClick={() => setConnecting(v => !v)} />}>
+  return <DetailSection title={glossary.localAgent.plural} count={agents().length || undefined}
+    action={<Button label={`Connect a ${glossary.localAgent.label.toLowerCase()}`} icon="plus" kind="primary" onClick={() => setConnecting(v => !v)} />}>
     <div class="stack">
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={!agents().length ? readErr() : undefined}>{e => <ErrorBanner text={e()} onRetry={reload} />}</Show>
     <Show when={connecting()}><ConnectFlow busy={busy()} onConnect={(m, h) => connect(m, h)} commands={commands()} /></Show>
     <Show when={agents().length}>
-      <DataTable label="Local agent grants and installation" cls="access-host-table" head={<tr>
+      <DataTable label={`${glossary.localAgent.label} grants and installation`} cls="access-host-table" head={<tr>
         <th scope="col">Agent</th>
         <th scope="col">Granted</th>
         <th scope="col">Local evidence</th>
@@ -201,8 +201,8 @@ function ConnectFlow(props: { busy: string; commands: Connected[]; onConnect: (m
   return <div class="stack access-detail">
     <span class="muted">1. Machine: a Fleet host you work on</span>
     <Choice label="Machine" options={machines().map(id => ({ id, label: id }))} value={pick()} onChange={setMachine} />
-    <span class="muted">2. Harnesses</span>
-    <Choice label="Harnesses" options={HARNESSES.map(id => ({ id, label: HARNESS(id) }))} value={harnesses()} onChange={toggle} />
+    <span class="muted">2. {glossary.agentApp.plural}</span>
+    <Choice label={glossary.agentApp.plural} options={HARNESSES.map(id => ({ id, label: HARNESS(id) }))} value={harnesses()} onChange={toggle} />
     <div class="res-bar">
       <Button label="Get commands" busyLabel="Getting commands" busy={!!props.busy} icon="terminal" kind="primary"
         disabledReason={!pick() ? 'No host' : !harnesses().length ? 'Pick a harness' : props.busy ? 'Working' : undefined} onClick={() => void go()} />

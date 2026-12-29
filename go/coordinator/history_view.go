@@ -128,7 +128,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
 			var tool string
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
-				s.e.Title = "Outside agent · " + tool
+				s.e.Title = contract.Vocabulary.Glossary["externalAgent"].Label + " · " + tool
 				var d string
 				if json.Unmarshal(s.e.Detail["detail"], &d) == nil && d != "" && strings.HasPrefix(tool, "youtrack_") {
 					s.e.Title += " · " + d

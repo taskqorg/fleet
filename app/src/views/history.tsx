@@ -6,6 +6,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
+  glossary,
   AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, agentLabel, day, dayStart, harnesses, hostLabel, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
@@ -28,7 +29,7 @@ export const runVerb = (e: Entry, hostName: (id: string) => string) =>
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: 'conversation', call: 'outside call' };
+const KIND_WORDS: Record<Entry['kind'], string> = { run: glossary.run.label.toLowerCase(), task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: glossary.conversation.label.toLowerCase(), call: glossary.externalAgent.label };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {
@@ -48,7 +49,7 @@ const STATUS_WORDS: Record<string, string> = {
   400: 'wrong input', 401: 'no access', 403: 'no access', 404: 'not found', 409: 'conflict', 413: 'too large', 429: 'too many calls',
   500: 'internal error', 502: 'service failed', 503: 'service unavailable', 504: 'timed out',
 };
-/** What an outside agent's failed call asked for, by code, and why it failed. */
+/** What an external agent's failed call asked for, by code, and why it failed. */
 export function failedReason(e: Entry): string {
   const d = e.detail ?? {}, sql = SQL_WORDS[String(d.sqlState)];
   const why = FAILED_WORDS[String(d.errorCode ?? d.problem)] ?? STATUS_WORDS[String(d.status)];
@@ -67,10 +68,19 @@ export const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.ve
  *  (docs/contracts/signature.md, rule 11). */
 export const shownTaskCode = (title: string) => title.match(/^(?:C-[A-Z0-9]+-\d+ · )?(T-[A-Z0-9]+-\d+)(?= )/)?.[1];
 
+// Hub call titles can carry an alias from an older coordinator. Just now can omit the prefix in its rows.
+const externalCallTitle = `${glossary.externalAgent.label} · `;
+const callTitlePrefixes = [externalCallTitle, ...glossary.externalAgent.aliases.map(label => `${label} · `)];
+export function historyTitle(e: Entry, omitAgent = false): string {
+  if (e.kind !== 'call') return e.title;
+  const prefix = callTitlePrefixes.find(label => e.title.startsWith(label));
+  return prefix ? (omitAgent ? '' : externalCallTitle) + e.title.slice(prefix.length) : e.title;
+}
+
 /** The row's sentence: the subject's title and what happened to it. A changed setting or access, a host's release and
  *  Fleet's own delivery steps come with their words from history_view. */
 export function historyText(e: Entry, hostName: (id: string) => string = id => id): string {
-  const what = e.title || untitled(e);
+  const what = historyTitle(e) || untitled(e);
   if (e.kind === 'task' && e.detail?.field === 'live_check_attached') {
     const v = (e.detail.value ?? {}) as Record<string, unknown>;
     return `${what}: live check made outside Fleet ${String(v.outcome ?? '')}, ${v.counted ? 'counted as proof' : 'not counted'}: ${String(v.observed ?? '')}`;
@@ -174,7 +184,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
-      const sentence = p.groupedFinished ? e.title : historyText(e, hostName);
+      const sentence = p.groupedFinished ? historyTitle(e) : historyText(e, hostName);
       const verb = e.kind === 'task' && e.verb !== 'created' ? taskWord(e) : e.verb;
       const simple = e.title && (sentence === e.title + ' ' + verb || !p.groupedFinished && !!stopReason(e));
       const subject = simple ? e.title : sentence;
@@ -190,7 +200,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? historyTitle(e) : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
         facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(e.title)} />} />
     </>;
   }}</For>;
@@ -230,10 +240,10 @@ export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: s
 
 // The History page's filters, kept in the address so a scope is a link (Lab's History heading opens ?section=lab).
 export const HISTORY_KINDS = [
-  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'call', label: 'Outside calls' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
+  { id: 'all', label: 'All' }, { id: 'run', label: glossary.run.plural }, { id: 'call', label: glossary.externalAgent.plural }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
   { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
   { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
-  { id: 'conversation', label: 'Conversations' },
+  { id: 'conversation', label: glossary.conversation.plural },
 ] as const;
 export type KindTab = (typeof HISTORY_KINDS)[number]['id'];
 /** The kinds a list asks for: one of them, or all, with or without Problems. */
@@ -242,7 +252,7 @@ export const kindsAsked = (kind: KindTab, hideProblems: boolean): Pick<Req, 'kin
 /** The kind chips, and a switch that leaves Problems, which come by the hundred a day, out of All. */
 export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hideProblems: boolean; onHideProblems: (on: boolean) => void }) {
   return <>
-    <div class="presets" role="group" aria-label="Kinds">
+    <div class="presets" role="group" aria-label={glossary.kind.plural}>
       <For each={HISTORY_KINDS}>{k => <Button label={k.label} kind="quiet" pressed={p.kind === k.id} onClick={() => p.onKind(k.id)} />}</For>
     </div>
     <Show when={p.kind === 'all'}>
@@ -254,7 +264,7 @@ const PERIODS = [['', 'Any time'], ['1', 'Last hour'], ['24', 'Last 24 hours'], 
 const SECTIONS = [['', 'All sections'], ['work', 'Work'], ['lab', 'Lab'], ['system', 'System']] as const;
 const SCOPES = [
   { key: 'section', label: (v: string) => SECTIONS.find(([id]) => id === v)?.[1] ?? v },
-  { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `Conversation ${v}` },
+  { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `${glossary.conversation.label} ${v}` },
   { key: 'experimentId', label: (v: string) => `Experiment ${v}` }, { key: 'hostId', label: (v: string) => `Host ${v}` },
   { key: 'botId', label: (v: string) => `Bot ${v}` },
 ] as const;
@@ -321,12 +331,12 @@ export function History() {
         <div class="fbar-line">
           <KindChips kind={kind()} onKind={k => set('kind', k === 'all' ? null : k)}
             hideProblems={q().get('problems') === '0'} onHideProblems={on => set('problems', on ? '0' : null)} />
-          <PickMenu label="Section" icon="list-filter" value={q().get('section') ?? ''} options={SECTIONS} onChange={v => set('section', v || null)} />
+          <PickMenu label={glossary.section.label} icon="list-filter" value={q().get('section') ?? ''} options={SECTIONS} onChange={v => set('section', v || null)} />
           <PickMenu label="Who" icon="bot" value={q().get('actor') ?? ''} options={actorOptions()} onChange={v => set('actor', v || null)} />
-          <PickMenu label="Host" icon="panels-top-left" value={q().get('hostId') ?? ''} options={hostOptions()} onChange={v => set('hostId', v || null)} />
+          <PickMenu label={glossary.eventHost.label} icon="panels-top-left" value={q().get('hostId') ?? ''} options={hostOptions()} onChange={v => set('hostId', v || null)} />
           <PickMenu label="Period" icon="clock" value={q().get('hours') ?? ''} options={PERIODS} onChange={v => set('hours', v || null)} />
           <Button label="Failed" icon="octagon-x" pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
-          <Button label="Fold repeats" icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
+          <Button label={glossary.fold.label} icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
         </div>
       </div>
       <section class="panel">

@@ -540,7 +540,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 				delete(props, "executionId")
 				object["properties"] = jsonBytes(props)
 				schema = jsonBytes(object)
-				description += " Outside agents have no executionId selector."
+				description += " " + contract.Vocabulary.Glossary["externalAgent"].Plural + " have no executionId selector."
 			}
 			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: schema})
 		}
@@ -631,7 +631,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			},
 			mcpserve.Tool{
 				Name:        "history_view",
-				Description: "Read the history of a granted project, newest first, with the filters of the History page. Page older entries with before set to the reply's nextCursor. A task's pause is kind task with verb paused: its reason is detail.reason, and detail.held says whether it is a hold; the resume is the move with detail.from paused. Kind release is read under project fleet, by a person with full access.",
+				Description: "Read the history of a granted project, newest first, with the filters of the History page. Use event type call for External agents (Hub calls only). Page older entries with before set to the reply's nextCursor. A task's pause is kind task with verb paused: its reason is detail.reason, and detail.held says whether it is a hold; the resume is the move with detail.from paused. Event type release is read under project fleet, by a person with full access.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId"},
@@ -641,13 +641,13 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 						"sessionId":    {Type: "string", Description: "Optional conversation, by id or code"},
 						"experimentId": {Type: "string", Description: "Optional experiment, by id or code"},
 						"botId":        {Type: "string", Description: "Optional bot, by id or code"},
-						"hostId":       {Type: "string", Description: "Optional host"},
-						"kinds":        {Type: "array", Description: "Only these kinds", Items: &historyKinds},
-						"excludeKinds": {Type: "array", Description: "Leave these kinds out, for example problem", Items: &historyKinds},
+						"hostId":       {Type: "string", Description: "Optional event host"},
+						"kinds":        {Type: "array", Description: "Only these event types", Items: &historyKinds},
+						"excludeKinds": {Type: "array", Description: "Leave these event types out, for example problem", Items: &historyKinds},
 						"excludeVerbs": {Type: "array", Description: "Leave entries with these verbs out: started leaves runs under way out, wrote leaves messages out", Items: &hubSchemaProp{Type: "string"}},
 						"verbs":        {Type: "array", Description: "Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.", Items: &hubSchemaProp{Type: "string"}},
-						"actor":        {Type: "string", Description: "Only entries by this actor, as an entry's actorId gives it: a person's name (two people with one name give the entries of both), a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person."},
-						"outcome":      {Type: "string", Description: "Only this outcome", Enum: []string{"ok", "failed", "stopped", "waiting", "running", "info"}},
+						"actor":        {Type: "string", Description: "Only entries by this actor, as an entry's actorId gives it: a person's name (two people with one name give the entries of both), a bot id, an agent (claude, codex, antigravity) for a run without a bot, an MCP session of an external agent (agent-connection:...) or fleet. A Hub call is stored under its person."},
+						"outcome":      {Type: "string", Description: "Only this event result", Enum: []string{"ok", "failed", "stopped", "waiting", "running", "info"}},
 						"since":        {Type: "integer", Description: "Only entries at or after this time, in ms"},
 						"until":        {Type: "integer", Description: "Only entries before this time, in ms"},
 						"fold":         {Type: "boolean", Description: "Fold repeats into one entry with n; off, every event is its own entry"},

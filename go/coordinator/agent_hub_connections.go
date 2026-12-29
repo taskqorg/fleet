@@ -217,7 +217,7 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 	}
 	return []mcpserve.Tool{{
 		Name:        hubConnectionTools,
-		Description: "Read the API connections and file access a project offers to outside agents: each connection's rules, tools and their arguments, and until when it is valid. Read a tool here before its first connection_call.",
+		Description: "Read the API connections and file access a project offers to external agents: each connection's rules, tools and their arguments, and until when it is valid. Read a tool here before its first connection_call.",
 		InputSchema: jsonBytes(hubToolSchema{Type: "object", Required: []string{"projectId"}, Properties: map[string]hubSchemaProp{
 			"projectId":  hubProjectProp(ids),
 			"connection": {Type: "string", Description: "Optional connection name; without it all of the project's"},

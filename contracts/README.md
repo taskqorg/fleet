@@ -129,4 +129,4 @@ The [shared vocabulary](vocabulary.json) owns Fleet's product terms. Each `gloss
 
 Use the same concept in controls, suggestions, details, tool descriptions and documentation. Keep previous words and localized alternatives searchable through aliases. Keep account, app, represented party, conversation, transport session and run distinct. A signature records attribution as available at the time. Use existing stored codes and access controls when filtering.
 
-In History, External agents selects `kind=call`. This covers calls through the Hub. Resolve individual apps through the harness registry. Update the vocabulary and its source link when naming a new concept. Run `cd go && go generate ./contract` after changing the vocabulary.
+The operator app reads these labels through the UI registry. In History, External agents selects `kind=call`. This covers calls through the Hub. Resolve individual apps through the harness registry. Update the vocabulary and its source link when naming a new concept. Run `cd go && go generate ./contract` after changing the vocabulary.

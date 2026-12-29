@@ -77,7 +77,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		tools = append(tools, mcpserve.Tool{Name: "person_settings_get", Description: "Read the GitHub login in the owner's Fleet settings.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)},
 			mcpserve.Tool{Name: "person_settings_set", Description: "Set the GitHub login in the owner's Fleet settings; an empty text clears it. History names the owner by it.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"githubLogin":{"type":"string"}},"required":["githubLogin"],"additionalProperties":false}`)},
-			mcpserve.Tool{Name: hubPeopleOp, Description: "People of this Fleet: name, email, roles and own project grants, only for projects that are open to outside agents.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
+			mcpserve.Tool{Name: hubPeopleOp, Description: "People of this Fleet: name, email, roles and own project grants, only for projects that are open to external agents.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
 	}
 	if len(projects) == 0 {
 		return tools

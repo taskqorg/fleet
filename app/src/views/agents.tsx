@@ -6,6 +6,7 @@ import type { JSX } from '@solidjs/web';
 import { closeWork, useLocation, hasWorkOrigin } from '../router.ts';
 import { botReturnView } from '../bot-conversation-route.ts';
 import {
+  glossary,
   Ago, Avatar, Button, CatalogueTree, Choice, ContextMenu, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, HarnessMark,
   KvRow, ListDetail, ListFrame, LiveRow, OfflineMarker, ProblemRow, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
   actions, copyText, harnesses, matchSearch,
@@ -73,7 +74,10 @@ const agentSearchText = (a: DefinitionListItem): string =>
     a.name,
     a.agent?.purpose,
     a.agent?.category,
-    a.agent?.harness ? `harness:${a.agent.harness}` : '',
+    ...(a.agent?.harness ? [
+      `harness:${a.agent.harness}`, harnesses[a.agent.harness]?.label,
+      glossary.agentApp.label, glossary.agentApp.plural, ...glossary.agentApp.aliases,
+    ] : []),
     a.agent?.category ? `category:${a.agent.category}` : '',
     a.agent?.model,
     a.agent?.effort,

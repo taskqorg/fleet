@@ -3,6 +3,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
+  glossary,
   DefinitionEditor, EvidenceLayout, DiffRow, DraftBar, DetailSection, InheritedRows, ProblemRow, Disclosure, EntityCode, EntityPicker, KvRow, ProjectPick, RowCheck,
   StateBadge, Empty, SettingField, CodeEditor, CopyButton, DiffText, StepList, AgeChip, Choice, Button, DataTable, TextField,
   Totals, CostFigures, Num, Icon, duration, msMeasured, matchSearch, SearchField,
@@ -745,7 +746,7 @@ function EffectiveTab(props: { id: string; draft: boolean; version: string; proj
         )}</For>
       </DetailSection>
       <DetailSection title="Effective settings">
-        <KvRow icon="settings" label="Harness" meta={<span class="mono">{e().result.harness ?? SYSTEM_AGENT_DEFAULTS.harness}</span>} />
+        <KvRow icon="settings" label={glossary.agentApp.label} meta={<span class="mono">{e().result.harness ?? SYSTEM_AGENT_DEFAULTS.harness}</span>} />
         <KvRow icon="bot" label="Model" meta={<span class="mono">{e().result.model}{e().result.effort ? ` · ${e().result.effort}` : ''}</span>} />
       </DetailSection>
     </>}</Show>

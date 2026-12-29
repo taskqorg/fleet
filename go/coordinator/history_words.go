@@ -14,9 +14,9 @@ import (
 
 // historyThings: the word before the name of what a stored change is about.
 var historyThings = map[string]string{
-	"access-grant": "Access grant", "access-server": "Server", "account": "Account", "agent-connection": "Outside agent",
+	"access-grant": "Access grant", "access-server": "Server", "account": contract.Vocabulary.Glossary["account"].Label, "agent-connection": contract.Vocabulary.Glossary["externalAgent"].Label,
 	"apps-edge": "Apps gateway", "bot": "Bot", "budget": "Budget", "connection": "Connection", "connection-key": "Connection key",
-	"deleted-account": "Account", "deleted-connection": "Connection", "host": "Host", "people": "People", "person-group": "Group",
+	"deleted-account": contract.Vocabulary.Glossary["account"].Label, "deleted-connection": "Connection", "host": "Host", "people": "People", "person-group": "Group",
 	"project": "Project", "project-app": "Project app", "service-grant": "Service grant", "telegram-room": "Telegram room", "trigger": "Trigger",
 }
 
@@ -60,7 +60,7 @@ var historyWords = map[string]string{
 	"host state":                      "{value}",
 	"people cloudflare-access":        "sign-in access changed",
 	"people people":                   "changed",
-	"person agentConnectionsRevoked":  "outside agents revoked",
+	"person agentConnectionsRevoked":  strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Plural) + " revoked",
 	"person harnessPreferences":       "preference for {arg} {set}",
 	"person-group deleted":            "deleted",
 	"person-group member":             "member {arg} added|member {arg} removed",

@@ -2119,7 +2119,7 @@ const providersJSON = `
     "charge": "free", "idempotent": false,
     "coordinatorRequires": "http_request",
     "serviceActor": "coordinator",
-    "description": "One operation of the site's catalog for a person a site grant names (the outside agent hub's site_call); the gateway reads the catalog, sends the person and the call id, and records no bodies."
+    "description": "One operation of the site's catalog for a person a site grant names (Fleet Hub's site_call); the gateway reads the catalog, sends the person and the call id, and records no bodies."
    }
   }
  },

@@ -1,3 +1,4 @@
+import { glossary } from '../registry.ts';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Ops } from '../../../../contracts/generated/ops.ts';
@@ -339,8 +340,8 @@ export function AccessLedger(props: {
           <Show when={props.refresh?.count}>
             <div class="access-need">
               <div class="access-actions">
-                <span>Local agents ×{props.refresh!.count}</span>
-                <Button label="Refresh" name="Refresh local agents" icon="rotate-cw" kind="attention" returnKey="access-refresh"
+                <span>{glossary.localAgent.plural} ×{props.refresh!.count}</span>
+                <Button label="Refresh" name={`Refresh ${glossary.localAgent.plural.toLowerCase()}`} icon="rotate-cw" kind="attention" returnKey="access-refresh"
                   disabledReason={props.refresh!.busy ? 'Refreshing' : undefined} onClick={event => props.refresh!.run(event)} />
                 <Show when={props.refresh!.newest}>{at => <AgeChip t={at()} note="Most recent agent contact or enrollment" />}</Show>
               </div>
@@ -355,7 +356,7 @@ export function AccessLedger(props: {
     {props.beforeLedger}
     <Show when={ledgerItems().length} fallback={<Show when={!props.excludeSubscriptions || !items().length}><Empty text="Fleet has no accounts or keys yet." /></Show>}>
       <div class="access-ledger-frame">
-        <DataTable label="Accounts and keys" cls="access-ledger" head={<tr>
+        <DataTable label={`${glossary.account.plural} and keys`} cls="access-ledger" head={<tr>
           <th scope="col">Account or service</th><th scope="col">State</th>
           <th scope="col">Hosts · limits · use</th><th scope="col">Last check</th>
         </tr>}>
@@ -432,7 +433,7 @@ export function AccessLedger(props: {
                             <Button label={item().next!.label} returnKey={`action:${id}`} kind="quiet" onClick={event => props.action(item(), 'next', event)} />
                           </Show>
                           <Show when={id.startsWith('account:') || id.startsWith('connection:')}>
-                            <Button label={id.startsWith('account:') ? 'Account settings' : 'Connection settings'}
+                            <Button label={id.startsWith('account:') ? `${glossary.account.label} settings` : 'Connection settings'}
                               kind="quiet" returnKey={`settings:${id}`} onClick={event => props.action(item(), 'open', event)} />
                           </Show>
                           <Show when={id.startsWith('connection:')}>

@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
+  glossary,
   AgeChip, Button, Choice, DetailSection, Empty, ErrorBanner, KvRow, ShellActions, Skeleton, TabBar, TextField,
 } from '../../../packages/ui/src/index.ts';
 import type { HumanAccessRow, TelegramPeopleReply, TelegramPersonSetRequest, PeopleCloudflareMode, PeopleCloudflareState, PeopleUpdateReply, PeopleUpdateRequest } from '../../../contracts/generated/ops.ts';
@@ -227,7 +228,7 @@ function TelegramLink(props: { email: string; people?: TelegramPeopleReply; erro
   </DetailSection>;
 }
 
-/** Connected outside agents on the person card (agent_connections_list, agent_connection_disconnect, agent_connections_revoke_person). */
+/** Agent connections on the person card (agent_connections_list, agent_connection_disconnect, agent_connections_revoke_person). */
 function AgentConnections(props: { email: string }) {
   const alive = useAlive();
   const data = useOp('agent_connections_list', () => ({ email: props.email, includeRecentCalls: true }));
@@ -270,10 +271,10 @@ function AgentConnections(props: { email: string }) {
     }
   }
 
-  return <DetailSection title="Connected agents">
+  return <DetailSection title={glossary.connection.plural}>
     <Show when={data.error}>{message => <ErrorBanner text={message()} onRetry={data.reload} />}</Show>
     <Show when={data.data || data.error} fallback={<Skeleton rows={2} />}>
-      <Show when={connections().length > 0} fallback={<KvRow icon="bot" label="Outside agents" value="None connected" />}>
+      <Show when={connections().length > 0} fallback={<KvRow icon="bot" label={glossary.externalAgent.plural} value="None connected" />}>
         <For each={connections()}>{c => <KvRow icon="bot" label={c.label}
           meta={[c.clientClaim && `claimed: ${c.clientClaim}`, c.lastUsedAt ? 'used' : 'unused'].filter(Boolean).join(' · ')}
           value={<>
@@ -281,7 +282,7 @@ function AgentConnections(props: { email: string }) {
             <Button label="Disconnect" kind="quiet" busy={busy() === c.id} onClick={() => void disconnect(c.id)} />
           </>} />}</For>
         <div class="actions">
-          <Button kind="danger" label="Revoke all agents" busy={busy() === 'all'} onClick={() => void revokeAll()} />
+          <Button kind="danger" label={`Revoke all ${glossary.connection.plural.toLowerCase()}`} busy={busy() === 'all'} onClick={() => void revokeAll()} />
         </div>
       </Show>
       <Show when={calls().length > 0}>

@@ -9,7 +9,7 @@
 // user and a server's address and host key (the design's "Who reads connection details"); the rows show what arrived. Both lists reflow to two-line rows when narrow
 // (ReflowTable) and never scroll sideways.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import {
+import { glossary,
   AgeChip, Button, DetailSection, Disclosure, EntityCode, ErrorBanner, InlineForm, KvRow, ReflowRow, ReflowTable, Skeleton, StateBadge, TextField, copyText,
 } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
@@ -236,7 +236,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
       <div class="res-bar">
         <span>{g().state === 'asked'
           ? 'Withdraw the ask and its approval card? The project can ask again.'
-          : youtrack() ? `Revoke ${grantResource(g())}? Fleet removes access from outside agents.`
+          : youtrack() ? `Revoke ${grantResource(g())}? Fleet removes access from ${glossary.externalAgent.plural.toLowerCase()}.`
           : g().kind === 'site' ? `Revoke ${grantResource(g())}? Fleet stops opening this site at once; the project can ask again.`
           : `Revoke ${grantResource(g())}? Fleet removes the database user, OS user and keys on ${g().server} and on PDS18; the project can ask again.`}</span>
         <Button label={revokeLabel()} kind="danger" onClick={revoke} />

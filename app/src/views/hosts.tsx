@@ -10,7 +10,7 @@ import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, Choice, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
-  actions, billedText, copyText, duration, harnesses, hostLabel, matchSearch, money, sandboxWriteText, spendOf, spendText,
+  actions, billedText, copyText, duration, glossary, harnesses, hostLabel, matchSearch, money, sandboxWriteText, spendOf, spendText,
   type CatalogueTreeNode, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
   timeOf,
   useTick,
@@ -324,7 +324,11 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       // Problems (board drafts/anomaly-routing): every open problem with its owner bot; a root without children.
       { id: NAV_PROBLEMS_ID, label: 'Problems', icon: 'circle-alert', root: true, href: '/problems', searchText: 'problems anomalies errors owner bot hal' },
       // Access (approved 2026-11-25): every subscription and key with its state and next step; a root without children.
-      { id: NAV_ACCESS_ID, label: 'Access', icon: 'shield', root: true, href: '/access', searchText: 'access accounts keys subscriptions onboarding login' },
+      { id: NAV_ACCESS_ID, label: 'Access', icon: 'shield', root: true, href: '/access', searchText: [
+        'access keys subscriptions onboarding login', glossary.account.plural,
+        glossary.externalAgent.label, glossary.externalAgent.plural, ...glossary.externalAgent.aliases,
+        glossary.localAgent.label, glossary.localAgent.plural, ...glossary.localAgent.aliases,
+      ].join(' ') },
       { id: ROOT_HOSTS_ID, label: 'Hosts', icon: 'panels-top-left', defaultCollapsed: false, href: '/hosts', children: hostLeaves },
       { id: ROOT_ACCOUNTS_ID, label: 'Accounts & limits', icon: 'gauge', defaultCollapsed: false, href: '/hosts/limits', children: accountLeaves },
       { id: ROOT_KEYS_ID, label: 'Connections & keys', icon: 'shield', sub: holder ? `held by ${person(holder)}` : undefined, defaultCollapsed: true, href: '/keys', children: keyLeaves },
