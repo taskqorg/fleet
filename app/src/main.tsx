@@ -61,6 +61,7 @@ const Library = lazy(() => import('./views/agents.tsx'), { export: 'Library' });
 const Live = lazy(() => import('./views/live.tsx'), { export: 'Live' });
 const Time = lazy(() => import('./views/time.tsx'), { export: 'Time' });
 const History = lazy(() => import('./views/history.tsx'), { export: 'History' });
+const Schedule = lazy(() => import('./views/schedule.tsx'), { export: 'Schedule' });
 
 // Not reported: an operation's own failure (OpError) is in the coordinator's spans, and an access change aborts reads on
 // purpose. The release is the version this tab runs.
@@ -130,11 +131,12 @@ const viewerOnly = (roles: readonly string[] | undefined) => !!roles && roles.le
 const SCREENS = [
   { id: 'live', focus: false, view: () => <Live wall={isWall(useSearch()())} /> },
   { id: 'history', focus: false, view: () => <History /> },
+  { id: 'schedule', focus: false, view: () => <Schedule /> },
   { id: 'conversations', focus: false, view: () => <Conversations /> },
   { id: 'questions', focus: true, view: (p: { id?: string }) => <Questions id={p.id} /> },
   { id: 'lab', focus: true, view: (p: { id?: string }) => <LabWorkspace id={p.id} /> },
 ] as const satisfies readonly { id: string; focus: boolean; view: (p: { id?: string }) => JSX.Element }[];
-// The rail's seven sections (OR-46); each screen highlights the section that owns it (OR-57).
+// The rail's nine sections (OR-46); each screen highlights the section that owns it (OR-57).
 const NAV: NavItem[] = workspaces.filter(w => w.nav).map(w => ({ id: w.id, label: w.label, icon: w.icon }));
 const sectionOf = (screen: string): string => workspaces.find(w => w.id === screen)?.section ?? '';
 // The screens inside a section that Spotlight lists as pages (registry `nav: false`).

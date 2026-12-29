@@ -12,7 +12,7 @@ export const iconSvg = (name: IconName): string => (icons as Record<string, stri
 export * from './states.ts';
 import { states, type Tone, type Family, type StateOf, type StateDef } from './states.ts';
 
-/** Workspaces and their navigation anchors (OR-3): the one list of screens. `nav: true` marks the seven rail sections in
+/** Workspaces and their navigation anchors (OR-3): the one list of screens. `nav: true` marks the nine rail sections in
  * rail order (OR-46, docs/designs/fleet-ia-and-journeys.md §1); `root` is the screen a section opens. Every other entry is
  * a screen inside one `section` (its own page, a facet or a tree root), which stays highlighted while it is open (OR-57)
  * and which Spotlight lists as a page. The address bar shows target routes (app/src/routes.ts); inside the app a screen's
@@ -21,6 +21,7 @@ import { states, type Tone, type Family, type StateOf, type StateDef } from './s
 export const workspaces = [
   { id: 'live', label: 'Live', icon: 'activity', section: 'live', root: 'live', nav: true },
   { id: 'history', label: 'History', icon: 'history', section: 'history', root: 'history', nav: true },
+  { id: 'schedule', label: 'Schedule', icon: 'clock', section: 'schedule', nav: true },
   { id: 'conversations', label: glossary.conversation.plural, icon: 'messages-square', section: 'conversations', root: 'conversations', nav: true },
   { id: 'questions', label: 'Questions', icon: 'circle-question-mark', section: 'questions', nav: true },
   { id: 'projects', label: 'Projects', icon: 'folder-open', section: 'projects', root: 'projects', nav: true },
