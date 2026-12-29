@@ -43,7 +43,7 @@ WITH matched AS (
   JOIN session s ON s.id = e.session_id
   WHERE (@trigger_id::text = '' OR t.id = @trigger_id)
     AND (@project_id::text = '' OR t.project_id = @project_id)
-    AND t.last_fire_at >= @from_at::timestamptz - interval '1 day'
+    AND t.last_fire_at >= sqlc.arg(from_at)::timestamptz - interval '1 day'
     AND t.id = e.data->>'launchTriggerId'
 )
 SELECT trigger_id, execution_id, state, observation, started_at, ended_at, host_id, problem, session_code,
