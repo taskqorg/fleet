@@ -126,11 +126,13 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			props["fplanRound"] = json.RawMessage(`{"type":"boolean","const":true}`)
 			required = append(required, "fplanRound", "taskId")
 		}
-		schema["required"], schema["properties"] = jsonBytes(required), jsonBytes(props)
-		schema["additionalProperties"] = json.RawMessage("false")
 		description := op.Description
 		if name == "task_create" {
 			description += " Use task_release to start work."
+		}
+		if name == "task_update" { // confirms Stop on live runs, which no outside agent may stop (agentMayStop)
+			delete(props, "expectedPausedRuns")
+			description = strings.Replace(description, " To confirm Stop on a paused task, cancel with expectedPausedRuns from task_get.", "", 1)
 		}
 		if name == "access_grant_check" {
 			delete(props, "provision")
@@ -139,6 +141,8 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if name == "question_ask" {
 			description = "Record an agreement round on the fplan anchor (projectId, taskId, fplanRound: true, requestId and text)."
 		}
+		schema["required"], schema["properties"] = jsonBytes(required), jsonBytes(props)
+		schema["additionalProperties"] = json.RawMessage("false")
 		tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: jsonBytes(schema)})
 	}
 	return tools
