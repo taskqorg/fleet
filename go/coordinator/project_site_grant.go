@@ -375,15 +375,15 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 			targetID = old.Id
 		}
 	}
-	target, reason := selectRequestedSiteTarget(project.sessionSiteAccess(label, s.SiteTargetID, s.Role), project.Roles, label, s.Role, profile.ID, access, targetID)
+	target, reason := selectRequestedSiteTarget(project.sessionSiteAccess(label, s.SiteTargetID, s.Role), project.Roles, s.Role, profile.ID, access, targetID)
 	if target == nil {
 		return nil, s.Role, reason, false
 	}
-	if explicitSessionSiteTarget(project.Config, label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
+	if explicitSessionSiteTarget(label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
 		return nil, s.Role, "scope_not_eligible", false
 	}
 	policy := screenshotPolicy(label, project.Config)
-	mayCapture := policy.Capture == "managed-task" && policy.Target == target.Id && policy.Origin == target.Origin
+	mayCapture := policy.Capture && policy.Target == target.Id && policy.Origin == target.Origin
 	eligible := (mayCapture || fleetCaptureSite(label, *target)) && managedScreenshotRun(q, e, s, *target, dir, requester)
 	// The site-agents credential of this target is for the verification run only.
 	if fleetCaptureSite(label, *target) && !eligible {
@@ -493,7 +493,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return nil
 		}
 		configured := p.Config != nil && p.Config.Screenshots != nil
-		if configured && (capture || captureTarget(r.ProjectId, *target)) {
+		if capture {
 			supported, err := q.db().ObservationHasCapability(q.ctx(), db.ObservationHasCapabilityParams{
 				HostID: q.hostID(), Capability: string(contract.CapabilityProjectScreenshotPolicyV1)})
 			if err != nil || !supported {

@@ -24,6 +24,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	lifecycleSQL(t, e, `UPDATE host SET holder=$2 WHERE host_id=$1`, host, testOwnerEmail)
 	settings := doc{"id": project, "name": "Fleet browser fixture", "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker"},
 		"execution": doc{"tools": []string{"browser"}}, "environments": []doc{{"hostId": host, "checkoutPath": "/invented/checkout"}}}
+	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
+	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
 	content := doc{"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}
 	var created struct{ Revision int }
 	e.opInto(t, "project_create", doc{"id": project, "requestId": "fleet-browser-capture", "content": content}, e.ownerHeaders(), &created)
@@ -89,8 +91,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		t.Fatal("a host without the capture-capable adapter received a verification grant")
 	}
 	capability := string(contract.CapabilityFleetProductionCaptureV1)
-	lifecycleSQL(t, e, `INSERT INTO host_observation(id,payload) VALUES ($1,jsonb_build_object('capabilities',jsonb_build_array($2::text)))
-		ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, host, capability)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,payload) VALUES ($1,jsonb_build_object('capabilities',jsonb_build_array($2::text,$3::text)))
+		ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, host, capability, string(contract.CapabilityProjectScreenshotPolicyV1))
 	grant := ask(run, "web", nil)
 	if !isTrue(grant.Capture) || grant.Production == nil || grant.Generation == nil ||
 		grant.Production.Origin != contract.ProductionBrowserOrigin ||
@@ -165,12 +167,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 			"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &created)
 	}
 	// The setting rules the captures of the built-in site, and everything else stays as without a declaration.
-	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', payload->'capabilities'||jsonb_build_array($2::text)) WHERE id=$1`,
-		host, string(contract.CapabilityProjectScreenshotPolicyV1))
-	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "full-access"}
-	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
 	for _, on := range []bool{false, true} {
-		if policy.Capture = on; on {
+		if policy.Capture, policy.Storage = on, "off"; on {
 			policy.Storage = "task"
 		}
 		saveSettings("fleet-browser-builtin-policy-" + strconv.FormatBool(on))
@@ -185,9 +183,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if _, run := start("builtin-policy-implicit", "", task.ID); isTrue(ask(run, "", nil).Managed) {
 		t.Fatal("the screenshot setting took the built-in browser from a run that names no target")
 	}
-	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', (payload->'capabilities') - $2::text) WHERE id=$1`,
-		host, string(contract.CapabilityProjectScreenshotPolicyV1))
 
+	config.Screenshots = policy // a target declared as web replaces the built-in one and takes over its policy
 	config.DefaultTargetId = ptr(declared.Id)
 	config.Targets[0].ExplicitSessionOnly = new(true)
 	config.Targets = append(config.Targets, contract.AgentSiteTarget{
@@ -230,8 +227,8 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	if otherStatus != 200 || otherGrant.Production == nil || otherGrant.Generation == nil || isTrue(otherGrant.Capture) {
 		t.Fatal("the unrelated target did not receive its ordinary access")
 	}
-	config.Screenshots = &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
-	saveSettings("fleet-browser-managed-screenshot-policy")
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', (payload->'capabilities') - $2::text) WHERE id=$1`,
+		host, string(contract.CapabilityProjectScreenshotPolicyV1))
 	oldStatus, oldRun := start("configured-policy-old-host", "web", task.ID)
 	if reply := ask(oldRun, "web", nil); oldStatus != 200 || reply.Production != nil || isTrue(reply.Capture) {
 		t.Fatal("an older host enforced the settings without advertising the policy capability")

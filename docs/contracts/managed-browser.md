@@ -228,11 +228,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Setup reads current evidence without starting jobs. An explicit non-web project has no site-access attention.
   Setup findings are advisory. Tasks that require live verification still prove the requested scenario.
   See [Agent Site Access](../designs/fleet-project-access.md#agent-site-access).
-- Screenshot access is off by default for HTTPS. An explicit owner opt-in sets `capture: true` on the
-  prepared site grant for its exact project and origin. Decision 1B of 2026-12-16 (T-FLT-1110) opts
-  in project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
-  The owner's opt-in of 2026-12-27 (T-FLT-1586) also covers exactly project `fleet`, target
-  `web` and origin `https://fleet.ufobe.com` as `site-agents`.
+- Screenshot access is off by default for HTTPS. Only the project setting `agentSiteAccess.screenshots` opens it, for
+  one target of that project. No project has an opt-in in the code.
   A Fleet administrator acting in person can change `agentSiteAccess.screenshots` with
   `project_update`. Set `targetId` to a declared target, or in project `fleet` to the built-in `web`, `capture` to true or false,
   `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
@@ -240,15 +237,15 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   target supplies the exact origin. Changing the capture setting invalidates bindings for that
   target. Storage and reading use the current policy. Enabling capture does not approve a site credential or transfer an existing approval
   to another target. An active site grant is still required. Hosts using the changed capture
-  rules advertise `project-screenshot-policy-v1`. Projects without the setting keep the existing
-  opt-ins in [site-screenshots.json](../../go/contract/site-screenshots.json).
+  rules advertise `project-screenshot-policy-v1`. Without the setting
+  a project captures and stores nothing, and only a person with full access reads a capture stored earlier.
   The active page must be on the opted-in origin throughout capture. Earlier HTTPS activity does
-  not affect that opt-in. `https://cyprus.bz` has no opt-in.
+  not affect that opt-in.
   Stored screenshots from the opted-in origin are marked as possibly containing personal data
   and are confined to the source project. Configured storage checks the execution's frozen
   capture binding against the target and origin. For retained originals, including older
   records without target metadata, read policy follows the artifact's stored source project.
-  Fleet's protected originals retain the existing full-access requirement.
+  Originals of project `fleet` need full access whatever the setting says: `site-agents` sees every project.
   Loopback preview and matrix capture retain their existing rules.
 - Fleet production capture uses a task-linked, branchless, read-only `session_start` on project
   `fleet` with explicit `siteTargetId: "web"`, a mapped role eligible for project-browser, and a
@@ -320,23 +317,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   binding; the browser refuses with `authority-changed`. A run with a site target that ends without a result while
   its binding is not granted fails as `blocked: site access unavailable (<reason>)` with the binding's refusal code,
   not as nothing delivered. The next run resolves its binding afresh.
-- Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
-  `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
-  `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never
-  selects it, for any session access, even as the default or sole eligible target. Capture is
-  enabled only for the selected target `dev-next` at that origin; production `https://cyprus.bz` and every
-  other target ID at that origin stay non-capturable.
 - A refused explicit `siteTargetId` answers 409 with the first failing cause and its explanation, checked in
   this order: `target_not_declared` (no declared target has that ID, including a project with zero targets),
   `role_not_bound_to_target` (the target does not list the session role, or the role is not mapped to the
-  session profile), `scope_not_eligible` (read-only access and neither `verify_read_only` scope nor the
-  exception above). Checkout and caller-access checks (400/403,
+  session profile), `scope_not_eligible` (read-only access without
+  `verify_read_only` scope). Checkout and caller-access checks (400/403,
   [start a conversation](../designs/fleet-conversations.md#start-a-conversation)) keep their place ahead of the
   target check; only the generic profile error comes after it. A refusal with an omitted `siteTargetId` keeps
   its existing codes.
-- Placement of a capture session: a session that names `siteTargetId: "dev-next"` in project `cs` is placed only on
-  a host that advertises the `browser` tool. Other site-access sessions keep the advisory exemption. A host whose
-  browser cannot start (for example `owner-mac`) is skipped with `coding tool unavailable: browser on <host>`.
 - Placement by profile (T-FLT-1124): a session that names any `siteTargetId` is placed only on a host and profile that
   can give it the browser. A profile outside `execution.profiles` (or a project without `browser` in
   `execution.tools`) never receives the tool, so that placement is skipped with
