@@ -3552,18 +3552,22 @@ func TestSQLRules(t *testing.T) {
 		for _, c := range []struct {
 			name, work, cause string
 			tested            time.Duration
-			ends              int64
+			ends              bool
 		}{
-			{"no test since the watch began", "", "host-checkout", -time.Hour, 0},
-			{"the awaited test failed", "", "host-checkout", time.Hour, 1},
-			{"the same failure while the repair is open", repair, "host-checkout", time.Hour, 0},
-			{"another cause while the repair is open", repair, "host-remote", -time.Hour, 1},
+			{"no test since the watch began", "", "host-checkout", -time.Hour, false},
+			{"the awaited test failed", "", "host-checkout", time.Hour, true},
+			{"the same failure while the repair is open", repair, "host-checkout", time.Hour, false},
+			{"the same failure while the repair is paused", repair, "host-checkout", time.Hour, false},
+			{"another cause while the repair is open", repair, "host-remote", -time.Hour, true},
 		} {
 			lifecycleSQL(t, e, "UPDATE problem SET phase='watching',phase_at=now(),wake_reason=NULL,work=$1 WHERE id='route-watch'", c.work)
+			if strings.HasSuffix(c.name, "paused") {
+				lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='waiting',wait_reason=NULL WHERE id=$1", paused.task)
+			}
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				for _, want := range []int64{c.ends, 0} {
-					if n, err := q.db().RouteWatchEnd(q.ctx(), db.RouteWatchEndParams{Cause: "problem:route:invented", Causes: []string{c.cause}, TestedAt: tstz(time.Now().Add(c.tested))}); err != nil || n != want {
-						t.Errorf("%s: %d watches ended, want %d: %v", c.name, n, want, err)
+				for _, want := range []bool{c.ends, false} {
+					if ended, err := routeWatchEnds(q, "problem:route:invented", []string{c.cause}, ptr(time.Now().Add(c.tested))); err != nil || ended != want {
+						t.Errorf("%s: the watch ended %v, want %v: %v", c.name, ended, want, err)
 					}
 				}
 				return nil
@@ -3571,6 +3575,7 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(c.name, err)
 			}
 		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',state_before_pause=NULL,wait_reason='awaiting recovery' WHERE id=$1", paused.task)
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id='route-watch' AND $1<>''", repair)
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", handed.run)
 		woken := func(name string, want bool) {
