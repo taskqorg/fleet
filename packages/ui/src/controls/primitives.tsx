@@ -1,3 +1,4 @@
+import { MarkedStatus, StatusMarker } from './status-line.tsx';
 // Primitive controls, badges, numbers, age clocks, harness marks, status states, copy, and search input.
 import { createEffect, createMemo, createSignal, For, onSettled, Repeat, Show, untrack, type Accessor } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -327,8 +328,7 @@ export function Empty(p: { text: string; action?: JSX.Element }) {
 export function ErrorBanner(p: { text: string; onRetry?: () => void }) {
   return (
     <div class="err-banner" data-ui="status-states" role="alert">
-      <Icon name="circle-alert" />
-      <span>{p.text}</span>
+      <MarkedStatus icon="triangle-alert">{p.text}</MarkedStatus>
       <span class="grow" />
       <Show when={p.onRetry} keyed>{retry => <Button label="Retry" icon={actions.retry} onClick={retry} />}</Show>
     </div>
@@ -661,7 +661,7 @@ export function ProblemRow(p: {
 }) {
   return (
     <div data-ui="problem-row" class={['problem', p.severity]} role="group" aria-label={`${p.severity === 'failure' ? 'Failure' : 'Warning'}: ${p.title}${(p.count ?? 1) > 1 ? `, ${p.count} times` : ''}`}>
-      <Icon name={p.severity === 'failure' ? 'octagon-x' : 'triangle-alert'} />
+      <StatusMarker icon={p.severity === 'failure' ? 'triangle-alert' : 'circle-alert'} />
       <b data-tip={p.code}>{p.title}<Show when={(p.count ?? 1) > 1}> <span class="pr-n">×{p.count}</span></Show></b>
       <Show when={p.onDetails} keyed>{d => <Button label="Details" kind="quiet" onClick={d} />}</Show>
       <span class="facts" data-important="">{p.facts}</span>
@@ -708,7 +708,7 @@ export function DetailSection(p: { title: string; count?: number; href?: string;
 export function KvRow(p: { icon?: IconName; lead?: JSX.Element; label: string; meta?: JSX.Element; value?: JSX.Element }) {
   return (
     <div class="kv-row">
-      {p.lead ?? (p.icon ? <Icon name={p.icon} /> : null)}
+      {p.lead ?? (!p.icon ? null : p.icon === 'triangle-alert' || p.icon === 'circle-alert' ? <StatusMarker icon={p.icon} /> : <Icon name={p.icon} />)}
       <b>{p.label}</b>
       <Show when={p.meta} keyed>{m => <span class="muted">{m}</span>}</Show>
       <span class="grow" />

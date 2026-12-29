@@ -3,9 +3,10 @@ import { LiveChevron } from './live-chevron.tsx';
 // (controls/live-row.md). Work rows carry the shared work facts (controls/work-facts.md) on the right.
 import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { actions, type Tone, type Stage, type Life } from '../registry.ts';
+import { actions, stages, type Tone, type Stage, type Life } from '../registry.ts';
 import { AgeChip, Ago, Icon, StageChip } from './primitives.tsx';
 import { Sparkline } from './figure-tile.tsx';
+import { StatusMarker } from './status-line.tsx';
 import { StateDot } from './state-dot.tsx';
 import { Disclosure } from './tables.tsx';
 
@@ -69,14 +70,14 @@ export function LiveRow(p: LiveRowProps) {
     );
     if (r.kind === 'task' || r.kind === 'event' && r.layout === 'work') return (
       <>
-        <Show when={r.rail} fallback={<StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />}>{r.rail}</Show>
+        <Show when={r.rail} fallback={<StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare row />}>{r.rail}</Show>
         <span class="lr-main"><Show when={r.code}><span class="lr-identity"><span class="mono lr-code">{r.code}</span>{repeats()}</span>{" "}</Show><span class="lr-text">{r.title}</span><Show when={!r.code}>{repeats()}</Show></span>
         {r.facts}
         <Show when={r.related}><span class="sr-only">Related to inspected Delivery evidence</span></Show>
         <Show when={r.workStatus}>{status => <span class="lr-work-status" data-attention={r.kind === 'event' && r.state === 'waiting' ? '' : undefined}>{status()}</span>}</Show>
       </>
     );
-    if (r.kind === 'delivery') return <><Show when={r.expanded !== undefined}><LiveChevron /></Show><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><Show when={!r.stageInFacts}><StageChip stage={r.stage} /></Show>{r.facts}</>;
+    if (r.kind === 'delivery') return <><Show when={r.expanded !== undefined}><LiveChevron /></Show><Show when={r.trouble} fallback={<i class="dot" aria-hidden="true" />}><StatusMarker icon="triangle-alert" label={r.stageInFacts ? undefined : stages[r.stage]?.label ?? String(r.stage)} /></Show><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><Show when={!r.stageInFacts && !r.trouble}><StageChip stage={r.stage} /></Show>{r.facts}</>;
     if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><Show when={r.fact}><span class="lr-fact">{r.fact}</span></Show></>;
     if (r.kind === 'runner') return <>
       <i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span>
@@ -84,7 +85,7 @@ export function LiveRow(p: LiveRowProps) {
         {activity => <span class="lr-activity" data-tip={activity()}><Icon name={activity() === 'Busy' ? 'activity' : 'circle-check'} label={activity()} /></span>}
       </Show>
     </>;
-    return <><StateDot state={r.trouble ? 'failed' : r.state} bare /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
+    return <><StateDot state={r.trouble ? 'failed' : r.state} bare row /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
   return (
     <li class={['lrow', `t-${tone()}`, p.cls ?? ''].filter(Boolean)} data-kind={p.kind} data-group={p.group} data-tone={p.toneAttr} data-cause-sep={p.causeSep ? '' : undefined} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">

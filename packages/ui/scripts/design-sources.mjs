@@ -26,6 +26,10 @@ function sources(root, dir) {
   });
 }
 
+// A status line draws its icon through StatusMarker or MarkedStatus, so it stays one marker on the first line
+// (docs/design-system/controls/status-states.md#status-line).
+const bareStatusIcon = /(?:class="(?:err-banner|list-error|ec-err|problem-line[^"]*)"|data-ui="problem-row")[^\n]*\n\s*<Icon\b/;
+
 export function problemsInSource(path, source, scene, icons) {
   const failures = [];
   const report = message => failures.push(`${path}: ${message}`);
@@ -100,11 +104,15 @@ export function designSourceProblems(root) {
         ...sources(root, 'app/src').map(path => [app, path, undefined]),
         ...scenes.flatMap(scene => sources(root, scene.dir).map(path => [book, path, scene])),
       ];
-      return checks.flatMap(([program, path, scene]) => {
+      // The status-line rule reads app and shared UI text; the control rules above stay with app and scene sources.
+      const statusLines = ['app/src', 'packages/ui/src'].flatMap(dir => sources(root, dir))
+        .filter(path => bareStatusIcon.test(readFileSync(join(root, path), 'utf8')))
+        .map(path => `${path}: bare <Icon> in a status line; use StatusMarker or MarkedStatus`);
+      return statusLines.concat(checks.flatMap(([program, path, scene]) => {
         const file = program.getSourceFile(join(root, path));
         if (!file) throw new Error(`${path}: missing from the TypeScript program`);
         return problemsInSource(path, file, scene, icons);
-      });
+      }));
     } finally { snap.dispose(); }
   } finally { api.close(); }
 }

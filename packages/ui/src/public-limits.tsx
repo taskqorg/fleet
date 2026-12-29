@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
-import { Choice, Disclosure, Icon, Sparkline, StatusPill, money, utcClock, utcDayLabel } from './index.ts';
+import { Choice, Disclosure, Icon, Sparkline, StatusMarker, StatusPill, money, utcClock, utcDayLabel } from './index.ts';
 import type { PublicLimitsSnapshot, Reading, Subscription } from './public-limits-data.ts';
 
 const names: Record<Subscription['provider'], string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
@@ -85,7 +85,7 @@ export function PublicLimits(p: { snapshot?: PublicLimitsSnapshot; stale?: boole
       <header class="limits-title">
         <div><h1>Subscription limits</h1><p>Quota used and reset times by subscription.</p></div>
         <div class="limits-freshness" role="status">
-          <Icon name={p.stale || p.failed ? 'triangle-alert' : 'clock'} />
+          <StatusMarker icon={p.stale || p.failed ? 'triangle-alert' : 'clock'} />
           <div><strong>{snapshotLabel()}</strong>
             <Show when={p.snapshot?.generatedMs}>{ms => <time datetime={new Date(ms()).toISOString()}>{timestamp(ms())}</time>}</Show>
           </div>

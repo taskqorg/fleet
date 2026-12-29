@@ -738,3 +738,33 @@
 @media (max-width: 760px), (pointer: coarse) {
   [data-ui="measured-readiness"] .btn { min-block-size: var(--size-hit-phone); }
 }
+
+@layer components {
+  .status-line {
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--status-line-gap, var(--space-2));
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .status-marker {
+    flex: none;
+    display: grid;
+    place-items: center;
+    align-self: start;
+    inline-size: var(--status-marker-size, var(--size-icon-sm));
+    block-size: 1lh;
+  }
+  .status-marker > .icon {
+    display: block;
+    inline-size: var(--status-marker-size, var(--size-icon-sm));
+    block-size: var(--status-marker-size, var(--size-icon-sm));
+  }
+  .problem > .status-marker { --status-marker-size: var(--size-icon); }
+  /* A problem title may wrap: marker and title start on one line; a button on that row keeps its centre. */
+  .problem > :is(.status-marker, b) { align-self: start; }
+  .problem:has(> .btn) > :is(.status-marker, b) { margin-block-start: max(0px, calc((var(--size-control) - 1lh) / 2)); }
+  .kv-row:has(> .status-marker) { align-items: start; align-content: center; }
+  .live .lrow[data-kind=delivery] > .lr-in > .status-marker { align-self: start; font-size: inherit; line-height: inherit; }
+}

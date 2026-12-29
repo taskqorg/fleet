@@ -10,6 +10,7 @@ import { APP_URL_REF, HASH_REF, PR_REF, UUID_REF } from '../markdown.ts';
 import type { EntityCardReply } from '../../../../contracts/generated/ops.ts';
 import tokens from '../../tokens.json';
 import { Icon, Button, StateBadge, HarnessMark, Ago, CopyButton, popoverAttr, type PopoverElement } from './primitives.tsx';
+import { MarkedStatus } from './status-line.tsx';
 
 /* ---------- Tooltip (OR-20, modern-web-guidance: hint popover + visualViewport edge clamping) ---------- */
 
@@ -720,8 +721,7 @@ function CardBody(p: {
           >
             {err => (
               <div class="ec-err" role="alert">
-                <Icon name="circle-alert" />
-                <span>{err}</span>
+                <MarkedStatus icon="triangle-alert">{err}</MarkedStatus>
                 <Show when={read.retry} keyed>{retry => <Button label="Retry" icon={actions.retry} iconOnly kind="quiet" onClick={retry} />}</Show>
               </div>
             )}

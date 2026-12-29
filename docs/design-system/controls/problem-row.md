@@ -4,7 +4,7 @@
 
 **Purpose.** Shows a signal that needs attention with its cause, evidence and available actions, without losing the work context.
 
-**Anatomy.** Row with a 3 px `attention-fg` left bar (or `danger-fg` for failures) on `attention-soft`: title ("Low space on windows store"), facts line ("18 GB free, warning at 25 GB"), affected work link ("4 tasks waiting"), action buttons (default buttons; the one recommended action may be primary), "Details" link to the cause and evidence.
+**Anatomy.** One [status marker](status-states.md#status-line) before the title: `triangle-alert` for a failure, `circle-alert` for a warning. Row with a 3 px `attention-fg` left bar (or `danger-fg` for failures) on `attention-soft`: title ("Low space on windows store"), facts line ("18 GB free, warning at 25 GB"), affected work link ("4 tasks waiting"), action buttons (default buttons; the one recommended action may be primary), "Details" link to the cause and evidence.
 
 **States.** Open, acting (button busy), resolved (fades to neutral and shows "Resolved 10:50" until the list refreshes), acknowledged (moved to a lower group, still visible), uncertain ("Action sent, outcome not confirmed").
 
