@@ -7110,7 +7110,7 @@ func TestSQLRules(t *testing.T) {
 						}
 					}
 					// Without a passed check, a look is the latest run. The check and the wake after a closed Problem go to the builder,
-					// whichever of the two sessions of a second check that did not answer sorts first.
+					// also from the second check's own conversation, whichever of the two conversations sorts first.
 					for _, wake := range []bool{false, true} {
 						undo := errors.New("undo")
 						if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -7120,7 +7120,7 @@ func TestSQLRules(t *testing.T) {
 									return err
 								}
 							}
-							if err := exec(q, "UPDATE execution SET data='{}' WHERE id=$1", seen); err != nil {
+							if err := exec(q, "UPDATE execution SET data='{}' WHERE id IN ($1,$2)", gap, seen); err != nil {
 								return err
 							}
 							if err := exec(q, looked("succeeded"), task, again); err != nil {
