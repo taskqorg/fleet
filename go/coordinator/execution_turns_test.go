@@ -3532,6 +3532,21 @@ func TestSQLRules(t *testing.T) {
 		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
 			t.Errorf("hand up after the repair: %v", err)
 		}
+		// The run woken because nobody took the hand-up may close it with a proof, until a person takes it.
+		untaken := add("direct", "problem:invented:untaken", "")
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',held_by='bot:paused-bot',held_at=now(),held_need='Invented' WHERE id=$1", untaken.problem)
+		end := doc{"id": untaken.problem, "close": "nothing-to-do", "note": "The fault is gone"}
+		refusedBot("no wake for this hand-up", "problem_update", end, 409, "handed up")
+		lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('wakeProblems',jsonb_build_object($2::text,'untaken')) WHERE id=$1`, handed.run, untaken.problem)
+		refusedBot("no proof", "problem_update", end, 400, "with proof")
+		end["proof"] = doc{"version": "invented", "check": "Invented", "evidence": "Invented"}
+		lifecycleSQL(t, e, "UPDATE problem SET held_by='person' WHERE id=$1", untaken.problem)
+		refusedBot("a person took it", "problem_update", end, 409, "holds this Problem")
+		lifecycleSQL(t, e, "UPDATE problem SET held_by='bot:paused-bot' WHERE id=$1", untaken.problem)
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(end), nil); err != nil {
+			t.Errorf("the bot closes a hand-up that nobody took: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET data=data-'wakeProblems' WHERE id=$1", handed.run)
 		// The watch of a route Problem ends once: at another cause, or at a failed test while nothing open is linked.
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data) VALUES ('route-watch','problem:route:invented','route-health','Invented','{"routeCause":"host-checkout"}')`)
 		for _, c := range []struct {

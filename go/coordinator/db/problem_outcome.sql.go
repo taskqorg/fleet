@@ -599,3 +599,20 @@ func (q *Queries) RunQuestionsSettle(ctx context.Context, arg RunQuestionsSettle
 	_, err := q.db.Exec(ctx, runQuestionsSettle, arg.Bot, arg.ExecutionID)
 	return err
 }
+
+const runWokenUntaken = `-- name: RunWokenUntaken :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE id = $1::text AND data->'wakeProblems'->>$2::text = 'untaken')::bool
+`
+
+type RunWokenUntakenParams struct {
+	ExecutionID string
+	ProblemID   string
+}
+
+// The run was woken for this hand-up of its bot because nobody took it.
+func (q *Queries) RunWokenUntaken(ctx context.Context, arg RunWokenUntakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, runWokenUntaken, arg.ExecutionID, arg.ProblemID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
