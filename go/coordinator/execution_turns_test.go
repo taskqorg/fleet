@@ -5914,11 +5914,11 @@ func TestSQLRules(t *testing.T) {
 					setting := func(key, value string) string {
 						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
-					passedBy := func(by string) string { // reported work and a check that failed, then passed, both attached
+					passedBy := func(by, later string) string { // reported work and a check that failed, then passed, then passed again, all attached
 						return `WITH reported AS (UPDATE execution SET state='succeeded',data='{"report":{"outcome":"succeeded","summary":"Ready."}}' WHERE task_id=$1)
 							INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
-							SELECT o||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute','` + by + `','` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
-							FROM task, (VALUES ('failed',9),('affirmative',5)) c(o,m) WHERE id=$1`
+							SELECT o||m||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute',by,'` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
+							FROM task, (VALUES ('failed',9,'` + by + `'),('affirmative',5,'` + by + `'),('affirmative',2,'` + later + `')) c(o,m,by) WHERE id=$1`
 					}
 					for _, r := range []struct {
 						name, agent, departure, unsaid, prepare, conditions, passed string
@@ -5941,9 +5941,10 @@ func TestSQLRules(t *testing.T) {
 							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
 							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
 							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
-						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email), want: 403},
-						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:" + publisher), want: 403},
-						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email), want: ok},
+						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: 403},
+						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:"+publisher, "execution:"+publisher), want: 403},
+						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: ok},
+						{name: "the same, then a pass of the accepting login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, testOwnerEmail), want: ok},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						const byPerson = "a project that wants a person"
