@@ -111,7 +111,7 @@
   .pick-menu .grow { flex: 1; }
   .ctx-menu { position: fixed; top: 0; left: 0; right: auto; z-index: 30; }
   .menu.rail-menu.item { position: fixed; inset: auto; margin: var(--space-1) 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block; }
-  .rail-menu.up { position: fixed; top: auto; right: auto; }
+  .rail-menu.up { position: fixed; top: auto; right: auto; z-index: 20; }
 
   /* Version panel (fixed above rail footer) */
   .ver-panel {
