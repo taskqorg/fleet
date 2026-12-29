@@ -775,11 +775,18 @@ func sessionGet(q *Request, sid string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
-	s["messages"] = jsonBytes(messages)
 	executions, err := executionsRawBySession(q, sid)
 	if err != nil {
 		return nil, err
 	}
+	runs := map[string]rawObject{}
+	for _, e := range executions {
+		runs[rawText(e["id"])] = e
+	}
+	if err := signSenders(q, messages, func(m rawObject) rawObject { return runs[rawText(m["executionId"])] }); err != nil {
+		return nil, err
+	}
+	s["messages"] = jsonBytes(messages)
 	if scopeOf(q.person) != nil {
 		for _, e := range executions {
 			if detail := rawText(e["waitDetail"]); detail != "" {

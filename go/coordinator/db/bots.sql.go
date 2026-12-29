@@ -564,7 +564,10 @@ func (q *Queries) BotLastSessionDispatch(ctx context.Context, arg BotLastSession
 
 const botList = `-- name: BotList :many
 SELECT b.id, b.code, b.project_id, b.revision,
-       cv.id AS conversation_id,
+       coalesce((
+  SELECT cs.id FROM session cs WHERE cs.bot_id = b.id AND cs.subject IS NULL AND cs.start_request IS NULL AND cs.tombstoned_at IS NULL
+  ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1
+), '')::text AS conversation_id,
        b.paused, s.name, s.purpose,
        coalesce(ar.runs->0->>'executionId', '')::text AS active_run_id, ar.runs AS active_runs, coalesce(lr.state::text, '')::text AS last_run_state, coalesce(lr.started_at, lr.updated_at, 'epoch'::timestamptz)::timestamptz AS last_run_at,
        av.id AS avatar_artifact_id, av.media_type AS avatar_media_type, b.avatar_still_artifact_id, b.avatar_glow,
@@ -575,10 +578,6 @@ SELECT b.id, b.code, b.project_id, b.revision,
 FROM bot b
 JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 LEFT JOIN artifact av ON av.id = b.avatar_artifact_id AND av.state = 'stored'
-LEFT JOIN session cv ON cv.id = (
-  SELECT cs.id FROM session cs WHERE cs.bot_id = b.id AND cs.subject IS NULL AND cs.start_request IS NULL AND cs.tombstoned_at IS NULL
-  ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1
-)
 LEFT JOIN LATERAL (
   SELECT coalesce(jsonb_agg(jsonb_build_object(
     'executionId', r.id, 'sessionId', r.session_id, 'subject', r.subject,
@@ -588,7 +587,7 @@ LEFT JOIN LATERAL (
     SELECT e.id, e.session_id, e.state, e.started_at, e.seq,
            (SELECT rs.subject FROM session rs WHERE rs.id = e.session_id) AS subject
     FROM execution e
-    WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+    WHERE coalesce(e.bot_id, '') = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND e.state IN ('preparing', 'running', 'waiting')
       AND e.bot_id = (SELECT rs.bot_id FROM session rs WHERE rs.id = e.session_id AND rs.tombstoned_at IS NULL)
     ORDER BY e.seq DESC LIMIT 20
@@ -617,7 +616,7 @@ type BotListRow struct {
 	Code                  *string
 	ProjectID             string
 	Revision              int32
-	ConversationID        *string
+	ConversationID        string
 	Paused                bool
 	Name                  string
 	Purpose               string
@@ -639,7 +638,8 @@ type BotListRow struct {
 // planner hash every run of every bot through the row policies (prod db_explain 2026-11-26, bot_run then). LATERAL
 // columns read as not null to sqlc, so the missing ones come as ” and the epoch. The run's session is asked by a
 // scalar subquery, not a join (as in BotRunsList): joined, the planner read every run of the bot and sorted them to take
-// one (P-4921).
+// one (P-4921). Row security hides the condition of execution_active_seq from the estimate, so the planner preferred to
+// walk every run of the bot by execution_bot_seq: coalesce keeps the active runs off that index.
 func (q *Queries) BotList(ctx context.Context, arg BotListParams) ([]BotListRow, error) {
 	rows, err := q.db.Query(ctx, botList, arg.ProjectID, arg.ProjectIds, arg.ExcludeProjectIds)
 	if err != nil {

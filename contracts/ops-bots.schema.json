@@ -34,7 +34,7 @@
       "description": "List bot settings and runtime status visible in granted projects, optionally for one project.",
       "changes": [
         "bot",
-        "execution",
+        "execution.bot",
         "setting-change",
         "question"
       ]

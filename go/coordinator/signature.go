@@ -252,6 +252,36 @@ func senderOf(sentBy, traceActor string) string {
 	return sentBy
 }
 
+// signSenders names the sender of each message record for agents as the conversation page does, so that no agent takes a
+// text of Fleet or of a run for a person's word. rightsOf keeps the stored person, whose rights the message has. by gives
+// the record that knows who wrote it: the run that the message started, or the waiting message itself.
+func signSenders[M ~map[string]json.RawMessage](q *Request, messages []M, by func(M) M) error {
+	senders := make([]contract.HistoryEntry, len(messages))
+	for i, m := range messages {
+		record := by(m)
+		writer := rawText(record["traceActor"])
+		var from starter
+		if json.Unmarshal(record["startedBy"], &from) == nil && len(from) > 0 && from[0] == "fleet:"+string(fleetTask) {
+			writer = "fleet" // as trace_actor in queries/threads.sql
+		}
+		sender := senderOf(rawText(m["sentBy"]), firstString(rawText(record["actingSession"]), writer))
+		senders[i].Actor = &sender
+		senders[i].At, _ = jsonNumber(record["createdAt"])
+	}
+	if err := resolveHistoryActors(q, senders); err != nil {
+		return err
+	}
+	for i, m := range messages {
+		if stored := rawText(m["sentBy"]); stored != "" {
+			m["sentBy"] = jsonBytes(senders[i].Actor)
+			if strings.Contains(stored, "@") {
+				m["rightsOf"] = jsonBytes(stored)
+			}
+		}
+	}
+	return nil
+}
+
 // answererOf: the signature of who answered the question whose row names by; "" for nobody.
 func answererOf(q *Request, question, by string) (string, error) {
 	names, err := outsideActs(q, nil, []string{"question:" + question}, &by)

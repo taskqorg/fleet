@@ -221,7 +221,7 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 		return scriptPlacementWait(hostID + " observation is stale and its concurrency limit is unknown")
 	}
 	if slots > 0 {
-		runningRows, err := q.db().DispRunningByHost(q.ctx())
+		runningRows, err := runningByHost(q)
 		if err != nil {
 			return err
 		}
@@ -1288,6 +1288,9 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	}
 	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {
 		s.Access, s.Branch, s.Role = "read", new(false), "reviewer"
+	}
+	if overrides.Access == "read" {
+		s.Access, s.Branch = "read", new(false)
 	}
 	if choice != "" {
 		s.Account, s.ReviewChoice, s.ReviewPending = "", choice, true

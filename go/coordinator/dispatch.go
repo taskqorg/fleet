@@ -637,12 +637,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 				k.sandboxWait = map[string]string{}
 			}
 			k.sandboxWait[r.ID] = sandboxProbeWait(r.ID, o.AntigravitySandboxProbe)
-			detail := ""
-			if o.AntigravitySandboxProbe != nil {
-				detail = strings.TrimPrefix(deref(o.AntigravitySandboxProbe.Detail), contract.AntigravityLegacySandboxPrefix)
-			}
-			quotaStop := detail == contract.AntigravityQuotaStop || detail == "provider rejected the turn because quota was reached"
-			if !quotaStop {
+			if !sandboxQuotaStop(o.AntigravitySandboxProbe) {
 				if o.AntigravitySandboxProbe.Unknown() {
 					if k.sandboxProbeUnknown == nil {
 						k.sandboxProbeUnknown = map[string]bool{}
@@ -961,6 +956,26 @@ func jsonTextOf(v any) []byte {
 		return b
 	}
 	return jsonBytes(v)
+}
+
+// sandboxQuotaStop: the probe has no result because the login's quota is used up.
+func sandboxQuotaStop(p *contract.AntigravitySandboxProbe) bool {
+	if p == nil {
+		return false
+	}
+	detail := strings.TrimPrefix(deref(p.Detail), contract.AntigravityLegacySandboxPrefix)
+	return detail == contract.AntigravityQuotaStop || detail == "provider rejected the turn because quota was reached"
+}
+
+// writesUnproven: since when (ms) the write probe of harness's own sandbox has had no result on the host, so that
+// placement starts only its read-only runs there. 0 when writing runs start, when the probe failed and in a quota stop.
+func (o hostSeen) writesUnproven(harness string) int64 {
+	p := o.AntigravitySandboxProbe
+	if harness != "antigravity" || contract.HasCapability(o.Capabilities, string(contract.CapabilityAntigravitySandboxWriteV1)) ||
+		!o.AntigravitySandboxProbeCurrent || !p.Measuring() && !p.Unknown() || sandboxQuotaStop(p) {
+		return 0
+	}
+	return p.SinceMs()
 }
 
 func antigravityNeedsSandboxWrite(agentConfig json.RawMessage) bool {
@@ -3369,8 +3384,12 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
+func runningByHost(q *Request) ([]db.DispRunningByHostRow, error) {
+	return walkingIndex(q, func() ([]db.DispRunningByHostRow, error) { return q.db().DispRunningByHost(q.ctx()) })
+}
+
 func (k *dispatchContext) loadRunning(q *Request) error {
-	rows, err := q.db().DispRunningByHost(q.ctx())
+	rows, err := runningByHost(q)
 	if err != nil {
 		return err
 	}
