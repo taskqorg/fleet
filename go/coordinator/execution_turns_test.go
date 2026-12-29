@@ -9050,7 +9050,25 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			// Every move and every host job is signed: Fleet's own also where it borrows a person's rights, the owner's by him.
-			lifecycleSQL(t, e, `INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')`, project)
+			for id, begin := range map[string]func(*Request) error{"signed-lab": pinsAsOwner, "signed-lab-own": func(q *Request) error { q.person = person; return nil }} {
+				write(func(q *Request) error {
+					return errors.Join(begin(q), experimentInsert(q, db.LabExperimentInsertParams{ID: id, ProjectID: project, Kind: "single", PipelineID: "invented", Repeats: 1,
+						Examples: []byte("[]"), Variants: []byte("[]"), Evaluators: []byte("[]"), Budgets: []byte("[]"), RequestedBy: ptr(testOwnerEmail)}))
+				})
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,experiment_id,harness,directed_by,started_at,ended_at) SELECT $2::text||'-'||k,k::execution_kind,'succeeded',$1,$2,
+					CASE k WHEN 'agent_run' THEN 'antigravity' END,$3,now(),now() FROM unnest(ARRAY['pipeline_run','pipeline_step','agent_run']) k`, project, id, testOwnerEmail)
+				write(func(q *Request) error {
+					// The name is all that differs: both have the rights of the person who is recorded as the requester.
+					if p, err := labRequester(q, id); err != nil || p.Email != testOwnerEmail {
+						t.Errorf("the trials of %s have the rights of %v: %v", id, p, err)
+					}
+					s, err := signedAs(q, "execution:"+id+"-agent_run", 0)
+					if want := map[string]string{"signed-lab": "Ag Session for Fleet", "signed-lab-own": "Ag Session" + whom}[id]; err != nil || s.Text != want {
+						t.Errorf("the agent of a trial of %s reads %v, want %q: %v", id, s, want, err)
+					}
+					return nil
+				})
+			}
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state) SELECT 'signed-ask-'||n,'operator_decision',$1,'Invented','fleet','open' FROM generate_series(1,2) n`, project)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) SELECT 'signed-job-'||n,'host_job','succeeded',$1,$2,now(),now(),
 				jsonb_build_object('startedBy',jsonb_build_array(CASE n WHEN 1 THEN 'fleet:host-job' ELSE 'execution:signed-1' END)) FROM generate_series(1,2) n`, project, testOwnerEmail)
@@ -9071,7 +9089,7 @@ func TestSQLRules(t *testing.T) {
 				q.person = person
 				return experimentsStop(q, []string{"signed-lab"}, "invented")
 			})
-			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
+			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab%' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -9079,12 +9097,15 @@ func TestSQLRules(t *testing.T) {
 			if _, err := pgx.ForEachRow(rows, []any{&act, &name}, func() error { signedBy[act] = deref(name); return nil }); err != nil {
 				t.Fatal(err)
 			}
-			for act, want := range map[string]string{"experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
+			for act, want := range map[string]string{"experiment:signed-lab created": "fleet", "execution:signed-lab-pipeline_run finished": "fleet", "execution:signed-lab-pipeline_step finished": "fleet",
+				"experiment:signed-lab-own created": testOwnerEmail, "execution:signed-lab-own-pipeline_run finished": testOwnerEmail, "execution:signed-lab-own-pipeline_step finished": testOwnerEmail, "experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
 				"question:signed-ask-2 withdrawn": "fleet", "execution:signed-job-1 finished": "fleet:host-job", "execution:signed-job-2 finished": "execution:signed-1"} {
 				if signedBy[act] != want {
 					t.Errorf("%s is signed %q, want %q", act, signedBy[act], want)
 				}
 			}
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'signed-lab-%'")
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE subject LIKE 'execution:signed-lab-%'")
 			// What a call did is told by the table that declares its tool, never by its name.
 			for tool, want := range map[string]string{"thread_entries": "read", "my_access": "read", "connection_tools": "read", "run_jobs": "read", "web_search": "read", "bugsink_issues": "read", "youtrack_issue_get": "read",
 				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", "get_updates": "change", "sql_query": "read", "server_logs": "read", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {

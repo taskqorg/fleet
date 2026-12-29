@@ -12,7 +12,7 @@ Three parts in one order: **agent · work · for whom**.
 |---|---|---|
 | Agent | The product that acts | Its icon in Fleet's interface. In text its code, `balanceToken` in `contracts/vocabulary.json`: `Cl`, `Cx`, `Ag`. A new product gets its code there |
 | Work | What this actor is | An outside session: the first six letters of its title, else the name of its host. A run: its task code. A bot: its name |
-| For whom | Who it works for | The person's short name. For a run that a bot or Fleet started: the bot's name or `Fleet` |
+| For whom | Who it works for | The person's short name. For a run that a bot or Fleet started: the bot's name or `Fleet`, also where Fleet's run has a person's rights, as a Lab trial that Fleet itself starts |
 
 | Actor | Interface (`[ ]` is the icon) | Text |
 |---|---|---|

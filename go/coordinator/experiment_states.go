@@ -23,6 +23,11 @@ var experimentTransitions = map[string][]string{
 	"stopped": nil,
 }
 
+// experimentInsert: the one insert of an experiment, signed by who asks for it: Fleet where it borrows a person's rights.
+func experimentInsert(q *Request, row db.LabExperimentInsertParams) error {
+	return signedMove(q, func() error { return q.db().LabExperimentInsert(q.ctx(), row) })
+}
+
 // experimentEvent: one move. From, when set, names the states it applies to: from any other state the experiment stays
 // as it is, or, with Strict, the move fails (409). StopReason, when set, replaces the recorded reason.
 type experimentEvent struct {

@@ -773,6 +773,33 @@ func (q *Queries) LabExperimentsByIDs(ctx context.Context, ids []string) ([]Expe
 	return items, nil
 }
 
+const labFleetRuns = `-- name: LabFleetRuns :many
+SELECT e.id FROM execution e WHERE e.id = ANY($1::text[])
+  AND (SELECT a.actor FROM activity a WHERE a.experiment_id = e.experiment_id AND a.kind = 'lab' AND a.verb = 'created' ORDER BY a.seq LIMIT 1) = 'fleet'
+`
+
+// The runs, of those given, of an experiment that Fleet itself created: they work for Fleet, and directed_by is only whose
+// rights they have (executionSignature).
+func (q *Queries) LabFleetRuns(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, labFleetRuns, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const labLeaderboardTrials = `-- name: LabLeaderboardTrials :many
 SELECT
  e.id,
