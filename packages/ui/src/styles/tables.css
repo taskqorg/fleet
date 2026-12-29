@@ -252,6 +252,8 @@
   .access-ledger .access-group { background: var(--surface-raised); color: var(--fg-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
   .access-host-table .access-group { text-align: start; background: var(--surface-raised); color: var(--fg); font-weight: var(--font-weight-medium); }
   .access-host-table td, .access-host-table th { white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
+  /* A column is at least as wide as the longest word of its heading. */
+  .access-host-table thead th { overflow-wrap: normal; }
   .access-host-table td:last-child { text-align: start; }
   .access-host-table .access-host-subtitle { display: block; font-size: var(--font-size-xs); font-weight: normal; }
   .access-host-table .btn { text-wrap: wrap; white-space: normal; height: auto; min-block-size: var(--size-control); }
