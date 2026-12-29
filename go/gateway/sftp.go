@@ -356,9 +356,9 @@ func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request
 		return fail(404, accessFileError(err), err.Error())
 	}
 	defer f.closeHandle(h)
-	// The size of the opened file: a log rotated since the first look is another file under the same path.
-	if a, err = f.stat(fxpFstat, string(h)); err != nil || a.size < 0 {
-		return fail(404, "file-refused", fmt.Sprintf("%s has no readable size (%v)", p, err))
+	// The opened file counts: a log rotated since the first look is another file under the same path.
+	if a, err = f.stat(fxpFstat, string(h)); err != nil || a.size < 0 || a.perms&0o170000 != 0o100000 {
+		return fail(404, "file-refused", fmt.Sprintf("%s is not a file with a readable size (%v)", p, err))
 	}
 	name, size := path.Base(p), a.size
 	meta := downloadHeaderMeta{}
@@ -371,7 +371,11 @@ func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request
 		limit = filesReplyBytes
 	}
 	if size > limit {
-		return fail(413, "reply-too-large", fmt.Sprintf("the file has %d bytes, more than the connection's limit of %d; nothing was read. Ask for its end with tailBytes (at most %d)", a.size, limit, filesTailMax))
+		reason := fmt.Sprintf("the file has %d bytes, more than the connection's limit of %d; nothing was read", a.size, limit)
+		refused := fail(413, "reply-too-large", reason)
+		// The hint stands apart: a pipeline input shows the reason and cannot ask for a part.
+		refused.body, _ = json.Marshal(map[string]string{"error": refused.err, "reason": reason, "hint": fmt.Sprintf("read its end with tailBytes (at most %d)", filesTailMax)})
+		return refused
 	}
 	mediaType, _, _ := strings.Cut(mime.TypeByExtension(path.Ext(name)), ";")
 	if mediaType == "" {
