@@ -445,6 +445,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		t.Errorf("at creation the task says %q, want %q", said, lacksProbe)
 	}
 	// An outside session starts it: its message names the session, and what rights read keeps the person.
+	lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('invented',$1,'Invented agent','starts-client','fixture','')`, testOwnerEmail)
 	owner := e.app.peopleSnapshot().person(testOwnerEmail)
 	outside := &Request{app: e.app, r: httptest.NewRequest("POST", "/mcp", nil), person: owner, hubFleet: &hubFleetCall{auth: &hubAuthContext{person: owner, connID: "invented"}, sessionID: "ms_starts.signature"}}
 	started, err := e.app.runOp(outside, "session_start", jsonBytes(doc{"hostId": host, "projectId": project, "profileId": "codex-researcher", "taskId": probed,
