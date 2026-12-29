@@ -76,6 +76,8 @@ function flowState(bar: FlowBar, t: number) {
   return bar.parts.find(part => part[0] <= t && t < part[1]);
 }
 
+const CHECKS_ROW = 132; // px: the Checks row of the upper chart, bars up to 100 px (approved sketch)
+
 function buildFlowModel(
   flows: readonly LiveDeliveryPrFlow[],
   openPrs: readonly OpenPrFlowInput[],
@@ -226,12 +228,18 @@ function buildFlowModel(
   }
   const bottom = Math.ceil(132 + step * laneCount);
   const h = bottom + (foldOld ? 44 : 28);
+  // Checks per hour stand above Starts when the reply has them; an hour without an entry is unknown and stays empty.
+  const checkAt = new Map((data.checks ?? []).map(c => [c.index, c]));
+  const checkTotal = (data.checks ?? []).reduce((n, c) => n + c.failed + c.passed, 0);
+  const checkFailed = (data.checks ?? []).reduce((n, c) => n + c.failed, 0);
+  const top = checkAt.size ? CHECKS_ROW : 0;
   const startsSeries = bins.map((_, i) => starts[i] ?? null);
   const maxStarts = Math.max(1, ...startsSeries.filter((v): v is number => v != null));
 
   return {
     x, start, end, bars, batches, big, gap, gapMid, bins, tip, at, missing,
     done, med, inst, maxBin, old, foldOld, bottom, h, starts: startsSeries, maxStarts,
+    top, checkAt, checkFailed, checkShare: checkTotal ? Math.round(100 * checkFailed / checkTotal) : undefined,
   };
 }
 
@@ -246,7 +254,7 @@ function paintFlowCanvas(
   const w = canvas.clientWidth || 420;
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(m.h * dpr);
+  canvas.height = Math.round((m.h + m.top) * dpr);
   const c = canvas.getContext('2d');
   if (!c) return;
   c.scale(dpr, dpr);
@@ -271,7 +279,6 @@ function paintFlowCanvas(
   const oldOpen = tok('--line', muted);
   const amberWash = tok('--attention-bg', amber);
   const fontSans = getComputedStyle(canvas).fontFamily || 'system-ui';
-  probe.remove();
 
   const left = w < 390 ? 71 : 82;
   const right = w - 6;
@@ -289,7 +296,28 @@ function paintFlowCanvas(
     c.fillText(s, tx, ty);
   };
 
-  c.clearRect(0, 0, w, m.h);
+  c.clearRect(0, 0, w, m.h + m.top);
+  if (m.top) {
+    const danger = tok('--danger-fg', fg);
+    const base = m.top - 4;
+    const hours = [...m.checkAt.values()];
+    const scale = 100 / Math.max(1, ...hours.map(k => k.failed + k.passed));
+    const worst = hours.reduce((a, k) => k.failed > a.failed ? k : a, { index: -1, failed: 0, passed: 0 });
+    txt('Checks', 1, 40, muted);
+    txt('Failed', 1, 58, danger);
+    rect(left, base, width, 1, line);
+    for (const k of hours) {
+      const l = left + k.index * step;
+      const g = Math.min(2, step * 0.17);
+      const bw = Math.max(1, step - g);
+      const f = k.failed ? Math.max(2, k.failed * scale) : 0; // one failed run stays visible
+      const ok = k.passed * scale;
+      if (f) rect(l + g / 2, base - f, bw, f, danger);
+      if (ok) rect(l + g / 2, base - f - (f ? 1 : 0) - ok, bw, ok, tok('--fg-faint', muted));
+      if (k === worst) txt(String(k.failed), l + step / 2, base - f - ok - 6, danger, 'center', 11);
+    }
+    c.translate(0, m.top);
+  }
   const group = sel ? (sel.done ? m.batches.find(b => b[0] === sel.z)?.[1] ?? [sel] : [sel]) : null;
   for (const y of [35, 94, 126, m.bottom]) rect(left, y, width, 1, line);
 
@@ -383,7 +411,7 @@ function paintFlowCanvas(
     for (const a of group) rect(px - 2, a.y, 3, Math.max(2, a.h * 0.8), green);
   }
   if (pos != null && !(group && sel?.done)) {
-    rect(left + pos * width, 1, 1, m.bottom, fg);
+    rect(left + pos * width, 1 - m.top, 1, m.bottom + m.top, fg);
   }
   const ticks = w < 405 ? 2 : 4;
   for (let i = 0; i <= ticks; i++) {
@@ -391,6 +419,7 @@ function paintFlowCanvas(
     const label = m.bins.length === 24 ? clockSec(t) : stampSec(t).slice(0, 6);
     txt(label, x(t), m.h - 9, muted, i === 0 ? 'left' : i === ticks ? 'right' : 'center');
   }
+  probe.remove();
 }
 
 export function DeliveryPace(p: {
@@ -485,7 +514,8 @@ export function DeliveryPace(p: {
     }
     if (idx >= 0 && b) {
       const sv = m.starts[idx];
-      return `${stampSec(b.t)} · ${sv == null ? '–' : sv} starts · ${m.inst[idx].length} installed\nPeak ${b.n} · ${b.before} pre · ${b.after} post · ${b.older} open ≥24h`;
+      const k = m.checkAt.get(idx);
+      return `${stampSec(b.t)}${k ? ` · ${k.failed + k.passed} checks · ${k.failed} failed` : ''} · ${sv == null ? '–' : sv} starts · ${m.inst[idx].length} installed\nPeak ${b.n} · ${b.before} pre · ${b.after} post · ${b.older} open ≥24h`;
     }
     const gapPart = m.gap > 0 ? `Max gap ${fmtSec(m.gap)}` : 'No install gap';
     const batchPart = m.big ? `Max batch ${m.big[1].length} PR` : 'No batches';
@@ -528,7 +558,7 @@ export function DeliveryPace(p: {
     const m = flowModel();
     const r = flowCanvas.getBoundingClientRect();
     const left = r.width < 390 ? 71 : 82;
-    const y = e.clientY - r.top;
+    const y = e.clientY - r.top - m.top;
     const pos = Math.max(0, Math.min(0.999999, (e.clientX - r.left - left) / Math.max(1, r.width - left - 6)));
     const t = m.start + pos * (m.end - m.start);
     let sel: FlowBar | null = null;
@@ -624,18 +654,6 @@ export function DeliveryPace(p: {
     }));
     return { stage, cells, stack };
   }));
-  // Finished checks per hour: failed at the bottom, passed above. An hour without an entry is unknown and stays empty.
-  const checks = createMemo(() => {
-    const hours = p.data.checks ?? [];
-    const failed = hours.reduce((n, c) => n + c.failed, 0), total = hours.reduce((n, c) => n + c.failed + c.passed, 0);
-    return {
-      by: new Map(hours.map(c => [c.index, c])),
-      stack: new Map(hours.map(c => [c.index, { values: [c.failed, c.passed] }])),
-      max: Math.max(1, ...hours.map(c => c.failed + c.passed)),
-      worst: hours.reduce<typeof hours[number] | undefined>((top, c) => c.failed > (top?.failed ?? 0) ? c : top, undefined),
-      share: total ? Math.round(100 * failed / total) : undefined,
-    };
-  });
   const points = createMemo(() => p.data.rows.flatMap((stage, row) => stage.cells
     .map(cell => ({ row, at: at(cell.index), cell }))));
   const latest = createMemo(() => points().reduce<Point | undefined>((last, point) =>
@@ -770,7 +788,7 @@ export function DeliveryPace(p: {
       }}>
         <div class="hp-label">
           <strong>{flowModel().done.length} installed</strong>
-          <span>· {flowModel().tip.n} in progress{flowModel().med != null ? ` · ${fmtSec(flowModel().med!)} median` : ''}{checks().share != null ? ` · ${checks().share}% checks failed` : ''}</span>
+          <span>· {flowModel().tip.n} in progress{flowModel().med != null ? ` · ${fmtSec(flowModel().med!)} median` : ''}<Show when={flowModel().checkShare != null}> · <span class={flowModel().checkFailed ? 'dv-check-text' : undefined}>{flowModel().checkShare}% checks failed</span></Show></span>
           <Show when={flowModel().missing.length > 0}>
             <button type="button" class="hp-count" aria-expanded={evidenceOpen() ? 'true' : 'false'}
               aria-label={`${flowModel().missing.length} PRs missing installation records`}
@@ -778,14 +796,14 @@ export function DeliveryPace(p: {
           </Show>
         </div>
         <canvas ref={flowCanvas} tabindex={p.passive ? undefined : 0}
-          style={{ height: `${flowModel().h / 16}rem` }}
-          aria-label="PR flow. Arrow keys to select an hour, Enter to pin"
+          style={{ height: `${(flowModel().h + flowModel().top) / 16}rem` }}
+          aria-label="Checks and PR flow. Arrow keys to select an hour, Enter to pin"
           onPointerMove={e => { if (!p.passive && !flowPin() && e.pointerType !== 'touch') pickFlow(e); }}
           onPointerLeave={() => { if (!p.passive && !flowPin()) resetFlow(); }}
           onClick={e => {
             if (p.passive) return;
             const m = flowModel();
-            if (m.foldOld && e.clientY - flowCanvas.getBoundingClientRect().top >= m.bottom) {
+            if (m.foldOld && e.clientY - flowCanvas.getBoundingClientRect().top >= m.bottom + m.top) {
               setUnfoldOld(true);
               return;
             }
@@ -874,21 +892,6 @@ export function DeliveryPace(p: {
           selectHour(event.key === 'Home' ? candidates()[0] : candidates().at(-1));
         }
       }}>
-      <Show when={p.data.checks?.length}><div class="dv-stage">
-        <strong class="dv-stage-name">Checks</strong>
-        <div class="dv-graph" data-checks=""
-          onPointerMove={event => {
-            if (p.passive || isPinned() || event.pointerType === 'touch') return;
-            const position = locate(event.currentTarget, selected()?.row ?? 0, event.clientX);
-            p.cursor?.preview(position.at);
-            setHover(position);
-          }}
-          onClick={event => { if (!p.passive && !isPinned()) selectHour(locate(event.currentTarget, selected()?.row ?? 0, event.clientX)); }}>
-          <Plot mode="checks" hours={slots()} days={[]} max={checks().max} stack={checks().stack} />
-          <Show when={checks().worst}>{worst => <span class="dv-check-max mono" aria-hidden="true" style={{ left: x(worst().index) + '%' }}>{worst().failed}</span>}</Show>
-        </div>
-        <span class="dv-stage-value mono">{(hour => hour ? `${hour.failed} of ${hour.failed + hour.passed} failed` : 'No data')(checks().by.get(index()))}</span>
-      </div></Show>
       <For each={plots()} keyed={false}>{(plot, row) => {
         const i = row;
         const cell = () => plot().cells.get(index());

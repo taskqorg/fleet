@@ -45,7 +45,7 @@ const leadY = (value: number, cap: number) => stackBottom - (stackBottom - stack
   Math.log1p(Math.min(value, cap) / leadScaleOffset) / Math.log1p(cap / leadScaleOffset);
 
 type StackPoint = { values: (number | null)[]; tail?: number; burn?: boolean };
-type Mode = 'delivery' | 'checks' | 'flow' | 'reasons' | 'lead' | 'cost';
+type Mode = 'delivery' | 'flow' | 'reasons' | 'lead' | 'cost';
 const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
 const knownSpend = (point?: Waste) => {
   if (!point) return null;
@@ -145,23 +145,22 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
       probe.remove();
       return;
     }
-    const bars = mode === 'delivery' || mode === 'checks'; // plain bars: no guides, no hatched gaps, never thinner than a pixel
-    const stackPlot = bars || mode === 'lead' || mode === 'cost';
+    const stackPlot = mode === 'delivery' || mode === 'lead' || mode === 'cost';
     const top = stackPlot ? h * stackTop : 2;
     const bottom = stackPlot ? h * stackBottom : h - 2;
     const yAt = mode === 'lead' ? (v: number) => h * leadY(v, max)
       : (v: number) => bottom - (bottom - top) * Math.min(v, max) / max;
     dayLines();
-    if (!bars) gaps(at => stackPlot ? !stack?.has(at) : flow?.get(at)?.share == null);
+    if (mode !== 'delivery') gaps(at => stackPlot ? !stack?.has(at) : flow?.get(at)?.share == null);
     ctx.strokeStyle = token('--line');
     ctx.lineWidth = 1;
     const guides = mode === 'lead' ? [...diagnosticLeadTicks.map(tick => tick.value), max] : [max / 2, max];
-    if (!bars) [0, ...guides].forEach(v => {
+    if (mode !== 'delivery') [0, ...guides].forEach(v => {
       const y = yAt(v);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     });
     if (stackPlot) {
-      const keys = mode === 'delivery' ? ['peak','spike'] : mode === 'checks' ? ['spike','peak'] : mode === 'lead' ? stageKeys : spendKeys;
+      const keys = mode === 'delivery' ? ['peak','spike'] : mode === 'lead' ? stageKeys : spendKeys;
       const width = barWidth;
       hours.forEach((at, i) => {
         const point = stack?.get(at);
@@ -174,7 +173,7 @@ export function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>;
           ctx.fillStyle = token('--li-' + keys[k]);
           if (value != null && value > 0) {
             const size = bottom - yAt(total);
-            const painted = bars ? Math.max(1, size) : size;
+            const painted = mode === 'delivery' ? Math.max(1, size) : size;
             ctx.fillRect(x, bottom - painted, width, painted);
           }
         });
