@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"fleet/contract"
@@ -274,9 +275,11 @@ func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.R
 	if err != nil {
 		return out, err
 	}
-	sight, err := routeSight(q)
-	if err != nil {
-		return out, err
+	var sight routeSeen // a healthy row asks nothing of it
+	if slices.ContainsFunc(rows, func(r db.RouteHealth) bool { return r.State != RouteHealthy }) {
+		if sight, err = routeSight(q); err != nil {
+			return out, err
+		}
 	}
 	return memoReads(q, func(q *Request) (contract.RouteHealthListReply, error) {
 		for _, r := range rows {
