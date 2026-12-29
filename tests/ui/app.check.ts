@@ -144,7 +144,7 @@ try {
     const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
     const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
-    })).status, [...people, viewer]);
+    })).status, [...people, viewer, { ...viewer, email: 'reader@trial.test', grants: [{ kind: 'project', id: 'fleet' }] }]);
     assert.equal(added, 200, 'the owner adds a viewer');
     for (const person of ['member@trial.test', 'viewer@trial.test']) {
       const other = await liveOf(person);
@@ -157,6 +157,10 @@ try {
         '{"host":"pds18","move":{"fromHost":"windows","cause":"host:windows:offline","reason":"windows is offline\\nsecond line"}}')`);
     await page.goto(url);
     await page.getByText('Moved from windows to pds18: windows is offline', { exact: true }).waitFor();
+    // A reader with a project scope gets the move without its reason.
+    const reader = await (await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': 'reader@trial.test' } })).newPage();
+    await reader.goto(url);
+    await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
     console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text and saved choices passed');
   } finally {
     await browser.close();

@@ -312,11 +312,17 @@ func (q *Queries) ThreadMembersOfTask(ctx context.Context, taskID string) ([]Thr
 }
 
 const threadMoves = `-- name: ThreadMoves :many
-SELECT d.execution_id, ('Moved from ' || (d.winner#>>'{move,fromHost}') || ' to ' || (d.winner->>'host') || ': ' || left(split_part(d.winner#>>'{move,reason}', E'\n', 1), 240))::text AS note
+SELECT d.execution_id, ('Moved from ' || (d.winner#>>'{move,fromHost}') || ' to ' || (d.winner->>'host')
+  || CASE WHEN $1::boolean THEN ': ' || left(split_part(d.winner#>>'{move,reason}', E'\n', 1), 240) ELSE '' END)::text AS note
 FROM (SELECT DISTINCT ON (r.execution_id) r.execution_id, r.winner FROM route_decision r
-  WHERE r.execution_id = ANY($1::text[]) AND r.winner IS NOT NULL ORDER BY r.execution_id, r.at DESC) d
+  WHERE r.execution_id = ANY($2::text[]) AND r.winner IS NOT NULL ORDER BY r.execution_id, r.at DESC) d
 WHERE d.winner#>>'{move,fromHost}' <> d.winner->>'host'
 `
+
+type ThreadMovesParams struct {
+	WithReason bool
+	Ids        []string
+}
 
 type ThreadMovesRow struct {
 	ExecutionID string
@@ -324,8 +330,9 @@ type ThreadMovesRow struct {
 }
 
 // The host change each of these runs started with, as dispatch stored it on the chosen route (placementMove).
-func (q *Queries) ThreadMoves(ctx context.Context, ids []string) ([]ThreadMovesRow, error) {
-	rows, err := q.db.Query(ctx, threadMoves, ids)
+// with_reason is false for a reader with a project scope: the reason can name accounts and paths of others (viewerWait).
+func (q *Queries) ThreadMoves(ctx context.Context, arg ThreadMovesParams) ([]ThreadMovesRow, error) {
+	rows, err := q.db.Query(ctx, threadMoves, arg.WithReason, arg.Ids)
 	if err != nil {
 		return nil, err
 	}

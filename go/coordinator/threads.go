@@ -278,7 +278,7 @@ func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	if err != nil {
 		return err
 	}
-	moves, err := q.db().ThreadMoves(q.ctx(), ids)
+	moves, err := q.db().ThreadMoves(q.ctx(), db.ThreadMovesParams{WithReason: scopeOf(q.person) == nil, Ids: ids})
 	if err != nil {
 		return err
 	}
