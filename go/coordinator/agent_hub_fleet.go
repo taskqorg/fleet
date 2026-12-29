@@ -271,7 +271,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		body["held"] = json.RawMessage("true")
 	case hubPipelineRun: // submit, then check: a run outlasts a call
 		body["wait"] = json.RawMessage("false")
-	case "project_update", "project_readiness", "access_grant_ask", "question_ask", "bot_directive_save", "catalogue", hubPipelineRun, "pipeline_get": // their own input names the project
+	case "project_update", "project_readiness", "access_grant_ask", "question_ask", "bot_directive_save", "catalogue", "pipeline_get": // their own input names the project
 	default:
 		delete(body, "projectId")
 	}
