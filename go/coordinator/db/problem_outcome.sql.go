@@ -241,51 +241,6 @@ func (q *Queries) ProblemsDossier(ctx context.Context, ids []string) ([]Problems
 	return items, nil
 }
 
-const problemsHeldByBrokenRuns = `-- name: ProblemsHeldByBrokenRuns :many
-SELECT p.id, p.seq, p.project_id FROM problem p
-WHERE p.owner_bot_id = $1::text AND p.state = 'open' AND p.held_by = 'bot:' || $1::text AND p.held_need LIKE 'Two runs left no outcome.%'
- AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = $1::text AND e.kind = 'agent_run'
-   AND (e.state = 'succeeded' OR e.state = 'failed' AND e.problem LIKE ANY($2::text[]))
-   AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
-  WHERE NOT run_had_operations(counted.id))
-ORDER BY p.seq FOR UPDATE OF p
-`
-
-type ProblemsHeldByBrokenRunsParams struct {
-	Bot     string
-	Content []string
-}
-
-type ProblemsHeldByBrokenRunsRow struct {
-	ID        string
-	Seq       int64
-	ProjectID *string
-}
-
-// The Problems that the outcome rule handed to the coordinator although one of the two runs it counted had no Fleet
-// operations. Runs recorded so before Fleet failed them ended as succeeded. Counted are the runs that looked at it
-// (runLookedAtProblems): content holds the failures that count. The newest two are the ones the hold counted, as a held
-// Problem is given to no run.
-func (q *Queries) ProblemsHeldByBrokenRuns(ctx context.Context, arg ProblemsHeldByBrokenRunsParams) ([]ProblemsHeldByBrokenRunsRow, error) {
-	rows, err := q.db.Query(ctx, problemsHeldByBrokenRuns, arg.Bot, arg.Content)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProblemsHeldByBrokenRunsRow
-	for rows.Next() {
-		var i ProblemsHeldByBrokenRunsRow
-		if err := rows.Scan(&i.ID, &i.Seq, &i.ProjectID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const problemsIdle = `-- name: ProblemsIdle :many
 UPDATE problem p SET wake_reason = 'idle',
  phase = CASE WHEN p.phase = 'snoozed' THEN 'new' ELSE p.phase END, phase_at = CASE WHEN p.phase = 'snoozed' THEN now() ELSE p.phase_at END,

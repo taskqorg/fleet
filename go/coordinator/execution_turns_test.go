@@ -271,7 +271,7 @@ func TestSQLRules(t *testing.T) {
 	// ever, counts a broken host against the Problem, or a stalled task moves on as if somebody had looked at it. A bot whose
 	// runs keep failing is woken again and again and nobody sees it, or a Problem rests with nothing that ends the rest.
 	// A bot run that started without its Fleet operations. Risk: it ends as a success that looked at its Problems, so they go
-	// to the coordinator, nobody is told that the bot is deaf, it starts on the same host again, and they never come back.
+	// to the coordinator, nobody is told that the bot is deaf, and it starts on the same host again.
 	t.Run("bot without its operations", func(t *testing.T) {
 		const project, bot, host = "desiign", "deaf-bot", "deaf-host"
 		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ($1,$2,$3,1)", bot, project, testOwnerEmail)
@@ -410,22 +410,10 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("hosts %v: avoided %q, skipped %q, warnings %v", hosts, avoided, cs[0].Skipped, cs[0].Warnings)
 			}
 		}
-		// What the outcome rule handed up before Fleet failed such runs: one Problem that a deaf run counted for, one that only
-		// healthy runs counted for.
-		old, other := raise(), raise()
-		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',problem=NULL,data=data||jsonb_build_object('settledProblems',jsonb_build_object($2::text,'new')) WHERE bot_id=$1", bot, old)
-		lifecycleSQL(t, e, "UPDATE problem SET held_by='bot:deaf-bot',held_at=now(),held_need='Two runs left no outcome. The run ended without an outcome.',phase='stuck' WHERE id IN ($1,$2)", old, other)
-		// The first run with its operations returns it, also one that then fails for a reason of its own.
-		read(healthy(item, failed, "harness result error: invented"), old)
-		if holder != "" || wake != "changed" {
-			t.Errorf("a failed run with its operations: the old Problem held by %q, wake %q", holder, wake)
-		}
-		read(healthy(item, done, ""), old)
+		// A run with its operations ends the count.
+		read(healthy(item, done, ""), item)
 		if state != "succeeded" || wakes != 0 {
 			t.Errorf("the run with its operations: %s, %d failed wakes", state, wakes)
-		}
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(held_by,'') FROM problem WHERE id=$1", other).Scan(&holder); err != nil || holder != "bot:deaf-bot" {
-			t.Errorf("a Problem handed up for another reason: held by %q, %v", holder, err)
 		}
 		// Such a run stands between two launches that failed for the same cause: they are not two in a row.
 		healthy(item, failed, "harness result error: invented")
@@ -433,15 +421,6 @@ func TestSQLRules(t *testing.T) {
 		healthy(item, failed, "harness result error: invented")
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(string_agg(cause,' '),'') FROM problem WHERE cause='problem:bot-launch:deaf-bot'").Scan(&said); err != nil || said != "" {
 			t.Errorf("two launches apart: %q, %v", said, err)
-		}
-		// Handed up again by two later refusals: the runs without operations count for that no more.
-		refusal := contentFailures[0] + ": invented"
-		healthy(old, failed, refusal)
-		read(healthy(old, failed, refusal), old)
-		healthy(item, done, "")
-		read(healthy(item, done, ""), old)
-		if holder != "bot:deaf-bot" {
-			t.Errorf("a Problem handed up for two refusals: held by %q", holder)
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id=$1 OR cause='duty:deaf-bot:down'", bot)
 	})
