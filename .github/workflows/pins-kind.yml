@@ -4,7 +4,8 @@
 # status qualify-offline on the proposal's head and the proposal's body. Step 4 (hosts, through the Lab) and the merge
 # belong to the coordinator, which reads the open proposal; a failure in the body becomes its one owner question.
 #
-# Every write uses this run's GITHUB_TOKEN. Events it causes start no workflow, so the run dispatches ci on the head.
+# Every write uses this run's GITHUB_TOKEN. Events it causes start no workflow, so the run dispatches ci on the head, and
+# for host tools managed-browser too. A tool head without a managed-browser status was not checked with that browser.
 name: Managed component pins (one kind)
 on:
   workflow_call:
