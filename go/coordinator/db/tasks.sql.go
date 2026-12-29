@@ -1007,7 +1007,7 @@ func (q *Queries) TaskEarlierArtifactRefusals(ctx context.Context, arg TaskEarli
 
 const taskEventFollowed = `-- name: TaskEventFollowed :execrows
 UPDATE task SET acceptance_evidence = jsonb_set(acceptance_evidence, ARRAY['events', $1::int::text, 'followUp'], to_jsonb($2::text))
-WHERE id = $3 AND NOT (acceptance_evidence->'events'->$1::int) ? 'followUp'
+WHERE id = $3 AND NOT (acceptance_evidence->'events'-> $1::int) ? 'followUp'
 `
 
 type TaskEventFollowedParams struct {

@@ -1016,7 +1016,7 @@ ORDER BY t.id, w.n;
 
 -- name: TaskEventFollowed :execrows
 UPDATE task SET acceptance_evidence = jsonb_set(acceptance_evidence, ARRAY['events', @position::int::text, 'followUp'], to_jsonb(@follow_up::text))
-WHERE id = @task_id AND NOT (acceptance_evidence->'events'->@position::int) ? 'followUp';
+WHERE id = @task_id AND NOT (acceptance_evidence->'events'-> @position::int) ? 'followUp';
 
 -- name: TaskEventsAdd :execrows
 UPDATE task SET acceptance_evidence = acceptance_evidence || jsonb_build_object('events', @events::jsonb)
