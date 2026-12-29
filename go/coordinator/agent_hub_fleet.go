@@ -237,7 +237,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	default:
 		delete(body, "projectId")
 	}
-	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call}
+	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call, hubFleetOwn: hubReadsFleetOwn(name, project)}
 	if name == tightCleanupOperation {
 		q.agent = "agent-connection:" + call.auth.connID
 	}

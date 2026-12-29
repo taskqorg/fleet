@@ -1341,6 +1341,7 @@ type ProblemRow struct {
 	Count                int64                  `json:"count"`
 	Data                 json.RawMessage        `json:"data,omitempty"`
 	DefectClass          *string                `json:"defectClass,omitempty"`
+	FleetOwn             *bool                  `json:"fleetOwn,omitempty"`
 	Held                 *ProblemHold           `json:"held,omitempty"`
 	Id                   string                 `json:"id"`
 	Impact               *ProblemImpact         `json:"impact,omitempty"`
