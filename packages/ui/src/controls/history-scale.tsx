@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { clock, day, exact, plural } from '../format.ts';
 import { Button, Icon } from './primitives.tsx';
 import { HistoryCalendar } from './history-calendar.tsx';
@@ -19,6 +19,7 @@ export function HistoryScale(p: {
   intervals?: readonly HistoryInterval[];
   pending: boolean;
   selection?: HistorySelection;
+  reset: number;
   onPreview: (active: boolean) => void;
   onPeriod: (period: HistoryRange | number, selection?: HistorySelection) => void;
   onSelection: (range: HistoryRange, selection?: HistorySelection) => void;
@@ -66,14 +67,23 @@ export function HistoryScale(p: {
     setDraftSelection(selection);
     p.onPreview(!!next);
   };
-  const finish = () => {
+  const stopGesture = () => {
     clearTimeout(timer);
     wheel = undefined;
     setProgress(0);
-    const next = draft(), selection = draftSelection();
-    if (next) p.onPeriod(next, selection);
     preview();
   };
+  const finish = () => {
+    const next = draft(), selection = draftSelection();
+    stopGesture();
+    if (next) p.onPeriod(next, selection);
+  };
+  createEffect(() => p.reset, () => {
+    stopGesture();
+    setCustom(undefined);
+    setCalendarFrom(undefined);
+    setHover(undefined);
+  });
   const zoom = (direction: number, fraction: number, later = false) => {
     const current = range(), span = nextSpan(direction);
     if (!current || span === undefined || span === historyWidth(current)) return;

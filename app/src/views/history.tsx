@@ -537,6 +537,7 @@ export function History() {
   const rollingSpan = () => Math.round(Number(hours()) * 3_600_000);
   const [periodClock, setPeriodClock] = createSignal({ now: Date.now(), pinnedSince: undefined as number | undefined });
   const [previewing, setPreviewing] = createSignal(false);
+  const [timeReset, setTimeReset] = createSignal(0);
   let head: HTMLElement | undefined;
   const conditions = createMemo(() => readConditions(q()));
   const committedText = () => q().getAll('text').join(' ').trim();
@@ -717,6 +718,7 @@ export function History() {
     const kept = new URLSearchParams(keepPeriod ? fixed
       ? { since: String(fixed.since), until: String(fixed.until) } : { hours: hours() } : {});
     setPeriodClock({ now: Date.now(), pinnedSince: undefined });
+    setTimeReset(n => n + 1);
     setText('');
     setAddress(kept);
     close();
@@ -905,7 +907,7 @@ export function History() {
           groups={choices()} error={suggestions.error} retry={suggestions.reload}
           conditions={terms().map(t => ({ label: t.exclude ? `− ${t.label}` : t.label,
             edit: t.editField ? () => editTerm(t) : undefined, remove: () => remove(t) }))} />
-        <HistoryScale range={chartRange()} intervals={intervals().bins} pending={!validSummary()} selection={selection()}
+        <HistoryScale range={chartRange()} intervals={intervals().bins} pending={!validSummary()} selection={selection()} reset={timeReset()}
           onPeriod={setPeriod} onSelection={setSelection} onPreview={setPreviewing} />
         <div class="history-results">
           <span role="status">{counting()}</span>
