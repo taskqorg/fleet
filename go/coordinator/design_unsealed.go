@@ -386,20 +386,21 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	t, s, replaced := plan.task, plan.selection, plan.replaced
 
 	owner := q.person.Email
-	chooser, err := signedAs(q, owner, 0) // agents may not call this operation, so the login is all there is to name
+	chooser, err := actingAs(q) // through a design card a run or an outside session chooses with this person's authority
 	if err != nil {
 		return out, err
 	}
 	// The decision is answered in the transaction that asks it: it never blocks the task, so the task is not settled.
 	id := newID()
 	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: id, Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
-		Text: unsealedDesignQuestion(t, &s, chooser.Text), Options: jsonBytes([]string{designUnsealedAnswer}), AskedBy: &owner, Data: jsonBytes(unsealedDesignData{Selection: &s})}); err != nil {
+		Text: unsealedDesignQuestion(t, &s, chooser), Options: jsonBytes([]string{designUnsealedAnswer}), AskedBy: &owner, Data: jsonBytes(unsealedDesignData{Selection: &s})}); err != nil {
 		return out, err
 	}
 	if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: id}); err != nil {
 		return out, err
 	}
-	moved, err := questionTransition(q, id, questionEvent{To: "answered", Answer: ptr(designUnsealedAnswer), AnsweredBy: &owner, AnsweredNow: true})
+	// The row keeps the person, whose authority every admission checks again; the audit keeps who chose.
+	moved, err := recordQuestionAnswer(q, db.Question{ID: id, ProjectID: t.ProjectID, AskedBy: &owner}, designUnsealedAnswer, owner)
 	if err != nil {
 		return out, err
 	}

@@ -561,6 +561,16 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 				t.Errorf("%s names %q, want %q", name, got, signed)
 			}
 		}
+		// A run that answers with its person's authority is named too; the row keeps the person.
+		q.person, q.agent = owner, "execution:"+run
+		err = audit(q, "question:record-answer", "state", "open", "answered", auditExtra{})
+		byRun, err2 := actingAs(q)
+		q.agent = ""
+		chosen, err3 = (&unsealedDesign{}).reply(q, row, true)
+		q.person = nil
+		if err := errors.Join(err, err2, err3); err != nil || byRun == "Owner" || chosen.Owner != byRun || deref(chosen.RightsOf) != testOwnerEmail {
+			t.Errorf("a design that run %q chose names %q with the rights of %q, %v", byRun, chosen.Owner, deref(chosen.RightsOf), err)
+		}
 		return errors.New("rolled back")
 	})
 	// A message of it that waits behind that run keeps the session for the run it starts later.
