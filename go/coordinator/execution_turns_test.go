@@ -2843,6 +2843,8 @@ func TestSQLRules(t *testing.T) {
 		retain(installed)
 		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
 		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		nextRelease := installed
+		nextRelease.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.114"}}
 		hour := now.Truncate(time.Hour).Add(2 * time.Hour) // the next full hour can be within the five minutes that skip a look
 		for _, look := range []struct {
 			name string
@@ -2852,8 +2854,9 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"first of the hour", installed, hour, true},
 			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
-			{"rolled back", rolledBack, hour.Add(12 * time.Minute), true},
-			{"installed again", installed, hour.Add(18 * time.Minute), true},
+			{"the hosts run the next release", nextRelease, hour.Add(12 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(18 * time.Minute), true},
+			{"installed again", installed, hour.Add(24 * time.Minute), true},
 			{"the next hour", installed, hour.Add(time.Hour), true},
 		} {
 			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
@@ -8717,8 +8720,12 @@ func TestSQLRules(t *testing.T) {
 			t.Helper()
 			for _, h := range hours {
 				usage = fmt.Sprintf(`{"at":%d,"keys":[{"key":"usedkey",%s},{"key":"leftkey",%s,"cycle":%s}]}`, day.Add(time.Duration(h)*time.Hour).UnixMilli(), used, left, cycle)
-				if err := connReconcile(e.ctx, e.app); (err != nil) != strings.Contains(used, "unknown") {
-					t.Fatalf("%s: %v", what, err)
+				failure := "<nil>"
+				if strings.Contains(used, "HTTP 401") {
+					failure = "usage unavailable: used: usage HTTP 401"
+				}
+				if err := connReconcile(e.ctx, e.app); fmt.Sprint(err) != failure {
+					t.Fatalf("%s: %v, want %s", what, err, failure)
 				}
 			}
 			var got string
@@ -8740,6 +8747,7 @@ func TestSQLRules(t *testing.T) {
 		const outside = "3 credits used outside Fleet or not counted (provider 4, Fleet 1,|7 credits used outside Fleet, expired or not counted (provider 7, Fleet 0,"
 		readings("use outside Fleet", `"usage":19`, `"usage":73`, "1", outside, 49, 50)
 		readings("a silent provider", `"unknown":"usage HTTP 500"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
+		readings("a refused key", `"unknown":"usage HTTP 401"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
 		readings("a reset and added money", `"usage":2`, `"usage":180`, "1", outside, 52, 53)
 		spendAt(54, "used", "web_extract", "", 1)
 		spendAt(54, "left", "image_to_3d", "", 20)

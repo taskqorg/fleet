@@ -300,6 +300,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
 	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id=$1`, host) // no owner: gets no binding
 	headers := map[string]string{"Authorization": "Bearer " + secrets[host]}
+	var updated *contract.UpdateResult
 	report := func(state contract.ReadinessProbeState, tools ...string) {
 		t.Helper()
 		var readiness []contract.HostReadinessEntry
@@ -311,11 +312,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			caps = append(caps, contract.ToolCapability(tool))
 		}
 		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
-			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps}, headers); code != 200 {
+			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps, Update: updated}, headers); code != 200 {
 			t.Fatalf("poll: %d %v", code, reply)
 		}
 	}
-	report(contract.ReadinessProbeStateFailed, "node", "browser")
+	// An updated host reports its browser after its first check: a passing wait without a Problem, for a short time only.
+	updated = &contract.UpdateResult{At: time.Now().UTC().Format(time.RFC3339), State: contract.UpdateStateOk, Version: "1.0.0"}
+	report("", "node")
 	var session contract.SessionStartReply
 	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher",
 		"requestId": "browser", "text": "Run the invented browser fixture."}, e.ownerHeaders(), &session)
@@ -353,6 +356,12 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	step("the browser is not checked since the update", 0, "its browser is not checked yet", "")
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause LIKE 'host:'||$1||':%'`, host).
+		Scan(&problems); err != nil || problems != 0 {
+		t.Fatalf("an update opened %d Problems of its host, err %v", problems, err)
+	}
+	report(contract.ReadinessProbeStateFailed, "node", "browser")
 	const noGrant = "no browser grant for project " + project
 	step("the host reports no grant", 0, noGrant, "")
 	var waitCode string
@@ -407,6 +416,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	updated.State = contract.UpdateStateError // a failed update leaves the old executor, which has checked its browser
+	report("", "node")
+	step("the update failed", 0, "browser on "+host, "coding tool unavailable")
+	updated.State = contract.UpdateStateOk
+	updated.At = time.Now().Add(-browserCheckAfterUpdate).UTC().Format(time.RFC3339)
+	report("", "node")
+	step("the browser stays away after an update", 0, "browser on "+host, "coding tool unavailable")
 	report("", "node", "browser")
 	step("the host does not report", 1, "", "")
 	var command string
