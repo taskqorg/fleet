@@ -5499,7 +5499,7 @@ func TestSQLRules(t *testing.T) {
 		// unless it is critical. Meanwhile no rule for a Problem that nobody acts on counts it: silent (reader watch), counted and
 		// down (its bot is not working), critical (the owner is asked) and ownerless (a bot turn). A reading over the limit brings it
 		// back to the list, with new time to act on it.
-		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) SELECT 'quiet-bot',id,$1,1 FROM project LIMIT 1", testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) SELECT 'quiet-bot',project_id,director,1 FROM bot WHERE id='outcome-bot'")
 		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 			VALUES ('quiet-bot',1,'Invented','','pm','','','','',false,'{}')`)
 		lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data) VALUES ($1,'duty:quiet-bot:down','watchdog','Invented','{}')", newID()) // its health is read
