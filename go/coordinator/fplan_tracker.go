@@ -54,6 +54,9 @@ func fplanSummaryText(task db.Task, plan fplanSnapshot) string {
 			box = "x"
 		}
 		fmt.Fprintf(&text, "- [%s] `%s` · %s", box, item.Id, item.Status)
+		if item.StatusReason != "" {
+			text.WriteString(" · " + item.StatusReason)
+		}
 		for _, taskID := range item.TaskIds {
 			fmt.Fprintf(&text, " · [work task](https://fleet.ufobe.com/tasks/%s)", url.PathEscape(taskID))
 		}
