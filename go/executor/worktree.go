@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -533,6 +534,143 @@ func fetchCommit(top string, project contract.ProjectContext, boundRepo *contrac
 		return errors.New("review-head-unreachable: commit " + sha + " is not on origin; push it before requesting the review")
 	}
 	return nil
+}
+
+// fetchApart brings branches of origin, "HEAD" or an exact commit into the checkout top, as a plain fetch does. Its Git
+// works in a Git folder of the executor that shares only the objects and the refs of the checkout: the checkout's own
+// configuration takes no part. run runs the processes that read the remote; the error is Git's own reason.
+func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRepo, access []string, wants ...string) error {
+	folder, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return errors.New("the Git folder of the checkout is unknown")
+	}
+	url, err := hardenedGit("config", "--no-includes", "--file", filepath.Join(folder, "config"), "--get", "remote.origin.url").Output()
+	origin := strings.TrimSuffix(string(url), "\n") // verbatim: a folder's name may hold spaces
+	if err != nil || origin == "" {
+		return errors.New("the checkout has no origin")
+	}
+	if repo != nil {
+		if want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); ok {
+			if err := originNames(origin, want); err != nil {
+				return err
+			}
+		}
+	}
+	apart, err := gitFolderApart(folder)
+	if err != nil {
+		return err
+	}
+	defer removeTree(apart)
+	refs, sources, specs := make([]string, len(wants)), slices.Clone(wants), slices.Clone(wants)
+	for i, want := range wants {
+		if want != "HEAD" && !validForgeHex40(want) {
+			refs[i], sources[i] = "refs/remotes/origin/"+want, "refs/heads/"+want
+			specs[i] = "+" + sources[i] + ":" + refs[i]
+		}
+	}
+	c := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "--git-dir=" + apart, "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-auto-maintenance", "--", origin}, specs...)...)
+	c.Dir = top // a relative origin is read from here
+	gitApply(c.Cmd, access)
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	if err = run(c.Cmd); err == nil {
+		return nil
+	}
+	err = errors.New(gitFailureReason(err, stderr.String()))
+	if !gitObjectDamage(stderr.String()) {
+		return err
+	}
+	for i, source := range sources {
+		sha, ok := fetchIsolated(run, top, origin, access, source)
+		if !ok || refs[i] != "" && hardenedGit("--git-dir="+apart, "update-ref", refs[i], sha).Run() != nil {
+			return fmt.Errorf("%w; the isolated re-fetch did not repair it", err)
+		}
+	}
+	return nil
+}
+
+// gitFolderApart makes a temporary bare Git folder with links to the objects and the refs of the Git folder of a
+// checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
+func gitFolderApart(folder string) (string, error) {
+	for _, unsupported := range []string{"objects/info/alternates", "reftable"} {
+		if _, err := os.Lstat(filepath.Join(folder, unsupported)); err == nil {
+			return "", errors.New("the checkout must be a full clone of its own: it has " + unsupported)
+		}
+	}
+	apart, err := os.MkdirTemp("", "fleet-fetch-")
+	if err != nil {
+		return "", err
+	}
+	err = hardenedGit("init", "--quiet", "--bare", "--template=", apart).Run()
+	for _, shared := range []string{"objects", "refs", "packed-refs", "shallow"} {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(apart, shared)), os.Symlink(filepath.Join(folder, shared), filepath.Join(apart, shared)))
+	}
+	if err != nil {
+		_ = removeTree(apart)
+		return "", err
+	}
+	return apart, nil
+}
+
+// fetchIsolated fetches want into a repository that shares nothing with the checkout top, so its damaged refs and objects
+// cannot stop it. The new objects are added to top's pack folder; it answers the commit.
+func fetchIsolated(run func(*exec.Cmd) error, top, origin string, access []string, want string) (string, bool) {
+	gd, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", false
+	}
+	tmp, err := os.MkdirTemp("", "fleet-fetch-")
+	if err != nil {
+		return "", false
+	}
+	defer removeTree(tmp)
+	if hardenedGit("init", "--quiet", "--bare", "--template=", tmp).Run() != nil {
+		return "", false
+	}
+	// No objects are borrowed: Git would read the damaged ones. A full pack is larger but correct.
+	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=user", "--git-dir="+tmp, "fetch", "--quiet", "--no-tags", "--", origin, "+"+want+":refs/heads/fetched")
+	c.Dir = top // a relative origin is read from here
+	gitApply(c.Cmd, access)
+	if run(c.Cmd) != nil {
+		return "", false
+	}
+	sha, err := teardownGit(tmp, "rev-parse", "--verify", "refs/heads/fetched^{commit}")
+	if err != nil || hardenedGit("-C", tmp, "repack", "--quiet", "-a", "-d").Run() != nil {
+		return "", false
+	}
+	packs, _ := filepath.Glob(filepath.Join(tmp, "objects", "pack", "*.pack"))
+	for _, p := range packs {
+		for _, ext := range []string{".pack", ".idx"} { // pack first: an index without its pack is never visible
+			src := strings.TrimSuffix(p, ".pack") + ext
+			dst := filepath.Join(gd, "objects", "pack", filepath.Base(src))
+			if !exists(dst) && !copyAtomic(src, dst) {
+				return "", false
+			}
+		}
+	}
+	return sha, hardenedGit("-C", top, "cat-file", "-e", sha+"^{commit}").Run() == nil
+}
+
+// copyAtomic copies src to dst through a temporary name in dst's directory, so dst is never partial or replaced.
+func copyAtomic(src, dst string) bool {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(filepath.Dir(dst), "tmp_fetch_")
+	if err != nil {
+		return false
+	}
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr != nil || cerr != nil || os.Chmod(f.Name(), 0o444) != nil {
+		os.Remove(f.Name())
+		return false
+	}
+	// Link never replaces: an existing dst (same content-addressed name) stays untouched.
+	lerr := os.Link(f.Name(), dst)
+	os.Remove(f.Name())
+	return lerr == nil || exists(dst)
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }

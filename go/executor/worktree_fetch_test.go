@@ -73,6 +73,7 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	setFetchPause(t, func() {})
 	top, ahead, restore := unreachableOrigin(t)
 	restore()
+	t.Setenv("TMPDIR", t.TempDir())
 	ran := filepath.Join(t.TempDir(), "ran")
 	for _, setting := range [][2]string{{"hook.invented.command", "touch " + ran}, {"hook.invented.event", "reference-transaction"}, {"core.sshCommand", "touch " + ran},
 		{"core.alternateRefsCommand", "touch " + ran}, {"credential.helper", "!touch " + ran}, {"url.ext::touch " + ran + " .insteadOf", "/"}} {
@@ -103,13 +104,19 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	if tip() != ahead || exists(ran) {
 		t.Errorf("origin/main is %s, want %s; a setting of the checkout ran: %v", tip(), ahead, exists(ran))
 	}
-	noErr(t, os.WriteFile(filepath.Join(top, ".git", "config"), []byte("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = "+strings.TrimSuffix(runGit(t, top, "config", "--file", ".git/config", "remote.origin.url"), "-moved")+"\n"), 0o644))
-	runGit(t, top, "fsck", "--connectivity-only", ahead)
+	origin := runGit(t, top, "config", "--file", filepath.Join(top, ".git", "config"), "remote.origin.url")
+	noErr(t, os.WriteFile(filepath.Join(top, ".git", "config"), []byte("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = "+origin+"\n"), 0o644))
+	runGit(t, top, "fsck", "--connectivity-only")
 
 	object := filepath.Join(top, ".git", "objects", ahead[:2], ahead[2:])
 	noErr(t, os.Chmod(object, 0o644))
 	noErr(t, os.WriteFile(object, []byte("damaged"), 0o644))
-	if err := fetch(); err != nil {
-		t.Errorf("a damaged object of the checkout stopped a fetch: %v", err)
+	runGit(t, origin, "commit", "-q", "--allow-empty", "-m", "after the damage")
+	if err, next := fetch(), runGit(t, origin, "rev-parse", "HEAD"); err != nil || tip() != next || runGit(t, top, "rev-parse", next+"^") != ahead {
+		t.Errorf("a damaged object of the checkout stopped a fetch at %s, want %s: %v", tip(), next, err)
+	}
+	left, _ := filepath.Glob(filepath.Join(os.TempDir(), "fleet-fetch-*"))
+	if len(left) > 0 {
+		t.Errorf("temporary repositories left: %v", left)
 	}
 }
