@@ -48,6 +48,7 @@ type routeEvent struct {
 	Detail         string // the real cause in words
 	Fault          string // what failed and on what: routes of a host with one fault share a Problem
 	NoCheckout     bool   // the run needed no fetched checkout (contract.RunsWithoutCheckout, or it only reads)
+	NoLogin        bool   // the run did not publish, so its host needed no forge login
 }
 
 // checkoutCause: a route cause that a run without a checkout does not meet. It is neither refused by it nor evidence
@@ -57,12 +58,18 @@ func checkoutCause(cause string) bool {
 	return cause == "host-checkout" || cause == "host-setting" || cause == "host-remote" || cause == "host-forge-login"
 }
 
+// causeNotMet: a route cause that this kind of run does not meet. A run that does not publish reads its repository with
+// the host's connection key or Fleet's token, never with the forge login.
+func causeNotMet(cause string, noCheckout, noLogin bool) bool {
+	return noCheckout && checkoutCause(cause) || noLogin && cause == "host-forge-login"
+}
+
 // routeNext applies one event to a route's row. An event that proves nothing changes nothing.
 func routeNext(s db.RouteHealth, ev routeEvent, now time.Time) db.RouteHealth {
 	if s.State == "" {
 		s.State, s.Since = RouteHealthy, now
 	}
-	if ev.NoCheckout && ev.Proof && s.State != RouteHealthy && checkoutCause(s.LastCause) {
+	if ev.Proof && s.State != RouteHealthy && causeNotMet(s.LastCause, ev.NoCheckout, ev.NoLogin) {
 		return s
 	}
 	to := func(state string) {
@@ -183,9 +190,15 @@ func routeObserveRun(q *Request, e db.Execution) error {
 		var command struct {
 			Payload struct {
 				ReadOnly bool `json:"readOnly"`
+				Project  struct {
+					Execution struct {
+						Forge bool `json:"forge"`
+					} `json:"execution"`
+				} `json:"project"`
 			} `json:"payload"`
 		}
-		ev.NoCheckout = err == nil && json.Unmarshal(start.Payload, &command) == nil && command.Payload.ReadOnly
+		read := err == nil && json.Unmarshal(start.Payload, &command) == nil
+		ev.NoCheckout, ev.NoLogin = read && command.Payload.ReadOnly, read && !command.Payload.Project.Execution.Forge
 	}
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }

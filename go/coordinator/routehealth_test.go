@@ -60,6 +60,7 @@ func TestRouteState(t *testing.T) {
 		pass, failed := routeEvent{Test: routeTestPassed}, routeEvent{Test: routeTestFailed, Cause: "host-files"}
 		suspect := db.RouteHealth{State: RouteSuspect, LastCause: "host-remote", Failures: 1, Since: ago}
 		down := db.RouteHealth{State: RouteDown, LastCause: "host-remote", Since: ago, TestFailures: 1}
+		login := db.RouteHealth{State: RouteDown, LastCause: "host-forge-login", Since: ago}
 		held := db.RouteHealth{State: RouteDown, Since: ago, HeldUntil: &soon}
 		for _, c := range []struct {
 			name  string
@@ -72,6 +73,8 @@ func TestRouteState(t *testing.T) {
 			{"soon after a passing test", db.RouteHealth{State: RouteHealthy, PassedAt: &ago}, fail, RouteDown},
 			{"suspect, a run succeeded", suspect, routeEvent{Proof: true, Began: now}, RouteHealthy},
 			{"suspect, a run from before the fall", suspect, routeEvent{Proof: true, Began: now.Add(-time.Hour)}, RouteSuspect},
+			{"no forge login, a run that did not publish", login, routeEvent{Proof: true, Began: now, NoLogin: true}, RouteDown},
+			{"no forge login, a run that published", login, routeEvent{Proof: true, Began: now}, RouteHealthy},
 			{"suspect, the test passes", suspect, pass, RouteHealthy},
 			{"suspect, the test fails", suspect, failed, RouteDown},
 			{"down, the test passes", down, pass, RouteHealthy},
@@ -112,11 +115,21 @@ func TestRouteState(t *testing.T) {
 
 	t.Run("placement", func(t *testing.T) {
 		k := routeKey{host: "a", kind: "claude", project: "app"}
-		for state, want := range map[string]string{RouteSuspect: "a", RouteDown: "b"} {
+		for _, c := range []struct {
+			state, cause string
+			noLogin      bool
+			want         string
+		}{
+			{RouteSuspect, "", false, "a"},
+			{RouteDown, "", false, "b"},
+			{RouteDown, "host-forge-login", false, "b"},
+			{RouteDown, "host-forge-login", true, "a"}, // a review needs no forge login
+			{RouteDown, "host-remote", true, "b"},
+		} {
 			out := []*candidate{{Host: "a", Harness: "claude"}, {Host: "b", Harness: "claude"}}
-			applyRouteHealth(out, map[routeKey]db.RouteHealth{k: {State: state}}, "claude", "app", false)
-			if best, _, _ := dispatchChoice(out); best == nil || best.Host != want {
-				t.Errorf("%s: runs on %v, want %q", state, best, want)
+			applyRouteHealth(out, map[routeKey]db.RouteHealth{k: {State: c.state, LastCause: c.cause}}, "claude", "app", false, c.noLogin)
+			if best, _, _ := dispatchChoice(out); best == nil || best.Host != c.want {
+				t.Errorf("%+v: runs on %v", c, best)
 			}
 		}
 	})

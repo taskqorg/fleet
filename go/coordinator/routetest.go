@@ -438,7 +438,7 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 			Tested string   `json:"lastTest"`
 		}{first.HostID, routes, first.LastCause, first.Detail, stamp(first.TestedAt)}
 		current = append(current, Problem{Cause: cause, Rule: "route-down", RefreshText: true, RefreshData: true, Data: data,
-			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes or a run starts.",
+			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes or a run succeeds.",
 				first.HostID, strings.TrimSuffix(first.Detail, "."), strings.Join(routes, "; "), why)})
 	}
 	open, err := q.db().ProblemsOpenOfSource(q.ctx(), routeProblemSrc)
