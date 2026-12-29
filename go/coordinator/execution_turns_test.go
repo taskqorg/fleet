@@ -6818,6 +6818,16 @@ func TestSQLRules(t *testing.T) {
 								!strings.Contains(gap, "an independent agent accepted") {
 								return fmt.Errorf("the gap names the wrong decider: %q, %v", gap, err)
 							}
+							// The outcome finds a closed gap too, by the cause that Go writes (deliveryGapCause).
+							var gapID, key string
+							if err := q.tx.QueryRow(q.ctx(), `UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed',data=(data-'executionId')||'{"reason":"Invented"}'
+								WHERE id=(SELECT id FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1) RETURNING id,data->>'liveCheck'`, deliveryGapCause(task)).Scan(&gapID, &key); err != nil {
+								return err
+							}
+							gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{TaskID: task, ProjectID: ptr(project), VerificationKey: key, InstalledAt: tstz(time.Unix(0, 0))})
+							if err != nil || !slices.ContainsFunc(gaps, func(g db.TaskOutcomeGapsRow) bool { return g.ID == gapID }) {
+								return fmt.Errorf("the outcome does not find the closed gap %s: %v, %v", gapID, gaps, err)
+							}
 							facts, err := taskOutcomes(q, []string{task})
 							if err == nil && check == "" && deref(facts[task].Proof) != "not_checked" {
 								err = fmt.Errorf("a task without a live check reads %q", deref(facts[task].Proof))
@@ -8599,31 +8609,43 @@ func TestSQLRules(t *testing.T) {
 			}{{"architect", project, 3}, {"operator", project, 2}, {"architect", "desiign", 0}} {
 				refs(&Request{app: e.app, person: &Person{Email: "reader@trial.test", Roles: []string{c.role}, Grants: []personGrant{{Kind: "project", ID: c.project}}}}, c.want, "signed-1", "signed-result-1", "signed-trial")
 			}
-			// A run outside a bot's conversation leaves the bot list of open pages alone.
-			var cursor int64
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
-				t.Fatal(err)
-			}
+			// A read that names a narrower kind of a run is touched by those changes only.
 			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by,bot_id) VALUES ('signed-bot-talk',$1,$2,'signed-bot')", project, testOwnerEmail)
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id) VALUES ('signed-own','agent_run','succeeded',$1,'signed-bot-talk'),
-				('signed-other','agent_run','succeeded',$1,'signed-talk'),('signed-job','host_job','succeeded',$1,NULL)`, project)
-			reread := map[string]bool{}
-			for held := true; held; { // a running transaction of the app holds the feed back for a moment
-				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-					cs, _, _, waits, err := since(q.ctx(), q.tx, cursor, 500)
-					held = waits
-					for _, c := range cs {
-						if c.Kind == "execution" && strings.HasPrefix(c.Id, "signed-") {
-							reread[c.Id] = slices.Contains(c.Touches, "bot_list")
-						}
-					}
-					return err
-				}); err != nil {
+			const insertRun, writeRun = "INSERT INTO execution(id,kind,project_id,session_id,state) VALUES ", "UPDATE execution SET data=coalesce(data,'{}')||'{\"invented\":1}' WHERE id="
+			for _, c := range []struct{ id, sql, want string }{
+				{"signed-own", insertRun + "('signed-own','agent_run','specq','signed-bot-talk','succeeded')", "bot_list nav_counts work_stalls_view"},
+				{"signed-own", writeRun + "'signed-own'", "bot_list"},
+				{"signed-other", insertRun + "('signed-other','agent_run','specq','signed-talk','succeeded')", "nav_counts work_stalls_view"},
+				{"signed-other", writeRun + "'signed-other'", ""},
+				{"signed-start", insertRun + "('signed-start','host_job','specq',NULL,'preparing')", "nav_counts work_stalls_view"},
+				{"signed-start", writeRun + "'signed-start'", "nav_counts work_stalls_view"}, // for example another reason to wait
+				{"signed-start", "UPDATE execution SET state='succeeded' WHERE id='signed-start'", "nav_counts work_stalls_view"},
+			} {
+				var cursor int64
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if !maps.Equal(reread, map[string]bool{"signed-own": true, "signed-other": false, "signed-job": false}) {
-				t.Errorf("runs that make a page read the bot list again: %v", reread)
+				lifecycleSQL(t, e, c.sql)
+				var got []string
+				for held := true; held; { // a running transaction of the app holds the feed back for a moment
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						cs, _, _, waits, err := since(q.ctx(), q.tx, cursor, 500)
+						held, got = waits, nil
+						for _, x := range cs {
+							for _, op := range []string{"bot_list", "nav_counts", "work_stalls_view"} {
+								if x.Kind == "execution" && x.Id == c.id && slices.Contains(x.Touches, op) && !slices.Contains(got, op) {
+									got = append(got, op)
+								}
+							}
+						}
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.Join(got, " ") != c.want {
+					t.Errorf("%s touches %v, want %q", c.sql, got, c.want)
+				}
 			}
 			for actor, want := range map[string]string{"execution:signed-1": "Cx " + code + " for InvPM", testOwnerEmail: strings.TrimPrefix(whom, " for "), deliveryActor: "Fleet", "operator": "unnamed", "": "Author unavailable"} {
 				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
