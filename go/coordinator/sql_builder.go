@@ -142,10 +142,10 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 	if currentTriggerInstances {
 		// Only a trigger that fired lately is looked up: this join reads the window's runs once for each trigger, and
 		// most triggers are long switched off (99 triggers, 4.3 s for 7 days on prod, 2026-12-29). A run that starts
-		// more than 7 days after its trigger last fired is not counted.
+		// more than a day after its trigger last fired is not counted.
 		baseConds = append(baseConds, `EXISTS (
  SELECT 1 FROM trigger tr WHERE tr.id = e.data->>'launchTriggerId'
- AND tr.last_fire_at >= $1::timestamptz - interval '7 days'
+ AND tr.last_fire_at >= $1::timestamptz - interval '1 day'
  AND e.started_at >= tr.created_at
  AND (tr.session_id = e.session_id OR tr.bot_id = e.bot_id)
 )`)
