@@ -306,7 +306,7 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 
 // buildCategories: the fleet.cleanup.bytes.<category> names that are build caches (the executor's cache_sweep.go and
 // trimUserGoCache).
-var buildCategories = []string{"build", "user-go-build", "path", "modules", "xdg", "npm", "playwright"}
+var buildCategories = []string{"build", "user-go-build", "path", "modules", "xdg", "npm", "pnpm-store", "playwright"}
 
 // freedAndKept reads one host's host.cleanup spans (docs/designs/fleet-host-cleanup.md#freed-and-kept): the bytes of
 // the last 24 hours by kind, and the kept counts of the latest hourly sweep. where and params carry the caller's scope

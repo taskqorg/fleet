@@ -71,6 +71,8 @@ Each run gets `TMPDIR=<executor data dir>/run-tmp/<execution>`, mode 0700, creat
 
 With `FLEET_TMP_SWEEP=owned` in `executor.env`, the executor removes top-level entries of `/tmp` that its user owns and that were last modified more than `FLEET_TMP_SWEEP_AGE_HOURS` (default 1) ago. It runs this sweep at start and every hour, in the same pass as the session sweep (section 9). Only pds18 sets it: there the executor runs as the dedicated user `fleet-agent`, so everything that user owns is Fleet's.
 
+On every host the same pass applies the same age to the temporary Git folders of publishing servers, `<executor data dir>/spool/.private-publishing-*`. A server removes its folder itself; the sweep takes what a crash left. The age keeps the folder of a push that runs while an executor starts.
+
 ### 4. `mcp connection` lifetime
 
 An `mcp connection` server exits on stdin EOF once in-flight calls finish and checks once a minute whether its parent pid has changed since start (its owner exited and it was reparented). A managed run's server (started with a run file or `FLEET_EXECUTION_ID`) also checks whether its executable still exists and exits within a minute if its release directory is removed. A local agent's server (started without a run file or run marker via `~/releases/current/fleet-executor mcp connection <name>`) does not exit on release binary deletion, so long-lived Codex, Claude Code and Antigravity sessions keep working across Fleet release updates without restarting the chat or re-authenticating; new sessions start from `~/releases/current/fleet-executor` without re-running `local-agent`, and `fleet-update` still prunes old release directories normally.
@@ -118,17 +120,17 @@ Two additional findings use the same five most recent heartbeats. Each adjacent 
 
 ### 7. Cleanup ledger
 
-Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (also `transcripts`, `user-go-build` and `session`; bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `missing`, `refused` or `failed`) with `fleet.cleanup.fstrim_reason` when it is not `ok`. A pass that removed nothing writes no span, except the hourly sweep.
+Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (also `transcripts`, `user-go-build` and `session`; bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `pnpm-store`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `missing`, `refused` or `failed`) with `fleet.cleanup.fstrim_reason` when it is not `ok`. A pass that removed nothing writes no span, except the hourly sweep.
 
 ### Bounded directories and the free-space reserve
 
-One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier, whether it needs the project idle and how recently used units it keeps. Adding a cache means adding one entry. Only `pnpm-store` has none: every sweep leaves it alone, because a host without it takes no interface task ([`web-build`](../contracts/execution-and-dispatch.md)). It held 135 to 149 MB for Fleet in December 2026.
+One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier, whether it needs the project idle and how recently used units it keeps. Adding a cache means adding one entry; a test fails when a `projectCacheEnv` folder has none. Every sweep leaves the `pnpm-store` of project `fleet` alone, because a host without it takes no interface task ([`web-build`](../contracts/execution-and-dispatch.md)). It held 135 to 149 MB in December 2026.
 
 | Tier | Entries | Evicted |
 |---|---|---|
 | 0 | `build` (Go build cache) | any time, except files used in the last two hours |
 | 1 | `path` (GOPATH) | only while the journal shows no open command or launch of the project, checked under the cleanup lock |
-| 2 | `modules` (Go modules), `xdg`, `npm`, `playwright` | as tier 1 |
+| 2 | `modules` (Go modules), `xdg`, `npm`, `pnpm-store`, `playwright` | as tier 1 |
 
 The bound is a free-space reserve, not a size: the cleanup floor (`contract.HostDiskFloor`: the larger of 30 GB and 5% of the volume) plus a margin of one floor, that is twice the floor (`contract.HostDiskReserve`, the level where the urgent sweep starts). When the work volume is below it, the sweeper evicts units oldest first within a tier, lowest tier first, across all projects, until the bytes freed cover the shortfall (a WSL volume may show only a part of the gain, so it counts freed bytes, not a second reading) or nothing more may go. A running build fails when a `build` file it already found is gone, and Go refreshes the time of a used file at most once an hour, so files used in the last two hours stay even when the reserve is not reached. The hourly sweep reaches tier 0; the 24-hour age trim of `build` stays. An unreadable volume evicts nothing. An unreadable journal reads as a live project.
 

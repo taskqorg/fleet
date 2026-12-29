@@ -38,11 +38,13 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("web build store", webBuildStoreIsKeptAndFilled)
 }
 
-// A store that lacks the lockfile of origin/main gets one download a day; its failure is named, and no sweep removes it.
+// A store that lacks the lockfile of origin/main gets one download a day; its failure is named, a check that waited for
+// it passes, and no sweep removes it. The store of another project goes.
 func webBuildStoreIsKeptAndFilled(t *testing.T) {
 	checkout, bin := fixtureRepo(t), t.TempDir()
 	root, err := canon(t.TempDir())
 	noErr(t, err)
+	runGit(t, checkout, "tag", "origin/main") // must not win over the remote branch
 	mustWriteCleanup(t, filepath.Join(checkout, "package.json"), "{}")
 	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "new")
 	runGit(t, checkout, "add", ".")
@@ -51,10 +53,11 @@ func webBuildStoreIsKeptAndFilled(t *testing.T) {
 	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "old")
 	// The registry answers from its second call on.
 	pnpm, calls := filepath.Join(bin, "pnpm"), filepath.Join(bin, "calls")
-	noErr(t, os.WriteFile(pnpm, []byte("#!/bin/sh\nfor store; do :; done\necho \"$(cat pnpm-lock.yaml) $*\" >> "+calls+
+	noErr(t, os.WriteFile(pnpm, []byte("#!/bin/sh\nfor store; do :; done\n"+
+		"case \"$*\" in *--offline*) [ -d \"$store/v10\" ]; exit;; esac\necho \"$(cat pnpm-lock.yaml) $*\" >> "+calls+
 		"\n[ $(wc -l < "+calls+") -gt 1 ] || { echo ERR_PNPM_FETCH_503; exit 1; }\nmkdir -p \"$store/v10\"\n"), 0o700))
 	tried := filepath.Join(root, "web-build-fill-"+sha([]byte("new")))
-	for i, step := range []struct{ calls, failure string }{{"1", "ERR_PNPM_FETCH_503"}, {"1", "ERR_PNPM_FETCH_503"}, {"2", ""}} {
+	for i, step := range []struct{ calls, failure string }{{"1", "ERR_PNPM_FETCH_503"}, {"1", "ERR_PNPM_FETCH_503"}, {"2", ""}, {"2", ""}} {
 		if i == 2 {
 			yesterday := time.Now().Add(-24 * time.Hour)
 			noErr(t, os.Chtimes(tried, yesterday, yesterday))
@@ -68,8 +71,10 @@ func webBuildStoreIsKeptAndFilled(t *testing.T) {
 			t.Errorf("check %d: %d downloads, want %s: %s", i+1, got, step.calls, b)
 		}
 	}
-	if units := boundedUnits(root, maxEvictionTier); len(units) != 0 {
-		t.Errorf("the sweep may remove %v", units)
+	other := filepath.Join(root, "go-cache", sha([]byte("other")), "pnpm-store", "v10")
+	noErr(t, os.MkdirAll(other, 0o700))
+	if units := boundedUnits(root, maxEvictionTier); len(units) != 1 || units[0].path != other {
+		t.Errorf("the sweep may remove %v, want only %s", units, other)
 	}
 }
 
