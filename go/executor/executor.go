@@ -334,7 +334,7 @@ func runExecutor() error {
 	e.stopCtx = stopCtx
 	defer e.stopLocalBrowserProbe()
 	defer e.stopReadinessWork()
-	e.startSnapshot(stopCtx)
+	firstReport := e.startSnapshot(stopCtx)
 	e.heartbeat(stopCtx, 10*time.Second, heartbeatAfter, pollStallAfter)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -368,6 +368,7 @@ func runExecutor() error {
 	}
 	e.startSweep() // after reconcile: the journal's launches are the runs that may still need their session directory
 	status("working", "")
+	<-firstReport.Done()
 	cancelStoreReport()
 	var failingSince time.Time
 	for {

@@ -28,6 +28,7 @@ func TestHostKeepsAnswering(t *testing.T) {
 	t.Run("hung command", hungCommandEnds)
 	t.Run("poll without file access", pollReachesNoFileAccess)
 	t.Run("journal writer", pollDoesNotWaitForWriter)
+	t.Run("first report", firstReportHasForgeLogins)
 	t.Run("unknown activity", unknownActivityIsNotIdle)
 	t.Run("heartbeat", heartbeatTakesNoCommands)
 	t.Run("hung remote", readinessDoesNotWaitForGit)

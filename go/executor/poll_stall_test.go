@@ -149,6 +149,26 @@ func waitProbesIdle(e *executor) {
 	}
 }
 
+// A host that restarts names its repositories in the first poll, although the forge answers later than the first snapshot.
+func firstReportHasForgeLogins(t *testing.T) {
+	e, sent := pollFixture(t, true)
+	store, bin := t.TempDir(), t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(store, "config.yml"), []byte("hosts:\n    gitlab.first.test:\n        token: invented\n"), 0o600))
+	noErr(t, os.WriteFile(filepath.Join(bin, "glab"), []byte("#!/bin/sh\nsleep 0.5\necho '{\"username\":\"fleet\"}'\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", store)
+	t.Setenv("FLEET_FORGE_REPOSITORIES", "gitlab.first.test/group/*")
+	ctx, stop := context.WithCancel(context.Background())
+	first := e.startSnapshot(ctx)
+	<-first.Done()
+	stop()
+	defer waitProbesIdle(e)
+	pollWithin(t, e, 5*time.Second)
+	if req := <-sent; !contract.HasCapability(req.Capabilities, contract.ForgeCapability("gitlab.first.test/group/*")) {
+		t.Fatalf("the first poll left out the forge login: %v", req.Capabilities)
+	}
+}
+
 // The heartbeat and the disk sweep read through a handle of their own while a journal write holds the command loop.
 func pollDoesNotWaitForWriter(t *testing.T) {
 	e, sent := pollFixture(t, true)

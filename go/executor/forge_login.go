@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -131,6 +134,19 @@ func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int
 		return contract.ReadinessProbeStatePassed, at.UnixMilli(), 0
 	}
 	return contract.ReadinessProbeStateFailed, at.UnixMilli(), 0
+}
+
+// awaitForgeLogins waits until every started forge login check has answered or ctx ends.
+func awaitForgeLogins(ctx context.Context) {
+	for ctx.Err() == nil {
+		forgeLogins.Lock()
+		busy := slices.Contains(slices.Collect(maps.Values(forgeLogins.busy)), true)
+		forgeLogins.Unlock()
+		if !busy {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // appServiceUnavailable: the publisher service itself did not answer the probe (socket missing or probe timed out).
