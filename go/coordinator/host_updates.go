@@ -95,7 +95,7 @@ func componentsBrought(components, base map[string]string, partial bool) map[str
 
 // hostUpdateRecord writes the reported update result as a row when it differs from the host's newest one (version, state
 // and reason; a repeated result writes nothing, so a row keeps the time it was first reported), and journals a switch to
-// a new release.
+// a new release and an update that did not succeed.
 func hostUpdateRecord(q *Request, host, holder, platform string, running *string, harnesses []contract.HarnessVersion, r contract.UpdateResult) error {
 	if host == "" || r.Version == "" {
 		return nil
@@ -137,6 +137,10 @@ func hostUpdateRecord(q *Request, host, holder, platform string, running *string
 	if err := q.db().HostUpdateInsert(q.ctx(), db.HostUpdateInsertParams{HostID: host, Holder: optStr(holder), Version: r.Version,
 		UpdateState: string(r.State), Reason: reason, At: at, Payload: jsonBytes(p)}); err != nil {
 		return err
+	}
+	// A result other than a switch is journaled with its reason; pending is one under way.
+	if r.State != contract.UpdateStateOk && r.State != contract.UpdateStatePending {
+		return audit(q, "host:"+host, "update", nil, map[string]string{"version": r.Version, "state": string(r.State)}, auditExtra{Holder: holder, Reason: reason})
 	}
 	// The first row starts the history; only a later ok result for another release is a switch.
 	if r.State != contract.UpdateStateOk || prev == nil || *prev == r.Version {

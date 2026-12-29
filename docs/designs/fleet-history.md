@@ -44,7 +44,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
 | A merge admitted or refused (`publishing-merge:`), with its task where a receipt names one. The admission is stored twice; the row of its command is the entry | `delivery` |
 | A Problem opened, returned or closed, with its task; a closing says how (cleared, fixed, …), never the free text | `problem` |
-| A host switching to a new release | `release` |
+| A host switching to a new release; a host's update that failed, was rolled back, refused or held, with its reason. An update under way has no entry | `release` |
 | A task moving from visual to minor UI or nonvisual | `task` |
 | A task edited (which fields), its hold reason changed later, a dependency changed, its acceptance refused, each with the reason given | `task` |
 | A conversation archived or opened again; the entry takes its project and task from the conversation | `conversation` |

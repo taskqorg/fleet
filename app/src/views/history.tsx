@@ -51,9 +51,10 @@ export function failedReason(e: Entry): string {
   return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
 }
 
-/** Why a task was held, paused or cancelled, as given then; an entry written before reasons were kept has none. */
+/** Why a task was held, paused or cancelled, or a host's update did not succeed, as given then; an entry written before
+ *  reasons were kept has none. */
 function stopReason(e: Entry): string {
-  const why = e.kind === 'task' ? e.detail?.reason : undefined;
+  const why = e.kind === 'task' || e.kind === 'release' ? e.detail?.reason : undefined;
   return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
 }
 const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
@@ -85,6 +86,10 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
   if (e.kind === 'task') {
     const why = stopReason(e), word = e.verb === 'created' ? e.detail?.held ? 'created, held' : 'created' : taskWord(e);
     return `${what} ${word}${why && `: ${why}`}`;
+  }
+  if (e.kind === 'release' && e.detail?.field === 'update') {
+    const why = stopReason(e);
+    return `${what}${e.hostId ? ` on ${hostName(e.hostId)}` : ''} ${e.verb}${why && `: ${why}`}`;
   }
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
   if (e.kind === 'problem') {
@@ -249,8 +254,8 @@ export function History() {
   const folded = createMemo(() => q().get('fold') === '1');
   const request = createMemo<Req>(() => {
     // The header focus, as Live and every cross-project screen apply it (prefs scopeIds); one object's history is that
-    // object's, whatever the focus.
-    const object = SCOPES.some(s => s.key !== 'section' && q().get(s.key));
+    // object's, whatever the focus. A host is a filter here, and the focus stays.
+    const object = SCOPES.some(s => s.key !== 'section' && s.key !== 'hostId' && q().get(s.key));
     const r: Req = object ? {} : { ...scopeIds() };
     for (const s of SCOPES) { const v = q().get(s.key); if (v) (r as Record<string, string>)[s.key] = v; }
     Object.assign(r, kindsAsked(kind(), q().get('problems') === '0'));
