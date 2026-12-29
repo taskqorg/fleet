@@ -286,7 +286,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	return hubToolOutcome{projectID: &project, result: out}, err
 }
 
-// hubPipelineAnswer: a run in its short form, without the result when that is over the hub's reply cap: resultArtifact and
+// hubPipelineAnswer: a run in its short form. A result over the hub's reply cap keeps only its error: resultArtifact and
 // outcome.files then name what artifact_get reads.
 func hubPipelineAnswer(full any) (contract.PipelineRunReply, error) {
 	run, err := asT[contract.PipelineRunReply](full)
@@ -295,8 +295,13 @@ func hubPipelineAnswer(full any) (contract.PipelineRunReply, error) {
 	}
 	short, err := pipelineShort(run)
 	if err == nil && len(jsonBytes(short)) > agentHubMaxReplyBytes {
+		var result pipelineResult
+		_ = json.Unmarshal(short.Result, &result)
 		short = pipelineRunSummary(run)
 		short.Truncated = ptr(true)
+		if !isNull(result.Error) {
+			short.Result = jsonBytes(doc{"error": result.Error})
+		}
 	}
 	return short, err
 }

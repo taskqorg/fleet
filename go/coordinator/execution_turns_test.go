@@ -9475,7 +9475,8 @@ func TestSQLRules(t *testing.T) {
 			} else if link, _ := out.result.(hubFileReply); link.URL == "" || link.Thumbnail == nil || link.Thumbnail.ArtifactID != "hub-thumbnail" {
 				t.Errorf("a picture on the hub: %s", jsonBytes(out.result))
 			}
-			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "catalogue", jsonBytes(doc{"projectId": project})); err != nil || !strings.Contains(string(jsonBytes(out.result)), `"methods":[{`) {
+			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "catalogue", jsonBytes(doc{"projectId": project})); err != nil || !strings.Contains(string(jsonBytes(out.result)), `"methods":[{`) ||
+				!strings.Contains(string(jsonBytes(out.result)), `"recommendedFor":["`) || strings.Count(string(jsonBytes(out.result)), `"recommendedFor":["`) != strings.Count(string(jsonBytes(out.result)), `"recommendedFor":["`+project+`"]`) {
 				t.Errorf("catalogue on the hub: %v %.300s", err, jsonBytes(out.result))
 			}
 			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "pipeline_get", jsonBytes(doc{"projectId": project, "runId": "hub-foreign-run"})); err == nil || strings.Contains(string(jsonBytes(out.result))+err.Error(), "fleet") {

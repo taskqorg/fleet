@@ -73,11 +73,11 @@ func TestPipelineStep(t *testing.T) {
 	if want := `{"outputs":{"check":{"ok":true},"gen":{"artifactId":"a","sha256":"b"}},"sources":[]}`; read != want {
 		t.Errorf("a run with a large output reads %s, want %s", read, want)
 	}
-	// On the hub a run is its short form, and a result over the reply cap is left out, with the handles kept.
+	// On the hub a run is its short form, and a result over the reply cap keeps only its error and the handles.
 	for size, want := range map[int]bool{10: true, agentHubMaxReplyBytes: false} {
 		short, err := hubPipelineAnswer(contract.PipelineGetReply{Id: "r", State: "succeeded", Context: json.RawMessage(`{"secret":1}`), Outcome: &contract.PipelineRunOutcome{Files: []contract.PipelineResultFile{{ArtifactId: "a"}}},
-			CanonicalResult: &contract.PipelineCanonicalResult{StepId: "check"}, Result: jsonBytes(doc{"outputs": doc{"gen": "g", "check": strings.Repeat("x", size)}, "sources": []string{}})})
-		if err != nil || (short.Result != nil) != want || (short.Truncated == nil) != want || short.Context != nil || len(short.Outcome.Files) != 1 || strings.Contains(string(short.Result), "gen") {
+			CanonicalResult: &contract.PipelineCanonicalResult{StepId: "check"}, Result: jsonBytes(doc{"outputs": doc{"gen": "g", "check": strings.Repeat("x", size)}, "sources": []string{}, "error": "why"})})
+		if err != nil || !strings.Contains(string(short.Result), "why") || strings.Contains(string(short.Result), "check") != want || (short.Truncated == nil) != want || short.Context != nil || len(short.Outcome.Files) != 1 || strings.Contains(string(short.Result), "gen") {
 			t.Errorf("a run with a result of %d bytes on the hub: %v %.300s", size, err, jsonBytes(short))
 		}
 	}
