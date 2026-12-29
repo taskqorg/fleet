@@ -1530,6 +1530,11 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				return err
 			}
 		}
+		if commandResult && action == "request_merge" && outcome == "failed" {
+			if err := ownerMergeFailed(wq, b); err != nil {
+				return err
+			}
+		}
 		if action == "request_merge" && outcome == "completed" {
 			if err := wakeStoppedTaskMerge(wq, rec.ProjectId, b.Repo, b.Number); err != nil {
 				return err
@@ -1575,6 +1580,7 @@ type publishingMutationParams struct {
 	sourceExecutionID *string
 	requireLocalHost  bool
 	requireAutoMerge  bool
+	ownerMerge        bool // the owner answered yes to this exact commit (answerOwnerMerge)
 	keepBranch        bool
 	hygieneStep       string
 	hygieneOperation  string
@@ -1637,7 +1643,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 	autoMerge := settings.autoMerge()
 	if p.requireAutoMerge && !autoMerge {
-		return "", "", "", fail(403, "Project does not grant auto-merge")
+		return "", "", "", fail(403, "Project does not grant auto-merge. When the change is ready, reviewed and its checks passed, ask the owner: approval_ask with action live-deploy and version the exact head")
 	}
 
 	var sourceExec *agentExecution
@@ -1917,7 +1923,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		Description:       p.description,
 		MergeMethod:       mergeMethod,
 		SourceExecutionId: p.sourceExecutionID,
-		AutoMerge:         autoMerge,
+		AutoMerge:         autoMerge || p.ownerMerge,
 	}
 	if p.keepBranch {
 		payload.KeepBranch = ptr(true)

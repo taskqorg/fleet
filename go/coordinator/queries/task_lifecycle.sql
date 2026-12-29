@@ -1017,9 +1017,9 @@ UNION ALL
 SELECT q.id,q.project_id,q.seq,''::text,''::text, 2
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.task_id IS NOT NULL
- AND q.kind='operator_decision' AND q.asked_by='fleet'
- AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
-      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb))
+ AND (q.data->'approval'->>'action'='merge' OR q.kind='operator_decision' AND q.asked_by='fleet'
+  AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
+      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb)))
  AND sqlc.narg(task_id)::text IS NULL AND sqlc.narg(problem_ids)::text[] IS NULL
  AND sqlc.arg(audit_delivery)::boolean
 ) decision

@@ -166,6 +166,9 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	scope := approvalScope{RequestID: r.RequestId, Action: string(r.Action), What: strings.TrimSpace(r.What), Where: strings.TrimSpace(r.Where),
 		Version: strings.TrimSpace(deref(r.Version)), Rollback: strings.TrimSpace(deref(r.Rollback))}
 	scope.Risk = approvalRisk(approvalSettingsOf(q, project), scope.Action)
+	if err := bindOwnerMerge(q, project, e.TaskID, &scope); err != nil {
+		return out, err
+	}
 	out.Risk = contract.ApprovalRisk(scope.Risk)
 	if scope.Risk != "radical" {
 		out.State = contract.ApprovalStateNotNeeded
@@ -178,19 +181,21 @@ func requestApproval(q *Request, e agentExecution, project string, scope approva
 	out := contract.ApprovalAskReply{Risk: contract.ApprovalRisk(scope.Risk)}
 	ps := approvers(q, project, scope.Action)
 	out.WaitingFor = approverNames(ps)
-	prev, err := q.db().ApprovalByRequest(q.ctx(), db.ApprovalByRequestParams{SessionID: &e.SessionID, RequestID: scope.RequestID})
+	prev, err := q.db().ApprovalByRequest(q.ctx(), db.ApprovalByRequestParams{SessionID: &e.SessionID, TaskID: strPtr(e.TaskID), RequestID: scope.RequestID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
 	if err == nil {
 		var old approvalScope
 		_ = json.Unmarshal(prev.Approval, &old)
-		if old.same(scope) {
+		// An answered merge card stands for its commit in any words; a withdrawn one may be asked again.
+		merge := scope.Action == ownerMergeApproval
+		if old.same(scope) && !(merge && prev.State == "withdrawn") || merge && prev.State == "answered" {
 			out.QuestionId = &prev.ID
 			switch {
 			case prev.State == "open":
 				out.State = contract.ApprovalStateOpen
-			case prev.State == "answered" && prev.Answer == approvalYes:
+			case prev.State == "answered" && (prev.Answer == approvalYes || prev.Answer == ownerMergeYes):
 				out.State, out.AnsweredBy = contract.ApprovalStateApproved, &prev.AnsweredBy
 			case prev.State == "answered":
 				out.State, out.AnsweredBy = contract.ApprovalStateDeclined, &prev.AnsweredBy
@@ -223,7 +228,7 @@ type approvalQuestionData struct {
 }
 
 func humanOnlyApproval(action string) bool {
-	return action == botSettingsApproval || action == botDirectiveApproval || action == agentPreferenceApproval
+	return action == ownerMergeApproval || action == botSettingsApproval || action == botDirectiveApproval || action == agentPreferenceApproval
 }
 
 func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []string) (string, error) {
@@ -233,6 +238,9 @@ func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []st
 	}
 	ask.Kind, ask.Text = "agent_question", approvalText(display, waiting)
 	ask.Options = jsonBytes([]string{approvalYes, approvalNo})
+	if scope.Action == ownerMergeApproval {
+		ask.Options = jsonBytes([]string{ownerMergeYes, approvalNo})
+	}
 	ask.Data = jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: humanOnlyApproval(scope.Action)})
 	return askQuestionAs(q, ask)
 }
@@ -248,9 +256,9 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	}
 	var scope approvalScope
 	_ = json.Unmarshal(a.Approval, &scope)
-	if scope.Action == botDirectiveApproval {
+	if scope.Action == ownerMergeApproval || scope.Action == botDirectiveApproval {
 		if !personRequests(q) || !answersInPerson(q) || !q.person.Owner {
-			return fail(403, "Operator directive approval requires the Fleet owner in person")
+			return fail(403, "Only the Fleet owner in person answers this card, not an agent, a bot or a machine login")
 		}
 		return nil
 	}

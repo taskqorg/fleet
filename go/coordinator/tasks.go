@@ -2446,6 +2446,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if err := runAnswerChecks(q, qu, answer); err != nil { // Lab and budget answers
 		return nil, err
 	}
+	if err := answerOwnerMerge(q, cur, answer); err != nil {
+		return nil, err
+	}
 	moved, err := recordQuestionAnswer(q, cur, answer, by)
 	if err != nil {
 		return nil, err
