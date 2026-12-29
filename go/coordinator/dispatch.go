@@ -431,6 +431,7 @@ type dispatchContext struct {
 	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
 	runningAgents          map[string]int64
 	updating               map[string]string // pending executor release by host
+	justUpdated            map[string]bool   // hosts whose executor was updated within browserCheckAfterUpdate
 	appRouteMissingSince   int64             // the App publisher host's gap (hostPollObservationPayload), 0 while it has its route
 	accounts               []dispatchAccountRec
 	readings               map[string][]Reading
@@ -446,13 +447,14 @@ type dispatchContext struct {
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
 
+// browserCheckAfterUpdate: an updated executor reports its browser only after its first browser check. Normally that is
+// under 40 seconds after its start; the latest move it caused came 166 seconds after one (23 to 29 December 2026).
+const browserCheckAfterUpdate = 3 * time.Minute
+
 // hostUpdatingTarget: the version a host is being drained or updated to, "" when it is not; placement refuses it
 // (RefusalHostUpdating) and the Hosts publishing route row reads the same answer.
 func hostUpdatingTarget(version *string, drain *contract.DrainReport, update mergedUpdate) string {
-	upd := &update.UpdateResult
-	if len(update.Parts) > 0 {
-		upd = update.Parts["executor"]
-	}
+	upd := update.executor()
 	if drain != nil && drain.Fenced && olderVersion(deref(version), drain.Target) {
 		return drain.Target
 	}
@@ -585,7 +587,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, justUpdated: map[string]bool{}, settings: map[string]contract.PersonSettings{}}
 	k.diskInventory = make(map[string]*inventorySummary)
 	intermittent := map[string]bool{}
 	for _, h := range hs {
@@ -672,6 +674,10 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			k.updating[r.ID] = v
 		} else if intermittent[r.ID] && olderVersion(deref(o.Version), floor) {
 			k.updating[r.ID] = floor
+		}
+		if u := o.Update.executor(); u != nil {
+			at, err := time.Parse(time.RFC3339, u.At)
+			k.justUpdated[r.ID] = err == nil && time.Since(at) < browserCheckAfterUpdate
 		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)
@@ -1830,6 +1836,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				(!needsProductionCapture || contract.HasCapability(k.caps[id], string(contract.CapabilityFleetProductionCaptureV1)))
 			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID, hostHasBrowser) {
 				missingTool = "browser"
+			}
+			if missingTool == "browser" && k.justUpdated[id] && !contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) &&
+				!siteBrowserProfileDenied(needsBrowser, settings.Execution, prof.ID) {
+				skip(RefusalHostUpdating, id+" was just updated; its browser is not checked yet", "host:"+id+":updating")
+				continue
 			}
 			if missingTool != "" {
 				reason := "coding tool unavailable: " + missingTool + " on " + id
