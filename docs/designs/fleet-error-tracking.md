@@ -45,7 +45,7 @@ On non-persisted `pagehide`, Fleet explicitly aborts in-flight traced non-keepal
 
 The coordinator and the executor use `sentry-go` through [`go/errtrack`](../../go/errtrack/errtrack.go): one DSN each from `FLEET_BUGSINK_DSN` (the executor falls back to `bugsinkDsn` in its release defaults, `config/executor-defaults.json`; set but empty turns it off), `release` the Fleet version, `environment` production, `server_name` the host id, tag `service`. No DSN, no events, so tests and development need nothing. Reported:
 
-*   a panic in an HTTP handler or a periodic pass, through the `obs` fail hook (`obs.Handler`, `obs.Pass`), tagged with the span name; a pass's panic ends the process, so its delivery is awaited for up to 2 s; a handler's panic is recovered by `net/http` and waits for nothing;
+*   a panic in an HTTP handler or a periodic pass, through the `obs` fail hook (`obs.Handler`, `obs.Pass`), tagged with the span name and its `trace_id`; a pass's panic ends the process, so its delivery is awaited for up to 2 s; a handler's panic is recovered by `net/http` and waits for nothing;
 *   a failed pass (`obs.Pass` returning an error other than its context ending), fingerprinted by the pass, so one failing pass is one issue however its messages vary;
 *   a coordinator 500 (`writeError` of an unexpected error or an `HTTPError` 500);
 
