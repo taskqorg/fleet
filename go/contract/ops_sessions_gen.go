@@ -877,6 +877,7 @@ func (v *ScheduleOutsideRequest) Validate() error {
 type ScheduleRow struct {
 	CanChange   bool          `json:"canChange"`
 	Does        string        `json:"does"`
+	Enabled     *bool         `json:"enabled,omitempty"`
 	Evidence    *string       `json:"evidence,omitempty"`
 	Group       ScheduleGroup `json:"group"`
 	Id          string        `json:"id"`
