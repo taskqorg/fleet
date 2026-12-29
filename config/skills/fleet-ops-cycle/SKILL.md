@@ -53,7 +53,7 @@ Every item leaves the pass with one of these outcomes. A note alone is none.
 | Handed up | `problem_escalate`, as below |
 | Nothing to do | `problem_update` with `close: nothing-to-do` and the reason in `note`. If the answer has `stillOpen`, the rule still measures this: your finding is saved, and Fleet closes the Problem 30 minutes after the last reading over the limit. Do not close it again |
 
-A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for in `work`: recover the task, link an open one or hand the Problem up. A live run of a recovery Problem's own task counts by itself, named in `work` or not: do not hand the Problem up for it. If a call answers that your run is over (409), stop.
+A Problem with your run in `work` comes back with the result when that run ends. Name a repair in `work`: Fleet does not see one that is named only in `note`, and does not wake you when it fails. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for in `work`: recover the task, link an open one or hand the Problem up. A live run of a recovery Problem's own task counts by itself, named in `work` or not: do not hand the Problem up for it. If a call answers that your run is over (409), stop.
 
 ## Hand up
 

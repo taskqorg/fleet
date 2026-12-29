@@ -2386,7 +2386,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		case "watch-expired":
 			what = "problem watch expired with new events"
 		case "repair-failed":
-			what = "the repair did not hold, its reading is back: problem"
+			what = "the repair in work did not hold, its reading is back. Empty work or name the open repair there: the same finished work wakes you again at every return. Problem"
 		case "snooze-expired":
 			what = "problem snooze expired"
 		case "severity-regressed":
