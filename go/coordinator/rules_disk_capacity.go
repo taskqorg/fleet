@@ -249,10 +249,11 @@ func addHostDiskCapacity(reply *contract.HostsListReply) {
 }
 
 // diskBudgetWait uses the placement floor directly while the ClickHouse reading catches up.
-func (k *dispatchContext) diskBudgetWait(host string, now int64) string {
+func (k *dispatchContext) diskBudgetWait(host string, now int64) (out []hostRefusal) {
 	if load := k.loads[host]; usableHostLoad(load, now) && (load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs) {
 		if reason := placementDiskRefusal(host, load.DiskFree, load.DiskTotal); reason != "" {
-			return reason
+			floor, _ := placementDiskFloor(host, load.DiskTotal)
+			out = append(out, hostRefusal{Check: "disk", Text: reason, Value: load.DiskFree, Limit: &floor})
 		}
 	}
 	rulesMu.Lock()
@@ -260,13 +261,14 @@ func (k *dispatchContext) diskBudgetWait(host string, now int64) string {
 	current := diskCapacityReadOK
 	rulesMu.Unlock()
 	if current && known && !capacity.Stale && now-capacity.At < diskFreshMs && capacity.Warning != nil && *capacity.Warning == contract.HostDiskCapacityLevelFailure {
-		return "Critical physical disk headroom on " + host
+		out = append(out, hostRefusal{Check: "disk headroom", Text: "Critical physical disk headroom on " + host})
 	}
 	h, inv := k.hosts[host], k.diskInventory[host]
 	if h.Platform == string(contract.PlatformLinux) && h.FleetMaxBytes != nil && inv.freshAllocation(now) && *inv.AllocatedBytes >= *h.FleetMaxBytes {
-		return fmt.Sprintf("%s Fleet disk footprint %.3g GB reached its %.3g GB budget", host, float64(*inv.AllocatedBytes)/1e9, float64(*h.FleetMaxBytes)/1e9)
+		held, budget := float64(*inv.AllocatedBytes), float64(*h.FleetMaxBytes)
+		out = append(out, hostRefusal{Check: "disk budget", Text: fmt.Sprintf("%s Fleet disk footprint %.3g GB reached its %.3g GB budget", host, held/1e9, budget/1e9), Value: &held, Limit: &budget})
 	}
-	return ""
+	return out
 }
 
 func (s *inventorySummary) freshAllocation(now int64) bool {
