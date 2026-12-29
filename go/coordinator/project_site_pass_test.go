@@ -146,6 +146,19 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		(code != http.StatusConflict || reply["message"] != "No reachable store in the project locations") {
 		t.Fatalf("the explicit run failed before storage selection: %d %v", code, reply)
 	}
+	// Acceptance refuses a required file of a run that worked before it. A later look at the finished task keeps its files.
+	for started, want := range map[string]int{"now()-interval '1 hour'": http.StatusConflict, "now()+interval '1 hour'": http.StatusOK} {
+		lifecycleSQL(t, e, "UPDATE task SET accepted_at=now() WHERE id=$1", task.ID)
+		lifecycleSQL(t, e, "UPDATE execution SET started_at="+started+" WHERE id=$1", run)
+		if code, reply := e.callJSON(t, "POST", contract.RouteArtifactsDeclare.Path, contract.ArtifactDeclareRequest{ExecutionId: run, HostId: host, Name: "invented.png"}, headers); code != want {
+			t.Errorf("a required file of a run from %s: %d %v, want %d", started, code, reply, want)
+		}
+		if code, reply := reserve(run); want == http.StatusOK && code != http.StatusOK && reply["message"] != "No reachable store in the project locations" {
+			t.Errorf("saving a required file of a later run: %d %v", code, reply)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET accepted_at=NULL WHERE id=$1", task.ID)
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=NULL, data=data-'requiredArtifacts' WHERE id=$1", run)
+	}
 	config := (siteAccessProject{}).sessionSiteAccess(project, "web", "worker")
 	declared := config.Targets[0]
 	if by, _, err := siteAccessOffer(project, declared); err != nil || by != "fleet" {
