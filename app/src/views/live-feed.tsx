@@ -40,9 +40,24 @@ function isReadOnlyTool(tool: string): boolean {
   return READ_SUFFIXES.has(tokens[tokens.length - 1]);
 }
 
+/** A failure's stored code in a few words. A code outside these tables adds nothing to "Failed". */
+const FAILED_WORDS: Record<string, string> = {
+  nothing_delivered: 'nothing delivered', 'query-refused': 'query refused', 'bad-query': 'query refused',
+};
+const SQL_WORDS: Record<string, string> = {
+  '42703': 'unknown column', '42P01': 'unknown table', '42883': 'unknown function', '42501': 'no permission',
+  '42601': 'syntax error', '22P02': 'invalid value',
+};
+function failedText(e: Entry): string {
+  const words = FAILED_WORDS[String(e.detail?.errorCode ?? e.detail?.problem)];
+  if (!words) return e.verb && e.verb !== 'failed' ? `Failed · ${e.verb}` : 'Failed';
+  const sql = SQL_WORDS[String(e.detail?.sqlState)];
+  return `Failed · ${words}${sql ? `: ${sql}` : ''}`;
+}
+
 function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; readOp?: string; statusText?: string } {
   if (e.outcome === 'failed') {
-    return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: e.verb ? `Failed · ${e.verb}` : 'Failed' };
+    return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: failedText(e) };
   }
   if (e.outcome === 'waiting') {
     return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
