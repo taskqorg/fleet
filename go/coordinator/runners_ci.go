@@ -23,6 +23,7 @@ type ciJob struct {
 	observedAt  time.Time
 	ID          int64    `json:"id"`
 	RunID       int64    `json:"run_id"`
+	RunAttempt  int64    `json:"run_attempt"`
 	Name        string   `json:"name"`
 	WorkflowRun string   `json:"workflow_name"`
 	Status      string   `json:"status"`
@@ -238,6 +239,9 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 		row := contract.CiJob{Id: j.ID, RunId: j.RunID, Workflow: j.WorkflowRun, Name: j.Name, Status: j.Status, Url: j.URL,
 			Runner: name, Hosted: hosted, RunnerName: j.RunnerName, CreatedAt: ciMs(j.CreatedAt), StartedAt: ciMs(j.StartedAt),
 			EndedAt: ciMs(deref(j.CompletedAt)), Conclusion: j.Conclusion}
+		if j.RunAttempt > 0 {
+			row.RunAttempt = &j.RunAttempt
+		}
 		if j.Status != "completed" {
 			jobs = append(jobs, row)
 		} else if failedRequiredCI(deref(j.Conclusion)) {
