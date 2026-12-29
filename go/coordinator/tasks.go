@@ -2668,12 +2668,14 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 		}
 	}
 	var ofPeople []string
+	askers := make([]*string, 0, len(rs))
 	for _, r := range rs {
-		if r.TaskID != nil && strings.Contains(deref(r.AskedBy)+deref(r.AnsweredBy), "@") {
+		if r.TaskID != nil && strings.Contains(deref(r.AskedBy), "@") {
 			ofPeople = append(ofPeople, *r.TaskID)
 		}
+		askers = append(askers, r.AskedBy)
 	}
-	acts, err := outsideActs(q, ofPeople)
+	acts, err := outsideActs(q, ofPeople, ids, askers...)
 	if err != nil {
 		return nil, err
 	}
@@ -2703,7 +2705,7 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			options = jsonBytes(coverageQuestionChoices(r.Options, resetAt))
 		}
 		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Class: strPtr(r.Class), Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
-			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: options, AskedBy: personOr(r.AskedBy, acts["question:"+r.ID+" asked"]), AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: personOr(r.AnsweredBy, acts["question:"+r.ID+" answered"]),
+			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: options, AskedBy: personOr(r.AskedBy, acts, "question:"+r.ID+" asked"), AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: personOr(r.AnsweredBy, acts, "question:"+r.ID+" answered"),
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if receipt, ok := receipts[r.ID]; ok {
 			row.AnswerDelivery = ptr(answerDelivery(receipt))
@@ -3531,13 +3533,13 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
-	acts, err := outsideActs(q, []string{id})
+	acts, err := outsideActs(q, []string{id}, nil)
 	if err != nil {
 		return none, err
 	}
-	d.CreatedBy = personOr(d.CreatedBy, acts["task:"+id+" created"])
+	d.CreatedBy = personOr(d.CreatedBy, acts, "task:"+id+" created")
 	if e := d.AcceptanceEvidence; e != nil {
-		e.Actor = deref(personOr(&e.Actor, acts["task:"+id+" completed"]))
+		e.Actor = deref(personOr(&e.Actor, acts, "task:"+id+" completed"))
 	}
 	told, err := q.db().TaskRemainderTold(q.ctx(), "task:"+id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -4232,9 +4234,21 @@ func init() {
 		if err != nil {
 			return contract.TaskListReply{}, err
 		}
+		var ofPeople []string
+		for _, t := range rs {
+			if strings.Contains(deref(t.Task.CreatedBy), "@") {
+				ofPeople = append(ofPeople, t.Task.ID)
+			}
+		}
+		acts, err := outsideActs(q, ofPeople, nil)
+		if err != nil {
+			return contract.TaskListReply{}, err
+		}
 		tasks := make([]contract.TaskListItem, 0, len(rs))
 		for _, t := range rs {
-			tasks = append(tasks, taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions))
+			item := taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions)
+			item.CreatedBy = personOr(item.CreatedBy, acts, "task:"+item.Id+" created")
+			tasks = append(tasks, item)
 		}
 		return contract.TaskListReply{Tasks: tasks}, nil
 	})

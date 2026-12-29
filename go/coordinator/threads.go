@@ -300,9 +300,16 @@ type threadQuestion struct {
 	Answer      *string         `json:"answer"`
 }
 
-func questionBlock(raw []byte, seq int64) threadBlock {
+func questionBlock(q *Request, raw []byte, seq int64) (threadBlock, error) {
 	var qu threadQuestion
 	json.Unmarshal(raw, &qu)
+	if strings.Contains(deref(qu.AnsweredBy), "@") { // ponytail: one read for each answered question of the window
+		acts, err := outsideActs(q, nil, []string{qu.ID})
+		if err != nil {
+			return nil, err
+		}
+		qu.AnsweredBy = personOr(qu.AnsweredBy, acts, "question:"+qu.ID+" answered")
+	}
 	at := func(s *string) *int64 {
 		if s == nil {
 			return nil
@@ -317,7 +324,7 @@ func questionBlock(raw []byte, seq int64) threadBlock {
 	if qu.Answer != nil {
 		b.Answer = jsonBytes(*qu.Answer)
 	}
-	return blockOf(b)
+	return blockOf(b), nil
 }
 
 // threadRow: a message or event row (queries/threads.sql); type, text, deltaOf and at keep their JSON, which differs by row.
@@ -428,7 +435,8 @@ func streamTextRead(q *Request, executionID, id string) (string, bool, error) {
 // expand: the blocks of one row, in index order.
 func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 	if r.src == "question" {
-		return []threadBlock{questionBlock(r.v, r.seq)}, nil
+		b, err := questionBlock(q, r.v, r.seq)
+		return []threadBlock{b}, err
 	}
 	v := r.row()
 	eid := deref(v.ExecutionID)
@@ -899,7 +907,11 @@ func threadBlocks(q *Request, b *contract.ThreadBlocksRequest) (contract.ThreadB
 				return none, err
 			}
 			for _, qu := range qs {
-				out = append(out, questionBlock(qu.V, qu.Seq))
+				b, err := questionBlock(q, qu.V, qu.Seq)
+				if err != nil {
+					return none, err
+				}
+				out = append(out, b)
 			}
 		case "artifact":
 			es, err := q.db().ThreadArtifactExecution(q.ctx(), id)
