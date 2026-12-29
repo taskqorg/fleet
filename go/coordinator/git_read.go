@@ -49,14 +49,13 @@ func gitReadToken(q *Request, b *contract.GitReadRequest) (contract.GitReadReply
 	owner, name, _ := strings.Cut(ref.Slug, "/")
 	body, err := readForgeGateway(q.ctx(), q.app, "github", contract.FleetGitConnection, project, repoReadTokenTool, map[string]string{"owner": owner, "repo": name})
 	if err != nil {
-		if errors.Is(err, errConnUnavailable) {
-			return none, fail(403, "Connection "+contract.FleetGitConnection+" is not granted to project "+project+" or takes no calls: open API keys and give the project access")
+		// Asking again changes nothing when the project has no access, intake is closed, the App does not cover the
+		// repository or its key is refused.
+		var refused *HTTPError
+		if asHTTP(err, &refused) || errors.Is(err, errConnUnavailable) || errors.Is(err, errNotGranted) || errors.Is(err, errGitHubAppAuth) {
+			return none, fail(403, "Fleet got no read token for "+ref.Slug+": "+err.Error())
 		}
-		var transient *forgeTransientError
-		if errors.As(err, &transient) {
-			return none, fail(503, "Fleet cannot get a read token for "+ref.Slug+" now: "+err.Error())
-		}
-		return none, fail(502, "Fleet got no read token for "+ref.Slug+": "+err.Error())
+		return none, fail(503, "Fleet cannot get a read token for "+ref.Slug+" now: "+err.Error())
 	}
 	if json.Unmarshal(body, &reply) != nil || reply.Token == "" {
 		return none, fail(502, "Fleet got no read token for "+ref.Slug)

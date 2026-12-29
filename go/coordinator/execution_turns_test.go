@@ -203,7 +203,6 @@ func TestSQLRules(t *testing.T) {
 		if code, reply := e.callJSON(t, "POST", "/api/ops/connections_create", doc{"name": "github", "provider": "github"}, e.ownerHeaders()); code != 200 {
 			t.Fatalf("connection: %d %v", code, reply)
 		}
-		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
 		for id, run := range map[string][2]string{"git-live": {"running", host}, "git-ended": {"succeeded", host}, "git-elsewhere": {"running", "other-host"}} {
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,host_id,data) VALUES ($1,'agent_run',$2::execution_state,$3,$4,'{}')", id, run[0], project, run[1])
 		}
@@ -231,6 +230,8 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s asks for %s: HTTP %d, want %d: %v", run, remote, code, want, reply["message"])
 			}
 		}
+		ask("git-live", "git@github.com:invented/read.git", 403) // the project has no access to the connection yet
+		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
 		ask("git-live", "https://github.com/invented/read.git", 200)
 		ask("git-live", "git@github.com:invented/own-login.git", 403)
 		ask("git-live", "git@github.com:invented/foreign.git", 403)
@@ -238,11 +239,9 @@ func TestSQLRules(t *testing.T) {
 		ask("git-ended", "git@github.com:invented/read.git", 403)
 		ask("git-elsewhere", "git@github.com:invented/read.git", 403)
 		refuse.Store(ptr("not-granted"))
-		ask("git-live", "git@github.com:invented/read.git", 502)
+		ask("git-live", "git@github.com:invented/read.git", 403)
 		refuse.Store(ptr("provider-unreachable"))
 		ask("git-live", "git@github.com:invented/read.git", 503)
-		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{}}}, e.ownerHeaders(), &done)
-		ask("git-live", "git@github.com:invented/read.git", 403)
 		var issued, leaked int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='gitRead' AND value @> '{"executionId":"git-live","repository":"invented/read"}'),
 			count(*) FILTER (WHERE a::text LIKE '%'||$2||'%') FROM audit_log a WHERE project_id=$1`, project, token).Scan(&issued, &leaked); err != nil || issued != 1 || leaked != 0 {
