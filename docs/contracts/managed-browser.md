@@ -233,8 +233,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   in project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
   The owner's opt-in of 2026-12-27 (T-FLT-1586) also covers exactly project `fleet`, target
   `web` and origin `https://fleet.ufobe.com` as `site-agents`.
-  A Fleet administrator acting in person can change `agentSiteAccess.screenshots` with
-  `project_update`. Set `targetId` to a declared target, `capture` to true or false,
+  Only a Fleet administrator who is signed in as a person can change `agentSiteAccess.screenshots` with
+  `project_update`; an agent and a machine login such as `site-agents` cannot. Set `targetId` to a declared target, or in project `fleet` to the built-in `web`, `capture` to true or false,
   `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
   An enabled managed capture uses an explicit read-only verification target. The declared
   target supplies the exact origin. Changing the capture setting invalidates bindings for that
@@ -297,8 +297,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   An active run keeps access only if its session named the target and the run did not inherit it from
   the task. Clearing the restriction or removing the target requires an authorized person.
   Agent edits must retain the restricted target ID and its flag. The setting controls selection
-  independently of the site's credential and capture policy. In project `fleet`, such targets alone leave the
-  built-in `web` site and the runs that name no target unchanged; see the
+  independently of the site's credential and capture policy. In project `fleet`, such targets and a `screenshots`
+  setting for `web` leave the built-in `web` site and the runs that name no target unchanged; see the
   [restricted Fleet verification target](../designs/fleet-project-access.md#restricted-fleet-verification-target).
 - Task site target. A task stores one optional `siteTargetId` (`task_create`, `task_update`; an empty string clears
   it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field

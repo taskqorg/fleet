@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -159,6 +160,49 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		t.Fatal("credential rotation left the old capture grant active")
 	}
 
+	saveSettings := func(requestID string) {
+		t.Helper()
+		e.opInto(t, "project_update", doc{"projectId": project, "requestId": requestID,
+			"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &created)
+	}
+	// The setting rules the captures of the built-in site, and everything else stays as without a declaration.
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', payload->'capabilities'||jsonb_build_array($2::text)) WHERE id=$1`,
+		host, string(contract.CapabilityProjectScreenshotPolicyV1))
+	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "full-access"}
+	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
+	// An agent on the machine login with full access is not a person, and only a person decides what may be captured.
+	roster, err := os.ReadFile(e.app.peopleFile)
+	if err == nil {
+		err = os.WriteFile(e.app.peopleFile, append(bytes.TrimSuffix(bytes.TrimSpace(roster), []byte("]")),
+			`,{"email":"site-agents","name":"Agents","roles":["operator","architect"],"grants":[{"kind":"*"}],"accessCommonName":"invented.access"}]`...), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": "fleet-browser-machine-policy",
+		"baseRevision": created.Revision, "content": content}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": "invented.access"}); code != 403 ||
+		!strings.Contains(js(reply), "acting in person") {
+		t.Fatalf("the machine login changed the screenshot policy: %d %v", code, reply)
+	}
+	for _, on := range []bool{false, true} {
+		if policy.Capture = on; on {
+			policy.Storage = "task"
+		}
+		saveSettings("fleet-browser-builtin-policy-" + strconv.FormatBool(on))
+		status, run = start("builtin-policy-"+strconv.FormatBool(on), "web", task.ID)
+		if reply := ask(run, "web", nil); status != 200 || reply.Production == nil || isTrue(reply.Capture) != on {
+			t.Fatalf("the setting did not rule the captures of the built-in site: %d, want capture %v", status, on)
+		}
+		if code, reply := reserve(run); (code == http.StatusForbidden) == on {
+			t.Fatalf("storage with capture %v: %d %v", on, code, reply)
+		}
+	}
+	if _, run := start("builtin-policy-implicit", "", task.ID); isTrue(ask(run, "", nil).Managed) {
+		t.Fatal("the screenshot setting took the built-in browser from a run that names no target")
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload = jsonb_set(payload, '{capabilities}', (payload->'capabilities') - $2::text) WHERE id=$1`,
+		host, string(contract.CapabilityProjectScreenshotPolicyV1))
+
 	config.DefaultTargetId = ptr(declared.Id)
 	config.Targets[0].ExplicitSessionOnly = new(true)
 	config.Targets = append(config.Targets, contract.AgentSiteTarget{
@@ -167,11 +211,6 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		Roles: declared.Roles, Probe: contract.AgentSiteProbe{Path: "/", Method: contract.AgentSiteProbeMethodGET, ExpectedStatus: 200},
 	})
 	settings["agentSiteAccess"] = config
-	saveSettings := func(requestID string) {
-		t.Helper()
-		e.opInto(t, "project_update", doc{"projectId": project, "requestId": requestID,
-			"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &created)
-	}
 	saveSettings("fleet-browser-declared")
 	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
 		VALUES ('fleet-browser-web','problem:invented:fleet-browser-web','direct','fleet','Invented','{}')`)

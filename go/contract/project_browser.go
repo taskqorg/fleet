@@ -75,12 +75,12 @@ func FleetProductionCaptureTarget(projectID, targetID, origin string) bool {
 	return projectID == ProductionBrowserProject && targetID == ProductionBrowserTarget && origin == ProductionBrowserOrigin
 }
 
-// FleetBuiltinSiteKept: project fleet declares only targets that a session must name, none of them web. Such a
-// declaration adds those targets and changes nothing else: Fleet's built-in web site, the browser of the runs that
-// name no target and the delivery checks stay as without a declaration.
+// FleetBuiltinSiteKept: project fleet declares only targets that a session must name, none of them web, or the screenshot
+// policy of the built-in web, or both. Such a declaration changes nothing else: Fleet's built-in web site, the browser of
+// the runs that name no target and the delivery checks stay as without a declaration.
 func FleetBuiltinSiteKept(projectID string, config *AgentSiteAccess) bool {
 	return projectID == ProductionBrowserProject && config != nil && config.Mode == AgentSiteAccessModeWeb &&
-		config.Screenshots == nil && len(config.Targets) != 0 &&
+		(config.Screenshots == nil && len(config.Targets) != 0 || config.Screenshots != nil && config.Screenshots.TargetId == ProductionBrowserTarget) &&
 		!slices.ContainsFunc(config.Targets, func(t AgentSiteTarget) bool {
 			return t.Id == ProductionBrowserTarget || t.ExplicitSessionOnly == nil || !*t.ExplicitSessionOnly
 		})

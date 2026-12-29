@@ -199,7 +199,7 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 			config = &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: append(targets, *run.SiteBinding.Target)}
 		}
 	}
-	if config == nil {
+	if config == nil || len(config.Targets) == 0 && ambientSiteAccess(pid, config) == nil {
 		return out
 	}
 	out.Mode = &config.Mode
