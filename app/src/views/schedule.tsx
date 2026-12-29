@@ -33,18 +33,21 @@ export function Schedule() {
     const look = (r: Row) => r.state === 'failed' || r.state === 'late';
     return GROUPS.map(g => ({ ...g, rows: shown.filter(r => g.id === 'look' ? look(r) : r.group === g.id && !look(r)) }));
   });
+  // The facts never wrap, so they stay short: the state in words, the project, the age of the last run.
   const facts = (r: Row) => {
-    const next = timeOf(r.nextAt), last = timeOf(r.lastAt);
+    const last = timeOf(r.lastAt);
     return <span class="row-facts">
       <span class="lr-fact">{WORD[r.state]}</span>
       <Show when={r.projectId}><span class="lr-fact">{r.projectId}</span></Show>
-      <Show when={next != null}><span class="lr-fact">Next {exact(next!)}</span></Show>
-      <Show when={r.setBy}><span class="lr-fact">{r.setBy}</span></Show>
       <Show when={last != null}><Ago t={last!} /></Show>
     </span>;
   };
-  // A link in the evidence (a workflow's run) is not part of the sentence.
-  const said = (r: Row) => [r.does, r.when, r.evidence && !/^https?:/.test(r.evidence) ? r.evidence : ''].filter(Boolean).join(' · ');
+  // The sentence wraps: the next time and who set it first, then what happens and when. A link in the evidence (a
+  // workflow's run) is not part of the sentence.
+  const said = (r: Row) => {
+    const next = timeOf(r.nextAt);
+    return [next != null ? `Next ${exact(next)}` : '', r.setBy, r.does, r.when, r.evidence && !/^https?:/.test(r.evidence) ? r.evidence : ''].filter(Boolean).join(' · ');
+  };
   return (
     <div class="live" data-ui="schedule">
       <div class="fbar">
