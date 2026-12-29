@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -32,15 +34,19 @@ const historyIntervals = 60
 
 type historyAccess struct {
 	owner, roster bool
+	limited       bool
 	groups        []string
 	actors        []string
+	savedScope    func() (db.TxScopeRow, error)
 }
 
 func historyReadAccess(q *Request, r *contract.HistoryViewRequest) (historyAccess, error) {
 	access := historyAccess{
-		owner:  q.person != nil && q.person.Owner && q.hubReader == nil,
-		roster: fullAccess(q.person),
-		actors: historyActorsAsked(q, r.Actor),
+		owner:      q.person != nil && q.person.Owner && q.hubReader == nil,
+		roster:     fullAccess(q.person),
+		limited:    scopeOf(q.person) != nil,
+		actors:     historyActorsAsked(q, r.Actor),
+		savedScope: sync.OnceValues(func() (db.TxScopeRow, error) { return q.db().TxScope(q.ctx()) }),
 	}
 	if slices.Contains(r.ProjectIds, "") {
 		return access, fail(400, "projectIds: an empty id; '-' is work outside projects")
@@ -87,10 +93,10 @@ func historySummary(q *Request, r *contract.HistorySummaryRequest) (contract.His
 		}
 	}
 	sql, args := sqlHistorySummary(&filter, access.owner, access.roster, releases, access.groups, access.actors, matched)
-	read := func() error {
+	read := func() (struct{}, error) {
 		rows, err := q.tx.Query(q.ctx(), sql, args...)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
 		var bucket int
 		var count contract.HistoryInterval
@@ -102,12 +108,12 @@ func historySummary(q *Request, r *contract.HistorySummaryRequest) (contract.His
 			}
 			return nil
 		})
-		return err
+		return struct{}{}, err
 	}
 	if releases {
-		err = unscopedNoVal(q, read)
+		_, err = unscopedFrom(q, access.savedScope, read)
 	} else {
-		err = read()
+		_, err = read()
 	}
 	return out, err
 }
@@ -180,9 +186,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		})
 	} else {
 		sql, args := sqlHistoryPage(r, before, raw, access.owner, access.roster, releases, access.groups, access.actors)
-		all, err = readHistoryRows(q, releases, sql, args)
+		all, err = readHistoryRows(q, access, releases, sql, args)
 		if err == nil {
-			err = prepareHistoryRows(q, all, fold && valueOr(r.FoldCalls))
+			err = prepareHistoryRows(q, all, access.limited, fold && valueOr(r.FoldCalls))
 		}
 	}
 	if err != nil {
@@ -246,7 +252,8 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	doneFold()
 	if !match.active() {
-		err = presentHistoryEntries(q, out.Entries)
+		reads := newHistoryActorReads(access.savedScope)
+		err = reads.presentEntries(q, out.Entries)
 	}
 	return out, err
 }
@@ -256,7 +263,7 @@ type historyStored struct {
 	group string
 }
 
-func readHistoryRows(q *Request, releases bool, sql string, args []any) ([]historyStored, error) {
+func readHistoryRows(q *Request, access historyAccess, releases bool, sql string, args []any) ([]historyStored, error) {
 	readPage := func() ([]historyStored, error) {
 		rows, err := q.tx.Query(q.ctx(), sql, args...)
 		if err != nil {
@@ -279,7 +286,7 @@ func readHistoryRows(q *Request, releases bool, sql string, args []any) ([]histo
 	var all []historyStored
 	var err error
 	if releases {
-		all, err = unscoped(q, readPage)
+		all, err = unscopedFrom(q, access.savedScope, readPage)
 	} else {
 		all, err = readPage()
 	}
@@ -287,8 +294,7 @@ func readHistoryRows(q *Request, releases bool, sql string, args []any) ([]histo
 	return all, err
 }
 
-func prepareHistoryRows(q *Request, all []historyStored, foldCalls bool) error {
-	limited := scopeOf(q.person) != nil
+func prepareHistoryRows(q *Request, all []historyStored, limited, foldCalls bool) error {
 	for i := range all {
 		s := &all[i]
 		if (s.e.Verb == "placed" || s.e.Verb == "not placed") && limited {
@@ -321,11 +327,11 @@ func prepareHistoryRows(q *Request, all []historyStored, foldCalls bool) error {
 	return wordHistory(q, read)
 }
 
-func presentHistoryEntries(q *Request, entries []contract.HistoryEntry) error {
+func (r *historyActorReads) presentEntries(q *Request, entries []contract.HistoryEntry) error {
 	for i := range entries {
 		entries[i].ActorId = historyActorID(q, entries[i].Actor) // the signature takes the actor's place below
 	}
-	if err := resolveHistoryActors(q, entries); err != nil {
+	if err := r.resolve(q, entries); err != nil {
 		return err
 	}
 	if err := resolveHistoryRunTitles(q, entries); err != nil {
@@ -456,18 +462,27 @@ func (s outsideSession) titleTarget() string {
 }
 
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
-	var seqs []int64
+	var keys db.HistoryRunTitlesParams
 	for _, e := range entries {
 		if e.Kind == "run" && string(e.Detail["executionKind"]) != `"pipeline_step"` && (e.ExperimentId == nil && e.SessionId != nil ||
 			e.ExperimentId != nil && (e.Title == "" || e.Title == "Conversation")) {
-			seqs = append(seqs, e.Seq)
+			runID, ok := strings.CutPrefix(e.Subject, "execution:")
+			if !ok {
+				// Keep the previous SQL substring for any old subject with an unexpected prefix.
+				for range len("execution:") {
+					_, width := utf8.DecodeRuneInString(runID)
+					runID = runID[width:]
+				}
+			}
+			keys.Seqs = append(keys.Seqs, e.Seq)
+			keys.RunIds = append(keys.RunIds, runID)
 		}
 	}
-	if len(seqs) == 0 {
+	if len(keys.Seqs) == 0 {
 		return nil
 	}
 	done := historyStage(q, "run_titles")
-	rows, err := q.db().HistoryRunTitles(q.ctx(), seqs)
+	rows, err := q.db().HistoryRunTitles(q.ctx(), keys)
 	done(err)
 	if err != nil {
 		return err
@@ -506,14 +521,42 @@ func resolveHistoryFailedCalls(q *Request, entries []contract.HistoryEntry) erro
 	return err
 }
 
-// resolveHistoryActors gives each entry the signature of who acted, in the caller's scope. The stored identity remains
-// available as a filter.
 func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
+	reads := newHistoryActorReads(func() (db.TxScopeRow, error) { return q.db().TxScope(q.ctx()) })
+	return reads.resolve(q, entries)
+}
+
+// historyActorReads reuses actor lookups within a History read snapshot.
+type historyActorReads struct {
+	savedScope func() (db.TxScopeRow, error)
+	outside    map[string]db.HistoryOutsideSessionsRow
+	stated     map[string][]db.SessionStatedRow
+	logins     map[string]string
+}
+
+func newHistoryActorReads(savedScope func() (db.TxScopeRow, error)) historyActorReads {
+	return historyActorReads{
+		savedScope: savedScope,
+		outside:    map[string]db.HistoryOutsideSessionsRow{},
+		stated:     map[string][]db.SessionStatedRow{},
+		logins:     map[string]string{},
+	}
+}
+
+// resolve gives each entry the signature of who acted, in the caller's scope. The stored identity remains a filter.
+func (r *historyActorReads) resolve(q *Request, entries []contract.HistoryEntry) error {
 	var botIDs, executionIDs, connections, targets []string
 	for _, e := range entries {
 		if session, ok := outsideSessionOf(e); ok {
-			connections = append(connections, session.connection)
-			targets = append(targets, session.titleTarget())
+			if _, seen := r.outside[session.connection]; !seen {
+				r.outside[session.connection] = db.HistoryOutsideSessionsRow{}
+				connections = append(connections, session.connection)
+			}
+			target := session.titleTarget()
+			if _, seen := r.stated[target]; !seen {
+				r.stated[target] = nil
+				targets = append(targets, target)
+			}
 		} else if id := historyExecutionActorID(e); id != "" {
 			executionIDs = append(executionIDs, id)
 		} else if id := historyBotActorID(e); id != "" {
@@ -521,7 +564,6 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 		}
 	}
 	botNames, executions := map[string]string{}, map[string]db.HistoryExecutionActorsRow{}
-	logins := map[string]string{} // a GitHub login to the one person who has it in their settings, else the login
 	if len(botIDs) > 0 {
 		done := historyStage(q, "bot_names")
 		rows, err := q.db().HistoryBotNames(q.ctx(), botIDs)
@@ -551,24 +593,29 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			executions[row.ID] = row
 		}
 	}
-	outside := map[string]db.HistoryOutsideSessionsRow{}
-	stated := map[string][]db.SessionStatedRow{}
-	if len(connections) > 0 {
+	if len(connections)+len(targets) > 0 {
 		done := historyStage(q, "outside_sessions")
 		// A project member sees who acted in it, as with the person's name before; the connection row itself is private.
-		err := unscopedNoVal(q, func() error {
-			rows, err := q.db().HistoryOutsideSessions(q.ctx(), connections)
-			if err != nil {
-				return err
+		_, err := unscopedFrom(q, r.savedScope, func() (struct{}, error) {
+			if len(connections) > 0 {
+				rows, err := q.db().HistoryOutsideSessions(q.ctx(), connections)
+				if err != nil {
+					return struct{}{}, err
+				}
+				for _, row := range rows {
+					r.outside[row.ID] = row
+				}
 			}
-			for _, row := range rows {
-				outside[row.ID] = row
+			if len(targets) > 0 {
+				history, err := q.db().SessionStated(q.ctx(), targets)
+				if err != nil {
+					return struct{}{}, err
+				}
+				for _, row := range history {
+					r.stated[row.Target] = append(r.stated[row.Target], row)
+				}
 			}
-			history, err := q.db().SessionStated(q.ctx(), targets)
-			for _, row := range history {
-				stated[row.Target] = append(stated[row.Target], row)
-			}
-			return err
+			return struct{}{}, nil
 		})
 		done(err)
 		if err != nil {
@@ -580,10 +627,10 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 		actor := deref(e.Actor)
 		var s contract.Signature
 		if session, ok := outsideSessionOf(*e); ok {
-			if known := outside[session.connection]; session.email == "" { // a call states its own
+			if known := r.outside[session.connection]; session.email == "" { // a call states its own
 				session.claim, session.email = known.ClientClaim, known.PersonEmail
 			}
-			s = session.signature(q, stated[session.titleTarget()], e.At)
+			s = session.signature(q, r.stated[session.titleTarget()], e.At)
 		} else if id := historyExecutionActorID(*e); id != "" {
 			s = executionSignature(q, executions[id])
 		} else if id := historyBotActorID(*e); id != "" {
@@ -593,16 +640,16 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 		} else if actor == "lab:gate" || actor == "youtrack" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
 		} else if login, ok := strings.CutPrefix(actor, "github:"); ok { // the author of a merge outside Fleet: no session is known
-			if logins[login] == "" {
-				who, err := unscoped(q, func() (string, error) { return q.db().PersonByGithubLogin(q.ctx(), login) })
+			if _, seen := r.logins[login]; !seen {
+				who, err := unscopedFrom(q, r.savedScope, func() (string, error) { return q.db().PersonByGithubLogin(q.ctx(), login) })
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
 				}
-				logins[login] = firstString(who, login)
+				r.logins[login] = firstString(who, login)
 			}
 			var agent string
 			_ = json.Unmarshal(e.Detail["harness"], &agent)
-			if s = signatureOf("", "", whomOf(q, logins[login], "unnamed")); agent != "" {
+			if s = signatureOf("", "", whomOf(q, r.logins[login], "unnamed")); agent != "" {
 				s = signatureOf(agent, "Session", s.Whom)
 			}
 		} else if strings.Contains(actor, "@") {

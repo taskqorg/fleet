@@ -359,16 +359,21 @@ SELECT a.seq, left(CASE
                 nullif(nullif(a.title, ''), 'Conversation'), 'Agent run')
   ELSE coalesce(coalesce(t.code || ' ', '') || t.title, s.title)
 END, 300)::text AS title
-FROM activity a
+FROM ROWS FROM (unnest($1::bigint[]), unnest($2::text[])) v(seq, run_id)
+JOIN activity a ON a.seq = v.seq
 LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
-LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
-  AND e.id = ANY(ARRAY(SELECT substr(r.subject, length('execution:') + 1) FROM activity r WHERE r.seq = ANY($1::bigint[])))
+LEFT JOIN LATERAL (
+  SELECT run.task_id, run.bot_id, run.kind, run.pipeline_id, run.harness FROM execution run WHERE run.id = v.run_id LIMIT 1
+) e ON true
 LEFT JOIN task t ON t.id = CASE WHEN e.task_id IS NOT NULL THEN e.task_id WHEN a.task_id IS NOT NULL THEN a.task_id ELSE s.task_id END
-LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
+LEFT JOIN LATERAL (
+  SELECT bot.id, bot.revision FROM bot
+  WHERE bot.id = CASE WHEN e.bot_id IS NOT NULL THEN e.bot_id WHEN a.bot_id IS NOT NULL THEN a.bot_id ELSE s.bot_id END
+  LIMIT 1
+) b ON true
 LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
-WHERE a.seq = ANY($1::bigint[])
-  AND (nullif(nullif(s.title, ''), 'Conversation') IS NULL OR a.title IN ('', 'Conversation', s.code)
+WHERE (nullif(nullif(s.title, ''), 'Conversation') IS NULL OR a.title IN ('', 'Conversation', s.code)
        OR a.title = CASE coalesce(a.detail->>'executionKind', e.kind::text)
           WHEN 'pipeline_run' THEN coalesce(e.pipeline_id, 'Pipeline') || ' run'
           WHEN 'host_job' THEN 'Host job'
@@ -376,16 +381,20 @@ WHERE a.seq = ANY($1::bigint[])
        END)
 `
 
+type HistoryRunTitlesParams struct {
+	Seqs   []int64
+	RunIds []string
+}
+
 type HistoryRunTitlesRow struct {
 	Seq   int64
 	Title string
 }
 
 // Refresh only fallback titles, with the usual session and task visibility rules.
-// The ids are read into an array first: under row security substr() is not leakproof, so a join on it alone read every
-// execution.
-func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]HistoryRunTitlesRow, error) {
-	rows, err := q.db.Query(ctx, historyRunTitles, seqs)
+// Read each execution and bot by key under row security. An inline substr() or coalesce() prevents the index lookup.
+func (q *Queries) HistoryRunTitles(ctx context.Context, arg HistoryRunTitlesParams) ([]HistoryRunTitlesRow, error) {
+	rows, err := q.db.Query(ctx, historyRunTitles, arg.Seqs, arg.RunIds)
 	if err != nil {
 		return nil, err
 	}
