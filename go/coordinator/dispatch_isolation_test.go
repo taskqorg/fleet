@@ -380,6 +380,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			routes, err := routeDecisions(q, &contract.RouteDecisionsRequest{ExecutionId: &run})
+			if err != nil {
+				return err
+			}
+			if named := strings.Contains(string(jsonBytes(routes)), host); len(routes.Decisions) == 0 || named == (person != nil) {
+				t.Errorf("route_decisions for a scoped reader (%t): %s", person != nil, jsonBytes(routes))
+			}
 			composer, err := composerTarget(q, &s)
 			for name, reply := range map[string]string{"session_get": string(jsonBytes(record)), "thread": string(jsonBytes(composer))} {
 				short := strings.Contains(reply, "Waiting for an eligible host")

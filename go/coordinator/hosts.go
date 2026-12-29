@@ -969,6 +969,16 @@ func routeDecisions(q *Request, r *contract.RouteDecisionsRequest) (contract.Rou
 		if w == nil {
 			w = json.RawMessage("null")
 		}
+		// A reader with a project scope gets the time and the chosen route: the rest names hosts, accounts and paths of others (viewerWait).
+		if scopeOf(q.person) != nil {
+			var route *struct {
+				Host    string `json:"host"`
+				Harness string `json:"harness,omitempty"`
+				Model   string `json:"model,omitempty"`
+			}
+			json.Unmarshal(w, &route)
+			hostID, candidates, w = nil, []byte("[]"), jsonBytes(route)
+		}
 		out.Decisions = append(out.Decisions, contract.RouteDecision{ExecutionId: executionID, At: timeText(at), HostId: hostID,
 			Candidates: candidates, Winner: w})
 	}
