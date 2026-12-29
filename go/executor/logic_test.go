@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"fleet/contract"
@@ -276,6 +277,26 @@ func TestRunOutcome(t *testing.T) {
 			t.Errorf("%s used up: probed %t, %v", used, probed, err)
 		}
 	}
+	// A probe that could not pass sent about 26 prompts an hour (pds18, 2026-12-29): after three equal results in a row it
+	// waits ten minutes, and after another result two again.
+	synctest.Test(t, func(t *testing.T) {
+		var cache antigravityWriteCache
+		var starts []int
+		for minute := range 40 {
+			cache.observe(antigravityProbeKey{version: "1"}, time.Now(), func() error {
+				starts = append(starts, minute)
+				if len(starts) == 5 {
+					return antigravityProbeUnavailable("another result")
+				}
+				return antigravityProbeUnavailable("no commit")
+			})
+			synctest.Wait()
+			time.Sleep(time.Minute)
+		}
+		if want := []int{0, 2, 4, 14, 24, 26, 28, 30}; !slices.Equal(starts, want) {
+			t.Errorf("the probe started at minutes %v, want %v", starts, want)
+		}
+	})
 
 	// The cleanup evidence.
 	read, ident := processes, identity
