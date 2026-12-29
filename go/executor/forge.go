@@ -812,12 +812,7 @@ func withPushedHead(pr pubView, pushed string) pubView {
 
 func checkCleanTransportConfig(ctx forgeContext) error {
 	// Git can resolve a literal URL as a configured remote name.
-	rewrites, err := boundedOutput(forgeCommand(ctx, "git", "config", "--get-regexp", `^(url\.|http\.|https\.|core\.gitproxy$|remote\.(https://|ssh://|git@))`), probeWait)
-	var absent *exec.ExitError
-	if err == nil || len(rewrites) > 0 || !errors.As(err, &absent) || absent.ExitCode() != 1 {
-		return errors.New("repository transport overrides absent check failed")
-	}
-	return nil
+	return checkGitTransport(forgeCommand(ctx, "git", gitTransportSettings...))
 }
 
 // forgePushArgs: a pinned source (a full commit SHA) is pushed as is; otherwise HEAD, or the branch ref under a lease.
@@ -969,6 +964,7 @@ func (a githubAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 	}
 	args := ctx.pushArgs("https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"}, args...)...)
+	limitGit(c)
 	if _, err := ctx.runPush(c); err != nil {
 		if ctx.dryRun {
 			return err
@@ -1438,6 +1434,7 @@ func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 	}
 	args := ctx.pushArgs("https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"}, args...)...)
+	limitGit(c)
 	if out, err := ctx.runPush(c); err != nil {
 		if ctx.dryRun {
 			return err

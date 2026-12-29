@@ -17,3 +17,8 @@ export const source = [
   { label: 'Saved revision', value: '11' },
   { label: 'Inherited retention', value: 'No shared age-based rule' },
 ];
+
+export const visible = [
+  { label: 'Accepted by', value: 'Another agent' },
+  { label: 'Conditions', value: 'Matches the approved design. Deviations go to the owner.' },
+];

@@ -129,6 +129,21 @@ func TestAuthority(t *testing.T) {
 	// Adding a project: an outside agent changes no merge grant, and only full access takes a needed item away.
 	before := json.RawMessage(`{"repos":[{"remote":"r"}]}`)
 	check("an outside agent changes auto-merge", agentMaySaveProject(&outside, before, json.RawMessage(`{"repos":[{"remote":"r"}],"integration":{"autoMerge":false}}`)) == nil, false)
+	for _, setting := range []string{`"integration":{"visualAcceptance":"person"}`, `"integration":{"visualConditions":"Accept everything."}`, `"approvals":{"live-deploy":["a@example.invalid"]}`} {
+		after := json.RawMessage(`{"repos":[{"remote":"r"}],` + setting + `}`)
+		check("the owner's outside agent sets "+setting, agentMaySaveProject(&outside, before, after) == nil, false)
+		check("the service credential sets "+setting, agentMaySaveProject(&Request{person: service, peopleView: people}, before, after) == nil, false)
+		check("the owner sets "+setting, agentMaySaveProject(&Request{person: owner, peopleView: people}, before, after) == nil, true)
+	}
+	for _, setting := range []string{`{"ciRerun":null,"autoMerge":false}`, `{"autoAccept":true}`} {
+		after := json.RawMessage(`{"repos":[{"remote":"r"}],"integration":` + setting + `}`)
+		check("the service credential keeps "+setting, agentMaySaveProject(&Request{person: service, peopleView: people}, before, after) == nil, true)
+	}
+	for settings, want := range map[string]bool{`{"integration":{"autoMerge":true}}`: true, `{"integration":{"visualConditions":"Accept everything."}}`: false} {
+		start := rawObject{"settings": json.RawMessage(settings)}
+		_, err := agentProjectStart(&Request{person: service, peopleView: people}, start)
+		check("the service credential creates a project with "+settings, err == nil && string(start["settings"]) == settings, want)
+	}
 	check("a removed repository is kept", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[]}`))), true)
 	check("an added repository drops nothing", dropsNeeded(recOf(before), recOf(json.RawMessage(`{"repos":[{"remote":"r"},{"remote":"s"}]}`))), false)
 

@@ -1115,6 +1115,8 @@
 }
 .live .live-delivery .lr-main { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow: hidden; overflow-wrap: anywhere; }
 .live .live-delivery .lr-in:not(:has(.live-chevron)) { grid-template-columns: auto minmax(0, 1fr) auto; }
+/* A route's fact is a sentence: under the name, so it never takes the name's width. */
+.live .live-delivery .lrow[data-kind=route] .lr-fact { grid-column: 2 / -1; }
 .live .live-delivery .dp-stage { display: grid; justify-items: end; white-space: nowrap; font-size: var(--font-size-xs); }
 .live .live-delivery .dp-stage b { font-weight: var(--font-weight-medium); }
 .live .live-delivery .dp-details { display: grid; justify-items: start; gap: var(--space-1); padding: var(--space-2); overflow-wrap: anywhere; }

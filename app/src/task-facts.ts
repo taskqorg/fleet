@@ -130,7 +130,7 @@ export function taskWait(t: Pick<ContractTaskRow, 'state'> & Partial<Pick<Contra
   // The coordinator's own reasons read "awaiting <what> (<who>)"; any other text stands as it is.
   const reason = (t.waitReason ?? '').replace(/ \(.*\)$/, ''), waitsFor = reason.startsWith('awaiting ') ? reason.slice(9) : '';
   if (t.outcome?.state === 'delivered' && t.outcome.proof === 'cannot_be_proven') return neutral('Delivered · cannot be proven' + (waitsFor && `, waiting for ${waitsFor}`));
-  if (t.outcome?.state === 'delivered' && t.outcome.proof !== 'proven') return neutral('Delivered · unproven, waiting for live proof');
+  if (t.outcome?.state === 'delivered' && t.outcome.proof !== 'proven' && t.outcome.proof !== 'not_checked') return neutral('Delivered · unproven, waiting for live proof');
   if (t.state === 'in_progress') return neutral('In progress · idle');
   if (t.waitReason === 'dependency') return neutral('Waiting for another task');
   if (t.waitReason === 'delivered') return neutral('Delivered, waiting for acceptance');

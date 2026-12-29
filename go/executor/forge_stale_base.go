@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,6 +112,16 @@ func gitCommitTimestamp(dir, sha string) (int64, error) {
 }
 
 func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
+	if err := checkCleanTransportConfig(ctx); err != nil {
+		return err
+	}
+	fetch := func(c *exec.Cmd) error {
+		limitGit(c)
+		if _, err := boundedOutput(c, probeWait); err != nil {
+			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
+		}
+		return nil
+	}
 	refspec := "+refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch
 	remote := strings.TrimSpace(ctx.Remote)
 	if remote == "" {
@@ -133,10 +144,7 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 		c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", ctx.Workdir, "fetch", "--quiet", "--no-tags", remote, refspec)
 		c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		c.Env = append(c.Env, env...)
-		if _, err := boundedOutput(c.Cmd, probeWait); err != nil {
-			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
-		}
-		return nil
+		return fetch(c.Cmd)
 	}
 	provider := strings.ToLower(strings.TrimSpace(ctx.Provider))
 	if provider == "" {
@@ -144,17 +152,11 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 	}
 	if ctx.Store != "" && provider == "github" && strings.HasPrefix(remote, "https://") {
 		c := forgeCommand(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch", "--quiet", "--no-tags", remote, refspec)
-		if _, err := boundedOutput(c, probeWait); err != nil {
-			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
-		}
-		return nil
+		return fetch(c)
 	}
 	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", ctx.Workdir, "fetch", "--quiet", "--no-tags", remote, refspec)
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	if _, err := boundedOutput(c.Cmd, probeWait); err != nil {
-		return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
-	}
-	return nil
+	return fetch(c.Cmd)
 }
 
 func staleBaseGitIdentityEnv(ctx forgeContext) []string {

@@ -763,13 +763,14 @@ func dailySummaryDelivered(
 		Rows: make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
 	}
 	for _, row := range rows {
-		unproven := row.Unproven
+		unproven, notChecked := row.Unproven, false
 		if currentProof && row.CreatedAt.After(taskOutcomeSince) {
 			outcome := outcomes[row.ID]
 			if outcome.State != "delivered" {
 				continue
 			}
-			unproven = deref(outcome.Proof) != "proven"
+			notChecked = deref(outcome.Proof) == "not_checked"
+			unproven = deref(outcome.Proof) != "proven" && !notChecked
 		}
 		out.Count++
 		if len(out.Rows) == dailySummaryMaxDeliver {
@@ -778,6 +779,9 @@ func dailySummaryDelivered(
 		item := contract.DailySummaryDelivery{Title: firstString(dailySummaryCleanLine(row.Title), row.Code, "Delivered task")}
 		if unproven {
 			item.Unproven = ptr(true)
+		}
+		if notChecked {
+			item.NotChecked = ptr(true)
 		}
 		out.Rows = append(out.Rows, item)
 	}

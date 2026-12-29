@@ -2957,6 +2957,9 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 		case "missing_result", "result", recoveryContinuationBlocked:
 			resolved = append(resolved, decision.ID)
 		case "delivery":
+			if pr.GitLabFailedJob != "" {
+				continue
+			}
 			if !pr.Delivered {
 				resolved = append(resolved, decision.ID)
 				continue
@@ -3016,7 +3019,7 @@ func validDigest(value string) bool {
 // dependencyRelease keeps a waiting task's own missing proof visible behind its dependency.
 func dependencyRelease(outcome *contract.TaskOutcomeFacts) string {
 	release := "The required task completes or an authorized operator resolves the dependency."
-	if outcome != nil && outcome.State == "delivered" && deref(outcome.Proof) != "proven" {
+	if outcome != nil && outcome.State == "delivered" && deref(outcome.Proof) != "proven" && deref(outcome.Proof) != "not_checked" {
 		release += " This task's installed change is not proven: an independent verifier then checks the evidence in outcome.proofReason on this task."
 	}
 	return release
@@ -3119,7 +3122,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if err != nil {
 			return nil, err
 		}
-		if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) {
+		if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && pr.GitLabFailedJob == "" {
 			return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL,
 				"The GitLab deploy pipeline confirms installation of the linked merge request."), nil
 		}

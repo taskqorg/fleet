@@ -964,7 +964,13 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 			out.OwnerBotId = nil
 		}
 	}
-	out.Held = problemHold(q, p, owners)
+	hold := p // held_at is the time of the hand-up or of a reopening; the holder took it at the time of its record
+	if problemTaken(p) != nil && deref(p.HeldNeed) != "" {
+		if act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+out.Code); err == nil {
+			hold.HeldAt = &act.At
+		}
+	}
+	out.Held = problemHold(q, hold, owners)
 	if conversation && p.OwnerBotID != nil {
 		if id, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: p.OwnerBotID, Subject: strPtr(problemSubject(p.ID))}); err == nil {
 			out.ConversationId = &id

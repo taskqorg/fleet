@@ -2310,6 +2310,38 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A worker profile whose file is gone (replacedProfiles). An open conversation goes on with the copy it stored and its
+	// native session. A start in a project that still names the old profile as its worker gets coding-worker.
+	t.Run("replaced worker profile", func(t *testing.T) {
+		const stored = `{"id":"claude-worker","harness":"claude","model":"sonnet","effort":null,"instructionRole":"system","instructions":"Invented old rules.","connections":["youtrack"],"mcpServers":[],"skills":["code-review"],"tools":["Read","Bash"]}`
+		lifecycleSQL(t, e, "INSERT INTO definition(kind,id,path,head,ever_shipped,access_version,retired_at) VALUES ('agent','claude-worker','config/agents/claude-worker.json',1,true,1,now())")
+		lifecycleSQL(t, e, "INSERT INTO definition_revision(kind,id,revision,content,content_sha,source,actor_kind,message,at) VALUES ('agent','claude-worker',1,$1,'invented','repo','system','Invented',now())", stored)
+		for name, start := range map[string]bool{"open conversation": false, "new start": true} {
+			session, native := newID(), "earlier-native"
+			if start {
+				var opened contract.SessionStartReply
+				e.opInto(t, "session_start", doc{"projectId": "desiign", "role": "worker", "requestId": newID()}, e.ownerHeaders(), &opened)
+				session, native = opened.SessionId, ""
+			} else {
+				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,'desiign',jsonb_build_object('access','read','nativeSessionId',$3::text,'agentConfig',$4::text::jsonb))`, session, testOwnerEmail, native, stored)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/message_send", doc{"sessionId": session, "requestId": newID(), "text": "Invented"}, e.ownerHeaders()); code != 200 {
+				t.Errorf("%s: %d %v", name, code, reply)
+				continue
+			}
+			var id, held string
+			var same bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.data->'agentConfig'->>'id', x.data->'agentConfig'=$2::text::jsonb, coalesce(s.payload->>'nativeSessionId','')
+				FROM execution x JOIN session s ON s.id=x.session_id WHERE s.id=$1`, session, stored).Scan(&id, &same, &held); err != nil {
+				t.Fatal(name, err)
+			}
+			if want := map[bool]string{false: "claude-worker", true: "coding-worker"}[start]; id != want || same == start || held != native {
+				t.Errorf("%s runs %s, want %s; the stored copy %v, native session %q", name, id, want, same, held)
+			}
+			lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',ended_at=now() WHERE session_id=$1", session)
+		}
+	})
+
 	t.Run("server changes", func(t *testing.T) {
 		const grant, conn = "grant:server-changes", "desiign-server"
 		lifecycleSQL(t, e, `INSERT INTO access_server(id,address,host_key) VALUES('invented','127.0.0.1','ssh-ed25519 invented'),('invented2','127.0.0.1','ssh-ed25519 invented')`)
@@ -3340,19 +3372,69 @@ func TestSQLRules(t *testing.T) {
 		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
 			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
 		}
-		// Whose hold it is comes from the record of the act, never from how the name is written.
-		for text, c := range map[string]struct{ person, want string }{
-			"A name in another form":            {testOwnerEmail, "A name in another form"},
-			"Their agent for " + testOwnerEmail: {"other@example.test", ""},
-		} {
-			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, text)
-			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.person)
-			if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
-				t.Errorf("read the holder %q through the hub: %v", text, err)
-			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want {
-				t.Errorf("the holder %q of %s through the hub, want %q: %s", text, c.person, c.want, jsonBytes(out.result))
+		// Since: the time of the holder's own act. held_at has the hand-up, and after a reopening the reopening.
+		lifecycleSQL(t, e, "UPDATE problem SET held_at=now()-interval '6 days' WHERE id=$1", handed.problem)
+		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '2 days' WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem)
+		for _, when := range []string{"taken", "raised again"} {
+			if when == "raised again" { // only a source with known evidence keeps its holder
+				lifecycleSQL(t, e, "UPDATE problem SET source='task-recovery' WHERE id=$1", handed.problem)
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					p, err := q.db().ProblemGet(q.ctx(), handed.problem)
+					if err != nil {
+						return err
+					}
+					if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
+						return err
+					}
+					return problemReopen(q, db.ProblemReopenParams{ID: p.ID, Text: p.Text, Data: p.Data, Severity: "normal"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleSQL(t, e, "UPDATE problem SET source='direct' WHERE id=$1", handed.problem)
+			}
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": handed.problem}, e.ownerHeaders())
+			var out contract.ProblemGetReply
+			if err := json.Unmarshal(jsonBytes(reply), &out); code != 200 || err != nil || out.Problem.Held == nil || out.Problem.Responsibility == nil {
+				t.Fatal(when, code, reply, err)
+			}
+			since, err := time.Parse(time.RFC3339, out.Problem.Held.Since)
+			if err != nil || time.Since(since).Round(time.Hour) != 48*time.Hour || out.Problem.Held.By != name || deref(out.Problem.Responsibility.ActionAt) != out.Problem.Held.Since {
+				t.Errorf("%s: held %+v, action at %s, %v", when, *out.Problem.Held, deref(out.Problem.Responsibility.ActionAt), err)
 			}
 		}
+		// Whose hold it is comes from the record of the act, never from how the name is written. Another person's hold is
+		// named only to a reader with full access, whom the site names it to as well.
+		const limited, other = "limited@example.test", "other@example.test"
+		lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, limited)
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, limited, project)
+		limitedPerson := &Person{Email: limited, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
+		people := map[string]*Person{limited: limitedPerson}
+		for _, p := range e.app.peopleSnapshot().list() {
+			people[p.Email] = p
+		}
+		e.app.publishPeople(people)
+		for _, c := range []struct {
+			reader             *Person
+			text, holder, want string
+		}{
+			{limitedPerson, "A name in another form", limited, "A name in another form"},
+			{limitedPerson, "Their agent for " + limited, other, ""},
+			{taker.auth.person, "Their agent for " + limited, other, "Their agent for " + limited},
+		} {
+			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, c.text)
+			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.holder)
+			auth := *taker.auth
+			auth.person = c.reader
+			if out, err := e.app.dispatchHubTool(e.ctx, request, &auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
+				t.Errorf("%s reads the holder %q through the hub: %v", c.reader.Email, c.text, err)
+			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want || strings.Contains(got.Problem.Held.Reason, "Restart") {
+				t.Errorf("%s reads the holder %q of %s through the hub, want %q: %s", c.reader.Email, c.text, c.holder, c.want, jsonBytes(out.result))
+			}
+		}
+		delete(people, limited) // later cases count the people of the project
+		e.app.publishPeople(people)
+		lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", limited)
+		lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", limited)
 		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, name)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.kind='tool_run' AND e.data->>'tool'='problem_update') SELECT 1") // later cases count the calls
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE kind='tool_run' AND data->>'tool'='problem_update'")
@@ -5402,6 +5484,7 @@ func TestSQLRules(t *testing.T) {
 			{"missing site proof", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"explicit human acceptance", "visual", "Owner's design choice recorded on this task", nil, true, false},
 			{"report missing for extra evidence", "visual", "Owner's design choice recorded on this task", nil, false, false},
+			{"live check not run", "visual", "Owner's design choice recorded on this task", nil, false, false},
 			{"contradiction followed by readback", "visual", "merged pull request in taskqorg/fleet", nil, false, true},
 			{"backend-only minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Status: "modified"}}, false, false},
 			{"UI-touching minor UI", minorUIImpact, "merged pull request in taskqorg/fleet", []installedChangedFile{{Path: "go/coordinator/tasks.go", Previous: "app/pill.tsx", Status: "renamed"}}, false, false},
@@ -5419,7 +5502,7 @@ func TestSQLRules(t *testing.T) {
 					lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, project)
 				}
 				waiver := strings.HasPrefix(c.name, "owner waiver")
-				if c.contradicted || waiver {
+				if c.contradicted || waiver || c.name == "live check not run" {
 					check = "Read back the installed change"
 				}
 				if waiver {
@@ -5645,7 +5728,7 @@ func TestSQLRules(t *testing.T) {
 								}
 								var denied *HTTPError
 								if eligible != actorCase.allow || actorCase.allow && actionErr != nil ||
-									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403) {
+									!actorCase.allow && (!errors.As(actionErr, &denied) || denied.Code != 403 && denied.Code != 409) { // 409: an agent reviews it first
 									return fmt.Errorf("eligible=%t, want %t, acceptance error=%v", eligible, actorCase.allow, actionErr)
 								}
 								row, err = taskLoad(q, task)
@@ -5673,6 +5756,152 @@ func TestSQLRules(t *testing.T) {
 							if !errors.Is(err, undo) {
 								t.Errorf("%s (legacy question=%t): %v", actorCase.name, legacy, err)
 							}
+						}
+					}
+				}
+				// An independent agent accepts a visual result against its approved design, under the project's conditions, and
+				// says what was not checked. A departure, a failed check and a missing design stay with a person.
+				if c.impact == "visual" {
+					owner := e.app.peopleSnapshot().person(testOwnerEmail)
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
+						Grants: []personGrant{{Kind: "project", ID: project}}}
+					ok := 200
+					if human {
+						ok = 403
+					}
+					setting := func(key, value string) string {
+						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
+					}
+					for _, r := range []struct {
+						name, agent, departure, unsaid, prepare, conditions string
+						person                                              *Person
+						want                                                int
+					}{
+						{name: "outside agent", person: owner, want: ok},
+						{name: "machine login", person: machine, want: ok},
+						{name: "the author", person: owner, agent: "execution:" + publisher, want: 403},
+						{name: "nothing said to be unchecked", person: owner, unsaid: "yes", want: map[bool]int{true: 403, false: 409}[human]},
+						{name: "the project's own conditions", person: owner, prepare: setting("visualConditions", "Compare the phone layout."), conditions: "Compare the phone layout.", want: ok},
+						{name: "a project that wants a person", person: owner, prepare: setting("visualAcceptance", "person"), want: 403},
+						{name: "no approved design", person: owner, prepare: "UPDATE question SET state='withdrawn' WHERE task_id=$1 AND data ? 'designUnsealedSelection'", want: 403},
+						{name: "design chosen by an execution", person: owner, prepare: `UPDATE question SET answered_by='execution:'||(data->>'designBuildExecution')
+							WHERE task_id=$1 AND data ? 'designUnsealedSelection'`, want: 403},
+						{name: "failed attached check", person: owner, prepare: `INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,recorded_by)
+							SELECT 'failed-'||id,id,project_id,'failed',true,'The page is empty.','v1.2.3','site-agents' FROM task WHERE id=$1`, want: 403},
+						{name: "failed check, then its text edited", person: owner, prepare: `WITH run AS (
+							INSERT INTO execution(id,kind,state,observation,task_id,project_id,started_at,ended_at,data)
+							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
+							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
+							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
+						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
+					} {
+						const byPerson = "a project that wants a person"
+						if !offer.HumanOnly && !human && r.name != byPerson { // complete evidence
+							continue
+						}
+						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
+						hub := r.agent == "" && r.person == owner
+						if hub {
+							ctx = context.WithValue(ctx, actorKey{}, call.session())
+						}
+						q := scopedRequest(ctx, e.app, r.person)
+						if q.agent = r.agent; hub {
+							q.hubFleet, q.hubProject = call, project
+						}
+						err := e.app.store.Write(ctx, q, nil, func(q *Request) error {
+							if r.prepare != "" {
+								if err := unscopedNoVal(q, func() error { return exec(q, r.prepare, task) }); err != nil {
+									return err
+								}
+							}
+							var accepted contract.TaskDetail
+							accept := func(departure string) (err error) {
+								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
+								if r.unsaid != "" {
+									review.NotChecked = " "
+								}
+								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
+								return err
+							}
+							before, err := taskLoad(q, task)
+							if err != nil {
+								return err
+							}
+							next := deliveredDecision(q, before, nil)
+							if view := deliveredTaskResultFor(q, before); r.name == byPerson && (view.CanSettle || next.Owner == "coordinator") {
+								return fmt.Errorf("an agent may decide: %+v, %+v", view, next)
+							}
+							code, err := 200, accept(r.departure)
+							var denied *HTTPError
+							if errors.As(err, &denied) {
+								code = denied.Code
+							} else if err != nil {
+								return err
+							}
+							row, loadErr := taskLoad(q, task)
+							if loadErr != nil {
+								return loadErr
+							}
+							if code != r.want || (row.State == db.TaskStateCompleted) != (code == 200 && r.departure == "") {
+								return fmt.Errorf("HTTP %d, want %d, task %s: %v", code, r.want, row.State, err)
+							}
+							if code != 200 {
+								return undo
+							}
+							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
+							if !strings.HasSuffix(next.ReleaseCondition, conditions) || next.Owner != "coordinator" {
+								return fmt.Errorf("the agent does not read the conditions before it accepts: %+v", next)
+							}
+							if r.departure != "" {
+								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
+									return fmt.Errorf("the departure is not with the owner: %+v", view)
+								}
+								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
+									return fmt.Errorf("an agent overrode a departure: %v", err)
+								}
+								if err := retainDeliveredResult(q, task, "", "Offered again.", deliveryActor, jsonBytes(questionData{HumanOnly: true, Delivery: &pr}), nil); err != nil {
+									return err
+								}
+								if row, err = taskLoad(q, task); err != nil {
+									return err
+								}
+								if again, _ := deliveredTaskResultOf(row); again.ResultID == offer.ResultID || again.Departure == "" {
+									return fmt.Errorf("a new offer of the same installation lost the departure: %+v", again)
+								}
+								return undo
+							}
+							var stored storedTaskAcceptance
+							if err := json.Unmarshal(row.AcceptanceEvidence, &stored); err != nil {
+								return err
+							}
+							checked := strings.Join(stored.Checked, "\n")
+							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", "live check: not checked"} {
+								if !strings.Contains(checked, said) {
+									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
+								}
+							}
+							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
+								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
+							}
+							if shown := accepted.AcceptanceEvidence.Actor; hub != strings.HasPrefix(shown, "outside agent session, for ") || shown == testOwnerEmail {
+								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							}
+							var gap string
+							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||
+								!strings.Contains(gap, "an independent agent accepted") {
+								return fmt.Errorf("the gap names the wrong decider: %q, %v", gap, err)
+							}
+							facts, err := taskOutcomes(q, []string{task})
+							if err == nil && check == "" && deref(facts[task].Proof) != "not_checked" {
+								err = fmt.Errorf("a task without a live check reads %q", deref(facts[task].Proof))
+							}
+							if err != nil {
+								return err
+							}
+							return undo
+						})
+						if !errors.Is(err, undo) {
+							t.Errorf("visual review by %s: %v", r.name, err)
 						}
 					}
 				}
@@ -5763,6 +5992,18 @@ func TestSQLRules(t *testing.T) {
 					offer = request()
 					if offer.HumanOnly || offer.ExecutionID != publisher {
 						t.Fatalf("readback should restore ordinary acceptance of the reportless publisher: %+v", offer)
+					}
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						row, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						if review, err := visualReviewOf(q, row, offer); err != nil || review.design.ID != choice || !review.checked {
+							return fmt.Errorf("a passing check did not lift the earlier failure: %+v, %v", review, err)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
 					}
 				}
 				if c.impact == "nonvisual" {
@@ -7081,6 +7322,15 @@ func TestSQLRules(t *testing.T) {
 			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": task, "title": "Invented outside task, edited"})); err != nil {
 				t.Fatal(err)
 			}
+			// The status answers for the project of the call only.
+			if out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "publishing_status", jsonBytes(doc{"projectId": project, "taskId": task})); err != nil {
+				t.Errorf("publishing_status on the hub: %v", err)
+			} else if got, ok := out.result.(contract.PublishingStatusReply); !ok || slices.ContainsFunc(got.Capabilities, func(c contract.PublishingCapability) bool { return c.ProjectId != project }) {
+				t.Errorf("publishing_status on the hub: %s", jsonBytes(out.result))
+			}
+			if slices.Contains(hubFleetOps, "task_live_check_attach") {
+				t.Error("an outside session must not attach evidence for its own work")
+			}
 			var creator, by, behalf, shown string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.created_by, a.actor, a.on_behalf_of, h.actor FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='edited'
 				JOIN activity h ON h.subject='task:'||t.id AND h.verb='created' WHERE t.id=$1`, task).Scan(&creator, &by, &behalf, &shown); err != nil ||
@@ -7137,6 +7387,72 @@ func TestSQLRules(t *testing.T) {
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
 				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
+		}()
+		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
+		// projects or of a question to them elsewhere, and no request for a secret.
+		func() {
+			const reader = "two-projects@example.test"
+			caller := *auth
+			caller.person = &Person{Email: reader, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}, {Kind: "project", ID: "desiign"}}}
+			lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, reader)
+			lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2),($1,'project','desiign')`, reader, project)
+			people := map[string]*Person{reader: caller.person}
+			for _, p := range e.app.peopleSnapshot().list() {
+				people[p.Email] = p
+			}
+			e.app.publishPeople(people)
+			for _, place := range []string{project, "desiign", "private"} {
+				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,title) VALUES ('hubrow-'||$1,nullif($1,'private'),$2,'heliotrope '||$1)`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,directed_by,data) VALUES ('hubrow-'||$1,'agent_run','succeeded',nullif($1,'private'),'hubrow-'||$1,$2,'{}')`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,project_id,text,payload) SELECT 'hubrow-'||$1||n,'hubrow-'||$1,'hubrow-'||$1,nullif($1,'private'),'heliotrope '||$1||repeat('.',(n-1)*40000),'{}' FROM generate_series(1,3) n`, place)
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,text,state,addressed_to) VALUES ('hubrow-'||$1,'operator_decision',nullif($1,'private'),'hubrow-'||$1,'heliotrope '||$1,'open',$2),
+					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state) VALUES ('hubrow-'||$1,nullif($1,'private'),'prod','h',1,'text/plain','heliotrope '||$1,'hubrow-'||$1,'stored')`, place)
+			}
+			read := func(tool string, body doc) (string, error) {
+				out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, tool, jsonBytes(body))
+				return string(jsonBytes(out.result)), err
+			}
+			for own, other := range map[string]string{project: "desiign", "desiign": project} {
+				key := doc{"session": "hubrow-" + own}
+				for tool, c := range map[string]struct {
+					body doc
+					hits int
+				}{
+					"search":         {doc{"query": "heliotrope", "limit": 1000}, 3},
+					"artifact_list":  {doc{"q": "heliotrope"}, 1},
+					"thread_search":  {doc{"key": key, "q": "heliotrope"}, 4},
+					"thread_entries": {doc{"key": key, "limit": 1}, 1},
+				} {
+					c.body["projectId"] = own
+					got, err := read(tool, c.body)
+					if err != nil || strings.Count(got, "heliotrope "+own) < c.hits || strings.Contains(got, "heliotrope "+other) || strings.Contains(got, "heliotrope private") || strings.Contains(got, "heliotrope secret") {
+						t.Errorf("%s of %s on the hub: %v, %.2000s", tool, own, err, got)
+					}
+					for _, foreign := range []string{other, "private"} {
+						if c.body["key"] == nil {
+							continue
+						}
+						c.body["key"] = doc{"session": "hubrow-" + foreign}
+						if got, err := read(tool, c.body); err == nil {
+							t.Errorf("%s of %s answers a conversation of %s: %.500s", tool, own, foreign, got)
+						}
+					}
+				}
+				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
+					t.Errorf("a page over the reply cap: %v", err)
+				}
+			}
+			delete(people, reader) // later cases count people, runs and results
+			e.app.publishPeople(people)
+			for _, table := range []string{"question", "artifact", "message"} {
+				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")
+			}
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM session WHERE id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", reader)
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", reader)
 		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.

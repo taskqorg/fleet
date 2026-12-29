@@ -1868,6 +1868,37 @@ func (q *Queries) TaskInstalledCheckEvidenceOwner(ctx context.Context, arg TaskI
 	return i, err
 }
 
+const taskInstalledCheckKeys = `-- name: TaskInstalledCheckKeys :many
+SELECT DISTINCT v.verification_key FROM task_delivery_verification v JOIN execution e ON e.id=v.execution_id AND e.task_id=v.task_id
+WHERE v.task_id=$1::text AND e.tombstoned_at IS NULL AND e.ended_at>=$2::timestamptz
+`
+
+type TaskInstalledCheckKeysParams struct {
+	TaskID      string
+	InstalledAt pgtype.Timestamptz
+}
+
+// The keys of the checks that ended after an installation. An edited check text has a new key.
+func (q *Queries) TaskInstalledCheckKeys(ctx context.Context, arg TaskInstalledCheckKeysParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskInstalledCheckKeys, arg.TaskID, arg.InstalledAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var verification_key string
+		if err := rows.Scan(&verification_key); err != nil {
+			return nil, err
+		}
+		items = append(items, verification_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskLandedProblems = `-- name: TaskLandedProblems :many
 SELECT DISTINCT p.id,p.work FROM problem p
 LEFT JOIN task_wake prev ON prev.id='problem:'||p.id||':'||(p.reopened-1)||':closed'

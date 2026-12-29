@@ -305,7 +305,7 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		} else {
 			by = ""
 		}
-	} else if !privileged && by != "fleet" && by != actor(q, "") && !problemHeldFor(q, p) {
+	} else if !privileged && by != "fleet" && by != actor(q, "") && !problemHeldFor(q, p) && !problemHubFullReader(q) {
 		by = ""
 	}
 	at := p.HeldAt.UTC().Format(time.RFC3339)
@@ -331,8 +331,18 @@ func problemHeldFor(q *Request, p db.Problem) bool {
 	if q.person == nil || q.agent != "" {
 		return false
 	}
-	person, err := q.db().ProblemHeldFor(q.ctx(), "problem:"+problemCode(p.Seq))
-	return err == nil && person == q.person.Email
+	act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+problemCode(p.Seq))
+	return err == nil && act.Person == q.person.Email
+}
+
+// problemHubFullReader: a Hub read runs with a copy of the person narrowed to one project (scopedPerson). Who may read a
+// holder's name there is decided by the person's own record, as on the site; no record means no.
+func problemHubFullReader(q *Request) bool {
+	if q.hubProject == "" || q.person == nil {
+		return false
+	}
+	person := q.peopleSnapshot().person(q.person.Email)
+	return person != nil && fullAccess(person)
 }
 
 // problemWaiting: why and since when a Problem of the waiting list has no bot, and the operations that work now for the

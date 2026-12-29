@@ -19,7 +19,7 @@ import { projectIdOf, projectSegment, type ListFacet } from '../routes.ts';
 import type { Frame } from '../list-page.tsx';
 import { isCode } from '../codes.ts';
 import { idOf } from './delivery-model.tsx';
-import { ProjectEditor, str, type ProjectDetailData } from './projects-editor.tsx';
+import { ProjectEditor, str, visualAcceptance, visualAcceptanceScope, type ProjectDetailData } from './projects-editor.tsx';
 import { Tasks } from './tasks.tsx';
 import { Results } from './results.tsx';
 import { Delivery } from './delivery.tsx';
@@ -481,6 +481,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
     : {}));
   const roleDefaults = () => (isRec(doc.data?.defaultRoles) ? doc.data.defaultRoles as Record<string, string> : undefined);
   const integration = createMemo(() => (isRec(settings().integration) ? settings().integration as Record<string, unknown> : {}));
+  const visual = createMemo(() => visualAcceptance(settings()));
   const dataClass = () => str(settings().data) || undefined;
   const worktree = () => { const value = settings().worktree; return isRec(value) ? str(value.envMode) : ''; };
   const retention = createMemo(() => retentionRules(settings().artifact_rules));
@@ -609,6 +610,13 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                   <span class="pw-line-m">{changesLine(integration(), repos().map(r => str(r.forge) || 'github'))}</span>
                 </div>
               </div>
+            </DetailSection>
+            <DetailSection title="Visible results" action={edit('visible results')}>
+              <div class="pw-list">
+                <div class="pw-line"><span class="pw-k">Accepted by</span><span class="pw-line-m">{visual().person ? 'A person' : 'Another agent'}</span></div>
+                <Show when={!visual().person}><div class="pw-line"><span class="pw-k">Conditions</span><span class="pw-line-m">{visual().conditions}</span></div></Show>
+              </div>
+              <p class="muted">{visualAcceptanceScope(visual().person)}</p>
             </DetailSection>
             <DetailSection title="Where agents work" action={edit('environments')}>
               <Show when={envs().length > 0} fallback={<p class="muted">No environment yet.</p>}>
