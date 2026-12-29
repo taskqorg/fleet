@@ -494,6 +494,22 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			}
 		}
 	}
+	// Of the three kept checks the newest is still open: it is the latest, and the one before it the last finished.
+	_, open, _, _ := latest()
+	var finished string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM command WHERE project_id=$1 AND host_id=$2 AND kind='readiness'
+		ORDER BY seq DESC OFFSET 1 LIMIT 1`, bare, host).Scan(&finished); err != nil {
+		t.Fatal(err)
+	}
+	typed := db.New(e.ownerStore.pool)
+	jobs, err := typed.ProjectHostPreparationLatest(e.ctx, []string{bare, bare, "no-such-project"})
+	if err != nil || len(jobs) != 1 || deref(jobs[0].ExecutionID) != open {
+		t.Fatalf("latest check of the host: %+v, want %s, err %v", jobs, open, err)
+	}
+	done, err := typed.ProjectHostReadinessDone(e.ctx, db.ProjectHostReadinessDoneParams{ProjectIds: []string{bare}, HostIds: []string{host}})
+	if err != nil || len(done) != 1 || deref(done[0].ExecutionID) != finished {
+		t.Fatalf("last finished check of the host: %+v, want %s, err %v", done, finished, err)
+	}
 	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
 	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
 	var fixed contract.SessionStartReply

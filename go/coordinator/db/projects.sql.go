@@ -78,34 +78,52 @@ func (q *Queries) ProjectCatalogueRecommendations(ctx context.Context, projectId
 }
 
 const projectHostPreparationLatest = `-- name: ProjectHostPreparationLatest :many
-SELECT DISTINCT ON (c.project_id, c.host_id, c.kind)
-  c.project_id::text AS project_id,
-  c.host_id,
-  c.kind,
-  c.execution_id,
-  c.status AS command_status,
-  c.payload AS command_payload,
-  e.state AS execution_state,
-  coalesce(e.problem, '') AS execution_error,
-  (extract(epoch FROM coalesce(e.ended_at, e.updated_at)) * 1000)::bigint AS observed_at_ms,
-  (extract(epoch FROM coalesce(e.started_at, e.updated_at)) * 1000)::bigint AS created_at_ms,
+WITH RECURSIVE pair AS (
+  SELECT p.project_id, (SELECT min(c.host_id) FROM command c
+    WHERE c.project_id = p.project_id AND c.kind IN ('prepare-checkout', 'readiness')) AS host_id
+  FROM (SELECT DISTINCT unnest($1::text[]) AS project_id) p
+  UNION ALL
+  SELECT b.project_id, (SELECT min(c.host_id) FROM command c
+    WHERE c.project_id = b.project_id AND c.kind IN ('prepare-checkout', 'readiness') AND c.host_id > b.host_id)
+  FROM pair b WHERE b.host_id IS NOT NULL
+)
+SELECT
+  j.project_id::text AS project_id,
+  j.host_id,
+  j.kind,
+  j.execution_id,
+  j.command_status,
+  j.command_payload,
+  j.execution_state,
+  coalesce(j.problem, '') AS execution_error,
+  (extract(epoch FROM coalesce(j.ended_at, j.updated_at)) * 1000)::bigint AS observed_at_ms,
+  (extract(epoch FROM coalesce(j.started_at, j.updated_at)) * 1000)::bigint AS created_at_ms,
   (
     SELECT ev.payload->'data'
     FROM event ev
-    WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    WHERE NOT ev.delta AND ev.execution_id = j.execution_id AND ev.type = 'readiness'
     ORDER BY ev.event_seq DESC, ev.seq DESC
     LIMIT 1
   )::jsonb AS readiness_data
-FROM command c
-JOIN execution e ON e.id = c.execution_id
-WHERE c.project_id = ANY($1::text[])
-  AND c.kind IN ('prepare-checkout', 'readiness')
-  AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
-  AND c.payload->'payload'->>'routeTest' IS NULL
-  AND c.host_id IS NOT NULL
-  AND c.tombstoned_at IS NULL
-  AND e.tombstoned_at IS NULL
-ORDER BY c.project_id, c.host_id, c.kind, c.seq DESC
+FROM pair h
+CROSS JOIN unnest(ARRAY['prepare-checkout', 'readiness']) AS k(kind)
+CROSS JOIN LATERAL (
+  SELECT c.project_id, c.host_id, c.kind, c.execution_id, c.status AS command_status, c.payload AS command_payload,
+    e.state AS execution_state, e.problem, e.started_at, e.ended_at, e.updated_at
+  FROM command c
+  JOIN execution e ON e.id = c.execution_id
+  WHERE c.project_id = h.project_id
+    AND c.host_id = h.host_id
+    AND c.kind = k.kind
+    AND c.kind IN ('prepare-checkout', 'readiness')
+    AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+    AND c.payload->'payload'->>'routeTest' IS NULL
+    AND c.tombstoned_at IS NULL
+    AND e.tombstoned_at IS NULL
+  ORDER BY c.seq DESC
+  LIMIT 1
+) j
+ORDER BY j.project_id, j.host_id, j.kind
 `
 
 type ProjectHostPreparationLatestRow struct {
@@ -123,6 +141,7 @@ type ProjectHostPreparationLatestRow struct {
 }
 
 // Latest prepare_checkout and readiness host jobs per project and host, with the readiness event payload when present.
+// pair steps through command_preparation from one host to the next, so the cost follows the hosts, not the jobs kept.
 func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectIds []string) ([]ProjectHostPreparationLatestRow, error) {
 	rows, err := q.db.Query(ctx, projectHostPreparationLatest, projectIds)
 	if err != nil {
@@ -156,38 +175,50 @@ func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectIds [
 }
 
 const projectHostReadinessDone = `-- name: ProjectHostReadinessDone :many
-SELECT DISTINCT ON (c.project_id, c.host_id, c.kind)
-  c.project_id::text AS project_id,
-  c.host_id,
-  c.kind,
-  c.execution_id,
-  c.status AS command_status,
-  c.payload AS command_payload,
-  e.state AS execution_state,
-  coalesce(e.problem, '') AS execution_error,
-  (extract(epoch FROM coalesce(e.ended_at, e.updated_at)) * 1000)::bigint AS observed_at_ms,
-  (extract(epoch FROM coalesce(e.started_at, e.updated_at)) * 1000)::bigint AS created_at_ms,
+SELECT
+  j.project_id::text AS project_id,
+  j.host_id,
+  j.kind,
+  j.execution_id,
+  j.command_status,
+  j.command_payload,
+  j.execution_state,
+  coalesce(j.problem, '') AS execution_error,
+  (extract(epoch FROM coalesce(j.ended_at, j.updated_at)) * 1000)::bigint AS observed_at_ms,
+  (extract(epoch FROM coalesce(j.started_at, j.updated_at)) * 1000)::bigint AS created_at_ms,
   (
     SELECT ev.payload->'data'
     FROM event ev
-    WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    WHERE NOT ev.delta AND ev.execution_id = j.execution_id AND ev.type = 'readiness'
     ORDER BY ev.event_seq DESC, ev.seq DESC
     LIMIT 1
   )::jsonb AS readiness_data
-FROM command c
-JOIN execution e ON e.id = c.execution_id
-WHERE c.project_id = ANY($1::text[])
-  AND c.kind = 'readiness'
-  AND e.state IN ('succeeded', 'failed')
-  AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
-  AND c.payload->'payload'->>'routeTest' IS NULL
-  AND NOT EXISTS (SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
-    AND ev.payload->'data'->'checks' @> '[{"check":"project-readiness","status":"failed"}]')
-  AND c.host_id IS NOT NULL
-  AND c.tombstoned_at IS NULL
-  AND e.tombstoned_at IS NULL
-ORDER BY c.project_id, c.host_id, c.kind, c.seq DESC
+FROM ROWS FROM(unnest($1::text[]), unnest($2::text[])) h(project_id, host_id)
+CROSS JOIN LATERAL (
+  SELECT c.project_id, c.host_id, c.kind, c.execution_id, c.status AS command_status, c.payload AS command_payload,
+    e.state AS execution_state, e.problem, e.started_at, e.ended_at, e.updated_at
+  FROM command c
+  JOIN execution e ON e.id = c.execution_id
+  WHERE c.project_id = h.project_id
+    AND c.host_id = h.host_id
+    AND c.kind = 'readiness'
+    AND e.state IN ('succeeded', 'failed')
+    AND NOT EXISTS (SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+      AND ev.payload->'data'->'checks' @> '[{"check":"project-readiness","status":"failed"}]')
+    AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+    AND c.payload->'payload'->>'routeTest' IS NULL
+    AND c.tombstoned_at IS NULL
+    AND e.tombstoned_at IS NULL
+  ORDER BY c.seq DESC
+  LIMIT 1
+) j
+ORDER BY j.project_id, j.host_id, j.kind
 `
+
+type ProjectHostReadinessDoneParams struct {
+	ProjectIds []string
+	HostIds    []string
+}
 
 type ProjectHostReadinessDoneRow struct {
 	ProjectID      string
@@ -203,10 +234,10 @@ type ProjectHostReadinessDoneRow struct {
 	ReadinessData  []byte
 }
 
-// The latest finished readiness check per project and host: a check in flight does not hide what the last one found,
-// nor does one that timed out as a whole.
-func (q *Queries) ProjectHostReadinessDone(ctx context.Context, projectIds []string) ([]ProjectHostReadinessDoneRow, error) {
-	rows, err := q.db.Query(ctx, projectHostReadinessDone, projectIds)
+// The latest finished readiness check of each given project and host: a check in flight does not hide what the last one
+// found, nor does one that timed out as a whole.
+func (q *Queries) ProjectHostReadinessDone(ctx context.Context, arg ProjectHostReadinessDoneParams) ([]ProjectHostReadinessDoneRow, error) {
+	rows, err := q.db.Query(ctx, projectHostReadinessDone, arg.ProjectIds, arg.HostIds)
 	if err != nil {
 		return nil, err
 	}
