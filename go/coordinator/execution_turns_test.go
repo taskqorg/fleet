@@ -4187,11 +4187,21 @@ func TestSQLRules(t *testing.T) {
 		merges := func(want int) (last contract.PublishingCommandPayload) {
 			t.Helper()
 			var n int
-			var raw []byte
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*),max(payload::text)::text FROM command WHERE project_id=$1 AND kind=$2", project, string(contract.CommandKindPublishing)).Scan(&n, &raw); err != nil || n != want {
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*),coalesce(max(id),'') FROM command WHERE project_id=$1 AND kind=$2", project, string(contract.CommandKindPublishing)).Scan(&n, &id); err != nil || n != want {
 				t.Fatalf("%d merge requests, %v, want %d", n, err, want)
 			}
-			_ = json.Unmarshal(raw, &last)
+			if n > 0 {
+				if err := write(func(*Request) {}, func(q *Request) error {
+					c, err := commandGet(q, id)
+					if err == nil {
+						err = json.Unmarshal(c.Payload, &last)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			return last
 		}
 		first, second, third := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
