@@ -607,7 +607,7 @@ const problemQuietWhy = " has not reported it for 30 minutes."
 
 // problemClearing: the cause is gone and the Problem closes when it stays away (SQL: misses >= 2). It wakes no bot, unless it
 // is critical, and is not on the coordinator's list.
-func problemClearing(p db.Problem) bool { return p.State == "open" && p.Misses >= problemCleanRuns }
+func problemClearing(p db.Problem) bool { return p.State == "open" && int(p.Misses) >= problemCleanRuns }
 
 // A held cause has no current observation. Break the sequence of clean passes.
 // The optional Problem replaces the stored text and evidence with the reason.
