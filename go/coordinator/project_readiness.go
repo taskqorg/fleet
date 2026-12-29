@@ -65,10 +65,11 @@ func (in *readinessInputs) profile(q *Request, id string) rawObject {
 
 // readinessStored: what is stored about one project.
 type readinessStored struct {
-	head         []byte // the saved bundle
-	latest, done []db.ProjectHostPreparationLatestRow
-	gate, since  []byte // system_setting values; nil when none
-	connections  []readinessConnection
+	head        []byte // the saved bundle
+	latest      []db.ProjectHostPreparationLatestRow
+	done        []db.ProjectHostPreparationLatestRow // the last finished check of a host whose latest one is not finished
+	gate, since []byte                               // system_setting values; nil when none
+	connections []readinessConnection
 }
 
 // readinessConnection: the answer about one repository's named connection.
@@ -81,6 +82,14 @@ type readinessProject struct {
 	id    string
 	head  []byte // the saved bundle
 	repos []projectRepo
+}
+
+// readinessFinished: row is a check that ProjectHostReadinessDone would return: it ended and did not time out as a whole.
+func readinessFinished(row db.ProjectHostPreparationLatestRow) bool {
+	return (row.ExecutionState == db.ExecutionStateSucceeded || row.ExecutionState == db.ExecutionStateFailed) &&
+		!slices.ContainsFunc(agentView[contract.Readiness](row.ReadinessData).Checks, func(c contract.ReadinessCheck) bool {
+			return c.Check == "project-readiness" && c.Status == contract.CheckStatusFailed
+		})
 }
 
 // readReadinessStored reads the stored state of all projects in one all-rows block and one statement per kind: a
@@ -99,20 +108,22 @@ func readReadinessStored(q *Request, projects []readinessProject) (map[string]*r
 		if err != nil {
 			return none, err
 		}
-		checked := db.ProjectHostReadinessDoneParams{} // only these can have a finished check
+		open := db.ProjectHostReadinessDoneParams{} // only here can an older check be the last finished one
 		for _, row := range latest {
 			out[row.ProjectID].latest = append(out[row.ProjectID].latest, row)
-			if row.Kind == "readiness" {
-				checked.ProjectIds = append(checked.ProjectIds, row.ProjectID)
-				checked.HostIds = append(checked.HostIds, deref(row.HostID))
+			if row.Kind == "readiness" && !readinessFinished(row) {
+				open.ProjectIds = append(open.ProjectIds, row.ProjectID)
+				open.HostIds = append(open.HostIds, deref(row.HostID))
 			}
 		}
-		done, err := q.db().ProjectHostReadinessDone(q.ctx(), checked)
-		if err != nil {
-			return none, err
-		}
-		for _, row := range done {
-			out[row.ProjectID].done = append(out[row.ProjectID].done, db.ProjectHostPreparationLatestRow(row))
+		if len(open.ProjectIds) > 0 {
+			done, err := q.db().ProjectHostReadinessDone(q.ctx(), open)
+			if err != nil {
+				return none, err
+			}
+			for _, row := range done {
+				out[row.ProjectID].done = append(out[row.ProjectID].done, db.ProjectHostPreparationLatestRow(row))
+			}
 		}
 		settings, err := q.db().SystemSettingsByKeys(q.ctx(), keys)
 		if err != nil {
