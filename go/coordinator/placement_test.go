@@ -163,7 +163,8 @@ func TestPlacement(t *testing.T) {
 	beforePressure := paging(6252867584, 17.79, 0, 51122, 13505)
 	databaseHostDisk.Store(nil)
 	t.Cleanup(func() { databaseHostDisk.Store(nil) })
-	// What placement asks of a host's resources, in its order: disk first, then the rest. The first reason is the text.
+	// What placement asks of a host, in its order: disk first, then the rest. The first reason is the text. The task is the
+	// one approved for recovery: it may take one slot over the limit, but not on an old reading.
 	refusal := func(host string, load *hostLoadObservation, active int64) string {
 		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}, running: map[string]int64{host: active},
 			hosts: map[string]dispatchHost{host: {ID: host, MaxConcurrent: ptr(int64(24)), RescueTaskID: ptr("rescue")}}}

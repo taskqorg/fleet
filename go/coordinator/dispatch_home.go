@@ -327,13 +327,13 @@ func sandboxProbeWait(host string, p *contract.AntigravitySandboxProbe) string {
 // capacityRefusal: a candidate's skip that is not the host refusing work for a fault: capacity (capacityCode), an
 // intended setting (the host is not eligible for this run: platform, path, model, harness, authority), a grant
 // that only this run's project lacks, a readiness verification or a sandbox measurement in progress. An overloaded host
-// refuses only for low disk or unreported memory (diskBudgetWait, placementMemory.wait): the memory
+// refuses only for unreported memory (placementMemory.wait); a full disk has its own cause (disk_budget). The memory
 // reservation of its own runs and a stale reading at its limit are a busy host, never "refuses starts".
 func capacityRefusal(cause, skipped string) bool {
 	code, _ := ClassifyCauseString(cause)
 	switch code {
 	case RefusalHostOverloaded:
-		return !strings.Contains(skipped, "(free disk ") && !strings.Contains(skipped, "free memory is unknown")
+		return !strings.Contains(skipped, "free memory is unknown")
 	case RefusalHostReviewCheckout: // a host that the project has no environment on; it takes other projects' work
 		return strings.HasSuffix(cause, missingProjectEnvironmentCause("")[len("host:"):])
 	case RefusalHostBrowserGrant: // one project's missing grant, named by its waiting task; the host takes other work
