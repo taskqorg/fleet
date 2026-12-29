@@ -1387,8 +1387,8 @@ UPDATE problem SET
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
    END
-   -- Back while it was clearing: the time to act on it starts again, as it does for a reopened one.
-   || CASE WHEN misses >= 2 AND phase = 'new' THEN jsonb_build_object('readerMovedAt', now()) ELSE '{}'::jsonb END,
+   -- Back while it was clearing: the time to act on it starts again, once per opening.
+   || CASE WHEN misses >= 2 AND phase = 'new' AND coalesce((data->>'readerMovedAt')::timestamptz < phase_at, true) THEN jsonb_build_object('readerMovedAt', now()) ELSE '{}'::jsonb END,
  severity = coalesce($5::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND $5::text = 'critical'
    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
@@ -1873,6 +1873,27 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 		arg.ID,
 	)
 	return err
+}
+
+const problemRepairFailed = `-- name: ProblemRepairFailed :one
+UPDATE problem p SET phase = 'new', phase_at = now(), quiet_wakes = 0, wake_reason = 'repair-failed'
+WHERE p.id = $1 AND p.state = 'open' AND p.phase = 'watching' AND p.misses >= 2 AND trim(p.work) <> ''
+ AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+RETURNING p.seq, p.project_id
+`
+
+type ProblemRepairFailedRow struct {
+	Seq       int64
+	ProjectID *string
+}
+
+// A watched Problem whose cause returned while it was clearing (problemClearing) goes back to New when the watch rests on a
+// repair that is over: its work names something, and nothing in it is still under way. A watch on a finding expects a short return.
+func (q *Queries) ProblemRepairFailed(ctx context.Context, id string) (ProblemRepairFailedRow, error) {
+	row := q.db.QueryRow(ctx, problemRepairFailed, id)
+	var i ProblemRepairFailedRow
+	err := row.Scan(&i.Seq, &i.ProjectID)
+	return i, err
 }
 
 const problemResponsibilityRows = `-- name: ProblemResponsibilityRows :many

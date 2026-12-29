@@ -30,6 +30,14 @@ UPDATE problem SET work = @work::text, phase = 'watching', phase_at = now(), wak
  note = CASE WHEN note = '' THEN @note::text ELSE note END
 WHERE id = @id AND state = 'open' AND trim(work) = '';
 
+-- name: ProblemRepairFailed :one
+-- A watched Problem whose cause returned while it was clearing (problemClearing) goes back to New when the watch rests on a
+-- repair that is over: its work names something, and nothing in it is still under way. A watch on a finding expects a short return.
+UPDATE problem p SET phase = 'new', phase_at = now(), quiet_wakes = 0, wake_reason = 'repair-failed'
+WHERE p.id = @id AND p.state = 'open' AND p.phase = 'watching' AND p.misses >= 2 AND trim(p.work) <> ''
+ AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+RETURNING p.seq, p.project_id;
+
 -- name: ProblemReopen :exec
 -- Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
 -- only if severity gets worse, the linked task closed, or a non-task fix closed as fixed regresses (D3).
@@ -141,8 +149,8 @@ UPDATE problem SET
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
    END
-   -- Back while it was clearing: the time to act on it starts again, as it does for a reopened one.
-   || CASE WHEN misses >= 2 AND phase = 'new' THEN jsonb_build_object('readerMovedAt', now()) ELSE '{}'::jsonb END,
+   -- Back while it was clearing: the time to act on it starts again, once per opening.
+   || CASE WHEN misses >= 2 AND phase = 'new' AND coalesce((data->>'readerMovedAt')::timestamptz < phase_at, true) THEN jsonb_build_object('readerMovedAt', now()) ELSE '{}'::jsonb END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')

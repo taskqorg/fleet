@@ -5498,7 +5498,7 @@ func TestSQLRules(t *testing.T) {
 		// A cause that is gone keeps its Problem for problemQuiet: open, off the coordinator's list and without a bot wake,
 		// unless it is critical. Meanwhile no rule for a Problem that nobody acts on counts it: silent (reader watch), counted and
 		// down (its bot is not working), critical (the owner is asked) and ownerless (a bot turn). A reading over the limit brings it
-		// back to the list, with new time to act on it.
+		// back to the list, with new time to act on it, once per opening. A watched one stays quiet, unless its repair has ended.
 		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) SELECT 'quiet-bot',project_id,director,1 FROM bot WHERE id='outcome-bot'")
 		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 			VALUES ('quiet-bot',1,'Invented','','pm','','','','',false,'{}')`)
@@ -5508,12 +5508,17 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause='problem:store:x:fill'").Scan(&fill); err != nil {
 			t.Fatal(err)
 		}
+		lifecycleSQL(t, e, "UPDATE task SET state='in_progress' WHERE id=(SELECT entity_id FROM entity_code WHERE code='T-INV-1')")
 		for _, step := range []struct{ name, change, want string }{
 			{"gone", "UPDATE problem SET owner_bot_id='quiet-bot',wake_reason='new',opened_at=now()-interval '1 year',phase_at=now()-interval '1 year' WHERE id=$1", "open=true listed=false woken=false due=[]"},
 			{"gone and critical", "UPDATE problem SET severity='critical' WHERE id=$1", "open=true listed=false woken=true due=[]"},
 			{"gone, critical and without a bot", "UPDATE problem SET owner_bot_id=NULL WHERE id=$1", "open=true listed=false woken=false due=[]"},
 			{"back", "UPDATE problem SET severity='normal',owner_bot_id='quiet-bot' WHERE id=$1", "open=true listed=true woken=true due=[counted]"},
-			{"not acted on", "UPDATE problem SET severity='critical',data=data-'readerMovedAt' WHERE id=$1", "open=true listed=true woken=true due=[silent counted down critical]"},
+			{"back again", "UPDATE problem SET misses=2,data=jsonb_set(data,'{readerMovedAt}',to_jsonb(now()-interval '1 hour')) WHERE id=$1", "open=true listed=true woken=true due=[silent counted down]"},
+			{"back, watched on a finding", "UPDATE problem SET misses=2,phase='watching',wake_reason=NULL WHERE id=$1", "open=true listed=false woken=false due=[counted]"},
+			{"back, watched on a repair under way", "UPDATE problem SET misses=2,work='T-INV-1' WHERE id=$1", "open=true listed=false woken=false due=[counted]"},
+			{"back, watched on a repair that ended", "UPDATE problem SET misses=2,work='T-INV-2' WHERE id=$1", "open=true listed=true woken=true due=[counted]"},
+			{"not acted on", "UPDATE problem SET severity='critical',phase_at=now()-interval '1 year',data=data-'readerMovedAt' WHERE id=$1", "open=true listed=true woken=true due=[silent counted down critical]"},
 			{"not acted on and without a bot", "UPDATE problem SET owner_bot_id=NULL WHERE id=$1", "open=true listed=true woken=false due=[critical ownerless]"},
 			{"gone for 30 minutes", "UPDATE problem SET severity='normal',opened_at=now(),seen_at=now()-interval '30 minutes' WHERE source='rules' AND $1::text<>''", "open=false listed=false woken=false due=[]"},
 		} {
@@ -5531,8 +5536,9 @@ func TestSQLRules(t *testing.T) {
 			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 				now := time.Now()
 				limit := tstz(now.Add(-dutyNewMinutes * time.Minute))
-				if step.name == "back" {
-					if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: fill}); err != nil {
+				if strings.HasPrefix(step.name, "back") { // every other cause is unknown
+					if err := problemsSyncObserved(q, "rules", []Problem{{Cause: "problem:store:x:fill", Text: "Invented"}},
+						func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, true, nil }); err != nil {
 						return err
 					}
 				}
@@ -5541,7 +5547,7 @@ func TestSQLRules(t *testing.T) {
 					return err
 				}
 				if slices.ContainsFunc(readers, func(p db.ProblemsBotAddresseesRow) bool {
-					return p.ID == fill && p.ReaderSince.Time.Before(limit.Time)
+					return p.ID == fill && p.Phase == "new" && p.ReaderSince.Time.Before(limit.Time)
 				}) {
 					due = append(due, "silent")
 				}
