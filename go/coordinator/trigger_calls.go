@@ -57,6 +57,9 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 	if _, ok := fleetJobs[r.Job]; !ok {
 		return out, fail(400, "Unknown job "+r.Job)
 	}
+	if err := fleetJobMayRun(q, r.Job); err != nil {
+		return out, err
+	}
 	if r.Job == "daily-summary" {
 		now := time.Now()
 		err := q.app.store.Write(q.ctx(), nil, []string{telegramWatchLock}, func(w *Request) (err error) {
@@ -76,6 +79,15 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 		return out, paidPass(q.ctx(), q.app, time.Now())
 	}
 	return out, pricePass(q.ctx(), q.app, fetchProviderPrice, time.Now)
+}
+
+// fleetJobMayRun: a job passes the gate of the operation that does the same work, so fleet_job is no way round the
+// list of what only a person may do. price-refresh changes prices, as price_refresh does (closedToAgents).
+func fleetJobMayRun(q *Request, job string) error {
+	if job == "price-refresh" {
+		return agentMayCall(q, "price_refresh")
+	}
+	return nil
 }
 
 // checkOpInput decodes a saved input as the operation itself would: an input that a later release no longer accepts
@@ -130,6 +142,13 @@ func (t triggerTarget) mayCall(q *Request) error {
 	if byAgent(q) {
 		if agentDenied(t.op) {
 			return closed("call " + t.op)
+		}
+		if t.op == "fleet_job" {
+			var in contract.FleetJobRequest
+			_ = json.Unmarshal(t.opInput, &in)
+			if err := fleetJobMayRun(q, in.Job); err != nil {
+				return err
+			}
 		}
 		if _, err := revisionWriteRun(q, project); err != nil {
 			return err

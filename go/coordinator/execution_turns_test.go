@@ -1633,6 +1633,7 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		e.opInto(t, "trigger_save", caller("task_create", doc{"projectId": "specq", "title": "Invented task from an entry", "expectedOutcome": "Invented outcome"}), e.ownerHeaders(), &doc{})
+		lifecycleSQL(t, e, `UPDATE execution SET directed_by=$2 WHERE id=$1`, otherRun, testOwnerEmail)
 		for _, c := range []struct {
 			change, saver string
 			tasks         int
@@ -1642,6 +1643,8 @@ func TestSQLRules(t *testing.T) {
 			{`{"projectId":"specq"}`, "", 1, "title"},
 			{`{"projectId":"specq","title":"Invented task from an entry"}`, "fleet", 1, "Fleet itself calls only its own jobs"},
 			{`{"job":"daily-summary"}`, "invented-machine", 1, "cannot call an operation"},
+			{`{"job":"price-refresh"}`, "execution:" + otherRun, 1, "Closed to every agent: it cannot change money"},
+			{`{"job":"price-refresh"}`, "fleet", 1, "production coordinator only"}, // Fleet's own entry passes the gate
 		} {
 			if c.change != "" {
 				lifecycleSQL(t, e, `UPDATE trigger SET op_input=$2::jsonb, op=CASE WHEN $2::jsonb ? 'job' THEN 'fleet_job' ELSE 'task_create' END WHERE id=$1`, entry, c.change)
@@ -1656,6 +1659,14 @@ func TestSQLRules(t *testing.T) {
 				(SELECT count(*) FROM audit_log WHERE target='trigger:'||$1 AND field='called') FROM trigger WHERE id=$1`, entry).Scan(&made, &failed, &lines); err != nil || read != nil ||
 				made != c.tasks || (c.failure == "") != (failed == "") || !strings.Contains(failed, c.failure) || lines == 0 {
 				t.Errorf("a call of the entry with %q saved by %q: %d tasks, failure %q, %d audit lines, %v, %v; want %d and %q", c.change, c.saver, made, failed, lines, err, read, c.tasks, c.failure)
+			}
+		}
+		// What only a person may do stays so: an agent saves, changes or pauses no entry with the price refresh.
+		byRun := &Request{app: e.app, r: httptest.NewRequest("POST", "/", nil).WithContext(e.ctx), person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + otherRun}
+		for job, refused := range map[string]bool{"price-refresh": true, "paid-check": false} {
+			err := triggerTarget{projectID: ptr("fleet"), op: "fleet_job", opInput: jsonBytes(doc{"job": job})}.mayCall(byRun)
+			if got := err != nil && strings.Contains(err.Error(), "Closed to every agent: it cannot change money"); got != refused {
+				t.Errorf("an agent's entry with job %s: %v, refused by the money gate %v", job, err, refused)
 			}
 		}
 		// A daily time missed while Fleet stood still is served once, late, also after midnight: only the last missed one,
