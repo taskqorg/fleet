@@ -5247,7 +5247,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			got := map[string]string{}
 			for _, r := range spend.Runs {
-				got[r.Id] = fmt.Sprint(r.State, " ", deref(r.FailedCalls), " ", deref(r.Problem))
+				got[r.Id] = fmt.Sprint(r.State, " ", valueOr(r.FailedCalls), " ", deref(r.Problem))
 			}
 			if mixed, stopped := got["calls:/conn:mixed"], got["calls:/conn:stopped"]; mixed != "failed 1 step:bad-request" || stopped != "succeeded 0 unknown:caller-cancelled" {
 				t.Errorf("%s calls: mixed %q, stopped %q", source, mixed, stopped)
