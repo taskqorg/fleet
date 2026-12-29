@@ -19,12 +19,12 @@ export function taskOutcomeDisplay(facts: TaskOutcomeFacts | undefined) {
   const display = (outcomes as Partial<typeof outcomes>)[facts.state] ?? { label: states.trial.unknown.label, indicator: 'asleep' as const };
   const details = [facts.delivery === 'merged' ? 'Merged · installation pending' : undefined, facts.proofReason]
     .filter((fact): fact is string => !!fact);
-  const label = facts.state === 'delivered' && facts.proof !== 'proven' ? 'Delivered · unproven' : display.label;
+  const label = facts.state === 'delivered' && facts.proof !== 'proven' ? facts.proof === 'not_checked' ? 'Delivered · not checked' : 'Delivered · unproven' : display.label;
   return { label, indicator: display.indicator, details };
 }
 
 const deliveryLabels = { not_delivered: 'Not delivered', merged: 'Merged', installed: 'Installed' };
-const proofLabels = { proven: 'Proven', not_yet_proven: 'Not yet proven', cannot_be_proven: 'Cannot be proven' };
+const proofLabels = { proven: 'Proven', not_yet_proven: 'Not yet proven', cannot_be_proven: 'Cannot be proven', not_checked: 'Not checked' };
 
 export function TaskDeliveryFacts(props: { outcome: TaskOutcomeFacts }) {
   return (

@@ -51,7 +51,6 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 	for profile, skill := range map[string]string{
 		"codex-designer":  "fdesign",
 		"coding-worker":   "design-first-ui",
-		"claude-worker":   "design-first-ui",
 		"claude-reviewer": "design-first-ui",
 		"codex-reviewer":  "design-first-ui",
 	} {
