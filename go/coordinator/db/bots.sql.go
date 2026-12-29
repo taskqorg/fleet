@@ -982,7 +982,7 @@ SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request
 FROM trigger_log l
 LEFT JOIN trigger t ON t.id = l.trigger_id AND l.at >= t.created_at
 JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
-WHERE l.project_id IS NOT NULL
+WHERE l.project_id IS NOT NULL AND l.reason <> 'shadow'
   AND ($13::text IS NULL OR 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id = $13)
 ), ordered AS (
   SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.verdict, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, wakes.seq FROM wakes
@@ -1047,7 +1047,7 @@ type BotRunsListRow struct {
 	Seq             int64
 }
 
-// Include logged skips without inventing an execution. Both sources use the same
+// Include logged skips without inventing an execution; a shadow wake is a logged comparison, no wake. Both sources use the same
 // creation-time key and project filters before paging.
 // The id is asked inside page: under row security PostgreSQL builds that list in full before a filter outside it, and
 // the read of one new run then loaded the record of every bot run (12 s under GLOBAL and DISPATCH, FLT-114 A11).

@@ -164,6 +164,10 @@ try {
     const runProblems = page.locator('[data-ui=detail-section]').filter({ has: page.getByRole('heading', { name: /^Run problems/ }) });
     await runProblems.waitFor();
     assert.equal(await runProblems.locator('[data-ui=problem-row]').count(), 1, 'run problems show the old failure and no shadow wake');
+    const botRuns = await page.evaluate(async () => (await fetch('/api/ops/bot_runs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ botId: 'fixture-bot', limit: 5 }),
+    })).json());
+    assert.deepEqual(botRuns.runs.map((r: { id: string }) => r.id), [1, 2, 3, 4, 5].map(n => `fixture-bot-run-${n}`), 'the run list holds no shadow wake');
     await page.goto(`${origin}/library/bots/fixture-bot?tab=runs&runQuery=state:failed`);
     const failedRuns = page.getByRole('list', { name: 'Bot runs' }).getByRole('listitem');
     await failedRuns.first().waitFor();
