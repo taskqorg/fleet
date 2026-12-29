@@ -17,6 +17,7 @@ import (
 const (
 	pinsBranchPrefix = "automation/"
 	pinsBranchSuffix = "-pins"
+	pinsResult       = "<!-- fleet-pins-qualification:" // every result marker begins so
 	pinsFailed       = "<!-- fleet-pins-qualification:failed -->"
 	pinsPassed       = "<!-- fleet-pins-qualification:offline-passed -->"
 	pinsSummary      = "<!-- fleet-pins-qualification-summary -->"

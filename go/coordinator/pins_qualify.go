@@ -536,15 +536,22 @@ func pinsQualifyExampleID(q *Request) (string, error) {
 }
 
 // pinsHostPass: step 4 for the open CLI proposals whose head passed offline qualification and has no qualify-hosts yet.
-// Returns the blocking reasons and the proposal causes whose host recovery is still unverified.
+// Returns the blocking reasons and the proposal causes (of every kind) whose recovery is still unverified.
 func pinsHostPass(ctx context.Context, a *App, open []ghPull) (waits map[string]string, unverified map[string]bool) {
 	waits = map[string]string{}
 	unverified = map[string]bool{}
 	for _, pr := range open {
-		if pinsKind(pr.Head.Ref) != "cli" || !strings.EqualFold(pr.Head.Repo.FullName, githubPublicRepo) {
+		kind := pinsKind(pr.Head.Ref)
+		if kind == "" || !strings.EqualFold(pr.Head.Repo.FullName, githubPublicRepo) {
 			continue
 		}
-		cause := pinsProblemCause("cli", pr.Number)
+		cause := pinsProblemCause(kind, pr.Number)
+		if kind != "cli" { // while a rebuilt proposal is qualified again its body has no result: an open line stays
+			if !strings.Contains(pr.Body, pinsResult) {
+				unverified[cause] = true
+			}
+			continue
+		}
 		unverified[cause] = true
 		if pinsWritable(pr) != nil {
 			continue

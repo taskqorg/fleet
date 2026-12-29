@@ -166,6 +166,12 @@ func TestPinProposal(t *testing.T) {
 			t.Errorf("a tool proposal that passed offline, open for %d hours: %+v, want %d lines", hours, got, want)
 		}
 	}
+	for body, stays := range map[string]bool{pinsPassed: false, "Offline qualification is running": true} {
+		tool.Body = body
+		if _, unverified := pinsHostPass(t.Context(), nil, []ghPull{tool}); unverified[pinsProblemCause("tool", tool.Number)] != stays {
+			t.Errorf("tool body %q: %v, want an open line to stay: %v", body, unverified, stays)
+		}
+	}
 	if err := pinsPublish(t.Context(), nil, proposal, "failure", "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
 		t.Errorf("failed trial: %v %v", err, calls)
 	}
