@@ -82,10 +82,11 @@ func answersInPerson(q *Request) bool {
 	return entry == nil || !entry.machine()
 }
 
-// mayDecideTask reports whether q may settle what a task is waiting for: whoever has write access to its project, a person,
-// an outside agent, a machine login, a bot or a run alike (fleet.md R7). Only the task's own runs, their reviewers and the
-// helpers they started may not: they do not judge their own work or end a stop that was put on it. Fleet's automatic paths
-// have no caller and decide nothing here.
+// mayDecideTask reports whether q is somebody other than the task's own work: a person, an outside agent, a machine login,
+// a bot or a run alike (fleet.md R7). The task's own runs, their reviewers and the helpers they started may not settle what
+// it is waiting for: they do not judge their own work or end a stop that was put on it. Fleet's automatic paths have no
+// caller and decide nothing here.
+// It does not look at the project. The caller checks access to it, or loads the task under the person's row scope (taskLoad).
 func mayDecideTask(q *Request, task string) bool {
 	if q.person == nil || isViewer(q.person) || q.caller != nil {
 		return false

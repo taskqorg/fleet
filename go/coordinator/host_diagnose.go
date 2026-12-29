@@ -120,7 +120,7 @@ func diagnoseHost(q *Request, host string, wait time.Duration, ask bool) (contra
 		return out, err
 	}
 	for _, w := range ws {
-		if q.person != nil && !fullAccess(q.person) && !q.person.mayAccess(deref(w.ProjectID)) {
+		if q.person != nil && !fullAccess(q.person) && !mayAccessProjectID(q.person, deref(w.ProjectID)) {
 			continue
 		}
 		detail := viewerWait(q, w.WaitDetail, db.WorkStallsViewRow{Reason: deref(w.WaitReason)}, db.ExecutionUnhandedStartsRow{})

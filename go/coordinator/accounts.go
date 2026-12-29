@@ -1380,7 +1380,7 @@ func validateTakeProjects(q *Request, email string, value json.RawMessage) (json
 		if !isStr {
 			return nil, fail(400, "take: {projects: [ids]}")
 		}
-		if holder == nil || !holder.mayAccess(s) {
+		if !mayAccessProjectID(holder, s) {
 			return nil, fail(400, fmt.Sprintf("%s has no grant on %s; a take needs one", email, s))
 		}
 		if !inList(uniq, s) {
@@ -1906,8 +1906,4 @@ func resolveAccount(q *Request, accountID, harness, host, director string, k *di
 		return account.ID == root && intake(account) == "paused"
 	})
 	return &resolvedAccount{AccountID: a.ID, AccountName: a.Name, Binding: b.Binding, HostID: host, ObservedAt: orNull(b.ObservedAt), Holder: a.Holder, Taken: taken, paused: paused}, nil
-}
-
-func (p *Person) mayAccess(projectID string) bool {
-	return mayAccessProjectID(p, projectID)
 }

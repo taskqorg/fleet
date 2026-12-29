@@ -326,11 +326,7 @@ func hostHolderAllowsProject(q *Request, holder, projectID string) bool {
 	if holder == "" || projectID == "" {
 		return true
 	}
-	p := q.peopleSnapshot().person(holder)
-	if p == nil {
-		return false
-	}
-	return fullAccess(p) || mayAccessProjectID(p, projectID)
+	return mayAccessProjectID(q.peopleSnapshot().person(holder), projectID)
 }
 
 // autoMerge: the project grants merge requests.
