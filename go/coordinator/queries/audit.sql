@@ -516,8 +516,8 @@ WHERE a.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
                    AND t.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)))
 ORDER BY a.seq;
 
--- name: ProblemFixProof :one
--- The latest cause proof of a Problem (fleet-system-management.md, Outcome, cause proof and work result).
+-- name: ProblemFact :one
+-- The latest cause proof or restoration of a Problem (fleet-system-management.md, Outcome, cause proof and work result).
 SELECT value, at FROM audit_log
-WHERE project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text AND target = @target::text AND field = 'fix-proof'
+WHERE project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text AND target = @target::text AND field = @field::text
 ORDER BY seq DESC LIMIT 1;
