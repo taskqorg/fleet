@@ -58,7 +58,7 @@ func TestZZPlan(t *testing.T) {
 `
 		const scalar = `(SELECT cs.id FROM session cs WHERE cs.bot_id = b.id AND cs.subject IS NULL AND cs.start_request IS NULL AND cs.tombstoned_at IS NULL
   ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1) AS conversation_id`
-		alts := []string{"", "scalar", "fence"}
+		alts := []string{"", "scalar", "coalesce"}
 		_, err = walkingIndex(q, func() (int, error) {
 			for _, sql := range []string{
 				"SELECT e.id FROM execution e WHERE e.state IN ('preparing','running','waiting') ORDER BY e.seq DESC LIMIT 20",
@@ -85,15 +85,11 @@ func TestZZPlan(t *testing.T) {
 						_ = alt
 						text = strings.Replace(strings.Replace(sql, join, "", 1), "cv.id AS conversation_id", scalar, 1)
 						if i == 2 {
-							const old = `FROM execution e
-    WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-      AND e.state IN ('preparing', 'running', 'waiting')
-      AND e.bot_id`
+							const old = "WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL\n      AND e.state IN"
 							if !strings.Contains(text, old) {
 								return 0, fmt.Errorf("no active part: %s", text)
 							}
-							text = strings.Replace(text, old, `FROM (SELECT x.* FROM execution x WHERE x.kind = 'agent_run' AND x.tombstoned_at IS NULL AND x.state IN ('preparing', 'running', 'waiting') OFFSET 0) e
-    WHERE e.bot_id = b.id AND e.bot_id`, 1)
+							text = strings.Replace(text, old, strings.Replace(old, "e.bot_id = b.id", "coalesce(e.bot_id, '') = b.id", 1), 1)
 						}
 						if strings.Contains(text, "cv.id") {
 							return 0, fmt.Errorf("not replaced: %s", text)
