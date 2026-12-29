@@ -7,6 +7,7 @@ package main
 // outside the sandboxes and still writes them.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,6 +213,22 @@ func bwrapPath() (string, error) {
 	return "", errors.New("bwrap is missing from the system folders")
 }
 
+// antigravityBwrap is where a host may keep Antigravity's own copy of bwrap (docs/designs/fleet-code-mode.md#trusted-install-paths).
+const antigravityBwrap = "/usr/local/lib/tight/antigravity-bwrap"
+
+// isBwrapCopy is whether p is a copy of bwrap that the administrator installed for this user alone: a regular file of
+// root with mode 0750 that this user can read and not replace, and the same bytes as bwrap, so a copy that missed an
+// update of the system's bwrap is not used.
+func isBwrapCopy(p, bwrap string) bool {
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() || owner(st) != 0 || st.Mode().Perm() != 0o750 || userCanWrite(p) {
+		return false
+	}
+	own, err := os.ReadFile(p)
+	system, sysErr := os.ReadFile(bwrap)
+	return err == nil && sysErr == nil && bytes.Equal(own, system)
+}
+
 // userCanWrite is whether this process's user owns or can write p or a folder above it. Ownership is compared with
 // this user, not with root: inside a bwrap, root's files show another owner.
 func userCanWrite(p string) bool {
@@ -363,6 +380,8 @@ func bwrapStarts(bwrap string) error {
 // unsandboxed commands (Antigravity `auto` may run one it judges safe) then write cannot reach the install paths. It
 // fails closed: no install set, a path that became a link or vanished, or no `bwrap` refuses the launch. macOS has no
 // such wrap: a seatbelt profile cannot nest inside Antigravity's own sandbox, a known gap in the design page.
+// Antigravity starts through its own copy of bwrap where the host has one (isBwrapCopy); a copy that does not start
+// refuses the launch.
 func guardHarnessCommand(cmd *exec.Cmd) error {
 	if runtime.GOOS != "linux" {
 		return nil
@@ -375,16 +394,19 @@ func guardHarnessCommand(cmd *exec.Cmd) error {
 	if err != nil {
 		return errors.New("bwrap is missing, so the trusted install paths cannot be guarded")
 	}
-	// bwrap can exist and still exit before it starts the agent (user namespaces denied): refuse here, before the
-	// worker's start reply, never as an agent that died after it.
-	if err := bwrapStarts(bwrap); err != nil {
-		return fmt.Errorf("bwrap cannot start, so the trusted install paths cannot be guarded: %w", err)
-	}
 	target := cmd.Path
 	if !filepath.IsAbs(target) {
 		if target, err = exec.LookPath(target); err != nil {
 			return err
 		}
+	}
+	if filepath.Base(target) == "antigravity" && isBwrapCopy(antigravityBwrap, bwrap) {
+		bwrap = antigravityBwrap
+	}
+	// bwrap can exist and still exit before it starts the agent (user namespaces denied): refuse here, before the
+	// worker's start reply, never as an agent that died after it.
+	if err := bwrapStarts(bwrap); err != nil {
+		return fmt.Errorf("bwrap cannot start, so the trusted install paths cannot be guarded: %w", err)
 	}
 	args := append([]string{"bwrap"}, guard...)
 	cmd.Args = append(append(args, target), cmd.Args[1:]...)

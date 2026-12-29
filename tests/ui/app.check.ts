@@ -132,9 +132,12 @@ try {
       parentExecutionId: 'fixture-caller', attempt: 12, cost: [{ value: 12.34, currency: 'USD', basis: 'estimated' }, { value: 3.21, currency: 'EUR', basis: 'estimated' }] };
     const gap = { ...ran, id: 'fixture-gap', kind: 'host_job', state: 'failed', problem: 'preparation failed: readiness-check-failed: podman podman-missing', harness: null, model: null,
       cpuMs: null, peakMemoryBytes: null, tokens: null, calls: null, failedCalls: null, parentExecutionId: null, attempt: null, cost: [] };
+    // Grouped calls are not runs: a caller's row shows the caller's mark alone, a connection's row none. A stopped call leaves its chip neutral.
+    const calls = { ...gap, id: 'calls:pds18/fixture-caller', kind: 'tool_run', state: 'succeeded', problem: null, calls: 3, failedCalls: 0, parentExecutionId: 'fixture-caller' };
+    const conn = { ...calls, id: 'calls:/conn:telegram', state: 'running', endedAt: null, problem: 'unknown:caller-cancelled' };
     await page.route('**/api/ops/executions_runners', async route => {
       const response = await route.fetch(), json = await response.json();
-      await route.fulfill({ response, json: { ...json, runs: [ran, gap] } });
+      await route.fulfill({ response, json: { ...json, runs: [ran, gap, calls, conn] } });
     });
     await page.route('**/api/ops/entity_refs', async route => {
       const response = await route.fetch(), json = await response.json(), refs: { id?: string }[] = route.request().postDataJSON().refs;
@@ -156,7 +159,8 @@ try {
       const mark = page.locator('.runner-rows > .vl-row').nth(1).locator('[data-ui=entity-code][data-state]');
       await mark.waitFor();
       const places = await page.locator('.runner-rows .tstrip').evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(b => `${Math.round(b.left)}-${Math.round(b.right)}`));
-      assert.deepEqual({ places, gap: await mark.getAttribute('data-state') }, { places: places.map(() => places[0]), gap: 'succeeded' }, `Runners at ${width} px`);
+      const grouped = await page.locator('.runner-rows > .vl-row').evaluateAll(all => all.slice(2).map(e => [e.querySelectorAll('.tt [data-ui=entity-code]').length, e.querySelectorAll('.tt .chip.t-danger').length]));
+      assert.deepEqual({ places, grouped, gap: await mark.getAttribute('data-state') }, { places: places.map(() => places[0]), grouped: [[1, 0], [0, 0]], gap: 'succeeded' }, `Runners at ${width} px`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -217,7 +221,8 @@ try {
     await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
     // Every live check made outside Fleet offers the record id that the acceptance record names, each its own.
     seed.sql(`INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by)
-      SELECT 'fixture-record-'||n,'fixture-installed','fleet','affirmative',true,'Seen.','v1.2.3',now(),${lit(OWNER)} FROM generate_series(1,2) n`);
+      SELECT 'fixture-record-'||n,'fixture-installed','fleet','affirmative',true,'Seen.','v1.2.3',now(),${lit(OWNER)} FROM generate_series(1,2) n;
+      UPDATE task SET acceptance_evidence='{"actor":"A person","checked":["live check: passed, attached by A person (record 0f9d1c52-6f0e-4b7a-9d0e-5f1a2b3c4d5e)"]}' WHERE id='fixture-installed'`);
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.goto(`${origin}/tasks/fixture-installed`);
     for (const id of ['fixture-record-1', 'fixture-record-2']) {
@@ -225,6 +230,12 @@ try {
       await page.getByRole('status').filter({ hasText: `record id: ${id} copied` }).waitFor({ state: 'attached' });
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), id, 'a live check copies its own record id');
     }
+    const acceptance = page.locator('[data-ui=detail-section]').filter({ has: page.getByRole('heading', { name: 'Acceptance', exact: true }) });
+    const copyRecord = acceptance.getByRole('button', { name: 'Copy id', exact: true });
+    await copyRecord.waitFor();
+    assert.match(await acceptance.innerText(), /attached by A person \(record\s*\)/, 'the acceptance record shows no id as text');
+    await copyRecord.click();
+    await page.waitForFunction(async () => await navigator.clipboard.readText() === '0f9d1c52-6f0e-4b7a-9d0e-5f1a2b3c4d5e');
     // A bot whose one failed run is older than the 50 runs its page loads first, with newer shadow wakes, which are no problem.
     seed.sql(`INSERT INTO bot(id,project_id,director,revision) VALUES('fixture-bot','fleet',${lit(OWNER)},1);
       INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES('fixture-bot',1,'Fixture bot','Watch the fixture','coding-worker','','');
