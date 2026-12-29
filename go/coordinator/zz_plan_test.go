@@ -15,7 +15,7 @@ func TestZZPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{
-		"SET session_replication_role=replica",
+		"ALTER TABLE execution DISABLE TRIGGER USER", "ALTER TABLE session DISABLE TRIGGER USER", "ALTER TABLE bot DISABLE TRIGGER USER", "ALTER TABLE bot_revision DISABLE TRIGGER USER",
 		`INSERT INTO bot(id,project_id,director,revision) SELECT 'zb'||b,'specq','` + testOwnerEmail + `',1 FROM generate_series(1,9) b`,
 		`INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		 SELECT 'zb'||b,1,'Bot'||b,'','pm','','','','',false,'{}' FROM generate_series(1,9) b`,
@@ -28,10 +28,14 @@ func TestZZPlan(t *testing.T) {
 		 SELECT 'zq'||n, (CASE WHEN n%11<4 THEN 'agent_run' ELSE 'tool_run' END)::execution_kind, (CASE WHEN n=41404 THEN 'running' ELSE 'succeeded' END)::execution_state,'confirmed','specq','` + testOwnerEmail + `',
 		  'zs'||x.s, CASE WHEN x.s<=889 THEN 'zb1' WHEN x.s<=1229 THEN 'zb2' WHEN x.s<=1233 THEN 'zb3' WHEN x.s<=1307 THEN 'zb4' WHEN x.s<=1311 THEN 'zb5' ELSE 'zb'||(6+x.s%4) END, now()-(41500-n)*interval '20 s', jsonb_build_object('x',repeat(md5(n::text),20))
 		 FROM generate_series(1,41500) n CROSS JOIN LATERAL (SELECT CASE WHEN n%100<64 THEN 1+n%889 WHEN n%100<86 THEN 890+n%340 WHEN n%100<95 THEN 1230+n%4 WHEN n%100<98 THEN 1234+n%74 WHEN n%1000<999 THEN 1308+n%4 ELSE 1312+n%12 END AS s) x`,
-		"SET session_replication_role=origin", "ANALYZE execution", "ANALYZE session", "ANALYZE bot", "ANALYZE bot_revision", "ANALYZE artifact",
+		"ANALYZE execution", "ANALYZE session", "ANALYZE bot", "ANALYZE bot_revision", "ANALYZE artifact",
 	} {
-		if _, err := conn.Exec(e.ctx, s); err != nil {
-			t.Fatal(err, s[:60])
+		at := time.Now()
+		_, err := conn.Exec(e.ctx, s)
+		t.Log(time.Since(at), s[:min(40, len(s))])
+		if err != nil {
+			conn.Release()
+			t.Fatal(err, s[:min(60, len(s))])
 		}
 	}
 	conn.Release()
