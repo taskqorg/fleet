@@ -1562,7 +1562,7 @@ func TestSQLRules(t *testing.T) {
 		e.opInto(t, "schedule_view", doc{}, e.ownerHeaders(), &schedule)
 		e.opInto(t, "schedule_view", doc{"projectId": "invented-elsewhere"}, e.ownerHeaders(), &elsewhere)
 		listed := func(r contract.ScheduleRow) bool { return deref(r.TriggerId) == trigger }
-		if i := slices.IndexFunc(schedule.Rows, listed); i < 0 || schedule.Rows[i].When != "On demand" || schedule.Rows[i].Group != contract.ScheduleGroupRepeating || slices.ContainsFunc(elsewhere.Rows, listed) {
+		if i := slices.IndexFunc(schedule.Rows, listed); i < 0 || schedule.Rows[i].When != "On demand" || schedule.Rows[i].Group != contract.ScheduleGroupRepeating || deref(schedule.Rows[i].Open) != "/library/bots/"+own || slices.ContainsFunc(elsewhere.Rows, listed) {
 			t.Fatalf("schedule_view lists the saved trigger once, and not under another project: %+v / %+v", schedule.Rows, elsewhere.Rows)
 		}
 		// A trigger with one time: it stands under Next, fires once from its time on, also after a stop of Fleet, and says so.

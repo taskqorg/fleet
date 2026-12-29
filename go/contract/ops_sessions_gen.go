@@ -883,11 +883,13 @@ type ScheduleRow struct {
 	LastAt      *string       `json:"lastAt,omitempty"`
 	Name        string        `json:"name"`
 	NextAt      *string       `json:"nextAt,omitempty"`
+	Open        *string       `json:"open,omitempty"`
 	ProblemCode *string       `json:"problemCode,omitempty"`
 	ProjectId   *string       `json:"projectId,omitempty"`
 	Revision    *int64        `json:"revision,omitempty"`
 	SetBy       *string       `json:"setBy,omitempty"`
 	State       ScheduleState `json:"state"`
+	System      *bool         `json:"system,omitempty"`
 	TriggerId   *string       `json:"triggerId,omitempty"`
 	When        string        `json:"when"`
 }
