@@ -337,7 +337,8 @@ func legacyMergeAlreadyAdmitted(q *Request, project, command string, b *contract
 	return database.AuditAnyMergeAdmission(q.ctx(), db.AuditAnyMergeAdmissionParams{ProjectID: project, Targets: targets})
 }
 
-func mayObserveMergeReceipt(q *Request, b *contract.PublishingHostRecord, c agentCommand) (bool, error) {
+// mergeReceiptAdmitted: Fleet recorded the admission of the merge that this receipt reports. It is evidence, not a right.
+func mergeReceiptAdmitted(q *Request, b *contract.PublishingHostRecord, c agentCommand) (bool, error) {
 	if projectpublisher.Required(contract.RepoRef{Provider: b.Provider, Host: b.Host, Slug: b.Repo}) {
 		return true, nil
 	}
@@ -353,7 +354,7 @@ func mayObserveMergeReceipt(q *Request, b *contract.PublishingHostRecord, c agen
 // releaseMergeAdmission ends the admission of a merge request that the forge definitely refused, so the same request may
 // ask again. An unknown outcome keeps its admission: the change may be merged or set to merge.
 func releaseMergeAdmission(q *Request, b *contract.PublishingHostRecord, c agentCommand) error {
-	admitted, err := mayObserveMergeReceipt(q, b, c)
+	admitted, err := mergeReceiptAdmitted(q, b, c)
 	if err != nil || !admitted {
 		return err
 	}

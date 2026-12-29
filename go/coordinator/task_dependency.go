@@ -146,7 +146,7 @@ func resolveTaskDependency(q *Request, t db.Task, blocker, replacement, reason s
 	if err := taskTextLimit("reason", reason); err != nil {
 		return err
 	}
-	if !mayWriteProject(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) ||
+	if !mayWriteIn(q.person, deref(t.ProjectID)) ||
 		!(mayEditProject(q) || deref(t.DirectedBy) == q.person.Email) || !mayDecideTask(q, t.ID) {
 		return fail(403, "Resolving a dependency requires a task director or project operator with project write access")
 	}

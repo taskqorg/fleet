@@ -170,7 +170,7 @@ func deliveryCheckVerifier(q *Request, t db.Task, gap *agentExecution, reads []s
 	if err != nil {
 		return none, "", err
 	}
-	if person == nil || isViewer(person) || !mayAccessProjectID(person, project) {
+	if !mayWriteIn(person, project) {
 		return refuse("the director has no write access to the project.")
 	}
 	failed, _ := profileOf(gap.AgentConfig)

@@ -161,7 +161,7 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if q.hubFleet != nil && (project != q.hubProject || row.Kind == db.QuestionKindSecret) {
 		return fail(403, "This question is unavailable to outside agents in the selected project")
 	}
-	if isViewer(q.person) || !mayAccessProjectID(q.person, project) {
+	if !mayWriteIn(q.person, project) {
 		return fail(403, "Answering a question requires project access with write permission")
 	}
 	if problemDecisionOf(row) != nil && (!answersInPerson(q) || !q.person.Owner) {
@@ -250,7 +250,7 @@ func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data que
 	if !bound && q.person != nil && q.person.Owner {
 		return true, nil
 	}
-	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) {
+	if !mayWriteIn(q.person, deref(row.ProjectID)) {
 		return false, nil
 	}
 	holder := deref(row.AddressedTo)

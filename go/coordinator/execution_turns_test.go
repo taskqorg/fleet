@@ -6219,7 +6219,7 @@ func TestSQLRules(t *testing.T) {
 		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
 		repos, cached := deliveryLast.repos, pubRecords
 		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
-		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: []personGrant{{Kind: "project", ID: project}}}
+		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		for _, c := range []struct {
 			name, requirements string
 			outcome            string // expected outcome; "": it asks for a change
@@ -6797,7 +6797,7 @@ func TestSQLRules(t *testing.T) {
 				offer := request()
 				if c.impact == "visual" || offer.HumanOnly {
 					owner := e.app.peopleSnapshot().person(testOwnerEmail)
-					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents",
+					machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Roles: []string{"operator"},
 						Grants: []personGrant{{Kind: "project", ID: project}}}
 					viewer := &Person{Email: "invented-viewer@example.invalid", Roles: []string{"viewer"}, Grants: machine.Grants}
 					for _, actorCase := range []struct {

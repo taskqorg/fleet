@@ -278,7 +278,7 @@ func taskLiveCheckAttach(q *Request, r *contract.TaskLiveCheckAttachRequest) (co
 	if err != nil {
 		return none, err
 	}
-	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+	if !mayWriteIn(q.person, deref(t.ProjectID)) {
 		return none, fail(403, "This actor cannot attach a live check")
 	}
 	s, err := liveCheckSubjectFor(q, t)

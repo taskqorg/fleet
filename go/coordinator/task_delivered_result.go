@@ -144,7 +144,7 @@ func matchesRejectedResult(row db.TaskDeliveryRejectionsRow, executionID string,
 // maySettleDeliveredResult: whoever may write in the task's project settles its delivered result. requireIndependent keeps
 // out the task's own runs (mayDecideTask); a visual result always does.
 func maySettleDeliveredResult(q *Request, t db.Task, requireIndependent bool) bool {
-	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
+	return mayWriteIn(q.person, deref(t.ProjectID)) &&
 		checkHumanAcceptance(q, t, q.person.Email, requireIndependent) == nil
 }
 
