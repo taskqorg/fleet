@@ -853,7 +853,7 @@ func errorsBelowBar(q *Request, bot string) (string, error) {
 		return "", nil
 	}
 	return fmt.Sprintf("Errors below the bar: %d new in Bugsink since %s, each with fewer than %d events in a day, so without a Problem. The newest: %s. Read them with the bugsink connection (issues, issue_get). If one shows a failed write, payment, deletion or login, or lost data, create a repair task, unless its project is on hold. Leave the others.",
-		n, rows[0].Since.UTC().Format("2006-01-02 15:04 UTC"), bugsinkOpenThreshold, strings.Join(newest, ", ")), nil
+		n, rows[0].Since.Time.UTC().Format("2006-01-02 15:04 UTC"), bugsinkOpenThreshold, strings.Join(newest, ", ")), nil
 }
 
 // bugsinkWaitingPass checks waiting NEW alerts against Bugsink and opens a Problem once the issue had at least

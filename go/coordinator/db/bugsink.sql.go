@@ -23,7 +23,7 @@ type BugsinkBelowBarRow struct {
 	IssueID        string
 	BugsinkProject string
 	Project        string
-	Since          time.Time
+	Since          pgtype.Timestamptz
 }
 
 // The error issues that began to wait below the bar since the bot was last told of such errors, newest first; none within a day
