@@ -200,6 +200,9 @@ type Operation struct {
 	RecoverDraftReceipt  bool `json:",omitempty"`
 }
 
+// Repository is the full name of the repository that the operation serves.
+func (op Operation) Repository() string { return cmp.Or(op.Repo, Repo) }
+
 type Reply struct {
 	Error  string          `json:"error,omitempty"`
 	Ticket string          `json:"ticket,omitempty"`
@@ -253,7 +256,7 @@ func Authorize(ctx context.Context, op Operation) (Reply, error) {
 	if op.Number > 0 {
 		ctx = obs.WithLabels(ctx, "fleet.pull", strconv.FormatInt(op.Number, 10))
 	}
-	return call(ctx, cmp.Or(op.Repo, Repo), "/operation", op.Action, "", bytes.NewReader(b))
+	return call(ctx, op.Repository(), "/operation", op.Action, "", bytes.NewReader(b))
 }
 
 func Push(ctx context.Context, repo, ticket string, pack io.Reader) (Reply, error) {

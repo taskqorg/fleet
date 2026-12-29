@@ -2625,7 +2625,7 @@ func TestSQLRules(t *testing.T) {
 		const branch, head, foreign = "fleet/invented", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 		for _, c := range []struct {
 			name, action, number, branch, head string // of the intent; the question is PR 7, branch and head
-			otherTask, want                    bool
+			otherTask, otherProject, want      bool
 		}{
 			{name: "an ordinary publish names no PR", action: "publish_draft", branch: branch, head: head, want: true},
 			{name: "this PR", action: "republish_draft", number: "7", branch: branch, head: head, want: true},
@@ -2634,8 +2634,9 @@ func TestSQLRules(t *testing.T) {
 			{name: "another head", action: "publish_draft", branch: branch, head: foreign},
 			{name: "another branch", action: "publish_draft", branch: "fleet/other", head: head},
 			{name: "another task", action: "publish_draft", branch: branch, head: head, otherTask: true},
+			{name: "another project", action: "publish_draft", branch: branch, head: head, otherProject: true},
 		} {
-			task, run := newID(), newID()
+			task, run, project := newID(), newID(), "fleet"
 			lifecycleTask(t, e, task, newID(), run, "running")
 			lifecycleSQL(t, e, "UPDATE execution SET project_id='fleet' WHERE id=$1", run)
 			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','execution:' || $1::text,'publishing_intent','fleet',
@@ -2643,7 +2644,10 @@ func TestSQLRules(t *testing.T) {
 			if c.otherTask {
 				task = newID()
 			}
-			got, err := db.New(e.ownerStore.pool).AuditDraftHeadAuthorized(e.ctx, db.AuditDraftHeadAuthorizedParams{TaskID: task, Branch: branch, HeadSha: head, Number: "7"})
+			if c.otherProject {
+				project = "other"
+			}
+			got, err := db.New(e.ownerStore.pool).AuditDraftHeadAuthorized(e.ctx, db.AuditDraftHeadAuthorizedParams{ProjectID: project, TaskID: task, Branch: branch, HeadSha: head, Number: "7"})
 			if err != nil || got != c.want {
 				t.Errorf("%s: authorized %v, %v, want %v", c.name, got, err, c.want)
 			}

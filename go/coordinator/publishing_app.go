@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -600,7 +599,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if !owningTask {
 			return g, fail(403, "Rebase recovery requires the owning task session; contact the orchestrator")
 		}
-		if err := checkAppRepublish(q, session, op, taskID, artifactID); err != nil {
+		if err := checkAppRepublish(q, session, projectID, op, taskID, artifactID); err != nil {
 			return g, err
 		}
 		g.recoveryArtifact = artifactID
@@ -929,7 +928,11 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 	}
 	out = publishingCmdOutcome{}
 	d := connDB(q.ctx(), q.app)
-	command, err := d.CommandByID(q.ctx(), cmdID)
+	row, err := d.CommandByID(q.ctx(), cmdID)
+	if err != nil {
+		return out, err
+	}
+	command, err := commandOfRow(row)
 	if err != nil {
 		return out, err
 	}
@@ -938,7 +941,10 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 	default:
 		return out, nil
 	}
-	raw, err := d.AuditAppPackResult(q.ctx(), cmdID)
+	relayed, _ := jsonAs[contract.PublishingCommandPayload](command.Payload)
+	raw, err := d.AuditAppPackResult(q.ctx(), db.AuditAppPackResultParams{
+		Target: "publishing:" + relayed.Repo, ProjectID: relayed.ProjectId, CommandID: cmdID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if command.Status == "stopped" {
 			out.outcome = "failed"
@@ -958,10 +964,10 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 	return publishingCmdOutcome{outcome: "completed", result: record.Result}, nil
 }
 
-func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Operation, taskID, artifactID string) error {
+func checkAppRepublish(q *Request, writer agentSession, project string, op *projectpublisher.Operation, taskID, artifactID string) error {
 	number := strconv.FormatInt(op.Number, 10)
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
-		TaskID: taskID, Branch: op.Branch, Number: number, StatusProof: true,
+		ProjectID: project, Target: "publishing:" + op.Repository(), TaskID: taskID, Branch: op.Branch, Number: number, StatusProof: true,
 	})
 	if err != nil {
 		return err
@@ -969,18 +975,18 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 	if !owned {
 		return fail(403, "Rebase recovery requires this task's existing published PR and branch; resume its owning workspace or contact the orchestrator")
 	}
-	if err := checkAppPublishingVeto(q, "fleet", op); err != nil {
+	if err := checkAppPublishingVeto(q, project, op); err != nil {
 		return err
 	}
 	if artifactID == "" {
 		if _, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
-			TaskID: taskID, ProjectID: "fleet", Repo: projectpublisher.Repo, Host: projectpublisher.Host,
+			TaskID: taskID, ProjectID: project, Repo: op.Repository(), Host: projectpublisher.Host,
 			Branch: op.Branch, HeadSha: op.Lease, Number: number,
 		}); errors.Is(err, pgx.ErrNoRows) {
 			// A push Fleet authorized can land without its publication receipt; a retained
 			// authorization of exactly this head, task, PR and branch still binds it.
 			observed, obsErr := q.db().AuditDraftHeadAuthorized(q.ctx(), db.AuditDraftHeadAuthorizedParams{
-				TaskID: taskID, Branch: op.Branch, Number: number, HeadSha: op.Lease,
+				ProjectID: project, TaskID: taskID, Branch: op.Branch, Number: number, HeadSha: op.Lease,
 			})
 			if obsErr != nil {
 				return obsErr
@@ -1000,7 +1006,7 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 	if err != nil {
 		return err
 	}
-	if art.State != "stored" || art.Role == "example" || deref(art.ProjectID) != "fleet" ||
+	if art.State != "stored" || art.Role == "example" || deref(art.ProjectID) != project ||
 		deref(art.TaskID) != taskID || deref(art.ExecutionID) == "" {
 		return fail(403, "Rebase recovery needs a stored exact-head review from this task; save or retrieve its review before retrying")
 	}
@@ -1112,7 +1118,7 @@ func checkAppPublishingVeto(q *Request, project string, op *projectpublisher.Ope
 	if op.Number > 0 {
 		number = strconv.FormatInt(op.Number, 10)
 	}
-	vetoed, err := publishingVetoed(q, project, cmp.Or(op.Repo, projectpublisher.Repo), number, op.Branch)
+	vetoed, err := publishingVetoed(q, project, op.Repository(), number, op.Branch)
 	if err != nil {
 		return err
 	}

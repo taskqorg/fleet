@@ -50,7 +50,7 @@ SELECT day::text AS day, taken::bigint AS taken FROM (
 
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = 'fleet'
+WHERE target = @target::text AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = @project_id::text
   AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1;
 
@@ -68,7 +68,7 @@ ORDER BY seq DESC LIMIT 1;
 WITH branch_numbers AS (
  SELECT DISTINCT m.value->>'number' AS number
  FROM audit_log m
- WHERE m.target = 'publishing:taskqorg/fleet' AND m.project_id = 'fleet'
+ WHERE m.target = @target::text AND m.project_id = @project_id::text
    AND m.field IN ('publish_draft', 'republish_draft', 'status') AND m.value->>'error' IS NULL
    AND m.value->>'branch' = @branch::text AND (m.value->>'number') ~ '^[1-9][0-9]*$'
 ), branch_pr AS (
@@ -77,7 +77,7 @@ WITH branch_numbers AS (
  CROSS JOIN LATERAL (
   SELECT upper(s.value->>'state') AS state
   FROM audit_log s
-  WHERE s.project_id = 'fleet' AND s.publishing_target = 'publishing:taskqorg/fleet' AND s.publishing_number = n.number
+  WHERE s.project_id = @project_id::text AND s.publishing_target = lower(@target::text) AND s.publishing_number = n.number
     AND s.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'close_pr')
     AND coalesce(s.value->>'error', '') = '' AND coalesce(s.value->>'state', '') <> ''
   ORDER BY s.seq DESC
@@ -87,11 +87,11 @@ WITH branch_numbers AS (
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
- WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
+ WHERE a.target = @target::text AND a.project_id = @project_id::text
    AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
    AND (a.field = 'publish_draft' OR @status_proof::boolean AND @branch::text LIKE 'fleet/%' AND EXISTS (
      SELECT 1 FROM execution pe
-     WHERE pe.task_id = @task_id::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
+     WHERE pe.task_id = @task_id::text AND pe.project_id = @project_id::text AND pe.kind = 'agent_run'
        AND (EXISTS (
          SELECT 1 FROM audit_log i WHERE i.target = 'execution:' || pe.id AND i.project_id = pe.project_id
            AND i.field = 'publishing_intent' AND i.value->>'branch' = @branch::text
@@ -105,7 +105,7 @@ SELECT EXISTS (
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = @number::text
    AND a.value->>'branch' = @branch::text
-   AND e.project_id = 'fleet' AND e.task_id = @task_id::text
+   AND e.project_id = @project_id::text AND e.task_id = @task_id::text
 );
 
 -- name: AuditDraftHeadAuthorized :one
@@ -117,14 +117,14 @@ SELECT EXISTS (
 SELECT (EXISTS (
  SELECT 1 FROM execution e
  JOIN audit_log a ON a.target = 'execution:' || e.id AND a.project_id = e.project_id
- WHERE e.task_id = @task_id::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+ WHERE e.task_id = @task_id::text AND e.project_id = @project_id::text AND e.kind = 'agent_run'
    AND a.field = 'publishing_intent' AND a.value->>'branch' = @branch::text
    AND a.value->>'head' = @head_sha::text AND a.value->>'action' IN ('publish_draft','republish_draft')
    AND (a.value->>'number' = @number::text OR a.value->>'action' = 'publish_draft' AND a.value->>'number' IS NULL)
 ) OR EXISTS (
  SELECT 1 FROM execution e
  JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = e.id
- WHERE e.task_id = @task_id::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+ WHERE e.task_id = @task_id::text AND e.project_id = @project_id::text AND e.kind = 'agent_run'
    AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
    AND c.payload->'payload'->>'action' = 'publish_draft'
    AND c.payload->'payload'->>'branch' = @branch::text
