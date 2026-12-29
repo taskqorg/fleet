@@ -469,6 +469,35 @@ func hostArtifactList(q *Request, b *contract.HostArtifactListRequest) (any, err
 	if b.Filter != nil {
 		bf = *b.Filter
 	}
+	// An empty page for a task or a run outside the project would read as "it has no files".
+	outside := func(what, id string) error {
+		return fail(400, "No "+what+" "+id+" in the project of this run; artifact_list lists only that project")
+	}
+	if ref := deref(bf.TaskId); ref != "" {
+		id := ref
+		if taskCodeRef.MatchString(ref) {
+			if id, err = taskIDByCode(q, ref); err != nil {
+				return nil, err
+			}
+		}
+		t, err := taskLoad(q, id)
+		if errors.Is(err, errNotFound) || err == nil && deref(t.ProjectID) != deref(e.ProjectID) {
+			return nil, outside("task", ref)
+		}
+		if err != nil {
+			return nil, err
+		}
+		bf.TaskId = &id
+	}
+	if ref := deref(bf.ExecutionId); ref != "" && ref != e.ID {
+		run, err := execGet(ctx, a, ref)
+		if err != nil {
+			return nil, err
+		}
+		if deref(run.ProjectID) != deref(e.ProjectID) {
+			return nil, outside("execution", ref)
+		}
+	}
 	limit := int64(hostArtifactListPage)
 	f := listFilter{TaskID: bf.TaskId, MediaType: bf.MediaType, ProjectID: e.ProjectID, NoExamples: true, Limit: &limit}
 	if e.ProjectID == nil {
