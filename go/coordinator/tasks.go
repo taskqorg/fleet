@@ -740,7 +740,11 @@ func cancelTaskWork(q *Request, id string, expectedPausedRuns *int64, projectID 
 	for _, e := range linked {
 		eid := e.ID
 		if err := agentMayStop(q, eid); err != nil {
-			return err
+			// In a paused task, a run that no host has taken is nobody's running work.
+			run, readErr := getExecution(q, eid)
+			if expectedPausedRuns == nil || readErr != nil || run.State != "preparing" || run.HostID != nil {
+				return err
+			}
 		}
 		if expectedPausedRuns != nil {
 			stoppedIDs = append(stoppedIDs, eid)

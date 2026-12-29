@@ -55,7 +55,7 @@ Standalone Orca and access smoke scripts have their own operator procedure ([peo
 
 ## External agents
 
-The unified standard for external AI agents (Codex, Claude Code, Antigravity and future clients) across all Fleet projects lives in [External agents](docs/contracts/external-agents.md): client and role matrix, Tight H14 update continuity, routes (Hub vs. local connectors), authority, diagnostics, full client lifecycle, and onboarding a new client.
+The unified standard for external AI agents (Codex, Claude Code, Antigravity and future clients) across all Fleet projects lives in [External agents](docs/contracts/external-agents.md): client and role matrix, Tight H14 update continuity, routes (Hub vs. local connectors), authority, diagnostics, full client lifecycle, and onboarding a new client. A ban in Fleet's code or documents is not by itself the owner's ban: name its source, his words and their date, before you state it as his.
 
 ## External services and forges (Fleet connections)
 

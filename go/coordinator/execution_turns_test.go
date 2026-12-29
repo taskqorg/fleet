@@ -2094,7 +2094,8 @@ func TestSQLRules(t *testing.T) {
 			{"access_grant_revoke", doc{"grant": "unknown"}, agents},
 			{"bot_avatar_clear", doc{"botId": other}, nobody},
 			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
-			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, agents},
+			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, nobody},
+			{"connections_create", doc{"name": "invented-http", "provider": "project-http"}, agents},
 			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, agents},
 			{"project_update", project("description", "Invented"), nobody},
 			{"project_update", project("invented", true), bots},
@@ -2478,6 +2479,17 @@ func TestSQLRules(t *testing.T) {
 				return agentMayStop(q, target)
 			}); (err == nil) != may {
 				t.Errorf("stop of %s: %v, allowed should be %v", target, err, may)
+			}
+		}
+		for _, host := range []string{"", "invented-host"} { // an agent cancels a paused task whose run no host has taken, no other
+			task := foreignTask("")
+			run := person(doc{"taskId": task, "projectId": "desiign"})
+			lifecycleSQL(t, e, `UPDATE execution SET state='preparing', started_at=NULL, host_id=nullif($2,'') WHERE id=$1`, run, host)
+			lifecycleSQL(t, e, `UPDATE task SET state='paused', state_before_pause='in_progress' WHERE id=$1`, task)
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			q.agent = "execution:" + mine
+			if _, err := e.app.runOp(q, "task_update", jsonBytes(doc{"taskId": task, "action": "cancel", "reason": "Invented", "expectedPausedRuns": 1}), nil); (err == nil) != (host == "") {
+				t.Errorf("cancel of a paused task whose run is on host %q: %v", host, err)
 			}
 		}
 		// A message's turn pins the bot's hosts as its settings revision stores them.
@@ -4100,7 +4112,7 @@ func TestSQLRules(t *testing.T) {
 		refusedBot("the bot works on a Problem that a person took", "problem_update", doc{"id": paused.problem, "note": "Mine"}, 409, "holds this Problem")
 		refusedBot("the bot hands the same Problem up again", "problem_escalate", doc{"id": handed.problem, "kind": "coordinator", "text": "Again"}, 409, "already")
 		for name, open := range map[string]bool{"task_delivery_check_request": true, "task_retry": true, "session_start": true, "task_create": true, "task_release": true,
-			"message_send": true, "price_add": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
+			"message_send": true, "price_add": true, "access_onboard": false, "youtrack_project_connect": false, "youtrack_project_disconnect": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
 			if err := agentMayCall(asBot, name); (err == nil) != open {
 				t.Errorf("%s for a bot: %v, want open %v", name, err, open)
 			}
