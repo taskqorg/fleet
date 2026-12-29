@@ -245,6 +245,8 @@ func browserInteractionSmoke(t *testing.T) {
 	browserReplies(t, cfg, dir, nil, []browserStep{
 		emulate, navigate("/"),
 		{"tap", M{"selector": marker}, fmt.Sprintf(`{"result":{"pointerdown":{"pointerType":"touch","isTrusted":true},"pointerup":{"pointerType":"touch","isTrusted":true}},"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
+		// A selector that matches nothing is refused, and the page stays open for the next step.
+		{"click", M{"selector": `#queue:text-is("Host")`}, ""},
 		evaluate(`document.querySelector('.dv-point').dataset.observed`, `"touch:true"`),
 		{"click", M{"selector": "#queue"}, fmt.Sprintf(`{"result":null,"url":%q,"title":"Browser smoke"}`, fixture.URL+"/")},
 		{"open_tab", M{"selector": "#outside"}, ""},

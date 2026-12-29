@@ -36,6 +36,7 @@ const problems = {
   navigation: ['failed', 'navigation-failed', 'Check the destination and inspect page state before another action.'],
   evaluate: ['failed', 'page-evaluation-failed', 'Check the expression and inspect page state before another action.'],
   interact: ['failed', 'page-interaction-failed', 'Open the page and verify the target before another action.'],
+  missing: ['failed', 'target-not-found', 'Nothing matched within five seconds. The page is still open. Read it, then wait or correct the selector.'],
   touch: ['failed', 'touch-unverified', 'Inspect the target and record the touch check as unverified.'],
   tab: ['denied', 'tab-unavailable', 'Use a unique same-origin link with the original granted page active.'],
   read: ['failed', 'page-read-failed', 'Open the page again and verify that it has rendered.'],
@@ -2108,8 +2109,8 @@ async function call(req, signal, progress = {}) {
     if(activeScene && !response) await current.reload({waitUntil:'domcontentloaded'});
   }
   else if(name==='evaluate') evaluated=await current.evaluate(a.expression);
-  else if(name==='click') await current.locator(a.selector).click();
-  else if(name==='fill') await current.locator(a.selector).fill(a.value);
+  else if(name==='click') await (await present(current,a.selector)).click();
+  else if(name==='fill') await (await present(current,a.selector)).fill(a.value);
   else if(name==='press') await press(current,a);
   else if(name==='drag') await drag(current,a);
   else if(name==='tap') evaluated=await tap(current,a);
@@ -2125,6 +2126,13 @@ async function call(req, signal, progress = {}) {
   requireScopedPage(current);
   if(production && loaded && requestOrigin(current.url()) === cfg.production?.origin) await reportCall(current.url());
   return {content:[{type:'text',text:redactedJSON({result:name === 'read' ? undefined : evaluated ?? null,url:current.url(),title,text:body})}]};
+}
+// A selector that matches nothing is mostly a wrong selector: say so soon and keep the page open.
+async function present(current, selector) {
+  const target = current.locator(selector);
+  try { await target.first().waitFor({state:'attached',timeout:5000}); }
+  catch (error) { throw errors?.TimeoutError && error instanceof errors.TimeoutError ? new BrowserProblem('missing', true) : error; }
+  return target;
 }
 function describeFailure(error, name, previousPage) {
   if (starting && error instanceof BrowserProblem && error.reason === 'timeout') return new BrowserLaunchProblem(starting, stderrTail());
