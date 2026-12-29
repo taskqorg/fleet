@@ -389,6 +389,7 @@ type agentExecution struct {
 	Dispatch             *agentDispatch  `json:"dispatch,omitempty"`
 	Traceparent          string          `json:"traceparent,omitempty"`
 	TraceActor           string          `json:"traceActor,omitempty"`
+	ActingSession        string          `json:"actingSession,omitempty"`
 	MessageSender        string          `json:"messageSender,omitempty"`
 	MessageSenderProject string          `json:"messageSenderProject,omitempty"`
 	LaunchTriggerID      string          `json:"launchTriggerId,omitempty"`
@@ -513,6 +514,7 @@ type agentQueued struct {
 	Source            string          `json:"source,omitempty"`
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
+	ActingSession     string          `json:"actingSession,omitempty"`
 	StartedBy         starter         `json:"startedBy,omitempty"` // kept for the turn it starts (startedFrom)
 	TriggerID         string          `json:"triggerId,omitempty"`
 	AuthoritySender   string          `json:"authoritySender,omitempty"`
@@ -675,6 +677,7 @@ type queuedMessagePayload struct {
 	TurnProfileID     string          `json:"turnProfileId,omitempty"`
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
+	ActingSession     string          `json:"actingSession,omitempty"`
 	StartedBy         starter         `json:"startedBy,omitempty"`
 	TriggerID         string          `json:"triggerId,omitempty"`
 	AuthoritySender   string          `json:"authoritySender,omitempty"`
@@ -794,12 +797,13 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		return fmt.Errorf("queued-message record without an id")
 	}
 	if !validTraceparent(m.Traceparent) {
-		m.Traceparent, m.TraceActor = originTrace(q), actor(q, "fleet")
+		m.Traceparent, m.TraceActor, m.ActingSession = originTrace(q), actor(q, "fleet"), actingSession(q)
 	}
 	p := queuedMessagePayload{
 		TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID,
 		Traceparent:       m.Traceparent,
 		TraceActor:        m.TraceActor,
+		ActingSession:     m.ActingSession,
 		StartedBy:         m.StartedBy,
 		TriggerID:         m.TriggerID,
 		AuthoritySender:   m.AuthoritySender,

@@ -8418,6 +8418,11 @@ func TestSQLRules(t *testing.T) {
 			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
 				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
 			}
+			// The first start of a task is Fleet's own, in the name of the person whose rights the run has.
+			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('traceActor',$1::text,'startedBy',jsonb_build_array('fleet:task')) WHERE id='signed-2'`, testOwnerEmail)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Fleet"`) {
+				t.Errorf("the first start of a task: %s", jsonBytes(thread))
+			}
 			// A bot renamed after the run started changes no signature of that run.
 			lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='signed-1'")
 			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty,created_at)
