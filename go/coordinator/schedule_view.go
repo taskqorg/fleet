@@ -16,6 +16,7 @@ func init() { op("schedule_view", scheduleView) }
 
 func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.ScheduleViewReply, error) {
 	out := contract.ScheduleViewReply{Rows: []contract.ScheduleRow{}}
+	q.bots = map[string]botFull{}
 	passIntervals.Range(func(_, _ any) bool { out.Passes++; return true })
 	triggers, err := q.db().TriggerOverview(q.ctx())
 	if err != nil {
@@ -107,7 +108,11 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			if err != nil {
 				return out, err
 			}
-			_, sentAt, err := dailySummaryLastSent(q, email)
+			// The Telegram tables open only to an unlimited scope; the hub narrows it. Only the time leaves.
+			sentAt, err := unscoped(q, func() (time.Time, error) {
+				_, at, err := dailySummaryLastSent(q, email)
+				return at, err
+			})
 			if err != nil {
 				return out, err
 			}
@@ -118,8 +123,8 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			summary.NextAt = formatTimeOpt(ptr(slot.AddDate(0, 0, 1)))
 			if !sentAt.IsZero() {
 				summary.LastAt, summary.State, summary.Evidence = formatTimeOpt(&sentAt), contract.ScheduleStateOk, nil
-				if sentAt.Before(slot) {
-					summary.State, summary.Evidence = contract.ScheduleStateLate, ptr("Not sent since its last time; quiet hours move it.")
+				if sentAt.Before(slot) { // still due today: the sender tries again when quiet hours end
+					summary.State, summary.NextAt, summary.Evidence = contract.ScheduleStateLate, formatTimeOpt(&slot), ptr("Not sent since its last time; quiet hours move it.")
 				}
 			}
 		}
