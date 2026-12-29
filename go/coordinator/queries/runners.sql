@@ -37,6 +37,7 @@ c AS (
   coalesce(p.id, e.task_id, 'conn:' || coalesce(e.data->>'connection', ''))::text AS caller,
   e.project_id, CASE WHEN e.project_id IS NULL THEN e.directed_by END AS directed_by,
   e.state::text AS state, e.session_id, e.task_id, e.parent_execution_id, e.problem,
+  coalesce(e.problem IN ('unknown:caller-cancelled','step:caller-cancelled'), false) AS stopped,
   coalesce(e.started_at, coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at, e.ended_at, x.wall_ms,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_currency END AS currency,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_basis END AS basis,
@@ -47,16 +48,16 @@ c AS (
  WHERE e.ended_at >= @hour_from::timestamptz AND e.ended_at < @hour_to::timestamptz AND e.kind='tool_run'
  UNION ALL
  SELECT date_trunc('hour', e.ended_at), e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
-  'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
+  'succeeded',NULL,NULL,e.parent_execution_id,NULL,false,e.started_at,e.ended_at,e.wall_ms,
   NULL,NULL,NULL,0
  FROM tool_call_telemetry e WHERE e.ended_at >= @hour_from::timestamptz AND e.ended_at < @hour_to::timestamptz
 )
 INSERT INTO runner_call_hour (hour, host_id, caller, project_id, directed_by, currency, basis, calls, failed, started_min, ended_max,
  wall_ms, value, unpriced, last_seq, session_id, task_id, parent_execution_id, problem, problem_seq)
-SELECT c.hour, c.host, c.caller, c.project_id, c.directed_by, c.currency, c.basis, count(*)::bigint, count(*) FILTER (WHERE c.state IN ('failed','cancelled'))::bigint, min(c.at), max(c.ended_at), sum(c.wall_ms)::bigint,
+SELECT c.hour, c.host, c.caller, c.project_id, c.directed_by, c.currency, c.basis, count(*)::bigint, count(*) FILTER (WHERE c.state IN ('failed','cancelled') AND NOT c.stopped)::bigint, min(c.at), max(c.ended_at), sum(c.wall_ms)::bigint,
  sum(c.value)::float8, sum(c.unpriced)::bigint, max(c.seq),
  (array_agg(c.session_id ORDER BY c.seq DESC))[1], (array_agg(c.task_id ORDER BY c.seq DESC))[1], (array_agg(c.parent_execution_id ORDER BY c.seq DESC))[1],
- (array_agg(c.problem ORDER BY c.seq DESC) FILTER (WHERE c.problem IS NOT NULL))[1], max(c.seq) FILTER (WHERE c.problem IS NOT NULL)
+ (array_agg(c.problem ORDER BY c.stopped, c.seq DESC) FILTER (WHERE c.problem IS NOT NULL))[1], max(c.seq) FILTER (WHERE c.problem IS NOT NULL AND NOT c.stopped)
 FROM c GROUP BY c.hour, c.host, c.caller, c.project_id, c.directed_by, c.currency, c.basis;
 
 -- name: RunnerCallHourDone :exec
@@ -79,6 +80,7 @@ SELECT (CASE WHEN EXISTS (SELECT 1 FROM runner_call_hour_done d WHERE d.hour = d
 -- task, else the connection. Closed hours come from runner_call_hour (by when the calls ended); the hours the pass has
 -- not summed yet, the current hour and active calls are read live from execution. Cost per currency and basis comes
 -- from execution_spend, priced once per call; a stale or multi-currency spend row counts as unpriced here.
+-- A call that its caller stopped is not a failed call; its problem is given only when no call of the group failed.
 WITH summed AS (
  SELECT h.host_id AS host, h.caller, h.currency, h.basis, h.calls, h.failed, false AS running, h.started_min, h.ended_max, h.wall_ms,
   h.value, h.unpriced, h.last_seq, h.session_id, h.task_id, h.parent_execution_id, h.problem, h.problem_seq
@@ -88,6 +90,7 @@ WITH summed AS (
   coalesce(p.id, e.task_id, 'conn:' || coalesce(e.data->>'connection', ''))::text AS caller,
   e.project_id, CASE WHEN e.project_id IS NULL THEN e.directed_by END AS directed_by,
   e.state::text AS state, e.session_id, e.task_id, e.parent_execution_id, e.problem,
+  coalesce(e.problem IN ('unknown:caller-cancelled','step:caller-cancelled'), false) AS stopped,
   coalesce(e.started_at, coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at, e.ended_at, x.wall_ms,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_currency END AS currency,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_basis END AS basis,
@@ -98,14 +101,14 @@ WITH summed AS (
  WHERE (e.ended_at >= @live_from::timestamptz OR e.ended_at IS NULL) AND e.kind='tool_run'
  UNION ALL
  SELECT e.id,e.seq,'','conn:' || (e.payload->>'connection'),e.project_id,NULL,
-  'succeeded',NULL,NULL,e.parent_execution_id,NULL,e.started_at,e.ended_at,e.wall_ms,
+  'succeeded',NULL,NULL,e.parent_execution_id,NULL,false,e.started_at,e.ended_at,e.wall_ms,
   NULL,NULL,NULL,0
  FROM tool_call_telemetry e WHERE e.ended_at >= @live_from::timestamptz
 ), live AS (
- SELECT c.host, c.caller, c.currency, c.basis, 1::bigint AS calls, (c.state IN ('failed','cancelled'))::int::bigint AS failed,
+ SELECT c.host, c.caller, c.currency, c.basis, 1::bigint AS calls, (c.state IN ('failed','cancelled') AND NOT c.stopped)::int::bigint AS failed,
   c.state IN ('preparing','running','waiting') AS running, c.at AS started_min, c.ended_at AS ended_max, c.wall_ms,
   c.value::float8 AS value, c.unpriced::bigint AS unpriced, c.seq AS last_seq, c.session_id, c.task_id, c.parent_execution_id, c.problem,
-  CASE WHEN c.problem IS NOT NULL THEN c.seq END AS problem_seq
+  CASE WHEN c.problem IS NOT NULL AND NOT c.stopped THEN c.seq END AS problem_seq
  FROM c
 ), r AS (SELECT host, caller, currency, basis, calls, failed, running, started_min, ended_max, wall_ms, value, unpriced, last_seq, session_id, task_id, parent_execution_id, problem, problem_seq FROM summed UNION ALL SELECT host, caller, currency, basis, calls, failed, running, started_min, ended_max, wall_ms, value, unpriced, last_seq, session_id, task_id, parent_execution_id, problem, problem_seq FROM live),
 costs AS (

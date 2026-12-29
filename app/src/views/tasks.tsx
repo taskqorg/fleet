@@ -10,7 +10,7 @@ import {
   OpsSummary, StatStrip, StateCounters, KvRow, TaskRepositoryFact, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
   type TreeNode, type Harness, type StateOf, type Stat, type TaskOutcomeFacts, states as states_, isFinished, openStates,
-  type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, fileLabel, viewOf, ShellStatus, causeOf,
+  type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, linkCodes, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
@@ -580,9 +580,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
         </Show>
         <Show when={task().acceptanceEvidence}>{record =>
           <DetailSection title="Acceptance">
-            <p>{record().automaticBy
-              ? `accepted automatically by ${record().automaticBy}: checked ${record().checked.join(', ')}`
-              : `Accepted by ${record().actor}: checked ${record().checked.join(', ')}`}</p>
+            <p>{linkCodes(`${record().automaticBy ? `accepted automatically by ${record().automaticBy}` : `Accepted by ${record().actor}`}: checked ${record().checked.join(', ')}`, 0)}</p>
           </DetailSection>
         }</Show>
         <Show when={result()}>{linked =>
