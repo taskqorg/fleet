@@ -233,9 +233,6 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 		// its interval instead (passFirstWait below).
 		t = time.NewTimer(min(d, time.Minute))
 		tick = t.C
-		if name != "" {
-			passDue.Store(name, time.Now().Add(min(d, time.Minute)))
-		}
 	}
 	go func() {
 		defer bg.done()
@@ -243,9 +240,7 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 			defer t.Stop()
 		}
 		if d >= passWaitsFrom && name != "" && !runNow {
-			first := passFirstWait(d, passLastEnd(ctx, name))
-			t.Reset(first)
-			passDue.Store(name, time.Now().Add(first))
+			t.Reset(passFirstWait(d, passLastEnd(ctx, name)))
 		}
 		woken := runNow
 		for {
@@ -284,9 +279,6 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 					delay = nextDelay[0]()
 				}
 				t.Reset(delay)
-				if name != "" {
-					passDue.Store(name, time.Now().Add(delay))
-				}
 			}
 		}
 	}()
@@ -295,9 +287,6 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 // passWaitsFrom is the interval from which a pass does not run again because the coordinator started (owner decision
 // of 30 December 2026: on 29 December 107 starts ran each daily pass 107 times). Shorter passes lose nothing by a start.
 const passWaitsFrom = 10 * time.Minute
-
-// passDue is when each named pass's timer next fires, for the Schedule rows of Fleet's own jobs.
-var passDue sync.Map
 
 // passFirstWait is how long a long pass waits after a start: the rest of its interval since its last run ended, and a
 // minute when that is over, unknown or the run never happened, so a pass overdue at the start is not starved by
@@ -310,7 +299,7 @@ func passFirstWait(d time.Duration, lastEnd time.Time) time.Duration {
 }
 
 // passLastEnds reads once per process when each pass's last run ended, from the spans every run already leaves. A
-// run that a stop cancelled does not count. A failed read leaves all ends unknown.
+// run that a stop cancelled does not count. A failed read leaves all ends unknown and one log line.
 var passLastEnds struct {
 	sync.Once
 	m map[string]time.Time
@@ -320,7 +309,10 @@ func passLastEnd(ctx context.Context, name string) time.Time {
 	passLastEnds.Do(func() {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		passLastEnds.m, _ = readPassLastEnds(ctx)
+		var err error
+		if passLastEnds.m, err = readPassLastEnds(ctx); err != nil {
+			log.Printf("pass-last-ends: not read, long passes run a minute after this start: %v", err)
+		}
 	})
 	return passLastEnds.m["pass."+name]
 }

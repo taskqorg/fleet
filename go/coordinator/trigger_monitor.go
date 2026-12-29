@@ -102,6 +102,8 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 		return "paused", "The target bot is paused.", nil
 	case deref(t.LastError) == triggerPermissionWait:
 		return "overdue", triggerPermissionWait, nil
+	case t.WhenKind == "daily" && t.NextAt != nil && now.Before(*t.NextAt): // the operation said when (opWait)
+		return "scheduled", deref(t.LastError), nil
 	case t.WhenKind == "manual":
 		if t.PresetID == youtrackPreset {
 			return "manual", "Runs on verified YouTrack activity.", nil
@@ -349,6 +351,10 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 			state, evidence, err := observedTrigger(q, row, now, coverage)
 			if err != nil {
 				return err
+			}
+			if failed := deref(t.LastError); t.Op != "" && t.Enabled && failed != "" && !strings.HasPrefix(failed, triggerWaits) {
+				current = append(current, Problem{Cause: "problem:trigger:failed:" + t.ID, Rule: "failed", ProjectID: deref(t.ProjectID),
+					Text: t.Name + ". The last call of " + t.Op + " failed: " + failed, RefreshText: true})
 			}
 			switch state {
 			case "unknown":

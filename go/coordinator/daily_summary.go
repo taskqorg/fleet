@@ -88,13 +88,6 @@ func dailySummaryLocation(settings contract.PersonSettings) *time.Location {
 	return time.UTC
 }
 
-// dailySummarySlotAt returns the scheduled 09:00 local slot time for the local date of now.
-func dailySummarySlotAt(now time.Time, loc *time.Location) (string, time.Time) {
-	local := now.In(loc)
-	slot := time.Date(local.Year(), local.Month(), local.Day(), dailySummaryHour, 0, 0, 0, loc)
-	return local.Format("2006-01-02"), slot
-}
-
 // dailySummaryPrevSlot returns yesterday's scheduled 09:00 local slot as the lower bound before the first send.
 func dailySummaryPrevSlot(now time.Time, loc *time.Location) time.Time {
 	local := now.In(loc)

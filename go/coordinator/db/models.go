@@ -2918,6 +2918,8 @@ type Trigger struct {
 	Shadow              bool
 	EnabledBy           string
 	TaskProjectID       *string
+	Op                  string
+	OpInput             []byte
 }
 
 type TriggerLog struct {

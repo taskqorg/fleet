@@ -21,15 +21,6 @@ const (
 	paidSpendDays = 30
 )
 
-func init() {
-	onStart(func(ctx context.Context, a *App) {
-		if _, production := productionAccount(); !production {
-			return
-		}
-		every(ctx, "paid-check", 24*time.Hour, func(ctx context.Context) error { return paidPass(ctx, a, time.Now()) })
-	})
-}
-
 // paidPass first marks the billed calls that an earlier release recorded, and clears the gaps it counted for free calls. It keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
 func paidPass(ctx context.Context, a *App, now time.Time) error {
 	tools := []string{}

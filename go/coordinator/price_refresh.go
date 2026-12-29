@@ -413,14 +413,6 @@ const priceCause = "problem:prices:"
 func init() {
 	op("price_refresh", priceRefresh)
 	onStart(func(ctx context.Context, a *App) {
-		if _, production := productionAccount(); !production {
-			return
-		}
-		every(ctx, "price-refresh", 24*time.Hour, func(ctx context.Context) error {
-			return pricePass(ctx, a, fetchProviderPrice, time.Now)
-		})
-	})
-	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "spend-reprice", time.Minute, func(ctx context.Context) error { return repricePass(ctx, a) })
 	})
 }

@@ -66,10 +66,11 @@ ORDER BY t.id;
 
 -- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
-                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by)
+                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by,
+                    op, op_input)
 VALUES (@id, sqlc.narg(session_id), sqlc.narg(bot_id), sqlc.narg(project_id), 1, @name, @preset_id, @text, @when_kind,
         sqlc.narg(every_ms), @daily_time, @daily_zone, @if_changed::text[], @enabled, @effective_since, @change_cursor,
-        sqlc.narg(next_at), @delivery_watch, @shadow, @enabled_by)
+        sqlc.narg(next_at), @delivery_watch, @shadow, @enabled_by, @op, sqlc.narg(op_input))
 ON CONFLICT (id) DO NOTHING;
 
 -- name: TriggerUpdate :execrows
@@ -98,9 +99,9 @@ SET change_cursor = @change_cursor, next_at = sqlc.narg(next_at), last_slot = @l
     observed_schedule_day = coalesce(sqlc.narg(observed_schedule_day), observed_schedule_day)
 WHERE id = @id AND effective_since = @observed_effective_since;
 
--- name: TriggerSetTaskProject :exec
--- Beside TriggerCreate and TriggerUpdate, in the same transaction: the project of the task the trigger creates.
-UPDATE trigger SET task_project_id = sqlc.narg(task_project_id) WHERE id = @id::text;
+-- name: TriggerSetOp :exec
+-- Beside TriggerCreate and TriggerUpdate, in the same transaction: the operation the entry calls and its input.
+UPDATE trigger SET op = @op::text, op_input = sqlc.narg(op_input) WHERE id = @id::text;
 
 -- name: TriggerSetError :exec
 UPDATE trigger SET last_error = @error::text WHERE id = @id::text;
@@ -181,7 +182,7 @@ SELECT coalesce(bot_id, '')::text AS bot_id, coalesce(subject, '')::text AS subj
 SELECT task_id FROM bot_task WHERE session_id = $1 AND tombstoned_at IS NULL;
 
 -- name: TriggerOverview :many
--- A visible trigger must also have a visible, live target. Do not return the trigger's message text to the client.
+-- A visible trigger must also have a visible, live target, or call an operation. Do not return the trigger's message text to the client.
 SELECT sqlc.embed(t),
        coalesce(nullif(br.name, ''), nullif(b.code, ''), nullif(s.title, ''), nullif(s.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
@@ -203,7 +204,7 @@ LEFT JOIN LATERAL (
   LEFT JOIN bot_revision obr ON obr.bot_id = ob.id AND obr.revision = ob.revision
   WHERE p.state = 'open' AND p.cause IN ('problem:trigger:overdue:' || t.id, 'problem:trigger:runaway:' || t.id)
 ) p ON true
-WHERE s.id IS NOT NULL OR b.id IS NOT NULL
+WHERE s.id IS NOT NULL OR b.id IS NOT NULL OR t.op <> ''
 ORDER BY lower(t.name), t.id;
 
 -- name: TriggerRecordScheduledFire :exec

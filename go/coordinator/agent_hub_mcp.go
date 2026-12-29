@@ -554,6 +554,12 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 				schema = jsonBytes(object)
 				description += " " + contract.Vocabulary.Glossary["externalAgent"].Plural + " have no executionId selector."
 			}
+			if name == "schedule_outside" { // one project always, and never a server's timers (dispatchHubSpanRead)
+				object := recOf(schema)
+				object["required"] = jsonBytes([]string{"projectId"})
+				schema = jsonBytes(object)
+				description = "The entries of a granted project that run outside Fleet, read from where they run: for project fleet the scheduled GitHub workflows of Fleet's own repository. A server's timers are not listed here: read them with server_timers. A source that does not answer gives one row that says it could not be read, with the time."
+			}
 			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: schema})
 		}
 		tools = append(tools,

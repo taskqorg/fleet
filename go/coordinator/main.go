@@ -570,6 +570,7 @@ type Request struct {
 	peopleView       *peopleSnapshot
 	host             *authHost
 	agent            string    // execution:<id> when a host agent calls on behalf of its director
+	entrySlot        string    // the day (YYYY-MM-DD) a daily Schedule entry serves with this call; empty otherwise
 	toolKey          string    // the host agent call's journaled identity: a resent call carries the same one
 	agentRunProject  string    // set only after proving the project execution and its conversation match
 	agentRunTask     string    // the task of that proven execution, set with agentRunProject

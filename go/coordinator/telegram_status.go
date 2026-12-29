@@ -577,7 +577,6 @@ func telegramWatch(ctx context.Context, a *App) error {
 		{telegramWatchCloseDecisions, telegramCloseDecisions},
 		{telegramWatchClearLegacyNotices, telegramClearLegacyDecisionNotices},
 		{telegramWatchMilestones, atNow(telegramMilestones)},
-		{telegramWatchDailySummary, atNow(telegramDailySummary)},
 		{telegramWatchOverlaps, telegramOverlaps},
 	}, func(ctx context.Context, step telegramWatchStep) error {
 		return a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
