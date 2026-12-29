@@ -87,3 +87,31 @@ ORDER BY 1, 2;
 SELECT project_id, payload FROM delivery_pr
 WHERE payload->>'merged' >= sqlc.arg(merged_from)::text AND payload->>'merged' < sqlc.arg(merged_to)::text
 ORDER BY id;
+
+-- name: WorkReportTaskFlow :one
+-- Tasks opened (created) and closed (completed at their acceptance, failed or cancelled) in [win_mid, win_to) and in the
+-- window before it [win_from, win_mid), and those created before win_to and not closed by then. rounds: the review rounds
+-- of the tasks completed in the window, over their whole life. A round is one head with a recorded verdict.
+WITH tasks AS (
+  SELECT id, state::text AS state, created_at,
+    CASE WHEN state = 'completed' THEN coalesce(accepted_at, state_at) WHEN state IN ('failed', 'cancelled') THEN state_at END AS closed_at
+  FROM task
+  WHERE tombstoned_at IS NULL AND created_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+    AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
+), reviews AS (
+  SELECT t.id, count(DISTINCT coalesce(w.review_head, w.execution_id)) AS rounds
+  FROM review_result_work w
+  JOIN execution e ON e.id = w.execution_id
+  JOIN tasks t ON t.id = coalesce(e.review_task_id, e.task_id)
+  WHERE w.verdict <> '' AND e.tombstoned_at IS NULL AND t.state = 'completed'
+    AND t.closed_at >= sqlc.arg(win_mid)::pg_catalog.timestamptz AND t.closed_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+  GROUP BY t.id
+)
+SELECT count(*) FILTER (WHERE created_at >= sqlc.arg(win_mid)::pg_catalog.timestamptz)::bigint AS opened,
+  count(*) FILTER (WHERE created_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND created_at < sqlc.arg(win_mid)::pg_catalog.timestamptz)::bigint AS previous_opened,
+  count(*) FILTER (WHERE closed_at >= sqlc.arg(win_mid)::pg_catalog.timestamptz AND closed_at < sqlc.arg(win_to)::pg_catalog.timestamptz)::bigint AS closed,
+  count(*) FILTER (WHERE closed_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND closed_at < sqlc.arg(win_mid)::pg_catalog.timestamptz)::bigint AS previous_closed,
+  count(*) FILTER (WHERE closed_at IS NULL OR closed_at >= sqlc.arg(win_to)::pg_catalog.timestamptz)::bigint AS open_at_end,
+  (SELECT count(*) FROM reviews)::bigint AS reviewed,
+  (SELECT coalesce(sum(rounds), 0) FROM reviews)::bigint AS rounds
+FROM tasks;

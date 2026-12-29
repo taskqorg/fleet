@@ -43,7 +43,7 @@ var workReportNotes = []string{
 	"A run is not linked to a pull request: unit.prCost has one row per project with pull requests merged in the window and divides that project's spend in the window by them; there is no figure across projects.",
 	"Cost per completed task divides the window's totals by the tasks completed in it; a task's spend before the window is not in it.",
 	"A task's time box is not recorded: there is no over-time figure.",
-	"Review outcomes are not typed: review sessions are found by profile id (a part of it starts with thresholds.reviewProfile).",
+	"Review sessions are found by profile id (a part of it starts with thresholds.reviewProfile); unit.reviewRounds counts recorded review verdicts instead.",
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
 	"Work in local Codex or Claude sessions that Fleet did not run is not recorded.",
 	"The report covers every project the caller can read.",
@@ -106,6 +106,7 @@ type workReportIn struct {
 	preparing                    []db.WorkReportPreparingRow
 	queue                        []db.WorkReportQueueWaitRow
 	questions                    []db.WorkReportQuestionsRow
+	flow                         db.WorkReportTaskFlowRow
 	completed, previousCompleted int64
 	delivered                    map[string]spendTaskOutcome
 	delivery                     bool                  // the caller may read the delivery history
@@ -186,6 +187,9 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.questions, err = d.WorkReportQuestions(ctx, db.WorkReportQuestionsParams{
 		WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project,
 	}); err != nil {
+		return out, err
+	}
+	if in.flow, err = d.WorkReportTaskFlow(ctx, db.WorkReportTaskFlowParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
 	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}, nil, true)
@@ -700,7 +704,11 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 
 	// Unit economics and delivery.
 	unit := contract.WorkReportUnit{CompletedTasks: in.completed, PreviousCompletedTasks: in.previousCompleted, ByTaskState: byState.rows(),
-		PrCost: []contract.WorkReportPrCost{}}
+		PrCost: []contract.WorkReportPrCost{}, OpenedTasks: in.flow.Opened, ClosedTasks: in.flow.Closed, OpenTasks: in.flow.OpenAtEnd,
+		PreviousOpenedTasks: in.flow.PreviousOpened, PreviousClosedTasks: in.flow.PreviousClosed, ReviewedTasks: in.flow.Reviewed, ReviewRounds: in.flow.Rounds}
+	if in.flow.Reviewed > 0 {
+		unit.ReviewRoundsPerTask = ptr(math.Round(float64(in.flow.Rounds)/float64(in.flow.Reviewed)*10) / 10)
+	}
 	if in.delivery {
 		del := workDelivery(in)
 		out.Delivery = &del
