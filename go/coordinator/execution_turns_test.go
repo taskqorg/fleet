@@ -8489,37 +8489,66 @@ func TestSQLRules(t *testing.T) {
 			// A run under way, a Problem of the task and one admitted merge are entries too, each of a kind the reader can leave out.
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,started_at) VALUES ('signed-4','agent_run','running',$1,'codex',$2,'signed-task',now())", project, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('shown','problem:invented:shown','direct',$1,'Invented wait: secret host','{"taskId":"signed-task","stallKind":"handoff","reason":"secret host"}')`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,parent_execution_id,pipeline_id,started_at,ended_at,data) VALUES ('signed-5','pipeline_step','succeeded',$1,'signed-task','signed-4','invented',now(),now(),'{"id":"preview"}')`, project)
+			lifecycleSQL(t, e, "UPDATE session SET title='Invented talk' WHERE id='signed-talk'")
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				p, err := q.db().ProblemGet(q.ctx(), "shown")
+				talk, serr := sessionByID(q, "signed-talk")
+				if err = errors.Join(err, serr); err != nil {
+					return err
+				}
+				for _, x := range []struct {
+					field      string
+					prev, next any
+					reason     string
+				}{{"edited", nil, []string{"title"}, ""}, {"holdReason", "Invented", "Later words", ""}, {"dependency", task, "", "Done elsewhere"}, {"acceptance_refused", nil, doc{}, "No proof"}} {
+					if err := audit(q, "task:signed-task", x.field, x.prev, x.next, auditExtra{ProjectID: ptr(project), Reason: x.reason}); err != nil {
+						return err
+					}
+				}
 				b := &contract.PublishingHostRecord{Repo: "invented", Number: 7}
 				entry, merr := mergeEntry(q, project, "signed-task", b)
-				return errors.Join(err, merr, problemHistory(q, p.Seq, p.ProjectID, "open", nil, "new", p.Text), problemHistory(q, p.Seq, p.ProjectID, "close", nil, "nothing-to-do", ""),
+				return errors.Join(merr, markSessionArchived(q, &talk), problemHistory(q, p.Seq, p.ProjectID, "open", nil, "new", p.Text), problemHistory(q, p.Seq, p.ProjectID, "close", nil, "nothing-to-do", ""),
 					problemHistory(q, p.Seq, p.ProjectID, "open", "cleared", "back", p.Text), audit(q, mergeRequestBinding(project, b), "merge_admitted", nil, nil, entry),
 					audit(q, mergeReceiptBinding(project, "invented", b), "merge_admitted", nil, nil, entry))
 			}); err != nil {
 				t.Fatal(err)
 			}
 			wait := codeOf("shown") + " Invented wait: the hand-over waits."
-			titled := code + " Invented signed task"
+			titled, step := code+" Invented signed task", "finished invented step preview"
 			for want, body := range map[string]doc{
-				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, "started " + titled}, "\n"): {"excludeKinds": hold, "limit": 5},
-				strings.Join([]string{"merge admitted " + titled + " · invented#7", "started " + titled}, "\n"):                                                         {"excludeKinds": []string{"task", "problem"}, "limit": 2},
-				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                    {"kinds": []string{"problem"}},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, step, "started " + titled}, "\n"):                                         {"excludeKinds": hold, "limit": 6},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", step, "finished " + titled}, "\n"):                                                                                                {"excludeKinds": []string{"task", "problem"}, "excludeVerbs": []string{"started"}, "limit": 3},
+				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                                                                  {"kinds": []string{"problem"}},
+				strings.Join([]string{"acceptance refused " + titled + " · No proof", "dependency changed " + titled + " · Done elsewhere", "reason changed " + titled + " · Later words", "edited " + titled}, "\n"): {"kinds": hold, "limit": 4},
+				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk"},
+				"started " + titled:      {"kinds": run, "actor": "codex", "since": time.Now().Add(-time.Hour).UnixMilli(), "limit": 1},
+				"":                       {"until": 1},
 			} {
-				body["taskId"] = "signed-task"
-				var got contract.HistoryViewReply
-				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders())
-				_ = json.Unmarshal(jsonBytes(reply), &got)
-				var words []string
-				for _, x := range got.Entries {
-					words = append(words, x.Verb+" "+x.Title)
+				if body["sessionId"] == nil {
+					body["taskId"] = "signed-task"
 				}
-				if strings.Join(words, "\n") != want {
-					t.Errorf("History for %v:\n%s\nwant:\n%s", body, strings.Join(words, "\n"), want)
+				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders())
+				body["projectId"] = project
+				hub, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, "history_view", jsonBytes(body))
+				for reader, reply := range map[string]any{"the page": reply, "an outside agent": hub.result} {
+					var got contract.HistoryViewReply
+					_ = json.Unmarshal(jsonBytes(reply), &got)
+					var words []string
+					for _, x := range got.Entries {
+						why := jsonPathString(jsonBytes(x.Detail), "reason")
+						if why != "" {
+							why = " · " + why
+						}
+						words = append(words, x.Verb+" "+x.Title+why)
+					}
+					if err != nil || strings.Join(words, "\n") != want {
+						t.Errorf("History of %s for %v: %v\n%s\nwant:\n%s", reader, body, err, strings.Join(words, "\n"), want)
+					}
 				}
 			}
 			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
-			lifecycleSQL(t, e, "DELETE FROM execution WHERE id='signed-4'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
 		}()
 		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
 		// projects or of a question to them elsewhere, and no request for a secret.

@@ -372,9 +372,9 @@ AS $function$
 -- the same transaction as their write. It writes in the coordinator's scope, so recording never fails a write the
 -- writer may make; activity's policies decide who reads the entry.
 DECLARE prev text := current_setting('fleet.project_ids', true); r record; k text; v text; o text; sec text; subj text; ttl text; act text;
- tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text;
+ tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text; pid text;
 BEGIN
- r := NEW;
+ r := NEW; pid := r.project_id;
  IF TG_TABLE_NAME = 'execution' THEN
   IF r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN
    IF r.started_at IS NULL OR r.ended_at IS NULL OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
@@ -391,11 +391,11 @@ BEGIN
     'agentConnectionId', r.data->>'agentConnectionId', 'mcpSessionId', r.data->>'mcpSessionId',
     'clientClaim', r.data->>'clientClaim', 'subagent', r.data->>'subagent', 'detail', r.data->>'detail', 'startedAt', r.started_at, 'problem', r.problem,
     'errorCode', r.data->>'errorCode', 'sqlState', r.data->>'sqlState'));
-  ELSIF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL
+  ELSIF r.kind NOT IN ('agent_run', 'child_agent', 'pipeline_run', 'pipeline_step', 'host_job') OR r.started_at IS NULL
      OR (r.ended_at IS NULL) = (r.state IN ('succeeded', 'failed', 'cancelled')) THEN RETURN NULL;
   ELSE
-   -- A host job records its end only: its start says nothing more.
-   IF r.ended_at IS NULL AND (r.kind = 'host_job' OR TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL) THEN RETURN NULL; END IF;
+   -- A host job and a pipeline step record their end only: the start says nothing more.
+   IF r.ended_at IS NULL AND (r.kind IN ('host_job', 'pipeline_step') OR TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL) THEN RETURN NULL; END IF;
    IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL
       AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
    k := 'run';
@@ -453,11 +453,12 @@ BEGIN
   -- Only operator-facing semantic changes project into History. The audit keeps every source row.
   namespace := split_part(r.target, ':', 1);
   k := CASE
-   WHEN namespace = 'task' AND (r.field IN ('designImpactReduction', 'live_check_attached') OR r.field = 'review-replan' AND coalesce(r.value->>'Applied', '') = 'true') THEN 'task'
+   WHEN namespace = 'task' AND (r.field IN ('designImpactReduction', 'live_check_attached', 'edited', 'holdReason', 'dependency', 'acceptance_refused') OR r.field = 'review-replan' AND coalesce(r.value->>'Applied', '') = 'true') THEN 'task'
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    -- An admission is stored twice; the row of its command is the entry.
    WHEN namespace = 'publishing-merge' AND r.field IN ('merge_admitted', 'merge_refused') THEN 'delivery'
    WHEN r.target ~ '^problem:P-[0-9]+$' AND r.field IN ('open', 'close') THEN 'problem'
+   WHEN namespace = 'session' AND r.field = 'archivedAt' THEN 'conversation'
    WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
      OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
@@ -476,7 +477,18 @@ BEGIN
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
    'value', CASE WHEN r.field = 'review-replan' THEN jsonb_build_object('Change', left(r.value->>'Change', 500), 'Dropped', r.value->'Dropped', 'DroppedTotal', r.value->'DroppedTotal', 'FollowUps', r.value->'FollowUps')
      WHEN length(r.value::text) <= 2000 THEN r.value END));
-  IF k = 'problem' THEN
+  IF k = 'task' THEN
+   v := CASE r.field WHEN 'edited' THEN 'edited' WHEN 'holdReason' THEN 'reason changed' WHEN 'dependency' THEN 'dependency changed'
+     WHEN 'acceptance_refused' THEN 'acceptance refused' ELSE v END;
+   IF r.field = 'acceptance_refused' THEN o := 'stopped'; END IF;
+   IF v <> 'changed' THEN
+    det := det || jsonb_strip_nulls(jsonb_build_object('reason', left(nullif(CASE WHEN r.field = 'holdReason' THEN r.value #>> '{}' ELSE r.payload->>'reason' END, ''), 2000)));
+   END IF;
+  ELSIF k = 'conversation' THEN
+   sid := substr(r.target, length('session:') + 1);
+   v := CASE WHEN coalesce(r.value, 'null') = 'null' THEN 'opened again' ELSE 'archived' END;
+   det := jsonb_strip_nulls(jsonb_build_object('reason', left(r.payload->>'reason', 2000)));
+  ELSIF k = 'problem' THEN
    v := CASE WHEN r.field = 'close' THEN 'closed' WHEN r.value = '"back"' THEN 'returned' ELSE 'opened' END;
    o := CASE WHEN r.field = 'close' THEN 'ok' ELSE 'waiting' END;
   ELSIF namespace = 'publishing-merge' THEN
@@ -500,11 +512,24 @@ BEGIN
      ELSE coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj) END;
    ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = tid), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = xid), ttl, '');
    -- A run with no task, experiment or conversation name is named by what ran it.
-   IF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' WHEN 'tool_run' THEN coalesce(r.data->>'tool', 'Tool') || ' call' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
+   IF r.kind = 'pipeline_step' THEN
+    ttl := coalesce(r.pipeline_id, 'Pipeline') || ' step ' || coalesce(r.data->>'id', '');
+    gk := ttl;
+   ELSIF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' WHEN 'tool_run' THEN coalesce(r.data->>'tool', 'Tool') || ' call' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
   ELSIF TG_TABLE_NAME = 'task' THEN ttl := coalesce(r.code || ' ', '') || r.title;
   ELSIF TG_TABLE_NAME = 'question' THEN ttl := r.text;
   ELSIF TG_TABLE_NAME = 'experiment' THEN ttl := coalesce(r.title, r.lab_group, r.goal, r.kind::text);
-  ELSIF k = 'task' THEN SELECT coalesce(t.code || ' ', '') || t.title INTO ttl FROM task t WHERE t.id = tid;
+  ELSIF k = 'task' THEN
+   SELECT coalesce(t.code || ' ', '') || t.title INTO ttl FROM task t WHERE t.id = tid;
+   IF r.field = 'dependency' THEN
+    det := det || jsonb_strip_nulls(jsonb_build_object(
+     'from', (SELECT t.code FROM task t WHERE t.id = r.previous #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id),
+     'to', (SELECT t.code FROM task t WHERE t.id = r.value #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id)));
+   END IF;
+  ELSIF k = 'conversation' THEN
+   -- The audit row names no project; the conversation does.
+   SELECT s.project_id, t.id, coalesce(nullif(nullif(s.title, ''), 'Conversation'), s.code) INTO pid, tid, ttl
+   FROM session s LEFT JOIN task t ON t.id = s.task_id AND t.project_id IS NOT DISTINCT FROM s.project_id WHERE s.id = sid;
   ELSIF k = 'problem' THEN
    -- A project reader sees why a hand-over waits only in the short form (visibleHandoffStall), so the entry leaves it out.
    SELECT t.id, substr(r.target, length('problem:') + 1) || ' ' || CASE WHEN p.data->>'stallKind' = 'handoff' AND p.data->>'reason' <> ''
@@ -518,7 +543,7 @@ BEGIN
   ELSE ttl := r.target || ' ' || r.field; END IF;
   INSERT INTO activity (kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
   VALUES (k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),
-   r.project_id, tid, sid, hid, bid, xid, hold, gk, det);
+   pid, tid, sid, hid, bid, xid, hold, gk, det);
  EXCEPTION WHEN OTHERS THEN
   PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
  END;
