@@ -17,6 +17,7 @@ import { useOp } from '../store.ts';
 import { useSearchBox } from '../url.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
+import { REFUSALS } from '../live-stall.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
 import { HistoryEventCard } from '../../../packages/ui/src/controls/history-event-card.tsx';
 import { HistoryScale } from '../../../packages/ui/src/controls/history-scale.tsx';
@@ -156,6 +157,9 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
   return `${what} ${e.verb}`;
 }
 
+/** Why a start waits, without the list of every host's refusal. */
+export const startWait = (e: Entry) => stopReason(e).split(REFUSALS)[0];
+
 export const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 export function runFailureReason(e: Entry): string {
@@ -179,6 +183,10 @@ function historySentence(e: Entry, hostName: (id: string) => string): JSX.Elemen
   const full = historyText(e, hostName);
   if (e.kind !== 'task' && e.kind !== 'delivery' && e.kind !== 'run') return full;
   if (e.kind === 'run' && ['placed', 'not placed', 'start failed, moved on'].includes(e.verb)) return full;
+  if (e.kind === 'run' && e.outcome === 'failed' && e.title) {
+    const why = runFailureReason(e).split('. ')[0].replace(/\.$/, '');
+    if (why) return `${e.title} · ${capital(e.verb)}: ${why}`;
+  }
   if (e.kind === 'delivery' && (e.verb.startsWith('review ') || e.verb.includes(':'))) return full;
   const word = e.kind === 'task' ? taskWord(e) : e.verb;
   return e.title && full === `${e.title} ${word}` ? `${e.title} · ${capital(word)}` : full;

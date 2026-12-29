@@ -162,7 +162,7 @@ func (st *dispatchStalls) addSubscriptions(blocked []*candidate, run string, que
 	seen := map[string]bool{}
 	for _, c := range blocked {
 		reason := subscriptionCause(c)
-		if reason == "" {
+		if reason == "" || reason == "paused" && otherRouteWait(blocked) != nil { // a pause is a Problem only without another route
 			continue
 		}
 		s := st.subscriptions[c.Cause]

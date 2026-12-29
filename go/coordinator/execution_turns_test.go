@@ -10554,11 +10554,14 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
-			// Where Fleet put a run, or why it found no place, are entries of their own, also folded. A wait for the same causes adds
-			// none, and a reader limited to the project gets the route without the reason.
-			for _, x := range []struct{ said, cause, winner string }{{"invented-host is full (1 of 2)", "full", ""}, {"invented-host is full (2 of 2)", "full", ""}, {"invented-host is down", "down", ""},
-				{"", "", `{"host":"invented-host","harness":"codex","model":"invented-model","move":{"reason":"other-host is down"}}`}, {"", "", `{"host":"invented-host","harness":"codex","model":"invented-model"}`}} {
-				lifecycleSQL(t, e, "UPDATE execution SET data=jsonb_build_object('waitDetail',$1::text) WHERE id='signed-4'", x.said)
+			// Where Fleet put a run, or why it found no place, are entries of their own, also folded. Only the decision
+			// that tells of a wait is one, and a reader limited to the project gets the route and the plain cause.
+			for _, x := range []struct {
+				said, cause, winner string
+				told                bool
+			}{{"invented-host is full (1 of 2)", "full", "", true}, {"invented-host is full (2 of 2)", "full", "", false}, {"invented-host is down", "route_down", "", true},
+				{"", "", `{"host":"invented-host","harness":"codex","model":"invented-model","move":{"reason":"other-host is down"}}`, false}, {"", "", `{"host":"invented-host","harness":"codex","model":"invented-model"}`, false}} {
+				lifecycleSQL(t, e, "UPDATE execution SET data=jsonb_build_object('waitDetail',$1::text,'startWaitTold',$2::boolean,'dispatchPlacementWait',jsonb_build_object('code',$3::text)) WHERE id='signed-4'", x.said, x.told, x.cause)
 				lifecycleSQL(t, e, "INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner) VALUES ('signed-4',$1,'asking-host',jsonb_build_array(jsonb_build_object('cause',$2::text)),nullif($3::text,'')::jsonb)", project, x.cause, x.winner)
 			}
 			lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES ('operator@invented.test','operator@invented.test','{operator}')")
@@ -10682,7 +10685,7 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "DELETE FROM person WHERE email='history-search@example.test'")
 			for who, c := range map[*Person][]string{
 				person: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: other-host is down", "not placed on , : invented-host is down", "not placed on , : invented-host is full (1 of 2)"},
-				{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: ", "not placed on , : ", "not placed on , : "},
+				{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: ", "not placed on , : Eligible routes are down", "not placed on , : "},
 			} {
 				for _, fold := range []bool{false, true} {
 					reply, err := e.app.runOp(&Request{app: e.app, person: who}, "history_view", jsonBytes(doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "fold": fold}), nil)

@@ -18,7 +18,7 @@ export function liveStallReason(stall: Stall): string {
 }
 
 /** Where a start refusal lists its per-host reasons (go/coordinator/dispatch_home.go hostRefusalSeparator). */
-const REFUSALS = ' · Host refusals: ';
+export const REFUSALS = ' · Host refusals: ';
 
 const WORDS: Record<string, string> = {
   start_refused: 'Starts refused',

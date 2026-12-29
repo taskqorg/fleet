@@ -411,6 +411,14 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStateFailed, "browser")
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
 	refuses(true)
+	// Once the start has waited two minutes, History says so, one time and with the cause.
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"startWaitSince":1}' WHERE id=$1`, run)
+	step("the start waits over two minutes", 0, "node on "+host, "coding tool unavailable: node")
+	var told int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM activity WHERE subject='execution:'||$1 AND verb='not placed' AND outcome='waiting' AND detail->>'reason' LIKE '%node on %'`, run).
+		Scan(&told); err != nil || told != 1 {
+		t.Errorf("History tells a start's wait %d times, want once; err %v", told, err)
+	}
 	// A reader with a grant for this project only gets the text of the task page, not the hosts' own reasons.
 	for _, person := range []*Person{nil, {Email: "agents@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -1368,7 +1376,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 				free, disk float64
 				want       string
 			}{
-				{"named", 0, 500e9, host + " cannot admit a new start ("}, {"", 0, 500e9, ""},
+				{"named", 0, 500e9, host + " has 0.0 GB free, a start needs "}, {"", 0, 500e9, ""},
 				{"named", 48e9, 0, "disk_budget: free disk 0.0 GB"}, {"", 0, 0, "disk_budget: free disk 0.0 GB"},
 			} {
 				k.loads[host] = &hostLoadObservation{UpdatedAt: nowMs(), MemFree: &c.free, MemTotal: ptr(64e9), DiskFree: &c.disk, DiskTotal: ptr(1000e9)}

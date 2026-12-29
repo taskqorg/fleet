@@ -1125,6 +1125,8 @@ type dispatchExecution struct {
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PauseWaitSince        *int64               `json:"pauseWaitSince,omitempty"`  // since when a pause keeps the run on its harness (harnessOut)
+	StartWaitSince        *int64               `json:"startWaitSince,omitempty"`  // since when placement finds no route
+	StartWaitTold         *bool                `json:"startWaitTold,omitempty"`   // true in the one decision History shows (fleet_activity), false after it
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	TaskID                *string              `json:"taskId,omitempty"`
@@ -2354,6 +2356,9 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 	return err
 }
 
+// startWaitShown: how long a start finds no route before History and Live's Just now say so, once, with its cause.
+const startWaitShown = 2 * time.Minute
+
 var causeHost = regexp.MustCompile(`^host:([^:]+)`)
 
 // dispatchStall: one stall cause a pass raises, with what its problem text names. fix replaces the default "change the
@@ -2919,6 +2924,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince, claimed.PauseWaitSince = nil, nil, nil, nil, nil
 			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait, claimed.HostRefusals = nil, nil, nil, nil
+			claimed.StartWaitSince, claimed.StartWaitTold = nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -3240,7 +3246,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			refused = hostRefusalMap(eligibleRoutes(details))
 		}
 		var observedPlacement *placementWait
-		if placementStallLabel(code) != "" || code == RefusalHostBrowserGrant {
+		if placementStallLabel(code, reason) != "" || code == RefusalHostBrowserGrant {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
 		}
 		cur := &e
@@ -3250,8 +3256,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		probeHold := probeWaits(cs)
 		_, pauseHold := harnessOut(&e, k, cs, nowMs())
 		defect := placementDefectWait(blocked)
+		tellWait := func(cur *dispatchExecution) bool {
+			return cur.StartWaitSince != nil && cur.StartWaitTold == nil && nowMs()-*cur.StartWaitSince >= startWaitShown.Milliseconds()
+		}
 		waitChanged := func(cur *dispatchExecution) bool {
-			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
+			return cur.StartWaitSince == nil || tellWait(cur) || deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
 				valueOr(cur.PlacementWait) != valueOr(observedPlacement) || !maps.Equal(cur.HostRefusals, refused) ||
 				probeHold != (cur.HomeProbeWaitSince != nil) || pauseHold != (cur.PauseWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
 		}
@@ -3268,6 +3277,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		changed := waitChanged(cur)
 		if changed {
 			kind := waitKindOf(cause)
+			if tellWait(cur) {
+				cur.StartWaitTold = new(true)
+			} else if cur.StartWaitTold != nil {
+				cur.StartWaitTold = new(false)
+			}
+			if cur.StartWaitSince == nil {
+				cur.StartWaitSince = ptr(nowMs())
+			}
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
 			cur.QuotaWait, cur.PlacementWait, cur.HostRefusals = quota, observedPlacement, refused
 			cur.PlacementDefect = nil
@@ -4521,6 +4538,16 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 		if code, _ := ClassifyCauseString(wait.Cause); code == RefusalSubscriptionHarness {
 			if i := slices.IndexFunc(cs, func(c *candidate) bool { return !c.Stop && passingCause(c.Cause) }); i >= 0 {
 				wait = cs[i]
+			}
+		}
+	}
+	// A deliberate pause or a route the project or director may not use never names the wait of a run that another
+	// route would take.
+	if wait != nil {
+		switch code, _ := ClassifyCauseString(wait.Cause); code {
+		case RefusalSubscriptionPaused, RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalDirectorSubscription:
+			if other := otherRouteWait(cs); other != nil && !wait.Stop {
+				wait = other
 			}
 		}
 	}

@@ -306,6 +306,9 @@ func inspectHistoryEntries(q *Request, entries []contract.HistoryEntry, sessions
 		if e.Kind == "run" && e.Outcome == "failed" {
 			code, _ := jsonText(e.Detail["problem"])
 			if failure := contract.PlainCause(code, ""); failure != nil && failure.Cause != "unreported" {
+				if host := deref(e.HostId); host != "" && failure.Cause == "out-of-memory" {
+					failure.Text = strings.Replace(failure.Text, "The host", firstString(labels[host], host), 1)
+				}
 				e.Detail["failure"] = jsonBytes(failure.Text)
 			}
 		}
@@ -357,8 +360,16 @@ func readHistoryRows(q *Request, access historyAccess, releases bool, sql string
 func prepareHistoryRows(q *Request, all []historyStored, limited, foldCalls bool) error {
 	for i := range all {
 		s := &all[i]
-		if (s.e.Verb == "placed" || s.e.Verb == "not placed") && limited {
-			delete(s.e.Detail, "reason") // it names hosts, accounts and limits of others: the route alone, as in route_decisions
+		if s.e.Verb == "placed" || s.e.Verb == "not placed" {
+			code, _ := jsonText(s.e.Detail["waitCode"])
+			delete(s.e.Detail, "waitCode")
+			if limited { // the reason names hosts, accounts and limits of others: the route and the plain cause, as on Live
+				reason, _ := jsonText(s.e.Detail["reason"])
+				delete(s.e.Detail, "reason")
+				if label := placementStallLabel(RefusalCode(code), reason); label != "" {
+					s.e.Detail["reason"] = jsonBytes(label)
+				}
+			}
 		}
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
 			var tool string
@@ -815,7 +826,7 @@ func historyRunScope(e contract.HistoryEntry) (scope, id string) {
 	if e.Kind != "run" {
 		return "", ""
 	}
-	if e.Outcome == "info" { // a start that failed on one host, whose run moved on: no turn, no trial and no end of either
+	if e.Outcome == "info" || e.Outcome == "waiting" { // a start that waits, or failed on one host, and whose run goes on: no turn, no trial and no end of either
 		return "", ""
 	}
 	if e.ExperimentId != nil {

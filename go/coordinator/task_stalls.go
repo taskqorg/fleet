@@ -334,11 +334,18 @@ type placementWait struct {
 	Detail string      `json:"detail"`
 }
 
-func placementStallLabel(code RefusalCode) string {
+// memoryShortWords stand between the two figures of a memory refusal (admissionNumbers.memory).
+const memoryShortWords = " GB free, a start needs "
+
+// placementStallLabel: the cause without the hosts, accounts and figures that detail names.
+func placementStallLabel(code RefusalCode, detail string) string {
 	switch code {
 	case RefusalHostConcurrency:
 		return "Eligible hosts are full"
 	case RefusalHostOverloaded:
+		if head, _, _ := strings.Cut(detail, hostRefusalSeparator); strings.Contains(head, memoryShortWords) {
+			return "Eligible hosts lack free memory for a start"
+		}
 		return "Eligible hosts are overloaded"
 	case RefusalHostOffline:
 		return "Eligible hosts are offline"
@@ -397,7 +404,7 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 	if showDetail && hasRefusals {
 		return "No host assigned · " + detail
 	}
-	if label := placementStallLabel(RefusalCode(row.PlacementCode)); label != "" {
+	if label := placementStallLabel(RefusalCode(row.PlacementCode), detail); label != "" {
 		return "No host assigned · " + label
 	}
 	if showDetail && detail != "" {
