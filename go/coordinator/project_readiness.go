@@ -85,10 +85,15 @@ func readReadinessStored(q *Request, projects []readinessProject) (map[string]*r
 		if err != nil {
 			return none, err
 		}
+		checked := db.ProjectHostReadinessDoneParams{} // only these can have a finished check
 		for _, row := range latest {
 			out[row.ProjectID].latest = append(out[row.ProjectID].latest, row)
+			if row.Kind == "readiness" {
+				checked.ProjectIds = append(checked.ProjectIds, row.ProjectID)
+				checked.HostIds = append(checked.HostIds, deref(row.HostID))
+			}
 		}
-		done, err := q.db().ProjectHostReadinessDone(q.ctx(), ids)
+		done, err := q.db().ProjectHostReadinessDone(q.ctx(), checked)
 		if err != nil {
 			return none, err
 		}
