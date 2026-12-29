@@ -7,22 +7,25 @@ One instruction, `coding-worker`, serves Claude, Codex and Antigravity. [Balanci
 1. Take a finished task whose merged change and later faults are known. Write its text, its input files as they were before the change, and one or more shell checks as a [Lab example](designs/fleet-lab.md#use-case-registry-and-examples) (`lab_examples_add`, origin `task:<id>`). Leave the merged answer out.
 2. Create one experiment (`lab_experiment_create`) on pipeline `coding-task` with three variants. Each variant overrides only `account` (a subscription of that programme) and `host` (the same for all). Name no `profile` and no `model`: `model` alone selects the first programme of the class. Only full access may set these overrides.
 3. Use a host where all three programmes are ready. One run per programme shows how each copes; it does not rank them.
-4. Read the answers without their authors. Count confirmed faults, invented faults and missed known faults. Read the time of the agent run, not of the trial, which includes waiting. Tokens are not comparable across programmes: Claude's input count leaves out cached input.
-5. Write the decision on the experiment (`lab_experiment_decide`) and update the cards below with the date and the run IDs.
+4. Judge without the authors. Save the answers as `A`, `B` and `C` in random order, remove every word that names an author, and keep the key and any earlier verdict out of the judge's text. Ask two judges, one Claude and one Codex, each with new letters. Give them the task, the three answers and the start commit as attachments and text; forbid later commits, tasks, the tracker and other results, and afterwards read their tool calls for it. Each judge counts confirmed, invented and missed faults with evidence. Open the key when both have answered. A judge also judges its own programme.
+5. Read the time of the agent run (`execution`), not of the trial, which includes waiting, and the price (`execution_spend`). Tokens are not comparable across programmes: Claude's input count leaves out cached input.
+6. Write the decision on the experiment (`lab_experiment_decide`) and update the cards below with the date and the run IDs.
 
-Not built: a trial that starts from an old commit (`fixture` is stored and not read), and a check that builds the repository. For such a task start three conversations on `coding-worker` with the subscription and host pinned, and name the old commit in the text. The comparison of 26 December ran this way. The Lab form above follows from the code and has not run yet.
+Not built: a trial that starts from an old commit (`fixture` is stored and not read), and a check that builds the repository. For such a task start three conversations on `coding-worker` with the subscription and host pinned, and name the old commit in the text. The comparisons of 26 and 29 December ran this way. The Lab form above follows from the code and has not run yet.
 
 ## Cards
 
-Source: 14 runs of 26 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
+Source: 14 runs of 26 December and 4 of 29 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own, the price is Fleet's list price for work that a subscription covered. A pair such as 18/18 gives the counts of the Claude judge and of the Codex judge. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
 
 | | Claude (`sonnet`) | Codex (`gpt-6.2-sol`, medium) | Antigravity (`gemini-4-neon-medium`) |
 |---|---|---|---|
-| Code, the change of T-FLT-1433 | Not compared: Claude wrote the merged change itself | Same solution as the merged one; 361 s (`5a882af8`), second attempt | Same solution, tests passed; 420 s (`3c980c2c`) |
+| Code, the change of T-FLT-1433, judged blind | Third for both judges. Smallest change (+13/−5); an open question can stay in two cases; 374 s, $1.17 (`72ae63c8`) | Second for both. +16/−4; an open question can stay in one case; 361 s, $0.92 (`5a882af8`), second attempt | First for both. Largest change (+42/−11), the only one that closes every open question; 420 s, $1.53 (`3c980c2c`) |
+| Design faults from four pictures, judged blind | First for both judges. 18/18 real, 2/4 weak, 0/1 wrong; 34 s, $0.23 (`95d36a41`) | Third/second. 13/15 real, none weak or wrong; 28 s, $0.07 (`4d7f5d44`) | Second/third. 16/20 real, 7/12 weak, 0/1 wrong; 112 s, $0.36 (`8e22aecc`) |
 | Review with one known fault | Missed it, named other real ones; 62 s (`cee12bf8`) | Found it; 50 s (`cd309edd`) | Missed it, named other real ones; 123 s (`592befa3`), second attempt after 145 s (`c002832f`) |
 | Diagnosis | Exact; 36 s (`66fddaec`), second attempt after 78 s (`bc08bcd4`, read-only) | Exact; 69 s (`42ce6b8f`), read-only | Exact; 93 s (`9449782e`) |
 | Conversation with a picture | Good; 33 s (`9504c73f`) | Good; 19 s (`f2bb7405`) | Good; 32 s (`54a09058`) |
 | Design of one screen | Renders at both sizes; 140 s (`44b365a6`) | Renders at both sizes; 301 s (`47a4d680`) | Renders at both sizes; 320 s (`808855d3`) |
+| Errs | Missed the known fault in the review. In the code case it queried the production database five times, three were refused | Names few points: missed 9/12 real design faults | Many weak points and some risky repairs; missed the known fault in the review |
 | Lacks | No shell in a read-only conversation | Nothing recorded in these cases | Runs no command in a read-only conversation. After a refused action Fleet has to send it on (T-FLT-1442) |
 | Where it runs | `pds18-native`, `windows`, `owner-mac` | `pds18-native`, `windows`, `owner-mac` | mostly `windows`; also `owner-mac`, `pds18-native` |
 
@@ -30,6 +33,14 @@ The Codex code case was first started with a shortened commit ID (`78209566`, 33
 
 A full cycle from task to installed change is proven for Codex (T-FLT-1649) and Antigravity (T-FLT-1648).
 
-## Open cases
+## Limits
 
-- **Design checks from pictures** (card FLT-15), not done: which programme finds the most real design faults from screenshots alone. Give all three the same screenshots with known faults, hide the author and any target score, and count found, missed and invented faults.
+- One case each: a tendency, not a rank. The models differ in strength, so this compares these models, not the programmes alone. The load of the host was not measured.
+- The judges agree on the order for code and on first place for the pictures. They differ on weight: for the same open question the Claude judge says "minor", the Codex judge "blocks".
+- The three code runs did not start on the same day (26 and 29 December).
+
+## Design checks from pictures (card FLT-15)
+
+Each programme can check a design from pictures alone. None finds everything: of the 27 real faults the Codex judge confirmed, the best answer had 20, and all three together 25. Only Claude saw the one that both judges single out: the reason of a failure is buried at the bottom of a page. Codex gave the cleanest list, Antigravity the longest. The judges knew only the pictures, so some of the "real" faults are intended by the [design system](design-system/README.md); the one who repairs checks each against it.
+
+Not compared: a whole loop (build, picture, review, repair), more than one round, and interaction or motion.
