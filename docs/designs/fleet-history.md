@@ -48,7 +48,7 @@ All audit records stay in `audit_log`. Publishing status reads, problem stall ch
 
 A run uses its task title or the experiment title for a trial. Untitled sessions, including the placeholder `Conversation`, use the session code with available task or bot context. The reader refreshes fallback titles and resolves execution actors to their bot or person in batches under the caller's access scope. An unresolved execution actor reads as Agent.
 
-A call of an outside agent reads as its session and the person it works for (`claude-code session, for <person>`). The program name is what the client states; the entry keeps the connection and the session number.
+A call of an outside agent reads as its session and the person it works for (`claude-code session 1a2b, for <person>`): `1a2b` is the start of the session number that Fleet issued, and the program name is what the client states, cut to letters, digits and `. _ / -`. The `actor` filter takes the stored actor, as for runs and bots, not this text.
 
 The `audit()` writer's rows reach history through the trigger. The function writes in the coordinator's scope, so recording never fails a write, and a reader sees an entry through the table's policy:
 

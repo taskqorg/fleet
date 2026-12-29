@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -88,9 +89,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			}
 		}
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
-			var claim, tool string
+			var claim, session, tool string
 			_ = json.Unmarshal(s.e.Detail["clientClaim"], &claim)
-			s.e.Actor = ptr(outsideSessionName(q, claim, deref(s.e.Actor)))
+			_ = json.Unmarshal(s.e.Detail["mcpSessionId"], &session)
+			s.e.Actor = ptr(outsideSessionName(q, claim, session, deref(s.e.Actor)))
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
 				s.e.Title = "Outside agent · " + tool
 				var d string
@@ -167,14 +169,22 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	return out, nil
 }
 
-// outsideSessionName: an outside session as the rows show it, by the program that it says it is, beside the person it
-// works for. The person alone would read as that person's own act.
-func outsideSessionName(q *Request, claim, email string) string {
+// outsideProgramChar: what a client's own name keeps in a row, so it cannot pass for a stored actor ("bot:", "execution:").
+var outsideProgramChar = regexp.MustCompile(`[^A-Za-z0-9._/-]`)
+
+// outsideSessionName: an outside session as the rows show it: the program it says it is, the start of the number Fleet
+// issued to it, and the person it works for. The person alone would read as that person's own act.
+func outsideSessionName(q *Request, claim, session, email string) string {
 	program, _, _ := strings.Cut(claim, " ")
+	program = outsideProgramChar.ReplaceAllString(program, "")
+	name := firstString(program[:min(len(program), 24)], "outside agent") + " session"
+	if number := strings.TrimPrefix(session, "ms_"); number != "" {
+		name += " " + number[:min(len(number), 4)]
+	}
 	if p := q.peopleSnapshot().person(email); p != nil && p.Name != "" {
 		email = p.Name
 	}
-	return firstString(program, "outside agent") + " session, for " + email
+	return name + ", for " + email
 }
 
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {

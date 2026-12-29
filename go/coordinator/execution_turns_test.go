@@ -6768,7 +6768,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:paid','paid','tavily','{"intake":"all","tools":["web_search"],"access":{"projects":["specq"]}}')`)
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('spend-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','spend-client','fixture',$3)`, conn, testOwnerEmail, token)
-		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: conn, clientClaim: "invented-client 1.0"}
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: conn}
 		write := func(f func(q *Request) error) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, nil, f); err != nil {
@@ -6910,9 +6910,17 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// History names the session that called, not only the person it works for (FLT-140).
-		if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"invented-client session, for `) {
-			t.Errorf("the actor of an outside call in History: %s", jsonBytes(reply))
+		// History names the session that called beside the person it works for. The program is the client's own word, so it
+		// passes for no stored actor and hides neither the number nor the person.
+		for claim, want := range map[string]string{"invented-client 1.0": "invented-client", "bot:x": "botx", "execution:x": "executionx", "@scope/tool": "scope/tool", "": "outside agent"} {
+			as := *auth
+			as.clientClaim = claim
+			write(func(q *Request) error {
+				return insertHubToolRun(q, &as, "ms_1a2bcdef.signature", "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
+			})
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+` session 1a2b, for `) {
+				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
+			}
 		}
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
