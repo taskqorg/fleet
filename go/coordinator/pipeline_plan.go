@@ -991,19 +991,44 @@ func bindPipelineResult(q *Request, run *runRecord) error {
 	if err != nil {
 		return err
 	}
-	name := "Result of " + firstString(run.SelectedMethod, run.PipelineID)
-	if brief := oneLine(agentView[struct{ Query string }](run.Example).Query); brief != "" {
-		name += ": " + clipRunes(brief, 120)
+	ids := []string{}
+	for _, file := range stored {
+		ids = append(ids, file.ArtifactID)
 	}
-	for _, file := range pipelineResultFiles(result, stored) {
-		sha, err := q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{ID: file.ArtifactID, TaskID: strPtr(run.TaskID), Summary: name})
-		if err != nil {
+	originals, err := q.db().ArtOriginals(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	hash := map[string]string{}
+	for _, x := range originals {
+		hash[x.ID] = x.ContentHash
+	}
+	stored = slices.DeleteFunc(stored, func(f fileRef) bool { return hash[f.ArtifactID] == "" })
+	files := pipelineResultFiles(result, stored)
+	for _, file := range files {
+		if err := q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{ID: file.ArtifactID, TaskID: strPtr(run.TaskID), Summary: strPtr(run.resultSummary(file, len(files) > 1))}); err != nil {
 			return err
 		}
-		result.Files = append(result.Files, contract.PipelineArtifactRef{ArtifactId: file.ArtifactID, Sha256: sha})
+		result.Files = append(result.Files, contract.PipelineArtifactRef{ArtifactId: file.ArtifactID, Sha256: hash[file.ArtifactID]})
 	}
 	run.CanonicalResult = result
 	return nil
+}
+
+// resultSummary: the line that names a result file: the method, the file when the run has several, the brief. None for a
+// Lab run, whose files are trials, nor for a JSON file.
+func (run *runRecord) resultSummary(file fileRef, several bool) string {
+	if run.ExperimentID != "" || path.Ext(file.Path) == ".json" {
+		return ""
+	}
+	line := "Result of " + firstString(run.SelectedMethod, run.PipelineID)
+	if _, name, _ := strings.Cut(file.Path, "/"); several {
+		line += ", " + name
+	}
+	if brief := oneLine(agentView[struct{ Query string }](run.Example).Query); brief != "" {
+		line += ": " + clipRunes(brief, 120)
+	}
+	return line
 }
 
 // pipelineResultFiles: of the stored files of the run's steps those that are its result: the sources a finalizer

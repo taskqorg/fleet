@@ -66,6 +66,20 @@ func TestPipelineStep(t *testing.T) {
 		}
 	}
 
+	for _, c := range []struct {
+		experiment, file string
+		several          bool
+		want             string
+	}{
+		{"", "gen/image.png", false, "Result of image-quick: a red boat"}, {"", "gen/image.png", true, "Result of image-quick, image.png: a red boat"},
+		{"", "gen/notes.json", true, ""}, {"lab", "gen/image.png", false, ""},
+	} {
+		run := &runRecord{ExperimentID: c.experiment, SelectedMethod: "image-quick", Example: json.RawMessage(`{"query":"a red\nboat"}`)}
+		if got := run.resultSummary(fileRef{Path: c.file}, c.several); got != c.want {
+			t.Errorf("the summary of %s: %q, want %q", c.file, got, c.want)
+		}
+	}
+
 	// After a lost answer Fleet takes over the provider's job only when it is the one it asked for.
 	tool := &contract.GatewayTool{AdoptMatch: ptr("image"), AdoptFields: []string{"prompt"}}
 	asked := pipelineRule{"image": json.RawMessage(`"a.png"`), "prompt": json.RawMessage(`"tree"`)}
