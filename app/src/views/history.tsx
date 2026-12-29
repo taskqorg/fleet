@@ -309,6 +309,8 @@ const GROUPS: readonly (readonly [string, readonly Field[]])[] = [
 ];
 const localField = (f: Field) => f === 'section' || f === 'actor' || f === 'period';
 const fieldLabel = (field: Field) => FIELDS[field];
+const readConditions = (params: URLSearchParams) => [...new Set(params.getAll('condition'))].map(readCondition).filter(c => c !== undefined);
+const removeFrom = (params: URLSearchParams, term: Term) => params.delete(term.key, term.token);
 const optionLabel = (options: readonly (readonly [string, string])[], value: string) => options.find(([id]) => id === value)?.[1];
 
 function typedField(text: string): { field?: Field; prefix: string } {
@@ -362,30 +364,45 @@ export function History() {
   // A period starts when selected. Activity refreshes extend the list from that cutoff without resetting paging.
   const [resetAt, setResetAt] = createSignal(Date.now());
   const since = createMemo(() => Number(hours()) > 0 ? Math.max(resetAt(), Date.now()) - Math.round(Number(hours()) * 3_600_000) : undefined);
-  const conditions = createMemo(() => [...new Set(q().getAll('condition'))].map(readCondition).filter(c => c !== undefined));
-  const filters = createMemo<Req>(() => {
-    const object = OBJECT_KEYS.some(key => key !== 'hostId' && q().get(key));
+  const conditions = createMemo(() => readConditions(q()));
+  const committedText = () => q().getAll('text').join(' ').trim();
+  const filtersFor = (params: URLSearchParams): Req => {
+    const object = OBJECT_KEYS.some(key => key !== 'hostId' && params.get(key));
     const r: Req = { ...(object ? {} : scopeIds()), timezone, since: since() };
-    for (const key of OBJECT_KEYS) { const v = q().get(key); if (v) r[key] = v; }
-    const section = q().get('section');
+    for (const key of OBJECT_KEYS) { const v = params.get(key); if (v) r[key] = v; }
+    const section = params.get('section');
     if (section === 'work' || section === 'lab' || section === 'system') r.section = section;
-    Object.assign(r, kindsAsked(kind(), q().get('problems') === '0'));
-    if (q().get('actor')) r.actor = q().get('actor')!;
-    if (failed()) r.outcome = 'failed';
-    if (conditions().length) r.conditions = conditions().map(({ field, value, exclude }) => ({ field, value, exclude }));
+    const kind = HISTORY_KINDS.find(k => k.id === params.get('kind'))?.id ?? 'all';
+    Object.assign(r, kindsAsked(kind, params.get('problems') === '0'));
+    if (params.get('actor')) r.actor = params.get('actor')!;
+    if (params.get('outcome') === 'failed') r.outcome = 'failed';
+    const conditions = readConditions(params);
+    if (conditions.length) r.conditions = conditions.map(({ field, value, exclude }) => ({ field, value, exclude }));
     return r;
-  });
+  };
   const filter = createMemo<Req>(() => ({
-    ...filters(), query: [...q().getAll('text'), selectedField() ? '' : typed().prefix].filter(Boolean).join(' ').trim() || undefined,
+    ...filtersFor(q()), query: [committedText(), selectedField() ? '' : typed().prefix].filter(Boolean).join(' ').trim() || undefined,
   }));
   const request = createMemo<Req>(() => ({ ...filter(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) }));
-  const summary = useOp('history_summary', () => ({ filter: filter() }), { cancelUnused: true });
+  const summary = useOp('history_summary', () => ({ filter: filter() }), { every: 60_000, cancelUnused: true });
   const prefix = createMemo(() => typed().prefix.trim() || undefined);
   const suggestions = useOp('history_suggestions', () => {
     const chosen = selectedField();
     if (!open() || chosen && localField(chosen)) return null;
-    return { filter: filters(), field: chosen as Condition['field'] | undefined, prefix: prefix() };
-  }, { cancelUnused: true });
+    const params = new URLSearchParams(q());
+    const old = editing();
+    if (old) {
+      removeFrom(params, old);
+      // Includes in the same field are alternatives. Keep sibling values on
+      // the list, but leave them out while looking for a replacement.
+      for (const token of params.getAll('condition')) {
+        const condition = readCondition(token);
+        if (condition?.field === chosen && !condition?.exclude) params.delete('condition', token);
+      }
+      if (chosen === 'kind') params.delete('kind');
+    }
+    return { filter: { ...filtersFor(params), query: committedText() || undefined }, field: chosen as Condition['field'] | undefined, prefix: prefix() };
+  }, { every: 60_000, cancelUnused: true });
   const projects = useOp('project_list', {});
   const hosts = useOp('hosts_list', () => q().get('hostId') ? {} : null, { quiet: 30_000 });
   const people = useOp('people_list', () => selectedField() === 'actor' || q().get('actor') ? {} : null);
@@ -427,7 +444,6 @@ export function History() {
     }
     return out;
   });
-  const removeFrom = (n: URLSearchParams, t: Term) => n.delete(t.key, t.token);
   const remove = (term: Term) => {
     changeAddress(n => removeFrom(n, term));
     setEditing(undefined);
@@ -586,16 +602,16 @@ export function History() {
         return t ? { label: t.exclude ? 'Include' : 'Exclude', polarity: termPolarity(t), remove: () => remove(t) } : undefined;
       };
       return <header class="history-head">
-        <HistorySearch text={text()} onInput={value => { setText(value); setSessionsOpen(false); setEditing(undefined); showSuggestions(); }}
+        <HistorySearch text={text()} onInput={value => { setText(value); setSessionsOpen(false); showSuggestions(); }}
           open={open()} onOpen={showSuggestions} onClose={close} editing={editingActions()}
-          field={selectedField() && fieldLabel(selectedField()!)} onFields={() => chooseField()}
+          field={selectedField() && fieldLabel(selectedField()!)} onFields={() => { setEditing(undefined); chooseField(); }}
           reset={q().size > 0 || !!text()} onReset={() => clear()}
           onEnter={commitText} onBackspace={() => {
             const last = terms().at(-1);
             if (last) remove(last); else if (failed()) set('outcome', null);
           }}
           groups={choices()} error={suggestions.error} retry={suggestions.reload}
-          conditions={terms().map(t => ({ label: t.exclude ? `Not ${t.label}` : t.label,
+          conditions={terms().map(t => ({ label: t.exclude ? `− ${t.label}` : t.label,
             edit: t.editField ? () => editTerm(t) : undefined, remove: () => remove(t) }))} />
         <div class="history-results">
           <span role="status">{counting()}</span>

@@ -89,6 +89,16 @@ export function HistorySearch(p: {
     onFocusOut={e => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) close(); }}
     onKeyDown={e => { if (!e.defaultPrevented && e.key === 'Escape' && p.open) { focusInput(); close(); } }}>
     <div class="history-search-line" role="search" aria-label="History">
+      <Show when={p.conditions.length}>
+        <div class="history-conditions" role="group" aria-label="History conditions">
+          <For each={p.conditions}>{term => <span class="history-term">
+            <Show when={term.edit} fallback={<span>{term.label}</span>}>{edit =>
+              <Button label={term.label} kind="quiet" onClick={() => run(edit())} />
+            }</Show>
+            <Button label={`Remove ${term.label}`} icon="x" iconOnly kind="quiet" onClick={() => run(term.remove)} />
+          </span>}</For>
+        </div>
+      </Show>
       <SearchBox always label="Search history…" value={p.text}
         suggestions={{ id: popupId, open: popup(), activeId: popup() && activeIndex() >= 0 ? rowId(activeIndex()) : undefined }}
         onSearchFocus={() => { if (!suppressOpen) p.onOpen(); }} onSearchKey={onKey}
@@ -137,15 +147,6 @@ export function HistorySearch(p: {
         </div>
       </Show>
     </div>
-    <Show when={p.conditions.length}>
-      <div class="history-conditions" role="group" aria-label="History conditions">
-        <For each={p.conditions}>{term => <span class="history-term">
-          <Show when={term.edit} fallback={<span>{term.label}</span>}>{edit =>
-            <Button label={term.label} kind="quiet" onClick={() => run(edit())} />
-          }</Show>
-          <Button label={`Remove ${term.label}`} icon="x" iconOnly kind="quiet" onClick={() => run(term.remove)} />
-        </span>}</For>
-      </div>
-    </Show>
+
   </div>;
 }
