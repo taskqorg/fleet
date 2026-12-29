@@ -8391,9 +8391,14 @@ func TestSQLRules(t *testing.T) {
 					VALUES($1,'agent_run','succeeded',$2,$3,$4,$5,$6,$7,$8::text::jsonb)`, id, task, sid, project, testOwnerEmail, at(from), at(to), string(jsonBytes(data)))
 			}
 			key := deliveryCheckKey(task, check, pr)
+			published, last := doc{"report": doc{"outcome": "succeeded"}}, doc{}
+			if strings.HasPrefix(name, "reported") { // T-PAH-14: the turn that merged reports, the publisher holds the file
+				published, last = last, published
+				lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request and verification report' WHERE id=$1", task)
+			}
 			run(first, 0, 1, doc{})
-			run(publisher, 2, 10, doc{"report": doc{"outcome": "succeeded"}})
-			run(tail, 11, 12, doc{})
+			run(publisher, 2, 10, published)
+			run(tail, 11, 12, last)
 			if check != "" {
 				run(verifier, 30, 35, doc{"report": doc{"outcome": "succeeded", "liveCheck": key}})
 				lifecycleSQL(t, e, "INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline) VALUES($1,$2,$3,$4,$5)", key, task, project, verifier, at(40))
@@ -8412,6 +8417,12 @@ func TestSQLRules(t *testing.T) {
 				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
 			if name == "closed with a gap" {
 				return task, publisher, file
+			}
+			if name == "reported with its own file" { // T-FLT-893: the publisher holds none, an earlier run does
+				lifecycleSQL(t, e, "UPDATE artifact SET execution_id=$2 WHERE id=$1", file, first)
+				publisher, file = tail, newID()
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,state)
+					VALUES($1,$2,'prod','h',1,'text/plain','own.txt',$3,$4,true,'stored')`, file, project, tail, task)
 			}
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				ok, err := reconcileTaskDelivery(q, task, pr)
@@ -8466,6 +8477,9 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{name: "ends at the merge", stage: merged, want: 200},
 			{name: "installed", stage: installed, want: 200},
+			{name: "reported after the review", stage: merged, want: 200},
+			{name: "reported after the review", stage: installed, want: 200},
+			{name: "reported with its own file", stage: merged, want: 200},
 			{name: "merged, with a site check", stage: merged, check: "Open the page", want: 200},
 			{name: "installed, with a site check", stage: installed, check: "Open the page", want: 200},
 			{name: "without the file", stage: merged, ids: func(string) []string { return []string{} }, want: 409},
