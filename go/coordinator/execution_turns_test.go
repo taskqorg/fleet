@@ -3532,6 +3532,31 @@ func TestSQLRules(t *testing.T) {
 		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
 			t.Errorf("hand up after the repair: %v", err)
 		}
+		// The watch of a route Problem ends once: at another cause, or at a failed test while nothing open is linked.
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data) VALUES ('route-watch','problem:route:invented','route-health','Invented','{"routeCause":"host-checkout"}')`)
+		for _, c := range []struct {
+			name, work, cause string
+			tested            time.Duration
+			ends              int64
+		}{
+			{"no test since the watch began", "", "host-checkout", -time.Hour, 0},
+			{"the awaited test failed", "", "host-checkout", time.Hour, 1},
+			{"the same failure while the repair is open", repair, "host-checkout", time.Hour, 0},
+			{"another cause while the repair is open", repair, "host-remote", -time.Hour, 1},
+		} {
+			lifecycleSQL(t, e, "UPDATE problem SET phase='watching',phase_at=now(),wake_reason=NULL,work=$1 WHERE id='route-watch'", c.work)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				for _, want := range []int64{c.ends, 0} {
+					if n, err := q.db().RouteWatchEnd(q.ctx(), db.RouteWatchEndParams{Cause: "problem:route:invented", Causes: []string{c.cause}, TestedAt: tstz(time.Now().Add(c.tested))}); err != nil || n != want {
+						t.Errorf("%s: %d watches ended, want %d: %v", c.name, n, want, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id='route-watch' AND $1<>''", repair)
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", handed.run)
 		woken := func(name string, want bool) {
 			t.Helper()

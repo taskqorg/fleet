@@ -418,11 +418,17 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		names[a.ID] = deref(a.Name)
 	}
 	var current []Problem
+	wake := false
 	for _, cause := range slices.Sorted(maps.Keys(grouped)) {
 		list := grouped[cause]
 		first := list[0]
-		var routes []string
+		var routes, causes []string
+		var tested *time.Time
 		for _, r := range list {
+			causes = append(causes, r.LastCause)
+			if r.TestedAt != nil && (tested == nil || r.TestedAt.After(*tested)) {
+				tested = r.TestedAt
+			}
 			routes = append(routes, fmt.Sprintf("%s · %s · project %s", r.AgentKind, firstString(names[r.AccountID], r.AccountID, "no account"), r.ProjectID))
 		}
 		stamp := func(t *time.Time) string {
@@ -438,6 +444,11 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 				why = fmt.Sprintf("It failed soon after a passing test (%s); the last test at %s failed too.", first.LastCause, stamp(first.TestedAt))
 			}
 		}
+		ended, err := q.db().RouteWatchEnd(q.ctx(), db.RouteWatchEndParams{Cause: cause, Causes: causes, TestedAt: tsOf(tested)})
+		if err != nil {
+			return err
+		}
+		wake = wake || ended > 0
 		data := struct {
 			HostID string   `json:"hostId"`
 			Routes []string `json:"routes"`
@@ -457,10 +468,9 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 		func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, false, nil }); err != nil {
 		return err
 	}
-	opened := false
 	for _, p := range current {
 		isNew := !slices.ContainsFunc(open, func(o db.ProblemsOpenOfSourceRow) bool { return o.Cause == p.Cause })
-		opened = opened || isNew
+		wake = wake || isNew
 		row, err := q.db().ProblemOpenByCause(q.ctx(), p.Cause)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
@@ -490,7 +500,7 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 			}
 		}
 	}
-	if opened && q.app != nil {
+	if wake && q.app != nil {
 		afterCommit(q, q.app.wakeBots) // at once, also when no work waits
 	}
 	return nil

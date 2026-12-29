@@ -334,3 +334,25 @@ func (q *Queries) RouteTestResult(ctx context.Context, executionID string) (Rout
 	err := row.Scan(&i.State, &i.CreatedMs, &i.Data)
 	return i, err
 }
+
+const routeWatchEnd = `-- name: RouteWatchEnd :execrows
+UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
+WHERE cause = $1::text AND state = 'open' AND phase = 'watching'
+ AND (NOT data->>'routeCause' = ANY($2::text[]) OR phase_at < $3::timestamptz AND problem_waits_for(problem) IS NULL)
+`
+
+type RouteWatchEndParams struct {
+	Cause    string
+	Causes   []string
+	TestedAt pgtype.Timestamptz
+}
+
+// A watch on a route Problem ends before its term when the route fails for another reason, or when a test after the start of
+// the watch failed and nothing open is linked. A new watch then needs an open fix task, so the same failure wakes nobody again.
+func (q *Queries) RouteWatchEnd(ctx context.Context, arg RouteWatchEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, routeWatchEnd, arg.Cause, arg.Causes, arg.TestedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
