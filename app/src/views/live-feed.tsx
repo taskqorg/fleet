@@ -5,7 +5,7 @@ import {
   AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { historyPath, historyText } from './history.tsx';
+import { failedReason, historyPath, historyText } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -38,19 +38,9 @@ function isReadOnlyTool(tool: string): boolean {
   return READ_SUFFIXES.has(tokens[tokens.length - 1]);
 }
 
-/** A failure's stored code in a few words. A code outside these tables adds nothing to "Failed". */
-const FAILED_WORDS: Record<string, string> = {
-  nothing_delivered: 'nothing delivered', 'query-refused': 'query refused', 'bad-query': 'query refused',
-};
-const SQL_WORDS: Record<string, string> = {
-  '42703': 'unknown column', '42P01': 'unknown table', '42883': 'unknown function', '42501': 'no permission',
-  '42601': 'syntax error', '22P02': 'invalid value',
-};
 function failedText(e: Entry): string {
-  const words = FAILED_WORDS[String(e.detail?.errorCode ?? e.detail?.problem)];
-  if (!words) return e.verb && e.verb !== 'failed' ? `Failed · ${e.verb}` : 'Failed';
-  const sql = SQL_WORDS[String(e.detail?.sqlState)];
-  return `Failed · ${words}${sql ? `: ${sql}` : ''}`;
+  const reason = failedReason(e) || (e.verb !== 'failed' ? e.verb : '');
+  return reason ? `Failed · ${reason}` : 'Failed';
 }
 
 /** An outside agent's call is titled by its tool alone: the signature on the row says who made it. */
