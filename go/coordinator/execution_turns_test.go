@@ -7052,7 +7052,7 @@ func TestSQLRules(t *testing.T) {
 							if err := exec(q, r.change, r.id, r.value); err != nil {
 								return err
 							}
-							got, err := guardedAcceptanceResult(q, task, false, false, true)
+							got, err := eligibleTaskResult(q, task, false, false, true, &pr)
 							var refused *HTTPError
 							if got.id != r.want || r.want != "" && err != nil || r.want == "" && (!errors.As(err, &refused) || refused.Code != 409) {
 								return fmt.Errorf("the result is %q, want %q (%w)", got.id, r.want, err)
