@@ -386,13 +386,21 @@ const historyLabEntry: HistoryEntry = {
 };
 const historyRead = (request: Ops['history_view']['request'], entries: HistoryEntry[]) =>
   response('history_view', request, { entries, nextCursor: null, scopeTitle: null }, true);
+const historyCount = (filter: Ops['history_summary']['request']['filter'], events: number, errors: number) =>
+  response('history_summary', { filter }, { events, errors, intervals: [] });
+const historyBase = { timezone: 'UTC', since: clock - 300_000 };
+const historyDefault = { ...historyBase, eventTime: true };
+const historyLabFilter = { timezone: 'UTC', section: 'lab' as const };
+const historyRuns = { ...historyBase, kinds: ['run' as const] };
+const historyFailedRuns = { ...historyRuns, outcome: 'failed' as const };
 // Seed the shell's saved route so switching tabs does not introduce a preference write.
 const historySettings = { ...settings, lastViews: { history: historyHome } };
 const historyDefaultReads = [
   ...shared.filter(row => row.op !== 'boot' && row.op !== 'person_settings_get'),
   response('boot', {}, { person: 'known', me, settings: historySettings, cursor: 0 }, true),
   response('person_settings_get', {}, historySettings),
-  historyRead({}, [historyLabEntry, historyEntry]),
+  historyRead(historyDefault, [historyLabEntry, historyEntry]),
+  historyCount(historyBase, 2, 1),
 ];
 
 export const historyFixture = {
@@ -402,8 +410,16 @@ export const historyFixture = {
     } },
     { scopeKey: 'pages/history/app-shell:failed-runs', scenario: {
       start: historyLab, target: historyFailed, flow: 'history-filters', landmark: historyLandmark,
-      responses: [...historyDefaultReads, historyRead({ section: 'lab' }, [historyLabEntry]),
-        historyRead({ kinds: ['run'] }, [historyEntry]), historyRead({ kinds: ['run'], outcome: 'failed' }, [historyEntry])],
+      responses: [...historyDefaultReads, historyRead({ ...historyLabFilter, eventTime: true }, [historyLabEntry]),
+        historyCount(historyLabFilter, 1, 1),
+        response('history_suggestions', { filter: historyBase }, { period: { since: historyBase.since }, suggestions: [
+          { field: 'kind', value: 'run', label: 'Runs', count: 1 },
+        ] }),
+        response('history_suggestions', { filter: historyRuns }, { period: { since: historyBase.since }, suggestions: [
+          { field: 'kind', value: 'run', label: 'Runs', count: 1 },
+        ] }),
+        historyRead({ ...historyRuns, eventTime: true }, [historyEntry]), historyCount(historyRuns, 1, 1),
+        historyRead({ ...historyFailedRuns, eventTime: true }, [historyEntry]), historyCount(historyFailedRuns, 1, 1)],
     } },
   ],
 };

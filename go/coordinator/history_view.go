@@ -185,6 +185,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		})
 	} else {
 		sql, args := sqlHistoryPage(r, before, raw, access.owner, access.roster, releases, access.groups, access.actors)
+		if valueOr(r.EventTime) {
+			sql, args = sqlHistorySearchPage(r, before, raw, access, releases)
+		}
 		all, err = readHistoryRows(q, access, releases, sql, args)
 		if err == nil {
 			err = prepareHistoryRows(q, all, access.limited, fold && valueOr(r.FoldCalls))

@@ -36,6 +36,8 @@ export function createPages<R, C>(o: {
    * read: the numbers of the newest and the oldest entry of a row.
    */
   range?: (row: R) => readonly [newest: number, oldest: number];
+  /** Rows beyond the first page when its cursor uses an order other than its numeric value. */
+  tail?: (first: Page<R, C>, kept: R[]) => R[] | null;
 }): Pages<R> {
   // Rows kept since older pages started loading: earlier first pages, then every older page, in order.
   const [kept, setKept] = createSignal<R[]>([], { ownedWrite: true });
@@ -43,6 +45,7 @@ export function createPages<R, C>(o: {
   const [loading, setLoading] = createSignal(false, { ownedWrite: true });
   const [error, setError] = createSignal<string | null>(null, { ownedWrite: true });
   const loadedCursors = new Set<C>();
+  const preserve = !!(o.range || o.tail);
   // The rows held with `range`, readable before the signal's change is flushed.
   let held: R[] = [];
   const hold = (rows: R[]) => { held = rows; setKept(rows); };
@@ -68,10 +71,14 @@ export function createPages<R, C>(o: {
   });
   // The first page over the rows held; null: entries between them were never read.
   const merged = (f: Page<R, C>, k: R[]): R[] | null => {
-    if (!o.range) return dedupe([...f.rows, ...k]);
+    if (!preserve) return dedupe([...f.rows, ...k]);
     if (f.next === null) return f.rows;
+    if (o.tail) {
+      const tail = o.tail(f, k);
+      return tail === null ? null : dedupe([...f.rows, ...tail]);
+    }
     const from = Number(f.next); // the page read every entry from this number on, so what it covers it also shows
-    return o.range(k[0])[0] < from ? null : dedupe([...f.rows, ...k.filter(row => o.range!(row)[1] < from)]);
+    return o.range!(k[0])[0] < from ? null : dedupe([...f.rows, ...k.filter(row => o.range!(row)[1] < from)]);
   };
   // A reread first page wins by key; a row it no longer holds stays from the pages read before (it may only have moved
   // down when new rows arrived), so nothing the person saw jumps away while they scroll.
@@ -82,7 +89,7 @@ export function createPages<R, C>(o: {
     return k.length ? merged(f, k) ?? f.rows : f.rows;
   });
   createEffect(o.first, f => {
-    if (!o.range || !f || !held.length) return;
+    if (!preserve || !f || !held.length) return;
     const rows = merged(f, held);
     if (rows) hold(rows); else restart();
   });
@@ -94,14 +101,14 @@ export function createPages<R, C>(o: {
     if (c === null) return;
     const ctl = new AbortController();
     flight = ctl;
-    if (o.range && !held.length) { hold(untrack(rows)); setNext(() => c); } // the first page may move on while the older one is read
+    if (preserve && !held.length) { hold(untrack(rows)); setNext(() => c); } // the first page may move on while the older one is read
     setLoading(true);
     o.fetch(c, ctl.signal).then(
       page => {
         if (flight !== ctl) return;
         flight = null;
         const seen = new Set<string>();
-        const previous = dedupe(o.range ? held : [...untrack(rows), ...untrack(kept)], seen);
+        const previous = dedupe(preserve ? held : [...untrack(rows), ...untrack(kept)], seen);
         const added = dedupe(page.rows, seen);
         loadedCursors.add(c);
         const stalled = added.length === 0 || (page.next !== null && loadedCursors.has(page.next));

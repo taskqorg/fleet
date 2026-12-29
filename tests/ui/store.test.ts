@@ -67,6 +67,25 @@ test('feed IDs delivered while a snapshot is in flight are reconciled once after
     } finally { focus(); projects(); }
   }
 
+  // A History filter change cancels an obsolete count once its last reader leaves.
+  {
+    const result = deferred();
+    const key = opKey('history_summary', { filter: { query: 'obsolete' } });
+    let signal: AbortSignal | undefined;
+    const primary = holdDoc(key, s => { signal = s; return result.p; }, { cancelUnused: true });
+    const shared = holdDoc(key, s => { signal = s; return result.p; }, { cancelUnused: true });
+    await turn();
+    primary();
+    await turn();
+    assert.equal(signal?.aborted, false, 'the shared read is still needed');
+    shared();
+    await turn();
+    assert.equal(signal?.aborted, true, 'the last reader cancels the request');
+    result.ok({ events: 21 });
+    await turn();
+    assert.equal(docData(key), undefined, 'a superseded reply never repopulates the old count');
+  }
+
   // Live loses its warmed reply and outstanding requests at a Focus change, even when the old key returns.
   {
     const a = opKey('analytics_live_indices', {triad: true, projectIds: ['a'], excludeProjectIds: ['c']});

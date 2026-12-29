@@ -5,11 +5,6 @@ import { pixelFlags } from './chromium-flags.mjs';
 import { openSite, visualReady } from './site.mjs';
 import { imageJourney, isImageFlow, registerImageOpenSelector } from './image-journey.mjs';
 
-const historySteps = [
-  ['Runs', '/history?kind=run', true],
-  ['Failed', '/history?kind=run&outcome=failed', true],
-];
-
 const options = {
   executablePath: '/opt/fleet-design-runtime/chromium/chrome-headless-shell-linux64/chrome-headless-shell',
   chromiumSandbox: true,
@@ -61,16 +56,20 @@ async function capture(browser, { files, main, scenario, clock }, frame, designe
       } else if (scenario.flow === 'history-filters') {
         await at(scenario.start);
         const history = page.locator('[data-ui=history]');
-        const quiet = scenario.responses.some(({ op, request }) => op === 'history_view' && request.excludeSection === 'system');
-        const reset = quiet ? ['Work + Lab', '/history', true] : ['Widen: remove Lab', '/history'];
-        for (const [label, target, pressed] of [reset, ...historySteps]) {
-          step = label;
-          await history.locator('[data-ui=history-list]').waitFor({ state: 'visible' });
-          await history.getByRole('button', { name: label, exact: true }).click();
-          await at(target);
-          await history.getByRole('button', { name: label, exact: true, pressed })
-            .waitFor({ state: pressed ? 'visible' : 'hidden' });
-        }
+        await history.locator('[data-ui=history-list]').waitFor({ state: 'visible' });
+        step = 'Remove Section · Lab';
+        await history.getByRole('button', { name: step, exact: true }).click();
+        await at('/history');
+        step = 'Search history';
+        await history.getByRole('combobox', { name: 'Search history…' }).click();
+        await history.getByRole('grid', { name: 'History suggestions' }).getByRole('button', { name: 'Runs', exact: true }).click();
+        await at('/history?kind=run');
+        await history.getByRole('combobox', { name: 'Search history…' }).press('Escape');
+        step = 'Show failed events';
+        const failed = history.getByRole('button', { name: '1 failed event', exact: true });
+        await failed.click();
+        await at('/history?kind=run&outcome=failed');
+        await history.getByRole('button', { name: '1 failed event', exact: true, pressed: true }).waitFor({ state: 'visible' });
       } else if (scenario.flow === 'bot' || scenario.flow === 'back') {
         await at(scenario.start);
         await page.getByRole('button', { name: 'Talk to it', exact: true }).click();
