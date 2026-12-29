@@ -42,11 +42,11 @@ WITH bounds AS (
  FROM execution e LEFT JOIN observed_execution_ids o ON o.execution_id = e.id
  CROSS JOIN edges w
  WHERE e.tombstoned_at IS NULL AND e.system_actor IS NULL
-   -- The metric's own interval test below cannot use an index. Every metric needs a run that started, ended or was
-   -- observed since the earliest edge, or is still open, so read only those.
+   -- The metric's own interval test below cannot use an index. Every metric but tokens_observed needs a run that
+   -- started or ended since the earliest edge, or is still open, so read only those.
    AND (e.started_at >= least(sqlc.arg(win_from)::timestamptz, date_bin('1 hour', sqlc.arg(as_of)::timestamptz, 'epoch'::timestamptz), sqlc.arg(as_of)::timestamptz - interval '15 minutes')
      OR e.ended_at >= least(sqlc.arg(win_from)::timestamptz, date_bin('1 hour', sqlc.arg(as_of)::timestamptz, 'epoch'::timestamptz), sqlc.arg(as_of)::timestamptz - interval '15 minutes')
-     OR e.ended_at IS NULL OR e.id = ANY (ARRAY(SELECT execution_id FROM observed_execution_ids)))
+     OR e.ended_at IS NULL OR sqlc.arg(metric)::text = 'tokens_observed')
    AND NOT coalesce(e.project_id, '-') = ANY(sqlc.arg(ignored)::text[])
    AND (sqlc.narg(agent_projects)::text[] IS NULL OR coalesce(e.project_id, '-') = ANY(sqlc.narg(agent_projects)::text[]))
    AND CASE sqlc.arg(metric)::text

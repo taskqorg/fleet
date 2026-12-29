@@ -54,11 +54,11 @@ WITH bounds AS (
  FROM execution e LEFT JOIN observed_execution_ids o ON o.execution_id = e.id
  CROSS JOIN edges w
  WHERE e.tombstoned_at IS NULL AND e.system_actor IS NULL
-   -- The metric's own interval test below cannot use an index. Every metric needs a run that started, ended or was
-   -- observed since the earliest edge, or is still open, so read only those.
+   -- The metric's own interval test below cannot use an index. Every metric but tokens_observed needs a run that
+   -- started or ended since the earliest edge, or is still open, so read only those.
    AND (e.started_at >= least($5::timestamptz, date_bin('1 hour', $7::timestamptz, 'epoch'::timestamptz), $7::timestamptz - interval '15 minutes')
      OR e.ended_at >= least($5::timestamptz, date_bin('1 hour', $7::timestamptz, 'epoch'::timestamptz), $7::timestamptz - interval '15 minutes')
-     OR e.ended_at IS NULL OR e.id = ANY (ARRAY(SELECT execution_id FROM observed_execution_ids)))
+     OR e.ended_at IS NULL OR $8::text = 'tokens_observed')
    AND NOT coalesce(e.project_id, '-') = ANY($10::text[])
    AND ($11::text[] IS NULL OR coalesce(e.project_id, '-') = ANY($11::text[]))
    AND CASE $8::text
