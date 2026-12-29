@@ -231,7 +231,7 @@ Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root caus
   * **The one who looks** gets the task's [run-budget signal](../contracts/task-lifecycle.md#run-budget) at the second Fail: the same Problem as at the run mark, never a second one beside it. It names the reports and the findings that a reviewer marked `not fixed`. It stops nothing.
   * **Marks.** In later rounds the reviewer marks each earlier blocking finding `closed`, `not fixed` or `new case` ([code-review skill](../../config/skills/code-review/SKILL.md#findings-and-verdict)). Fleet keeps the marks with the verdict (`review_result_work.earlier_findings`), so "the fix did not work" is a recorded fact.
 * **Task text.** If the brief caused repeated failures, the coordinator or HAL0 can amend it through `task_update`.
-* **Watching.** HAL0 reads `analytics_work_report` daily. Divergence is a signal there for the orchestrator and the PM bot, not a CI gate.
+* **Watching.** From 30 December 2026 a daily trigger wakes HAL0 to read `analytics_work_report` once. HAL0 acts on a finding or stays silent; it writes no report. Divergence is a signal there for the orchestrator and the PM bot, not a CI gate.
 * `analytics_work_report` shows tasks opened and closed per window and [review rounds per task and per linked pull request](fleet-analytics.md#agent-work-report).
 
 ### Remote Fleet publishing
