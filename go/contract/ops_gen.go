@@ -620,6 +620,7 @@ func (v *MethodChoice) Validate() error {
 // MethodEvidence: A method's figures in the comparison of its capability (catalogue with capability). Every figure is over the same trials: succeeded, scored by the comparison's evaluator, on the tasks all compared methods have a score for under one evaluator version. A null figure is unknown, never zero.
 type MethodEvidence struct {
 	Cost              *SpendMoney `json:"cost,omitempty"`
+	CostAtLeast       *bool       `json:"costAtLeast,omitempty"`
 	CostEstimated     bool        `json:"costEstimated"`
 	ExpectedTrials    int64       `json:"expectedTrials"`
 	ExperimentCode    *string     `json:"experimentCode,omitempty"`

@@ -266,7 +266,7 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 	var total *contract.SpendMoney
 	known := true
 	priced := 0
-	basis := "measured"
+	basis := string(contract.ResourceBasisSubscription) // until a trial has a billed amount
 	for _, t := range trials {
 		if !ids[t.ID] {
 			continue
@@ -281,13 +281,13 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 			}
 			total = addSpend(total, spendMoneyOf(string(c.Basis), *c.Value))
 			priced++
-			if c.Basis == "estimated" {
-				basis = "estimated"
+			if c.Basis != contract.ResourceBasisSubscription && basis != string(contract.ResourceBasisEstimated) {
+				basis = string(c.Basis)
 			}
 		}
 	}
 	if known && priced > 0 {
-		out.Cost, out.CostBasis = total, basis
+		out.Cost, out.CostBasis = divideSpend(total, int64(len(ids))), basis
 	}
 	return out, nil
 }
