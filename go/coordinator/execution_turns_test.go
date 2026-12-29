@@ -2525,7 +2525,7 @@ func TestSQLRules(t *testing.T) {
 				// How the key is paid outlives the next write of its grant.
 				for _, want := range []contract.Billing{contract.BillingPerUse, contract.BillingUnknown} {
 					c, err := apiConnectionMaybe(q, "connection:"+name)
-					if err != nil || c == nil || deref(c.Billing) != want {
+					if err != nil || c == nil || valueOr(c.Billing) != want {
 						t.Fatalf("the payment mark of %s: %+v (%v), want %s", name, c, err, want)
 					}
 					c.billingMark = billingFrom(contract.BillingUnknown)
