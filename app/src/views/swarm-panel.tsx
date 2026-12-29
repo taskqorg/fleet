@@ -4,6 +4,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, untra
 import { useLocation } from '../router.ts';
 import { readValue, type MaybeAccessor } from '../signal.ts';
 import {
+  glossary,
   AgeChip, ArtifactView, Button, Choice, CostFigures, DataTable, DetailSection, Disclosure, Empty,
   EntityCode, EntityPicker, ErrorBanner, HarnessCounts, HarnessMark, Icon, KvRow, InfiniteList, createWindow, Markdown,
   Num, OutcomeBlock, SearchField, Skeleton, SortColHead, StateBadge, StatStrip, TabBar, Totals,
@@ -359,8 +360,8 @@ function SwarmOverviewTab(props: {
 
       <Show when={hasHarnesses() && activeWorkers() === 0}>
         <div class="res-bar">
-          <span class="muted">Harnesses</span>
-          <HarnessCounts counts={validHarnessCounts()} label="Workers by harness" />
+          <span class="muted">{glossary.agentApp.plural}</span>
+          <HarnessCounts counts={validHarnessCounts()} label={`Workers by ${glossary.agentApp.label.toLowerCase()}`} />
         </div>
       </Show>
 

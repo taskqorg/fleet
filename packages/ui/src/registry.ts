@@ -4,6 +4,8 @@
 import icons from '../icons.json';
 import vocabulary from '../../../contracts/vocabulary.json' with { type: 'json' };
 
+export const glossary = vocabulary.glossary;
+
 export type IconName = keyof typeof icons;
 export const iconSvg = (name: IconName): string => (icons as Record<string, string>)[name] ?? '';
 
@@ -19,7 +21,7 @@ import { states, type Tone, type Family, type StateOf, type StateDef } from './s
 export const workspaces = [
   { id: 'live', label: 'Live', icon: 'activity', section: 'live', root: 'live', nav: true },
   { id: 'history', label: 'History', icon: 'history', section: 'history', root: 'history', nav: true },
-  { id: 'conversations', label: 'Conversations', icon: 'messages-square', section: 'conversations', root: 'conversations', nav: true },
+  { id: 'conversations', label: glossary.conversation.plural, icon: 'messages-square', section: 'conversations', root: 'conversations', nav: true },
   { id: 'questions', label: 'Questions', icon: 'circle-question-mark', section: 'questions', nav: true },
   { id: 'projects', label: 'Projects', icon: 'folder-open', section: 'projects', root: 'projects', nav: true },
   { id: 'lab', label: 'Lab', icon: 'chart-no-axes-column', section: 'lab', root: 'lab', nav: true },

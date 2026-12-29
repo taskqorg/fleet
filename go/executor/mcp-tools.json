@@ -544,7 +544,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Roster emails whose outside agents may use a database grant. A write grant serves only the people it names."
+          "description": "Roster emails whose external agents may use a database grant. A write grant serves only the people it names."
         },
         "later": {
           "type": "boolean",

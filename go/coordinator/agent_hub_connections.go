@@ -141,7 +141,7 @@ func hubRoutes(q *Request, p *Person, projects []agentHubProject) ([]hubRoute, e
 	role := firstString(strings.Join(p.Roles, ", "), "project member")
 	out := []hubRoute{}
 	for _, project := range projects {
-		out = append(out, hubRoute{ProjectID: project.ID, Route: "hub", Reason: "Fleet Hub is the primary entry: the project is open to outside agents and your role (" +
+		out = append(out, hubRoute{ProjectID: project.ID, Route: "hub", Reason: "Fleet Hub is the primary entry: the project is open to " + strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Plural) + " and your role (" +
 			role + ") reaches it. Use the Hub for every tool it lists for this project."})
 		var write []string
 		for _, g := range project.Youtrack {
@@ -217,7 +217,7 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 	}
 	return []mcpserve.Tool{{
 		Name:        hubConnectionTools,
-		Description: "Read the API connections and file access a project offers to outside agents: each connection's rules, tools and their arguments, and until when it is valid. Read a tool here before its first connection_call.",
+		Description: "Read the API connections and file access a project offers to external agents: each connection's rules, tools and their arguments, and until when it is valid. Read a tool here before its first connection_call.",
 		InputSchema: jsonBytes(hubToolSchema{Type: "object", Required: []string{"projectId"}, Properties: map[string]hubSchemaProp{
 			"projectId":  hubProjectProp(ids),
 			"connection": {Type: "string", Description: "Optional connection name; without it all of the project's"},
@@ -271,7 +271,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		conn = &proj.Connections[i]
 	} else if args.Connection != "" || tool == hubConnectionCall {
 		return hubToolOutcome{projectID: &pid, status: 403, errorCode: new("connection-not-offered")}, fail(403, "Connection "+youtrackAuditText(args.Connection)+
-			" is not offered to your outside agent on project "+pid+" (offered: "+firstString(strings.Join(names, ", "), "none")+
+			" is not offered to your "+strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Label)+" on project "+pid+" (offered: "+firstString(strings.Join(names, ", "), "none")+
 			"). Either the project's setting outsideConnections does not name it, the connection's access does not cover you, its grant expired, or its files grant names only some of the project's people (a stored file would be readable by all of them). Next step: read my_access, then ask the Fleet owner.")
 	}
 	if tool == hubConnectionTools {

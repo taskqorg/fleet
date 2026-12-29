@@ -1,6 +1,7 @@
 // External agents on System › Access (docs/contracts/external-agents.md#63-system--access-visibility): one row per
 // connection with its worst tool first; the row opens every tool, its recovery and its earlier checks. A tool's chat
 // button shows that chat's evidence in place and Back returns to the row it came from.
+import { glossary } from '../registry.ts';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { Button, DetailSection, Empty, ErrorBanner } from '../controls/primitives.tsx';
 import { DataTable, TableRow } from '../controls/tables.tsx';
@@ -132,13 +133,13 @@ export function ExternalAgents(props: { agents?: ExternalAgent[]; error?: string
   </ul>;
 
   return <div class="external-access" ref={el => { section = el; }}>
-    <DetailSection title="External agents">
+    <DetailSection title={glossary.externalAgent.plural}>
       <Show when={!props.agents && !props.error}><p role="status">Reading connection and tool evidence…</p></Show>
       <Show when={props.error}>{error => <ErrorBanner text={`Could not read external-agent evidence. Current state is unknown. ${error()}`} onRetry={props.onRetry} />}</Show>
-      <Show when={!props.error && props.agents?.length === 0}><Empty text="No external agents are connected." /></Show>
+      <Show when={!props.error && props.agents?.length === 0}><Empty text={`No ${glossary.externalAgent.plural.toLowerCase()} are connected.`} /></Show>
       <Show when={agents().length}>
-        <DataTable label="External agent connections" cls="access-host-table" head={<tr>
-          <th scope="col">Connection</th><th scope="col">Tool state</th><th scope="col">Check source and time</th>
+        <DataTable label={glossary.connection.plural} cls="access-host-table" head={<tr>
+          <th scope="col">{glossary.connection.label}</th><th scope="col">Tool state</th><th scope="col">Check source and time</th>
         </tr>}>
           <For each={agents()} keyed={agent => agent.id}>{agent => {
             const expanded = () => open() === agent().id;

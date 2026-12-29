@@ -77,7 +77,7 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		tools = append(tools, mcpserve.Tool{Name: "person_settings_get", Description: "Read the GitHub login in the owner's Fleet settings.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)},
 			mcpserve.Tool{Name: "person_settings_set", Description: "Set the GitHub login in the owner's Fleet settings; an empty text clears it. History names the owner by it.",
 				InputSchema: json.RawMessage(`{"type":"object","properties":{"githubLogin":{"type":"string"}},"required":["githubLogin"],"additionalProperties":false}`)},
-			mcpserve.Tool{Name: hubPeopleOp, Description: "People of this Fleet: name, email, roles and own project grants, only for projects that are open to outside agents.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
+			mcpserve.Tool{Name: hubPeopleOp, Description: "People of this Fleet: name, email, roles and own project grants, only for projects that are open to external agents.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
 	}
 	if len(projects) == 0 {
 		return tools
@@ -208,7 +208,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, err
 	}
 	if name == "question_ask" && string(body["fplanRound"]) != "true" {
-		return hubToolOutcome{}, fail(400, "Outside agents use question_ask for agreement rounds")
+		return hubToolOutcome{}, fail(400, contract.Vocabulary.Glossary["externalAgent"].Plural+" use question_ask for agreement rounds")
 	}
 	ctx = context.WithValue(ctx, actorKey{}, call.session())
 	if slices.Contains(hubLoginOps, name) {
@@ -283,11 +283,11 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 // merges. Every other field and another person's settings are refused, and the reply holds only the login.
 func (a *App) hubGithubLogin(ctx context.Context, r *http.Request, call *hubFleetCall, name string, body rawObject) (hubToolOutcome, error) {
 	if !call.auth.person.Owner {
-		return hubToolOutcome{}, fail(403, "Only the owner's outside agent reads and sets a GitHub login")
+		return hubToolOutcome{}, fail(403, "Only the owner's "+strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Label)+" reads and sets a GitHub login")
 	}
 	set := name == "person_settings_set"
 	if set && (len(body) != 1 || !jsonGiven(body["githubLogin"])) || !set && len(body) > 0 {
-		return hubToolOutcome{}, fail(403, "An outside agent reads and sets only the GitHub login (githubLogin) of the owner")
+		return hubToolOutcome{}, fail(403, "An "+strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Label)+" reads and sets only the GitHub login (githubLogin) of the owner")
 	}
 	out, err := a.runOp(&Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}, name, jsonBytes(body), nil)
 	if err != nil {
@@ -301,7 +301,7 @@ func (a *App) hubGithubLogin(ctx context.Context, r *http.Request, call *hubFlee
 // outside agents: their grants are left out, and the management view (manage) is refused.
 func (a *App) hubPeople(ctx context.Context, r *http.Request, call *hubFleetCall, body rawObject) (hubToolOutcome, error) {
 	if !call.auth.person.Owner || len(body) > 0 {
-		return hubToolOutcome{}, fail(403, "Only the owner's outside agent reads the people of this Fleet, without arguments")
+		return hubToolOutcome{}, fail(403, "Only the owner's "+strings.ToLower(contract.Vocabulary.Glossary["externalAgent"].Label)+" reads the people of this Fleet, without arguments")
 	}
 	full, err := a.runOp(&Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}, hubPeopleOp, jsonBytes(body), nil)
 	if err != nil {
