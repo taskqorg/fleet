@@ -841,7 +841,7 @@ export function BoundaryRow(p: {
   /** Why a run not started or waiting has not gone on (dispatch's skip reason); shown while it is open. */
   waitDetail?: string | null;
   reviewNote?: string | null;
-  /** The run continued on another host: one line, whole in the tip. */
+  /** The run continued on another host: one line; hover or tap shows it whole. */
   moveNote?: string | null;
 }) {
   const active = createMemo(() => (openStates('execution') as string[]).includes(p.state));
@@ -871,7 +871,7 @@ export function BoundaryRow(p: {
             <AgentMark harness={p.mark.harness} model={p.mark.model} effort={p.mark.effort} />
             <Show when={active() && p.waitDetail} keyed>{w => <span class="chip t-attention" data-ui="boundary-wait" role="status">{w.startsWith('Waiting for ') ? w : `Waiting: ${w}`}</span>}</Show>
             <Show when={p.reviewNote} keyed>{note => <span class="muted" role="status">{note}</span>}</Show>
-            <Show when={p.moveNote} keyed>{note => <span class="muted th-move" data-tip={note}>{note}</span>}</Show>
+            <Show when={p.moveNote} keyed>{note => <span class="muted th-move" data-tip={note} data-tip-activate>{note}</span>}</Show>
             <span class="th-svc">
               <Show when={p.resources?.tokens?.total != null && (p.resources.tokens.basis !== 'unavailable' || p.resources.tokens.total > 0)}>
                 <span class="hc" data-tip="Tokens">
