@@ -26,7 +26,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 - the actor;
 - the project and the objects it belongs to: task, session, host, bot, experiment;
 - a `group_key` for folding repeats;
-- small `detail` facts.
+- small `detail` facts; a failed outside call keeps its stored `errorCode` and `sqlState`, never the query or the database's message.
 
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment` and `audit_log`, in the same transaction as the write it records. It records:
 

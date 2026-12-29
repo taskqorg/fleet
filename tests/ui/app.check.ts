@@ -2,6 +2,7 @@
 // typed text and focus through a live update, starts from the shell worker and takes a new release from the network.
 // Live's failed figure counts a failed agent run and not a readiness check that reported a gap, and only a task with an
 // open question that waits for a person says "Waiting for you", also without an addressee or after its delivery.
+// Just now names a failed call's or run's stored reason in words.
 // CI runs it on every change. Run: node tests/ui/app.check.ts
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -17,6 +18,17 @@ try {
   seed.execution({ id: 'fixture-failed-run', kind: 'agent_run', state: 'failed', hostId: 'pds18', startedAt: Date.now(), finishedAt: Date.now() });
   seed.execution({ id: 'fixture-readiness-gap', kind: 'host_job', state: 'failed', hostId: 'windows', finishedAt: Date.now() });
   seed.sql(`UPDATE execution SET problem='preparation failed: readiness-check-failed: forge-merge unknown: rule unknown' WHERE id='fixture-readiness-gap'`);
+  // Failed calls and runs as Live's Just now words them: the stored code in plain words, an unknown code only "Failed".
+  const failures = [
+    ['tool_run', 'fixture_column', { errorCode: 'query-refused', sqlState: '42703' }, null, 'Failed · query refused: unknown column'],
+    ['tool_run', 'fixture_function', { errorCode: 'query-refused', sqlState: '42883' }, null, 'Failed · query refused: unknown function'],
+    ['tool_run', 'fixture_other_state', { errorCode: 'query-refused', sqlState: '42846' }, null, 'Failed · query refused'],
+    ['tool_run', 'fixture_unknown', { errorCode: 'tool-error' }, null, 'Failed'],
+    ['agent_run', 'fixture-nothing run', {}, 'nothing_delivered', 'Failed · nothing delivered'],
+  ] as const;
+  for (const [kind, name, data, problem] of failures)
+    seed.sql(`INSERT INTO execution(id,kind,state,project_id,harness,problem,started_at,ended_at,data) VALUES(${lit('id-' + name)},${lit(kind)},'failed','fleet',
+      ${kind === 'agent_run' ? "'fixture-nothing'" : 'NULL'},${lit(problem)},now()-interval '8 hours',now()-interval '8 hours',${lit(kind === 'agent_run' ? data : { ...data, tool: name, agentConnectionId: 'fixture-agent' })}::jsonb)`);
   for (const [id, reason] of [['fixture-asks', 'question'], ['fixture-installed', 'delivered'], ['fixture-coordinator', 'question'], ['fixture-event', 'awaiting recovery']])
     seed.sql(`INSERT INTO task(id,project_id,title,state,wait_reason) VALUES(${lit(id)},'fleet',${lit(id)},'waiting',${lit(reason)})`);
   seed.sql(`INSERT INTO question(id,kind,project_id,task_id,text,addressed_to,state,data) VALUES('fixture-question','operator_decision','fleet','fixture-asks','Which one?',${lit(OWNER)},'open','{"need":"lost_result"}'),
@@ -86,6 +98,8 @@ try {
     assert.equal(await page.getByRole('button', { name: 'Talk / New' }).count(), 0);
     await page.goto(`${origin}/live`);
     await page.getByRole('group', { name: /^Failed starts 6h: 1(,|$)/ }).waitFor();
+    for (const [, name, , , words] of failures)
+      assert.equal(await page.locator('.feedgd .lrow', { hasText: name }).locator('.lr-work-status').innerText(), words);
     const dot = (task: string) => page.locator('.live-main .lrow', { hasText: task }).locator('[data-ui=state-dot]').innerText();
     assert.equal(await dot('fixture-asks'), 'Waiting for you');
     assert.equal(await dot('fixture-installed'), 'Waiting for you');
