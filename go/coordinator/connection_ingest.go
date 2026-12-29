@@ -66,14 +66,35 @@ func (t *connIngestTiming) record(span *obs.Span, added int) {
 // spoolPosition tracks the bytes already examined on the gateway's append-only file. Retry ranges
 // point to unconfirmed lines in that prefix so one bad line never makes us read the rest again.
 type spoolPosition struct {
-	file  os.FileInfo
-	end   int64
-	retry []spoolRange
+	file  os.FileInfo // nil when the position comes from the database (connSpoolLoad)
+	End   int64
+	Retry []spoolRange
 }
 
 type spoolRange struct {
-	offset int64
-	length int
+	Offset int64
+	Length int
+}
+
+// connSpoolKey is the system_setting that keeps connSpool over a restart. It is written after the calls it covers, so it
+// can only be behind them: a restart reads the calls of the last minute again instead of two days of them.
+const connSpoolKey = "connection_spool"
+
+func connSpoolLoad(ctx context.Context, a *App) error {
+	return a.store.Read(ctx, nil, func(q *Request) error {
+		saved, err := q.db().SystemSettingGet(q.ctx(), connSpoolKey)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		positions := map[string]spoolPosition{}
+		if err == nil {
+			if err := json.Unmarshal(saved, &positions); err != nil {
+				return fmt.Errorf("system_setting %s: %w", connSpoolKey, err)
+			}
+		}
+		a.connSpool = positions
+		return nil
+	})
 }
 
 type spoolLine struct {
@@ -93,18 +114,19 @@ func readSpoolLines(path string, resume spoolPosition, past bool) ([]spoolLine, 
 	}
 	pos := spoolPosition{file: info}
 	var lines []spoolLine
-	if resume.file != nil && os.SameFile(resume.file, info) && info.Size() >= resume.file.Size() &&
-		(info.Size() != resume.file.Size() || info.ModTime().Equal(resume.file.ModTime())) {
-		pos.end = resume.end
-		for _, span := range resume.retry {
-			body := make([]byte, span.length)
-			if _, err := file.ReadAt(body, span.offset); err != nil {
+	if resume.file == nil && info.Size() >= resume.End ||
+		resume.file != nil && os.SameFile(resume.file, info) && info.Size() >= resume.file.Size() &&
+			(info.Size() != resume.file.Size() || info.ModTime().Equal(resume.file.ModTime())) {
+		pos.End = resume.End
+		for _, span := range resume.Retry {
+			body := make([]byte, span.Length)
+			if _, err := file.ReadAt(body, span.Offset); err != nil {
 				return nil, spoolPosition{}, err
 			}
 			lines = append(lines, spoolLine{span: span, body: body})
 		}
 	}
-	tail, err := io.ReadAll(io.NewSectionReader(file, pos.end, info.Size()-pos.end))
+	tail, err := io.ReadAll(io.NewSectionReader(file, pos.End, info.Size()-pos.End))
 	if err != nil {
 		return nil, spoolPosition{}, err
 	}
@@ -113,8 +135,8 @@ func readSpoolLines(path string, resume spoolPosition, past bool) ([]spoolLine, 
 	}
 	for len(tail) > 0 {
 		body, next, _ := bytes.Cut(tail, []byte{'\n'})
-		lines = append(lines, spoolLine{span: spoolRange{offset: pos.end, length: len(body)}, body: body})
-		pos.end += int64(len(tail) - len(next))
+		lines = append(lines, spoolLine{span: spoolRange{Offset: pos.End, Length: len(body)}, body: body})
+		pos.End += int64(len(tail) - len(next))
 		tail = next
 	}
 	return lines, pos, nil
@@ -177,6 +199,11 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		}
 	}
 	sort.Strings(names)
+	if a.connSpool == nil {
+		if err := connSpoolLoad(ctx, a); err != nil {
+			return 0, err
+		}
+	}
 	previous := a.connSpool
 	a.connSpool = make(map[string]spoolPosition, len(names))
 	timing.spoolReadParse = time.Since(start)
@@ -210,7 +237,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 			if err := json.Unmarshal(line.body, &l); err != nil {
 				log.Printf("spool %s: line not imported: %v", f, err)
 				unimported++
-				pos.retry = append(pos.retry, line.span)
+				pos.Retry = append(pos.Retry, line.span)
 				continue
 			}
 			parsedAny = true
@@ -250,7 +277,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		// Lines come in the order they were written, so the one in work is the oldest not imported. A line kept for a retry
 		// is no measure: it can wait for good.
 		working := func(line parsedLine) {
-			if line.span.offset >= previous[path].end {
+			if line.span.Offset >= previous[path].End {
 				a.importOldest.Store(line.call.StartedAt + line.call.Ms)
 			}
 		}
@@ -274,7 +301,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				}
 				if !recorded {
 					timing.retryLines++
-					pos.retry = append(pos.retry, line.span)
+					pos.Retry = append(pos.Retry, line.span)
 				} else {
 					timing.completed++
 					existing["call:"+l.CallId] = string(contract.CallPhaseCompleted)
@@ -308,7 +335,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 			}
 			if !ok {
 				timing.retryLines++
-				pos.retry = append(pos.retry, line.span)
+				pos.Retry = append(pos.Retry, line.span)
 			} else {
 				added++
 				existing["call:"+l.CallId], awaits["call:"+l.CallId] = "", false
@@ -324,7 +351,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 			log.Printf("spool %s: past day kept, %d line(s) not imported", f, unimported)
 		} else if past {
 			// Keep a newly created empty file and any file that changed during ingest.
-			if info, err := os.Stat(path); err == nil && os.SameFile(pos.file, info) && info.Size() == pos.end &&
+			if info, err := os.Stat(path); err == nil && os.SameFile(pos.file, info) && info.Size() == pos.End &&
 				info.ModTime().Equal(pos.file.ModTime()) && (parsedAny || time.Since(info.ModTime()) >= time.Minute) {
 				if err := os.Remove(path); err == nil {
 					delete(a.connSpool, path)
@@ -335,10 +362,18 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		}
 		if !past {
 			// Publish the in-memory checkpoint only after all writes. Past files may end in unterminated lines.
-			sort.Slice(pos.retry, func(i, j int) bool { return pos.retry[i].offset < pos.retry[j].offset })
+			sort.Slice(pos.Retry, func(i, j int) bool { return pos.Retry[i].Offset < pos.Retry[j].Offset })
 			a.connSpool[path] = pos
 		}
 		timing.spoolCleanup += time.Since(start)
+	}
+	if len(changed) > 0 && time.Since(a.connSpoolSaved) >= time.Minute {
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+			return q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: connSpoolKey, Value: jsonBytes(a.connSpool), UpdatedBy: "system:connections"})
+		}); err != nil {
+			return added, err
+		}
+		a.connSpoolSaved = time.Now()
 	}
 	return added, nil
 }
