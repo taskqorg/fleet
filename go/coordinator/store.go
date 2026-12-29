@@ -568,7 +568,7 @@ func refusalReason(err error) string {
 		return firstString(he.deliveryReason, reason)
 	}
 	frame, _ := runtime.CallersFrames([]uintptr{he.at}).Next()
-	if frame.Function == "main.init" { // an error of the package itself, such as errNotFound: its message is fixed
+	if strings.HasSuffix(frame.Function, ".init") { // an error of the package itself, such as errNotFound: its message is fixed
 		return strings.ReplaceAll(strings.ToLower(he.Msg), " ", "-")
 	}
 	return fmt.Sprintf("%s:%d %s", filepath.Base(frame.File), frame.Line, frame.Function[strings.LastIndex(frame.Function, "/")+1:])
