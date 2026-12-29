@@ -5826,7 +5826,7 @@ func TestSQLRules(t *testing.T) {
 								if actorCase.allow {
 									evidence := taskAcceptanceEvidenceFor(row)
 									if row.State != db.TaskStateCompleted || deref(row.AcceptedBy) != actorCase.person.Email ||
-										evidence == nil || evidence.Actor != actorCase.person.Email || evidence.AutomaticBy != nil {
+										evidence == nil || evidence.Actor != map[bool]string{true: "Session for unnamed", false: "unnamed"}[actorCase.hub] || evidence.AutomaticBy != nil {
 										return fmt.Errorf("acceptance actor or evidence lost: %v", evidence)
 									}
 									// An old record keeps checked as one string (FLT-133): the task and its Problem still read it.
@@ -5971,7 +5971,7 @@ func TestSQLRules(t *testing.T) {
 							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
 							}
-							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail || deref(accepted.AcceptedBy) != shown {
+							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail || deref(accepted.AcceptedBy) != shown || stored.Actor != shown {
 								return fmt.Errorf("an outside agent's acceptance is shown as %q by %q", shown, deref(accepted.AcceptedBy))
 							}
 							var gap string

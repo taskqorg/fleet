@@ -2592,7 +2592,10 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := carryRemainder(q, id, basis.executionID); err != nil {
 		return err
 	}
-	evidence := basis.record(q, by)
+	evidence, err := basis.record(q, by)
+	if err != nil {
+		return err
+	}
 	gap, err := basis.recordedGap(q, id, evidence)
 	if err != nil {
 		return err
@@ -3568,7 +3571,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if d.AcceptedBy, err = accepterOf(q, id, t.AcceptedBy, acts); err != nil {
 		return none, err
 	}
-	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) {
+	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) { // a record that holds the login
 		if deref(e.AutomaticBy) == e.Actor {
 			e.AutomaticBy = d.AcceptedBy
 		}
