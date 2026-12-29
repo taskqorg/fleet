@@ -384,7 +384,7 @@ type reviewSlotCaller struct {
 // limit are held by callers that still need a review. Releasing those callers may free slots on other hosts.
 func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost string, routes []string, now int64) (bool, error) {
 	slots := func(host string) int64 { return hostConcurrencyLimit(k.hosts[host], k.loads[host], now) }
-	open := func(host string) bool { return slots(host) == 0 || k.running[host] < slots(host) }
+	open := func(host string) bool { return !slotsFull(k.running[host], slots(host), nil, nil) }
 	if slices.ContainsFunc(routes, open) {
 		return false, nil
 	}

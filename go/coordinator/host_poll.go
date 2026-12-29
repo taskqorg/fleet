@@ -98,40 +98,16 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 	}
 }
 
-// hostOverloadReason reports current admission pressure without a candidate reservation.
-func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) string {
-	return hostOverloadWithMemory(hostID, load, now, 0, 0)
-}
-
-func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64, assigned, candidate float64) string {
+// hostOverloaded: the host itself refuses new work now, before any reservation for a run.
+func hostOverloaded(hostID string, load *hostLoadObservation, now int64) bool {
 	if !usableHostLoad(load, now) {
-		return ""
+		return false
 	}
-	var why string
-	if load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs {
-		why = placementDiskRefusal(hostID, load.DiskFree, load.DiskTotal)
+	if (load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs) && placementDiskRefusal(hostID, load.DiskFree, load.DiskTotal) != "" {
+		return true
 	}
-	status := "is overloaded"
-	if why == "" && load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0 {
-		why = hostMemoryReservation(load, assigned, candidate)
-		if why != "" && candidate > 0 {
-			status = "cannot admit a new start"
-		}
-	}
-	if why == "" {
-		why = load.activePressure(now)
-	}
-	if why == "" {
-		return ""
-	}
-	if load.SwapTotal != nil && *load.SwapTotal > 0 && load.SwapUsed != nil && *load.SwapUsed > ruleSwapUsedShare*(*load.SwapTotal) {
-		why += fmt.Sprintf(", swap %s/%s GB", gb(*load.SwapUsed), gb(*load.SwapTotal))
-	}
-	reason := fmt.Sprintf("%s %s (%s)", hostID, status, why)
-	if top := topConsumers(load.Top, 3); top != "" {
-		reason += "; top: " + top
-	}
-	return reason
+	hasMemory := load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0
+	return hasMemory && hostMemoryReservation(load, 0, 0) != "" || load.activePressure(now) != ""
 }
 
 func (load *hostLoadObservation) activePressure(now int64) string {
@@ -177,22 +153,6 @@ func gb(b float64) string {
 		return strconv.FormatFloat(math.Round(g*10)/10, 'f', -1, 64)
 	}
 	return strconv.FormatFloat(math.Round(g), 'f', 0, 64)
-}
-
-// topConsumers: the first n consumers as "command 20 GB, postgres 2 GB (fleet)"; the executor sends them largest first.
-func topConsumers(top []contract.HostConsumer, n int) string {
-	parts := make([]string, 0, n)
-	for _, c := range top {
-		if len(parts) == n {
-			break
-		}
-		p := c.Command + " " + gb(c.MemBytes) + " GB"
-		if c.Fleet != nil && *c.Fleet {
-			p += " (fleet)"
-		}
-		parts = append(parts, p)
-	}
-	return strings.Join(parts, ", ")
 }
 
 // parseHostTop: the heartbeat's fleet.top attribute ("command:MB,...", a trailing * marks a Fleet process) as
@@ -503,7 +463,7 @@ func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, onlyIfNew
 	memoryAdvanced := cp.MemFree != nil && cp.MemTotal != nil && cp.MemSampleAt > 0 &&
 		(!prevKnown || cp.MemSampleAt != hb.load.MemSampleAt)
 	observationRecovered := hb.load.placementObservationStale(cp.UpdatedAt) && !cp.placementObservationStale(cp.UpdatedAt)
-	overloaded := hostOverloadReason(hostID, &cp, cp.UpdatedAt) != ""
+	overloaded := hostOverloaded(hostID, &cp, cp.UpdatedAt)
 	hb.load = &cp
 	hb.overloaded = overloaded
 	a.pollMu.Unlock()

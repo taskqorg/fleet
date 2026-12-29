@@ -169,7 +169,7 @@ func TestPlacement(t *testing.T) {
 		if reason := k.diskBudgetWait(host, now); reason != "" {
 			return reason
 		}
-		return k.memory.wait(host, load, now, active, 24, false)
+		return k.memory.wait(host, load, now, active, 24)
 	}
 	for _, c := range []struct {
 		name   string
@@ -402,13 +402,13 @@ func TestPlacement(t *testing.T) {
 		// Resource guards and stale-metric guards still hold under the default cap of 6.
 		eight := int64(8)
 		highLoad := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(12.0), MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
-		check("overloaded 8-CPU host refuses even below default cap", (&placementMemory{}).wait("h", highLoad, now, 2, 6, false) != "", true)
+		check("overloaded 8-CPU host refuses even below default cap", (&placementMemory{}).wait("h", highLoad, now, 2, 6) != "", true)
 		lowMem := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(1.0), MemFree: ptr(2 * gb), MemTotal: ptr(30 * gb)}
-		check("low-memory host refuses even below default cap", (&placementMemory{}).wait("h", lowMem, now, 2, 6, false) != "", true)
-		check("host without first load observation still waits", (&placementMemory{}).wait("h", nil, now, 0, 0, false) != "", true)
+		check("low-memory host refuses even below default cap", (&placementMemory{}).wait("h", lowMem, now, 2, 6) != "", true)
+		check("host without first load observation still waits", (&placementMemory{}).wait("h", nil, now, 0, 0) != "", true)
 		staleUncapped := &hostLoadObservation{UpdatedAt: now - hostLoadStaleMs, Cpus: &eight, MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
 		staleSlots := hostConcurrencyLimit(dispatchHost{ID: "h"}, staleUncapped, now)
-		check("stale uncapped host refuses even below 6 active", (&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots, false) != "", true)
+		check("stale uncapped host refuses even below 6 active", (&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots) != "", true)
 	})
 
 	// A poll waits for the dispatch pass that it asked for, not for the requests that came later.
