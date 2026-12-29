@@ -16,7 +16,7 @@ const installedReviewWakeNote = "reviewed head installed"
 func installedReviewWake(q *Request, m agentQueued) (bool, error) {
 	// Unrelated messages return before any database work.
 	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
-		m.Error != "conversation busy" && m.Error != errPausedTaskTurn.Error() && m.Error != errOutsideTaskTurn.Error() &&
+		m.Error != conversationRuns && m.Error != errPausedTaskTurn.Error() && m.Error != errOutsideTaskTurn.Error() &&
 			!strings.HasPrefix(m.Error, taskWaitsFor) {
 		return false, nil
 	}
