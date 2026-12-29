@@ -65,7 +65,7 @@ function causeLines(cause: StallCause, rows: readonly WorkStallRow[]) {
   const reasons = new Set<string>(), refusals = new Set<string>();
   for (const row of rows) {
     const [head, appendix] = (row.reason ?? '').split(REFUSALS);
-    if (head && head !== cause.text) reasons.add(head);
+    if (head && head.replace(/\.$/, '').trim() !== cause.text) reasons.add(head);
     // Only placement that reached the hosts has host refusals; a gate before placement never shows them.
     if (appendix && cause.key === 'start_refused') for (const part of appendix.split(' · ')) refusals.add(part);
   }
