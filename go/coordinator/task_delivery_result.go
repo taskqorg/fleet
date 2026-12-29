@@ -2567,6 +2567,8 @@ const (
 	deliveryCheckWindow      = 45 * time.Minute
 	deliveryCheckMaxAttempts = 2
 	deliveryCheckBudgetSpent = "budget_exhausted"
+
+	deliveryBlockedRetryAfter = 5 * time.Minute // a short fault of a tool or a host has passed by then
 )
 
 func deliveryCheckInstallation(pr deliveryMergedPR) (native, installed bool) {
@@ -2653,7 +2655,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		sessionID = strPtr(e.SessionID)
 		latestID = e.ID
 	}
-	unavailable, err := deliveryUnavailableCheck(q, e, key, attempts)
+	unavailable, err := deliveryBlockedCheck(q, t, e, key, attempts)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -2662,7 +2664,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		return reconcileUnavailableDeliveryCheck(q, now, t, unavailable, key, requirement, input, attempts, recoveryBlocked)
+		return reconcileUnavailableDeliveryCheck(q, now, t, unavailable, key, requirement, input, superseded, attempts, recoveryBlocked)
 	}
 	if e != nil && e.terminal() && hasDeliveryGapReport(e, key) {
 		span.Set("fleet.delivery_verify.gap", string(*e.Report.LiveCheckGap))

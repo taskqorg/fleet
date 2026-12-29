@@ -7319,8 +7319,9 @@ func (c *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	return c.Tx.Query(ctx, sql, args...)
 }
 
-// A delivery-check gap parks after one attempt. Only a linked, installed repair may
-// admit a new check after the original deadline, and only a passing report settles it.
+// A check that could not run gets one fresh retry, also after an earlier plain failure (T-FLT-1490) and when a later turn
+// said nothing about it (T-FLT-1628). Then it waits, whatever the count of attempts (T-FLT-1474): only a finished repair
+// admits a new check after the original deadline, tasks with the same missing item share it, and only a passing report settles.
 func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	t.Helper()
 	const project, host, repo = "invented-proof-repair", "invented-repair-host", "taskqorg/fleet"
@@ -7404,15 +7405,21 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	})
 	finish := func(id, outcome, summary string, gap *contract.LiveCheckGap) {
 		t.Helper()
+		check := &key
+		if outcome == "failed" && gap == nil {
+			check = nil // a plain failure names no check
+		}
 		write(func(q *Request) error {
 			q.agent = "execution:" + id
 			report, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: id, Outcome: jsonBytes(outcome),
-				Summary: jsonBytes(summary), LiveCheck: &key, LiveCheckGap: gap})
+				Summary: jsonBytes(summary), LiveCheck: check, LiveCheckGap: gap})
 			if err != nil || report.Action != "accepted" {
-				return fmt.Errorf("worker_done: %+v, %w", report, err)
+				return fmt.Errorf("worker_done %s: %s, %w", id, deref(report.Reason), err)
 			}
-			_, err = executionTransition(q, id, executionEvent{To: "succeeded", Observation: "confirmed"})
-			return err
+			if _, err = executionTransition(q, id, executionEvent{To: "succeeded", Observation: "confirmed"}); err != nil {
+				return err
+			}
+			return wakeTask(q, task)
 		})
 	}
 	wake := func(id string, at time.Time) {
@@ -7422,7 +7429,10 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 			if err != nil {
 				return err
 			}
-			return applyTaskWake(q, at, &kitClaim{Key: id, Guard: []any{w.Revision}})
+			if err := applyTaskWake(q, at, &kitClaim{Key: id, Guard: []any{w.Revision}}); err != nil {
+				return fmt.Errorf("wake %s at %s (due %s, %s): %w", id, at, w.NextAttemptAt, deref(w.Disposition), err)
+			}
+			return nil
 		})
 	}
 	attempts := func(want int) []db.TaskDeliveryVerification {
@@ -7435,9 +7445,26 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		return rows
 	}
 
-	finish(first, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
+	finish(first, "failed", "Invented wrong result", nil)
+	wake("task:"+task, time.Now().Add(time.Second))
+	refused, quiet := newID(), newID()
+	turn := func(id, state string) {
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,host_id,started_at,ended_at)
+			VALUES($1,'agent_run',$2::text::execution_state,'confirmed',$3,$4,$5,$6,$7,now(),CASE WHEN $2::text='succeeded' THEN now() END)`, id, state, task, sid, project, testOwnerEmail, host)
+	}
+	turn(refused, "running")
+	finish(refused, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
+	turn(quiet, "succeeded")
 	wake("task:"+task, time.Now().Add(time.Second))
 	attempts(1)
+	wake("task:"+task, time.Now().Add(6*time.Minute))
+	retried := attempts(2)[1].ExecutionID
+	if err := e.app.dispatchPass(e.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	finish(retried, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
+	wake("task:"+task, time.Now().Add(time.Hour))
+	attempts(2)
 	problem := call("problem_get", doc{"cause": taskRecoveryCause(task, "delivery")}, 200)
 	var read contract.ProblemGetReply
 	if err := json.Unmarshal(jsonBytes(problem), &read); err != nil || read.Recovery == nil ||
@@ -7447,6 +7474,11 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		t.Fatalf("retry eligibility did not name the missing capability: %v (%v)", problem, err)
 	}
 	call("problem_recover", doc{"id": read.Problem.Id, "action": "retry", "reason": "Invented recovery request"}, 409)
+	var stored string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws('|',data->>'missingItem',data->>'refusedRun',data->>'remover',data->>'resumes') FROM problem WHERE id=$1", read.Problem.Id).Scan(&stored); err != nil ||
+		!strings.HasPrefix(stored, missing+"|"+retried+"|Problems duty|The check starts again when") {
+		t.Fatalf("the Problem does not say what is missing: %q (%v)", stored, err)
+	}
 	completion := now.Add(3 * time.Hour)
 	publication := now.Add(-30 * time.Second)
 	call("task_dependency_set", doc{"taskId": task, "dependsOn": unrelated, "action": "add"}, 200)
@@ -7458,7 +7490,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	})
 	wake("blocker:"+unrelated, completion.Add(-2*time.Minute))
 	wake("task:"+task, completion.Add(-time.Minute))
-	attempts(1)
+	attempts(2)
 
 	cancelled := call("task_create", doc{"projectId": project, "title": "Invented cancelled repair",
 		"blocksTaskId": task, "deliveryRepair": true, "held": true}, 200)["id"].(string)
@@ -7470,14 +7502,22 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	})
 	wake("blocker:"+cancelled, completion.Add(-time.Minute))
 	wake("task:"+task, completion.Add(-time.Minute))
-	attempts(1)
+	attempts(2)
 	failed, err := db.New(e.ownerStore.pool).ProblemGet(e.ctx, read.Problem.Id)
 	if err != nil || deref(failed.WakeReason) != "changed" || !strings.Contains(failed.Text, "cancelled") {
 		t.Fatalf("the original delivery Problem was not woken on repair cancellation: %+v (%v)", failed, err)
 	}
 
-	call("task_dependency_set", doc{"taskId": task, "dependsOn": cancelled, "replaceDependencyId": repair,
-		"action": "replace", "deliveryRepair": true}, 200)
+	call("task_dependency_set", doc{"taskId": task, "dependsOn": cancelled, "action": "remove"}, 200)
+	twin := newID() // another task already waits for the repair of the same item
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES($1,$2,'Invented twin','waiting')`, twin, project)
+	lifecycleSQL(t, e, `INSERT INTO task_delivery_check_breaker(task_id,project_id,signature,verification_key,execution_id,repair_task_id)
+		SELECT $1,project_id,signature,'invented',execution_id,$3 FROM task_delivery_check_breaker WHERE task_id=$2`, twin, task, repair)
+	wake("task:"+task, completion.Add(-time.Minute))
+	var shared bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM task_dependency WHERE task_id=$1 AND depends_on_task_id=$2)`, task, repair).Scan(&shared); err != nil || !shared {
+		t.Fatalf("the task does not share the open repair (%v)", err)
+	}
 	write(func(q *Request) error {
 		return retain(q, repair, makeProof(156301, "merged", publication))
 	})
@@ -7485,7 +7525,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		_, _, err := decideTaskAction(q, completion, db.TaskWake{SourceID: task})
 		return err
 	})
-	attempts(1)
+	attempts(2)
 	write(func(q *Request) error {
 		if err := retain(q, repair, makeProof(156301, "installed", publication)); err != nil {
 			return err
@@ -7515,11 +7555,11 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 	pollHost("1.261227.0")
 	wake("task:"+task, scheduled.NextAttemptAt)
-	attempts(1)
+	attempts(2)
 	pollHost(installedVersion)
 	eligibleAt := scheduled.NextAttemptAt.Add(time.Hour)
 	wake("task:"+task, eligibleAt)
-	second := attempts(2)[1]
+	second := attempts(3)[2]
 	if second.ExecutionID == first || !second.Deadline.Equal(eligibleAt.Add(deliveryCheckWindow)) {
 		t.Fatalf("corrected check lacks a fresh window: %+v", second)
 	}
@@ -7542,9 +7582,9 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 	finish(second.ExecutionID, "succeeded", "Invented probe readback succeeded", nil)
 	wake("task:"+task, eligibleAt.Add(time.Minute))
-	attempts(2)
+	attempts(3)
 	var state string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM task WHERE id=$1", task).Scan(&state); err != nil || state != "completed" {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(': ',state::text,CASE WHEN state<>'completed' THEN wait_reason END,(SELECT string_agg(text,'; ') FROM problem WHERE state='open' AND data->>'taskId'=task.id)) FROM task WHERE id=$1", task).Scan(&state); err != nil || state != "completed" {
 		t.Fatalf("successful corrected check did not settle the task: %q (%v)", state, err)
 	}
 }
