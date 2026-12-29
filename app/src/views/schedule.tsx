@@ -58,6 +58,7 @@ export function Schedule(props: { project?: string }) {
     const line = (label: string, from: typeof week) => <p class="muted">{from.data ? used(label, usage(from, id)) : `${label}: ${from.error ? 'could not be read' : 'reading'}`}</p>;
     return <div class="stack-pad">
       {line('Today', today)}{line('Yesterday', yesterday)}{line('Last 7 days', week)}
+      <p class="muted">A run is without action when it ends well, changes nothing and sends no message to a person.</p>
       <div class="mth-actions">
       <Show when={r.open}><Button label="Open" onClick={() => go(r.open!)} /></Show>
       <Show when={r.problemCode}>{code => <Button label={`Open ${code()}`} onClick={() => go('/problems/' + encodeURIComponent(code()))} />}</Show>
@@ -128,8 +129,13 @@ export function Schedule(props: { project?: string }) {
             <Show when={!project() && week.data?.waitingBots?.length}><ul class="live-list">
               <For each={week.data!.waitingBots}>{bot =>
                 <LiveRow kind="event" layout="work" state="waiting" stateLabel="Paused" title={`${bot.botName} is paused`}
-                  workStatus={`${bot.requests.length} ${bot.requests.length === 1 ? 'request waits' : 'requests wait'}: ${bot.requests.join(' · ')}`}
-                  onOpen={() => go('/library/bots/' + encodeURIComponent(bot.botCode))} />}</For>
+                  workStatus={`${bot.requests.length} ${bot.requests.length === 1 ? 'request waits' : 'requests wait'}`}
+                  expanded={openRow() === 'bot:' + bot.botCode} onOpen={() => setOpenRow(openRow() === 'bot:' + bot.botCode ? '' : 'bot:' + bot.botCode)}
+                  details={openRow() === 'bot:' + bot.botCode ? <div class="stack-pad">
+                    {/* A request can be a long message: each is its own paragraph. */}
+                    <For each={bot.requests}>{request => <p class="muted">{request}</p>}</For>
+                    <div class="mth-actions"><Button label="Open" onClick={() => go('/library/bots/' + encodeURIComponent(bot.botCode))} /></div>
+                  </div> : undefined} />}</For>
             </ul></Show>
             <For each={groups()}>{g =>
               <Show when={g.rows.length > 0 || g.id === 'outside'}>
