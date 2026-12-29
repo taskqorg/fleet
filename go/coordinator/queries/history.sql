@@ -57,3 +57,7 @@ WHERE a.seq = ANY(@seqs::bigint[])
 
 -- name: HistoryOutsideSessions :many
 SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY(@ids::text[]);
+
+-- name: HistorySessionTitles :many
+SELECT DISTINCT ON (target) target, (value #>> '{}')::text AS title FROM audit_log
+WHERE target = ANY(@targets::text[]) AND field = 'title' ORDER BY target, seq DESC;

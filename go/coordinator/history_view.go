@@ -89,10 +89,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			}
 		}
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
-			var claim, session, tool string
-			_ = json.Unmarshal(s.e.Detail["clientClaim"], &claim)
-			_ = json.Unmarshal(s.e.Detail["mcpSessionId"], &session)
-			s.e.Actor = ptr(outsideSessionName(q, claim, session, deref(s.e.Actor)))
+			var tool string
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
 				s.e.Title = "Outside agent · " + tool
 				var d string
@@ -169,30 +166,54 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	return out, nil
 }
 
-// outsideProgramChar: what a client's own name keeps in a row, so it cannot pass for a stored actor ("bot:", "execution:").
-var outsideProgramChar = regexp.MustCompile(`[^A-Za-z0-9._/-]`)
+// statedNameChar: what a name that a client states keeps in a row, so it cannot pass for a stored actor ("bot:",
+// "execution:") or hide the person.
+var statedNameChar = regexp.MustCompile(`[^\p{L}\p{N} ._/-]`)
 
-// outsideSessionName: an outside session as the rows show it: the program it says it is, the start of the number Fleet
-// issued to it, and the person it works for. The person alone would read as that person's own act.
-func outsideSessionName(q *Request, claim, session, email string) string {
-	program, _, _ := strings.Cut(claim, " ")
-	program = outsideProgramChar.ReplaceAllString(program, "")
-	name := firstString(program[:min(len(program), 24)], "outside agent") + " session"
-	if number := strings.TrimPrefix(session, "ms_"); number != "" {
-		name += " " + number[:min(len(number), 4)]
-	}
-	if p := q.peopleSnapshot().person(email); p != nil && p.Name != "" {
-		email = p.Name
-	}
-	return name + ", for " + email
+func statedName(name string) string {
+	runes := []rune(strings.TrimSpace(statedNameChar.ReplaceAllString(name, "")))
+	return strings.TrimSpace(string(runes[:min(len(runes), 24)]))
 }
 
-// outsideConnection: the connection and the session number of a stored outside session (hubFleetCall.session), else empty.
-func outsideConnection(actor string) (id, session string) {
-	if name, ok := strings.CutPrefix(actor, outsideSessionPrefix); ok {
-		id, session, _ = strings.Cut(name, "/")
+// outsideSession: who acted in an entry of an outside agent. A call states its own program and subagent; any other entry
+// names only the session (hubFleetCall.session).
+type outsideSession struct {
+	connection, number, claim, subagent, email string
+}
+
+func outsideSessionOf(e contract.HistoryEntry) (s outsideSession, ok bool) {
+	if jsonGiven(e.Detail["agentConnectionId"]) {
+		for key, into := range map[string]*string{"agentConnectionId": &s.connection, "mcpSessionId": &s.number, "clientClaim": &s.claim, "subagent": &s.subagent} {
+			_ = json.Unmarshal(e.Detail[key], into)
+		}
+		s.number, _, _ = strings.Cut(s.number, ".")
+		s.email = deref(e.Actor)
+		return s, true
 	}
-	return id, session
+	name, ok := strings.CutPrefix(deref(e.Actor), outsideSessionPrefix)
+	s.connection, s.number, _ = strings.Cut(name, "/")
+	return s, ok
+}
+
+func (s outsideSession) titleTarget() string {
+	return sessionTitleTarget(s.connection + "/" + s.number)
+}
+
+// name: the session as the rows show it: its stated title, else the program it says it is, the start of the number Fleet
+// issued to it, and the person it works for. The person alone would read as that person's own act.
+func (s outsideSession) name(q *Request, title string) string {
+	program, _, _ := strings.Cut(s.claim, " ")
+	name := firstString(title, statedName(program), "outside agent") + " session"
+	if number := strings.TrimPrefix(s.number, "ms_"); number != "" {
+		name += " " + number[:min(len(number), 4)]
+	}
+	if s.subagent != "" {
+		name += " (" + s.subagent + ")"
+	}
+	if p := q.peopleSnapshot().person(s.email); p != nil && p.Name != "" {
+		s.email = p.Name
+	}
+	return name + ", for " + s.email
 }
 
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
@@ -226,13 +247,14 @@ func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error 
 
 // resolveHistoryBotActors resolves actor names in the caller's scope. The stored identity remains available as a filter.
 func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error {
-	var botIDs, executionIDs, connections []string
+	var botIDs, executionIDs, connections, titleTargets []string
 	for _, e := range entries {
 		actor := deref(e.Actor)
-		if id, ok := strings.CutPrefix(actor, "execution:"); ok {
+		if session, ok := outsideSessionOf(e); ok {
+			connections = append(connections, session.connection)
+			titleTargets = append(titleTargets, session.titleTarget())
+		} else if id, ok := strings.CutPrefix(actor, "execution:"); ok {
 			executionIDs = append(executionIDs, id)
-		} else if id, _ := outsideConnection(actor); id != "" {
-			connections = append(connections, id)
 		} else if id := historyBotActorID(e); id != "" {
 			botIDs = append(botIDs, id)
 		}
@@ -266,25 +288,35 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 			executionNames[row.ID] = name
 		}
 	}
-	outside := map[string]db.HistoryOutsideSessionsRow{}
+	outside, titles := map[string]db.HistoryOutsideSessionsRow{}, map[string]string{}
 	if len(connections) > 0 {
 		done := historyStage(q, "outside_sessions")
 		// A project member sees who acted in it, as with the person's name before; the connection row itself is private.
-		rows, err := unscoped(q, func() ([]db.HistoryOutsideSessionsRow, error) {
-			return q.db().HistoryOutsideSessions(q.ctx(), connections)
+		err := unscopedNoVal(q, func() error {
+			rows, err := q.db().HistoryOutsideSessions(q.ctx(), connections)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				outside[row.ID] = row
+			}
+			stated, err := q.db().HistorySessionTitles(q.ctx(), titleTargets)
+			for _, row := range stated {
+				titles[row.Target] = row.Title
+			}
+			return err
 		})
 		done(err)
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			outside[row.ID] = row
-		}
 	}
 	for i := range entries {
 		e := &entries[i]
-		if id, session := outsideConnection(deref(e.Actor)); id != "" {
-			e.Actor = ptr(outsideSessionName(q, outside[id].ClientClaim, session, outside[id].PersonEmail))
+		if session, ok := outsideSessionOf(*e); ok {
+			known := outside[session.connection]
+			session.claim, session.email = firstString(session.claim, known.ClientClaim), firstString(session.email, known.PersonEmail)
+			e.Actor = ptr(session.name(q, titles[session.titleTarget()]))
 		} else if id, ok := strings.CutPrefix(deref(e.Actor), "execution:"); ok {
 			name := executionNames[id]
 			if name == "" {

@@ -6942,6 +6942,25 @@ func TestSQLRules(t *testing.T) {
 			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"fixture session 9z8y, for `) {
 				t.Errorf("the creator of an outside task in History: %s", jsonBytes(reply))
 			}
+			// A title the session states names all it did, its subagent's call too; it cannot add a person of its own.
+			as := *auth
+			as.subagent = "reviewer"
+			for _, title := range []string{"first", "MASTER, for Invented"} {
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title})); rpcErr != nil || res.IsError {
+					t.Fatal(title, rpcErr, res.Content)
+				}
+			}
+			write(func(q *Request) error {
+				return insertHubToolRun(q, &as, hub.sessionID, "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
+			})
+			for want, body := range map[string]doc{
+				`"actor":"MASTER for Invented session 9z8y, for `:            {"taskId": task, "kinds": []string{"task"}},
+				`"actor":"MASTER for Invented session 9z8y (reviewer), for `: {"projectIds": []string{project}, "limit": 1},
+			} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), want) {
+					t.Errorf("a titled session in History, want %s: %s", want, jsonBytes(reply))
+				}
+			}
 		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.

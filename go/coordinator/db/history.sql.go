@@ -196,3 +196,33 @@ func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]History
 	}
 	return items, nil
 }
+
+const historySessionTitles = `-- name: HistorySessionTitles :many
+SELECT DISTINCT ON (target) target, (value #>> '{}')::text AS title FROM audit_log
+WHERE target = ANY($1::text[]) AND field = 'title' ORDER BY target, seq DESC
+`
+
+type HistorySessionTitlesRow struct {
+	Target string
+	Title  string
+}
+
+func (q *Queries) HistorySessionTitles(ctx context.Context, targets []string) ([]HistorySessionTitlesRow, error) {
+	rows, err := q.db.Query(ctx, historySessionTitles, targets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistorySessionTitlesRow
+	for rows.Next() {
+		var i HistorySessionTitlesRow
+		if err := rows.Scan(&i.Target, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

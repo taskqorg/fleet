@@ -147,6 +147,30 @@ func (c *hubFleetCall) session() string {
 	return name
 }
 
+// stateSessionTitle keeps the title that a session states for itself (my_access sessionTitle) as an audit record of the
+// session. A title is shown as stated and proves nothing.
+func (a *App) stateSessionTitle(ctx context.Context, r *http.Request, call *hubFleetCall, args json.RawMessage) error {
+	title := statedName(jsonPathString(args, "sessionTitle"))
+	if title == "" || call.sessionID == "" {
+		return nil
+	}
+	target := sessionTitleTarget(call.session())
+	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
+	return a.store.Write(ctx, q, []string{target}, func(q *Request) error {
+		return unscopedNoVal(q, func() error {
+			known, err := q.db().HistorySessionTitles(q.ctx(), []string{target})
+			if err != nil || len(known) > 0 && known[0].Title == title {
+				return err
+			}
+			return audit(q, target, "title", nil, title, auditExtra{})
+		})
+	})
+}
+
+func sessionTitleTarget(session string) string {
+	return "agent-session:" + strings.TrimPrefix(session, outsideSessionPrefix)
+}
+
 // The browser handler receives its ordinary input. The separate project binding
 // also restricts id-based lookups and applies the hub's project opt-out.
 func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hubFleetCall, name string, args json.RawMessage) (hubToolOutcome, error) {
