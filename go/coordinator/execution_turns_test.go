@@ -3154,6 +3154,10 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		refusedBot("the bot closes its hand-up", "problem_update", doc{"id": handed.problem, "close": "fixed", "note": "Invented"}, 409, "handed up")
+		for name, body := range map[string]doc{"watches": {"phase": "watching"}, "snoozes": {"phase": "snoozed", "snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}, "sets a wait for": {"snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}} {
+			body["id"] = handed.problem
+			refusedBot("the bot "+name+" its hand-up", "problem_update", body, 409, "handed up")
+		}
 		for _, action := range []string{"offer", "complete_with_gap", "fail", "supersede"} {
 			body := doc{"id": handed.problem, "action": action, "reason": "Invented"}
 			if action == "supersede" {
@@ -3233,11 +3237,21 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: hold %+v", name, *hold)
 			}
 		}
-		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": handed.problem, "note": "On it"}, e.ownerHeaders()); code != 200 {
-			t.Errorf("take a hand-up: %d %v", code, reply)
+		// The outside agent of a person with full access takes it through the hub, and reads there that it is the holder.
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('taker-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('taker',$1,'Invented agent','taker-client','fixture','')`, testOwnerEmail)
+		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, started: time.Now()}
+		request, name := httptest.NewRequest("POST", "/mcp", nil), "Invented agent for "+testOwnerEmail
+		if _, err := e.app.dispatchHubFleetOp(e.ctx, request, taker, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it"})); err != nil {
+			t.Errorf("take a hand-up: %v", err)
 		}
-		holder("taken from the bot", handed.problem, testOwnerEmail+"/changed") // a recorded wake: a held Problem delivers none
-		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+testOwnerEmail) || !strings.HasSuffix(reason, ": Restart the invented service") {
+		holder("taken from the bot", handed.problem, name+"/changed") // a recorded wake: a held Problem delivers none
+		if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
+			t.Errorf("read the holder through the hub: %v", err)
+		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
+			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
+		}
+		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+name) || !strings.HasSuffix(reason, ": Restart the invented service") {
 			t.Errorf("taken from the bot: %q", reason)
 		}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": handed.problem, "giveBack": true}, e.ownerHeaders()); code != 200 {

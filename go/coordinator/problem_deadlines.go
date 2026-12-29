@@ -305,7 +305,7 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		} else {
 			by = ""
 		}
-	} else if !privileged && by != "fleet" && by != actor(q, "") {
+	} else if !privileged && by != "fleet" && by != actor(q, "") && !strings.HasSuffix(by, problemHolderFor+actor(q, "")) {
 		by = ""
 	}
 	at := p.HeldAt.UTC().Format(time.RFC3339)
@@ -375,10 +375,7 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 		out.Actions = append(out.Actions, "bot_pause paused=false")
 	}
 	if row.Responsibility != nil && row.Responsibility.CanUpdate {
-		out.Actions = append(out.Actions, "problem_update")
-		if q.hubProject == "" { // the outside hub has no problem_escalate
-			out.Actions = append(out.Actions, "problem_escalate")
-		}
+		out.Actions = append(out.Actions, "problem_update", "problem_escalate")
 		if p.HeldAt != nil {
 			out.Actions = append(out.Actions, "problem_update giveBack=true")
 		}

@@ -1322,7 +1322,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	bot, _ := problemCaller(q)
 	handedUp := bot != "" && p.HeldAt != nil
-	if handedUp && (r.Close != nil || r.Proof != nil || r.DecisionSettlement != nil) {
+	if handedUp && (r.Close != nil || r.Proof != nil || r.DecisionSettlement != nil || r.Phase != nil || r.SnoozedUntil != nil) { // a quiet watch closes
 		return contract.ProblemUpdateReply{}, fail(409, "This Problem is handed up. Go on with it by naming an open repair task or a run that you started in work, or leave it to the coordinator, who decides how it ends.")
 	}
 	returning := valueOr(r.GiveBack)
@@ -1625,10 +1625,13 @@ func resumeHandedUp(q *Request, p db.Problem) error {
 	return audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID})
 }
 
+// problemHolderFor stands between an outside agent's name and its person, who sees that holder also through the hub.
+const problemHolderFor = " for "
+
 // problemHolderName names who takes a Problem: the person, and for an outside agent the agent too.
 func problemHolderName(q *Request) string {
 	if q.hubFleet != nil {
-		return firstString(q.hubFleet.auth.label, q.hubFleet.auth.clientClaim, "outside agent") + " for " + actor(q, "fleet")
+		return firstString(q.hubFleet.auth.label, q.hubFleet.auth.clientClaim, "outside agent") + problemHolderFor + actor(q, "fleet")
 	}
 	return actor(q, "fleet")
 }
