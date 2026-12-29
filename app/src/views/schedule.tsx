@@ -52,7 +52,7 @@ export function Schedule(props: { project?: string }) {
     // After the reread the open row can stand in another group (a paused one moves to the end): it comes into view.
     call().catch(e => setFailure(e instanceof Error ? e.message : String(e))).finally(() => {
       setBusy(''); setAsked('');
-      void read.refresh().catch(() => {}).then(() => requestAnimationFrame(() => root?.querySelector('.lr-in[aria-expanded=true]')?.scrollIntoView({ block: 'nearest' })));
+      void read.refresh().catch(() => {}).then(() => requestAnimationFrame(() => root?.querySelector('.lr-in[aria-expanded=true]')?.closest('li')?.scrollIntoView({ block: 'nearest' })));
     });
   };
   // A trigger opens in its row: what it used, where it leads, and its acts for a reader who may change it; its time
