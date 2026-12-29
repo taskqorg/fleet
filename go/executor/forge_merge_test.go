@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -47,6 +48,16 @@ func TestMergeAdmissionAndAnswer(t *testing.T) {
 		}
 		if (err != nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	// GitLab's null for a setting nobody touched is its default, false; a reply without the field confirms nothing.
+	for field, want := range map[string]contract.CheckStatus{`{"flag":null}`: contract.CheckStatusOk, `{"flag":false}`: contract.CheckStatusOk,
+		`{"flag":true}`: contract.CheckStatusFailed, `{}`: contract.CheckStatusUnknown} {
+		var repo struct{ Flag gitLabFlag }
+		err := json.Unmarshal([]byte(field), &repo)
+		got := forgePipelineReadinessCheck("invented", contract.ForgeMergePermission{Repository: true, RequireGreenPipeline: new(true), AllowSkippedPipeline: repo.Flag.value})
+		if err != nil || got.Status != want {
+			t.Errorf("skipped pipelines %s: %s, %v; want %s", field, got.Status, err, want)
 		}
 	}
 	for body, want := range map[string]string{

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -68,6 +69,27 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s does not load the selected-design handoff through %s", profile, skill)
+		}
+	}
+	// A sandbox-write gap is a refused write, not quoted prose, a warning or a refused namespace.
+	raw, err := os.ReadFile(filepath.Join(config, "agent-gaps.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gaps, err := parseGapRules(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]string{
+		"touch: /x: Operation not permitted":                                                        "sandbox-write",
+		"fails with `Read-only file system` and (`EROFS`)\nEROFS: open '/x'":                        "sandbox-write",
+		"(`operation not permitted`) and on WSL (`Read-only file system`)":                          "",
+		"WARN  Issue while reading \"/u/.npmrc\". EPERM: operation not permitted, open '/u/.npmrc'": "",
+		"unshare: unshare failed: Operation not permitted":                                          "",
+		"cannot clone: Operation not permitted":                                                     "",
+	} {
+		if class, _, _ := gaps.classify(gapFailure{Source: "agent", Tool: "Bash", Text: text}); class != want {
+			t.Errorf("%q is the gap %q, want %q", text, class, want)
 		}
 	}
 	// One task-value text reaches the three roles: the pm and fleet-ops payloads, and the hub for outside agents.
