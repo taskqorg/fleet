@@ -269,15 +269,16 @@ type accountPayload struct {
 	Preference *contract.BalancePreferenceSetting `json:"preference,omitempty"`
 	Kind       *string                            `json:"kind"`
 	Plan       *string                            `json:"plan"`
-	Comment    *string                            `json:"comment"`
-	Login      *string                            `json:"login"`
-	Take       json.RawMessage                    `json:"take"`
-	SwitchPct  json.RawMessage                    `json:"switchPct"`
-	PlanWeight json.RawMessage                    `json:"planWeight,omitempty"`
-	LowPct     json.RawMessage                    `json:"lowPct,omitempty"`
-	CreatedAt  json.RawMessage                    `json:"createdAt,omitempty"`
-	UpdatedAt  *int64                             `json:"updatedAt,omitempty"`
-	Bindings   []json.RawMessage                  `json:"bindings"`
+	billingMark
+	Comment    *string           `json:"comment"`
+	Login      *string           `json:"login"`
+	Take       json.RawMessage   `json:"take"`
+	SwitchPct  json.RawMessage   `json:"switchPct"`
+	PlanWeight json.RawMessage   `json:"planWeight,omitempty"`
+	LowPct     json.RawMessage   `json:"lowPct,omitempty"`
+	CreatedAt  json.RawMessage   `json:"createdAt,omitempty"`
+	UpdatedAt  *int64            `json:"updatedAt,omitempty"`
+	Bindings   []json.RawMessage `json:"bindings"`
 }
 
 // accountRec: a subscription (managed_account columns and payload fields). Bindings stay as stored; bindings() reads them.
@@ -929,9 +930,20 @@ func accountCreate(q *Request, r *contract.AccountCreateRequest) (any, error) {
 	kind, plan, comment := "personal", deref(r.Plan), deref(r.Comment)
 	login := "Sign in from System › Access. Fleet starts " + loginCommands[harness] + " under the protected binding on the selected host. Creating the account does not sign it in."
 	a := accountRec{ID: newID(), Name: r.Name, Harness: harness, Holder: holder, Intake: "all",
-		accountPayload: accountPayload{Kind: &kind, Plan: &plan, Comment: &comment, Login: &login,
+		accountPayload: accountPayload{Kind: &kind, Plan: &plan, billingMark: billingFrom(contract.BillingSubscription), Comment: &comment, Login: &login,
 			Take: json.RawMessage(`{"projects":[]}`), SwitchPct: json.RawMessage("null"), CreatedAt: jsonBytes(nowMs()), Bindings: []json.RawMessage{}}}
 	return a, accountPut(q, a)
+}
+
+// billingMark: how a subscription or API key is paid, stored on its record; fleet_billing_basis gives it to each run once.
+type billingMark struct {
+	Billing      *contract.Billing `json:"billing,omitempty"`
+	BillingSince *int64            `json:"billingSince,omitempty"`
+}
+
+// billingFrom: how a subscription or API key is paid from now on. The runs before keep the basis they had.
+func billingFrom(b contract.Billing) billingMark {
+	return billingMark{Billing: &b, BillingSince: ptr(nowMs())}
 }
 
 func integrationHost(q *Request) (string, error) {
@@ -1464,6 +1476,10 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 			return nil, err
 		}
 		changes = append(changes, change{"take", a.Take, take, func(x *accountRec) { x.Take = take }})
+	}
+	if r.Billing != nil && *r.Billing != valueOr(a.Billing) {
+		mark := billingFrom(*r.Billing)
+		changes = append(changes, change{"billing", a.Billing, mark.Billing, func(x *accountRec) { x.billingMark = mark }})
 	}
 	newHolder := ""
 	if r.Holder != nil {

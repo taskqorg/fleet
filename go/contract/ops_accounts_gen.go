@@ -1214,6 +1214,7 @@ type AccountUpdateReply = map[string]json.RawMessage
 // AccountUpdateRequest: Holder or owner; switchPct null clears it; take {projects}; holder: owner only.
 type AccountUpdateRequest struct {
 	AccountId  string          `json:"accountId"`
+	Billing    *Billing        `json:"billing,omitempty"`
 	Comment    *string         `json:"comment,omitempty"`
 	Holder     *string         `json:"holder,omitempty"`
 	Intake     *Intake         `json:"intake,omitempty"`
@@ -1243,12 +1244,39 @@ func (v *AccountUpdateRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccountUpdateRequest) Validate() error {
+	if v.Billing != nil {
+		if err := Check(v.Billing, "billing"); err != nil {
+			return err
+		}
+	}
 	if v.Intake != nil {
 		if err := Check(v.Intake, "intake"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Billing: How a subscription or API key is paid: a fixed fee, whatever is used; each use at its price; or nobody has said. A run or call takes it when its totals are first written and keeps it.
+type Billing string
+
+const (
+	BillingSubscription Billing = "subscription"
+	BillingPerUse       Billing = "per_use"
+	BillingUnknown      Billing = "unknown"
+)
+
+// BillingValues lists every Billing in schema order.
+var BillingValues = []Billing{BillingSubscription, BillingPerUse, BillingUnknown}
+
+// Valid: v is one of the schema's values.
+func (v Billing) Valid() bool {
+	for _, x := range BillingValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // Budget: scope person, project or connection; action warn, pause or stop, a connection budget in anything but calls only warn; period day, week, month or null (all time). spend only in budgets_list.
@@ -1597,28 +1625,35 @@ func (v *ConnectionSpend) Validate() error {
 
 // ConnectionView: An API connection; keys, spend and history only in connections_list.
 type ConnectionView struct {
-	Access    ConnectionAccess             `json:"access"`
-	Comment   string                       `json:"comment"`
-	CreatedAt float64                      `json:"createdAt"`
-	History   []map[string]json.RawMessage `json:"history,omitempty"`
-	Holder    string                       `json:"holder"`
-	Http      *ProjectHTTPConfig           `json:"http,omitempty"`
-	Id        string                       `json:"id"`
-	Intake    string                       `json:"intake"`
-	KeyPolicy *GatewayKeyPolicy            `json:"keyPolicy,omitempty"`
-	Keys      []ConnectionKey              `json:"keys,omitempty"`
-	Limits    *GatewayLimits               `json:"limits,omitempty"`
-	Name      string                       `json:"name"`
-	Provider  string                       `json:"provider"`
-	Spend     *ConnectionSpend             `json:"spend,omitempty"`
-	Tools     []string                     `json:"tools,omitempty"`
-	UpdatedAt *float64                     `json:"updatedAt,omitempty"`
+	Access       ConnectionAccess             `json:"access"`
+	Billing      *Billing                     `json:"billing,omitempty"`
+	BillingSince *int64                       `json:"billingSince,omitempty"`
+	Comment      string                       `json:"comment"`
+	CreatedAt    float64                      `json:"createdAt"`
+	History      []map[string]json.RawMessage `json:"history,omitempty"`
+	Holder       string                       `json:"holder"`
+	Http         *ProjectHTTPConfig           `json:"http,omitempty"`
+	Id           string                       `json:"id"`
+	Intake       string                       `json:"intake"`
+	KeyPolicy    *GatewayKeyPolicy            `json:"keyPolicy,omitempty"`
+	Keys         []ConnectionKey              `json:"keys,omitempty"`
+	Limits       *GatewayLimits               `json:"limits,omitempty"`
+	Name         string                       `json:"name"`
+	Provider     string                       `json:"provider"`
+	Spend        *ConnectionSpend             `json:"spend,omitempty"`
+	Tools        []string                     `json:"tools,omitempty"`
+	UpdatedAt    *float64                     `json:"updatedAt,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ConnectionView) Validate() error {
 	if err := Check(&v.Access, "access"); err != nil {
 		return err
+	}
+	if v.Billing != nil {
+		if err := Check(v.Billing, "billing"); err != nil {
+			return err
+		}
 	}
 	if v.Http != nil {
 		if err := Check(v.Http, "http"); err != nil {
@@ -1895,10 +1930,11 @@ func (*ConnectionsSetHttpRequest) Closed() bool { return true }
 
 type ConnectionsSetIntakeReply = ConnectionView
 
-// ConnectionsSetIntakeRequest: intake all or paused.
+// ConnectionsSetIntakeRequest: intake all or paused; billing: how the calls are paid from now on.
 type ConnectionsSetIntakeRequest struct {
-	Connection string `json:"connection"`
-	Intake     Intake `json:"intake"`
+	Billing    *Billing `json:"billing,omitempty"`
+	Connection string   `json:"connection"`
+	Intake     Intake   `json:"intake"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -1920,6 +1956,11 @@ func (v *ConnectionsSetIntakeRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ConnectionsSetIntakeRequest) Validate() error {
+	if v.Billing != nil {
+		if err := Check(v.Billing, "billing"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Intake, "intake"); err != nil {
 		return err
 	}

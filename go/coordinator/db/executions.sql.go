@@ -1438,9 +1438,7 @@ func (q *Queries) TaskTextBot(ctx context.Context, taskID string) (string, error
 
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec
 INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,computed_at)
- SELECT id,project_id,directed_by,CASE
- WHEN account_id IS NOT NULL AND NOT coalesce((SELECT m.is_api_conn FROM fleet_exec_conn_meta('',account_id) m),false) THEN 'subscription'
- WHEN kind IN ('agent_run','child_agent','tool_run') THEN 'metered' ELSE 'unavailable' END,now()
+ SELECT id,project_id,directed_by,fleet_billing_basis(account_id,data->>'connection'),now()
  FROM execution WHERE id=$1
  ON CONFLICT(execution_id) DO UPDATE SET project_id=excluded.project_id,directed_by=excluded.directed_by,
  computed_at=now()
@@ -1555,11 +1553,7 @@ func (q *Queries) TotalsTokens(ctx context.Context, id string) error {
 const totalsWrite = `-- name: TotalsWrite :exec
 INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,wall_ms,wall_ms_basis,computed_at)
  SELECT id,project_id,directed_by,
-  CASE
-   WHEN account_id IS NOT NULL AND NOT coalesce((SELECT m.is_api_conn FROM fleet_exec_conn_meta('', account_id) m), false) THEN 'subscription'
-   WHEN kind IN ('agent_run','child_agent','tool_run') THEN 'metered'
-   ELSE 'unavailable'
-  END,
+  fleet_billing_basis(account_id,data->>'connection'),
   CASE WHEN started_at IS NOT NULL AND ended_at IS NOT NULL AND problem IS DISTINCT FROM 'unknown:abandoned' THEN greatest(0,(extract(epoch FROM ended_at-started_at)*1000)::bigint) END,
   CASE WHEN started_at IS NOT NULL AND ended_at IS NOT NULL AND problem IS DISTINCT FROM 'unknown:abandoned' THEN 'measured' ELSE 'unavailable' END,
   now()
@@ -1567,7 +1561,7 @@ INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,w
  ON CONFLICT(execution_id) DO UPDATE SET
   project_id=excluded.project_id,
   directed_by=coalesce(excluded.directed_by,execution_totals.directed_by),
-  billing_basis=CASE WHEN execution_totals.billing_basis='metered' AND execution_totals.connection_cost IS NOT NULL THEN 'metered' ELSE excluded.billing_basis END,
+  billing_basis=CASE WHEN execution_totals.billing_basis='unavailable' THEN excluded.billing_basis ELSE execution_totals.billing_basis END,
   wall_ms=CASE WHEN (SELECT problem FROM execution WHERE id= $1::text)='unknown:abandoned' THEN NULL ELSE coalesce(excluded.wall_ms,execution_totals.wall_ms) END,
   wall_ms_basis=CASE WHEN (SELECT problem FROM execution WHERE id= $1::text)='unknown:abandoned' THEN 'unavailable' WHEN coalesce(excluded.wall_ms,execution_totals.wall_ms) IS NOT NULL THEN 'measured' ELSE 'unavailable' END,
   computed_at=now()

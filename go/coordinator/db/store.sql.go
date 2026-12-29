@@ -61,7 +61,7 @@ func (q *Queries) ConnTokensWrite(ctx context.Context, arg ConnTokensWriteParams
 const connectionCostWrite = `-- name: ConnectionCostWrite :exec
 INSERT INTO execution_totals(execution_id, project_id, directed_by, billing_basis, connection_cost, connection_cost_basis,
   wall_ms, wall_ms_basis, active_ms, active_ms_basis, computed_at)
-SELECT e.id, e.project_id, e.directed_by, 'metered', $1::jsonb, $2::text,
+SELECT e.id, e.project_id, e.directed_by, fleet_billing_basis(e.account_id, e.data->>'connection'), $1::jsonb, $2::text,
   CASE WHEN e.started_at IS NOT NULL AND e.ended_at IS NOT NULL THEN greatest(0, (extract(epoch FROM e.ended_at - e.started_at) * 1000)::bigint) END,
   CASE WHEN e.started_at IS NOT NULL AND e.ended_at IS NOT NULL THEN 'measured' ELSE 'unavailable' END,
   CASE WHEN e.started_at IS NOT NULL AND e.ended_at IS NOT NULL THEN greatest(0, (extract(epoch FROM e.ended_at - e.started_at) * 1000)::bigint) END,
@@ -71,7 +71,7 @@ FROM execution e WHERE e.id = $3
 ON CONFLICT (execution_id) DO UPDATE SET
   project_id = excluded.project_id,
   directed_by = coalesce(excluded.directed_by, execution_totals.directed_by),
-  billing_basis = 'metered',
+  billing_basis = CASE WHEN execution_totals.billing_basis = 'unavailable' THEN excluded.billing_basis ELSE execution_totals.billing_basis END,
   connection_cost = excluded.connection_cost,
   connection_cost_basis = excluded.connection_cost_basis,
   wall_ms = coalesce(excluded.wall_ms, execution_totals.wall_ms),

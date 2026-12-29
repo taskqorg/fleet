@@ -481,7 +481,7 @@ BEGIN
      OR (namespace = 'project-app' AND r.field = 'settings')
      OR (namespace = 'host' AND r.field IN ('intake', 'paused', 'autoUpdate', 'harnesses', 'maxConcurrent', 'state'))
      OR (namespace = 'bot' AND r.field IN ('settingsRevision', 'paused', 'identity', 'avatar'))
-     OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference'))
+     OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference', 'billing'))
      OR (namespace = 'telegram-room' AND r.field = 'projectHint')
      OR r.target = 'installation:balancing' THEN 'settings'
   END;
@@ -690,6 +690,28 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
  END IF;
  k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state, work_state, work_observation, work_snapshot) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal, work_state, work_observation, work); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_billing_basis(aid text, conn_name text)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+-- How a run or call is paid: the stored mark of its subscription, else of its connection, in the words of
+-- execution_totals.billing_basis. Read once, when its totals are first written; a later change of the mark leaves it.
+DECLARE prev text := current_setting('fleet.project_ids', true); mark text;
+BEGIN
+ PERFORM set_config('fleet.project_ids', '*', true);
+ BEGIN
+  SELECT coalesce((SELECT a.payload->>'billing' FROM managed_account a WHERE a.id = aid),
+   (SELECT c.payload->>'billing' FROM api_connection c WHERE c.id = aid),
+   (SELECT c.payload->>'billing' FROM api_connection c WHERE c.id = 'connection:' || conn_name)) INTO mark;
+ EXCEPTION WHEN OTHERS THEN
+  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
+ END;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN CASE mark WHEN 'subscription' THEN 'subscription' WHEN 'per_use' THEN 'metered' ELSE 'unavailable' END;
+END $function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_conn_meta_all()
  RETURNS TABLE(id text, provider text)
  LANGUAGE plpgsql
@@ -775,33 +797,6 @@ BEGIN
   PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  END IF;
  RETURN NEW;
-END $function$;
-
-CREATE OR REPLACE FUNCTION public.fleet_exec_conn_meta(conn_name text, aid text)
- RETURNS TABLE(provider text, is_api_conn boolean)
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-DECLARE prev text := current_setting('fleet.project_ids', true); v_provider text; v_is_api boolean := false;
-BEGIN
- IF coalesce(conn_name, '') = '' AND coalesce(aid, '') = '' THEN
-  provider := NULL; is_api_conn := false; RETURN NEXT; RETURN;
- END IF;
- PERFORM set_config('fleet.project_ids', '*', true);
- BEGIN
-  SELECT coalesce(
-   CASE WHEN coalesce(conn_name, '') <> '' THEN (SELECT coalesce(c.provider, c.payload->>'provider') FROM api_connection c WHERE c.id = 'connection:' || conn_name) END,
-   CASE WHEN coalesce(aid, '') <> '' THEN (SELECT coalesce(c.provider, c.payload->>'provider') FROM api_connection c WHERE c.id = aid) END
-  ) INTO v_provider;
-  IF coalesce(aid, '') <> '' THEN
-   SELECT EXISTS(SELECT 1 FROM api_connection c WHERE c.id = aid) INTO v_is_api;
-  END IF;
- EXCEPTION WHEN OTHERS THEN
-  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
- END;
- PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
- provider := v_provider; is_api_conn := coalesce(v_is_api, false); RETURN NEXT;
 END $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_execution_created()
@@ -1367,11 +1362,7 @@ BEGIN
        AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
     );
 
-  WITH active_conns AS (
-   SELECT c.id FROM api_connection c
-   WHERE c.tombstoned_at IS NULL AND (c.project_id IS NULL OR NOT (c.project_id = ANY ((SELECT fleet_deleted_projects())::text[])))
-  ),
-  leaves AS (
+  WITH leaves AS (
    SELECT
     e.id AS execution_id,
     e.project_id,
@@ -1422,7 +1413,7 @@ BEGIN
        THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
      END
     END AS direct_amount,
-    (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM active_conns ac WHERE ac.id = e.account_id))) AS is_sub,
+    (coalesce(t.billing_basis, '') = 'subscription') AS is_sub,
     CASE WHEN e.state = 'failed' THEN 1::smallint ELSE 0::smallint END AS failed_i,
     t.tokens_input,
     CASE WHEN t.tokens_input IS NOT NULL AND coalesce(t.tokens_input_basis, 'unavailable') = 'subscription' THEN 1::smallint ELSE 0::smallint END AS tin_sub_i,
