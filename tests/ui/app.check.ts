@@ -138,14 +138,12 @@ try {
       await page.goto(`${origin}/system/runners`);
       const row = page.locator('.runner-rows > .vl-row').first();
       await row.waitFor();
-      await page.screenshot({ path: `runner-rows-${width}.png`, fullPage: true });
       const seen = await row.evaluate(row => {
         const box = (e: Element) => e.getBoundingClientRect(), title = row.querySelector('.title')!, tt = box(row.querySelector('.tt')!), strip = box(row.querySelector('.tstrip')!);
         return { pane: box(row).width, em: box(title).width / parseFloat(getComputedStyle(title).fontSize), cut: title.scrollWidth > title.clientWidth + 1,
           codes: [...row.querySelectorAll('.tt > :not(.title)')].filter(e => box(e).right > tt.right + 1).length,
           covered: [...row.querySelectorAll('.row-facts > *')].map(box).filter(a => a.left < box(row).left || a.right > box(row).right || a.left < strip.right - 1 && strip.left < a.right - 1 && a.top < strip.bottom - 1 && strip.top < a.bottom - 1).length };
       });
-      console.log(`Runners at ${width} px: ${JSON.stringify(seen)}`);
       assert.ok(!seen.cut && !seen.codes && !seen.covered, `Runners at ${width} px: ${JSON.stringify(seen)}`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
