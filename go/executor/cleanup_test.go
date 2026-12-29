@@ -539,6 +539,17 @@ func teardownSavesSource(t *testing.T) {
 	runGit(t, w, "add", "tracked")
 	mustWriteCleanup(t, filepath.Join(w, "new"), "untracked")
 	result := mustWriteCleanup(t, filepath.Join(w, "output/sub/result.json"), "{}")
+	dehydrate := func(session string) contract.Teardown {
+		return e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": session, "hostId": "local",
+			"payload": M{"retentionTeardown": true, "preserveSource": true, "dehydrate": true, "project": M{}, "workingDirectory": top}}), "c", session)
+	}
+	launch := func(session string) string { // the restored worktree's status, or the refusal
+		w, _, _, _, err := worktree(e.commandDir(session, ""), session, top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false, false)
+		if err != nil {
+			return err.Error()
+		}
+		return runGit(t, w, "status", "--porcelain")
+	}
 	for _, tc := range []struct{ name, change, reason string }{
 		{"file in output", "", "dehydrate-output-kept"},
 		{"open launch", "INSERT INTO launches(execution,command,session) VALUES('idle','c-idle','" + idle + "')", string(contract.InventoryOutcomeBusyLaunch)},
@@ -549,16 +560,41 @@ func teardownSavesSource(t *testing.T) {
 			_, err := e.db.Exec(tc.change)
 			noErr(t, err)
 		}
-		got := e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": idle, "hostId": "local",
-			"payload": M{"retentionTeardown": true, "preserveSource": true, "dehydrate": true, "project": M{}, "workingDirectory": top}}), "c", idle)
+		got := dehydrate(idle)
 		if str0(got.Reason) != tc.reason || got.Removed != (tc.reason == "") || exists(w) != (tc.reason != "") {
 			t.Fatalf("%s: teardown = %+v, reason %q, want %q", tc.name, got, str0(got.Reason), tc.reason)
 		}
 	}
-	_, _, _, _, err = worktree(dir, idle, top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false, false)
-	noErr(t, err)
-	if got := runGit(t, w, "status", "--porcelain"); got != "M  tracked\n?? new" {
+	if got := launch(idle); got != "M  tracked\n?? new" {
 		t.Errorf("restored worktree status %q", got)
+	}
+	// The host can crash at each step after the marker; the next launch still has every file.
+	for i, tc := range []struct {
+		name      string
+		restoring bool
+		crash     func(session, w string)
+	}{
+		{"before the removal, asked again", false, func(session, _ string) { dehydrate(session) }},
+		{"halfway through the removal", false, func(_, w string) { noErr(t, os.Remove(filepath.Join(w, "tracked"))) }},
+		{"folder gone, still registered", false, func(_, w string) { noErr(t, os.RemoveAll(w)) }},
+		{"halfway through the restore", true, func(_, w string) { noErr(t, os.Remove(filepath.Join(w, "tracked"))) }},
+	} {
+		session := fmt.Sprintf("0a1b2c3d-1234-4234-a234-0123456789a%d", i)
+		dir := e.commandDir(session, "")
+		w := filepath.Join(dir, "worktree")
+		runGit(t, top, "worktree", "add", "-q", "-b", "fleet/"+session, w)
+		mustWriteCleanup(t, filepath.Join(w, "added"), "staged")
+		runGit(t, w, "add", "added")
+		mustWriteCleanup(t, filepath.Join(w, "new"), "untracked")
+		status, err := dehydrateStatus(w, []string{"-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=all"})
+		noErr(t, err)
+		ref, err := keepWorktreeSource(dir, w, session, status)
+		noErr(t, err)
+		noErr(t, writeDehydratedMarker(dir, filepath.Join(dir, dehydratedWorktreeFile), dehydratedWorktree{Repo: top, Commit: runGit(t, top, "rev-parse", ref), Restoring: tc.restoring}))
+		tc.crash(session, w)
+		if got := launch(session); got != "A  added\n?? new" {
+			t.Errorf("crash %s: launch %q", tc.name, got)
+		}
 	}
 	// A workspace without a worktree goes with its session directory, unless another workspace of it still has one.
 	for session, detail := range map[string]string{"no-worktree": "", "source-not-saved": "directory-kept"} {
