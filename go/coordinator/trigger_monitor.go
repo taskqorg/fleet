@@ -155,19 +155,8 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 			LastFireAt: formatTimeOpt(t.LastFireAt), Revision: int64(t.Revision), Enabled: t.Enabled,
 			SetBy: optStr(t.EnabledBy), Usage: usage[t.ID],
 		}
-		if mayWriteProject(q.person) {
-			target, err := triggerTargetOfRow(q, t)
-			if err == nil {
-				err = target.manages(q)
-			}
-			if err == nil {
-				err = target.shownWritable(q)
-			}
-			var denied *HTTPError
-			if err != nil && !errors.Is(err, errNotFound) && (!errors.As(err, &denied) || denied.Code >= 500) {
-				return out, err
-			}
-			row.CanEnable = err == nil
+		if row.CanEnable, err = triggerCanEnable(q, t); err != nil {
+			return out, err
 		}
 		switch state {
 		case "overdue":
@@ -191,6 +180,25 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 	}
 	out.WaitingBots, err = pausedBotRequests(q, nil, false)
 	return out, err
+}
+
+// triggerCanEnable: the caller may switch, change or delete this trigger; a refusal or a gone target is false, not an error.
+func triggerCanEnable(q *Request, t db.Trigger) (bool, error) {
+	if !mayWriteProject(q.person) {
+		return false, nil
+	}
+	target, err := triggerTargetOfRow(q, t)
+	if err == nil {
+		err = target.manages(q)
+	}
+	if err == nil {
+		err = target.shownWritable(q)
+	}
+	var denied *HTTPError
+	if err != nil && !errors.Is(err, errNotFound) && (!errors.As(err, &denied) || denied.Code >= 500) {
+		return false, err
+	}
+	return err == nil, nil
 }
 
 func triggerUsage(q *Request, period string, now time.Time, triggers []db.TriggerOverviewRow) (map[string]*contract.TriggerUsage, error) {

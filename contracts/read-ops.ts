@@ -124,6 +124,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "recommendation_changes",
   "route_decisions",
   "route_health_list",
+  "schedule_view",
   "search",
   "service_grant_status",
   "session_command_preview",
