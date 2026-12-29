@@ -62,18 +62,22 @@ func queueFplanTracker(q *Request, task db.Task, plan fplanSnapshot) error {
 	if !fplanSummaryNeeded(fplanSummaryMode(q, project), plan) {
 		return nil
 	}
-	return scheduleFplanTracker(q, task.ID, project)
+	wait := fplanSummaryQuiet
+	if plan.Confirmed {
+		wait = 0 // the last summary: the issue may be closed next, and a closed issue takes none
+	}
+	return scheduleFplanTracker(q, task.ID, project, wait)
 }
 
 // fplanSummaryQuiet: YouTrack gives this connection no comment edit, so changes in quick succession share one new summary,
 // sent this long after the last of them.
 const fplanSummaryQuiet = 2 * time.Minute
 
-func scheduleFplanTracker(q *Request, taskID, projectID string) error {
+func scheduleFplanTracker(q *Request, taskID, projectID string, wait time.Duration) error {
 	if err := q.db().FplanTrackerQueue(q.ctx(), db.FplanTrackerQueueParams{TaskID: taskID, ProjectID: projectID}); err != nil {
 		return err
 	}
-	return kitSchedule(q, fplanTrackerQueue, taskID, time.Now().Add(fplanSummaryQuiet))
+	return kitSchedule(q, fplanTrackerQueue, taskID, time.Now().Add(wait))
 }
 
 func scheduleProjectFplanTrackers(q *Request, projectID string) error {
@@ -82,7 +86,7 @@ func scheduleProjectFplanTrackers(q *Request, projectID string) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := scheduleFplanTracker(q, id, projectID); err != nil {
+		if err := scheduleFplanTracker(q, id, projectID, fplanSummaryQuiet); err != nil {
 			return err
 		}
 	}

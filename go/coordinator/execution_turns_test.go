@@ -6191,6 +6191,13 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// The confirmed goal is told at once, before the issue is closed.
+			if err := queueFplanTracker(q, task, fplanSnapshot{RequestSummary: true, Confirmed: true}); err != nil {
+				return err
+			}
+			if due, err := fplanTrackerDue(q, time.Now(), 16); err != nil || len(due) != 1 {
+				t.Errorf("%d summaries due once the goal is confirmed, want 1 (%v)", len(due), err)
+			}
 			return nil
 		})
 
