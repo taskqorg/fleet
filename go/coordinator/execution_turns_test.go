@@ -2575,6 +2575,38 @@ func TestSQLRules(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("create pipeline task: %d %v", code, task)
 		}
+		// Why a task stands still: a free text is shown and gates nothing, fplan stays the gate.
+		const why = "Waits for <b>the vendor</b>; ends when the key arrives"
+		for _, c := range []struct {
+			op             string
+			body           doc
+			shown, release string
+			code           int
+		}{
+			{"task_hold", doc{"reason": why}, "Held: " + why, "task_release", 200},
+			{"task_hold", doc{}, "Held: no reason given", "task_release", 200},
+			{"task_update", doc{"action": "pause", "holdReason": why}, "Paused: " + why, "task_update", 200},
+			{"task_hold", doc{"reason": "fplan"}, "Held: waits for the owner's agreement round (fplan)", "task_release", 409},
+		} {
+			_, made := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": project, "title": "Invented paused task"}, e.ownerHeaders())
+			c.body["taskId"] = made["id"]
+			if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "action": "pause", "holdReason": "fplan"}, e.ownerHeaders()); code != 400 {
+				t.Errorf("a pause took the gate: %d %v", code, reply)
+			}
+			_, held := e.callJSON(t, "POST", "/api/ops/"+c.op, c.body, e.ownerHeaders())
+			outcome, _ := held["outcome"].(map[string]any)
+			next, _ := held["nextAction"].(map[string]any)
+			_, text, _ := strings.Cut(c.shown, ": ")
+			if release, _ := next["releaseCondition"].(string); outcome["reason"] != c.shown || !strings.HasSuffix(release, text) {
+				t.Errorf("%s %v shows %v and %v", c.op, c.body, outcome, next)
+			}
+			if code, _ := e.callJSON(t, "POST", "/api/ops/task_hold", doc{"taskId": made["id"], "reason": why}, e.ownerHeaders()); code != 409 {
+				t.Errorf("a second reason replaced the first: %d", code)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
+				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
+			}
+		}
 		architect := Person{Email: "architect@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		withoutGrant := architect
 		withoutGrant.Grants = nil
@@ -4040,7 +4072,7 @@ func TestSQLRules(t *testing.T) {
 					q.person, q.agent, q.host = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+id, &authHost{HostID: "stop-host"}
 				}
 			}
-			held := "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='github:anna' WHERE id=$1"
+			held := "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='github:anna',hold_reason='Anybody may release this' WHERE id=$1"
 			for _, c := range []struct {
 				name, trigger string
 				ends          bool
