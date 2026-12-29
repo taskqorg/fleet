@@ -85,7 +85,7 @@ func agentGapFindingTransition(q *Request, f gapFinding, to string) (gapFinding,
 	return f, err
 }
 
-// agentGapFindingDelete: a finding whose class went quiet before anyone acted, or a fixed one whose class came back.
+// agentGapFindingDelete: a finding whose class went quiet (open or still failing), or a fixed one whose class came back.
 func agentGapFindingDelete(q *Request, class string) error {
 	return q.db().AgentGapFindingDelete(q.ctx(), class)
 }
@@ -254,7 +254,7 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	for _, f := range findings {
 		c, present := classes[f.Class]
 		switch f.State {
-		case "open":
+		case "open", "still-failing":
 			if present && above(c) {
 				continue
 			}
