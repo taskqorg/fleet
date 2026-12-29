@@ -41,7 +41,7 @@ func releaseStartsOnce(t *testing.T) {
 		{"nothing waits", "3", "", "write", "started", 200, 1, ""},
 		{"releases are paused", "3", "", "write", "paused", 200, 1, ""},
 		{"a run of the App waits", "3", run("invented-person", "queued", "") + "," + run(Actor, "pending", ""), "write", "waiting", 200, 0, ""},
-		{"a paused run of the App waits", "3", run(Actor, "pending", releasePausedTitle), "write", "paused", 200, 0, ""},
+		{"a paused run of the App waits", "3", run(Actor, "pending", ReleasePausedTitle), "write", "paused", 200, 0, ""},
 		{"a run of the App has begun", "3", run(Actor, "in_progress", ""), "write", "started", 200, 1, ""},
 		{"GitHub does not answer", "3", "", "write", "", 502, 1, ReleaseUnconfirmed + ": publisher-provider-http-502"},
 		{"GitHub refuses", "3", "", "write", "", 403, 1, "publisher-provider-http-403"},
@@ -69,7 +69,7 @@ func releaseStartsOnce(t *testing.T) {
 			case "GET /repos/" + Repo + "/actions/runs/9":
 				body = `{"display_title":"Merge pull request #1"}`
 				if c.state == "paused" {
-					body = `{"display_title":"` + releasePausedTitle + `"}`
+					body = `{"display_title":"` + ReleasePausedTitle + `"}`
 				}
 			default:
 				t.Errorf("%s: unexpected %s %s", c.name, r.Method, r.URL.Path)
@@ -90,7 +90,7 @@ func releaseStartsOnce(t *testing.T) {
 	// The run of the App reads the pause itself; the publisher knows it by the title.
 	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
 	pause := "github.actor == '" + Actor + "'"
-	if err != nil || strings.Count(string(workflow), pause) != 2 || !strings.Contains(string(workflow), "'"+releasePausedTitle+"'") {
+	if err != nil || strings.Count(string(workflow), pause) != 2 || !strings.Contains(string(workflow), "'"+ReleasePausedTitle+"'") {
 		t.Errorf("release.yml does not name a paused run of the App: %v", err)
 	}
 }

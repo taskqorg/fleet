@@ -16,6 +16,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -35,7 +36,10 @@ var fleetJobs = map[string]string{
 	"price-refresh": "Reads the providers' prices; a changed price waits in a Problem",
 	"paid-check":    "Keeps one Problem per service whose billed use lacks an amount or a price",
 	"daily-summary": "Sends the owner the day's summary in Telegram",
+	releaseJob:      "Starts Fleet's release when somebody has waited an hour for a merged change",
 }
+
+const releaseJob = "release"
 
 const triggerWaits = "Waits until "
 
@@ -73,6 +77,18 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 	if _, production := productionAccount(); !production {
 		return out, fail(409, r.Job+" runs on the production coordinator only")
 	}
+	if r.Job == releaseJob {
+		if q.agent != "" {
+			return out, closed("start Fleet's own release")
+		}
+		note, err := releaseLook(q, time.Now(), githubFleetRead(q.ctx(), q.app), func(q *Request) (contract.PublishingReleaseStartReply, error) {
+			return startFleetRelease(q, projectpublisher.Authorize)
+		})
+		if out.Note = optStr(note); err == nil && note == "" {
+			out.Nothing = ptr(true)
+		}
+		return out, err
+	}
 	if r.Job == "paid-check" {
 		return out, paidPass(q.ctx(), q.app, time.Now())
 	}
@@ -84,7 +100,7 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 func withRequestID(name string, body json.RawMessage, id string) json.RawMessage {
 	t, ok := requestTypes[name]
 	args := map[string]json.RawMessage{}
-	if len(body) > 0 && json.Unmarshal(body, &args) != nil || !ok {
+	if len(body) > 0 && json.Unmarshal(body, &args) != nil || args == nil || !ok { // null leaves no map
 		return body
 	}
 	for i := range t.NumField() {
@@ -193,6 +209,9 @@ func (t triggerTarget) mayCall(q *Request) error {
 // triggerCallTarget: the target of a save. With an operation (settings.op, or the saved one) and no sessionId or botId
 // the entry has no target and stands under the project its input names, else under fleet.
 func triggerCallTarget(q *Request, r *contract.TriggerSaveRequest, sessionID, botID string) (triggerTarget, error) {
+	if r.Settings != nil && string(r.Settings.OpInput) == "null" {
+		return triggerTarget{}, fail(400, "opInput is an object; leave it out for an operation without input")
+	}
 	existing, err := q.db().TriggerGet(q.ctx(), r.Id)
 	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -390,7 +409,7 @@ func triggerCallAs(ctx context.Context, a *App, t db.Trigger, saver, slot string
 	return a.runOp(q, t.Op, withRequestID(t.Op, input, "entry:"+t.ID+":"+cmp.Or(slot, "now:"+newID())), nil)
 }
 
-// ownEntries: Fleet's own three jobs as entries, made once (production only). Afterwards they are steered in Schedule
+// ownEntries: Fleet's own four jobs as entries, made once (production only). Afterwards they are steered in Schedule
 // like any other entry; a deleted one comes back at the next start.
 func ownEntries(q *Request) error {
 	zone := "UTC"
@@ -402,14 +421,22 @@ func ownEntries(q *Request) error {
 		zone = dailySummaryLocation(settings).String()
 	}
 	now := time.Now()
-	for _, e := range [][4]string{
-		{"daily-summary", "Daily summary", fmt.Sprintf("%02d:00", dailySummaryHour), zone},
-		{"price-refresh", "Price refresh", "00:30", "UTC"},
-		{"paid-check", "Paid use check", "00:40", "UTC"},
+	for _, e := range []struct {
+		job, name, at, zone string
+		every               time.Duration
+	}{
+		{"daily-summary", "Daily summary", fmt.Sprintf("%02d:00", dailySummaryHour), zone, 0},
+		{"price-refresh", "Price refresh", "00:30", "UTC", 0},
+		{"paid-check", "Paid use check", "00:40", "UTC", 0},
+		{releaseJob, "Fleet release", "", "", releaseLookGap},
 	} {
-		if _, err := q.db().TriggerCreate(q.ctx(), db.TriggerCreateParams{ID: "fleet-job:" + e[0], ProjectID: ptr("fleet"), Name: e[1],
-			WhenKind: "daily", DailyTime: e[2], DailyZone: e[3], IfChanged: []string{}, Enabled: true, EffectiveSince: now,
-			DeliveryWatch: []byte("null"), EnabledBy: "fleet", Op: "fleet_job", OpInput: jsonBytes(map[string]string{"job": e[0]})}); err != nil {
+		when, every := "daily", (*int64)(nil)
+		if e.every > 0 {
+			when, every = "every", ptr(e.every.Milliseconds())
+		}
+		if _, err := q.db().TriggerCreate(q.ctx(), db.TriggerCreateParams{ID: "fleet-job:" + e.job, ProjectID: ptr("fleet"), Name: e.name,
+			WhenKind: when, EveryMs: every, DailyTime: e.at, DailyZone: e.zone, IfChanged: []string{}, Enabled: true, EffectiveSince: now,
+			DeliveryWatch: []byte("null"), EnabledBy: "fleet", Op: "fleet_job", OpInput: jsonBytes(map[string]string{"job": e.job})}); err != nil {
 			return err
 		}
 	}

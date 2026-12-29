@@ -524,8 +524,8 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 // releaseNowLabel makes the batch that holds the request an immediate release (deploy/release-urgency.sh).
 const releaseNowLabel = "release:now"
 
-// releasePausedTitle is the title that release.yml gives a run of the App while FLEET_RELEASE_PAUSE is set.
-const releasePausedTitle = "release (paused)"
+// ReleasePausedTitle is the title that release.yml gives a run of the App while FLEET_RELEASE_PAUSE is set.
+const ReleasePausedTitle = "release (paused)"
 
 // startRelease starts Fleet's release workflow on main and answers its run. It starts none while main is the newest
 // release, or while a run that this function started still waits: that run takes the head of main when its turn comes. Two
@@ -573,7 +573,7 @@ func (g github) startRelease(ctx context.Context) (map[string]any, error) {
 	for _, r := range runs.Runs {
 		if r.Actor.Login == Actor && r.Branch == "main" && slices.Contains([]string{"queued", "pending", "waiting", "requested"}, r.Status) {
 			out["state"], out["runId"], out["url"] = "waiting", r.ID, r.URL
-			if r.Title == releasePausedTitle {
+			if r.Title == ReleasePausedTitle {
 				out["state"] = "paused"
 			}
 			return out, nil
@@ -598,7 +598,7 @@ func (g github) startRelease(ctx context.Context) (map[string]any, error) {
 	var started struct {
 		Title string `json:"display_title"`
 	}
-	if g.rest(ctx, http.MethodGet, g.repoPath()+"/actions/runs/"+strconv.FormatInt(run.ID, 10), nil, &started) == nil && started.Title == releasePausedTitle {
+	if g.rest(ctx, http.MethodGet, g.repoPath()+"/actions/runs/"+strconv.FormatInt(run.ID, 10), nil, &started) == nil && started.Title == ReleasePausedTitle {
 		out["state"] = "paused"
 	}
 	return out, nil

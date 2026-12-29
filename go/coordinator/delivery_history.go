@@ -318,6 +318,7 @@ type dhRun struct {
 	StartedAt  string  `json:"run_started_at"`
 	UpdatedAt  string  `json:"updated_at"`
 	URL        string  `json:"html_url"`
+	Title      string  `json:"display_title"`
 }
 
 func deliveryHistoryPass(ctx context.Context, a *App) error {

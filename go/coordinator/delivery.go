@@ -84,6 +84,7 @@ type deliveryMergedPR struct {
 	ReleaseTarget     string                  `json:"releaseTarget,omitempty"`
 	ObservedOn        []taskDeliveryHostProof `json:"-"`
 	RollbackConfirmed bool                    `json:"rollbackConfirmed,omitempty"`
+	AtOnce            bool                    `json:"atOnce,omitempty"` // its label asks for a release at once
 	GitLabFailedJob   string                  `json:"gitLabFailedJob,omitempty"`
 	gitLabSeen        bool                    // this pass read the deployment of the merge
 	gitLabRolledBack  bool
@@ -242,6 +243,19 @@ type ghPull struct {
 	AutoMerge    any        `json:"auto_merge"`
 	Head         ghPullHead `json:"head"`
 	Base         ghPullHead `json:"base"`
+	Labels       []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+
+// releasesAtOnce: the labels that deploy/release-urgency.sh reads too.
+func (p ghPull) releasesAtOnce() bool {
+	for _, l := range p.Labels {
+		if l.Name == "release:now" || l.Name == "security" {
+			return true
+		}
+	}
+	return false
 }
 
 func ghPullAutoMergeMethod(v any) string {
@@ -1048,6 +1062,7 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 			OpenedAt:  deliveryTimestamp(p.CreatedAt),
 			MergedAt:  deliveryTimestamp(m),
 			ownedHead: strings.EqualFold(p.Head.Repo.FullName, repo),
+			AtOnce:    p.releasesAtOnce(),
 		}
 		// Fleet releases and installs only its own repository: in another one (an external project's repository, whose v*
 		// tags no Fleet host installs) and in one without releases a merge is the last stage, listed for a day like Installed.

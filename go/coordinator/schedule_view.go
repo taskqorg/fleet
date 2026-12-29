@@ -4,6 +4,7 @@ package main
 // row shape for the page and for agents. Rows come from reads that already apply the caller's project access.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -50,6 +51,13 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		}
 		if t.Op != "" { // it calls an operation and wakes nobody
 			row.Does = triggerDoes(t)
+			if state == "scheduled" && t.Op == "fleet_job" && jsonPathString(json.RawMessage(t.OpInput), "job") == releaseJob {
+				queue, err := readReleaseQueue(q)
+				if err != nil {
+					return out, err
+				}
+				row.Evidence = ptr(queue.evidence(now))
+			}
 		}
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange

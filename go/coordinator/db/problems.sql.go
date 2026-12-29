@@ -637,6 +637,19 @@ func (q *Queries) ProblemAssignDueOwner(ctx context.Context, arg ProblemAssignDu
 	return result.RowsAffected(), nil
 }
 
+const problemBadInstall = `-- name: ProblemBadInstall :one
+SELECT EXISTS(SELECT 1 FROM problem WHERE starts_with(cause, $1::text) AND state = 'open' AND strpos(text, '(managed ') = 0)
+`
+
+// An installation on this host was refused, rolled back or failed, and none was clean since (updateQuestion). The update of
+// an agent CLI or tool shares the cause and says nothing about the release.
+func (q *Queries) ProblemBadInstall(ctx context.Context, prefix string) (bool, error) {
+	row := q.db.QueryRow(ctx, problemBadInstall, prefix)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const problemBySeq = `-- name: ProblemBySeq :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by, lifecycle, target_kind, target_id, defect_class, disposition_until, observation FROM problem WHERE seq = $1
 `
