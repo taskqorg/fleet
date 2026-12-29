@@ -78,15 +78,17 @@ func firstTime(ts ...*time.Time) *time.Time {
 	return nil
 }
 
+// botRows: each bot's active and latest run come in index order (planner.go).
+func botRows(q *Request, p db.BotListParams) ([]db.BotListRow, error) {
+	return walkingIndex(q, func() ([]db.BotListRow, error) { return q.db().BotList(q.ctx(), p) })
+}
+
 func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, error) {
 	out := contract.BotListReply{Bots: []contract.BotListItem{}}
 	if r.ProjectId != nil && projectSettingsOf(q, *r.ProjectId) == nil {
 		return out, errNotFound
 	}
-	// Each bot's active and latest run is the first row of its runs in index order (planner.go).
-	rows, err := walkingIndex(q, func() ([]db.BotListRow, error) {
-		return q.db().BotList(q.ctx(), db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
-	})
+	rows, err := botRows(q, db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
 	for _, row := range rows {
 		var active []contract.BotActiveRun
 		if err := json.Unmarshal(row.ActiveRuns, &active); err != nil {
@@ -100,7 +102,7 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 			Purpose:        row.Purpose,
 			Revision:       int64(row.Revision),
 			Paused:         row.Paused,
-			ConversationId: row.ConversationID,
+			ConversationId: nonEmptyPtr(row.ConversationID),
 			ActiveRunId:    optStr(row.ActiveRunID),
 			ActiveRuns:     active,
 			LastRunState:   botListRunState(row.LastRunState),
