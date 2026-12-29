@@ -1114,26 +1114,27 @@ func (q *Queries) ProblemAuditHistory(ctx context.Context, arg ProblemAuditHisto
 	return items, nil
 }
 
-const problemFixProof = `-- name: ProblemFixProof :one
+const problemFact = `-- name: ProblemFact :one
 SELECT value, at FROM audit_log
-WHERE project_id IS NOT DISTINCT FROM $1::text AND target = $2::text AND field = 'fix-proof'
+WHERE project_id IS NOT DISTINCT FROM $1::text AND target = $2::text AND field = $3::text
 ORDER BY seq DESC LIMIT 1
 `
 
-type ProblemFixProofParams struct {
+type ProblemFactParams struct {
 	ProjectID *string
 	Target    string
+	Field     string
 }
 
-type ProblemFixProofRow struct {
+type ProblemFactRow struct {
 	Value []byte
 	At    time.Time
 }
 
-// The latest cause proof of a Problem (fleet-system-management.md, Outcome, cause proof and work result).
-func (q *Queries) ProblemFixProof(ctx context.Context, arg ProblemFixProofParams) (ProblemFixProofRow, error) {
-	row := q.db.QueryRow(ctx, problemFixProof, arg.ProjectID, arg.Target)
-	var i ProblemFixProofRow
+// The latest cause proof or restoration of a Problem (fleet-system-management.md, Outcome, cause proof and work result).
+func (q *Queries) ProblemFact(ctx context.Context, arg ProblemFactParams) (ProblemFactRow, error) {
+	row := q.db.QueryRow(ctx, problemFact, arg.ProjectID, arg.Target, arg.Field)
+	var i ProblemFactRow
 	err := row.Scan(&i.Value, &i.At)
 	return i, err
 }

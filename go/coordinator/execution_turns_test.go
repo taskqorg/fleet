@@ -721,6 +721,31 @@ func TestSQLRules(t *testing.T) {
 		returnIdle("a finished answer", 1)
 		lifecycleSQL(t, e, "UPDATE session SET subject=NULL WHERE id=$1", session)
 		run = give(item)
+		// A workaround and a service that works again are different results, and neither proves the cause (FLT-133 PROOF).
+		restored := func(name string, want contract.ProblemRestored, change string) {
+			t.Helper()
+			lifecycleSQL(t, e, "UPDATE problem SET "+change+" WHERE id=$1", item)
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), item)
+				if err != nil {
+					return err
+				}
+				out, err := problemResolution(q, p)
+				if err == nil && (valueOr(out.Restored) != want || out.Cause.State != "not_proven") {
+					t.Errorf("%s: restored %q, cause %s, want %q", name, valueOr(out.Restored), out.Cause.State, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		restored("nobody said", "", "note=note")
+		update("a workaround", 200, contract.ProblemUpdateRequest{Restored: ptr(contract.ProblemRestoredWorkaround)})
+		restored("the signal of a bypassed fault", contract.ProblemRestoredWorkaround, "seen_at=now()+interval '1 minute'")
+		update("the service works", 200, contract.ProblemUpdateRequest{Restored: ptr(contract.ProblemRestoredService)})
+		restored("a signal after it", "", "seen_at=now()+interval '1 minute'")
+		restored("the service", contract.ProblemRestoredService, "seen_at=opened_at")
+		restored("a later opening", "", "reopened=reopened+1")
 		update("nothing to do", 200, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		finish(run, "succeeded", "")
 
