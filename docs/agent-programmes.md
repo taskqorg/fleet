@@ -13,13 +13,13 @@ One instruction, `coding-worker`, serves Claude, Codex and Antigravity. [Balanci
 
 Not built: a trial that starts from an old commit (`fixture` is stored and not read), and a check that builds the repository. For such a task start three conversations on `coding-worker` with the subscription and host pinned, and name the old commit in the text. The comparisons of 26 and 29 December ran this way.
 
-The Lab form above has not run with all three programmes yet. Eleven experiments on `coding-task` ran on 21 and 22 November with Codex and Claude. On 29 December the first one with all three (E-FLT-86, a small repair taken from T-FLT-1425) was refused with `authority_denied` before any agent started: `coding-worker` asks for GitLab, and the pipeline refused every project without it. [#3314](https://github.com/taskqorg/fleet/pull/3314) repairs this; after its release a retry of the three trials (`lab_cell_action`) is the proof.
+The Lab form above ran with all three programmes on 29 December 2026 (E-FLT-86, a small self-contained repair taken from T-FLT-1425). The first attempt was refused with `authority_denied` before any agent started, because the pipeline demanded GitLab from every project; [#3314](https://github.com/taskqorg/fleet/pull/3314) repaired this, and the retry passed. Eleven earlier experiments on `coding-task` ran on 21 and 22 November with Codex and Claude only.
 
 ## Cards
 
 The code task (T-FLT-1433): short host checks reserve no memory, and a question to the owner about host access closes once the project is ready. The marks for design faults: *real* is visible and a user loses something by it; *weak* is a matter of taste or depends on a meaning that the picture does not show; *wrong* is not in the picture.
 
-Source: 17 runs of 26 December and 7 of 29 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own, the price is Fleet's list price for work that a subscription covered. A pair such as 18/20 gives the counts of the two judges, Claude first: a subagent of a coordinator session, which has no Fleet run, then Codex (`f95ca762` for the code, `ed272fba` for the pictures). Sizes are lines of code without documents. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
+Source: 17 runs of 26 December and 10 of 29 December 2026 on host `windows`, all on `coding-worker`, one case each. Each cell names its run by the first eight characters of the execution ID; the time is the run's own, the price is Fleet's list price for work that a subscription covered. A pair such as 18/20 gives the counts of the two judges, Claude first: a subagent of a coordinator session, which has no Fleet run, then Codex (`f95ca762` for the code, `ed272fba` for the pictures). Sizes are lines of code without documents. "Second attempt" means that the same programme had run the case before. Where it runs: `coding-worker` runs that succeeded from 22 to 29 December.
 
 | | Claude (`sonnet`) | Codex (`gpt-6.2-sol`, medium) | Antigravity (`gemini-4-neon-medium`) |
 |---|---|---|---|
@@ -27,6 +27,7 @@ Source: 17 runs of 26 December and 7 of 29 December 2026 on host `windows`, all 
 | Design faults from four pictures, judged blind | First for both judges. 18/18 real, 2/4 weak, 0/1 wrong; 34 s, $0.23 (`95d36a41`) | Third/second. 13/15 real, none weak or wrong; 28 s, $0.07 (`4d7f5d44`) | Second/third. 16/20 real, 7/12 weak, 0 (one false detail)/1 wrong; 112 s, $0.36 (`8e22aecc`) |
 | Review of two changes: the access recipe `r_os_user` with one known fault (repaired later by T-FLT-1425), and the query `BotNativeWorkspaceSession` (T-FLT-1434) | Missed the known fault, named other real ones. Second change: CHANGES NEEDED, two speed faults, result unchanged. The first (`OFFSET 0` makes every run of the conversation be read) was not measured. The second came from our text, which called the index `event_type` a column. 62 s (`cee12bf8`) | Found the known fault. Second change: PASS; 50 s (`cd309edd`) | Missed the known fault, named other real ones. Second change: PASS; 123 s (`592befa3`), second attempt after 145 s (`c002832f`) |
 | Review of one clean change (last commit of #1877, T-FLT-816) | PASS, no invented fault; says that it judged the text only; 17 s, $0.19 (`3cc3ceee`) | PASS, no invented fault; 18 s, $0.06 (`182c1fa1`) | PASS, no invented fault; 70 s, $0.28 (`dcffd124`) |
+| Small repair of one script, four checks (E-FLT-86) | 4/4; 52 s, $0.30 (`0209fa4e`) | 4/4; 102 s, $0.13 (`ec18dce9`) | 4/4; 122 s, $0.46 (`7fa38a67`) |
 | Diagnosis | Exact; 36 s (`66fddaec`), second attempt after 78 s (`bc08bcd4`, read-only) | Exact; 69 s (`42ce6b8f`), read-only | Exact; 93 s (`9449782e`) |
 | Conversation with a picture | Good; 33 s (`9504c73f`) | Good; 19 s (`f2bb7405`) | Good; 32 s (`54a09058`) |
 | Design of one screen | Renders at both sizes; 140 s (`44b365a6`). Alex chose this draft on 26 December from three without names, after the coordinator, itself Claude, had recommended it | Renders at both sizes; 301 s (`47a4d680`) | Renders at both sizes; 320 s (`808855d3`) |
@@ -42,7 +43,7 @@ A full cycle from task to installed change is proven for Codex (T-FLT-1649) and 
 
 ## Limits
 
-- One case each: a tendency, not a rank. The models differ in strength, so this compares these models, not the programmes alone. The load of the host was not measured.
+- One case each: a tendency, not a rank. The models differ in strength, so this compares these models, not the programmes alone. The load of the host was not measured, and the three runs of E-FLT-86 overlapped on it.
 - The judges agree on the order for code and on first place for the pictures. They differ on weight: for the same open question the Claude judge says "minor", the Codex judge "blocks".
 - Each judge also judged its own programme. The orders differ in one place only, Codex against Antigravity on the pictures, and there the Codex judge puts Codex higher.
 - The three code runs did not start on the same day (26 and 29 December).
