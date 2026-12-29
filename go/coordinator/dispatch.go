@@ -963,13 +963,6 @@ func jsonTextOf(v any) []byte {
 	return jsonBytes(v)
 }
 
-// sandboxBlocks: host id starts no run of harness with agentConfig that writes, because the CLI's own sandbox has no
-// passed write probe there.
-func (k *dispatchContext) sandboxBlocks(id, harness string, agentConfig json.RawMessage) bool {
-	return harness == "antigravity" && antigravityNeedsSandboxWrite(agentConfig) &&
-		!contract.HasCapability(k.caps[id], string(contract.CapabilityAntigravitySandboxWriteV1))
-}
-
 func antigravityNeedsSandboxWrite(agentConfig json.RawMessage) bool {
 	if len(agentConfig) == 0 {
 		return false
@@ -2157,7 +2150,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			if deref(x.Access) != "read" && k.sandboxBlocks(id, harness, e.AgentConfig) {
+			if harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig) &&
+				!contract.HasCapability(k.caps[id], string(contract.CapabilityAntigravitySandboxWriteV1)) {
 				if k.sandboxRefused[id] {
 					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
 				} else {

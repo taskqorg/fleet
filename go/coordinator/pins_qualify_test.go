@@ -88,28 +88,38 @@ func TestPinProposal(t *testing.T) {
 		}
 	}
 
-	// A host that can start no run of a CLI is left out by name, and only while another host proves the same CLI and model
-	// on its platform; a probe that just began to measure leaves nobody out.
-	now, writes := time.Now(), json.RawMessage(`{"settings":{"mode":"accept-edits","sandbox":true}}`)
-	k := &dispatchContext{caps: map[string][]string{"works": {string(contract.CapabilityAntigravitySandboxWriteV1)}},
-		sandboxRefused: map[string]bool{"failed": true}, sandboxProbeSince: map[string]int64{
-			"works": 1, "never": now.Add(-pinsTrialStart).UnixMilli(), "measuring": now.Add(-time.Minute).UnixMilli()}}
-	for host, want := range map[string]bool{"works": false, "failed": true, "never": true, "measuring": false, "quota used up": false} {
-		if why := pinsCannotStart(k, host, "antigravity", writes, now); (why != "") != want {
-			t.Errorf("%s: %q, want left out %v", host, why, want)
+	// Where the CLI's write probe gives no result, a trial goes on read-only, and only after a trial with write access on
+	// another host of its platform; a failed probe or a used-up quota changes nothing.
+	const measuring = "sandbox write: measuring since 15 December 13:40 UTC: no answer"
+	of := func(id, state, asset, access string) *labRun {
+		r := run(id, state)
+		r.run = &runRecord{Overrides: pipelineOverrides{Candidate: json.RawMessage(asset), Model: json.RawMessage(`"m"`), Access: access}}
+		return r
+	}
+	waits := of("h1", "failed", "linux", "")
+	for _, c := range []struct {
+		why   string
+		other *labRun
+		reads bool
+	}{
+		{measuring, of("h2", "succeeded", "linux", ""), true},
+		{measuring, of("h2", "running", "linux", ""), false},
+		{measuring, of("h2", "succeeded", "darwin", ""), false},
+		{measuring, of("h2", "succeeded", "linux", "read"), false},
+		{"h1 antigravity sandbox lacks write access to worktree and git directory", of("h2", "succeeded", "linux", ""), false},
+		{sandboxProbeWait("h1", &contract.AntigravitySandboxProbe{State: ptr(contract.ReadinessProbeStateUnknown), Detail: ptr(contract.AntigravityQuotaStop)}), of("h2", "succeeded", "linux", ""), false},
+	} {
+		if got := pinsReadsInstead(waits, c.why, map[string]*labRun{"h1": waits, "h2": c.other}); got != c.reads {
+			t.Errorf("%q beside %s %+v: read-only %v, want %v", c.why, c.other.State, c.other.run.Overrides, got, c.reads)
 		}
 	}
-	trial := func(host, harness string) pinsVariant {
-		return pinsVariant{Host: host, Harness: harness, Model: "m", Target: "linux-amd64"}
+	reads := of("h1", "succeeded", "linux", "read")
+	if st := pinsTrialOutcome([]string{"h1"}, []*labRun{reads}, []labScore{score("h1", "true")}); !st.Passed || len(st.ReadOnly) != 1 {
+		t.Errorf("a read-only trial is not named: %+v", st)
 	}
-	hosts := map[string]pinsHost{"h1": {version: "1.1.1", live: true}, "h2": {version: "1.1.1", live: true}}
-	blocked := map[string]string{"h1 antigravity": "no run can start there"}
-	out, skipped, ready := pinsLiveVariants([]pinsVariant{trial("h1", "antigravity"), trial("h1", "codex"), trial("h2", "antigravity")}, hosts, blocked, "1.1.1")
-	if !ready || len(out) != 2 || strings.Join(skipped, ", ") != "h1 antigravity (no run can start there)" {
-		t.Errorf("a blocked host holds the others or is not named: %v, %v, ready %v", out, skipped, ready)
-	}
-	if _, _, ready := pinsLiveVariants([]pinsVariant{trial("h1", "antigravity"), trial("h2", "codex")}, hosts, blocked, "1.1.1"); ready {
-		t.Error("a CLI that no host of the platform can run is qualified")
+	var o pipelineOverrides
+	if err := json.Unmarshal(jsonBytes(pinsReadOnly(&labVariant{Overrides: map[string]string{"host": "h1"}}).Overrides), &o); err != nil || o.Access != "read" || o.host() != "h1" || o.Prompt == nil {
+		t.Errorf("a read-only variant: %+v, %v", o, err)
 	}
 
 	// Only what a trial proves refuses its CLI; an unknown text never does (#2627, first review).

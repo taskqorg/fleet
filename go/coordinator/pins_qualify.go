@@ -185,53 +185,20 @@ func pinsHostsOf(rows []db.DeliveryHostsSeenRow, now time.Time) map[string]pinsH
 	return out
 }
 
-// pinsCannotStart: why host can start no trial of harness, by the rule that places every run (sandboxBlocks); "" when it can,
-// and while its probe has had no result for less time than a trial may wait to start: that trial still waits.
-func pinsCannotStart(k *dispatchContext, host, harness string, profile json.RawMessage, now time.Time) string {
-	since := k.sandboxProbeSince[host]
-	switch {
-	case !k.sandboxBlocks(host, harness, profile):
-		return ""
-	case k.sandboxRefused[host]:
-		return "no run can start there"
-	case since > 0 && now.UnixMilli()-since >= pinsTrialStart.Milliseconds():
-		return "no run can start there since " + time.UnixMilli(since).UTC().Format("2 January 15:04") + " UTC"
-	}
-	return ""
-}
-
-// pinsCannotStartHosts: pinsCannotStart for every trial, by host and CLI.
-func pinsCannotStartHosts(q *Request, variants []pinsVariant) (map[string]string, error) {
-	k, err := unscoped(q, func() (*dispatchContext, error) { return loadDispatchContext(q, q.ctx()) })
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]string{}
-	for _, v := range variants {
-		profile, err := os.ReadFile(filepath.Join(profilesDir(), "pins-qualify-"+v.Harness+".json"))
-		if err != nil {
-			return nil, err
-		}
-		out[v.Host+" "+v.Harness] = pinsCannotStart(k, v.Host, v.Harness, profile, time.Now())
-	}
-	return out, nil
-}
-
 // pinsLiveVariants keeps the trials on hosts that polled in the last hour. A host whose executor is older than since
 // ignores the candidate and would run its release's CLI, so its trial would qualify the current pin: while its update is
-// on its way the qualification waits for it. An offline host, one whose update is held, refused or failed, or one that
-// can start no run of the CLI (blocked, by host and CLI: the reason) is skipped by name, but only when another host of
-// the same target runs the same CLI and model: the qualification counts per platform (docs/designs/fleet-host-updates.md,
-// step 4), and no target with a ready account goes unqualified. A combination only a skipped host could run makes it wait.
-func pinsLiveVariants(variants []pinsVariant, hosts map[string]pinsHost, blocked map[string]string, since string) (out []pinsVariant, skipped []string, ready bool) {
+// on its way the qualification waits for it. An offline host, or one whose update is held, refused or failed, is
+// skipped by name, but only when another host of the same target runs the same CLI and model: the qualification counts
+// per platform (docs/designs/fleet-host-updates.md, step 4), and no target with a ready account goes unqualified. A
+// combination only a skipped host could run makes it wait.
+func pinsLiveVariants(variants []pinsVariant, hosts map[string]pinsHost, since string) (out []pinsVariant, skipped []string, ready bool) {
 	out = []pinsVariant{}
+	named := map[string]bool{}
 	var left []pinsVariant
 	for _, v := range variants {
 		h := hosts[v.Host]
-		why := blocked[v.Host+" "+v.Harness]
+		why := ""
 		switch {
-		case why != "":
-			why = v.Host + " " + v.Harness + " (" + why + ")"
 		case !h.live:
 			why = v.Host + " (offline)"
 		case olderVersion(h.version, since) && !h.stuck:
@@ -243,7 +210,8 @@ func pinsLiveVariants(variants []pinsVariant, hosts map[string]pinsHost, blocked
 			continue
 		}
 		left = append(left, v)
-		if !slices.Contains(skipped, why) {
+		if !named[v.Host] {
+			named[v.Host] = true
 			skipped = append(skipped, why)
 		}
 	}
@@ -287,6 +255,7 @@ type pinsQualifyState struct {
 	Unchecked []string
 	Trials    int
 	Ok        int      // trials that succeeded and passed their check
+	ReadOnly  []string // of Ok: trials that ran read-only (pinsReadsInstead)
 	Unscored  []string // of Failures: trials that succeeded with no pass_fail score yet (pending while the experiment runs)
 	Waiting   string   // the trial that has waited too long to start, and why
 	Skipped   string   // hosts left out and why: from the experiment's goal (pinsLiveVariants), and those that stopped allowing a CLI
@@ -365,6 +334,9 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 			}
 		default:
 			st.Ok++
+			if pinsReads(r) {
+				st.ReadOnly = append(st.ReadOnly, v)
+			}
 		}
 	}
 	st.Skipped = strings.Join(pinsDropNames(dropped), ", ")
@@ -427,11 +399,7 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 			return err
 		}
 		all, dropped := pinsHostVariants(accounts, current, candidate, models, refused)
-		blocked, err := pinsCannotStartHosts(q, all)
-		if err != nil {
-			return err
-		}
-		variants, skipped, ready := pinsLiveVariants(all, pinsHostsOf(seen, time.Now()), blocked, executorRelease())
+		variants, skipped, ready := pinsLiveVariants(all, pinsHostsOf(seen, time.Now()), executorRelease())
 		if state = pinsUnrunnable(all, dropped); state != nil {
 			return nil
 		}
@@ -662,6 +630,9 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) (waits map[string]
 				state = "failure"
 			}
 			waits[pr.Head.SHA] = pinsVerdictText(st)
+		}
+		if len(st.ReadOnly) > 0 {
+			desc += "; read-only: " + strings.Join(st.ReadOnly, ", ")
 		}
 		if st.Skipped != "" {
 			desc += "; skipped " + st.Skipped
