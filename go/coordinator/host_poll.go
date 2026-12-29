@@ -107,22 +107,22 @@ func hostOverloaded(hostID string, load *hostLoadObservation, now int64) bool {
 		return true
 	}
 	hasMemory := load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0
-	return hasMemory && hostMemoryReservation(load, 0, 0) != nil || len(load.activePressure(now)) > 0
+	return hasMemory && defaultAdmission.memory(load, 0, 0) != nil || len(defaultAdmission.pressures(load, now)) > 0
 }
 
-func (load *hostLoadObservation) activePressure(now int64) (out []hostRefusal) {
+func (n admissionNumbers) pressures(load *hostLoadObservation, now int64) (out []hostRefusal) {
 	if !usableHostLoad(load, now) {
 		return nil
 	}
-	if load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > 1.25*float64(*load.Cpus) {
-		out = append(out, hostRefusal{Check: "load", Text: fmt.Sprintf("one-minute load %.2f exceeds 1.25 × %d CPUs", *load.Load1, *load.Cpus),
-			Value: load.Load1, Limit: ptr(1.25 * float64(*load.Cpus))})
+	if load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > n.LoadPerCpu*float64(*load.Cpus) {
+		out = append(out, hostRefusal{Check: "load", Text: fmt.Sprintf("one-minute load %.2f exceeds %g × %d CPUs", *load.Load1, n.LoadPerCpu, *load.Cpus),
+			Value: load.Load1, Limit: ptr(n.LoadPerCpu * float64(*load.Cpus))})
 	}
 	if load.placementObservationStale(now) {
 		return out
 	}
-	if v := load.MemorySomeAvg10; v != nil && *v >= defaultHostHealth.MemoryPSI && *v <= 100 {
-		out = append(out, hostRefusal{Check: "pressure", Text: fmt.Sprintf("memory PSI some avg10 %.2f%%", *v), Value: v, Limit: &defaultHostHealth.MemoryPSI})
+	if v := load.MemorySomeAvg10; v != nil && *v >= n.MemoryPressure && *v <= 100 {
+		out = append(out, hostRefusal{Check: "pressure", Text: fmt.Sprintf("memory PSI some avg10 %.2f%%", *v), Value: v, Limit: &n.MemoryPressure})
 	}
 	return out
 }
@@ -131,16 +131,15 @@ func usableHostLoad(load *hostLoadObservation, now int64) bool {
 	return load != nil && load.UpdatedAt > 0 && load.UpdatedAt <= now && now-load.UpdatedAt < hostLoadStaleMs
 }
 
-func hostMemoryReservation(load *hostLoadObservation, assigned, candidate float64) *hostRefusal {
+func (n admissionNumbers) memory(load *hostLoadObservation, assigned, candidate float64) *hostRefusal {
 	free, total := *load.MemFree, *load.MemTotal
-	floor, paging := max(0.10*total, 3<<30), ""
+	floor, paging := max(n.FreeMemoryShare*total, n.FreeMemoryGiB*gib), ""
 	if swapThrashing(load.SwapInPages, load.SwapOutPages) {
-		floor += 1 << 30
-		paging = fmt.Sprintf(", 1 GiB higher while the host swaps memory (%d pages in, %d out)", *load.SwapInPages, *load.SwapOutPages)
+		floor += n.PagingGiB * gib
+		paging = fmt.Sprintf(", %g GiB higher while the host swaps memory (%d pages in, %d out)", n.PagingGiB, *load.SwapInPages, *load.SwapOutPages)
 	}
 	remaining := free - assigned - candidate
 	if remaining < floor {
-		const gib = 1 << 30
 		return &hostRefusal{Check: "memory", Value: &remaining, Limit: &floor, Text: fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor%s",
 			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib, paging)}
 	}

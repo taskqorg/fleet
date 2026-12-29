@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -12,15 +11,33 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The free-memory reading already holds what running agents use. Placement adds only a start amount for the
-// candidate and for each assigned run that started less than placementStartFor before the reading.
-const (
-	placementStartBytes = 2 << 30
-	placementStartFor   = 5 * time.Minute
-)
+// admissionNumbers: the capacity numbers of placement, the same for every host. Host health keeps its own.
+type admissionNumbers struct {
+	FreeMemoryGiB   float64 // free memory that stays: FreeMemoryShare of the total, at least this
+	FreeMemoryShare float64
+	LoadPerCpu      float64 // one-minute load per CPU above which a host takes no new run
+	MemoryPressure  float64 // memory pressure (some avg10, percent) from which it takes none
+	PagingGiB       float64 // more free memory that stays while the host swaps
+	// The free-memory reading already holds what running agents use. Placement adds only StartGiB for the candidate and
+	// for each assigned run that started less than StartMinutes before the reading.
+	StartGiB     float64
+	StartMinutes float64
+}
+
+var defaultAdmission = admissionNumbers{FreeMemoryGiB: 3, FreeMemoryShare: 0.10, LoadPerCpu: 1.25, MemoryPressure: 5, PagingGiB: 1, StartGiB: 2, StartMinutes: 5}
+
+const gib = 1 << 30
 
 type placementMemory struct {
 	assigned map[string][]db.DispAssignedMemoryRunsRow
+	numbers  *admissionNumbers // nil: defaultAdmission
+}
+
+func (m *placementMemory) admission() admissionNumbers {
+	if m.numbers == nil {
+		return defaultAdmission
+	}
+	return *m.numbers
 }
 
 func (m *placementMemory) load(q *Request) error {
@@ -36,12 +53,14 @@ func (m *placementMemory) load(q *Request) error {
 }
 
 func (m *placementMemory) reserved(host string, observedAt int64) (assigned, candidate float64) {
+	n := m.admission()
+	start := n.StartGiB * gib
 	for _, run := range m.assigned[host] {
-		if run.StartedAt == nil || observedAt == 0 || observedAt-run.StartedAt.UnixMilli() < placementStartFor.Milliseconds() {
-			assigned += placementStartBytes
+		if run.StartedAt == nil || observedAt == 0 || observedAt-run.StartedAt.UnixMilli() < int64(n.StartMinutes*60_000) {
+			assigned += start
 		}
 	}
-	return assigned, placementStartBytes
+	return assigned, start
 }
 
 // hostRefusal: one check of a host's room that refused. A decision keeps all of them; the first is the route's reason.
@@ -74,11 +93,11 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 	assigned, candidate := m.reserved(host, load.memorySampleAt(now))
 	if load.MemFree == nil || load.MemTotal == nil || *load.MemTotal <= 0 {
 		out = append(out, hostRefusal{Check: "memory", Text: unknown})
-	} else if r := hostMemoryReservation(load, assigned, candidate); r != nil {
+	} else if r := m.admission().memory(load, assigned, candidate); r != nil {
 		r.Text = short + r.Text + ")"
 		out = append(out, *r)
 	}
-	for _, r := range load.activePressure(now) {
+	for _, r := range m.admission().pressures(load, now) {
 		r.Text = host + " is overloaded (" + r.Text + ")"
 		out = append(out, r)
 	}
@@ -167,7 +186,7 @@ func (r oomRetry) noRouteReason() string {
 	if r.SameHost {
 		where = "an eligible host"
 	}
-	return fmt.Sprintf("The run ran out of memory on %s. Recovery needs %s with a fresh free-memory reading above %.2f GiB", r.Host, where, r.Free/(1<<30))
+	return fmt.Sprintf("The run ran out of memory on %s. Recovery needs %s with a fresh free-memory reading above %.2f GiB", r.Host, where, r.Free/gib)
 }
 
 func automaticOOMRetry(run *agentExecution, started bool) (*oomRetry, error) {
