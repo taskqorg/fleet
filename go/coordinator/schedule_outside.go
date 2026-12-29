@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,6 +141,12 @@ func lastScheduledRun(ctx context.Context, a *App, workflow string, now time.Tim
 // serverTimerRows reads a server's timers with the fixed read command of server_timers, through the gateway, on a
 // read pass issued for this person: the pass names the person as its director, so the gateway's record of the call
 // does too. No other command and no change is possible on this path.
+// systemTimers: timers the operating system ships, by name. The page folds them into one closed line. A name that is not
+// here counts as ours, so a backup or a check can never be folded away by mistake.
+var systemTimers = []string{"apt-daily", "apt-daily-upgrade", "atop-rotate", "dpkg-db-backup", "e2scrub_all", "fstrim", "fwupd-refresh",
+	"logrotate", "man-db", "mdcheck_continue", "mdcheck_start", "mdmonitor-oneshot", "motd-news", "plocate-updatedb", "sysstat-collect",
+	"sysstat-rotate", "sysstat-summary", "systemd-tmpfiles-clean", "ua-timer", "update-notifier-download", "update-notifier-motd"}
+
 func serverTimerRows(ctx context.Context, q *Request, server, connection, project string, row func(id, name, does, when string) contract.ScheduleRow) ([]contract.ScheduleRow, error) {
 	token, release, err := readTokenForPerson(ctx, q.app, connection, project, q.person.Email)
 	if err != nil {
@@ -170,6 +177,9 @@ func serverTimerRows(ctx context.Context, q *Request, server, connection, projec
 		}
 		r := row("timer:"+server+"/"+t.Timer, strings.TrimSuffix(t.Timer, ".timer"), "Timer on server "+server, "Set on the server")
 		r.NextAt, r.LastAt = formatTimeOpt(t.NextAt), formatTimeOpt(t.LastAt)
+		if slices.Contains(systemTimers, r.Name) {
+			r.System = ptr(true)
+		}
 		switch {
 		case t.ServiceState.State == "failed":
 			r.State = contract.ScheduleStateFailed

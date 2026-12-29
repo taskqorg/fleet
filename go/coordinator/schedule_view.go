@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -49,6 +50,11 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		}
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
+		}
+		if t.SessionID != nil {
+			row.Open = ptr("/conversations/" + url.PathEscape(*t.SessionID))
+		} else if t.BotID != nil {
+			row.Open = ptr("/library/bots/" + url.PathEscape(*t.BotID))
 		}
 		if t.WhenKind == "at" {
 			row.Group = contract.ScheduleGroupNext
@@ -102,9 +108,9 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt.Time), SetBy: optStr(d.SetBy)}
 		switch d.Kind {
 		case "task":
-			row.Name, row.Does = d.Title, "Starts task "+d.Code
+			row.Name, row.Does, row.Open = d.Title, "Starts task "+d.Code, ptr("/tasks/"+url.PathEscape(d.Code))
 		case "problem":
-			row.Name, row.Does = d.Code+" returns to its owner", "The Problem's snooze ends"
+			row.Name, row.Does, row.Open = d.Code+" returns to its owner", "The Problem's snooze ends", ptr("/problems/"+url.PathEscape(d.Code))
 		case "key":
 			row.Name, row.Does = "Key of connection "+d.Title+" ends", "Fleet opens a Problem 30 days before"
 		case "balance":
@@ -160,22 +166,29 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			out.Rows = append(out.Rows, row)
 		}
 	}
-	return out, signText(q, setters...)
+	err = signText(q, setters...)
+	for i := range out.Rows { // nobody is recorded for an old entry: the row says nothing instead of "unnamed"
+		if deref(out.Rows[i].SetBy) == "unnamed" {
+			out.Rows[i].SetBy = nil
+		}
+	}
+	return out, err
 }
 
 // scheduleWhen: a trigger's schedule in words, as a row shows it.
 func scheduleWhen(t db.Trigger) string {
 	every := time.Duration(ms(t.EveryMs)) * time.Millisecond
-	words := fmt.Sprintf("%d s", every/time.Second)
+	var parts []string // 40516 s reads "11 h 15 min 16 s"
+	rest := every
 	for _, u := range []struct {
 		d    time.Duration
 		name string
-	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "min"}} {
-		if every >= u.d && every%u.d == 0 {
-			words = fmt.Sprintf("%d %s", every/u.d, u.name)
-			break
+	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "min"}, {time.Second, "s"}} {
+		if n := rest / u.d; n > 0 {
+			parts, rest = append(parts, fmt.Sprintf("%d %s", n, u.name)), rest%u.d
 		}
 	}
+	words := strings.Join(parts, " ")
 	condition := ""
 	if len(t.IfChanged) > 0 {
 		condition = ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
