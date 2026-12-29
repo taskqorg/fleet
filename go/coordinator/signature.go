@@ -238,11 +238,11 @@ func answererOf(q *Request, question, by string) (string, error) {
 // accepterOf: who accepted the task, for a reply: the signature, or the address of a person who did it themselves. The
 // row keeps the login, which acts of an outside session share with its person; rights and counts read the row.
 func accepterOf(q *Request, task string, by *string, acts map[string]string) (*string, error) {
-	if name := personOr(by, acts, "task:"+task+" completed"); name != by || strings.Contains(deref(by), "@") {
+	if name := personOr(by, acts, "task:"+task+" completed"); name != by {
 		return name, nil
 	}
 	s, err := signedAs(q, deref(by), 0)
-	if err != nil || s == nil {
+	if err != nil || s == nil || s.Work == "" { // only a person signs without a work part
 		return by, err
 	}
 	return &s.Text, nil
