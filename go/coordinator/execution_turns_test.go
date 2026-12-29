@@ -6614,7 +6614,7 @@ func TestSQLRules(t *testing.T) {
 								return fmt.Errorf("the agent does not read the conditions before it accepts: %+v", next)
 							}
 							if r.departure != "" {
-								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
+								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || strings.Contains(view.Summary, "reported by execution:") || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
 									return fmt.Errorf("the departure is not with the owner: %+v", view)
 								}
 								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
@@ -8165,14 +8165,14 @@ func TestSQLRules(t *testing.T) {
 			var question string
 			write(func(q *Request) (err error) {
 				q.person, q.hubFleet = person, hub
-				if question, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, Text: "Invented question?", Data: jsonBytes(doc{"invented": true}), AskedBy: ptr("agent-connection:" + conn)}); err != nil {
+				if question, err = openApproval(q, questionAsk{ProjectID: project, AskedBy: ptr("agent-connection:" + conn)}, approvalScope{Action: "invented", What: "Invented?", Where: "Invented"}, nil); err != nil {
 					return err
 				}
 				_, err = recordQuestionAnswer(q, db.Question{ID: question, ProjectID: ptr(project)}, "Yes", person.Email)
 				return err
 			})
 			for op, body := range map[string]doc{"questions_list": {"questionId": question}, "entity_card": {"kind": "question", "id": question}} {
-				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), unnamed) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `Asked by: `+unnamed+`\n`) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
 					t.Errorf("an outside session's question without a task in %s: %s", op, jsonBytes(reply))
 				}
 			}
@@ -8279,6 +8279,21 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('signed-bot',$1,$2,1)", project, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 				VALUES ('signed-bot',1,'Inv PM','','pm','','','','',false,'{}')`)
+			// Who paused it, on its page and in the changes of its settings: the session, not the person whose login the row keeps.
+			write(func(q *Request) error {
+				q.person, q.hubFleet = person, hub
+				_, err := botPauseOp(q, &contract.BotPauseRequest{BotId: "signed-bot", Paused: true})
+				return err
+			})
+			for op, c := range map[string]struct {
+				body doc
+				name string
+			}{"bot_get": {doc{"botId": "signed-bot"}, "pausedBy"}, "setting_changes": {doc{"target": "bot:signed-bot"}, "by"}} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, c.body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"`+c.name+`":"Cl MASTER/2`+whom+`"`) {
+					t.Errorf("who paused a bot, in %s: %s", op, jsonBytes(reply))
+				}
+			}
+			lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='signed-bot'")
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,review_task_id,works_for_bot_id,spend_bot_id) VALUES
 				('signed-1','agent_run','succeeded',$1,'codex',$2,'signed-task',NULL,'signed-bot',NULL),

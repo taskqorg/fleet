@@ -221,6 +221,15 @@ func signedAs(q *Request, actor string, at float64) (*contract.Signature, error)
 	return e[0].Signature, err
 }
 
+// actingAs: the signature of who makes this request, "" for nobody. Its own run and bot count, whatever the person may see.
+func actingAs(q *Request) (string, error) {
+	s, err := unscoped(q, func() (*contract.Signature, error) { return signedAs(q, actingNow(q, ""), 0) })
+	if err != nil || s == nil {
+		return "", err
+	}
+	return s.Text, nil
+}
+
 // signText puts in place of each stored actor the signature of who it names, all by one lookup.
 func signText(q *Request, stored ...*string) error {
 	names, err := outsideActs(q, nil, nil, stored...)

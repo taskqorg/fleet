@@ -309,6 +309,7 @@ func init() {
 		limit := pageLimit(given, 100)
 		rs, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: deref(r.Target), Owner: owner, Before: r.Before, Lim: int32(limit + 1)})
 		out := contract.SettingChangesReply{Changes: []map[string]json.RawMessage{}}
+		var acts []contract.HistoryEntry
 		for i, row := range rs {
 			if i == limit {
 				n := rs[i-1].Seq
@@ -319,7 +320,17 @@ func init() {
 			if err := json.Unmarshal(row.Data, &change); err != nil {
 				return out, err
 			}
-			out.Changes = append(out.Changes, change)
+			who, _ := jsonAs[struct {
+				Actor string
+				At    float64
+			}](row.Data)
+			out.Changes, acts = append(out.Changes, change), append(acts, contract.HistoryEntry{Actor: &who.Actor, At: who.At})
+		}
+		if err == nil {
+			err = resolveHistoryActors(q, acts)
+		}
+		for i, act := range acts {
+			out.Changes[i]["by"] = jsonBytes(act.Actor)
 		}
 		return out, err
 	})

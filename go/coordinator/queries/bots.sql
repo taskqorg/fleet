@@ -171,6 +171,10 @@ SET paused = $2,
     unpaused_at = CASE WHEN NOT $2 AND paused THEN now() ELSE unpaused_at END
 WHERE id = $1;
 
+-- name: BotPauseActor :one
+-- Who paused the bot last, as the audit names it.
+SELECT actor FROM audit_log WHERE target = @target::text AND field = 'paused' AND value = 'true' ORDER BY seq DESC LIMIT 1;
+
 -- name: BotRunsList :many
 -- Include logged skips without inventing an execution; a shadow wake is a logged comparison, no wake. Both sources use the same
 -- creation-time key and project filters before paging.

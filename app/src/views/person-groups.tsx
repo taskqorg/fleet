@@ -173,7 +173,7 @@ function GroupHistory(props: { id: string }) {
     <Show when={open()}>
       <Show when={read.error}>{err => <ErrorBanner text={err()} onRetry={read.reload} />}</Show>
       <For each={read.data?.changes}>{change =>
-        <KvRow label={label(change)} meta={String(change.onBehalfOf ?? change.actor)} value={<AgeChip t={Number(change.at)} />} />
+        <KvRow label={label(change)} meta={String(change.by)} value={<AgeChip t={Number(change.at)} />} />
       }</For>
     </Show>
   </div>;
