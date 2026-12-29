@@ -105,7 +105,7 @@ A saved bot has a director, allowed projects, Fleet profile, versioned instructi
 
 ### Closed to every agent
 
-An agent may do what the person it works for may do, except one list that is closed to every agent: every run and every outside agent, a bot's or not (owner decision 2026-12-25). Fleet refuses these with 403 at the gate of every operation. A new operation is open unless it gets a line there. The list is `closedToAgents` in [`go/coordinator/closed_ops.go`](../../go/coordinator/closed_ops.go):
+An agent may do what the person it works for may do, except one list that is closed to every agent: every run and every outside agent, a bot's or not (owner decision 2026-12-25). Fleet refuses these with 403 at the gate of every operation and does not offer them in a tool list. A run is also not offered `project_forge_hygiene_apply`, which [no managed run may call](execution-and-dispatch.md). A new operation is open unless it gets a line there. The list is `closedToAgents` in [`go/coordinator/closed_ops.go`](../../go/coordinator/closed_ops.go):
 
 - key values;
 - money and budgets, subscriptions, prices and general balancing included (see the [installation agent-type exception](#owner-delegated-agent-type-preference));

@@ -662,6 +662,17 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		// A run id in place of a conversation id: the answer names the conversation, to a caller who may see the run.
+		write(func(q *Request) error {
+			for person, want := range map[*Person]bool{e.app.peopleSnapshot().person(testOwnerEmail): true, {Email: "stranger@trial.test", Roles: []string{"operator"}}: false} {
+				q.person = person
+				_, err := agentBoundArguments(q, "execution_status", map[string]json.RawMessage{"sessionId": jsonBytes(run)}, run)
+				if err == nil || strings.Contains(err.Error(), "belongs to conversation "+session) != want {
+					t.Errorf("a run id as sessionId by %s: %v", person.Email, err)
+				}
+			}
+			return nil
+		})
 		forked := newID()
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,$3,'{"forkOf":{"executionId":"invented"}}')`, forked, testOwnerEmail, project)
 		piped := newID()
