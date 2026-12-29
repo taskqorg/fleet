@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"fleet/coordinator/db"
 )
@@ -206,16 +210,23 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 	if err != nil {
 		return false, err
 	}
+	_, last := expLatest(trials)
 	for _, a := range agents {
-		if now.UnixMilli()-a.CreatedAt < pinsTrialStart.Milliseconds() {
+		reads := false
+		if i := slices.IndexFunc(trials, func(t *labRun) bool { return t.ID == a.RunID }); i >= 0 {
+			if reads, err = pinsReadsInstead(q, trials[i], last, now); err != nil {
+				return false, err
+			}
+		}
+		waited := time.Duration(now.UnixMilli()-a.CreatedAt) * time.Millisecond
+		if !reads && waited < pinsTrialStart {
 			continue
 		}
-		if err := pinsCancelTrial(q, a.ID, pinsTrialWaitStop, fmt.Sprintf("not started for %v: %s", pinsTrialStart, a.WaitDetail)); err != nil {
+		if err := pinsCancelTrial(q, a.ID, pinsTrialWaitStop, fmt.Sprintf("not started for %v: %s", waited.Round(time.Minute), a.WaitDetail)); err != nil {
 			return false, err
 		}
 	}
 	ended := len(agents) == 0
-	_, last := expLatest(trials)
 	for _, t := range last {
 		c := t.cell()
 		if !pinsRunsAgain(t) {
@@ -224,14 +235,22 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 		ended = false
 		var finished int64
 		_ = json.Unmarshal(t.FinishedAt, &finished)
-		if now.UnixMilli()-finished < pinsTrialRetry.Milliseconds() {
+		reads, err := pinsReadsInstead(q, t, last, now)
+		if err != nil {
+			return false, err
+		}
+		if !reads && now.UnixMilli()-finished < pinsTrialRetry.Milliseconds() {
 			continue
 		}
 		pin, variant := exp.pin(c.Example), exp.variant(c.Variant)
 		if pin == nil || variant == nil {
 			return false, fmt.Errorf("pins qualification %s: trial %s has no example or variant", exp.ID, t.ID)
 		}
-		if _, err := expLaunchTrial(q, exp, pin, pinsOpenAccount(variant), c.Repeat, c.Attempt+1); err != nil {
+		variant = pinsOpenAccount(variant)
+		if reads || pinsReads(t) {
+			variant = pinsReadOnly(variant)
+		}
+		if _, err := expLaunchTrial(q, exp, pin, variant, c.Repeat, c.Attempt+1); err != nil {
 			return false, err
 		}
 	}
@@ -245,6 +264,69 @@ func pinsOpenAccount(v *labVariant) *labVariant {
 		return v
 	}
 	delete(o, "account")
+	out := *v
+	out.Overrides = o
+	return &out
+}
+
+// pinsReads: t is a read-only trial.
+func pinsReads(t *labRun) bool { return t.run != nil && t.run.Overrides.Access == "read" }
+
+// pinsReadsInstead: the trial t that did not start goes on as a read-only one, because ordinary placement starts only read
+// runs of its CLI on its host (pinsOnlyReads) and writing is proven on another host (pinsWriteProven).
+func pinsReadsInstead(q *Request, t *labRun, last map[string]*labRun, now time.Time) (bool, error) {
+	if !pinsWriteProven(t, last) {
+		return false, nil
+	}
+	of := pinsLabelled(deref(t.Variant))
+	r, err := q.db().HostObservationOf(q.ctx(), of.Host)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return false, err
+	}
+	var o hostSeen
+	if err := lenientDecode(r.Payload, &o); err != nil {
+		return false, err
+	}
+	return pinsOnlyReads(o, of.Harness, now), nil
+}
+
+// pinsOnlyReads: the CLI's write probe has had no result on the host for as long as work may wait for it before it leaves
+// that host. A shorter gap, such as after a restart, changes no trial.
+func pinsOnlyReads(o hostSeen, harness string, now time.Time) bool {
+	since := o.writesUnproven(harness)
+	return since > 0 && now.UnixMilli()-since >= continuationHostWait
+}
+
+// pinsWriteProven: a trial on another host ran the payload and model of t with write access. A trial that is read-only
+// already needs no such proof.
+func pinsWriteProven(t *labRun, last map[string]*labRun) bool {
+	if t.run == nil || pinsReads(t) || len(t.run.Overrides.Candidate) == 0 {
+		return false
+	}
+	for _, o := range last {
+		if o.run != nil && o.State == "succeeded" && !pinsReads(o) && bytes.Equal(o.run.Overrides.Candidate, t.run.Overrides.Candidate) &&
+			bytes.Equal(o.run.Overrides.Model, t.run.Overrides.Model) {
+			return true
+		}
+	}
+	return false
+}
+
+// pinsReadOnly: the variant as a read-only trial: the CLI starts, answers, calls two Fleet tools and ends. It runs no shell
+// and writes no file, so the prompt gives the text that the example's check expects of the shell.
+func pinsReadOnly(v *labVariant) *labVariant {
+	o, err := openObject(jsonBytes(v.Overrides))
+	if err != nil {
+		return v
+	}
+	o["access"] = jsonBytes("read")
+	o["prompt"] = jsonBytes("This session is read-only: run no shell command and write no file.\n" +
+		"1. Call the Fleet tool execution_status (no arguments) and keep the executionId it answers.\n" +
+		"2. Call the Fleet tool artifact_save with name qualify.json, media_type application/json, required true and text exactly " +
+		"{\"reversed\": \"yfilauq-teelf\", \"executionId\": <that executionId>}.\nThen reply done.")
 	out := *v
 	out.Overrides = o
 	return &out
