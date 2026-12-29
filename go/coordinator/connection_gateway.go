@@ -57,8 +57,14 @@ func init() {
 	})
 }
 
-// Snapshot (§3). Built in its own read transaction, so it shows only committed rows.
+// Snapshot (§3). Built in its own read transaction, so it shows only committed rows. It writes nothing, and every hub
+// token asks for the grants of the same connections, so one snapshot reads each connection's grant once. The answer ends
+// with the snapshot, a failed read is not kept, and accessGrantServing compares expires_at at each use.
 func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
+	return memoStill(q, []string{"-- name: AccessGrantByConnection "}, readSnapshot)
+}
+
+func readSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 	snap := contract.GatewaySnapshot{Schema: 2, GeneratedMs: nowMs(), Providers: snapshotProviders(), Connections: map[string]contract.GatewayConnection{},
 		Tokens: []contract.GatewayRunToken{}, UsageTokenSha256: sha256hex([]byte(usageToken))}
 	blocked, err := blockedConnections(q)

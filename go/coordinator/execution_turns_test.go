@@ -2527,6 +2527,24 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		for _, c := range []struct {
+			set  string
+			want bool
+		}{
+			{"state='ready'", true}, {"expires_at=now()-interval '1 second'", false}, {"expires_at=NULL", true}, {"state='revoking'", false},
+			{"state='asked'", false}, {"state='provisioning'", false}, {"state='ready',deleted_at=now()", false}, {"deleted_at=NULL", true},
+		} {
+			lifecycleSQL(t, e, "UPDATE access_grant SET "+c.set+" WHERE id='grant:desiign-invented-server'")
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				snap, err := connSnapshot(q)
+				if a := snap.Connections["desiign-invented-server"].Access; err == nil && (a != nil) != c.want {
+					t.Errorf("after %s the grant is published as %s", c.set, jsonBytes(a))
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 
 	t.Run("published head", func(t *testing.T) {
