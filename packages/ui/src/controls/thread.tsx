@@ -841,6 +841,8 @@ export function BoundaryRow(p: {
   /** Why a run not started or waiting has not gone on (dispatch's skip reason); shown while it is open. */
   waitDetail?: string | null;
   reviewNote?: string | null;
+  /** The run continued on another host: one line; hover or tap shows it whole. */
+  moveNote?: string | null;
 }) {
   const active = createMemo(() => (openStates('execution') as string[]).includes(p.state));
   const secs = createMemo(() =>
@@ -869,6 +871,7 @@ export function BoundaryRow(p: {
             <AgentMark harness={p.mark.harness} model={p.mark.model} effort={p.mark.effort} />
             <Show when={active() && p.waitDetail} keyed>{w => <span class="chip t-attention" data-ui="boundary-wait" role="status">{w.startsWith('Waiting for ') ? w : `Waiting: ${w}`}</span>}</Show>
             <Show when={p.reviewNote} keyed>{note => <span class="muted" role="status">{note}</span>}</Show>
+            <Show when={p.moveNote} keyed>{note => <span class="muted th-move" data-tip={note} data-tip-activate>{note}</span>}</Show>
             <span class="th-svc">
               <Show when={p.resources?.tokens?.total != null && (p.resources.tokens.basis !== 'unavailable' || p.resources.tokens.total > 0)}>
                 <span class="hc" data-tip="Tokens">
@@ -990,7 +993,7 @@ export function Thread(p: {
     if (!p.quiet) return p.blocks;
     if (!p.depth || p.depth === 'quiet') return foldBlocks(p.blocks, p.executions);
     return p.blocks.filter(b => !isNotice(b) && (b.kind !== 'question' || b.state === 'answered') &&
-      (b.kind !== 'boundary' || b.state === 'failed' || b.reviewNote || b.waitDetail || b.waitReason || b.state === 'preparing'));
+      (b.kind !== 'boundary' || b.state === 'failed' || b.reviewNote || b.moveNote || b.waitDetail || b.waitReason || b.state === 'preparing'));
   });
   // A key inside a folded line (a search hit, a jump) stands for the line that holds it.
   const rowOf = (k: string | null | undefined) => {
@@ -1071,6 +1074,7 @@ export function Thread(p: {
           resources={b.resources}
           waitDetail={b.waitDetail ?? b.waitReason ?? (b.state === "preparing" ? "host placement" : undefined)}
           reviewNote={b.reviewNote}
+          moveNote={b.moveNote}
           stopReason={p.stopReason}
           onStop={p.onStop && (openStates('execution') as string[]).includes(b.state) ? () => p.onStop!(b.executionId) : undefined}
         />;

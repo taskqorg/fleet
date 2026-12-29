@@ -2018,7 +2018,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design && !noCheckout {
-				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
+				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) &&
+					!(need == contract.FleetGitConnection && contract.HasCapability(k.caps[id], string(contract.CapabilityGitReadV1))) {
 					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
 				}
@@ -4013,7 +4014,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		} else if check := deliveryCheckOf(liveSession.rest); check != nil {
 			// Read again at the start: the role or the director may have lost a right since the admission.
-			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, check.Reads)
+			reads := check.Reads
+			if hasAgreement { // its start text sends it to the plan, and no gap report names this read
+				reads = append(slices.Clone(reads), "fplan_get")
+			}
+			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, reads)
 			p.FleetOperations = rawList(ops)
 			if refusal != "" {
 				p.Instructions = ptr(refusal)

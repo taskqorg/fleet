@@ -3058,7 +3058,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if heldFromForge(t) { // the account that stopped the change is no Fleet person
 			return makeAction(contract.TaskNextActionKindPause, director, t.ID, "A person releases the task. "+deref(t.HoldReason)), nil
 		}
-		return makeAction(contract.TaskNextActionKindPause, firstString(deref(t.HeldBy), director), t.ID, "An authorized operator resumes the task."), nil
+		return makeAction(contract.TaskNextActionKindPause, firstString(deref(t.HeldBy), director), t.ID, "An authorized operator resumes the task. Paused because: "+pauseWhy(t)), nil
 	}
 	for _, e := range detail.Executions {
 		if e.Kind != "child_agent" && !executionEnds(string(e.State)) {

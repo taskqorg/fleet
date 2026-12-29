@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -444,6 +445,45 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("a host has the declared tool", 1, "", "")
 	gapProblem(0)
+	// A delivery check of the verifier role gets the reads its gap report named and, behind an accepted agreement, the
+	// plan that its start text sends it to.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		_, err := q.tx.Exec(q.ctx(), "UPDATE session SET payload=payload || $2::text::jsonb WHERE id=$1", session.SessionId, string(jsonBytes(doc{
+			deliveryCheckField: deliveryCheckSession{Key: "invented", Source: session.SessionId, Reads: []string{"telemetry_trace"}}})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"telemetry_trace", "fplan_get telemetry_trace"} {
+			x, err := executionGetAs[dispatchExecution](q, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.AgentConfig = jsonBytes(roleProfile(q, "pm"))
+			start, err := e.app.startCommand(q, &x, host, nil)
+			var p contract.StartPayload
+			if err := errors.Join(err, lenientDecode(start.Payload, &p)); err != nil {
+				t.Fatal(err)
+			}
+			var tools []string
+			for _, raw := range p.FleetOperations {
+				tools = append(tools, agentView[agentOperation](raw).Name)
+			}
+			slices.Sort(tools)
+			told := strings.Contains(deref(p.Text), "Call fplan_get with taskId "+probed)
+			if got := strings.Join(tools, " "); got != want || told != strings.Contains(want, "fplan_get") {
+				t.Errorf("a delivery check has the tools %q, want %q; told to read the plan: %t", got, want, told)
+			}
+			if _, err := q.tx.Exec(q.ctx(), `INSERT INTO fplan_revision(task_id,project_id,revision,request_id,request,snapshot,recorded_by)
+				VALUES($1,$2,1,'invented','{}','{"items":[]}','invented') ON CONFLICT DO NOTHING`, probed, project); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q.checkProject = "another project"
+		if _, err := fplanGet(q, &contract.FplanGetRequest{TaskId: probed}); !errors.Is(err, errNotFound) {
+			t.Errorf("a delivery check of another project reads the plan: %v", err)
+		}
+		return errors.New("rolled back")
+	})
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, run) // frees the slot
 
 	// P-4742: a project without a checkout on the host stays one open Problem while other work starts there; only
@@ -1049,7 +1089,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			capView, err := liveHostCapacity(q, "cap-4cpu", nowMs(), recs, obs)
+			capView, err := liveHostCapacity(q, "cap-4cpu", recs, obs)
 			if err != nil {
 				return err
 			}

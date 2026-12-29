@@ -173,6 +173,7 @@ type BoundaryBlock struct {
 	Key           string           `json:"key"`
 	Kind          string           `json:"kind"`
 	Model         *string          `json:"model,omitempty"`
+	MoveNote      *string          `json:"moveNote,omitempty"`
 	Resources     *ResourceSummary `json:"resources,omitempty"`
 	ReviewNote    *string          `json:"reviewNote,omitempty"`
 	ReviewPending *bool            `json:"reviewPending,omitempty"`

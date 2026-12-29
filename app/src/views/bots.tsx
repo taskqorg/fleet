@@ -349,11 +349,11 @@ function BotOverviewTab(props: {
     && !props.runsRead.stale && !props.runsRead.error;
   const activeOrWaitingTasks = createMemo(() => props.tasks.filter(t => classifyBotTaskBucket(t.state) !== 'history'));
   // Failed runs come first and are read on their own: the newest page of a busy bot may hold none of them (FLT-62). Other
-  // problems of the loaded page fill the rest; a shadow wake is a logged comparison, no run. No total is known or shown.
+  // problems of the loaded page fill the rest. No total is known or shown.
   const failedRuns = useOp('bot_runs', () => ({ botId: props.bot.id, state: 'failed', limit: 3 }));
   const runProblems = createMemo(() => [
     ...failedRuns.data?.runs ?? props.runs.filter(r => r.state === 'failed'),
-    ...props.runs.filter(r => r.state !== 'failed' && r.reason !== 'shadow' && (r.observation === 'unconfirmed' || !!r.problem)),
+    ...props.runs.filter(r => r.state !== 'failed' && (r.observation === 'unconfirmed' || !!r.problem)),
   ].slice(0, 3));
 
   return (

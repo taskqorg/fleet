@@ -2845,15 +2845,17 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	if !authorized {
 		return nil, fail(409, "The current task director lacks authority for delivery verification")
 	}
-	site := agentView[siteAccessProject](jsonBytes(projectSettingsOf(q, check.ProjectID))).target(check.SiteTargetID)
-	if site != nil && site.Scope == contract.AgentSiteAccessScopeOperator {
-		check.SiteTargetID = "" // a read-only check cannot hold it
-	}
 	if check.DirectedBy == s.DirectedBy {
 		check.Account = s.Account
 	}
 	if shape != nil {
 		shape(&check)
+	}
+	if check.Access == "read" {
+		site := agentView[siteAccessProject](jsonBytes(projectSettingsOf(q, check.ProjectID))).target(check.SiteTargetID)
+		if site != nil && site.Scope == contract.AgentSiteAccessScopeOperator {
+			check.SiteTargetID = "" // a read-only check cannot hold it
+		}
 	}
 	if err := exec(q, "SAVEPOINT fresh_delivery_check"); err != nil {
 		return nil, err

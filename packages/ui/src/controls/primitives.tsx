@@ -284,6 +284,20 @@ export function HarnessMark(p: { h: Harness }) {
   );
 }
 
+/** Who acted, as the coordinator signed it (docs/contracts/signature.md): work is what the actor is, whom it works for. */
+export type SignatureParts = { agent: string | null; work: string; whom: string; text: string };
+
+/** A signature on a row: the product's mark, then its words. code: the task code the row already shows, not said twice. */
+export function Signature(p: { by: SignatureParts; code?: string }) {
+  const work = () => p.code && p.by.work.split('/')[0] === p.code ? p.by.work.slice(p.code.length) : p.by.work;
+  return (
+    <span class="signature" data-ui="signature" data-tip={p.by.text}>
+      <Show when={p.by.agent && p.by.agent in harnesses}><HarnessMark h={p.by.agent as Harness} /></Show>
+      {[work(), p.by.whom].filter(Boolean).join(' · ')}
+    </span>
+  );
+}
+
 /** Counts per harness as mark + number; zero counts are omitted. */
 export function HarnessCounts(p: { counts: Partial<Record<Harness, number>>; label: string }) {
   const parts = createMemo(() => (Object.keys(harnesses) as Harness[]).filter(h => (p.counts[h] ?? 0) > 0));

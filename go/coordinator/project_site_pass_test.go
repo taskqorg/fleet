@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,11 +25,33 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 	lifecycleSQL(t, e, `UPDATE host SET holder=$2 WHERE host_id=$1`, host, testOwnerEmail)
 	settings := doc{"id": project, "name": "Fleet browser fixture", "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker"},
 		"execution": doc{"tools": []string{"browser"}}, "environments": []doc{{"hostId": host, "checkoutPath": "/invented/checkout"}}}
-	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
-	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
 	content := doc{"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}
 	var created struct{ Revision int }
 	e.opInto(t, "project_create", doc{"id": project, "requestId": "fleet-browser-capture", "content": content}, e.ownerHeaders(), &created)
+	// The release moves the policy of the code into the setting: once, for this project only, as a save would store it.
+	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Capture: true, Storage: "task", Read: "full-access"}
+	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
+	migration, err := migrationFS.ReadFile("migrations/20261229T0524Z_fleet_site_screenshots.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, move, _ := strings.Cut(string(migration), "SELECT migration_save_changes('definition');")
+	insert, head, _ := strings.Cut(move, ";\n")
+	for range 2 {
+		lifecycleSQL(t, e, insert)
+		lifecycleSQL(t, e, head)
+	}
+	want, err := canonicalText(jsonBytes(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moved string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(concat_ws(' ', d.id, d.head, r.content_sha), ',') FROM definition d
+		JOIN definition_revision r ON r.kind=d.kind AND r.id=d.id AND r.revision=d.head WHERE r.message LIKE 'Screenshot policy%'`).Scan(&moved); err != nil ||
+		moved != fmt.Sprintf("%s %d %s", project, created.Revision+1, sha256Text(want)) {
+		t.Fatalf("the moved policy: %q (%v)", moved, err)
+	}
+	created.Revision++
 	root := t.TempDir()
 	t.Setenv("FLEET_SECRET_DIR", root)
 	dir := filepath.Join(root, "project-browser")
@@ -167,6 +190,15 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 			"baseRevision": created.Revision, "content": content}, e.ownerHeaders(), &created)
 	}
 	// The setting rules the captures of the built-in site, and everything else stays as without a declaration.
+	// An agent on the machine login with full access is not a person, and only a person decides what may be captured.
+	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT 'site-agents','site-agents',roles FROM person WHERE email=$1`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ('site-agents','*','')`)
+	policy.Storage = "project"
+	if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": "fleet-browser-machine-policy",
+		"baseRevision": created.Revision, "content": content}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": "site-agents"}); code != 403 ||
+		!strings.Contains(js(reply), "acting in person") {
+		t.Fatalf("the machine login changed the screenshot policy: %d %v", code, reply)
+	}
 	for _, on := range []bool{false, true} {
 		if policy.Capture, policy.Storage = on, "off"; on {
 			policy.Storage = "task"

@@ -668,17 +668,19 @@ const entSearchQuestions = `-- name: EntSearchQuestions :many
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE ($1::text[] IS NULL OR x.id=ANY($1::text[]))
  AND (NOT $2::boolean OR NOT (x.data ? 'problemDecision'))
- AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
- AND ($4::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $4::text)
- AND ($5::text IS NULL OR x.state::text=$5::text)
- AND NOT coalesce(x.project_id=ANY($6::text[]),false) AND (NOT $7::boolean OR x.project_id IS NOT NULL)
- ORDER BY coalesce(x.project_id,'-')=ANY($8::text[]) DESC, x.state='open' DESC, x.seq DESC
- LIMIT $9
+ AND ($3::text IS NULL OR question_wire_visible(x, false, $3::text)) -- a call for each row, so the hub only
+ AND NOT EXISTS (SELECT 1 FROM unnest($4::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
+ AND ($5::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $5::text)
+ AND ($6::text IS NULL OR x.state::text=$6::text)
+ AND NOT coalesce(x.project_id=ANY($7::text[]),false) AND (NOT $8::boolean OR x.project_id IS NOT NULL)
+ ORDER BY coalesce(x.project_id,'-')=ANY($9::text[]) DESC, x.state='open' DESC, x.seq DESC
+ LIMIT $10
 `
 
 type EntSearchQuestionsParams struct {
 	Ids                     []string
 	ExcludeProblemDecisions bool
+	OutsideProject          *string
 	Words                   []string
 	Project                 *string
 	State                   *string
@@ -704,6 +706,7 @@ func (q *Queries) EntSearchQuestions(ctx context.Context, arg EntSearchQuestions
 	rows, err := q.db.Query(ctx, entSearchQuestions,
 		arg.Ids,
 		arg.ExcludeProblemDecisions,
+		arg.OutsideProject,
 		arg.Words,
 		arg.Project,
 		arg.State,

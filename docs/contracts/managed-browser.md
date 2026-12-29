@@ -230,8 +230,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   See [Agent Site Access](../designs/fleet-project-access.md#agent-site-access).
 - Screenshot access is off by default for HTTPS. Only the project setting `agentSiteAccess.screenshots` opens it, for
   one target of that project. No project has an opt-in in the code.
-  A Fleet administrator acting in person can change `agentSiteAccess.screenshots` with
-  `project_update`. Set `targetId` to a declared target, or in project `fleet` to the built-in `web`, `capture` to true or false,
+  Only a Fleet administrator who is signed in as a person can change `agentSiteAccess.screenshots` with
+  `project_update`; an agent and a machine login such as `site-agents` cannot. Set `targetId` to a declared target, or in project `fleet` to the built-in `web`, `capture` to true or false,
   `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
   An enabled managed capture uses an explicit read-only verification target. The declared
   target supplies the exact origin. Changing the capture setting invalidates bindings for that

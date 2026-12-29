@@ -131,7 +131,7 @@ func (q *Queries) ProblemWaitsFor(ctx context.Context, id string) (string, error
 }
 
 const problemWorkRuns = `-- name: ProblemWorkRuns :many
-SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_runs(p) e WHERE e.id = lower(m[1]) AND NOT run_over(e) AND e.id <> $1::text)::bool AS waits
+SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind = 'run' AND w.ref = lower(m[1]) AND w.ref <> $1::text)::bool AS waits
 FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = $2::text
 `
 
@@ -145,7 +145,8 @@ type ProblemWorkRunsRow struct {
 	Waits bool
 }
 
-// The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
+// The runs, by id, that a Problem's work names, and whether it can wait for them, by the one definition of a wait: a run that its bot
+// started and that is not over, or the live run of the task that it recovers.
 func (q *Queries) ProblemWorkRuns(ctx context.Context, arg ProblemWorkRunsParams) ([]ProblemWorkRunsRow, error) {
 	rows, err := q.db.Query(ctx, problemWorkRuns, arg.Caller, arg.ID)
 	if err != nil {

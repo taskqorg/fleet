@@ -374,8 +374,7 @@ func reserveCancelledCIRerun(q *Request, t db.Task, target deliveryRecoveryTarge
 		deref(p.Branch) != w.Branch || workflow != p.CiRecovery.Policy.Workflow {
 		return false, nil
 	}
-	requestID := fmt.Sprintf("cancelled-ci:%s:%d:%d", round, run.ID, run.Attempt)
-	requestKey := sha256Text("fleet\x00" + requestID)
+	requestID, requestKey := cancelledCIRequest(target, o)
 	if _, err := q.db().CIRequestGet(q.ctx(), requestKey); !errors.Is(err, pgx.ErrNoRows) {
 		return false, err // A refused preflight must not loop on the same observation.
 	}
@@ -385,4 +384,27 @@ func reserveCancelledCIRerun(q *Request, t db.Task, target deliveryRecoveryTarge
 		Request: r, Session: payload.Session, Director: payload.Director, Actor: "program-worker", Source: w.ExecutionID,
 	})
 	return err == nil, err
+}
+
+func cancelledCIRequest(target deliveryRecoveryTarget, o deliveryRecoveryObservation) (id, key string) {
+	id = fmt.Sprintf("cancelled-ci:%s:%d:%d", ciRecoveryRoundKey(target.ref.Host, target.ref.Slug, target.worker.Number, o.head), o.cancelledRun.ID, o.cancelledRun.Attempt)
+	return id, sha256Text("fleet\x00" + id)
+}
+
+// refusedCancelledCIRerun says why Fleet's own rerun of the cancelled run was refused, "" when it was not. The Problem of
+// the cancelled check carries it: a refusal that nobody reads stops every later rerun for the same cause.
+func refusedCancelledCIRerun(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation) (string, error) {
+	_, key := cancelledCIRequest(target, o)
+	request, err := q.db().CIRequestGet(q.ctx(), key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	recovery, err := ciRecoveryRead(q, request.RecoveryID)
+	if err != nil || recovery.Evidence == nil || recovery.Evidence.State != contract.PublishingCIStateRefused {
+		return "", err
+	}
+	return ". Fleet's own rerun was refused: " + recovery.Evidence.Reason, nil
 }

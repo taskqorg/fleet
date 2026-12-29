@@ -333,6 +333,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err != nil {
 		return fail(1, err.Error())
 	}
+	project = gitReadsFor(project, str0(sp.ProjectId), execution)
 	if bunDir != "" {
 		applyNativeToolPath(cmd, bunDir)
 	}
@@ -502,6 +503,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if sp.Project != nil {
 		// Bind git credentials to the actual checkout directory when present, else the primary repo.
 		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
+		if repo != nil && str0(repo.Connection) == contract.FleetGitConnection {
+			repo = nil // Fleet's read token is the executor's alone: the agent keeps the host's own access
+		}
 		access, err := gitEnv(project, repo, connectionsDir())
 		if err != nil {
 			return fail(1, err.Error())

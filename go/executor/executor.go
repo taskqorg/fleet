@@ -265,6 +265,7 @@ func runExecutor() error {
 	if sessions == "" {
 		sessions = filepath.Join(root, "sessions")
 	}
+	gitReads.url, gitReads.hostToken = url, token
 	logStatus(db, host)
 	e := &executor{db: db, ex: db, root: root, url: url, token: token, host: host, live: map[string]*live{}, sessions: sessions, harnessCache: map[string]M{}, storeCfg: storeConfig(), startedAt: logStarted.UnixMicro()}
 	if runtime.GOOS == "linux" {

@@ -17,6 +17,7 @@ func TestPublishing(t *testing.T) {
 	t.Run("lease and merge head", leaseAndMergeHead)
 	t.Run("review before ready", readyNeedsReviewOfHead)
 	t.Run("provider fault", faultIsNotRefusal)
+	t.Run("rerun follows the workflow of main", rerunFollowsTheWorkflowOfMain)
 }
 
 // A review is recorded only for the current head of the PR, and only a passing review by the publisher makes it ready.
