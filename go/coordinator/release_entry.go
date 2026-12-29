@@ -149,9 +149,6 @@ func readReleaseRuns(read func(any, string, ...string) error, days map[string][]
 		case r.UpdatedAt > out.last.UpdatedAt:
 			out.last = r
 		}
-		if r.Event != "workflow_dispatch" {
-			continue
-		}
 		if r.Title == projectpublisher.ReleasePausedTitle {
 			out.paused = later(out.paused, forgeTime(r.CreatedAt))
 		} else if r.Actor.Login == projectpublisher.Actor && deref(r.Conclusion) == "success" && r.CreatedAt > started.CreatedAt {

@@ -22,7 +22,7 @@ const scheduleOutsideLimit = 8 * time.Second
 
 // scheduledWorkflows: the workflows of Fleet's repository that GitHub starts by time, with their times in words
 // (.github/workflows).
-var scheduledWorkflows = [][2]string{{"pins.yml", "Every day 03:43 UTC"}, {"release.yml", "Every 20 minutes"}, {"vuln.yml", "Every day 04:17 UTC"}}
+var scheduledWorkflows = [][2]string{{"pins.yml", "Every day 03:43 UTC"}, {"vuln.yml", "Every day 04:17 UTC"}}
 
 func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.ScheduleOutsideReply, error) {
 	out := contract.ScheduleOutsideReply{Rows: []contract.ScheduleRow{}}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Operator tool using the operator's GitHub CLI. Managed runs use Fleet Publishing.
-# Usage: scripts/watch-landing.sh <pr> [timeout-minutes, default 45]
+# Usage: scripts/watch-landing.sh <pr> [timeout-minutes, default 120: changes gather for up to an hour]
 # Prints one line per stage: merged <sha>, released v<version>, on hosts. Exit 0 when every polling host with auto-update on
 # runs that release or a newer one; exit 1 when the pull request leaves the queue unmerged; exit 2 on timeout; exit 3 after
 # the release when there is no site access.
@@ -11,7 +11,7 @@ if [ -n "${FLEET_EXECUTION_ID:-}" ]; then
   exit 64
 fi
 pr=$1
-deadline=$(( $(date +%s) + ${2:-45} * 60 ))
+deadline=$(( $(date +%s) + ${2:-120} * 60 ))
 repo=taskqorg/fleet
 # Observations are poll times, not the instant a host/site transitioned. Keep stdout's stage contract unchanged.
 observed() { printf 'observed_at=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
@@ -69,7 +69,7 @@ while :; do
   # A required check red on the head while auto-merge waits for the queue: GitHub never creates the entry and names nothing.
   # Only the newest run of each required check counts, as GitHub judges it: a rerun after a red run starts green (queued, no
   # start time yet, sorts newest; a run that ended without starting sorts oldest). A cancelled run does not pass either:
-  # naming it beats a silent 45-minute wait.
+  # naming it beats a silent wait until the timeout.
   # Inside the queue the queue's own run decides (a removal above); a late red pull_request rerun does not.
   [ "$checks" = red ] && [ "$queue_state" = "-" ] && { echo "not merged: $state, failed_checks (head)"; exit 1; }
   wait_step "queue"

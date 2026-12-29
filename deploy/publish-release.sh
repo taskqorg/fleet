@@ -7,10 +7,10 @@
 # default 8); after a failed create, upload or publish the script reads the state again before the next attempt, since
 # the request may have landed. Any other 4xx fails at once. A request still running after 120 s is stopped and retried.
 # The workflow token cannot tag a commit whose .github/workflows differ from main's head (HTTP 403 "Resource not
-# accessible by integration", docs/designs/fleet-delivery-pipeline.md#4-automatic-release): on an automatic run whose
+# accessible by integration", docs/designs/fleet-delivery-pipeline.md#4-automatic-release): on a run for the head of main whose
 # commit main has moved past with workflow changes, the draft is deleted and the next train considers the newer head.
 # usage: publish-release.sh <tag> <latest: true|false> <title> <notes> <file>...
-# Needs GH_TOKEN, GH_REPO, SHA; GITHUB_EVENT_NAME and GITHUB_STEP_SUMMARY when run by the workflow.
+# Needs GH_TOKEN, GH_REPO, SHA; HEAD_OF_MAIN (true unless a person chose the commit) and GITHUB_STEP_SUMMARY when run by the workflow.
 set -euo pipefail
 [ $# -ge 5 ] || { echo "usage: publish-release.sh <tag> <latest> <title> <notes> <file>..." >&2; exit 64; }
 tag=$1 latest=$2 title=$3 notes=$4
@@ -59,9 +59,9 @@ gone() {
   exit 1
 }
 sha256() { { sha256sum "$1" 2> /dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
-# The workflow token's 403 on a tag when main moved on with workflow changes (automatic runs only).
+# The workflow token's 403 on a tag when main moved on with workflow changes (a run for the head of main only).
 superseded() {
-  case "${GITHUB_EVENT_NAME:-}" in push|schedule) ;; *) return 1 ;; esac
+  [ "${HEAD_OF_MAIN:-}" = true ] || return 1
   grep -q 'HTTP 403' "$err" && grep -q 'Resource not accessible by integration' "$err" || return 1
   local n
   n=$("$here/workflows-moved.sh" "$SHA") && [ -n "$n" ] && [ "$n" != 0 ]

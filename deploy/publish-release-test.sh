@@ -195,11 +195,11 @@ check "already published for this commit: leftover draft deleted, nothing else" 
 run published-other "[{\"id\":9,\"tag_name\":\"v1.0.0\",\"target_commitish\":\"$B\",\"draft\":false,\"assets\":[]}]" ''
 check "published for another commit: fails" '[ $code != 0 ] && grep -q "already published for $B" "$s/output"'
 
-MOVED=1 run superseded '[]' 'PATCH ^/releases/ 403' GITHUB_EVENT_NAME=push
+MOVED=1 run superseded '[]' 'PATCH ^/releases/ 403' HEAD_OF_MAIN=true
 check "a 403 on publish after main moved workflows: draft deleted, green" '[ $code = 0 ] && [ "$(db length)" = 0 ]'
-MOVED=1 run superseded-at-create '[]' 'POST ^/releases$ 403' GITHUB_EVENT_NAME=push
+MOVED=1 run superseded-at-create '[]' 'POST ^/releases$ 403' HEAD_OF_MAIN=true
 check "a 403 on create after main moved workflows: green, nothing left" '[ $code = 0 ] && [ "$(db length)" = 0 ]'
-run forbidden '[]' 'PATCH ^/releases/ 403' GITHUB_EVENT_NAME=push
+run forbidden '[]' 'PATCH ^/releases/ 403' HEAD_OF_MAIN=true
 check "a 403 when workflows did not move: fails" '[ $code != 0 ]'
 
 exit "$failed"

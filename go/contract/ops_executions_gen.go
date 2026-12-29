@@ -536,7 +536,6 @@ type DeliveryPr struct {
 	QueueRemovals        int64                   `json:"queueRemovals"`
 	QueueRuns            int64                   `json:"queueRuns"`
 	Release              *string                 `json:"release,omitempty"`
-	ReleaseSlotOverlapMs *int64                  `json:"releaseSlotOverlapMs,omitempty"`
 	Released             *string                 `json:"released,omitempty"`
 	TimingUnknown        *bool                   `json:"timingUnknown,omitempty"`
 	Title                string                  `json:"title"`
@@ -700,7 +699,6 @@ type DeliveryReleaseWorkflow struct {
 	PublishJob     *DeliveryReleaseInterval `json:"publishJob,omitempty"`
 	Qualification  *DeliveryReleaseInterval `json:"qualification,omitempty"`
 	RunId          *int64                   `json:"runId,omitempty"`
-	SlotWait       *DeliveryReleaseInterval `json:"slotWait,omitempty"`
 	Status         string                   `json:"status"`
 	Url            *string                  `json:"url,omitempty"`
 }
@@ -719,11 +717,6 @@ func (v *DeliveryReleaseWorkflow) Validate() error {
 	}
 	if v.Qualification != nil {
 		if err := Check(v.Qualification, "qualification"); err != nil {
-			return err
-		}
-	}
-	if v.SlotWait != nil {
-		if err := Check(v.SlotWait, "slotWait"); err != nil {
 			return err
 		}
 	}

@@ -12,7 +12,7 @@ A host runs more than Fleet's own binaries. It runs agent CLIs, the tools agent 
 
 | Topic | Decision | Where |
 |---|---|---|
-| Release | Every green `main` batch releases by itself. The pipeline computes the version. `FLEET_RELEASE_PAUSE` pauses releasing. Hosts pace what they install (section 7). | [delivery pipeline §4](fleet-delivery-pipeline.md#4-automatic-release) |
+| Release | Changes on `main` gather for up to an hour and release by themselves. The pipeline computes the version. `FLEET_RELEASE_PAUSE` pauses releasing. Hosts pace what they install (section 7). | [delivery pipeline §4](fleet-delivery-pipeline.md#4-automatic-release) |
 | Order | PDS18 installs first. The coordinator offers executors a target only after PDS18 marked it healthy. | [self-update §3](fleet-self-update.md#3-fleet-update), [delivery §6](fleet-delivery-pipeline.md#6-faster-pickup-on-hosts) |
 | Host verification | Signature, digest and `selftest` run before the switch. Health must answer within 30 s. Three unhealthy starts roll back to `previous` and refuse the version. | [self-update §3.2, §3.4](fleet-self-update.md#34-health-and-rollback) |
 | Smoke | PDS18's health check waits for its executor's poll against the new coordinator. No smoke or rollback runs from a GitHub runner. | [delivery §7](fleet-delivery-pipeline.md#7-smoke-and-rollback-on-the-host), Non-Goals |
@@ -160,7 +160,7 @@ Recommendation: A1. It fits "never block other pull requests" and "compatibility
 
 ## 7. Release pacing
 
-Owner decision of 2026-11-26. Releases are still built per merge batch, every few minutes. The pacing is at host install: a host installs a release only when the release changes what that host runs, and then at a time its urgency class allows. No model decides; every step below is a fixed rule. (Before: every executor installed every native release, drained for releases that changed only the web app or the coordinator, and the orchestrator paused releases by hand with `FLEET_RELEASE_PAUSE` so a busy host could catch up.)
+Owner decision of 2026-11-26. Releases were built per merge batch, every few minutes; since 30 December 2026 changes gather for up to an hour ([delivery pipeline](fleet-delivery-pipeline.md#4-automatic-release)). The pacing is at host install: a host installs a release only when the release changes what that host runs, and then at a time its urgency class allows. No model decides; every step below is a fixed rule. (Before: every executor installed every native release, drained for releases that changed only the web app or the coordinator, and the orchestrator paused releases by hand with `FLEET_RELEASE_PAUSE` so a busy host could catch up.)
 
 ### Parts by content digest
 
