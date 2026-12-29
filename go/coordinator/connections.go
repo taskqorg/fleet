@@ -220,7 +220,7 @@ type connKey struct {
 	ProjectID      *string        `json:"projectId,omitempty"`
 	AddedAt        float64        `json:"addedAt"`
 	AddedBy        *string        `json:"addedBy,omitempty"`
-	ExpiresAt      *string        `json:"expiresAt,omitempty"` // the end day the provider states
+	ExpiresAt      *string        `json:"expiresAt,omitempty"` // the end day the provider names, or never; absent: unknown
 	UpdatedAt      *int64         `json:"updatedAt,omitempty"`
 	EnabledAt      *float64       `json:"enabledAt,omitempty"`
 	DisabledReason *string        `json:"disabledReason,omitempty"`
@@ -236,7 +236,7 @@ type connKey struct {
 type connKeyPayload struct {
 	Kind           *string        `json:"kind,omitempty"`
 	AddedBy        *string        `json:"addedBy,omitempty"`
-	ExpiresAt      *string        `json:"expiresAt,omitempty"` // the end day the provider states
+	ExpiresAt      *string        `json:"expiresAt,omitempty"` // the end day the provider names, or never; absent: unknown
 	UpdatedAt      *int64         `json:"updatedAt,omitempty"`
 	EnabledAt      *float64       `json:"enabledAt,omitempty"`
 	DisabledReason *string        `json:"disabledReason,omitempty"`

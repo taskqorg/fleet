@@ -667,10 +667,11 @@ func keyEnds(q *Request, ends []usageReportKey, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if k == nil || !isNull(end.Unknown) || deref(k.ExpiresAt) == deref(end.ExpiresAt) {
+		day := firstString(deref(end.ExpiresAt), "never")
+		if k == nil || !isNull(end.Unknown) || deref(k.ExpiresAt) == day {
 			continue
 		}
-		k.ExpiresAt = end.ExpiresAt
+		k.ExpiresAt = &day
 		if err := connKeyPut(q, *k); err != nil {
 			return err
 		}
@@ -691,8 +692,8 @@ func keyEnds(q *Request, ends []usageReportKey, now time.Time) error {
 		}
 		if c != nil {
 			problems = append(problems, Problem{Cause: "problem:connection:" + c.Name + ":key-end:" + *k.ExpiresAt, ProjectID: deref(c.ProjectID),
-				Text: fmt.Sprintf("The key of connection %s ends on %s. Projects that lose the connection then: %s. The owner renews it: make a new key at %s, add it to the connection, then retire this key.",
-					c.Name, *k.ExpiresAt, firstString(strings.ReplaceAll(strings.Join(c.Access.Projects, ", "), "*", "all"), "none"), c.Provider)})
+				Text: fmt.Sprintf("The key of connection %s ends on %s, the day that %s names. Projects that lose the connection then: %s. The owner renews it: make a new key at %s, add it to the connection, then retire this key.",
+					c.Name, *k.ExpiresAt, c.Provider, firstString(strings.ReplaceAll(strings.Join(c.Access.Projects, ", "), "*", "all"), "none"), c.Provider)})
 		}
 	}
 	return problemsSetObserved(q, "reconcile", "^problem:connection:.*:key-end:", problems, nil)

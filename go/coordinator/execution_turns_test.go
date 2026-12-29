@@ -9692,12 +9692,13 @@ func TestSQLRules(t *testing.T) {
 		numbers := strings.TrimSuffix(usage, "}")
 		inDays := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly) }
 		for _, c := range []struct{ what, end, state, failure, saved, problem string }{
+			{"a refused first read", `"unknown":"usage HTTP 403"`, "active", "usage unavailable: used: usage HTTP 403", "", ""},
 			{"a far end", `"expiresAt":"` + inDays(60) + `"`, "active", "<nil>", inDays(60), ""},
-			{"a near end", `"expiresAt":"` + inDays(20) + `"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20) + ". Projects that lose the connection then: invented-one, invented-two. The owner renews it"},
+			{"a near end", `"expiresAt":"` + inDays(20) + `"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20) + ", the day that tavily names. Projects that lose the connection then: invented-one, invented-two. The owner renews it"},
 			{"a silent provider", `"unknown":"usage HTTP 503"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20)},
 			{"a refused read", `"unknown":"usage HTTP 403"`, "active", "usage unavailable: used: usage HTTP 403", inDays(20), "used ends on " + inDays(20)},
 			{"a key out of use", `"expiresAt":"` + inDays(20) + `"`, "draining", "<nil>", inDays(20), ""},
-			{"a key without an end", `"usage":null`, "active", "<nil>", "", ""},
+			{"a key without an end", `"usage":null`, "active", "<nil>", "never", ""},
 		} {
 			lifecycleSQL(t, e, "UPDATE connection_key SET state=$1 WHERE id='key:usedkey'", c.state)
 			usage = numbers + `,"ends":[{"connection":"used","key":"usedkey",` + c.end + `}]}`
