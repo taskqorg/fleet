@@ -156,15 +156,23 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		return nil, err
 	}
 	if shouldDrawBalance(e, installation, marked) {
-		out = orderBalanceDraw(e.SessionID, *installation.Weights, out)
-		if k.shares != nil && k.shares.live && slices.Contains(*installation.Weights, 0) {
-			for _, c := range out {
-				c.sharesUntil = k.shares.Until // the claim rechecks it
-			}
-		}
-		return out, nil
+		return k.drawByShares(e.SessionID, installation, out), nil
 	}
 	return out, nil
+}
+
+// drawByShares orders the routes by the installation's shares; without shares their order stays.
+func (k *dispatchContext) drawByShares(id string, installation contract.PersonSettings, cs []*candidate) []*candidate {
+	if installation.Weights == nil || !validBalanceWeights(*installation.Weights) {
+		return cs
+	}
+	cs = orderBalanceDraw(id, *installation.Weights, cs)
+	if k.shares != nil && k.shares.live && slices.Contains(*installation.Weights, 0) {
+		for _, c := range cs {
+			c.sharesUntil = k.shares.Until // the claim rechecks it
+		}
+	}
+	return cs
 }
 
 func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext, cfg contract.Profile, ref *contract.DefinitionRef, tier contract.ModelClassDefinition, settings contract.PersonSettings, now int64, parentHarness string) ([]*candidate, error) {
@@ -283,6 +291,17 @@ func harnessOut(e *dispatchExecution, k *dispatchContext, cs []*candidate, now i
 	return !pauseWait || e.PauseWaitSince != nil && now-*e.PauseWaitSince >= continuationHostWait, pauseWait
 }
 
+// switchRoutes orders the routes of the other harnesses for a conversation that leaves its own: by the shares, as a new
+// start with the refused routes of its harness beside them, then its old host first.
+func (k *dispatchContext) switchRoutes(id, host string, installation contract.PersonSettings, out, alt []*candidate) []*candidate {
+	for _, c := range alt {
+		c.continuationSwitch = true
+	}
+	alt = slices.DeleteFunc(k.drawByShares(id, installation, slices.Concat(out, alt)), func(c *candidate) bool { return !c.continuationSwitch })
+	oldHostFirst(alt, host)
+	return alt
+}
+
 // oldHostFirst: of the free routes of the model whose turn it is, the one on the conversation's last host goes first,
 // because uncommitted work lives there. A preference only: without such a route the order stays.
 func oldHostFirst(cs []*candidate, host string) {
@@ -360,10 +379,7 @@ func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k
 	if len(alt) == 0 {
 		return out, nil
 	}
-	for _, c := range alt {
-		c.continuationSwitch = true
-	}
-	oldHostFirst(alt, deref(e.Dispatch.Last))
+	alt = k.switchRoutes(e.SessionID, deref(e.Dispatch.Last), installation, out, alt)
 	if to := slices.IndexFunc(alt, func(c *candidate) bool { return c.Skipped == "" }); to >= 0 {
 		if fromHost := deref(e.Dispatch.Last); fromHost != "" {
 			move := &placementMove{

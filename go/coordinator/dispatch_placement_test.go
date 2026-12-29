@@ -145,6 +145,34 @@ func TestContinuationPlace(t *testing.T) {
 		}
 	})
 
+	t.Run("another harness by the shares", func(t *testing.T) {
+		for _, c := range []struct {
+			name, busy string
+			weights    contract.BalanceWeights
+			want       string // the harness that takes the run; empty: it waits
+		}{
+			{name: "no shares", want: "antigravity"},
+			{name: "a kind without a share waits while the others are only busy", busy: cause("concurrency"), weights: contract.BalanceWeights{5, 0, 5}},
+			{name: "a kind with a share is free", weights: contract.BalanceWeights{5, 0, 5}, want: "claude"},
+			{name: "no kind with a share can serve", busy: cause("offline"), weights: contract.BalanceWeights{5, 0, 5}, want: "antigravity"},
+		} {
+			out := []*candidate{{Harness: "codex", Cause: "subscription:a:paused", Skipped: "paused"}}
+			alt := []*candidate{{Harness: "antigravity", Host: host}, {Harness: "claude", Host: "other", Cause: c.busy, Skipped: c.busy}}
+			var installation contract.PersonSettings
+			if c.weights != nil {
+				installation.Weights = &c.weights
+			}
+			alt = (&dispatchContext{}).switchRoutes("s", host, installation, out, alt)
+			best, _, _ := dispatchChoice(alt)
+			if best == nil {
+				best = &candidate{}
+			}
+			if best.Harness != c.want || len(alt) != 2 {
+				t.Errorf("%s: %q takes the run, want %q", c.name, best.Harness, c.want)
+			}
+		}
+	})
+
 	t.Run("another harness takes the old host first", func(t *testing.T) {
 		for _, c := range []struct{ name, full, model, want string }{
 			{name: "both hosts free", model: "m", want: host},
