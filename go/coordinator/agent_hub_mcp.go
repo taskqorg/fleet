@@ -482,7 +482,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			Name:        "my_access",
 			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{
-				"sessionTitle": {Type: "string", Description: "Optional short title of your session, for example MASTER. Fleet shows it, as you state it, beside what the session does."},
+				"sessionTitle": {Type: "string", Description: "Optional short title of your session, for example MASTER. Fleet shows it, as you state it, beside what the session does. Only the main session states it: a subagent shares the session and would rename it."},
 				"machine":      {Type: "string", Description: "Optional name of the machine you run on. System, Access shows it for this connection, as you state it."},
 			}, AdditionalProperties: false}),
 		},

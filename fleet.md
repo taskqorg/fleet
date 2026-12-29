@@ -319,6 +319,7 @@ This rule binds whoever asks for a test: the task brief, the review, the master 
 | Pipeline execution | [Pipeline runtime](docs/contracts/pipeline-runtime.md) |
 | Host operations and backups | [Fleet operations](docs/contracts/fleet-operations.md) |
 | Operator and architect workflows | [Interface and visual delivery](docs/contracts/operator-interface.md) |
+| Signature: who acted | [Signature](docs/contracts/signature.md) |
 | External agents (Codex, Claude Code, Antigravity) | [External agents](docs/contracts/external-agents.md) |
 
 ## Linked detail
