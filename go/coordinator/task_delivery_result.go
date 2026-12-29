@@ -1546,9 +1546,12 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
 	}
+	// A publisher ends its turn without a report to wait for the review. Without a live check the latest turn of its
+	// conversation reported the finished work; a check turn reports the check only.
+	needsReport := reportlessTail || !noCheck && !deliverySuppliesResult(t, pr)
 	if err != nil || run.Kind != db.ExecutionKindAgentRun || run.State != db.ExecutionStateSucceeded ||
 		run.Observation != db.ObservationConfirmed || (run.Outcome != "" && run.Outcome != "succeeded") || designStageExecution(run) ||
-		((reportlessTail || !deliverySuppliesResult(t, pr)) && run.Outcome != "succeeded") {
+		needsReport && run.Outcome != "succeeded" {
 		return none, err
 	}
 	// A publisher outside the latest turn's conversation cannot block or supply its result.
