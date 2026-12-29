@@ -543,10 +543,10 @@ func ruleDuration(seconds float64) string {
 	return fmt.Sprintf("%d minutes", int(seconds/60))
 }
 
-var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, programSilentRule: true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
+var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, programSilentRule: true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, "disk-growth": true, "orphan": true}
 
 // spanCause: the causes of the rules in spanRule, with the host and the two rules of cleanupSpanRules apart.
-var spanCause = regexp.MustCompile(`^problem:(?:host:([^:]+):(?:silent|saturated|cpu-hog|swap-thrash|(disk-growth))|execution:[^:]+:(orphans)|absence:.+|error-spike:.+)$`)
+var spanCause = regexp.MustCompile(`^problem:(?:host:([^:]+):(?:silent|saturated|cpu-hog|(disk-growth))|execution:[^:]+:(orphans)|absence:.+|error-spike:.+)$`)
 
 // spanProblemHeld: the span rule of an open Problem did not run, so the Problem stays. The findings of the last pass do
 // not say so after a restart. The Problem of a removed or paused host closes as usual.
