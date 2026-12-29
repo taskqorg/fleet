@@ -311,7 +311,7 @@ func hubPipelineAnswer(full any) (contract.PipelineRunReply, error) {
 		short = pipelineRunSummary(run)
 		short.Truncated = ptr(true)
 		if !isNull(result.Error) {
-			short.Result = jsonBytes(doc{"error": result.Error})
+			short.Result = jsonBytes(map[string]json.RawMessage{"error": result.Error})
 		}
 	}
 	return short, err
