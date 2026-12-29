@@ -372,7 +372,7 @@ AS $function$
 -- the same transaction as their write. It writes in the coordinator's scope, so recording never fails a write the
 -- writer may make; activity's policies decide who reads the entry.
 DECLARE prev text := current_setting('fleet.project_ids', true); r record; k text; v text; o text; sec text; subj text; ttl text; act text;
- tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text; pid text;
+ tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text; pid text; job text;
 BEGIN
  r := NEW; pid := r.project_id;
  IF TG_TABLE_NAME = 'execution' THEN
@@ -391,18 +391,21 @@ BEGIN
     'agentConnectionId', r.data->>'agentConnectionId', 'mcpSessionId', r.data->>'mcpSessionId',
     'clientClaim', r.data->>'clientClaim', 'subagent', r.data->>'subagent', 'detail', r.data->>'detail', 'startedAt', r.started_at, 'problem', r.problem,
     'errorCode', r.data->>'errorCode', 'sqlState', r.data->>'sqlState'));
-  ELSIF r.kind NOT IN ('agent_run', 'child_agent', 'pipeline_run', 'pipeline_step', 'host_job') OR r.started_at IS NULL
-     OR (r.ended_at IS NULL) = (r.state IN ('succeeded', 'failed', 'cancelled')) THEN RETURN NULL;
+  ELSIF r.kind NOT IN ('agent_run', 'child_agent', 'pipeline_run', 'pipeline_step', 'host_job')
+     OR (r.ended_at IS NULL) = (r.state IN ('succeeded', 'failed', 'cancelled'))
+     -- Without a start only a bad end is an entry: of a run that failed or was cancelled first, and of a host job, whose
+     -- record never has a start, when it failed.
+     OR r.started_at IS NULL AND NOT (r.state = 'failed' AND r.kind <> 'pipeline_step' OR r.state = 'cancelled' AND r.kind NOT IN ('pipeline_step', 'host_job')) THEN RETURN NULL;
   ELSE
    -- A host job and a pipeline step record their end only: the start says nothing more.
    IF r.ended_at IS NULL AND (r.kind IN ('host_job', 'pipeline_step') OR TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL) THEN RETURN NULL; END IF;
-   IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL
-      AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+   IF TG_OP = 'UPDATE' AND OLD.ended_at IS NOT NULL AND (OLD.state IN ('failed', 'cancelled') OR OLD.state = 'succeeded' AND OLD.started_at IS NOT NULL) THEN RETURN NULL; END IF;
    k := 'run';
    IF r.ended_at IS NULL THEN v := 'started'; o := 'running';
    ELSIF r.state = 'failed' THEN v := 'failed'; o := 'failed';
    ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
    ELSE v := 'finished'; o := 'ok'; END IF;
+   IF r.started_at IS NULL AND r.kind <> 'host_job' THEN v := v || ' before its start'; END IF;
    -- A host job is named by who started it (Fleet, a run or a person); directed_by is only whose rights it has.
    subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, CASE WHEN r.kind = 'host_job' THEN r.data->'startedBy'->>0 END, r.directed_by);
    sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
@@ -448,6 +451,9 @@ BEGIN
   ELSE v := r.state::text; o := CASE r.state WHEN 'done' THEN CASE WHEN r.decision = 'pending' THEN 'waiting' ELSE 'ok' END WHEN 'running' THEN 'running' ELSE 'stopped' END;
   END IF;
   det := jsonb_strip_nulls(jsonb_build_object('labGroup', r.lab_group, 'decision', r.decision));
+ ELSIF TG_TABLE_NAME = 'message' THEN
+  -- Who wrote in which conversation. The text stays in message: history_view reads its first line in the reader's own scope.
+  k := 'conversation'; v := 'wrote'; o := 'info'; subj := 'message:' || r.id; gk := subj; sid := r.session_id;
  ELSIF TG_TABLE_NAME = 'audit_log' THEN
   -- A person's own preferences (pins, widths, panels) are not history.
   IF r.target = 'person:' || coalesce(r.actor, '') THEN RETURN NULL; END IF;
@@ -521,6 +527,11 @@ BEGIN
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN
   IF TG_TABLE_NAME = 'execution' THEN
+   IF r.kind = 'host_job' THEN
+    -- A readiness check is asked again and again for the same host and project, so it is no entry.
+    SELECT c.kind INTO job FROM command c WHERE c.execution_id = r.id LIMIT 1;
+    IF job = 'readiness' THEN PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RETURN NULL; END IF;
+   END IF;
    SELECT t.id, coalesce(nullif(nullif(s.title, ''), 'Conversation'), s.code) INTO tid, ttl
    FROM session s
    LEFT JOIN task t ON t.id = s.task_id AND t.project_id IS NOT DISTINCT FROM r.project_id
@@ -534,7 +545,7 @@ BEGIN
    IF r.kind = 'pipeline_step' THEN
     ttl := coalesce(r.pipeline_id, 'Pipeline') || ' step ' || coalesce(r.data->>'id', '');
     gk := ttl;
-   ELSIF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' WHEN 'tool_run' THEN coalesce(r.data->>'tool', 'Tool') || ' call' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
+   ELSIF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN coalesce(upper(left(job, 1)) || replace(substr(job, 2), '-', ' '), 'Host job') WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' WHEN 'tool_run' THEN coalesce(r.data->>'tool', 'Tool') || ' call' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
   ELSIF TG_TABLE_NAME = 'task' THEN ttl := coalesce(r.code || ' ', '') || r.title;
   ELSIF TG_TABLE_NAME = 'question' THEN ttl := r.text;
   ELSIF TG_TABLE_NAME = 'experiment' THEN ttl := coalesce(r.title, r.lab_group, r.goal, r.kind::text);
@@ -545,6 +556,15 @@ BEGIN
      'from', (SELECT t.code FROM task t WHERE t.id = r.previous #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id),
      'to', (SELECT t.code FROM task t WHERE t.id = r.value #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id)));
    END IF;
+  ELSIF TG_TABLE_NAME = 'message' THEN
+   -- The run or the session that wrote it is named, as in the conversation (senderOf, signature.go).
+   SELECT x.experiment_id, coalesce(x.data->>'actingSession', CASE WHEN x.data->'startedBy'->>0 = 'fleet:task' THEN 'fleet' END, x.data->>'traceActor') INTO xid, act
+   FROM execution x WHERE x.id = r.execution_id;
+   act := CASE WHEN lower(r.sent_by) = 'fleet' THEN 'fleet' WHEN act = 'fleet' OR act LIKE 'execution:%' OR act LIKE 'agent-connection:%' THEN act ELSE r.sent_by END;
+   sec := CASE WHEN xid IS NULL THEN 'work' ELSE 'lab' END;
+   SELECT t.id, coalesce(nullif(nullif(s.title, ''), 'Conversation'), s.code) INTO tid, ttl
+   FROM session s LEFT JOIN execution x ON x.id = r.execution_id
+   LEFT JOIN task t ON t.id = coalesce(x.task_id, s.task_id) AND t.project_id IS NOT DISTINCT FROM r.project_id WHERE s.id = sid;
   ELSIF k = 'conversation' THEN
    -- The audit row names no project; the conversation does.
    SELECT s.project_id, t.id, coalesce(nullif(nullif(s.title, ''), 'Conversation'), s.code) INTO pid, tid, ttl

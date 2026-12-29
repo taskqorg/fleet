@@ -105,6 +105,8 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     const how = e.detail?.value;
     return `Problem ${e.verb}${e.verb === 'closed' && typeof how === 'string' ? `, ${how.replaceAll('-', ' ')}` : ''}: ${what}`;
   }
+  // Who wrote is the row's signature; the conversation, which the row opens, has the full text.
+  if (e.kind === 'conversation' && e.verb === 'wrote') return `Message in ${what}: ${String(e.detail?.text ?? '')}`;
   if (e.kind === 'conversation') return `Conversation ${e.verb}: ${what}`;
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;
   if (e.kind === 'run' && e.verb === 'trials') {
@@ -241,8 +243,9 @@ export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hide
   </>;
 }
 const PERIODS = [['', 'Any time'], ['1', 'Last hour'], ['24', 'Last 24 hours'], ['168', 'Last 7 days']] as const;
+const SECTIONS = [['', 'All sections'], ['work', 'Work'], ['lab', 'Lab'], ['system', 'System']] as const;
 const SCOPES = [
-  { key: 'section', label: (v: string) => ({ work: 'Work', lab: 'Lab', system: 'System' } as Record<string, string>)[v] ?? v },
+  { key: 'section', label: (v: string) => SECTIONS.find(([id]) => id === v)?.[1] ?? v },
   { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `Conversation ${v}` },
   { key: 'experimentId', label: (v: string) => `Experiment ${v}` }, { key: 'hostId', label: (v: string) => `Host ${v}` },
   { key: 'botId', label: (v: string) => `Bot ${v}` },
@@ -310,6 +313,7 @@ export function History() {
         <div class="fbar-line">
           <KindChips kind={kind()} onKind={k => set('kind', k === 'all' ? null : k)}
             hideProblems={q().get('problems') === '0'} onHideProblems={on => set('problems', on ? '0' : null)} />
+          <PickMenu label="Section" icon="list-filter" value={q().get('section') ?? ''} options={SECTIONS} onChange={v => set('section', v || null)} />
           <PickMenu label="Who" icon="bot" value={q().get('actor') ?? ''} options={actorOptions()} onChange={v => set('actor', v || null)} />
           <PickMenu label="Host" icon="panels-top-left" value={q().get('hostId') ?? ''} options={hostOptions()} onChange={v => set('hostId', v || null)} />
           <PickMenu label="Period" icon="clock" value={q().get('hours') ?? ''} options={PERIODS} onChange={v => set('hours', v || null)} />
