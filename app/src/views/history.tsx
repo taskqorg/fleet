@@ -3,17 +3,21 @@
 // (taskId, sessionId, hostId, botId, experimentId). Data: history_view; its first page rereads on activity changes and
 // older pages load on scroll (OR-65). Every event is its own row; Fold repeats asks
 // the server to fold them with ×N. The time is rightmost (OR-64).
-import { createMemo, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
   glossary,
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, agentLabel, day, dayStart, harnesses, hostLabel, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, agentLabel, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life,
 } from '../../../packages/ui/src/index.ts';
-import type { Ops } from '../api.ts';
+import { readAccessLost, type Ops } from '../api.ts';
+import { access } from '../access.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
+import { useSearchBox } from '../url.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
+import { HistorySearch, type SearchChoice } from './history-search.tsx';
 import { problemPath, problemTitle } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
@@ -180,7 +184,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
       const code = p.experimentCode(e.experimentId);
       return code ? `/lab/${encodeURIComponent(code)}` : null;
     };
-    const open = to() && !p.still ? () => { const href = to(); if (href) go(href); } : undefined;
+    const open = to() && !p.still ? () => { const href = to(); if (href) go(href, { retainSource: p.trackReturns }); } : undefined;
     const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
@@ -207,21 +211,44 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task' }) {
+export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
   const paged = useOpPages('history_view', () => p.request(), {
-    page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: before => ({ before }), key: e => String(e.seq),
-    range: e => [e.seq, e.firstSeq ?? e.seq],
+    opts: { cancelUnused: p.trackReturns },
+    page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: (before, first) => ({ before, ...first?.period }), key: e => String(e.seq),
+    tail: (first, kept) => {
+      const cursor = first.next!;
+      const request = p.request();
+      if (!request.eventTime && !/[\p{L}\p{N}\p{M}]/u.test(request.query ?? '') && !request.conditions?.length) {
+        return kept[0].seq < cursor ? null : kept.filter(e => (e.firstSeq ?? e.seq) < cursor);
+      }
+      // Search cursors carry a sequence but order by event time, with sequence breaking ties.
+      const boundary = first.rows.find(e => e.seq === cursor || e.firstSeq === cursor);
+      if (!boundary) return null;
+      const at = boundary.seq === cursor ? boundary.at : boundary.firstAt;
+      const before = (time: number, seq: number) => time < at || time === at && seq < cursor;
+      return before(kept[0].at, kept[0].seq) ? null : kept.filter(e => before(e.firstAt, e.firstSeq ?? e.seq));
+    },
   });
-  const rows = createMemo(() => paged.pages.rows);
-  return <Show when={paged.first.data || paged.first.error} fallback={<Skeleton rows={8} />}>
-    <Show when={!paged.first.error || paged.first.data} fallback={<ErrorBanner text={`History did not load: ${paged.first.error}`} onRetry={() => paged.first.reload()} />}>
-      <Show when={rows().length > 0} fallback={<Empty text="Nothing has happened here yet." />}>
-        <InfiniteList pages={paged.pages} label={p.label} endLabel="Older entries">
-          <ul class="live-list" data-ui="history-list"><HistoryRows entries={rows()} inside={p.inside} days /></ul>
-        </InfiniteList>
+  const displayed = createMemo<{ generation: number; rows: readonly Entry[] }>(previous => {
+    const { state, generation } = access.value;
+    const retained = p.trackReturns && previous?.generation === generation && !readAccessLost(paged.first.status) ? previous.rows : [];
+    return { generation, rows: state === 'open' && !readAccessLost(paged.first.status) ? paged.first.data ? paged.pages.rows : retained : [] };
+  });
+  const rows = () => displayed().rows;
+  return <>
+    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data)}
+    <Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
+      <Show when={!paged.first.error || paged.first.data && !readAccessLost(paged.first.status)} fallback={<ErrorBanner text={`History did not load: ${paged.first.error}`} onRetry={() => paged.first.reload()} />}>
+        <Show when={rows().length > 0} fallback={p.empty?.() ?? <Empty text="Nothing has happened here yet." />}>
+          <InfiniteList pages={paged.pages} label={p.label} endLabel="Older entries">
+            <ul class="live-list" data-ui="history-list" aria-busy={paged.first.data ? undefined : 'true'}>
+              <HistoryRows entries={rows()} inside={p.inside} days trackReturns={p.trackReturns} />
+            </ul>
+          </InfiniteList>
+        </Show>
       </Show>
     </Show>
-  </Show>;
+  </>;
 }
 
 /** A section's newest entries for its empty detail pane, read by the section's own view (lab_view history); the heading
@@ -260,88 +287,326 @@ export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hide
     </Show>
   </>;
 }
-const PERIODS = [['', 'Any time'], ['1', 'Last hour'], ['24', 'Last 24 hours'], ['168', 'Last 7 days']] as const;
-const SECTIONS = [['', 'All sections'], ['work', 'Work'], ['lab', 'Lab'], ['system', 'System']] as const;
-const SCOPES = [
-  { key: 'section', label: (v: string) => SECTIONS.find(([id]) => id === v)?.[1] ?? v },
-  { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `${glossary.conversation.label} ${v}` },
-  { key: 'experimentId', label: (v: string) => `Experiment ${v}` }, { key: 'hostId', label: (v: string) => `Host ${v}` },
-  { key: 'botId', label: (v: string) => `Bot ${v}` },
-] as const;
+const FIVE_MINUTES = String(5 / 60);
+const PERIODS = [[FIVE_MINUTES, 'Last 5 minutes'], ['1', 'Last hour'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'],
+  ['720', 'Last 30 days'], ['0', 'Any time']] as const;
+const SECTIONS = [['work', 'Work'], ['lab', 'Lab'], ['system', 'System']] as const;
+const OBJECT_KEYS = ['taskId', 'sessionId', 'experimentId', 'hostId', 'botId'] as const;
+
+type Condition = NonNullable<Req['conditions']>[number];
+type Suggestion = Ops['history_suggestions']['reply']['suggestions'][number];
+type Term = { label: string; key: string; token: string; exclude?: boolean; editField?: Field };
+type Field = Condition['field'] | 'section' | 'actor' | 'period';
+const FIELDS: Record<Field, string> = {
+  kind: glossary.kind.label, agent: glossary.agentApp.label, work: glossary.work.label, whom: glossary.forWhom.label,
+  project: 'Project', host: glossary.eventHost.label, operation: glossary.operation.label, outcome: glossary.outcome.label, session: 'Session',
+  section: glossary.section.label, actor: 'Who', period: 'Period',
+};
+const GROUPS: readonly (readonly [string, readonly Field[]])[] = [
+  ['What', ['kind', 'operation', 'outcome']],
+  ['Who', ['actor', 'agent', 'work', 'whom']],
+  ['Where & when', ['project', 'host', 'section', 'session']],
+];
+const localField = (f: Field) => f === 'section' || f === 'actor' || f === 'period';
+const fieldLabel = (field: Field) => FIELDS[field];
+const optionLabel = (options: readonly (readonly [string, string])[], value: string) => options.find(([id]) => id === value)?.[1];
+
+function typedField(text: string): { field?: Field; prefix: string } {
+  const typed = /^([\w &-]+):\s*(.*)$/.exec(text);
+  if (!typed) return { prefix: text };
+  const key = typed[1].trim().toLowerCase();
+  const field = (Object.keys(FIELDS) as Field[]).find(f => f !== 'period' && (f === key || FIELDS[f].toLowerCase() === key));
+  return field ? { field, prefix: typed[2] } : { prefix: text };
+}
+
+function readCondition(token: string): (Condition & { label: string }) | undefined {
+  try {
+    const [field, value, label, exclude] = JSON.parse(token);
+    if (Object.hasOwn(FIELDS, field) && field !== 'period' && typeof value === 'string' && value && typeof label === 'string' && label) {
+      return { field, value, label, exclude: exclude === true };
+    }
+  } catch { /* A malformed URL condition has no effect. */ }
+}
 
 export function History() {
   const [, go] = useLocation();
   const search = useSearch();
   const q = createMemo(() => new URLSearchParams(search()));
-  const set = (key: string, value: string | null) => {
-    const n = new URLSearchParams(q());
-    if (value === null) n.delete(key); else n.set(key, value);
+  const setAddress = (n: URLSearchParams) => {
     const s = n.toString();
     go('/history' + (s ? '?' + s : ''), { replace: true });
   };
-  const kind = createMemo<KindTab>(() => (HISTORY_KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
+  const changeAddress = (change: (n: URLSearchParams) => void) => {
+    const n = new URLSearchParams(q());
+    change(n);
+    setAddress(n);
+  };
+  const set = (key: string, value: string | null) => changeAddress(n => value === null ? n.delete(key) : n.set(key, value));
+  const [text, setText] = useSearchBox(() => q().get('q') ?? undefined, value => set('q', value.trim() ? value : null));
+  const [open, setOpen] = createSignal(false);
+  const [field, setField] = createSignal<Field>();
+  const [editing, setEditing] = createSignal<Term>();
+  const [sessionsOpen, setSessionsOpen] = createSignal(false);
+  const timezone = zone() || undefined;
+
+  const kind = createMemo<KindTab>(() => HISTORY_KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all');
+  const typed = createMemo(() => typedField(q().get('q')?.trim() ?? ''));
+  const selectedField = () => field() ?? typed().field;
   const failed = createMemo(() => q().get('outcome') === 'failed');
   const folded = createMemo(() => q().get('fold') === '1');
-  const request = createMemo<Req>(() => {
-    // The header focus, as Live and every cross-project screen apply it (prefs scopeIds); one object's history is that
-    // object's, whatever the focus. A host is a filter here, and the focus stays.
-    const object = SCOPES.some(s => s.key !== 'section' && s.key !== 'hostId' && q().get(s.key));
-    const r: Req = object ? {} : { ...scopeIds() };
-    for (const s of SCOPES) { const v = q().get(s.key); if (v) (r as Record<string, string>)[s.key] = v; }
+  const hours = createMemo(() => {
+    const token = q().get('hours');
+    if (token !== null) return Number.isFinite(Number(token)) && Number(token) > 0 ? token : '0';
+    return q().get('section') || OBJECT_KEYS.some(key => q().get(key)) ? '0' : FIVE_MINUTES;
+  });
+  // A period starts when selected. Activity refreshes extend the list from that cutoff without resetting paging.
+  const [resetAt, setResetAt] = createSignal(Date.now());
+  const since = createMemo(() => Number(hours()) > 0 ? Math.max(resetAt(), Date.now()) - Math.round(Number(hours()) * 3_600_000) : undefined);
+  const conditions = createMemo(() => [...new Set(q().getAll('condition'))].map(readCondition).filter(c => c !== undefined));
+  const filters = createMemo<Req>(() => {
+    const object = OBJECT_KEYS.some(key => key !== 'hostId' && q().get(key));
+    const r: Req = { ...(object ? {} : scopeIds()), timezone, since: since() };
+    for (const key of OBJECT_KEYS) { const v = q().get(key); if (v) r[key] = v; }
+    const section = q().get('section');
+    if (section === 'work' || section === 'lab' || section === 'system') r.section = section;
     Object.assign(r, kindsAsked(kind(), q().get('problems') === '0'));
-    const actor = q().get('actor'), hours = Number(q().get('hours'));
-    if (actor) r.actor = actor;
-    if (hours > 0) r.since = Math.floor(Date.now() / 60_000 - hours * 60) * 60_000;
+    if (q().get('actor')) r.actor = q().get('actor')!;
     if (failed()) r.outcome = 'failed';
-    if (folded()) r.fold = r.foldCalls = true;
+    if (conditions().length) r.conditions = conditions().map(({ field, value, exclude }) => ({ field, value, exclude }));
     return r;
   });
-  const hosts = useOp('hosts_list', {}, { quiet: 30_000 });
-  const people = useOp('people_list', {});
-  const bots = useOp('bot_list', () => scopeIds(false), { quiet: 30_000 });
-  const byName = (a: readonly [string, string], b: readonly [string, string]) => a[1].localeCompare(b[1]);
-  const hostOptions = createMemo(() => [['', 'All hosts'] as const, ...(hosts.data?.hosts ?? []).map(h => [h.id, hostLabel(h)] as const).toSorted(byName)]);
-  // A run is stored under its bot, one without a bot under its agent; the rest under the person or Fleet.
-  const actorOptions = createMemo(() => [['', 'Anyone'] as const, ['fleet', 'Fleet'] as const,
-    ['claude', 'Claude'] as const, ['codex', 'Codex'] as const, ['antigravity', 'Antigravity'] as const,
-    ...(bots.data?.bots ?? []).map(b => [b.id, b.name] as const).toSorted(byName),
-    ...(people.data?.people ?? []).filter(p => !p.machine).map(p => [String(p.email), String(p.name || p.email)] as const).toSorted(byName)]);
-  // The object's readable name comes with the first page (scopeTitle); this read shares the feed's (one cache key).
-  const first = useOp('history_view', () => request());
-  const scope = createMemo(() => SCOPES.flatMap(s => {
-    const v = q().get(s.key);
-    if (!v) return [];
-    return [{ key: s.key, label: s.key !== 'section' && first.data?.scopeTitle ? s.label(first.data.scopeTitle) : s.label(v) }];
+  const filter = createMemo<Req>(() => ({
+    ...filters(), query: [...q().getAll('text'), selectedField() ? '' : typed().prefix].filter(Boolean).join(' ').trim() || undefined,
   }));
-  return (
-    <div class="live" data-ui="history">
-      <div class="fbar">
-        <div class="fbar-line">
-          <nav class="crumbs" aria-label="Scope">
-            <a href="/history" onClick={e => { e.preventDefault(); go('/history'); }}>All</a>
-            <For each={scope()}>{(s, i) => <>
-              <Icon name="chevron-right" />
-              <Show when={i() === scope().length - 1} fallback={<span>{s.label}</span>}>
-                <span class="chip">{s.label}<Button label={`Widen: remove ${s.label}`} icon="x" iconOnly onClick={() => set(s.key, null)} /></span>
-              </Show>
-            </>}</For>
-          </nav>
-          <Button label="Time" icon="clock" kind="quiet" returnKey="history-time" onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
+  const request = createMemo<Req>(() => ({ ...filter(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) }));
+  const summary = useOp('history_summary', () => ({ filter: filter() }), { cancelUnused: true });
+  const prefix = createMemo(() => typed().prefix.trim() || undefined);
+  const suggestions = useOp('history_suggestions', () => {
+    const chosen = selectedField();
+    if (!open() || chosen && localField(chosen)) return null;
+    return { filter: filters(), field: chosen as Condition['field'] | undefined, prefix: prefix() };
+  }, { cancelUnused: true });
+  const projects = useOp('project_list', {});
+  const hosts = useOp('hosts_list', () => q().get('hostId') ? {} : null, { quiet: 30_000 });
+  const people = useOp('people_list', () => selectedField() === 'actor' || q().get('actor') ? {} : null);
+  const bots = useOp('bot_list', () => selectedField() === 'actor' || q().get('actor') ? scopeIds(false) : null, { quiet: 30_000 });
+  const actors = createMemo(() => ([
+    ['fleet', 'Fleet'], ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity'],
+    ...(bots.data?.bots ?? []).map(b => [b.id, b.name]),
+    ...(people.data?.people ?? []).filter(p => !p.machine && p.name).map(p => [String(p.email), String(p.name)]),
+  ] as [string, string][]).sort((a, b) => a[1].localeCompare(b[1])));
+  const projectLabel = (value: string) => value === '-' ? 'Outside projects' :
+    projects.data?.projects.find(p => p.id === value)?.name || 'Unnamed project';
+  const first = useOp('history_view', request, { cancelUnused: true });
+  const terms = createMemo<Term[]>(() => {
+    const out: Term[] = [];
+    for (const [key, token] of q()) {
+      let term: Omit<Term, 'key' | 'token'> | undefined;
+      if (key === 'condition') {
+        const c = readCondition(token);
+        if (c) term = {
+          label: c.field === 'section' || c.field === 'actor' ? c.label : `${fieldLabel(c.field)} · ${c.field === 'project' ? projectLabel(c.value) : c.label}`,
+          editField: c.field, exclude: c.exclude,
+        };
+      }
+      if (key === 'text' && token.trim()) term = { label: token };
+      if (key === 'kind' && kind() !== 'all') term = { label: HISTORY_KINDS.find(k => k.id === kind())!.label, editField: 'kind' };
+      if (key === 'problems' && token === '0') term = { label: 'Problems', editField: 'kind', exclude: true };
+      if (key === 'section' && optionLabel(SECTIONS, token)) term = { label: `Section · ${optionLabel(SECTIONS, token)}`, editField: 'section' };
+      if (key === 'actor' && token) term = { label: `Who · ${optionLabel(actors(), token) ?? (token.includes('@') ? 'Unnamed' : token)}`, editField: 'actor' };
+      if (key === 'hours') term = { label: optionLabel(PERIODS, hours()) ?? `Last ${hours()} hours`, editField: 'period' };
+      if (key === 'hostId' && token) {
+        const host = hosts.data?.hosts.find(h => h.id === token);
+        term = { label: host ? hostLabel(host) : 'Event host', editField: 'host' };
+      }
+      if (key !== 'hostId' && OBJECT_KEYS.some(objectKey => key === objectKey) && token) {
+        const label = ({ taskId: 'Task', sessionId: glossary.conversation.label, experimentId: 'Experiment', botId: 'Bot' } as Record<string, string>)[key];
+        term = { label: first.data?.scopeTitle || label };
+      }
+      if (term && !out.some(t => t.key === key && t.token === token)) out.push({ ...term, key, token });
+    }
+    return out;
+  });
+  const removeFrom = (n: URLSearchParams, t: Term) => n.delete(t.key, t.token);
+  const remove = (term: Term) => {
+    changeAddress(n => removeFrom(n, term));
+    setEditing(undefined);
+  };
+  const commitText = () => {
+    const value = text().trim();
+    if (!value || typedField(value).field || field()) return;
+    changeAddress(n => {
+      n.delete('q');
+      if (!n.getAll('text').includes(value)) n.append('text', value);
+    });
+    setText('');
+    close();
+  };
+  const chooseField = (f?: Field) => {
+    if (typed().field) { set('q', null); setText(''); }
+    setField(f);
+    setSessionsOpen(false);
+    setOpen(true);
+  };
+  const showSuggestions = () => setOpen(true);
+  const close = () => {
+    setOpen(false);
+    setField(undefined);
+    setEditing(undefined);
+    setSessionsOpen(false);
+  };
+  const clear = (period?: string) => {
+    setResetAt(Date.now());
+    setText('');
+    setAddress(new URLSearchParams(period ? { hours: period } : {}));
+    close();
+  };
+  const localOptions = (f: Field) => f === 'section' ? SECTIONS : f === 'actor' ? actors() : PERIODS;
+  const localKey = (f: Field) => f === 'period' ? 'hours' : f;
+  const chosenTerm = (item: Suggestion) => terms().find(t => {
+    if (t.key === 'kind') return item.field === 'kind' && item.value === t.token;
+    if (t.key === 'problems') return item.field === 'kind' && item.value === 'problem';
+    if (t.key === 'hostId') return item.field === 'host' && item.value === t.token;
+    const c = t.key === 'condition' ? readCondition(t.token) : undefined;
+    return c?.field === item.field && c.value === item.value;
+  });
+  const tokenFor = (item: Pick<Suggestion, 'field' | 'value' | 'label'>, exclude: boolean) =>
+    JSON.stringify([item.field, item.value, item.label, exclude]);
+  const select = (item: Suggestion, negative: boolean) => {
+    const old = editing(), selected = chosenTerm(item);
+    changeAddress(n => {
+      if (old) removeFrom(n, old);
+      if (selected) removeFrom(n, selected);
+      n.delete('q');
+      if (item.field === 'outcome' && item.value === 'failed' && !negative) {
+        if (failed()) n.delete('outcome'); else n.set('outcome', 'failed');
+      } else if (!selected || !!selected.exclude !== negative) {
+        const existingKind = n.get('kind');
+        const typedKind = conditions().some(c => c.field === 'kind' && !c.exclude);
+        if (item.field === 'kind' && !negative && !existingKind && !typedKind) {
+          n.set('kind', item.value);
+        } else {
+          if (item.field === 'kind' && !negative && existingKind && existingKind !== 'all') {
+            n.delete('kind');
+            const label = HISTORY_KINDS.find(k => k.id === existingKind)?.label ?? existingKind;
+            n.append('condition', tokenFor({ field: 'kind', value: existingKind, label }, false));
+          }
+          n.append('condition', tokenFor(item, negative));
+        }
+      }
+    });
+    setText('');
+    close();
+  };
+  const editTerm = (term: Term) => {
+    if (!term.editField) return;
+    setEditing(term);
+    chooseField(term.editField);
+  };
+  const termPolarity = (term: Term) => {
+    const c = term.key === 'condition' ? readCondition(term.token) : undefined;
+    const item = c ?? (term.key === 'section' || term.key === 'actor'
+      ? { field: term.key, value: term.token, label: term.label }
+      : term.key === 'kind' || term.key === 'problems'
+      ? { field: 'kind' as const, value: term.key === 'problems' ? 'problem' : term.token, label: term.label }
+      : term.key === 'hostId' ? { field: 'host' as const, value: term.token, label: term.label } : undefined);
+    if (!item) return undefined;
+    return () => {
+      changeAddress(n => {
+        removeFrom(n, term);
+        if (item.field === 'section' || item.field === 'actor') {
+          if (term.exclude) n.set(item.field, item.value);
+          else n.append('condition', tokenFor(item, true));
+        } else n.append('condition', tokenFor(item, !term.exclude));
+      });
+      close();
+    };
+  };
+  const choices = createMemo<{ heading?: string; rows: SearchChoice[] }[]>(() => {
+    const f = selectedField(), t = typedField(text().trim()).prefix;
+    if (f && localField(f)) {
+      const key = localKey(f);
+      const rows = localOptions(f).filter(([, label]) => label.toLowerCase().includes(t.toLowerCase())).map(([value, label]) => ({
+        key: f + ':' + value, label, pressed: q().get(key) === value,
+        select: () => {
+          changeAddress(n => {
+            const old = editing();
+            if (old?.key === 'condition') removeFrom(n, old);
+            n.delete('q');
+            if (n.get(key) === value) n.delete(key); else n.set(key, value);
+          });
+          setText('');
+          setEditing(undefined);
+          setField(undefined);
+        },
+      }));
+      return [{ rows }];
+    }
+    const matching = t === (prefix() ?? '') ? suggestions.data?.suggestions ?? [] : [];
+    const toChoice = (item: Suggestion, qualified: boolean): SearchChoice => {
+      const selected = chosenTerm(item);
+      const excluded = !!selected?.exclude;
+      return {
+        key: `${item.field}:${item.value}`, label: qualified ? `${fieldLabel(item.field)} · ${item.label}` : item.label,
+        detail: item.field === 'session' && item.lastAt != null ? exact(item.lastAt) : undefined,
+        count: item.count, pressed: selected && !excluded || item.field === 'outcome' && item.value === 'failed' && failed(),
+        select: () => select(item, selected ? excluded : !!editing()?.exclude),
+        alternate: { include: excluded, select: () => select(item, true) },
+      };
+    };
+    if (!t && !f) return [
+      { heading: 'Events', rows: matching.filter(item => item.field === 'kind').slice(0, 4).map(item => toChoice(item, false)) },
+      ...GROUPS.map(([heading, fields]) => ({
+        heading, rows: fields.map(value => ({ key: value, label: fieldLabel(value), next: true, select: () => chooseField(value) })),
+      })),
+    ].filter(group => group.rows.length);
+    const sessions = matching.filter(item => item.field === 'session');
+    const groupSessions = sessions.length > 1;
+    const rows = matching.filter(item => !groupSessions || item.field !== 'session').map(item => toChoice(item, !!t));
+    if (groupSessions) rows.push({ key: 'sessions', label: `Sessions · ${sessions.length}`, expanded: sessionsOpen(), select: () => setSessionsOpen(!sessionsOpen()) },
+      ...(sessionsOpen() ? sessions.map(item => toChoice(item, !!t)) : []));
+    return [{ rows }];
+  });
+
+  const counting = () => summary.error ? 'Event count unavailable' : summary.data ? plural(summary.data.events, 'event') : 'Counting events…';
+  return <div class="live" data-ui="history">
+    <HistoryFeed request={request} label="History" trackReturns leading={(rowCount, reply) => {
+      const period = () => reply()?.period;
+      const editingActions = () => {
+        const t = editing();
+        return t ? { label: t.exclude ? 'Include' : 'Exclude', polarity: termPolarity(t), remove: () => remove(t) } : undefined;
+      };
+      return <header class="history-head">
+        <HistorySearch text={text()} onInput={value => { setText(value); setSessionsOpen(false); setEditing(undefined); showSuggestions(); }}
+          open={open()} onOpen={showSuggestions} onClose={close} editing={editingActions()}
+          field={selectedField() && fieldLabel(selectedField()!)} onFields={() => chooseField()}
+          reset={q().size > 0 || !!text()} onReset={() => clear()}
+          onEnter={commitText} onBackspace={() => {
+            const last = terms().at(-1);
+            if (last) remove(last); else if (failed()) set('outcome', null);
+          }}
+          groups={choices()} error={suggestions.error} retry={suggestions.reload}
+          conditions={terms().map(t => ({ label: t.exclude ? `Not ${t.label}` : t.label,
+            edit: t.editField ? () => editTerm(t) : undefined, remove: () => remove(t) }))} />
+        <div class="history-results">
+          <span role="status">{counting()}</span>
+          <Button cls={summary.data?.errors && !summary.error ? 'history-errors' : undefined} label={summary.data && !summary.error ? String(summary.data.errors) : '—'}
+            name={summary.data && !summary.error ? plural(summary.data.errors, 'failed event') : 'Failed events, count unavailable'}
+            tip={failed() ? 'Show all results' : 'Show failed events'} icon="triangle-alert" kind="quiet"
+            pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
+          <Button label={glossary.fold.label} icon="layers-2" iconOnly kind="quiet" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
+          <Show when={folded() && rowCount() !== undefined}><span>{plural(rowCount()!, 'loaded row')}</span></Show>
+          <PickMenu label="Period" icon="clock" value={hours()} options={PERIODS} onChange={v => set('hours', v)} />
+          <Show when={hours() === '0' && period()?.since != null && period()?.until != null}>
+            <span class="history-period">Searched {exact(period()!.since!)} – {exact(period()!.until!)}</span>
+          </Show>
+          <Button cls="history-time" label="Time" icon="clock" kind="quiet" returnKey="history-time"
+            onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
-        <div class="fbar-line">
-          <KindChips kind={kind()} onKind={k => set('kind', k === 'all' ? null : k)}
-            hideProblems={q().get('problems') === '0'} onHideProblems={on => set('problems', on ? '0' : null)} />
-          <PickMenu label={glossary.section.label} icon="list-filter" value={q().get('section') ?? ''} options={SECTIONS} onChange={v => set('section', v || null)} />
-          <PickMenu label="Who" icon="bot" value={q().get('actor') ?? ''} options={actorOptions()} onChange={v => set('actor', v || null)} />
-          <PickMenu label={glossary.eventHost.label} icon="panels-top-left" value={q().get('hostId') ?? ''} options={hostOptions()} onChange={v => set('hostId', v || null)} />
-          <PickMenu label="Period" icon="clock" value={q().get('hours') ?? ''} options={PERIODS} onChange={v => set('hours', v || null)} />
-          <Button label="Failed" icon="octagon-x" pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
-          <Button label={glossary.fold.label} icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
-        </div>
-      </div>
-      <section class="panel">
-        <HistoryFeed request={request} label="History" />
-      </section>
-    </div>
-  );
+      </header>;
+    }} empty={() => <Empty text="No matching events" action={<>
+      <Button label="Search 30 days" kind="quiet" onClick={() => set('hours', '720')} />
+      <Button label="Clear filters" kind="quiet" onClick={() => clear(hours())} />
+    </>} />} />
+  </div>;
 }

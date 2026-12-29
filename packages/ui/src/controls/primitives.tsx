@@ -621,6 +621,9 @@ export function ProjectSetMenu(p: {
  */
 export function SearchBox(p: {
   label: string; value: string; onInput: (v: string) => void; onEnter?: () => void;
+  suggestions?: { id: string; open: boolean; activeId?: string };
+  onSearchKey?: (event: KeyboardEvent) => boolean;
+  onSearchFocus?: () => void;
   /** A picker whose job is typing keeps the field shown. */ always?: boolean;
 }) {
   const [focused, setOpen] = createSignal(false);
@@ -640,15 +643,23 @@ export function SearchBox(p: {
           value={p.value}
           placeholder={p.label}
           aria-label={p.label}
+          role={p.suggestions ? 'combobox' : undefined}
+          aria-autocomplete={p.suggestions ? 'list' : undefined}
+          aria-haspopup={p.suggestions ? 'grid' : undefined}
+          aria-expanded={p.suggestions ? p.suggestions.open ? 'true' : 'false' : undefined}
+          aria-controls={p.suggestions?.open ? p.suggestions.id : undefined}
+          aria-activedescendant={p.suggestions?.activeId}
           ref={el => {
             if (grab) {
               grab = false;
               queueMicrotask(() => { if (el.isConnected) el.focus(); });
             }
           }}
-          onFocus={() => { clearTimeout(closing); setOpen(true); }}
+          onFocus={() => { clearTimeout(closing); setOpen(true); p.onSearchFocus?.(); }}
+          onClick={() => p.onSearchFocus?.()}
           onBlur={() => { closing = setTimeout(() => setOpen(false), 250); }}
           onKeyDown={e => {
+            if (e.isComposing || p.onSearchKey?.(e)) return;
             if (isSubmitEnter(e)) p.onEnter?.();
             if (e.key === 'Escape') { p.onInput(''); e.currentTarget.blur(); }
           }}
