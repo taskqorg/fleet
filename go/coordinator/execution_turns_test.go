@@ -1252,6 +1252,40 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(',',e.state,coalesce(e.data->>'freshReviewContext','no'),(SELECT wake_reason FROM problem WHERE id=$3)) FROM execution e JOIN message m ON m.execution_id=e.id WHERE e.session_id=$1 AND strpos(m.text,$2)>0", list, helper, item).Scan(&answer); err != nil || answer != "preparing,no,run-ended" {
 			t.Errorf("the result for a person: state, fresh and the Problem's wake %s, %v", answer, err)
 		}
+		// The good end of a fresh writer does not wake the writer that it replaced; any other end does.
+		_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			task, replaced, writer := newID(), newID(), newID()
+			must(exec(q, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES ($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail))
+			must(exec(q, `INSERT INTO session(id,directed_by,project_id,task_id,payload) SELECT $1,$3,$4,$5,payload || '{"role":"worker"}' FROM session WHERE id=$2`, replaced, list, testOwnerEmail, project, task))
+			must(exec(q, `INSERT INTO session(id,created_by_session_id,directed_by,project_id,task_id,payload) SELECT $1,id,directed_by,project_id,task_id,payload || '{"startBaseBranch":"main"}' FROM session WHERE id=$2`, writer, replaced))
+			ran := func(session, state, data string) string {
+				id := newID()
+				must(exec(q, "INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at,data) VALUES ($1,'agent_run',$2::text::execution_state,'confirmed',$3,$4,$5,$6,now(),CASE WHEN $2::text<>'running' THEN now() END,$7::text::jsonb)", id, state, project, task, session, testOwnerEmail, data))
+				return id
+			}
+			ran(replaced, "running", "{}") // a wake waits in the queue behind it
+			for _, c := range []struct {
+				status, state, data string
+				wakes               int
+			}{{"completed", "succeeded", `{}`, 0}, {"completed", "succeeded", `{"report":{"outcome":"succeeded"}}`, 0}, {"completed", "succeeded", `{"report":{"outcome":"failed"}}`, 1},
+				{"completed", "succeeded", `{"receiptRestoredAt":1}`, 1}, {"failed", "failed", `{}`, 1}, {"stopped", "cancelled", `{}`, 1}} {
+				x, err := getExecution(q, ran(writer, c.state, c.data))
+				must(err)
+				must(wake(q, &x, c.status))
+				var wakes int
+				must(q.tx.QueryRow(q.ctx(), "SELECT count(*) FROM queued_message WHERE session_id=$1 AND strpos(text,$2)>0", replaced, x.ID).Scan(&wakes))
+				if wakes != c.wakes {
+					t.Errorf("a fresh writer ended %s with %s: %d wakes of the replaced writer, want %d", c.status, c.data, wakes, c.wakes)
+				}
+			}
+			return errors.New("rolled back")
+		})
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE session_id=$1", list)
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='idle' WHERE id=$1", item)
 		write(func(q *Request) error { // a change replaces the end of a rest

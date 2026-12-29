@@ -1788,6 +1788,12 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 	if err != nil {
 		return err
 	}
+	if s.StartBaseBranch != "" && s.TaskID != "" && s.TaskID == parent.TaskID && parent.Role == "worker" && parent.BotID == "" &&
+		status == "completed" && fresh.rest["receiptRestoredAt"] == nil && (fresh.Report == nil || fresh.Report.Outcome == "succeeded") {
+		// A fresh writer took this writer's place in the task, so its good end gives the replaced one nothing to do. A failed,
+		// stopped or corrected end still wakes it: Fleet's own retry does not see such a run (task_primary_attempt).
+		return nil
+	}
 	// The result of a run that a person asked for answers that person's act.
 	restore, err := carriesAsker(q, e.ID, parent.BotID != "")
 	if err != nil {
