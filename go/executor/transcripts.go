@@ -19,8 +19,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"fleet/executor/supervise"
 )
 
 const (
@@ -340,7 +338,7 @@ func transcriptPlan(all map[string]*transcript, old, drop []string) []string {
 // account folder, so their files go; Codex deletes its own, which also keeps
 // its databases right. marks holds Fleet's note of the instructions a Codex thread got: it goes with the thread.
 func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []string, marks string) (c cleanupLedger) {
-	failed := 0
+	failed, first := 0, ""
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			break
@@ -364,7 +362,9 @@ func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []st
 			}
 		}
 		if err != nil {
-			failed++
+			if failed++; failed == 1 {
+				first = fmt.Sprintf("%s %s: %v", t.harness, id, err)
+			}
 			continue
 		}
 		c.freed("transcripts", t.bytes)
@@ -373,7 +373,7 @@ func deleteTranscripts(ctx context.Context, all map[string]*transcript, ids []st
 		}
 	}
 	if failed > 0 {
-		fmt.Fprintf(os.Stderr, "executor: %d of %d old transcripts could not be deleted\n", failed, len(ids))
+		fmt.Fprintf(os.Stderr, "executor: %d of %d old transcripts could not be deleted; the first: %s\n", failed, len(ids), first)
 	}
 	return c
 }
@@ -388,9 +388,5 @@ func codexDelete(a registryEntry, id string) error {
 	setEnv(cmd, "HOME", a.Home)
 	setEnv(cmd, "CODEX_HOME", a.NativeHome)
 	passEnv(cmd, nativeEnvAllow...)
-	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: time.Minute, KillLeftovers: true})
-	if err != nil {
-		return err
-	}
-	return p.Wait()
+	return toolProbe(context.Background(), cmd) // its error keeps what codex said
 }
