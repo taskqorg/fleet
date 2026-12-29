@@ -156,7 +156,7 @@ func (a *App) stateSessionTitle(ctx context.Context, r *http.Request, call *hubF
 	}
 	target := sessionTitleTarget(call.session())
 	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
-	return a.store.Write(ctx, q, []string{target}, func(q *Request) error {
+	return a.store.Write(ctx, q, []string{"agent-conn:" + call.auth.connID}, func(q *Request) error {
 		return unscopedNoVal(q, func() error {
 			known, err := q.db().HistorySessionTitles(q.ctx(), []string{target})
 			if err != nil || len(known) > 0 && known[0].Title == title {
