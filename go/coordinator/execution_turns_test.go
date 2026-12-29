@@ -5880,7 +5880,7 @@ func TestSQLRules(t *testing.T) {
 							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
 							}
-							if shown := accepted.AcceptanceEvidence.Actor; hub != strings.HasPrefix(shown, "outside agent session, for ") || shown == testOwnerEmail {
+							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail {
 								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
 							}
 							var gap string
@@ -7294,15 +7294,16 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// History names the session that called beside the person it works for. The program is the client's own word, so it
-		// passes for no stored actor and hides neither the number nor the person.
-		for claim, want := range map[string]string{"invented-client 1.0": "invented-client", "bot:x": "botx", "execution:x": "executionx", "@scope/tool": "scope/tool", "": "outside agent"} {
+		// History shows the signature of the session that called. A session that Fleet never named reads as one, with the
+		// product its program says it is and the person, whatever else the program states.
+		whom := " for " + signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)
+		for claim, want := range map[string]string{"claude-code 2.1": "Cl Session", "codex-mcp-client 1": "Cx Session", "bot:x": "Session", "execution:x": "Session", "": "Session"} {
 			as := *auth
 			as.clientClaim = claim
 			write(func(q *Request) error {
 				return insertHubToolRun(q, &as, "ms_1a2bcdef.signature", "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
 			})
-			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+` session 1a2b, for `) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+whom+`"`) {
 				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
 			}
 		}
@@ -7334,17 +7335,17 @@ func TestSQLRules(t *testing.T) {
 				creator != testOwnerEmail || behalf != testOwnerEmail || by != "agent-connection:"+conn+"/ms_9z8yinvented" || shown != by {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
-			person := e.app.peopleSnapshot().person(testOwnerEmail)
+			person, unnamed := e.app.peopleSnapshot().person(testOwnerEmail), "Session"+whom
 			for _, kind := range []string{"task", "run"} { // the task's own entry, and that of the call that made it
 				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}}, e.ownerHeaders())
-				if want := `"actor":"fixture session 9z8y, for ` + firstString(person.Name, person.Email) + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
+				if want := `"actor":"` + unnamed + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
 					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
 				}
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"`+unnamed+`"`) {
 				t.Errorf("the creator of an outside task on its page: %s", jsonBytes(reply))
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/task_list", doc{"projectId": project}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/task_list", doc{"projectId": project}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"`+unnamed+`"`) {
 				t.Errorf("the creator of an outside task in the list: %s", jsonBytes(reply))
 			}
 			// A question without a task: the stored connection of an approval card, and an answer of the session.
@@ -7358,27 +7359,103 @@ func TestSQLRules(t *testing.T) {
 				return err
 			})
 			for op, body := range map[string]doc{"questions_list": {"questionId": question}, "entity_card": {"kind": "question", "id": question}} {
-				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `fixture session 9z8y, for `) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), unnamed) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
 					t.Errorf("an outside session's question without a task in %s: %s", op, jsonBytes(reply))
 				}
 			}
-			// A title the session states names all it did, its subagent's call too; it cannot add a person of its own.
+			// A title names what the session does from then on; its earlier acts keep the signature of their time. No two live
+			// sessions have one signature: a session is live for an hour after its last call.
 			as := *auth
-			as.subagent = "reviewer"
-			for _, title := range []string{"first", "MASTER, for Invented"} {
-				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title, "machine": "invented-mac"})); rpcErr != nil || res.IsError {
+			as.clientClaim = "claude-code 2.1"
+			call := func(session, title string) contract.HistoryEntry {
+				args := doc{"machine": "invented-mac"}
+				if title != "" {
+					args["sessionTitle"] = title
+				}
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, session, "my_access", jsonBytes(args)); rpcErr != nil || res.IsError {
 					t.Fatal(title, rpcErr, res.Content)
 				}
+				var reply contract.HistoryViewReply
+				if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"run"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil || len(reply.Entries) != 1 {
+					t.Fatalf("the newest call in History: %s", jsonBytes(body))
+				}
+				return reply.Entries[0]
 			}
-			write(func(q *Request) error {
-				return insertHubToolRun(q, &as, hub.sessionID, "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
-			})
-			for want, body := range map[string]doc{
-				`"actor":"MASTER for Invented session 9z8y, for `:            {"taskId": task, "kinds": []string{"task"}},
-				`"actor":"MASTER for Invented session 9z8y (reviewer), for `: {"projectIds": []string{project}, "limit": 1},
+			const other, third = "ms_other.signature", "ms_third.signature"
+			acts := map[int64]string{}
+			for _, c := range []struct{ session, title, want string }{
+				{hub.sessionID, "", "Cl invent"},
+				{hub.sessionID, "MASTER, for Invented", "Cl MASTER"},
+				{other, "master", "Cl master/2"},
+				{other, "", "Cl master/2"},
+				{other, "To\u0438\u0306 7 letters", "Cl To\u04397le"}, // one letter from its two marks
+				{other, "Fleet", "Cl invent"},                         // a word that is not a session's
+				{"silent", "", ""},
+				{third, "MASTER", "Cl MASTER"},
+				{hub.sessionID, "", "Cl MASTER/2"},
+				{"restart", "", ""},
+				{"ms_fourth.signature", "MASTER", "Cl MASTER/3"},
 			} {
-				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), want) {
-					t.Errorf("a titled session in History, want %s: %s", want, jsonBytes(reply))
+				if c.session == "restart" { // a new coordinator knows the live sessions from their records
+					e.app.hub().signatures = nil
+					continue
+				}
+				if c.session == "silent" {
+					h, name := e.app.hub(), hub.session()
+					h.signatures[name] = signedSession{h.signatures[name].text, time.Now().Add(-sessionLive)}
+					continue
+				}
+				entry := call(c.session, c.title)
+				acts[entry.Seq] = c.want + whom
+				if deref(entry.Actor) != c.want+whom || entry.Signature == nil || deref(entry.Signature.Agent) != "claude" || " for "+entry.Signature.Whom != whom {
+					t.Errorf("a call of %s titled %q in History, want %q: %s", c.session, c.title, c.want+whom, jsonBytes(entry))
+				}
+			}
+			var reply contract.HistoryViewReply
+			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"run"}, "limit": 50}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil {
+				t.Fatalf("History: %s", jsonBytes(body))
+			}
+			for _, entry := range reply.Entries {
+				if want, ok := acts[entry.Seq]; ok && deref(entry.Actor) != want {
+					t.Errorf("an earlier call reads %q, want %q", deref(entry.Actor), want)
+				}
+			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+unnamed+`"`) {
+				t.Errorf("a task's entry from before the title: %s", jsonBytes(reply))
+			}
+			// A run is named by its task, its number there and whom it works for: the bot in works_for_bot_id, where empty is
+			// nobody and only an older run without it falls back to the bot of its task. A review counts as a run of its task.
+			lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('signed-bot',$1,$2,1)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+				VALUES ('signed-bot',1,'Inv PM','','pm','','','','',false,'{}')`)
+			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,review_task_id,works_for_bot_id,spend_bot_id) VALUES
+				('signed-1','agent_run','succeeded',$1,'codex',$2,'signed-task',NULL,'signed-bot',NULL),
+				('signed-2','agent_run','succeeded',$1,'claude',$2,NULL,'signed-task','','signed-bot'),
+				('signed-3','agent_run','succeeded',$1,'claude',$2,'signed-task',NULL,NULL,'signed-bot')`, project, testOwnerEmail)
+			var code string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id='signed-task'").Scan(&code); err != nil {
+				t.Fatal(err)
+			}
+			signed, err := db.New(e.ownerStore.pool).HistoryExecutionActors(e.ctx, []string{"signed-1", "signed-2", "signed-3"})
+			if err != nil || len(signed) != 3 {
+				t.Fatal(signed, err)
+			}
+			for _, x := range signed {
+				want := map[string]string{"signed-1": "Cx " + code + " for InvPM", "signed-2": "Cl " + code + "/2" + whom, "signed-3": "Cl " + code + "/3 for InvPM"}[x.ID]
+				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
+					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
+				}
+			}
+			for want, x := range map[string]db.HistoryExecutionActorsRow{
+				"Cx T-INV-1" + whom:      {ID: "x", Harness: "codex", TaskCode: "T-INV-1", Number: 1, DirectedBy: testOwnerEmail},
+				"Cl T-INV-1/2 for InvPM": {ID: "x", Harness: "claude", TaskCode: "T-INV-1", Number: 2, BotName: "Inv PM", DirectedBy: testOwnerEmail},
+				"Ag T-INV-1/3 for Fleet": {ID: "x", Harness: "antigravity", TaskCode: "T-INV-1", Number: 3},
+				"Cl InvPM":               {ID: "x", Harness: "claude", BotName: "Inv PM", BotTalk: true},
+				"Cl Session for InvPM":   {ID: "x", Harness: "claude", BotName: "Inv PM", DirectedBy: testOwnerEmail},
+			} {
+				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
+					t.Errorf("a run reads %q, want %q", got.Text, want)
 				}
 			}
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
