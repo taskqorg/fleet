@@ -6372,7 +6372,7 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"gemini-omni-1.2-flash", 20, 58220, `{"text_input_tokens":20,"video_output_tokens":57920,"text_output_tokens":300}`, "697770 0"},
 			{"gemini-3.1-flash-image", 100, 1320, `{"text_input_tokens":100,"image_output_tokens":1120,"text_output_tokens":200}`, "67850 0"},
-			{"gemini-3.1-flash-image", 88, 1511, `{"text_input_tokens":88,"image_output_tokens":1120}`, "68417 0"}, // the text beside the picture has no kind
+			{"gemini-3.1-flash-image", 88, 1511, `{"text_input_tokens":88,"image_output_tokens":1120}`, "68417 0"}, // the rest has no kind and is charged at the rate for text and thinking
 			{"gemini-3.1-flash-image", 88, 1511, `{"text_input_tokens":88}`, "4577 1"},
 		} {
 			var got string

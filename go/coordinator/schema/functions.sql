@@ -1905,7 +1905,8 @@ AS $function$
  WHERE NOT by_tokens AND direct_currency IS NOT NULL
  UNION ALL
  -- Not recorded: whether requests were long, which kind the tokens were, or how long the cache was kept, where that has a rate of its own.
- -- A reply with a picture names all tokens of the picture, so the rest of its output is text, which is how it is priced above.
+ -- Google names all tokens of the picture; the rest has no kind and is charged at the rate for text and thinking, the only
+ -- other output rate, which is how it is priced above.
  SELECT p_model, 'at least', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE EXISTS (SELECT 1 FROM (VALUES (p_model), (nullif(fleet_model_undated(p_model), p_model))) m(subject) CROSS JOIN LATERAL (
    SELECT e.unit, split_part(e.unit, '_', 1) AS kind FROM price_entry e
