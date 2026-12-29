@@ -72,6 +72,9 @@ func boundedUnits(root string, tier int) []evictUnit {
 			if bd.tier > tier || !realDirectory(dir) {
 				continue
 			}
+			if bd.sub == "pnpm-store" && proj.Name() == sha([]byte(webBuildProject)) {
+				continue // a host without it takes no interface task (fillPnpmStore)
+			}
 			paths := []string{dir}
 			for level := 0; level < bd.depth; level++ {
 				var next []string

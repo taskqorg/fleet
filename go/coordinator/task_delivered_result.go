@@ -451,9 +451,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		}
 		reviewed = record
 		if r.VisualReview != nil && strings.TrimSpace(deref(r.VisualReview.Departure)) != "" {
-			by := actor(q, q.person.Email)
-			if q.hubFleet != nil {
-				by = "an outside agent of " + by
+			by, err := actingAs(q)
+			if err != nil {
+				return empty, err
 			}
 			offer.Departure = strings.TrimSpace(*r.VisualReview.Departure) + " (reported by " + by + "; " + strings.Join(reviewed, "; ") + ")"
 			offer.DepartureOf = review.change

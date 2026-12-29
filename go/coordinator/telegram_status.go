@@ -321,6 +321,9 @@ func telegramApprovalCopy(q *Request, project string, scope approvalScope, lang 
 	if scope.Stop != "" {
 		details = append(details, say(lang, "approvalStop", scope.Stop))
 	}
+	if scope.AskedBy != "" {
+		details = append(details, say(lang, "approvalAsked", scope.AskedBy))
+	}
 	details = append(details, say(lang, "approvalWaiting", strings.Join(approverNames(approvers(q, project, scope.Action)), ", ")))
 	return say(lang, "approvalNeeded", scope.What), strings.Join(details, "\n")
 }
@@ -774,8 +777,12 @@ func telegramOverlapTap(q *Request, row *db.TelegramUpdate, cb *tgCallback, join
 		}
 		line = say(tp.Language, "joined", "")
 	}
+	by, err := signedAs(q, p.Email, 0)
+	if err != nil {
+		return err
+	}
 	if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "overlapped:" + o.ID, ChatID: o.ChatID, Kind: "edit", EditMessageID: o.TelegramMessageID,
-		Text: o.Text + "\n" + line + " (" + personName(p) + ")"}); err != nil {
+		Text: o.Text + "\n" + line + " (" + by.Text + ")"}); err != nil {
 		return err
 	}
 	return telegramDone(q, row.ID, "tap", w.ID)
@@ -1000,7 +1007,7 @@ func init() {
 			"replyToAnswer":  "Reply to this message to answer.",
 			"withdrawn":      "withdrawn",
 			"approvalNeeded": "Approval needed: %s", "approvalWhere": "Where: %s", "approvalVersion": "Version: %s",
-			"approvalRollback": "Rollback: %s", "approvalWaiting": "Waiting for: %s", "btnApprove": "Approve", "btnNotnow": "Not now",
+			"approvalRollback": "Rollback: %s", "approvalAsked": "Asked by: %s", "approvalWaiting": "Waiting for: %s", "btnApprove": "Approve", "btnNotnow": "Not now",
 			"finished":   "Finished (%s)",
 			"overlap":    "Another Fleet conversation works on the same task: %s",
 			"join":       "Join it",
@@ -1033,7 +1040,7 @@ func init() {
 			"replyToAnswer":  "Ответьте на это сообщение, чтобы ответить.",
 			"withdrawn":      "отозван",
 			"approvalNeeded": "Нужно согласие: %s", "approvalWhere": "Где: %s", "approvalVersion": "Версия: %s",
-			"approvalRollback": "Откат: %s", "approvalWaiting": "Ждёт: %s", "btnApprove": "Одобрить", "btnNotnow": "Не сейчас",
+			"approvalRollback": "Откат: %s", "approvalAsked": "Просит: %s", "approvalWaiting": "Ждёт: %s", "btnApprove": "Одобрить", "btnNotnow": "Не сейчас",
 			"finished":   "Завершено (%s)",
 			"overlap":    "Над той же задачей работает другой разговор Fleet: %s",
 			"join":       "Присоединиться",

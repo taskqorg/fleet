@@ -200,7 +200,7 @@ func agentPreferenceRequest(q *Request, r *contract.BalanceAgentPreferenceSetReq
 	}
 	scope = approvalScope{
 		RequestID: key, Action: agentPreferenceApproval, Risk: "radical",
-		What:    fmt.Sprintf("Set the %s agent type to %s %s, requested by an agent acting for %s", r.Harness, r.Value, until, q.person.Email),
+		What:    fmt.Sprintf("Set the %s agent type to %s %s", r.Harness, r.Value, until),
 		Where:   "Fleet installation",
 		Version: r.ExpectedRevision,
 		Harness: r.Harness,
