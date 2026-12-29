@@ -139,3 +139,45 @@ SELECT count(*) FILTER (WHERE created_at >= sqlc.arg(win_mid)::pg_catalog.timest
   (SELECT count(*) FROM reviews)::bigint AS reviewed,
   (SELECT coalesce(sum(rounds), 0) FROM reviews)::bigint AS rounds
 FROM tasks;
+
+-- name: WorkReportReliability :one
+-- lost: the agent runs of tasks that Fleet lost in [win_from, win_to); resumed: those with a later run of the same task, and
+-- the time until it started. stopped_minutes: the minutes in which at least one run waited because no host admitted it, from
+-- a decision without a winner to the next decision, the start or the end of the run; overlapping waits count once (each adds
+-- what lies after the waits that began before it). stopped_reason: the latest text of the cause with the most waiting time.
+-- A wait whose last decision is over 2 days older than the window is not found. Materialized steps go by key (S2a).
+WITH lost AS MATERIALIZED (
+  SELECT e.id, e.task_id, e.ended_at FROM execution e
+  WHERE e.kind = 'agent_run' AND e.problem = 'unknown:abandoned' AND e.task_id IS NOT NULL AND e.tombstoned_at IS NULL
+    AND e.ended_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND e.ended_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+), resumed AS MATERIALIZED (
+  SELECT extract(epoch FROM n.started_at - l.ended_at) * 1000 AS ms,
+    EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id = n.session_id AND m.execution_id = n.id AND m.source IS NULL AND m.sent_by LIKE '%@%') AS by_person
+  FROM lost l CROSS JOIN LATERAL (SELECT x.id, x.session_id, x.started_at FROM execution x
+    WHERE x.task_id = l.task_id AND x.kind = 'agent_run' AND x.started_at > l.ended_at ORDER BY x.started_at LIMIT 1) n
+), decisions AS MATERIALIZED (
+  SELECT r.id, r.execution_id, r.at, r.winner IS NULL AS refused, lead(r.at) OVER (PARTITION BY r.execution_id ORDER BY r.id) AS next_at
+  FROM route_decision r
+  WHERE r.at >= sqlc.arg(win_from)::pg_catalog.timestamptz - interval '2 days' AND r.at < sqlc.arg(win_to)::pg_catalog.timestamptz
+    AND (sqlc.narg(project_id)::text IS NULL OR r.project_id = sqlc.narg(project_id)::text)
+), ended AS MATERIALIZED (
+  SELECT d.id, d.at, coalesce(d.next_at, e.started_at, e.ended_at, CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.updated_at END, now()) AS until
+  FROM decisions d JOIN execution e ON e.id = d.execution_id
+  WHERE d.refused AND (d.next_at IS NULL OR d.next_at > sqlc.arg(win_from)::pg_catalog.timestamptz)
+), waits AS MATERIALIZED (
+  SELECT id, greatest(at, sqlc.arg(win_from)::pg_catalog.timestamptz) AS since, least(until, sqlc.arg(win_to)::pg_catalog.timestamptz) AS until
+  FROM ended WHERE until > greatest(at, sqlc.arg(win_from)::pg_catalog.timestamptz)
+), reasons AS (
+  SELECT c.cause, (array_agg(c.skipped ORDER BY w.id DESC))[1] AS skipped, sum(w.until - w.since) AS total
+  FROM waits w JOIN route_decision r ON r.id = w.id
+  CROSS JOIN LATERAL (SELECT DISTINCT ON (x->>'cause') x->>'cause' AS cause, x->>'skipped' AS skipped
+    FROM jsonb_array_elements(r.candidates) x WHERE x->>'cause' IS NOT NULL) c
+  GROUP BY c.cause
+)
+SELECT (SELECT count(*) FROM lost)::bigint AS lost, count(*)::bigint AS resumed, count(*) FILTER (WHERE by_person)::bigint AS resumed_by_person,
+  coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY ms), 0)::float8 AS p50_ms, coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY ms), 0)::float8 AS p95_ms,
+  (SELECT coalesce(sum(greatest(extract(epoch FROM w.until - greatest(w.since, w.before)), 0)), 0) / 60
+   FROM (SELECT since, until, max(until) OVER (ORDER BY since, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before FROM waits) w)::float8 AS stopped_minutes,
+  coalesce((SELECT skipped FROM reasons ORDER BY total DESC, cause LIMIT 1), '')::text AS stopped_reason
+FROM resumed;

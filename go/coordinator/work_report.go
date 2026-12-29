@@ -46,6 +46,7 @@ var workReportNotes = []string{
 	"A task's time box is not recorded: there is no over-time figure.",
 	"Review sessions are found by profile id (a part of it starts with thresholds.reviewProfile); unit.reviewRounds counts recorded review verdicts instead.",
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
+	"unit.unownedP50Ms and unownedP95Ms run from the loss of a run to the next start in its task, also while another run of the task works.",
 	"Work in local Codex or Claude sessions that Fleet did not run is not recorded.",
 	"The report covers every project the caller can read.",
 }
@@ -108,6 +109,7 @@ type workReportIn struct {
 	queue                        []db.WorkReportQueueWaitRow
 	questions                    []db.WorkReportQuestionsRow
 	flow                         db.WorkReportTaskFlowRow
+	reliability                  db.WorkReportReliabilityRow
 	completed, previousCompleted int64
 	delivered                    map[string]spendTaskOutcome
 	delivery                     bool                     // the caller may read the delivery history
@@ -195,6 +197,10 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.flow, err = d.WorkReportTaskFlow(ctx, db.WorkReportTaskFlowParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
+	if in.reliability, err = d.WorkReportReliability(ctx, db.WorkReportReliabilityParams{WinFrom: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
+		return out, err
+	}
+	in.reliability.StoppedReason = viewerWait(q, in.reliability.StoppedReason, db.WorkStallsViewRow{Reason: "placement"}, db.ExecutionUnhandedStartsRow{})
 	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}, nil, true)
 	if err != nil {
 		return out, err
@@ -719,7 +725,15 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	// Unit economics and delivery.
 	unit := contract.WorkReportUnit{CompletedTasks: in.completed, PreviousCompletedTasks: in.previousCompleted, ByTaskState: byState.rows(),
 		PrCost: []contract.WorkReportPrCost{}, OpenedTasks: in.flow.Opened, ClosedTasks: in.flow.Closed, OpenTasks: in.flow.OpenAtEnd,
-		PreviousOpenedTasks: in.flow.PreviousOpened, PreviousClosedTasks: in.flow.PreviousClosed, ReviewedTasks: in.flow.Reviewed, ReviewRounds: in.flow.Rounds}
+		PreviousOpenedTasks: in.flow.PreviousOpened, PreviousClosedTasks: in.flow.PreviousClosed, ReviewedTasks: in.flow.Reviewed, ReviewRounds: in.flow.Rounds,
+		LostRuns: in.reliability.Lost, ResumedRuns: in.reliability.Resumed, ResumedByPerson: in.reliability.ResumedByPerson,
+		StoppedMinutes: int64(math.Round(in.reliability.StoppedMinutes))}
+	if in.reliability.Resumed > 0 {
+		unit.UnownedP50Ms, unit.UnownedP95Ms = ptr(int64(in.reliability.P50Ms)), ptr(int64(in.reliability.P95Ms))
+	}
+	if in.reliability.StoppedReason != "" {
+		unit.StoppedReason = &in.reliability.StoppedReason
+	}
 	if in.flow.Reviewed > 0 {
 		unit.ReviewRoundsPerTask = ptr(math.Round(float64(in.flow.Rounds)/float64(in.flow.Reviewed)*10) / 10)
 	}
