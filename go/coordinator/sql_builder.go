@@ -1529,10 +1529,26 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 		p = append(p, before)
 		c = append(c, "seq < $"+strconv.Itoa(len(p)))
 	}
+	return sqlHistoryRows(c, p, limit, "seq DESC")
+}
+
+func sqlHistorySearchPage(r *contract.HistoryViewRequest, before int64, limit int, access historyAccess, releases bool) (string, []any) {
+	c, p := sqlHistoryFilters(r, access.owner, access.roster, releases, access.groups, access.actors)
+	if before > 0 {
+		p = append(p, before)
+		// An arbitrary cursor must not disclose the time of an entry the reader
+		// cannot see, including an activity whose underlying message is hidden.
+		anchor := "SELECT at, seq FROM activity" + where(c) + " AND seq = $" + strconv.Itoa(len(p))
+		c = append(c, "(at, seq) < ("+anchor+")")
+	}
+	return sqlHistoryRows(c, p, limit, "at DESC, seq DESC")
+}
+
+func sqlHistoryRows(c []string, p []any, limit int, order string) (string, []any) {
 	p = append(p, limit)
 	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END, verb, outcome, section, subject, title, actor, project_id, task_id,
 	 session_id, host_id, bot_id, experiment_id, group_key, detail,
-	 CASE WHEN subject LIKE 'message:%' THEN (SELECT left(m.text, 1000) ` + historyMessage + `) END FROM activity` + where(c) + " ORDER BY seq DESC LIMIT $" + strconv.Itoa(len(p)), p
+	 CASE WHEN subject LIKE 'message:%' THEN (SELECT left(m.text, 1000) ` + historyMessage + `) END FROM activity` + where(c) + " ORDER BY " + order + " LIMIT $" + strconv.Itoa(len(p)), p
 }
 
 // sqlHistoryFilters describes the accessible matching rows before page or aggregate processing.
@@ -1625,8 +1641,12 @@ func sqlHistoryFilters(r *contract.HistoryViewRequest, owner, roster, releases b
 	return c, p
 }
 
-func sqlHistorySummary(r *contract.HistoryViewRequest, owner, roster bool, groups, actors []string) (string, []any) {
+func sqlHistorySummary(r *contract.HistoryViewRequest, owner, roster bool, groups, actors []string, matched []int64) (string, []any) {
 	c, p := sqlHistoryFilters(r, owner, roster, false, groups, actors)
+	if matched != nil {
+		p = append(p, matched)
+		c = append(c, "seq = ANY($"+strconv.Itoa(len(p))+"::bigint[])")
+	}
 	bucket := "-1::integer"
 	group := ""
 	if r.Since != nil && r.Until != nil {
