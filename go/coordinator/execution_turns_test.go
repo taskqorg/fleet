@@ -4395,6 +4395,19 @@ func TestSQLRules(t *testing.T) {
 				_, err := taskTransition(q, task, trigger, "Invented")
 				return err
 			})
+			// The ended task's own run is refused when it asks for a merge. A request without a run and a completed task are not.
+			refused := func(action, source string, want error) {
+				t.Helper()
+				write(func(q *Request) error {
+					if err := checkTaskMerge(q, action, project, repo, number, "", source); !errors.Is(err, want) {
+						t.Errorf("%s by task %q after %s: %v, want %v", action, source, trigger, err, want)
+					}
+					return nil
+				})
+			}
+			refused("request_merge", task, errEndedTaskMerge)
+			refused("request_merge", "", nil)
+			refused("mark_ready", task, nil)
 			wake("ended", 1, true)
 			wake("the command is on its way", 1, true)
 			ends("failed")
@@ -4405,6 +4418,8 @@ func TestSQLRules(t *testing.T) {
 			wake("a person's merge request", 2, false)
 			merge(run)
 			wake("a run's late merge request", 3, true)
+			lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+			refused("request_merge", task, nil)
 		}
 	})
 
