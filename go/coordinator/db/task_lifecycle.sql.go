@@ -3712,6 +3712,7 @@ const taskWakeDirty = `-- name: TaskWakeDirty :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id)
 SELECT 'task:'||t.id,'task',t.id,t.id,t.project_id FROM task t
 WHERE t.id=$1 AND (t.state IN ('queued','in_progress','waiting','paused')
+ OR (t.state IN ('failed','cancelled') AND EXISTS (SELECT 1 FROM audit_log a WHERE a.target='task:'||t.id AND a.field='merge_stop_requested'))
  OR (t.state='failed' AND EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
   AND dr.project_id=t.project_id AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
   AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true')))

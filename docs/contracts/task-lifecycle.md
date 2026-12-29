@@ -579,6 +579,8 @@ A question wait retains the blocking question, its assigned handler and the cond
 - The next task wake switches off auto-merge and leaves the merge queue for its open changes, once per stop and once per merge request that still reached the forge. A failed attempt is repeated; a change that the forge already shows closed or merged ends it. This is not a merge veto. A merge a person enables on the forge after the stop stays theirs.
 - Fleet still observes the change and records its merge.
 
+A cancelled or failed task gets the same switch-off, with the same repeats. Its wake stays open until a command succeeds or the forge shows the change closed or merged. A later merge request from a run is switched off too. One that a person makes through Fleet without naming a run stays theirs.
+
 Resume or release ends a pause or a hold. `task_release` by a person gives a task that is finishing outside Fleet back to Fleet: Fleet then decides its next action from the current evidence, sends the queued messages and may request the merge again. A run cannot give the task back. For the change that a person finished, Fleet has the merge and the installation but no publication or review receipt at its final head, so two rules apply after the return:
 
 A cancel that was still waiting for an offline publishing host can switch off a merge requested after that; delivery recovery then asks for the merge again.

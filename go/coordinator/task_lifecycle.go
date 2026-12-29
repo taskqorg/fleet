@@ -476,7 +476,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		if err != nil && !errors.Is(err, errNotFound) {
 			return err
 		}
-		if err == nil && t.State == db.TaskStatePaused {
+		if err == nil && (t.State == db.TaskStatePaused || taskEnded(t)) {
 			return kitSchedule(q, taskWakeQueue, w.ID, now.Add(time.Minute))
 		}
 		if err == nil && scheduledAhead(t, now) {
@@ -878,6 +878,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if taskEnded(t) {
+		if due, err := stopTaskMerges(q, t, now); err != nil || !due.IsZero() {
+			return "switching off the merge of a closed task", due, err
+		}
 	}
 	if t.State == db.TaskStateFailed {
 		cache := &recoveryReadinessCache{}
