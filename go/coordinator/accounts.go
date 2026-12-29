@@ -1435,6 +1435,11 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 		MonthlyFeeUsd json.RawMessage `json:"monthlyFeeUsd"`
 	}
 	_ = json.Unmarshal(q.body, &sent)
+	for field := range recOf(q.body) {
+		if byAgent(q) && !slices.Contains(agentAccountFields, field) {
+			return nil, closed("change " + field + " of a subscription; it may write plan and monthlyFeeUsd")
+		}
+	}
 	a, err := accountGetForUpdate(q, r.AccountId)
 	if err != nil {
 		return nil, err

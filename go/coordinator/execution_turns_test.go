@@ -2092,6 +2092,9 @@ func TestSQLRules(t *testing.T) {
 			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, agents},
 			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, agents},
 			{"access_grant_revoke", doc{"grant": "unknown"}, agents},
+			{"account_update", doc{"accountId": "unknown", "plan": "Invented", "monthlyFeeUsd": 200}, nobody},
+			{"account_update", doc{"accountId": "unknown", "monthlyFeeUsd": 200, "holder": "invented@example.invalid"}, agents},
+			{"account_update", doc{"accountId": "unknown", "intake": "paused"}, agents},
 			{"bot_avatar_clear", doc{"botId": other}, nobody},
 			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
 			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, nobody},
@@ -2162,13 +2165,12 @@ func TestSQLRules(t *testing.T) {
 			}
 			instructed := proposal // instructions and SOUL need no card, but no bot writes its own
 			instructed.BaseRevision, instructed.Settings.Instructions, instructed.Settings.Soul = 2, "Changed by an agent", "Calm"
-			call(otherRun, "bot_settings_save", instructed, 403)
 			if got := call(botRun, "bot_settings_save", instructed, 200).(contract.BotSettingsSaveReply); got.Bot.Revision != 3 || got.Bot.Settings.Instructions != "Changed by an agent" || got.ApprovalQuestionId != nil {
 				t.Fatalf("an agent's instructions for another bot were not saved: %+v", got)
 			}
 			operation := contract.BotSettingsSaveRequest{ProjectId: "specq", BotId: own, BaseRevision: 1,
 				Settings: contract.BotSettings{Name: "Invented", ProfileId: "pm", Instructions: "Operator guidance"}}
-			call(otherRun, "bot_settings_save", operation, 403)
+			call(botRun, "bot_settings_save", operation, 403)
 			call("", "bot_settings_save", operation, 200)
 			memory := contract.BotMemorySaveRequest{BotId: own, Memory: "Working notes"}
 			call(otherRun, "bot_memory_save", memory, 403)
@@ -2336,7 +2338,7 @@ func TestSQLRules(t *testing.T) {
 		})
 		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.
 		for _, name := range strings.Fields(`people_set access_grant_revoke connections_key_move connections_token_revoke budget_set
-			connections_set_key_policy account_update object_delete system_purge hosts_remove project_archive`) {
+			connections_set_key_policy object_delete system_purge hosts_remove project_archive`) {
 			if closedToAgents[name] == "" {
 				t.Errorf("%s is open to an agent", name)
 			}

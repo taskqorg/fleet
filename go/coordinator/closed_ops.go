@@ -25,7 +25,8 @@ import (
 // of people; removing for good; messages to live users; widening its own rights; accepting and checking its own work; stopping the
 // work of others. An agent may do the rest if the person it works for may." He named no operation: each name is an agent's reading
 // of that sentence. A line that the sentence does not cover says "no words of the owner found". On 2026-12-29 he opened the general
-// balance, bots' instructions, connecting and disconnecting a YouTrack project, and the pause and limits of connections.
+// balance, bots' instructions, connecting and disconnecting a YouTrack project, the pause and limits of connections, and a
+// subscription's fee and plan name.
 var closedToAgents = func() map[string]string {
 	out := map[string]string{}
 	for _, line := range []struct{ what, names string }{
@@ -37,8 +38,6 @@ var closedToAgents = func() map[string]string {
 		{"reach a key value", `connections_set_key_policy`},
 		// "money". access_onboard also sets a connection's budget and opens a new connection to every project.
 		{"change money or a budget", `access_onboard budget_delete budget_set`},
-		// No words of the owner found: it spends nothing; it can change the holder.
-		{"change money or a budget", `account_update`},
 		// "the access of people". A method that lab_promote publishes carries its host, account and profile to people who may not
 		// set them. youtrack_project_connect has its own check: agentMayConnectYoutrack.
 		{"change the access of people", `access_grant_people access_grant_revoke agent_connection_disconnect
@@ -73,8 +72,12 @@ func closed(what string) error { return fail(403, "Closed to every agent: it can
 // byAgent: a run, or an outside agent on a person's hub connection, whose browser operations carry no q.agent.
 func byAgent(q *Request) bool { return q.agent != "" || q.hubFleet != nil }
 
+// agentAccountFields: what an agent writes with account_update (owner decision 2026-12-29): the plan's name and the monthly fee that
+// the owner named. The holder, the pause, the thresholds and every other field stay with a person.
+var agentAccountFields = []string{"accountId", "plan", "monthlyFeeUsd"}
+
 // installationWide: open to agents, but they change the whole installation, so a bot bound to one project does not call them.
-var installationWide = []string{"balance_set", "balance_undo", "connections_set_intake", "connections_set_limits"}
+var installationWide = []string{"account_update", "balance_set", "balance_undo", "connections_set_intake", "connections_set_limits"}
 
 // agentMayCall is asked at the one gate of every operation (authorizeOp).
 func agentMayCall(q *Request, name string) error {
