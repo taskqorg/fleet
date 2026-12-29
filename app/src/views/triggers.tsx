@@ -7,6 +7,7 @@ import { useAlive, writeOnce } from '../api.ts';
 
 function cadence(row: TriggerOverviewRow): string {
   if (row.when === 'manual') return 'On demand';
+  if (row.when === 'at') return 'Once';
   if (row.when === 'daily') return row.dailyTime ? `Daily at ${row.dailyTime}` : 'Unknown';
   return row.everyMs ? `Every ${duration(row.everyMs / 1000).text}` : 'Unknown';
 }

@@ -51,6 +51,10 @@ func triggerOverdueSlot(t db.Trigger, at time.Time) time.Time {
 			return *t.NextAt
 		}
 		return t.EffectiveSince
+	case "at":
+		if _, done := onceSlot(t); !done && !t.NextAt.After(at) {
+			return *t.NextAt
+		}
 	case "daily":
 		local, clock, ok := dailyClock(t, at)
 		if !ok {
@@ -109,6 +113,9 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 	valid := ms(t.EveryMs) > 0
 	if t.WhenKind == "daily" {
 		_, _, valid = dailyClock(t, now)
+	}
+	if t.WhenKind == "at" {
+		valid = t.NextAt != nil
 	}
 	if !valid {
 		return "unknown", "Fleet could not read this trigger’s schedule.", nil

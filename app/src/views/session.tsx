@@ -760,7 +760,7 @@ const commandText = (text: string) => /^\s*\/trigger(\s|$)/.test(text);
 
 /** A trigger's schedule as the timer row shows it: Every 5m, Daily 09:00 UTC. */
 const scheduleOf = (t: { when: string; everyMs?: number; dailyTime?: string; dailyZone?: string }) =>
-  t.when === 'every' ? `Every ${every(t.everyMs ?? 0)}` : t.when === 'daily' ? `Daily ${t.dailyTime ?? ''} ${t.dailyZone ?? ''}`.trim() : 'Manual';
+  t.when === 'every' ? `Every ${every(t.everyMs ?? 0)}` : t.when === 'daily' ? `Daily ${t.dailyTime ?? ''} ${t.dailyZone ?? ''}`.trim() : t.when === 'at' ? 'Once' : 'Manual';
 
 /**
  * The composer's facts (controls/composer.md): the agent profile with its model and effort (a click opens Switch profile
