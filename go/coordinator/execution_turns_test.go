@@ -6908,16 +6908,17 @@ func TestSQLRules(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": *made.taskID, "title": "Invented outside task, edited"})); err != nil {
+			task := made.result.(taskCreateReply).Id
+			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": task, "title": "Invented outside task, edited"})); err != nil {
 				t.Fatal(err)
 			}
 			var creator, by, behalf, shown string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.created_by, a.actor, a.on_behalf_of, h.actor FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='edited'
-				JOIN activity h ON h.subject='task:'||t.id AND h.verb='created' WHERE t.id=$1`, *made.taskID).Scan(&creator, &by, &behalf, &shown); err != nil ||
+				JOIN activity h ON h.subject='task:'||t.id AND h.verb='created' WHERE t.id=$1`, task).Scan(&creator, &by, &behalf, &shown); err != nil ||
 				creator != testOwnerEmail || behalf != testOwnerEmail || by != "agent-connection:"+conn+"/ms_9z8yinvented" || shown != by {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": *made.taskID, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"fixture session 9z8y, for `) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"fixture session 9z8y, for `) {
 				t.Errorf("the creator of an outside task in History: %s", jsonBytes(reply))
 			}
 		}()
