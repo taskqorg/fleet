@@ -293,11 +293,11 @@ func divideCents(m *contract.SpendMoney, n int64) *contract.SpendMoney {
 }
 
 // workCost: the USD of a set of runs, paid and subscription list value apart. A run without one ready USD figure is unpriced, never zero; one whose
-// cost row waits to be priced again (or holds several figures) is counted apart, in repricing.
+// cost row waits to be priced again (or holds several figures) is counted apart, in repricing. atLeast: of unpriced, those with a figure that is a lower bound.
 type workCost struct {
-	metered, subscription float64
-	bases                 map[string]bool
-	unpriced, repricing   int64
+	metered, subscription        float64
+	bases                        map[string]bool
+	unpriced, atLeast, repricing int64
 }
 
 func (c *workCost) add(r db.WorkReportRunsRow) {
@@ -315,6 +315,7 @@ func (c *workCost) add(r db.WorkReportRunsRow) {
 	c.bases[r.CostBasis] = true
 	if r.CostPartial {
 		c.unpriced++ // its known part still counts
+		c.atLeast++
 	}
 	if r.CostBasis == string(contract.ResourceBasisSubscription) {
 		c.subscription += r.CostValue
@@ -324,7 +325,8 @@ func (c *workCost) add(r db.WorkReportRunsRow) {
 }
 
 func (c *workCost) merge(o workCost) {
-	c.metered, c.subscription, c.unpriced, c.repricing = c.metered+o.metered, c.subscription+o.subscription, c.unpriced+o.unpriced, c.repricing+o.repricing
+	c.metered, c.subscription = c.metered+o.metered, c.subscription+o.subscription
+	c.unpriced, c.atLeast, c.repricing = c.unpriced+o.unpriced, c.atLeast+o.atLeast, c.repricing+o.repricing
 	for b := range o.bases {
 		if c.bases == nil {
 			c.bases = map[string]bool{}
@@ -822,8 +824,8 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d runs have a cost row waiting to be priced again or holding several figures: their cost is in no usd here (repricing has their tokens), so the totals are low by it; spend_summary prices them.", repricing.Runs))
 	}
 	cc := child.figure()
-	out.Notes = append(out.Notes, fmt.Sprintf("Runs, tokens, hours and shares count agent runs only. The cost of totals, byProject, unit, topSessions and duplicateWork also has the paid tool calls: %d in the window, billed %.2f USD (%d unpriced); prCost and the other groups do not. Fleet's own calls are left out: %d, billed %.2f USD (%d unpriced).",
-		callN, cents(calls.metered), calls.unpriced, ownN, cents(own.metered), own.unpriced))
+	out.Notes = append(out.Notes, fmt.Sprintf("Runs, tokens, hours and shares count agent runs only. The cost of totals, byProject, unit, topSessions and duplicateWork also has the paid tool calls: %d in the window, billed %.2f USD (%d of them a lower bound, %d without a USD figure); prCost and the other groups do not. Fleet's own calls are left out: %d, billed %.2f USD (%d a lower bound, %d without a USD figure). A lower bound counts the known part: a part of the usage has no price, or its exact rate is not recorded.",
+		callN, cents(calls.metered), calls.atLeast, calls.unpriced-calls.atLeast, ownN, cents(own.metered), own.atLeast, own.unpriced-own.atLeast))
 	out.Notes = append(out.Notes, fmt.Sprintf("Measured child agents are their own executions and are left out: %d in the window, billed %.2f USD, subscription list-price value %.2f USD (basis %s, %d unpriced, %d repricing); spend_summary has them.",
 		childN, cc.BilledUsd, cc.SubscriptionUsd, cc.Basis, cc.Unpriced, cc.Repricing))
 	out.Unit = unit

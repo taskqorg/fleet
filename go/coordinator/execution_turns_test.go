@@ -9300,6 +9300,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO execution_spend(execution_id,project_id,started_at,kind,state,purpose,system_actor,connection,has_conn_cost,cost_currency,cost_basis,cost_value)
 			SELECT id,project_id,started_at,kind,state,'task',system_actor,'paid',true,'USD','estimated',0.5 FROM execution WHERE kind='tool_run' AND task_id=$1
 			ON CONFLICT (execution_id) DO UPDATE SET stale=false,payload=NULL,cost_unpriced=0,connection='paid',has_conn_cost=true,cost_currency='USD',cost_basis='estimated',cost_value=0.5`, visited)
+		lifecycleSQL(t, e, `UPDATE execution_spend SET cost_unpriced=1 WHERE execution_id=$1||'paid'`, visited)
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			hour := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 			rows, err := q.db().LiveWasteSpend(q.ctx(), db.LiveWasteSpendParams{WinFrom: hour, WinTo: hour.Add(time.Hour), TaskIds: []string{visited}})
@@ -9330,8 +9331,8 @@ func TestSQLRules(t *testing.T) {
 			}
 			paid, err := q.db().WorkReportPaidCalls(q.ctx(), db.WorkReportPaidCallsParams{WinFrom: hour, WinTo: hour.Add(12 * time.Hour), ProjectID: ptr(project)})
 			report := workReportOf(workReportIn{mid: hour, to: hour.Add(12 * time.Hour), paid: paid})
-			if got := report.Totals; got.Runs != 0 || got.Cost.BilledUsd != 0.5 || len(report.ByProject) != 1 || report.ByProject[0].Cost.BilledUsd != 0.5 {
-				t.Errorf("the paid calls of the report: %+v by project %+v, want 0.5 USD paid and no run", got, report.ByProject)
+			if got := report.Totals; got.Runs != 0 || got.Cost.BilledUsd != 0.5 || len(report.ByProject) != 1 || report.ByProject[0].Cost.BilledUsd != 0.5 || got.Cost.Unpriced != 1 || !strings.Contains(strings.Join(report.Notes, " "), "billed 0.50 USD (1 of them a lower bound, 0 without a USD figure)") {
+				t.Errorf("the paid calls of the report: %+v by project %+v, want 0.5 USD paid as a lower bound and no run: %v", got, report.ByProject, report.Notes)
 			}
 			return err
 		}); err != nil {
