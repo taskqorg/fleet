@@ -197,26 +197,31 @@ func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]History
 	return items, nil
 }
 
-const historySessionTitles = `-- name: HistorySessionTitles :many
-SELECT DISTINCT ON (target) target, (value #>> '{}')::text AS title FROM audit_log
-WHERE target = ANY($1::text[]) AND field = 'title' ORDER BY target, seq DESC
+const historySessionStated = `-- name: HistorySessionStated :many
+SELECT DISTINCT ON (target) target, (value #>> '{}')::text AS stated FROM audit_log
+WHERE target = ANY($1::text[]) AND field = $2::text ORDER BY target, seq DESC
 `
 
-type HistorySessionTitlesRow struct {
-	Target string
-	Title  string
+type HistorySessionStatedParams struct {
+	Targets []string
+	Field   string
 }
 
-func (q *Queries) HistorySessionTitles(ctx context.Context, targets []string) ([]HistorySessionTitlesRow, error) {
-	rows, err := q.db.Query(ctx, historySessionTitles, targets)
+type HistorySessionStatedRow struct {
+	Target string
+	Stated string
+}
+
+func (q *Queries) HistorySessionStated(ctx context.Context, arg HistorySessionStatedParams) ([]HistorySessionStatedRow, error) {
+	rows, err := q.db.Query(ctx, historySessionStated, arg.Targets, arg.Field)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []HistorySessionTitlesRow
+	var items []HistorySessionStatedRow
 	for rows.Next() {
-		var i HistorySessionTitlesRow
-		if err := rows.Scan(&i.Target, &i.Title); err != nil {
+		var i HistorySessionStatedRow
+		if err := rows.Scan(&i.Target, &i.Stated); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
