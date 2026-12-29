@@ -112,7 +112,7 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 	if err := resolveAppMergeTarget(ctx, &op, projectpublisher.Authorize); err != nil {
 		return nil, err
 	}
-	if err := checkAppPublishingVeto(q, &op); err != nil {
+	if err := checkAppPublishingVeto(q, project, &op); err != nil {
 		return nil, err
 	}
 	return &reviewRecoveryBinding{

@@ -346,9 +346,9 @@ func TestPlacement(t *testing.T) {
 		}
 	}
 	appHost := publishingHostView{id: publisher, caps: app, updating: "9.9.9", forgeLogins: &[]contract.ForgeLogin{{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}}
-	check("the App publishes while its host updates", publishingAppHostReady(nil, []publishingHostView{appHost}), true)
+	check("the App publishes while its host updates", publishingAppHostReady(nil, []publishingHostView{appHost}, "fleet"), true)
 	(*appHost.forgeLogins)[0].Ok = false
-	check("the App publishes with a failed login", publishingAppHostReady(nil, []publishingHostView{appHost}), false)
+	check("the App publishes with a failed login", publishingAppHostReady(nil, []publishingHostView{appHost}, "fleet"), false)
 
 	// Default host concurrency: 6 per configured executing host when maxConcurrent is unset, bounded by fresh CPUs
 	// when lower; explicit maxConcurrent takes precedence; stale/missing/future load leaves an uncapped host unknown.

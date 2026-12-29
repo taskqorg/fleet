@@ -398,7 +398,7 @@ func buildProjectPublishingCapabilities(q *Request, projectID, repoFilter string
 		var ciHosts []string
 		ciPolicy := publishingCIPolicy(s, r.ID, ref)
 		restricted := envHosts[r.ID]
-		appReady := projectpublisher.Serves(projectID, ref) && publishingAppHostReady(q, online)
+		appReady := projectpublisher.Serves(projectID, ref) && publishingAppHostReady(q, online, projectID)
 		for _, h := range online {
 			if len(restricted) > 0 && !restricted[h.id] {
 				continue
@@ -1940,7 +1940,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	var decision string
 	decisionBranch := branch
 	if app && !p.taskStop && (p.action == "cancel_merge_request" || p.action == "request_merge") && (payload.Number != nil || branch != "") {
-		target := projectpublisher.Operation{Base: defBranch, Number: valueOr(payload.Number), Branch: branch}
+		target := projectpublisher.Operation{Repo: projectpublisher.OperationRepo(chosenRef), Base: defBranch, Number: valueOr(payload.Number), Branch: branch}
 		switch {
 		case p.action == "cancel_merge_request":
 			fencedBranch, err := fenceAppRecovery(q, target, projectpublisher.Authorize)
@@ -2028,6 +2028,7 @@ func fenceFreshWriterPublishing(q *Request, project, task string) error {
 			if q.app.fenceTaskPublishing != nil {
 				return q.app.fenceTaskPublishing(q.ctx(), task)
 			}
+			// The publisher fences by task, so one call covers every repository of the project.
 			result, err := projectpublisher.Authorize(q.ctx(), projectpublisher.Operation{Action: projectpublisher.FenceTaskPushes, Base: "main", TaskID: task})
 			var reply struct{ Fenced bool }
 			if err != nil {
