@@ -39,6 +39,8 @@ func repositoryServesItsOwnProject(t *testing.T) {
 		{"fleet", ref("github", Host, strings.ToUpper(Repo)), true, true},
 		{"other", ref("github", Host, Repo), true, false},
 		{"", ref("github", Host, Repo), true, false},
+		{"fleet-canary", ref("github", Host, Owner+"/fleet-canary"), true, true},
+		{"fleet", ref("github", Host, Owner+"/fleet-canary"), true, false},
 		{"other", ref("github", Host, Owner+"/other"), false, false},
 		{"", ref("github", Host, Owner+"/other"), false, false},
 		{"fleet", ref("gitlab", "gitlab.example.test", Repo), false, false},
