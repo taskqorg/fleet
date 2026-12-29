@@ -7416,14 +7416,16 @@ func TestSQLRules(t *testing.T) {
 		grant := ask(doc{"youtrackProjects": []string{"bbb", "AAA"}}, owner, 200)
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed", session: outsideSessionPrefix + "listed/1"}
 		// A request of an outside session names that session on the grant and on its card, not the person it works for.
-		session := &hubFleetCall{auth: auth, sessionID: "ms_asks.signature", started: time.Now()}
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('asks-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('asks',$1,'Invented agent','asks-client','fixture','')`, testOwnerEmail)
+		session := &hubFleetCall{auth: &hubAuthContext{person: auth.person, connID: "asks"}, sessionID: "ms_asks.signature", started: time.Now()}
 		if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), session, "access_grant_ask", jsonBytes(doc{"projectId": project, "requestId": newID(), "kind": "youtrack", "level": "read",
 			"scope": doc{"youtrackProjects": []string{"CCC"}}, "people": owner, "reason": "Invented"})); err != nil {
 			t.Error(err)
 		} else {
 			card := jsonPathString(jsonBytes(out.result), "questionId")
 			for op, body := range map[string]doc{"access_grants": {"projectId": project}, "questions_list": {"questionId": card}, "entity_card": {"kind": "question", "id": card}} {
-				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"Session for unnamed"`) {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"Session for `+signatureWord(auth.person.Name, signatureLetters)+`"`) {
 					t.Errorf("the request of an outside session in %s: %s", op, jsonBytes(reply))
 				}
 			}
@@ -7874,7 +7876,7 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('signed-talk',$1,$2)", project, testOwnerEmail)
 			lifecycleSQL(t, e, `UPDATE execution SET session_id='signed-talk', data='{"traceActor":"execution:signed-1"}' WHERE id='signed-2'`)
 			lifecycleSQL(t, e, "INSERT INTO message(id,session_id,execution_id,project_id,text,sent_by,payload) VALUES ('signed-message','signed-talk','signed-2',$1,'Invented','"+testOwnerEmail+"','{}')", project)
-			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
 				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
 			}
 			// A bot renamed after the run started changes no signature of that run.
