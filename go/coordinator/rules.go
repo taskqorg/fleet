@@ -1188,6 +1188,28 @@ func passLongestRuns(ctx context.Context, history *passHistory) (map[string]floa
 	return longest, nil
 }
 
+// readPassLastEnds is when each pass's last run ended, from its spans; everyWake reads it once after a start.
+func readPassLastEnds(ctx context.Context) (map[string]time.Time, error) {
+	if spanStore == nil {
+		return nil, nil
+	}
+	var rows []struct {
+		Name string
+		Idle float64
+	}
+	if err := spanStore.Query(ctx, `SELECT name AS Name,
+	(toUnixTimestamp64Micro(now64()) - max(toUnixTimestamp64Micro(start) + toInt64(intDiv(duration_ns, 1000)))) / 1e6 AS Idle FROM span
+	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String}
+		AND start >= now64() - INTERVAL 2 DAY AND outcome != 'cancelled' GROUP BY name`, map[string]string{"h": obs.HostID}, &rows); err != nil {
+		return nil, fmt.Errorf("last pass runs: %w", err)
+	}
+	ends := make(map[string]time.Time, len(rows))
+	for _, r := range rows {
+		ends[r.Name] = time.Now().Add(-time.Duration(r.Idle * float64(time.Second)))
+	}
+	return ends, nil
+}
+
 // passRuns is the scheduler's own record of each pass: whether a run is in progress, and when that run started or the last
 // one ended (the pass was registered). everyWake writes it; the absence-pass rule reads it.
 var passRuns = struct {

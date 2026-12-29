@@ -205,7 +205,7 @@ func observePassItems(ctx context.Context, a *App, name string, failures []strin
 
 // everyWake is every that a wake also runs: a receive on wake runs fn at once, and wakes during a run coalesce into
 // one next run (wake is a channel with a buffer of one that producers send to without blocking). runNow runs fn at
-// start instead of after the first wait. fn's woken is true for a run that a wake or runNow started, false for one
+// start instead of after the first wait: only for a pass that recovers work or state after a start. fn's woken is true for a run that a wake or runNow started, false for one
 // the ticker started; a tick that finds a wake pending counts as woken. d <= 0 leaves only wakes and runNow; with no
 // wake as well the pass is off. nextDelay can adjust the next timer after a pass, keeping d as the normal period.
 func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan struct{}, runNow bool, fn func(ctx context.Context, woken bool) error, nextDelay ...func() time.Duration) {
@@ -229,14 +229,23 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 		}
 		// The first run is at most a minute after start: a deploy more often than d restarts the timer, so a pass that
 		// waited a full interval first would never run (absence-pass, 2026-11-12: reconcile and delivery starved by
-		// deploys); the minute lets hosts poll before the rules judge them silent.
+		// deploys); the minute lets hosts poll before the rules judge them silent. A long pass waits out the rest of
+		// its interval instead (passFirstWait below).
 		t = time.NewTimer(min(d, time.Minute))
 		tick = t.C
+		if name != "" {
+			passDue.Store(name, time.Now().Add(min(d, time.Minute)))
+		}
 	}
 	go func() {
 		defer bg.done()
 		if t != nil {
 			defer t.Stop()
+		}
+		if d >= passWaitsFrom && name != "" && !runNow {
+			first := passFirstWait(d, passLastEnd(ctx, name))
+			t.Reset(first)
+			passDue.Store(name, time.Now().Add(first))
 		}
 		woken := runNow
 		for {
@@ -275,9 +284,45 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 					delay = nextDelay[0]()
 				}
 				t.Reset(delay)
+				if name != "" {
+					passDue.Store(name, time.Now().Add(delay))
+				}
 			}
 		}
 	}()
+}
+
+// passWaitsFrom is the interval from which a pass does not run again because the coordinator started (owner decision
+// of 30 December 2026: on 29 December 107 starts ran each daily pass 107 times). Shorter passes lose nothing by a start.
+const passWaitsFrom = 10 * time.Minute
+
+// passDue is when each named pass's timer next fires, for the Schedule rows of Fleet's own jobs.
+var passDue sync.Map
+
+// passFirstWait is how long a long pass waits after a start: the rest of its interval since its last run ended, and a
+// minute when that is over, unknown or the run never happened, so a pass overdue at the start is not starved by
+// starts that come more often than its interval.
+func passFirstWait(d time.Duration, lastEnd time.Time) time.Duration {
+	if lastEnd.IsZero() {
+		return time.Minute
+	}
+	return min(d, max(time.Minute, d-time.Since(lastEnd)))
+}
+
+// passLastEnds reads once per process when each pass's last run ended, from the spans every run already leaves. A
+// run that a stop cancelled does not count. A failed read leaves all ends unknown.
+var passLastEnds struct {
+	sync.Once
+	m map[string]time.Time
+}
+
+func passLastEnd(ctx context.Context, name string) time.Time {
+	passLastEnds.Do(func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		passLastEnds.m, _ = readPassLastEnds(ctx)
+	})
+	return passLastEnds.m["pass."+name]
 }
 
 type coalescedMode uint8
