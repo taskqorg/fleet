@@ -305,7 +305,7 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		} else {
 			by = ""
 		}
-	} else if !privileged && by != "fleet" && by != actor(q, "") && !strings.HasSuffix(by, problemHolderFor+actor(q, "")) {
+	} else if !privileged && by != "fleet" && by != actor(q, "") && !problemHeldFor(q, p) {
 		by = ""
 	}
 	at := p.HeldAt.UTC().Format(time.RFC3339)
@@ -324,6 +324,15 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		reason += "."
 	}
 	return &contract.ProblemHold{By: by, Since: at, Reason: reason}
+}
+
+// problemHeldFor: the hold is the act of the caller's own outside agent, by its record. The shown name decides nothing.
+func problemHeldFor(q *Request, p db.Problem) bool {
+	if q.person == nil || q.agent != "" {
+		return false
+	}
+	person, err := q.db().ProblemHeldFor(q.ctx(), "problem:"+problemCode(p.Seq))
+	return err == nil && person == q.person.Email
 }
 
 // problemWaiting: why and since when a Problem of the waiting list has no bot, and the operations that work now for the
