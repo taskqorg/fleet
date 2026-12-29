@@ -2623,7 +2623,7 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 		return err
 	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
-		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: gap, Events: basis.events}),
+		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: gap}),
 	}); err != nil {
 		return err
 	}

@@ -28,8 +28,7 @@ var errResumeBeforeAcceptance = fail(409, "The task is paused. Resume first.")
 
 type storedTaskAcceptance struct {
 	contract.TaskAcceptanceEvidence
-	Gap    string         `json:"gap,omitempty"`    // A linked YouTrack card stays open when acceptance has a gap.
-	Events []watchedEvent `json:"events,omitempty"` // what had not happened yet (task_unseen_event.go)
+	Gap string `json:"gap,omitempty"` // A linked YouTrack card stays open when acceptance has a gap.
 }
 
 // UnmarshalJSON also reads the old form, in which checked is one string. Every reader of the stored acceptance uses it.
@@ -57,8 +56,7 @@ type acceptanceBasis struct {
 	resultID    string
 	gap         bool // the close records a verification gap
 	gapDetail   string
-	events      []watchedEvent
-	reviewed    []string // the design, conditions and findings of an agent's acceptance
+	reviewed    []string // the design, conditions and findings of an agent's acceptance, and what was not seen live
 }
 
 // record is what the task keeps of its acceptance: who acted, as the signature of now, and what was checked. The row's
@@ -107,9 +105,6 @@ func (b acceptanceBasis) record(q *Request, by string) (contract.TaskAcceptanceE
 func taskAcceptanceEvidenceFor(t db.Task) *contract.TaskAcceptanceEvidence {
 	var stored storedTaskAcceptance
 	if json.Unmarshal(t.AcceptanceEvidence, &stored) == nil && stored.Actor != "" {
-		for _, w := range stored.Events {
-			stored.Checked = append(stored.Checked, w.text())
-		}
 		return &stored.TaskAcceptanceEvidence
 	}
 	by := deref(t.AcceptedBy)
@@ -299,7 +294,7 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 			return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: "coordinator", Reference: offer.ResultID,
 				ReleaseCondition: "An independent agent compares the installed version with approved design " + chosen +
 					", and accepts with visualReview: what was checked and what was not (deliveredResult.summary names the unverified items). " +
-					"It reports a departure there, and a person decides it. An event that has not happened yet goes into notOccurred. Conditions of this project: " + review.conditions}
+					"It reports a departure there, and a person decides it. What has not happened yet goes into notOccurred as one sentence. Conditions of this project: " + review.conditions}
 		}
 	}
 	owner, actor := "coordinator", "An independent authorized reviewer"
@@ -444,9 +439,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		previous := taskAcceptanceEvidenceFor(t)
 		if previous != nil && deref(previous.ResultId) == r.ResultId &&
 			(r.ArtifactIds == nil || slices.Equal(r.ArtifactIds, t.AcceptedArtifactIds)) {
-			if err := watchAccepted(q, t, r); err != nil {
-				return empty, err
-			}
 			return taskDetail(q, t.ID)
 		}
 	}
@@ -506,13 +498,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		}
 		return taskDetail(q, t.ID)
 	}
-	events, waits, err := unseenEvents(q, t, r, "")
-	if err != nil || waits { // without a rule to watch it the task stays open
-		if err != nil {
-			return empty, err
-		}
-		return taskDetail(q, t.ID)
-	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
 	if err != nil {
 		return empty, err
@@ -551,8 +536,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if basis.reviewed = reviewed; r.VisualReview != nil && r.VisualReview.NotChecked != "" {
 		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Not checked by the accepting agent: "+r.VisualReview.NotChecked)
 	}
-	if basis.events = events; len(events) > 0 {
-		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Installed, not yet occurred: "+events[0].Event)
+	if unseen := strings.TrimSpace(deref(r.NotOccurred)); unseen != "" {
+		basis.reviewed = append(basis.reviewed, notSeenLive+unseen)
 	}
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err

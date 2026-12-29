@@ -60,7 +60,17 @@ type deliveredGap struct {
 	detail     string
 	kind       string
 	autoAccept bool
-	events     []watchedEvent
+	unseen     []string // what nobody saw live, for the acceptance record
+}
+
+const notSeenLive = "not seen live: "
+
+// sayUnseen: the check could not see an event that has not happened yet. A plain sentence is enough to close the task
+// (docs/contracts/task-lifecycle.md, Not seen live).
+func (p *deliveredGap) sayUnseen(sentence string) {
+	if p.gap == contract.LiveCheckGapMissingFixture || p.gap == contract.LiveCheckGapExpiredObservationWindow {
+		p.unseen = []string{notSeenLive + sentence}
+	}
 }
 
 const (
@@ -256,14 +266,11 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: plan.detail, events: plan.events,
+			gapDetail: plan.detail, reviewed: plan.unseen,
 		}); err != nil {
 			return err
 		}
 		return recordDeliveredGap(q, t, plan)
-	}
-	if len(plan.events) > 0 && !autoAccept {
-		return errUnwatchedEvent
 	}
 	if t.State == db.TaskStateFailed || autoAccept {
 		if plan.kind == gapRequiredOriginal {
@@ -283,17 +290,14 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			if err != nil {
 				return err
 			}
-			if len(plan.events) > 0 && (missing || rejected) {
-				return errUnwatchedEvent
-			}
 			if !missing && !rejected {
-				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap"}
+				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", reviewed: plan.unseen}
 				evidence, err := basis.record(q, deliveryActor)
 				if err != nil {
 					return err
 				}
 				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor),
-					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail, Events: plan.events}),
+					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail}),
 				}); err != nil {
 					return err
 				}

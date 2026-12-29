@@ -327,7 +327,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 	reasonCode := unavailable
 	blocked := blockedCheck{Run: gap.ID, Remover: "Problems duty"}
 	stop := func(detail string, due time.Time) (string, time.Time, error) {
-		blocked.Resumes = detail
+		blocked.Resumes = firstString(blocked.Resumes, detail)
 		return "live check needs repair", due, taskRecoveryProblem(q, t, gap.ID, gap.SessionID, reason+". "+detail, "delivery",
 			deliveryRecoveryTelemetry{ReasonCode: reasonCode, GapRefusalReason: unavailable, Blocked: &blocked})
 	}
@@ -485,6 +485,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 			if !mismatch {
 				due = now.Add(taskLifecycleAuditPeriod)
 			}
+			blocked.Resumes = "The check starts again when an eligible host can run it, or when a repair linked with deliveryRepair: true is accepted."
 			return stop(refusal.Msg, due)
 		}
 		return "", time.Time{}, err

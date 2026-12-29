@@ -5990,44 +5990,12 @@ func TestSQLRules(t *testing.T) {
 			if c.answer == "" {
 				continue
 			}
-			answer := doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}
-			// The check saw no event: the gap closes nothing before the event is named, waits for a date, then has a rule.
-			if c.answer == complete {
-				if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", answer, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply["message"]), "nextLookAt") {
-					t.Errorf("%s: an unseen event closed without a word about it: %d %v", c.name, code, reply["message"])
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}, e.ownerHeaders())
+			if c.answer == complete { // the check saw no event: the reason is enough, and the closed task shows it
+				var shown bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(acceptance_evidence->'checked' ? 'not seen live: Invented',false) FROM task WHERE id=$1", task).Scan(&shown); err != nil || !shown {
+					t.Errorf("%s: the closed task does not say what was not seen live: %v", c.name, err)
 				}
-				look := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
-				answer["notOccurred"] = []doc{{"event": "A disk runs full.", "nextLookAt": look}}
-				code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", answer, e.ownerHeaders())
-				back := func() (got string) {
-					t.Helper()
-					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
-						t.Fatal(c.name, err)
-					}
-					// Fleet writes the snooze: one of a bot would end at the next pass (ProblemsIdle).
-					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT concat_ws(' ',t.state,p.state,p.phase,coalesce(p.wake_reason,'quiet'),p.note LIKE '%A disk runs full.%',
-						(SELECT a.actor FROM audit_log a WHERE a.target='problem:P-'||p.seq AND a.field IN ('phase','snoozedUntil') ORDER BY a.seq DESC LIMIT 1))
-						FROM task t,problem p WHERE t.id=$1 AND p.id=$2`, task, problem).Scan(&got); err != nil {
-						t.Fatal(c.name, err)
-					}
-					return got
-				}
-				if got := back(); code != 200 || got != "waiting open snoozed quiet t fleet" {
-					t.Errorf("%s: a wait for a date: %d %v, %s", c.name, code, reply["message"], got)
-				}
-				lifecycleSQL(t, e, "UPDATE problem SET snoozed_until=now() WHERE id=$1", problem)
-				if got := back(); got != "waiting open new snooze-expired t fleet" {
-					t.Errorf("%s: the date passed and nobody gets the task: %s", c.name, got)
-				}
-				answer["notOccurred"] = []doc{{"event": "A disk runs full.", "rule": diskCapacityRule}}
-			}
-			code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", answer, e.ownerHeaders())
-			if c.answer == complete {
-				var watched string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(acceptance_evidence#>>'{events,0,rule}','') FROM task WHERE id=$1", task).Scan(&watched); err != nil || watched != diskCapacityRule {
-					t.Errorf("%s: the closed task watches %q, %v", c.name, watched, err)
-				}
-				lifecycleSQL(t, e, "UPDATE task SET acceptance_evidence=acceptance_evidence-'events' WHERE id=$1", task) // other tests raise this rule
 			}
 			var state, problemState string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem).Scan(&state, &problemState); err != nil {
@@ -7319,7 +7287,6 @@ func TestSQLRules(t *testing.T) {
 								}
 							}
 							var accepted contract.TaskDetail
-							events := []contract.TaskUnseenEvent{}
 							accept := func(departure string) (err error) {
 								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
 								if r.unsaid != "" {
@@ -7327,7 +7294,7 @@ func TestSQLRules(t *testing.T) {
 								} else if r.passed != "" && r.want != 200 {
 									review = nil // complete evidence needs none
 								}
-								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review, NotOccurred: events}, false)
+								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review, NotOccurred: ptr("A host runs low on disk.")}, false)
 								return err
 							}
 							before, err := taskLoad(q, task)
@@ -7339,50 +7306,6 @@ func TestSQLRules(t *testing.T) {
 								return fmt.Errorf("an agent may decide: %+v, %+v", view, next)
 							}
 							var denied *HTTPError
-							const full = "A host runs low on disk."
-							unseen := r.name == "outside agent" && r.want == 200
-							if unseen { // an event nobody could see: named, then waited for with a date, then watched by a rule
-								events = nil
-								if err := accept(""); !errors.As(err, &denied) || denied.Code != 409 || !strings.Contains(denied.Msg, "nextLookAt") {
-									return fmt.Errorf("an unchecked part closed without a word about events: %v", err)
-								}
-								events = []contract.TaskUnseenEvent{{Event: full, NextLookAt: ptr(time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339))}}
-								if err := accept(""); err != nil || accepted.AcceptedAt != nil {
-									return fmt.Errorf("an event without a rule closed the task: %v", err)
-								}
-								if waits, err := q.db().TaskLiveWaits(q.ctx(), []string{task}); err != nil || len(waits) != 1 || !strings.Contains(string(waits[0].Question), full) {
-									return fmt.Errorf("the open task does not say what it waits for: %v, %v", waits, err)
-								}
-								if p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task, "delivery")); err != nil || p.Phase != "snoozed" || p.SnoozedUntil == nil || !strings.Contains(p.Note, full) {
-									return fmt.Errorf("nothing brings the task back at the look: %+v, %v", p, err)
-								}
-								events = []contract.TaskUnseenEvent{{Event: full, Rule: ptr(diskCapacityRule)}}
-							}
-							if r.name == "failure lifted by a pass of another login" && r.want == 200 {
-								// Complete evidence: Fleet's own look renews the offer. It leaves the Problem that brings the task back, before and after the date.
-								events = []contract.TaskUnseenEvent{{Event: full, NextLookAt: ptr(time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339))}}
-								if err := accept(""); err != nil || accepted.AcceptedAt != nil {
-									return fmt.Errorf("a date closed the task: %v", err)
-								}
-								for _, phase := range []string{"snoozed", "new"} {
-									if err := unscopedNoVal(q, func() error {
-										if err := exec(q, "UPDATE problem SET phase=$2 WHERE cause=$1 AND state='open'", taskRecoveryCause(task, "delivery"), phase); err != nil {
-											return err
-										}
-										if step, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task}); err != nil || step != "delivered result settled" {
-											return fmt.Errorf("Fleet's look: %q, %v", step, err)
-										}
-										p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task, "delivery"))
-										if err == nil && p.Phase != phase {
-											err = fmt.Errorf("the look moved it to %s", p.Phase)
-										}
-										return err
-									}); err != nil {
-										return fmt.Errorf("the Problem that brings the task back, %s: %w", phase, err)
-									}
-								}
-								events = []contract.TaskUnseenEvent{}
-							}
 							code, err := 200, accept(r.departure)
 							if errors.As(err, &denied) {
 								code = denied.Code
@@ -7398,11 +7321,6 @@ func TestSQLRules(t *testing.T) {
 							}
 							if code != 200 {
 								return undo
-							}
-							if unseen {
-								if shown := strings.Join(accepted.AcceptanceEvidence.Checked, "; "); !strings.Contains(shown, full+" (when a Problem of rule "+diskCapacityRule) {
-									return fmt.Errorf("the accepted task does not show the event it waits for: %q", shown)
-								}
 							}
 							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
 							if view := deliveredTaskResultFor(q, before); !strings.Contains(view.Summary, ", chosen by Owner.") || !strings.Contains(next.ReleaseCondition, ", chosen by Owner, ") {
@@ -7441,7 +7359,7 @@ func TestSQLRules(t *testing.T) {
 								}
 								live = "live check: passed, attached by " + by + " (record "
 							}
-							for _, said := range []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
+							for _, said := range []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live, "not seen live: A host runs low on disk."} {
 								if !strings.Contains(checked, said) {
 									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
 								}
@@ -7476,39 +7394,6 @@ func TestSQLRules(t *testing.T) {
 							}
 							if err != nil {
 								return err
-							}
-							if unseen {
-								if err := unscopedNoVal(q, func() error {
-									if due, err := q.db().TaskEventsDue(q.ctx(), []string{}); err != nil || len(due) != 1 || !due[0].Unwatched {
-										return fmt.Errorf("a renamed rule leaves the event unwatched: %v, %v", due, err)
-									}
-									if due, err := q.db().TaskEventsDue(q.ctx(), eventRules); err != nil || len(due) != 0 {
-										return fmt.Errorf("an event is due before it happens: %v, %v", due, err)
-									}
-									if _, err := problemRaiseID(q, "invented", Problem{Cause: "problem:host:invented:" + diskCapacityRule, Rule: diskCapacityRule, Text: "Low."}); err != nil {
-										return err
-									}
-									due, err := q.db().TaskEventsDue(q.ctx(), eventRules)
-									if err != nil || len(due) != 1 {
-										return fmt.Errorf("the event happened and nothing is due: %v, %v", due, err)
-									}
-									if err := followUpEvent(q, due[0]); err != nil {
-										return err
-									}
-									if err := followUpEvent(q, due[0]); !errors.Is(err, errEventFollowed) {
-										return fmt.Errorf("a second pass followed the same event: %v", err)
-									}
-									row, err := taskLoad(q, task)
-									if err != nil {
-										return err
-									}
-									if due, err := q.db().TaskEventsDue(q.ctx(), eventRules); err != nil || len(due) != 0 || !strings.Contains(strings.Join(taskAcceptanceEvidenceFor(row).Checked, "; "), "event followed up in ") {
-										return fmt.Errorf("the followed event is still due or not shown: %v, %v", due, err)
-									}
-									return nil
-								}); err != nil {
-									return err
-								}
 							}
 							return undo
 						})
@@ -11144,6 +11029,9 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	pollHost("1.261227.0")
 	wake("task:"+task, scheduled.NextAttemptAt)
 	attempts(2)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(data->>'resumes','') FROM problem WHERE id=$1", read.Problem.Id).Scan(&stored); err != nil || !strings.Contains(stored, "when an eligible host can run it") {
+		t.Fatalf("without an eligible host the Problem does not say what resumes the task: %q (%v)", stored, err)
+	}
 	pollHost(installedVersion)
 	eligibleAt := scheduled.NextAttemptAt.Add(time.Hour)
 	wake("task:"+task, eligibleAt)

@@ -303,12 +303,10 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 			return recordDeliveredGap(q, t, deliveredGap{delivery: current, kind: "human_acceptance", detail: detail})
 		}
 		plan, err := planRecoveryDeliveredGapFor(q, t, nil)
-		if err == nil && unseenGap(plan.gap) {
-			err = fail(409, "The check waits for an event that has not happened yet. Use problem_recover complete_with_gap and name it in notOccurred.")
-		}
 		if err != nil {
 			return err
 		}
+		plan.sayUnseen(reason)
 		plan.detail = strings.TrimSpace(plan.detail + " " + reason)
 		if err := completeDeliveredWithGap(q, t, plan); err != nil {
 			return err
