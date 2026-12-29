@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -325,7 +326,7 @@ func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 	}, nil)
 }
 
-func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error), sendPrompt func(context.Context, func() error) error) (M, error) {
+func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error), sendPrompt func(context.Context, func() error) error) (_ M, err error) {
 	ctx, cancel := context.WithTimeout(parent, probeWait)
 	defer cancel()
 	in, err := cmd.StdinPipe()
@@ -351,7 +352,7 @@ func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { p.Kill(); p.Wait() }() // the CLI runs in its own group
+	defer func() { p.End(cmp.Or(ctx.Err(), err)); p.Wait() }() // the CLI runs in its own group
 	auth := probeAuthDiagnostics(errOut)
 	for _, f := range frames {
 		if _, err := in.Write([]byte(enc(f) + "\n")); err != nil {
@@ -593,7 +594,7 @@ func antigravityUsageWindows(text string) []contract.LimitWindow {
 }
 
 // textExchange returns stdout once the headless CLI exits. A classified authentication refusal ends the wait early.
-func textExchange(cmd *exec.Cmd) (string, error) {
+func textExchange(cmd *exec.Cmd) (_ string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 	defer cancel()
 	out, w, err := os.Pipe()
@@ -614,7 +615,7 @@ func textExchange(cmd *exec.Cmd) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer func() { p.Kill(); p.Wait() }() // the CLI runs in its own group
+	defer func() { p.End(cmp.Or(ctx.Err(), err)); p.Wait() }() // the CLI runs in its own group
 	read := make(chan string, 1)
 	stderr := probeAuthDiagnostics(errOut)
 	errtrack.Go("text.read", func() {
@@ -1161,7 +1162,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		case <-proc.Done():
 			return loginOutcome(out.StartedAt, proc, &output), nil
 		case <-deadline.C:
-			proc.Kill()
+			proc.End(context.DeadlineExceeded)
 			return withText(out, "The host login printed no sign-in link within a minute."), nil
 		case <-linkReady:
 			delayPassed = true

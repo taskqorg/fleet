@@ -813,8 +813,8 @@ func (s *codeServer) stop() {
 	}
 	s.mu.Unlock()
 	if rt != nil {
-		rt.in.Close()
 		rt.proc.Kill()
+		rt.in.Close()
 		<-rt.dead
 	}
 }
@@ -836,7 +836,7 @@ func (s *codeServer) read(rt *codeRuntime, stdout io.ReadCloser) {
 	s.mu.Lock()
 	rt.gone = true // from here no new job uses this runtime: runtime() starts a fresh one
 	s.mu.Unlock()
-	rt.proc.Kill()
+	rt.proc.End(errors.New("the runtime closed its output"))
 	rt.proc.Wait()
 	exited := runtimeExited()
 	if t := strings.TrimSpace(rt.tail.String()); t != "" {

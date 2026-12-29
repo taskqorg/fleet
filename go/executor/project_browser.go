@@ -861,13 +861,13 @@ func browserCallProbe(ctx context.Context, cmd *exec.Cmd, receipts string) error
 		select {
 		case <-process.Done():
 		case <-ctx.Done():
-			process.Kill()
+			process.End(ctx.Err())
 		}
 		_ = process.Wait()
 	}()
 	in.Close()
 	out.Close()
-	stop := context.AfterFunc(ctx, process.Kill)
+	stop := context.AfterFunc(ctx, func() { process.End(ctx.Err()) })
 	defer stop()
 	interrupted := func(step string) error {
 		input.Close()

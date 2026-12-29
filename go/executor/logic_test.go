@@ -6,16 +6,20 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"fleet/contract"
+	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 // Logic check L6: each coordinator answer sends, retries or sets aside a row, and a completion or publishing receipt is
@@ -98,6 +102,61 @@ func TestOutbox(t *testing.T) {
 	}
 }
 
+// Half of all executor errors were ends that Fleet itself had made (2026-12-29): only what nobody here ended is one.
+func spanEndsNameTheirCause(t *testing.T) {
+	ends := make(chan *obs.Span, 16)
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "exec.sleep" || s.Name == "POST /slow" {
+			ends <- s
+		}
+	})
+	defer obs.SetSink(nil)
+	child := func(deadline time.Duration, end func(*supervise.Proc)) func() {
+		return func() {
+			p, err := supervise.Spawn(supervise.Spec{Cmd: exec.Command("sleep", "60"), Deadline: deadline})
+			noErr(t, err)
+			end(p)
+			p.Wait()
+		}
+	}
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer slow.Close()
+	brief := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 50*time.Millisecond)
+	}
+	for _, c := range []struct {
+		name string
+		run  func()
+		want string
+	}{
+		{"nobody needs the answer", child(0, (*supervise.Proc).Kill), "cancelled "},
+		{"the answer was used", child(0, func(p *supervise.Proc) { p.End(nil) }), "ok "},
+		{"a probe without a proof", child(0, func(p *supervise.Proc) { p.End(errors.New("no proof")); p.Kill() }), "error internal"},
+		{"its deadline", child(50*time.Millisecond, func(*supervise.Proc) {}), "error timeout"},
+		{"a signal from outside", child(0, func(p *supervise.Proc) { p.Signal(syscall.SIGKILL) }), "error internal"},
+		{"a command's time limit", func() {
+			ctx, cancel := brief()
+			defer cancel()
+			_ = obs.CommandContext(ctx, "sleep", "60").Run()
+		}, "error timeout"},
+		{"a request this executor ended", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			hostDelivery(ctx, http.DefaultClient, slow.URL, "", "/slow", M{})
+		}, "cancelled "},
+		{"a request out of time", func() {
+			ctx, cancel := brief()
+			defer cancel()
+			hostDelivery(ctx, http.DefaultClient, slow.URL, "", "/slow", M{})
+		}, "error timeout"},
+	} {
+		c.run()
+		if s := <-ends; s.Outcome+" "+s.ErrorClass != c.want {
+			t.Errorf("%s: %s %s, want %s", c.name, s.Outcome, s.ErrorClass, c.want)
+		}
+	}
+}
+
 // Logic check L7: a run's outcome follows from its final result, exit and cleanup evidence.
 func TestRunOutcome(t *testing.T) {
 	for _, c := range []struct {
@@ -115,6 +174,7 @@ func TestRunOutcome(t *testing.T) {
 			t.Errorf("%+v: outcome %s", c, got)
 		}
 	}
+	t.Run("span ends", spanEndsNameTheirCause)
 
 	// The final result.
 	codex := func(resume string, frames ...string) (event M, done bool, err error) {
