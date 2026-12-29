@@ -1677,9 +1677,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		var sent int
 		readErr = cmp.Or(readErr, e.ownerStore.pool.QueryRow(e.ctx, `SELECT fires FROM trigger WHERE id=$1 AND last_error IS NULL`, sender).Scan(&sent))
-		first, again, next := withRequestID("message_send", []byte(`{"requestId":"invented-saved"}`), "entry:x:1"), withRequestID("message_send", nil, "entry:x:1"), withRequestID("message_send", nil, "entry:x:2")
-		if readErr != nil || sent != 2 || string(first) != string(again) || string(first) == string(next) || strings.Contains(string(first), "invented-saved") {
-			t.Errorf("two firings of a message entry: %v, %d calls; request of one time %s / %s, of the next %s", readErr, sent, first, again, next)
+		first, same, next := withRequestID("message_send", []byte(`{"requestId":"invented-saved"}`), "entry:x:1"), withRequestID("message_send", nil, "entry:x:1"), withRequestID("message_send", nil, "entry:x:2")
+		if readErr != nil || sent != 2 || string(first) != string(same) || string(first) == string(next) || strings.Contains(string(first), "invented-saved") {
+			t.Errorf("two firings of a message entry: %v, %d calls; request of one time %s / %s, of the next %s", readErr, sent, first, same, next)
 		}
 		// Through an entry a run reaches what it reaches by calling the operation itself: not another agent's conversation.
 		foreign := newID()
