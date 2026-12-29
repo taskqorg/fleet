@@ -8,6 +8,8 @@ The function is `signatureOf` in `go/coordinator/signature.go`. History and Just
 
 Three parts in one order: **agent · work · for whom**.
 
+The [Fleet glossary](../../contracts/README.md#fleet-glossary) names these concepts for controls and search.
+
 | Part | Says | Form |
 |---|---|---|
 | Agent | The product that acts | Its icon in Fleet's interface. In text its code, `balanceToken` in `contracts/vocabulary.json`: `Cl`, `Cx`, `Ag`. A new product gets its code there |

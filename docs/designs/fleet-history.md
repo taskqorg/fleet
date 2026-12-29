@@ -16,6 +16,8 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 ## Model
 
+Use the [Fleet glossary](../../contracts/README.md#fleet-glossary) for event, attribution and filter terminology.
+
 **An activity entry** (table `activity`) records an event surfaced in History. It holds:
 
 - `kind`: `run`, `call` (an outside agent's call through the hub), `task`, `question`, `lab`, `settings`, `access`, `delivery`, `release`, `problem` or `conversation`;

@@ -122,3 +122,11 @@ Generation creates or overwrites TypeScript files under `generated/`. It reads n
 ## Verification
 
 From the repository root: `pnpm run contracts` checks TypeScript generation; `pnpm run typecheck` also checks its consumers. In CI, `cd go && go generate ./...` must leave the committed generated Go types unchanged. For README-only changes, use `git diff --check` and link validation.
+
+## Fleet glossary
+
+The [shared vocabulary](vocabulary.json) owns Fleet's product terms. Each `glossary` entry has a stable concept key, a preferred label, a meaning and a source specification. Collections use the supplied plural. The source specification owns behavior. Use the existing registries for agent app names, codes, icons, states and causes.
+
+Use the same concept in controls, suggestions, details, tool descriptions and documentation. Keep previous words and localized alternatives searchable through aliases. Keep account, app, represented party, conversation, transport session and run distinct. A signature records attribution as available at the time. Use existing stored codes and access controls when filtering.
+
+In History, External agents selects `kind=call`. This covers calls through the Hub. Resolve individual apps through the harness registry. Update the vocabulary and its source link when naming a new concept. Run `cd go && go generate ./contract` after changing the vocabulary.
