@@ -221,6 +221,14 @@ jobs:
     outputs:
       failed_stage: ${{ steps.build.outcome == 'failure' && 'Build' || steps.selftest.outcome == 'failure' && 'Selftest linux binaries' || steps.migrate.outcome == 'failure' && 'New coordinator migrates, each recent one still serves' || 'build job' }}
     steps:
+      # How much memory the build guest needs, read for the choice between 8 and 6 GiB; remove both steps after it.
+      - name: Guest memory at the start
+        if: runner.environment == 'self-hosted'
+        continue-on-error: true
+        run: |
+          grep -E '^(oom_kill|pswpin|pswpout) ' /proc/vmstat > "$RUNNER_TEMP/mem-start"
+          (for _ in $(seq 400); do grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo >> "$RUNNER_TEMP/mem-low"; sleep 5; done) > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/mem-pid"
       # The persistent runner must keep its user's IPC across SSH logins, or the migration check's PostgreSQL loses its
       # shared memory (deploy/infrastructure/pds18-ci/README.md). Checked first, before any build work.
       - name: Runner keeps IPC across logins
@@ -301,6 +309,15 @@ jobs:
           retention-days: 1
           overwrite: true
           if-no-files-found: error
+      - name: Guest memory at the end
+        if: always() && runner.environment == 'self-hosted'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          kill "$(cat "$RUNNER_TEMP/mem-pid")" || true
+          { sort -k1,1 -k2,2n "$RUNNER_TEMP/mem-low" | awk '!seen[$1]++ { printf "guest lowest %s %d MiB\n", $1, $2 / 1024 }'
+            awk 'NR == FNR { start[$1] = $2; next } $1 in start { printf "guest %s during the job: %d\n", $1, $2 - start[$1] }' "$RUNNER_TEMP/mem-start" /proc/vmstat
+          } | tee -a "$GITHUB_STEP_SUMMARY"
   # GitHub refuses the workflow token (it cannot hold the workflows permission) a new tag on a commit whose
   # .github/workflows differ from the head of main: HTTP 403 "Resource not accessible by integration" (run 43237511138,
   # 2026-11-12: main had moved on to a merge that changed workflows). The next train considers that newer head.
