@@ -8457,16 +8457,16 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) SELECT 'signed-job-'||n,'host_job','succeeded',$1,$2,now(),now(),
 				jsonb_build_object('startedBy',jsonb_build_array(CASE n WHEN 1 THEN 'fleet:host-job' ELSE 'execution:signed-1' END)) FROM generate_series(1,2) n`, project, testOwnerEmail)
 			write(func(q *Request) error {
-				_, err := experimentTransition(q, "signed-lab", experimentEvent{To: "running"})
-				if err != nil {
+				if err := questionsWithdraw(q, []string{"signed-ask-1"}); err != nil {
 					return err
 				}
-				if err = questionsWithdraw(q, []string{"signed-ask-1"}); err != nil {
+				if err := pinsAsOwner(q); err != nil || q.person.Email != person.Email {
+					return errors.Join(err, errors.New("the qualification does not act as the owner"))
+				}
+				if _, err := experimentTransition(q, "signed-lab", experimentEvent{To: "running"}); err != nil {
 					return err
 				}
-				defer borrowsPerson(q)()
-				q.person = person
-				_, err = questionTransition(q, "signed-ask-2", questionEvent{To: "withdrawn"})
+				_, err := questionTransition(q, "signed-ask-2", questionEvent{To: "withdrawn"})
 				return err
 			})
 			write(func(q *Request) error {
@@ -8489,7 +8489,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			// What a call did is told by the table that declares its tool, never by its name.
 			for tool, want := range map[string]string{"thread_entries": "read", "my_access": "read", "connection_tools": "read", "run_jobs": "read", "web_search": "read", "bugsink_issues": "read", "youtrack_issue_get": "read",
-				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {
+				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", "get_updates": "change", "sql_query": "read", "server_logs": "read", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {
 				if reads, known := callReads(tool); known != (want != "") || known && reads != (want == "read") {
 					t.Errorf("a call of %s reads %v, known %v, want %q", tool, reads, known, want)
 				}

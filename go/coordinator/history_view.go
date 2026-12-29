@@ -198,7 +198,7 @@ func callReads(tool string) (reads, known bool) {
 	for id, provider := range gatewayProviders {
 		if t, ok := provider.Tools[name]; ok {
 			known = id != contract.ProjectHTTPProvider
-			reads = reads && t.Idempotent && (t.Method != http.MethodPost || string(t.Rest["reads"]) == "true")
+			reads = reads && (t.Method == http.MethodGet || string(t.Rest["reads"]) == "true")
 		}
 	}
 	return reads, known
