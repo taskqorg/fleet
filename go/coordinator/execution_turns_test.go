@@ -6889,6 +6889,18 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// History names the session that called beside the person it works for. The program is the client's own word, so it
+		// passes for no stored actor and hides neither the number nor the person.
+		for claim, want := range map[string]string{"invented-client 1.0": "invented-client", "bot:x": "botx", "execution:x": "executionx", "@scope/tool": "scope/tool", "": "outside agent"} {
+			as := *auth
+			as.clientClaim = claim
+			write(func(q *Request) error {
+				return insertHubToolRun(q, &as, "ms_1a2bcdef.signature", "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
+			})
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+` session 1a2b, for `) {
+				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
+			}
+		}
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
 		record := func(token, tool string, outcome contract.CallOutcome, usage *contract.CallUsage) string {
