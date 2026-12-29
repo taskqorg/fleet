@@ -242,8 +242,9 @@ func proofUnchanged(previous db.TaskDeliveryResult, key string, nextProof []byte
 	return false
 }
 
-// laterLookAtInstallation: the plan stores only a newer time of the same installation. That decides nothing new, so it
-// wakes the task once an hour, for what changes without a wake of its own (a host that gains a tool, an ended window).
+// laterLookAtInstallation: the plan stores only a newer time of the same installation, or newer versions on its hosts
+// (InstalledOn, as sameOffer: every release of Fleet changes them for every delivered task). That decides nothing new, so
+// it wakes the task once an hour, for what changes without a wake of its own (a host that gains a tool, an ended window).
 func laterLookAtInstallation(plan taskDeliveryPlan) bool {
 	var before, next deliverySnapPR
 	if !taskDeliveryInstalled(plan.pr) || plan.previous.VerificationKey != plan.key ||
@@ -253,6 +254,7 @@ func laterLookAtInstallation(plan taskDeliveryPlan) bool {
 	hour := func(at string) time.Time { v, _ := time.Parse(time.RFC3339Nano, at); return v.Truncate(time.Hour) }
 	sameHour := hour(before.SnapObservedAt).Equal(hour(next.SnapObservedAt))
 	before.SnapObservedAt, next.SnapObservedAt = "", ""
+	before.InstalledOn, next.InstalledOn = nil, nil
 	return sameHour && bytes.Equal(jsonBytes(before), jsonBytes(next))
 }
 
