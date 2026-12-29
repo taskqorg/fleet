@@ -102,6 +102,10 @@ func taskNamedPaths(text string, granted ...string) []string {
 			}
 		}
 		raw := p
+		if pathPlaceholder(raw) {
+			i = end
+			continue
+		}
 		p = trimPathEnd(p)
 		if strings.HasSuffix(p, "/") && strings.HasPrefix(raw[len(p):], "..") {
 			p += ".." // a terminal ".." is a path part, not sentence punctuation; ChrootPath refuses it
@@ -121,6 +125,13 @@ func taskNamedPaths(text string, granted ...string) []string {
 // another string: it tells where something ran. It is the one form read as sample data. Prose around a path cannot tell a
 // sample from a path the run needs, so every other form places the run, and a refusal names the path.
 var recordCwdBefore = regexp.MustCompile(`"cwd\\*"\s*:\s*\\*"$`)
+
+// pathPlaceholder: a part of p stands for a name the text does not give ("..." or "<code"), so p is no real path.
+func pathPlaceholder(p string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }), func(part string) bool {
+		return part == "..." || part == "…" || strings.HasPrefix(part, "<")
+	})
+}
 
 // usersPath: p is under /Users/ in any case (/users/ is the same folder on macOS).
 func usersPath(p string) bool { return len(p) >= 7 && strings.EqualFold(p[:7], "/Users/") }

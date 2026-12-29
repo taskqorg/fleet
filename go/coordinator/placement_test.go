@@ -62,6 +62,11 @@ func TestPlacement(t *testing.T) {
 		check("run "+id+" finds a free kind", best != nil && best.Harness != "codex", true)
 	}
 
+	// A placeholder in the task's text is no path of a host.
+	for text, want := range map[string]string{"see /home/<code>…</code>": "", "`/home/u/sessions/.../worktree`": "", `C:\<name>\x`: "", "/home/u/x.": "/home/u/x", "/home/u/../v": "/home/u/../v"} {
+		check("paths named by "+text, strings.Join(taskNamedPaths(text), " ") == want, true)
+	}
+
 	// No route at all: a refusal that no later pass lifts ends the run, anything else waits.
 	for _, c := range []struct {
 		name   string

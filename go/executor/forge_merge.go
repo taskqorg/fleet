@@ -158,6 +158,15 @@ type gitLabProtection struct {
 	Push  []gitLabAccess `json:"push_access_levels"`
 }
 
+// gitLabFlag is a setting that GitLab answers as null while nobody has set it, which means false. value stays nil when
+// the reply lacks the field.
+type gitLabFlag struct{ value *bool }
+
+func (f *gitLabFlag) UnmarshalJSON(raw []byte) error {
+	f.value = new(bool)
+	return json.Unmarshal(raw, f.value) // null leaves false
+}
+
 func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.ForgeMergePermission {
 	ctx.mergeProbeDeadline = time.Now().Add(mergeProbeWait)
 	var p contract.ForgeMergePermission
@@ -170,10 +179,10 @@ func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		p.Actor = user.Username
 	}
 	var repo struct {
-		PathWithNamespace    string `json:"path_with_namespace"`
-		DeleteSourceBranch   *bool  `json:"remove_source_branch_after_merge"`
-		RequireGreenPipeline *bool  `json:"only_allow_merge_if_pipeline_succeeds"`
-		AllowSkippedPipeline *bool  `json:"allow_merge_on_skipped_pipeline"`
+		PathWithNamespace    string     `json:"path_with_namespace"`
+		DeleteSourceBranch   *bool      `json:"remove_source_branch_after_merge"`
+		RequireGreenPipeline *bool      `json:"only_allow_merge_if_pipeline_succeeds"`
+		AllowSkippedPipeline gitLabFlag `json:"allow_merge_on_skipped_pipeline"`
 		Permissions          *struct {
 			Project *gitLabAccess `json:"project_access"`
 			Group   *gitLabAccess `json:"group_access"`
@@ -188,7 +197,7 @@ func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		return p
 	}
 	p.Repository = true
-	p.RequireGreenPipeline, p.AllowSkippedPipeline = repo.RequireGreenPipeline, repo.AllowSkippedPipeline
+	p.RequireGreenPipeline, p.AllowSkippedPipeline = repo.RequireGreenPipeline, repo.AllowSkippedPipeline.value
 	p.DeleteSourceBranch = repo.DeleteSourceBranch
 	var level *int
 	if repo.Permissions != nil {

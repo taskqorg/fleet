@@ -191,6 +191,10 @@ func TestRequestDecoding(t *testing.T) {
 		}))
 		defer up.Close()
 		spanStore = &obs.ClickHouse{URL: up.URL}
+		// An operation nobody called for a day is judged and clean, so its open Problem can clear.
+		if found, judged, err := inboxReadBudgetFindings(ctx); err != nil || len(found) != 0 || !judged[inboxReadBudgetPrefix+"home_view"] {
+			t.Errorf("read budgets without calls: %v, %v, %v", found, judged, err)
+		}
 		for _, c := range []struct {
 			pass    string
 			running bool

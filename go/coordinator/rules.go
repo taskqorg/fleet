@@ -769,7 +769,11 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 	if err != nil {
 		return nil, nil, fmt.Errorf("inbox read budgets: %w", err)
 	}
-	evaluated := make(map[string]bool, len(rows))
+	// The read worked, so every operation is judged. One with fewer calls than the sample, or none, has no finding.
+	evaluated := make(map[string]bool, len(inboxReadBudgets))
+	for name := range inboxReadBudgets {
+		evaluated[inboxReadBudgetPrefix+name] = true
+	}
 	var findings []contract.Finding
 	for _, row := range rows {
 		budget, ok := inboxReadBudgets[row.Name]
@@ -777,7 +781,6 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 			continue
 		}
 		cause := inboxReadBudgetPrefix + row.Name
-		evaluated[cause] = true
 		target := float64(budget.Milliseconds())
 		if row.P95 <= target {
 			continue
