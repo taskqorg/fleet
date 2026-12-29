@@ -35,6 +35,7 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("start origin", startNeedsItsRepository)
 	t.Run("start refused without origin", startRefusedWithoutOrigin)
 	t.Run("start after a short outage", startAfterShortOutage)
+	t.Run("fetch without the settings of the checkout", fetchLeavesCheckoutOut)
 }
 
 // A reviewer's commands run on the exact head in a copy that reaches nothing of the host; what the host lacks is
@@ -353,8 +354,8 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 		t.Error("the Git configuration of the checkout redirects a push")
 	}
 	runGit(t, dir, "config", "--remove-section", "remote.https://github.com/invented/project.git")
-	// The base refresh before a push, by each of its logins, and the executor's own fetches start only with clean settings
-	// and reach a remote only by the protocols of a remote.
+	// The base refresh before a push, by each of its logins, starts only with clean settings, and it reaches a remote only
+	// by the protocols of a remote, as the executor's own fetches do.
 	ran := filepath.Join(dir, "ran")
 	command := "ext::touch " + ran
 	logins := []forgeContext{{Workdir: dir, Home: dir, Connection: "invented", ConnectionsDir: dir}, {Workdir: dir, Home: dir, Store: dir}, {Workdir: dir, Home: dir}}
@@ -367,9 +368,6 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 			if err := fetchStaleBaseRef(login, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutSetting) || strings.Contains(err.Error(), "secret") {
 				t.Errorf("%s, login %d: the base was refreshed: %v", setting, i, err)
 			}
-		}
-		if err := fetchOriginBranch(dir, contract.ProjectContext{}, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutSetting) {
-			t.Errorf("%s: the executor fetched: %v", setting, err)
 		}
 		runGit(t, dir, "config", "--unset", setting)
 	}
