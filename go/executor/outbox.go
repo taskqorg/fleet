@@ -224,8 +224,9 @@ const serverFailLimit = 30 * 60 * 1000
 const timeoutAttemptLimit = 3
 
 // serverFailedLong: the row has failed since at least serverFailLimit and the coordinator answered a server error. A
-// completion, a publishing receipt and a row that ever timed out wait for a definite answer instead; the host's outbox
-// problem shows the wait.
+// completion, a publishing receipt and a row that ever timed out wait for a definite answer instead, and so does every
+// row while the coordinator fails the polls too: that is its fault, not the row's. The host's outbox problem shows the
+// wait.
 func (r outboxRow) serverFailedLong(a answer) bool {
 	if r.completion || r.workerDone || r.durable || r.timeoutStreak > 0 || a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
 		return false
@@ -233,7 +234,7 @@ func (r outboxRow) serverFailedLong(a answer) bool {
 	holdMu.Lock()
 	defer holdMu.Unlock()
 	h, ok := holds[r.retryKey()]
-	return ok && h.firstAt > 0 && nowMs()-h.firstAt >= serverFailLimit
+	return ok && h.firstAt > 0 && nowMs()-h.firstAt >= serverFailLimit && pollsOKSince.Load() != 0
 }
 
 var (
@@ -615,26 +616,14 @@ func (r outboxRow) retryKey() string {
 const ownLane = "own "
 
 // outlivesLane: a row that stays queued leaves its execution's lane for its own, so the run's completion never waits for
-// it: a failing row that ever timed out, and a failing durable receipt (which also leaves after repeated timeouts or 30
-// minutes of failures). A child request never leaves: the coordinator takes a new one only before the run's completion.
+// it (29 Dec 2026: one HTTP 500 each set 40 rows aside while the coordinator failed for 20 minutes). A failing durable
+// receipt also leaves after repeated timeouts or 30 minutes of failures. A child request never leaves: the coordinator
+// takes a new one only before the run's completion.
 func (r outboxRow) outlivesLane(completionBehind bool) bool {
 	if r.lastIndividualRetry == "" || r.completion || r.workerDone || r.route == contract.RouteDelegations.Path {
 		return false
 	}
-	if r.durable {
-		return completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit
-	}
-	return completionBehind && r.timeoutStreak > 0
-}
-
-// expired: why the row leaves the queue with its outcome unknown, "" while it is still tried. A row that ever timed out
-// (timeoutStreak) never does: the coordinator may have taken it, so the same body goes again until it is confirmed or
-// refused. A completion or publishing receipt never leaves this way.
-func (r outboxRow) expired(completionBehind bool) string {
-	if r.durable || r.completion || r.workerDone || r.timeoutStreak > 0 || !completionBehind || r.lastIndividualRetry == "" {
-		return ""
-	}
-	return setAsideReason(r.n, "Failed before completion: "+r.lastIndividualRetry)
+	return completionBehind || r.durable && (r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit)
 }
 
 // lane: the rows that are delivered in order with this one.
@@ -973,7 +962,6 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		}
 		r := rows[i]
 		releaseCompletion := i < lastCompletion && !r.completion && !r.workerDone && r.route != contract.RouteDelegations.Path
-		expired := r.expired(releaseCompletion)
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
@@ -984,11 +972,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			p.held = p.held || !strings.HasPrefix(r.ln, ownLane)
 			p.mu.Unlock()
 		}
-		if expired == "" && (p.routeHeld(r.route) || edgeWait(r.route)) {
+		if p.routeHeld(r.route) || edgeWait(r.route) {
 			hold(true)
 			return nil
 		}
-		if expired == "" && !releaseCompletion && retryWaiting(r.retryKey()) {
+		if !releaseCompletion && retryWaiting(r.retryKey()) {
 			hold(false)
 			return nil
 		}
@@ -1007,14 +995,6 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		value := decM(r.body)
-		if expired != "" {
-			if err := p.poisoned(r, value, answer{kind: answerRetry}, expired); err != nil {
-				return err
-			}
-			clearRetry(r.retryKey())
-			i++
-			continue
-		}
 		var readDeadline time.Time
 		var readAttempt time.Duration
 		if r.queuedAt.Valid && (r.route == contract.RouteAgentTools.Path || r.route == contract.RouteProjectOperations.Path) &&
@@ -1155,7 +1135,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		if individual && localRetry {
 			r.timeoutStreak, r.lastIndividualRetry = timeoutStreak, outboxFailure(a)
 		}
-		if individual && localRetry && releaseCompletion && (r.durable || r.timeoutStreak > 0) {
+		if individual && localRetry && releaseCompletion {
 			// The completion goes now; the next scan gives this row its own lane (outlivesLane).
 			markRetry(r.retryKey())
 			p.mu.Lock()
@@ -1165,21 +1145,6 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			p.mu.Unlock()
 			span.End(nil)
 			endEvent("row_backoff", nil)
-			i++
-			continue
-		}
-		if individual && localRetry {
-			expired = r.expired(releaseCompletion)
-		}
-		if expired != "" {
-			err := p.poisoned(r, value, a, expired)
-			span.End(err)
-			if err != nil {
-				endEvent("dequeue_failed", err)
-				return err
-			}
-			clearRetry(r.retryKey())
-			endEvent("retry_expired", nil)
 			i++
 			continue
 		}
@@ -1241,6 +1206,9 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				}
 			}
 			reason := fmt.Sprintf("coordinator %d %s", a.status, a.text)
+			if serverFailed {
+				reason = setAsideReason(r.n, "Server error on every retry for 30 minutes: "+reason)
+			}
 			_, deleg := value["delegation"]
 			_, key := value["agentToolKey"]
 			if deleg || key {
@@ -1250,7 +1218,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				response = M{"error": "Coordinator rejected delegation", "statusCode": a.status, "message": problem.Message}
 				if serverFailed {
 					// The waiting agent gets the error; the owner sees the set-aside row on the run (outbox.failed).
-					if err := p.poisoned(r, value, a, reason+" (server error on every retry for 30 minutes)"); err != nil {
+					if err := p.poisoned(r, value, a, reason); err != nil {
 						span.End(err)
 						return err
 					}
