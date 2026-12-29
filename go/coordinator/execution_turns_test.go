@@ -2789,7 +2789,7 @@ func TestSQLRules(t *testing.T) {
 		retain(installed)
 		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
 		// wakes it at once. A settled task with its result on offer is not missing a wake.
-		hour := now.Truncate(time.Hour).Add(time.Hour)
+		hour := now.Truncate(time.Hour).Add(2 * time.Hour) // the next full hour can be within the five minutes that skip a look
 		for _, look := range []struct {
 			name string
 			pr   deliveryMergedPR
