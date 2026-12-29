@@ -1025,10 +1025,10 @@ WITH waiting AS (
  WHERE split_part(a.target,':',1)='forge' AND a.field='code-review' AND a.value->>'repo'='taskqorg/fleet'
  ORDER BY a.value->>'headSha',a.seq DESC
 )
-SELECT p.payload AS pull, r.payload AS release,
+SELECT p.payload AS pull, (SELECT r.payload FROM delivery_release r
+  WHERE r.tag=(SELECT p.payload->>'release') AND r.project_id=p.project_id AND r.tombstoned_at IS NULL) AS release,
  coalesce(nullif(current_change.branch,''),nullif(a.branch,''),linked.proof->>'branch','')::text AS branch
 FROM delivery_pr p
-LEFT JOIN delivery_release r ON r.tag=p.payload->>'release' AND r.project_id=p.project_id AND r.tombstoned_at IS NULL
 LEFT JOIN refs a ON a.head=p.payload->>'headSha'
 LEFT JOIN LATERAL (
  SELECT c.value->>'branch' AS branch FROM jsonb_array_elements($1::jsonb) AS c(value)
@@ -1068,6 +1068,7 @@ type DeliveryTaskMergeHistoryRow struct {
 
 // Fleet's history outlives the recent closed-PR read. Select historical merges named
 // by a waiting task, its retained proof, an exact-head review or the replacement publication.
+// Only a selected merge looks up its release, by a finished tag that the index serves under row security.
 func (q *Queries) DeliveryTaskMergeHistory(ctx context.Context, arg DeliveryTaskMergeHistoryParams) ([]DeliveryTaskMergeHistoryRow, error) {
 	rows, err := q.db.Query(ctx, deliveryTaskMergeHistory, arg.Replacements, arg.ProjectIds)
 	if err != nil {
