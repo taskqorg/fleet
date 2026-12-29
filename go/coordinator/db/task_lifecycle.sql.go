@@ -2729,7 +2729,6 @@ const taskRecoveryProgress = `-- name: TaskRecoveryProgress :many
 SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a
 WHERE a.task_id=$1 AND a.state='stored' AND a.role='original'
  AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
- AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.id=a.execution_id AND r.task_id IS NULL)
 UNION
 SELECT ('artifact:'||a.id)::text AS milestone FROM execution e JOIN artifact a ON a.execution_id=e.id
 WHERE e.task_id=$1 AND a.task_id IS NULL AND a.state='stored' AND a.role='original'
@@ -2748,8 +2747,7 @@ WHERE d.task_id=$1 AND d.kind='blocks' AND b.state='completed'
 `
 
 // Split direct and execution-linked required originals and scope code-review
-// audit rows by target prefix so PostgreSQL uses task, execution and forge indexes. A file made for the task by a run that is
-// no work of it (an outside agent's pipeline_run) is no progress.
+// audit rows by target prefix so PostgreSQL uses task, execution and forge indexes.
 func (q *Queries) TaskRecoveryProgress(ctx context.Context, taskID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskRecoveryProgress, taskID)
 	if err != nil {

@@ -1347,7 +1347,6 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM (
     -- Each branch uses its own index; one condition with OR reads the whole table.
     SELECT x.id, x.project_id, x.scope, x.content_hash, x.size, x.media_type, x.name, x.execution_id, x.task_id, x.required, x.previous_artifact_id, x.derived_from_artifact_id, x.role, x.state, x.last_error, x.deleted_at, x.deleted_by, x.legacy_id, x.created_at, x.updated_at, x.seq, x.approved_at, x.tombstoned_at, x.session_id, x.code, x.use_case_id, x.summary FROM artifact x WHERE x.task_id = $1::text
-      AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.id = x.execution_id AND r.task_id IS NULL)
     UNION ALL
     SELECT x.id, x.project_id, x.scope, x.content_hash, x.size, x.media_type, x.name, x.execution_id, x.task_id, x.required, x.previous_artifact_id, x.derived_from_artifact_id, x.role, x.state, x.last_error, x.deleted_at, x.deleted_by, x.legacy_id, x.created_at, x.updated_at, x.seq, x.approved_at, x.tombstoned_at, x.session_id, x.code, x.use_case_id, x.summary FROM execution e JOIN artifact x ON x.execution_id = e.id WHERE e.task_id = $1::text AND x.task_id IS NULL
   ) a

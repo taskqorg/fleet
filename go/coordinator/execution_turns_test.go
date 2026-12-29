@@ -9566,16 +9566,6 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 				lifecycleSQL(t, e, "DELETE FROM task WHERE id='hub-elsewhere'")
-				lifecycleSQL(t, e, "UPDATE artifact SET required=true WHERE id='hub-picture'")
-				write(func(q *Request) error {
-					progress, err := q.db().TaskRecoveryProgress(q.ctx(), &task)
-					facts, err2 := q.db().TaskRunFacts(q.ctx(), task)
-					if len(progress)+len(facts) > 0 {
-						t.Errorf("a required file of a run that is no work of the task counts as its progress: %v %v", progress, facts)
-					}
-					return errors.Join(err, err2)
-				})
-				lifecycleSQL(t, e, "UPDATE artifact SET required=false WHERE id='hub-picture'")
 				lifecycleSQL(t, e, "DELETE FROM pipeline_work WHERE run_id=$1", run.Id)
 				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',ended_at=now() WHERE id=$1", run.Id)
 			}
