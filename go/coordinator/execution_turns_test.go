@@ -6834,11 +6834,11 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: %d Problems, %d on the coordinator's list, %q, %v; want %q", c.name, open, listed, text, err, c.says)
 			}
 		}
-		// Release runs that fail one after another have one Problem too, from the second failure to the next release: 23
+		// Release runs that fail one after another have one Problem too, from the first failure to the next release: 23
 		// December 2026, with the reads GitHub answered.
 		at = time.Date(2026, 12, 23, 16, 25, 0, 0, time.UTC)
 		release := func(id int64, created, updated, conclusion string) dhRun {
-			return dhRun{ID: id, Branch: "main", Event: "push", HeadSHA: strings.Repeat(fmt.Sprint(id), 40), Status: "completed", Conclusion: &conclusion,
+			return dhRun{ID: id, Branch: "main", Event: "workflow_dispatch", HeadSHA: strings.Repeat(fmt.Sprint(id), 40), Status: "completed", Conclusion: &conclusion,
 				CreatedAt: "2026-12-23T" + created + "Z", UpdatedAt: "2026-12-23T" + updated + "Z", URL: fmt.Sprintf("https://invented/runs/%d", id)}
 		}
 		runs := []dhRun{release(1, "13:01:22", "13:05:36", "failure"), release(2, "15:41:31", "15:41:51", "success"), release(3, "15:44:43", "15:46:04", "failure"),
@@ -6851,7 +6851,8 @@ func TestSQLRules(t *testing.T) {
 			down      bool
 			says      []string // nil: no Problem
 		}{
-			{"one failure since the release", 3, "15:38:33", false, nil},
+			{"a failure before the release", 2, "15:38:33", false, nil},
+			{"the first", 3, "15:38:33", false, []string{"since 15:44 UTC: 1 release run failed.", "Latest failure: #2652"}},
 			{"the second", 4, "15:38:33", false, []string{"since 15:44 UTC: 2 release runs in a row failed. Merges that wait: 2. Last release: v66.", `First failure: #2652 (Send a cut read again), step "Build": app/src/api.ts:7:34: ERROR: Could not resolve "ops.ts". https://invented/runs/3`}},
 			{"GitHub does not answer", 4, "15:38:33", true, []string{"2 release runs"}},
 			{"a cancelled run and a failed candidate check", 7, "15:38:33", false, []string{"since 15:44 UTC: 4 release runs", "#2652", `Latest failure: #2660 (Keep the list in Git), step "Wait for exact-candidate qualification": go of ci run 8: failure. https://invented/runs/7`}},
@@ -6866,7 +6867,7 @@ func TestSQLRules(t *testing.T) {
 				switch build := args["run_id"] != "7" && args["id"] != "7"; {
 				case c.down:
 					return fmt.Errorf("invented")
-				case tool == "workflow_runs_day" && args["event"] == "push" && args["date"] == "2026-12-23":
+				case tool == "workflow_runs_day" && args["event"] == "workflow_dispatch" && args["date"] == "2026-12-23":
 					reply = doc{"workflow_runs": runs[:c.runs]}
 				case tool == "workflow_runs_day":
 					reply = doc{}
@@ -6941,10 +6942,10 @@ func TestSQLRules(t *testing.T) {
 			{name: "a label", merges: []merged{merge(time.Minute, own, true)}, starts: true},
 			{name: "after a bad installation", merges: []merged{merge(time.Minute, waited, false)}, bad: "refused (unhealthy)", starts: true, says: "until an installation is clean"},
 			{name: "a tool that did not update", merges: []merged{merge(time.Minute, waited, false)}, bad: "failed (managed CLI invented)"},
-			{name: "another run is on its way", merges: []merged{merge(3*time.Hour, waited, false)}, run: &dhRun{Branch: "main", Event: "push", Status: "queued", CreatedAt: ago(time.Minute)}, overdue: true},
-			{name: "a run has just failed", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended("push", "", "failure", 15*time.Minute))},
-			{name: "a run failed a while ago", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended("push", "", "failure", 25*time.Minute)), starts: true},
-			{name: "a run has just ended and its release is not read yet", merges: []merged{merge(3*time.Hour, waited, false)}, run: ptr(ended("push", "", "success", 0)), overdue: true},
+			{name: "another run is on its way", merges: []merged{merge(3*time.Hour, waited, false)}, run: &dhRun{Branch: "main", Event: dispatch, Status: "queued", CreatedAt: ago(time.Minute)}, overdue: true},
+			{name: "a run has just failed", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended(dispatch, "", "failure", 15*time.Minute))},
+			{name: "a run failed a while ago", merges: []merged{merge(time.Minute, own, true)}, run: ptr(ended(dispatch, "", "failure", 25*time.Minute)), starts: true},
+			{name: "a run has just ended and its release is not read yet", merges: []merged{merge(3*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 0)), overdue: true},
 			{name: "a run found nothing to release", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
 			{name: "a merge after that run", merges: []merged{merge(4*time.Hour, waited, false), merge(50*time.Minute, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "skipped"},
 			{name: "a run gave way to a workflow change", merges: []merged{merge(4*time.Hour, waited, false)}, run: ptr(ended(dispatch, "", "success", 3*time.Hour)), qualify: "success", starts: true, overdue: true},

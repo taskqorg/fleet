@@ -1189,12 +1189,10 @@ func deliveryDerive(prs []contract.DeliveryPr, runs []contract.DeliveryRun, rele
 		}
 		p.InstalledVersions, p.Available, p.AvailabilityVersions = nil, nil, nil
 		p.UpdateObservations, p.TimingUnknown = nil, nil
-		p.ReleaseSlotOverlapMs = nil
 		p.Release, p.Released, p.UiOnSite, p.Installed = nil, nil, nil, map[string]string{}
 		for _, v := range vs {
 			if v.covers >= p.Merged {
 				p.Release, p.Released, p.UiOnSite = ptr(v.r.Tag), ptr(v.r.Published), v.r.UiOnSite
-				p.ReleaseSlotOverlapMs = releaseSlotOverlap(p.Merged, v.r)
 				maps.Copy(p.Installed, v.r.Installed)
 				p.UpdateObservations = maps.Clone(v.r.UpdateObservations)
 				p.TimingUnknown = v.r.TimingUnknown

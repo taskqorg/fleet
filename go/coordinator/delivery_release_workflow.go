@@ -25,10 +25,7 @@ type releaseWorkflowStep struct {
 	EndedAt    string `json:"completed_at"`
 }
 
-const (
-	releaseSlotStep          = "Wait for the release train slot"
-	releaseQualificationStep = "Wait for exact-candidate qualification"
-)
+const releaseQualificationStep = "Wait for exact-candidate qualification"
 
 // Only scan days that can explain a release in the history feed. Cache the day
 // and job reads during the pass, since several tags can need the same reads.
@@ -97,30 +94,28 @@ func releaseRunsOfDay(read func(any, string, ...string) error, days map[string][
 	if ok {
 		return found, nil
 	}
-	for _, event := range []string{"push", "schedule", "workflow_dispatch"} {
-		for page := 1; ; page++ {
-			var result struct {
-				Runs []dhRun `json:"workflow_runs"`
-			}
-			err := read(&result, "workflow_runs_day", "workflow", deliveryReleaseWorkflowFile, "event", event, "date", date, "page", strconv.Itoa(page))
-			if err != nil {
-				return nil, err
-			}
-			found = append(found, result.Runs...)
-			if len(result.Runs) < 100 {
-				break
-			}
-			if page == 10 { // GitHub caps a filtered query at 1,000 rows.
-				return nil, fmt.Errorf("incomplete release run listing for %s on %s", event, date)
-			}
+	for page := 1; ; page++ {
+		var result struct {
+			Runs []dhRun `json:"workflow_runs"`
+		}
+		err := read(&result, "workflow_runs_day", "workflow", deliveryReleaseWorkflowFile, "event", "workflow_dispatch", "date", date, "page", strconv.Itoa(page))
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, result.Runs...)
+		if len(result.Runs) < 100 {
+			break
+		}
+		if page == 10 { // GitHub caps a filtered query at 1,000 rows.
+			return nil, fmt.Errorf("incomplete release run listing on %s", date)
 		}
 	}
 	days[date] = found
 	return found, nil
 }
 
-// watchReleaseRuns keeps one Problem, on the coordinator's list: since the newest published release, two or more release
-// runs failed. One failure is usually gone with the next run. A cancelled run was replaced by a newer one, and a
+// watchReleaseRuns keeps one Problem, on the coordinator's list: since the newest published release, a release run failed. One
+// is enough: no push starts the next run any more. A person stopped a cancelled run, and a
 // successful run that published nothing (paused, superseded, no runtime change) brings no repair to production either:
 // neither counts, and only a published release closes the Problem.
 func watchReleaseRuns(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error, days map[string][]dhRun, rels []ghRelease, prs []contract.DeliveryPr) error {
@@ -148,7 +143,7 @@ func watchReleaseRuns(ctx context.Context, a *App, now time.Time, read func(any,
 		}
 	}
 	const cause = "problem:release-runs"
-	if len(failed) < 2 {
+	if len(failed) == 0 {
 		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, cause) })
 	}
 	slices.SortFunc(failed, func(a, b dhRun) int { return strings.Compare(a.CreatedAt, b.CreatedAt) })
@@ -163,11 +158,16 @@ func watchReleaseRuns(ctx context.Context, a *App, now time.Time, read func(any,
 			waiting++
 		}
 	}
-	text := fmt.Sprintf("Repairs do not reach production since %s: %d release runs in a row failed. Merges that wait: %d. Last release: %s.\nFirst failure: %s\nLatest failure: %s",
-		since.Format(form), len(failed), waiting, last.Tag, releaseFailure(read, oldest, prs), releaseFailure(read, newest, prs))
+	text := fmt.Sprintf("Repairs do not reach production since %s: %s failed. Merges that wait: %d. Last release: %s.\nLatest failure: %s",
+		since.Format(form), counted(len(failed), "release run", "release runs in a row"), waiting, last.Tag, releaseFailure(read, newest, prs))
+	links := []string{newest.URL}
+	if len(failed) > 1 {
+		text += "\nFirst failure: " + releaseFailure(read, oldest, prs)
+		links = []string{oldest.URL, newest.URL}
+	}
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return problemsSync(q, "release-runs", []Problem{{Cause: cause, Text: text, ProjectID: ciProject, RefreshText: true, RefreshData: true, Unowned: true,
-			Data: linksProblemData{[]string{oldest.URL, newest.URL}}}})
+			Data: linksProblemData{links}}})
 	})
 }
 
@@ -312,7 +312,6 @@ func matchReleaseWorkflow(published string, runs []dhRun, readJobs func(dhRun) (
 			Event: optStr(r.Event), HeadSha: optStr(r.HeadSHA),
 			PublishJob:     releaseInterval(publish.StartedAt, deref(publish.CompletedAt)),
 			CreationToGate: releaseInterval(r.CreatedAt, gate.StartedAt),
-			SlotWait:       releaseStepInterval(gate, releaseSlotStep),
 			Qualification:  releaseStepInterval(qualify, releaseQualificationStep),
 		}
 	}
@@ -356,25 +355,4 @@ func releaseStepInterval(job releaseWorkflowJob, name string) *contract.Delivery
 		}
 	}
 	return &contract.DeliveryReleaseInterval{Status: "unknown"}
-}
-
-func releaseSlotOverlap(merged string, r contract.DeliveryRelease) *int64 {
-	if r.Workflow == nil || r.Workflow.SlotWait == nil || r.Workflow.SlotWait.Status != "observed" {
-		return nil
-	}
-	slot := r.Workflow.SlotWait
-	mergeAt, mErr := time.Parse(time.RFC3339, merged)
-	publishAt, pErr := time.Parse(time.RFC3339, r.Published)
-	start, sErr := time.Parse(time.RFC3339, deref(slot.StartedAt))
-	end, eErr := time.Parse(time.RFC3339, deref(slot.CompletedAt))
-	if mErr != nil || pErr != nil || sErr != nil || eErr != nil || publishAt.Before(mergeAt) || end.Before(start) {
-		return nil
-	}
-	if start.Before(mergeAt) {
-		start = mergeAt
-	}
-	if end.After(publishAt) {
-		end = publishAt
-	}
-	return ptr(max(0, end.Sub(start).Milliseconds()))
 }

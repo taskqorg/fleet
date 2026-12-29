@@ -120,7 +120,7 @@ Built so far:
 
 `schedule_outside` reads the entries that run outside Fleet, from where they run, when the page is opened or an agent asks. Nothing polls it, and `schedule_view` stays on the database, so the page shows the rest at once. Each source has 8 seconds; a source that does not answer gives one row "could not be read" with the time.
 
-- GitHub: the workflows of Fleet's repository that GitHub starts by time (`pins.yml`, `release.yml`, `vuln.yml`), with the last finished scheduled run of today or yesterday, by the coordinator's keyed read. For a reader of project `fleet`.
+- GitHub: the workflows of Fleet's repository that GitHub starts by time (`pins.yml`, `vuln.yml`), with the last finished scheduled run of today or yesterday, by the coordinator's keyed read. For a reader of project `fleet`.
 - Servers: the timers of every server that has a server connection, by the fixed read command of `server_timers` through the gateway. For a person with full access only; another reader gets `note`. An agent's run never reads them here: it carries its director's rights, while its own `server_timers` covers only the servers of its project. The read pass is issued for that person (`readTokenForPerson`), so the gateway's record of the call (a `tool_run` execution) has the person as `directed_by`. Usage summaries name the coordinator as the caller, and History does not list the call. No other server command is reachable from the page.
 
 The outside-agent hub offers `schedule_outside` with one required `projectId` and never lists a server's timers; an outside agent reads those with `server_timers`.

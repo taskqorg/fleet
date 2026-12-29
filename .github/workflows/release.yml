@@ -1,36 +1,32 @@
-# Release train (docs/designs/fleet-delivery-pipeline.md#4-automatic-release): each qualified native batch
+# Release train (docs/designs/fleet-delivery-pipeline.md#4-automatic-release). Fleet starts it (the Schedule entry
+# "Fleet release", publishing_release_start), release-now.yml starts it for a labelled merge, or a person does. Each native batch
 # publishes one tarball per target, SHA256SUMS signed with the release key (Ed25519, checked by
 # fleet-update), latest.json and GitHub build provenance. The version 1.<UTC yymmdd>.<M> comes from the commit
 # (deploy/release-version.sh); nobody tags. The build, Linux selftests and migration check run here, after the merge
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
 # Every host's fleet-update installs it by itself. Least privilege: each job gets only what it writes.
 name: release
-# A run that Fleet's App starts respects the pause: its title tells the App so (go/projectpublisher, startRelease). Without a
-# value GitHub gives a run its usual title.
-run-name: ${{ github.actor == 'taskqorg-fleet-publisher[bot]' && vars.FLEET_RELEASE_PAUSE && 'release (paused)' || '' }}
+# A run that Fleet's App or release-now.yml starts respects the pause: its title tells the App so (go/projectpublisher,
+# startRelease). Without a value GitHub gives a run its usual title.
+run-name: ${{ endsWith(github.actor, '[bot]') && vars.FLEET_RELEASE_PAUSE && 'release (paused)' || '' }}
 on:
-  push:
-    branches: [main]
-  # Recovery for missed or failed runs.
-  schedule:
-    - cron: '6,26,46 * * * *'
-  # By hand at GitHub: an urgent release, including while paused. Empty means the head of main.
+  # By hand at GitHub it also releases while paused. Empty means the head of main.
   workflow_dispatch:
     inputs:
       sha:
         description: Commit on main to release (empty for the head of main)
         required: false
-# Serialize allocation and publication. A newer request can replace the pending run.
+# Serialize allocation and publication. Every request keeps its place; one whose commit is released by then ends in the gate.
 concurrency:
   group: release
+  queue: max
   cancel-in-progress: false
 permissions: {}
 jobs:
   gate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # Five minutes of merge queue pacing, plus setup.
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -48,35 +44,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PAUSE: ${{ (github.event_name != 'workflow_dispatch' || github.actor == 'taskqorg-fleet-publisher[bot]') && vars.FLEET_RELEASE_PAUSE || '' }}
+      PAUSE: ${{ endsWith(github.actor, '[bot]') && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
     steps:
-      # Keep the step name for delivery_history, which reads its interval from GitHub.
-      - id: pace
-        name: Wait for the release train slot
-        if: github.event_name != 'workflow_dispatch' && env.PAUSE == ''
-        run: |
-          # shellcheck disable=SC2016 # GraphQL variables are supplied through the CLI.
-          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:1){totalCount}}}}'
-          deadline=$((SECONDS + 300))
-          while (( (remaining = deadline - SECONDS) > 0 )); do
-            if ! count=$(timeout "$((remaining < 10 ? remaining : 10))s" gh api graphql \
-              -f owner="${GH_REPO%/*}" -f name="${GH_REPO#*/}" -f query="$query" \
-              --jq '.data.repository.mergeQueue.entries.totalCount') || ! [[ "$count" =~ ^[0-9]+$ ]]; then
-              echo "::warning::Main merge queue state unknown; proceeding to candidate selection"
-              exit 0
-            fi
-            if [[ "$count" == 0 ]]; then
-              echo "Main merge queue is empty"
-              exit 0
-            fi
-            echo "Main merge queue has $count entries"
-            remaining=$((deadline - SECONDS))
-            if (( remaining > 0 )); then
-              sleep "$((remaining < 30 ? remaining : 30))"
-            fi
-          done
-          echo "Merge queue wait reached five minutes; proceeding to candidate selection"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -307,10 +277,10 @@ jobs:
   # GitHub refuses the workflow token (it cannot hold the workflows permission) a new tag on a commit whose
   # .github/workflows differ from the head of main: HTTP 403 "Resource not accessible by integration" (run 43237511138,
   # 2026-11-12: main had moved on to a merge that changed workflows). The next train considers that newer head.
-  # Automatic runs only: a dispatched commit keeps its chosen source.
+  # A run for the head of main only: a commit that a person chose keeps its source.
   supersede:
     needs: [gate, qualify, build]
-    if: always() && github.event_name != 'workflow_dispatch' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
+    if: always() && inputs.sha == '' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -330,7 +300,7 @@ jobs:
           # An API error here publishes as before; publish catches the 403 itself.
           moved=$(deploy/workflows-moved.sh "$SHA") || moved=0
           if [ "$moved" != 0 ]; then
-            echo "superseded: main changed workflows since $SHA; the next release run publishes it" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "superseded: main changed workflows since $SHA; the next release run publishes it, and Fleet starts one within minutes when somebody waits" | tee -a "$GITHUB_STEP_SUMMARY"
             echo skip=true >> "$GITHUB_OUTPUT"
           fi
   publish:
@@ -355,6 +325,7 @@ jobs:
       UI: ${{ needs.gate.outputs.ui }}
       BACKEND: ${{ needs.gate.outputs.previous }}
       UI_RUN: ${{ needs.qualify.outputs.ui_run }}
+      HEAD_OF_MAIN: ${{ inputs.sha == '' }}
     steps:
       # deploy/ of this workflow's commit: publish-release.sh and the supersede check.
       - uses: actions/checkout@v4

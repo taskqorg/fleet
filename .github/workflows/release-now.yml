@@ -1,0 +1,35 @@
+# Starts the release at once when a merge carries the label release:now or security
+# (docs/designs/fleet-delivery-pipeline.md#4-automatic-release). It needs GitHub alone, so a repair goes out while Fleet
+# is down. Every other merge waits for the Schedule entry "Fleet release". Like the entry, it respects FLEET_RELEASE_PAUSE.
+name: release-now
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  label:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # dispatch release.yml, as pins-merge.yml dispatches ci
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          set -euo pipefail
+          # The pull requests of the pushed commits, by the subjects that deploy/release-urgency.sh reads. A queue merges
+          # several with one push. A subject is data here: only the number leaves it.
+          numbers=$(jq -r '.commits[].message | split("\n")[0]' "$GITHUB_EVENT_PATH" \
+            | sed -nE 's/^Merge pull request #([0-9]+) .*/\1/p; s/.*\(#([0-9]+)\)$/\1/p' | sort -un)
+          unread=
+          for n in $numbers; do
+            label=$(gh pr view "$n" --json labels -q '[.labels[].name | select(. == "release:now" or . == "security")][0] // empty') || { unread="$unread #$n"; continue; }
+            [ -n "$label" ] || continue
+            gh workflow run release.yml --ref main
+            echo "#$n has the label $label: release started" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          done
+          [ -z "$unread" ] || { echo "::error::labels not read:$unread. If one of them is a repair, start the release by hand"; exit 1; }
+          echo "No label asks for a release at once"

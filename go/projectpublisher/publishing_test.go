@@ -89,8 +89,8 @@ func releaseStartsOnce(t *testing.T) {
 	}
 	// The run of the App reads the pause itself; the publisher knows it by the title.
 	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
-	pause := "github.actor == '" + Actor + "'"
-	if err != nil || strings.Count(string(workflow), pause) != 2 || !strings.Contains(string(workflow), "'"+ReleasePausedTitle+"'") {
+	const pause = "endsWith(github.actor, '[bot]') && vars.FLEET_RELEASE_PAUSE"
+	if err != nil || strings.Count(string(workflow), pause) != 2 || !strings.HasSuffix(Actor, "[bot]") || !strings.Contains(string(workflow), "'"+ReleasePausedTitle+"'") {
 		t.Errorf("release.yml does not name a paused run of the App: %v", err)
 	}
 }
