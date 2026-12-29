@@ -2,7 +2,7 @@
 
 Every place that names who acted shows one short signature. A person who reads it knows at a glance which agent it is, what it works on and for whom.
 
-The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. The names of outside sessions on tasks, questions and conversations show the text form. `Not built:` every other place below; until then it keeps the form it has now.
+The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. The names of outside sessions on tasks, questions and conversations show the text form. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. `Not built:` every other place below, and the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
 
 ## Form
 

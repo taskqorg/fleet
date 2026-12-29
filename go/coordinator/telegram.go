@@ -812,11 +812,7 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 				if err := pq.db().TelegramWorkTouch(pq.ctx(), t.workID); err != nil {
 					return err
 				}
-				name := p.Name
-				if name == "" {
-					name = tp.Email
-				}
-				if err := telegramWorkStatus(pq, t.workID, rid+":start", tp.Language, say(tp.Language, "statusWorking", name)); err != nil {
+				if err := telegramWorkStatus(pq, t.workID, rid+":start", tp.Language, say(tp.Language, "statusWorking", whomOf(pq, tp.Email, ""))); err != nil {
 					return err
 				}
 			}

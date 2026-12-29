@@ -212,6 +212,13 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 	}
 }
 
+// signedAs: the signature of a stored actor at the time of the act (0: now), nil for "".
+func signedAs(q *Request, actor string, at float64) (*contract.Signature, error) {
+	e := []contract.HistoryEntry{{Actor: &actor, At: at}}
+	err := resolveHistoryActors(q, e)
+	return e[0].Signature, err
+}
+
 // signature: the one the session had at the time of the act (0: now). An act older than the session's first signature reads
 // the title of its time.
 func (s outsideSession) signature(q *Request, stated []db.SessionStatedRow, at float64) contract.Signature {

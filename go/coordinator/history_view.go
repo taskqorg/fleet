@@ -302,7 +302,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 			s = signatureOf("", firstString(signatureWord(botNames[id], 0), "Bot"), "")
 		} else if p := q.peopleSnapshot().person(actor); p != nil && p.machine() {
 			s = signatureOf("", "unnamed", "") // the act keeps no host
-		} else if actor == "fleet" || actor == "lab:gate" || strings.HasPrefix(actor, "system:") {
+		} else if actor == "lab:gate" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
 		} else if strings.Contains(actor, "@") {
 			s = signatureOf("", "", whomOf(q, actor, ""))

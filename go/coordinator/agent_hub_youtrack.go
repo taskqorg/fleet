@@ -387,7 +387,17 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	if tool == "attachment_get" {
 		return a.hubYoutrackAttachment(ctx, call, grant, args, out)
 	}
-	line, err := runHubYoutrackTool(ctx, call, tool, grant, args, auth.person, &out.detail)
+	// The shared "Fleet Agents" login writes a comment or an issue, so its last line says who acted and links the record.
+	var signed string
+	if tool == "comment_add" || tool == "issue_create" {
+		var by *contract.Signature
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) { by, err = signedAs(q, auth.session, 0); return err }); err != nil {
+			return out, err
+		}
+		out.recordID = newHubRecordID()
+		signed = "\n\n— [" + by.Text + "](" + siteOrigin() + "/executions/" + out.recordID + ")"
+	}
+	line, err := runHubYoutrackTool(ctx, call, tool, grant, args, signed, &out.detail)
 	out.observeGateway(line)
 	return out, err
 }
@@ -704,17 +714,7 @@ func youtrackAuditText(s string) string {
 	return strings.ReplaceAll(s, "\x00", "")
 }
 
-// hubYoutrackAttribution is the line every outside-agent comment ends with: the
-// shared "Fleet Agents" login wrote it, so the text names the person.
-func hubYoutrackAttribution(p *Person) string {
-	who := p.Email
-	if n := strings.TrimSpace(p.Name); n != "" && n != p.Email {
-		who = n + " (" + p.Email + ")"
-	}
-	return "\n\n— " + who + " via Fleet"
-}
-
-func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs, person *Person, detail **string) (contract.CallLine, error) {
+func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs, signed string, detail **string) (contract.CallLine, error) {
 	params := hubYoutrackProviderArgs{BoundProject: grant.RemoteID}
 	provider := "outside_" + tool
 	var resolved string // readable ID, recorded only once the provider call succeeded
@@ -755,7 +755,7 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			if strings.TrimSpace(args.Text) == "" {
 				return contract.CallLine{}, fail(400, "text is required")
 			}
-			params.Text = args.Text + hubYoutrackAttribution(person)
+			params.Text = args.Text + signed
 			if grant.Named {
 				params.BoundProject = "" // written by the immutable issue ID checked above
 				provider = "handoff_post_comment"
@@ -780,6 +780,9 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 	}
 	if tool == "issue_create" || tool == "issue_update" {
 		params.Summary, params.Description = args.Summary, args.Description
+		if tool == "issue_create" {
+			params.Description = ptr(strings.TrimLeft(deref(args.Description)+signed, "\n"))
+		}
 	}
 	if args.Skip < 0 {
 		return contract.CallLine{}, fail(400, "skip must be nonnegative")
