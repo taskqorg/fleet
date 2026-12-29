@@ -56,7 +56,10 @@ SELECT d.id, d.code, (SELECT state FROM fleet_conversation_state(d.id))::text AS
 
 -- name: EntCardExecution :one
 SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.project_id, e.task_id, e.session_id, e.experiment_id, e.host_id, e.harness, e.model, e.problem,
- e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code
+ e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code,
+ -- who acted, as an act stores it: the outside session of a call, else the agent run itself
+ (CASE WHEN e.data->>'agentConnectionId'<>'' THEN 'agent-connection:'||(e.data->>'agentConnectionId')||coalesce('/'||nullif(split_part(e.data->>'mcpSessionId','.',1),''),'')
+   WHEN e.kind='agent_run' THEN 'execution:'||e.id ELSE '' END)::text AS actor
  FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
  LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=$1;
 

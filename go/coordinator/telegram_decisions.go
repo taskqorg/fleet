@@ -963,8 +963,6 @@ func init() {
 		"decisionCurrentTaskWaiting": {"The task is waiting for this decision.", "Задача ждёт этого решения."},
 		"decisionNoOutcome":          {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
 		"decisionChoose":             {"Choose one option", "Выберите один вариант"},
-		"decisionPersonActor":        {"Fleet user", "Пользователь Fleet"},
-		"decisionAgentActor":         {"Fleet agent", "Агент Fleet"},
 		"decisionWaiting":            {"Waiting: %s", "Ожидают: %s"},
 		"decisionWait":               {"Without an answer, this decision stays open.", "Без ответа решение останется открытым."},
 		"decisionWaitAct":            {"The request stays open until the action is completed in Fleet.", "Запрос останется открытым до выполнения действия в Fleet."},

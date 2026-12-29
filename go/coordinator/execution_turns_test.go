@@ -7142,10 +7142,13 @@ func TestSQLRules(t *testing.T) {
 		ask(doc{"youtrackProjects": []string{"*"}}, owner, 400)
 		ask(doc{"youtrackProjects": []string{"AAA"}}, nil, 400)
 		grant := ask(doc{"youtrackProjects": []string{"bbb", "AAA"}}, owner, 200)
-		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed"}
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed", session: outsideSessionPrefix + "listed/1"}
 		call := func(tool string, args doc) (string, error) {
 			args["projectId"] = project
 			out, err := e.app.dispatchHubYoutrackTool(e.ctx, auth, tool, jsonBytes(args))
+			if line := "— [Session for unnamed](" + e.app.hubOrigin() + "/executions/" + out.recordID + `)"`; err == nil && (out.recordID != "") != strings.Contains(strings.Join(sent, "\n"), line) {
+				t.Errorf("%s reached YouTrack without its signature and record %q: %v", tool, out.recordID, sent)
+			}
 			return string(jsonBytes(out.result)), err
 		}
 		if _, err := call("projects", doc{}); err == nil {
@@ -7168,8 +7171,8 @@ func TestSQLRules(t *testing.T) {
 			args       doc
 			sent, got  string // what reached YouTrack, or the reply
 		}{
-			{"a comment", "comment_add", doc{"issue": "AAA-1", "text": "Invented"}, `handoff_post_comment {"issue":"2-1"`, ""},
-			{"a new issue", "issue_create", doc{"youtrackProject": "BBB", "summary": "Invented"}, `outside_issue_create {"boundProject":"0-2"`, ""},
+			{"a comment", "comment_add", doc{"issue": "AAA-1", "text": "Invented"}, `handoff_post_comment {"issue":"2-1","text":"Invented\n\n— [`, ""},
+			{"a new issue", "issue_create", doc{"youtrackProject": "BBB", "summary": "Invented"}, `outside_issue_create {"boundProject":"0-2","summary":"Invented","description":"— [`, ""},
 			{"fields", "command", doc{"issue": "BBB-1", "query": "state {In Progress} Assignee Unassigned"},
 				`"customFields":[{"name":"State","$type":"StateIssueCustomField","value":{"name":"In Progress"}},{"name":"Assignee","$type":"SingleUserIssueCustomField","value":null}]`, ""},
 			{"a move behind a field stays a field value", "command", doc{"issue": "AAA-1", "query": "State Done project CCC"}, `"value":{"name":"Done project CCC"}`, ""},
@@ -7536,6 +7539,20 @@ func TestSQLRules(t *testing.T) {
 				want := map[string]string{"signed-1": "Cx " + code + " for InvPM", "signed-2": "Cl " + code + "/2" + whom, "signed-3": "Cl " + code + "/3 for InvPM"}[x.ID]
 				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
 					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
+				}
+			}
+			if _, card := e.callJSON(t, "POST", "/api/ops/entity_card", doc{"kind": "execution", "id": "signed-1"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(card)), `"text":"Cx `+code+` for InvPM"`) {
+				t.Errorf("a run's own record: %s", jsonBytes(card))
+			}
+			for actor, want := range map[string]string{"execution:signed-1": "Cx " + code + " for InvPM", testOwnerEmail: strings.TrimPrefix(whom, " for "), deliveryActor: "Fleet", "operator": "unnamed", "": "Author unavailable"} {
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					got, err := telegramAnswerHistory(q, "invented", "acceptance", "accepted", actor, nil, "en", "")
+					if err == nil && got.Actor != want {
+						t.Errorf("an answer of %q on a Telegram card reads %q, want %q", actor, got.Actor, want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
 				}
 			}
 			for want, x := range map[string]db.HistoryExecutionActorsRow{
