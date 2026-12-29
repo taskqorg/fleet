@@ -2852,7 +2852,7 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 		shape(&check)
 	}
 	if check.Access == "read" {
-		site := agentView[siteAccessProject](jsonBytes(projectSettingsOf(q, check.ProjectID))).target(check.SiteTargetID)
+		site := agentView[siteAccessProject](projectSettingsOf(q, check.ProjectID)).target(check.SiteTargetID)
 		if site != nil && site.Scope == contract.AgentSiteAccessScopeOperator {
 			check.SiteTargetID = "" // a read-only check cannot hold it
 		}
