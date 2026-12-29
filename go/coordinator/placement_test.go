@@ -60,6 +60,27 @@ func TestPlacement(t *testing.T) {
 			t.Errorf("%s: %q takes the run, want %q", c.name, best.Harness, c.want)
 		}
 	}
+	// A pause or an excluded host names the wait, and a pause opens its Problem, only when no other route is refused.
+	paused, memory, excluded := route("codex", "subscription:s:paused"), route("codex", "host:h:overloaded"), route("codex", "placement:only:host")
+	down := route("codex", "route:h:codex:down")
+	paused.Subscription, memory.quotaPassed = &candidateSubscription{ID: "s"}, true
+	for _, c := range []struct {
+		routes   []*candidate
+		wait     *candidate
+		problems int
+	}{
+		{[]*candidate{paused, excluded, route("codex", "host:h:tool:node"), down, memory}, memory, 0},
+		{[]*candidate{paused, excluded, route("codex", "host:h:tool:node"), down}, down, 0},
+		{[]*candidate{excluded, paused, memory}, memory, 0},
+		{[]*candidate{paused, excluded}, paused, 1},
+	} {
+		st := &dispatchStalls{subscriptions: map[string]subscriptionStall{}}
+		st.addSubscriptions(c.routes, "run", 1)
+		if _, wait, _ := dispatchChoice(c.routes); wait != c.wait || len(st.subscriptions) != c.problems {
+			t.Errorf("the wait is named by %+v with %d Problems, want %+v with %d", wait, len(st.subscriptions), c.wait, c.problems)
+		}
+	}
+	check("a memory wait is named without its host", placementStallLabel(RefusalHostOverloaded, "h has 4.6 GB free, a start needs 5.0 GB") == "Eligible hosts lack free memory for a start", true)
 	// With shares for every kind, the kind drawn for a run that cannot run it hands the run on.
 	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		best, _, _ := dispatchChoice(orderBalanceDraw(id, []int64{4, 4, 2}, []*candidate{route("codex", "host:h:offline"), route("antigravity", ""), route("claude", "")}))
@@ -188,16 +209,16 @@ func TestPlacement(t *testing.T) {
 		{"never seen", nil, 0, 0, "h is waiting for its first load observation"},
 		{"old reading with room", load(15*gb, 0), hostLoadStaleMs, 1, ""},
 		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, "h observation is stale and its concurrency limit is reached (24/24 active)"},
-		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, "h cannot admit a new start using the stale observation (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, "h has 0.0 GB free, a start needs 5.0 GB, by its last, stale reading"},
 		{"reading without memory", &contract.HostLoad{Cpus: ptr(int64(24))}, 0, 1, "h cannot check memory reservations (free memory is unknown)"},
 		{"old reading that never had memory", &contract.HostLoad{Cpus: ptr(int64(24))}, hostLoadStaleMs, 1, "h observation is stale and free memory is unknown"},
 		{"paging without pressure", paging(9.31*gb, 17.54, 0.07, 16504, 52532), 0, 1, ""},
 		{"the load of 06:21", paging(6.7*gb, 31.55, 0.21, 166772, 178908), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
-		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, "h cannot admit a new start (free memory 4.60 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 2.60 GiB, below the 3.00 GiB free-memory floor)"},
+		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, "h has 4.6 GB free, a start needs 5.0 GB"},
 		{"paging at 07:26, a minute before the pressure", beforePressure, 0, 1, ""},
 		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, "h is overloaded (memory PSI some avg10 26.00%)"},
 		{"load and memory pressure", paging(15*gb, 31.55, 26, 0, 0), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
-		{"too little memory, load and pressure", paging(0, 31.55, 26, 0, 0), 0, 1, "h cannot admit a new start (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"too little memory, load and pressure", paging(0, 31.55, 26, 0, 0), 0, 1, "h has 0.0 GB free, a start needs 5.0 GB"},
 		{"every slot taken, for the task approved for recovery", load(15*gb, 500*gb), 0, 24, ""},
 		{"one slot over the limit", load(15*gb, 500*gb), 0, 25, "h is at concurrency limit (25/24 active)"},
 		{"full disk and too little memory", load(0, 0), 0, 24, "free disk 0.0 GB, below the 50.0 GB floor for new work"},

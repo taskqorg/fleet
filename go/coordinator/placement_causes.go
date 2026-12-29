@@ -569,6 +569,31 @@ func connectionPlacementRefusal(code string) RefusalCode {
 	}
 }
 
+// otherRouteWait: the refused route whose end of refusal starts the run: first one that only waits for its host, then
+// one with another passing cause, then a defect. A Paused subscription, a setting that rules the route out and a kind
+// without a share are none of them; nil when nothing else is refused.
+func otherRouteWait(cs []*candidate) (found *candidate) {
+	best := 0
+	for _, c := range cs {
+		code, _ := ClassifyCauseString(c.Cause)
+		def, known := LookupRefusalCause(code)
+		rank := 1
+		switch {
+		case !known, c.Skipped == "", c.Stop, c.noShare, def.Class == ClassIntendedSetting,
+			code == RefusalSubscriptionPaused, code == RefusalPlacementBalanceShares:
+			continue
+		case def.Class == ClassPassing && c.quotaPassed:
+			rank = 3
+		case def.Class == ClassPassing:
+			rank = 2
+		}
+		if rank > best {
+			found, best = c, rank
+		}
+	}
+	return found
+}
+
 // eligibilityRefusal: the director or project may not use the route at all: no subscription of the director applies,
 // a subscription's take rule leaves the project out, the host's own login belongs to someone else, or no subscription
 // of the director is bound to the host. No pass clears it without a changed setting.

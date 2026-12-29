@@ -17,7 +17,7 @@ The normal route uses a full-width composition beside the app rail. Wall mode fi
 
 ### Just now
 
-Read, Change, Finished, Waiting and Failed share one time axis. Running events use Change. Size the chart bins to the plot width at 38 CSS pixels per bin, with a minimum of four bins. A crowded bin in one lane uses the first event’s icon and its event count. Open it to choose any event by its exact local time. A single mark or a choice opens the row’s event card. Round the axis out to whole seconds and show its duration. The wall keeps its compact strip.
+Read, Change, Finished, Waiting and Failed share one time axis. Running events use Change. Size the chart bins to the plot width at 38 CSS pixels per bin, with a minimum of four bins. A crowded bin in one lane uses the first event’s icon and its event count. Open it to choose any event by its exact local time. A single mark or a choice opens the row’s event card. Round the axis out to whole seconds and show its duration. The wall keeps its compact strip. A start that has found no route for two minutes is a Waiting event with its cause, on the wall too: `Not placed · pds18-native has 4.8 GB free, a start needs 5.0 GB`.
 
 ### Waiting rows
 

@@ -89,9 +89,9 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 	if !load.hasPlacementObservation() {
 		return []hostRefusal{{Check: "reading", Text: host + " is waiting for its first load observation"}}
 	}
-	unknown, short := host+" cannot check memory reservations (free memory is unknown)", host+" cannot admit a new start ("
+	unknown, stale := host+" cannot check memory reservations (free memory is unknown)", ""
 	if load.placementObservationStale(now) {
-		unknown, short = host+" observation is stale and free memory is unknown", host+" cannot admit a new start using the stale observation ("
+		unknown, stale = host+" observation is stale and free memory is unknown", ", by its last, stale reading"
 		if slots <= 0 {
 			out = append(out, hostRefusal{Check: "slots", Text: host + " observation is stale and its concurrency limit is unknown"})
 		} else if slotsFull(active, slots, nil, nil) {
@@ -103,7 +103,7 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 	if load.MemFree == nil || load.MemTotal == nil || *load.MemTotal <= 0 {
 		out = append(out, hostRefusal{Check: "memory", Text: unknown})
 	} else if r := m.admission().memory(load, assigned, candidate); r != nil {
-		r.Text = short + r.Text + ")"
+		r.Text = host + " has " + r.Text + stale
 		out = append(out, *r)
 	}
 	for _, r := range m.admission().pressures(load, now) {

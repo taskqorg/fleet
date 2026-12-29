@@ -6,7 +6,7 @@ import {
   AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { callStatus, capital, failedReason, historyPath, historyText, historyTitle, InspectHistoryEvent, liveHistoryPath, runFailureReason, runVerb, shownTaskCode, taskWord, useEventRowAnchor } from './history.tsx';
+import { callStatus, capital, failedReason, historyPath, historyText, historyTitle, InspectHistoryEvent, liveHistoryPath, runFailureReason, runVerb, shownTaskCode, startWait, taskWord, useEventRowAnchor } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 import { useLocation } from '../router.ts';
 
@@ -29,7 +29,7 @@ function classifyEntry(e: Entry, hostName: (id: string) => string): { row: numbe
     return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: failedText(e) };
   }
   if (e.outcome === 'waiting') {
-    return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
+    return { row: 4, tone: 'waiting', icon: e.kind === 'run' ? 'activity' : 'message-circle-question', statusText: 'Waiting' };
   }
   if (e.kind === 'call') {
     if (e.detail?.reads === true) return { row: 1, tone: 'read', icon: 'terminal' };
@@ -53,6 +53,7 @@ function eventStatus(item: FeedItem): string | undefined {
   const e = item.entry;
   if (e.kind === 'call') return callStatus(e) || undefined;
   if (e.outcome === 'failed') return ['Failed', e.kind === 'run' ? runFailureReason(e) : failedReason(e)].filter(Boolean).join(' · ');
+  if (e.verb === 'not placed') return ['Not placed', startWait(e)].filter(Boolean).join(' · ');
   if (e.kind === 'run' && e.outcome === 'info') return item.statusText;
   if (e.kind === 'task') return capital(e.verb === 'created' && e.detail?.held ? 'created, held' : taskWord(e));
   return capital(e.verb);

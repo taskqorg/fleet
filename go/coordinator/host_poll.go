@@ -132,8 +132,12 @@ func (n admissionNumbers) memory(load *hostLoadObservation, assigned, candidate 
 	floor := max(n.FreeMemoryShare*total, n.FreeMemoryGiB*gib)
 	remaining := free - assigned - candidate
 	if remaining < floor {
-		return &hostRefusal{Check: "memory", Value: &remaining, Limit: &floor, Text: fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor",
-			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib)}
+		// Rounded apart, so a shortage of a few megabytes never reads as two equal figures.
+		text := fmt.Sprintf("%.1f"+memoryShortWords+"%.1f GB", math.Floor(max(0, free-assigned)/gib*10)/10, math.Ceil((candidate+floor)/gib*10)/10)
+		if assigned > 0 {
+			text += fmt.Sprintf(" (%.1f GB more is kept for runs that just started)", assigned/gib)
+		}
+		return &hostRefusal{Check: "memory", Value: &remaining, Limit: &floor, Text: text}
 	}
 	return nil
 }

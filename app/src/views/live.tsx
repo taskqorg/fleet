@@ -974,7 +974,7 @@ export function Live(props: { wall: boolean }) {
     const { projectIds, excludeProjectIds } = scopeIds();
     return {
       section: 'work',
-      ...(props.wall ? { fold: true, excludeVerbs: ['started', 'wrote', 'placed', 'not placed'], limit: FEED }
+      ...(props.wall ? { fold: true, excludeVerbs: ['started', 'wrote', 'placed'], limit: FEED }
         : { eventTime: true, inspect: true, limit: 20 }),
       ...(projectIds?.length ? { projectIds } : {}),
       ...(excludeProjectIds?.length ? { excludeProjectIds } : {}),

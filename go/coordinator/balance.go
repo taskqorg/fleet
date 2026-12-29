@@ -271,7 +271,7 @@ func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 			return wait.message(now)
 		}
 		if run.PlacementWait != nil && run.PlacementWait.Code != RefusalSubscriptionPaused {
-			if label := placementStallLabel(run.PlacementWait.Code); label != "" {
+			if label := placementStallLabel(run.PlacementWait.Code, run.PlacementWait.Detail); label != "" {
 				return label
 			}
 		}
