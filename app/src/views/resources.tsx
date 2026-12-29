@@ -152,6 +152,8 @@ export function resourceTotals(
         note: tokM.basis !== 'unavailable' && parts.length ? parts.join(' · ') : undefined,
       });
     }
+    // Paid per use, beside a subscription's tokens: never added to them.
+    if (r.paidTokens?.total) items.push({ label: 'Paid tokens', m: resNum(r.paidTokens.total, r.paidTokens.basis), kind: 'count' });
     const toolM = r.tools.totalCalls > 0 ? resNum(r.tools.totalCalls, r.tools.basis) : { value: 0, basis: r.tools.basis };
     if (r.tools.totalCalls > 0 || (!hide && r.tools.turns > 0 && r.tools.basis !== 'unavailable')) {
       items.push({

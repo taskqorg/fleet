@@ -409,6 +409,7 @@ func int64OrZero(v *int64) int64 {
 
 type trialSpendAcc struct {
 	tokensTotal  int64
+	paidTokens   int64 // of tool calls
 	cost      *contract.SpendMoney
 	costPriced   int
 	costUnpriced int
@@ -668,9 +669,11 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 				continue
 			}
 			ts := ensureTrialSpend(trialID)
-			if sp.Kind == "agent_run" || sp.Kind == "child_agent" || sp.TokensInput != nil || sp.TokensOutput != nil {
-				ts.tokensTotal += int64OrZero(sp.TokensInput) + int64OrZero(sp.TokensOutput) + int64OrZero(sp.TokensCacheRead) + int64OrZero(sp.TokensCacheWrite)
+			tokens := &ts.tokensTotal
+			if sp.Kind == "tool_run" {
+				tokens = &ts.paidTokens
 			}
+			*tokens += int64OrZero(sp.TokensInput) + int64OrZero(sp.TokensOutput) + int64OrZero(sp.TokensCacheRead) + int64OrZero(sp.TokensCacheWrite)
 			if sp.HasSpend {
 				if len(sp.Payload) > 0 {
 					figs, err := decodeCostFigures(sp.Payload)
@@ -710,7 +713,9 @@ func labLeaderboard(q *Request, r *contract.LabLeaderboardRequest) (contract.Lab
 		ts := spendByTrial[tr.ID]
 		var trialTokens int64
 		if ts != nil {
-			trialTokens = ts.tokensTotal
+			if trialTokens = ts.tokensTotal; trialTokens == 0 {
+				trialTokens = ts.paidTokens // a trial of paid calls only; the two kinds are never added
+			}
 		}
 		trialDur, hasDur := labTrialDurationMs(tr)
 

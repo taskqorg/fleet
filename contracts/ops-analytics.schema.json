@@ -524,7 +524,7 @@
         "activeMs": {"type": ["number", "null"], "$comment": "Sum of recorded active time, using recorded wall duration for leaves without active time. Null when no duration was recorded."},
         "cost": {"type": "array", "items": {"$ref": "ops.schema.json#/$defs/CostFigure"}},
         "unpriced": {"type": "integer"},
-        "share": {"type": ["number", "null"]}
+        "share": {"type": ["number", "null"], "$comment": "The row's part of the subscription value; paid figures are left out."}
       },
       "additionalProperties": false
     },

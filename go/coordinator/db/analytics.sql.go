@@ -247,6 +247,7 @@ leaves AS MATERIALIZED (
   coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
   (t.execution_id IS NOT NULL) AS has_totals,
   (coalesce(t.billing_basis, '') = 'subscription' OR (coalesce(t.billing_basis, '') IN ('', 'unavailable') AND e.account_id IS NOT NULL AND cm_acc.id IS NULL)) AS is_sub,
+  t.billing_basis,
   t.tokens_input,
   coalesce(t.tokens_input_basis, 'unavailable') AS tokens_input_basis,
   t.tokens_reasoning,
@@ -349,7 +350,7 @@ SELECT
   'id', l.id, 'kind', l.kind, 'state', l.state,
   'started_ms', CASE WHEN l.started_at IS NOT NULL THEN (extract(epoch FROM l.started_at) * 1000)::bigint END,
   'ended_ms', CASE WHEN l.ended_at IS NOT NULL THEN (extract(epoch FROM l.ended_at) * 1000)::bigint END,
-  'has_totals', l.has_totals,
+  'has_totals', l.has_totals, 'billing_basis', l.billing_basis,
   'tokens_input', l.tokens_input, 'tokens_input_basis', l.tokens_input_basis,
   'tokens_output', l.tokens_output, 'tokens_output_basis', l.tokens_output_basis,
   'tokens_cache_read', l.tokens_cache_read, 'tokens_cache_read_basis', l.tokens_cache_read_basis,
@@ -783,9 +784,9 @@ task_spend AS (
  WHERE purpose = 'task' AND task_id IS NOT NULL
  GROUP BY utc_day, task_id
 ), coverage_profiles AS (
- SELECT coalesce(profile_id, '') AS profile, sum(cost_val) AS usd
+ SELECT coalesce(profile_id, '') AS profile, sum(cost_val) AS usd -- subscription value, as in unknownBotUsd: a paid figure is never added to it
  FROM overview_items
- WHERE $1::boolean AND cost_currency = 'USD' AND cost_val IS NOT NULL
+ WHERE $1::boolean AND cost_currency = 'USD' AND cost_basis = 'subscription' AND cost_val IS NOT NULL
  GROUP BY profile_id
 ), coverage_models AS (
  SELECT coalesce(nullif(model, ''), 'Unknown model') AS model,
@@ -838,7 +839,7 @@ SELECT
   'coverageModels', (SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.runs DESC, m.model), '[]'::jsonb) FROM coverage_models m),
   'coverageProfiles', (SELECT coalesce(jsonb_agg(to_jsonb(p)), '[]'::jsonb) FROM coverage_profiles p),
   'unknownBotUsd', (SELECT coalesce(sum(cost_val), 0) FROM overview_items
-    WHERE $1::boolean AND cost_currency = 'USD' AND nullif(bot_id, '') IS NULL))
+    WHERE $1::boolean AND cost_currency = 'USD' AND cost_basis = 'subscription' AND nullif(bot_id, '') IS NULL))
  END::jsonb AS overview
 FROM selected_items
 GROUP BY 1, 2, 3, 4, 5, 6, utc_day
