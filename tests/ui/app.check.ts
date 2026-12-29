@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { chromium, type Page } from 'playwright';
 import { lit } from '../harness.ts';
+import people from '../trial/people.json' with { type: 'json' };
 import { checkServer, OWNER } from './seed.ts';
 
 process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
@@ -140,6 +141,11 @@ try {
     await mine.reload();
     await checks(mine, true).waitFor();
     await checks(await liveOf(OWNER), true).waitFor();
+    const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
+    const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
+    })).status, [...people, viewer]);
+    assert.equal(added, 200, 'the owner adds a viewer');
     for (const person of ['member@trial.test', 'viewer@trial.test']) {
       const other = await liveOf(person);
       await checks(other, false).waitFor();
