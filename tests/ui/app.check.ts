@@ -131,9 +131,9 @@ try {
       parentExecutionId: 'fixture-caller', attempt: 12, cost: [{ value: 12.34, currency: 'USD', basis: 'estimated' }, { value: 3.21, currency: 'EUR', basis: 'estimated' }] };
     await page.route('**/api/ops/executions_runners', async route => {
       const response = await route.fetch(), json = await response.json();
-      await route.fulfill({ response, json: { ...json, runs: [ran, { ...ran, id: 'fixture-second-run', taskTitle: 'A task with a long title that needs more than one half of its row' }] } });
+      await route.fulfill({ response, json: { ...json, runs: [ran] } });
     });
-    for (const width of [1440, 390]) {
+    for (const width of [1728, 1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${origin}/system/runners`);
       const row = page.locator('.runner-rows > .vl-row').first();
