@@ -599,8 +599,24 @@ func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCac
 	if d.delivery.URL != "" {
 		return fail(409, installedChangeLabel(d.delivery)+" Review the installed change and any missing evidence.")
 	}
+	key, attempts, err := retainedCheckAttempts(q, t, cache)
+	if err != nil || key == "" {
+		return err
+	}
+	row, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	latest, err := executionMaybe(q, row.ID)
+	if err != nil {
+		return err
+	}
 	// A merged change whose check lacked a tool or an access is unproven, not bad: the task waits for the missing item.
-	return recoveryUnavailableEvidence(q, t, "", cache)
+	gap, err := deliveryBlockedCheck(q, t, latest, key, attempts)
+	if err != nil || gap == nil {
+		return err
+	}
+	return deliveryRefusal("unavailable_evidence", deliveryUnavailableReason(gap))
 }
 
 func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {

@@ -11571,9 +11571,14 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 				return err
 			}
 		}
-		var refusal *HTTPError
-		if _, err := taskTransition(q, task, "recovery_fail", "Invented reason"); !errors.As(err, &refusal) || refusal.Code != 409 || !strings.Contains(refusal.Msg, missing) {
-			return fmt.Errorf("a merged change with a blocked check failed: %w", err)
+		for _, admitted := range []bool{true, false} { // the report counts also from a run that Fleet did not start as a check
+			var refusal *HTTPError
+			if _, err := taskTransition(q, task, "recovery_fail", "Invented reason"); !errors.As(err, &refusal) || refusal.Code != 409 || !strings.Contains(refusal.Msg, missing) {
+				return fmt.Errorf("a merged change with a blocked check failed (admitted %t): %w", admitted, err)
+			}
+			if err := exec(q, "DELETE FROM task_delivery_verification WHERE task_id=$1", task); err != nil {
+				return err
+			}
 		}
 		return undo
 	}); !errors.Is(err, undo) {
