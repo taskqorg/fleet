@@ -1603,6 +1603,41 @@ func sqlHistoryFilters(r *contract.HistoryViewRequest, owner, roster, releases b
 	for _, k := range r.ExcludeKinds {
 		c = append(c, "NOT ("+kind(k)+")")
 	}
+	// Typed chips intersect with the legacy filters. A field's positive chips
+	// are alternatives. Exclusions still allow entries without a project.
+	var includeKinds, includeProjects []string
+	for _, condition := range r.Conditions {
+		var predicate string
+		switch condition.Field {
+		case contract.HistoryFieldKind:
+			predicate = kind(contract.HistoryKind(condition.Value))
+			if !valueOr(condition.Exclude) {
+				includeKinds = append(includeKinds, "("+predicate+")")
+				continue
+			}
+		case contract.HistoryFieldProject:
+			switch {
+			case condition.Value == "-":
+				predicate = "project_id IS NULL"
+			case valueOr(condition.Exclude):
+				predicate = "project_id IS NOT NULL AND project_id = " + arg(condition.Value)
+			default:
+				predicate = "project_id = " + arg(condition.Value)
+			}
+			if !valueOr(condition.Exclude) {
+				includeProjects = append(includeProjects, predicate)
+				continue
+			}
+		default:
+			continue
+		}
+		c = append(c, "NOT ("+predicate+")")
+	}
+	for _, includes := range [][]string{includeKinds, includeProjects} {
+		if len(includes) > 0 {
+			c = append(c, "("+strings.Join(includes, " OR ")+")")
+		}
+	}
 	if len(r.Verbs) > 0 {
 		c = append(c, "verb = ANY("+arg(r.Verbs)+"::text[])")
 	}
@@ -1641,8 +1676,8 @@ func sqlHistoryFilters(r *contract.HistoryViewRequest, owner, roster, releases b
 	return c, p
 }
 
-func sqlHistorySummary(r *contract.HistoryViewRequest, owner, roster bool, groups, actors []string, matched []int64) (string, []any) {
-	c, p := sqlHistoryFilters(r, owner, roster, false, groups, actors)
+func sqlHistorySummary(r *contract.HistoryViewRequest, owner, roster, releases bool, groups, actors []string, matched []int64) (string, []any) {
+	c, p := sqlHistoryFilters(r, owner, roster, releases, groups, actors)
 	if matched != nil {
 		p = append(p, matched)
 		c = append(c, "seq = ANY($"+strconv.Itoa(len(p))+"::bigint[])")

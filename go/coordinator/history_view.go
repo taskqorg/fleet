@@ -76,31 +76,46 @@ func historySummary(q *Request, r *contract.HistorySummaryRequest) (contract.His
 		return out, err
 	}
 	var matched []int64
+	releases := historyReadsHostReleases(q)
 	if match.active() {
 		matched = []int64{}
-		if err := walkHistoryMatches(q, &filter, access, false, match, 0, func(row historyStored, _ []historyValue) bool {
+		if err := walkHistoryMatches(q, &filter, access, releases, match, 0, func(row historyStored, _ []historyValue) bool {
 			matched = append(matched, row.e.Seq)
 			return true
 		}); err != nil {
 			return out, err
 		}
 	}
-	sql, args := sqlHistorySummary(&filter, access.owner, access.roster, access.groups, access.actors, matched)
-	rows, err := q.tx.Query(q.ctx(), sql, args...)
-	if err != nil {
-		return out, err
-	}
-	var bucket int
-	var count contract.HistoryInterval
-	_, err = pgx.ForEachRow(rows, []any{&bucket, &count.Events, &count.Errors}, func() error {
-		out.Events += count.Events
-		out.Errors += count.Errors
-		if bucket >= 0 {
-			out.Intervals[bucket] = count
+	sql, args := sqlHistorySummary(&filter, access.owner, access.roster, releases, access.groups, access.actors, matched)
+	read := func() error {
+		rows, err := q.tx.Query(q.ctx(), sql, args...)
+		if err != nil {
+			return err
 		}
-		return nil
-	})
+		var bucket int
+		var count contract.HistoryInterval
+		_, err = pgx.ForEachRow(rows, []any{&bucket, &count.Events, &count.Errors}, func() error {
+			out.Events += count.Events
+			out.Errors += count.Errors
+			if bucket >= 0 {
+				out.Intervals[bucket] = count
+			}
+			return nil
+		})
+		return err
+	}
+	if releases {
+		err = unscopedNoVal(q, read)
+	} else {
+		err = read()
+	}
 	return out, err
+}
+
+// Host releases have no project. The Fleet Hub includes them for a reader
+// with full access; names and details still use the caller's ordinary scope.
+func historyReadsHostReleases(q *Request) bool {
+	return q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
 }
 
 // historyStage times one stage of the request twice: a Server-Timing phase on the response and a child span of the
@@ -156,7 +171,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	// A host's release belongs to no project: the hub reads it under project fleet, for a person with full access. The wider
 	// row scope holds for this one query.
-	releases := q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
+	releases := historyReadsHostReleases(q)
 	var all []historyStored
 	if match.active() {
 		err = walkHistoryMatches(q, r, access, releases, match, before, func(row historyStored, _ []historyValue) bool {

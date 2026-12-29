@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -130,7 +129,16 @@ func historySessionValue(e contract.HistoryEntry) string {
 // All History search consumers walk the same scoped and presented matches.
 // The list stops at a full page. Aggregates and suggestions traverse the period.
 func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access historyAccess, releases bool, match historyMatch, before int64, visit func(historyStored, []historyValue) bool) error {
-	const batch = 512
+	const firstBatch, nextBatch = 512, 8192
+	batch := firstBatch
+	now, zone := time.Now(), time.UTC
+	if name := deref(filter.Timezone); name != "" {
+		var err error
+		zone, err = time.LoadLocation(name)
+		if err != nil || name == "Local" {
+			return fail(400, "timezone must be an IANA time zone")
+		}
+	}
 	hostLabels := map[string]string{}
 	for {
 		sql, args := sqlHistorySearchPage(filter, before, batch, access, releases)
@@ -167,7 +175,11 @@ func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access 
 		for i, e := range entries {
 			host := hostLabels[deref(e.HostId)]
 			vals := historyValues(e, host, historySessionValue(rows[i].e))
-			if match.accepts(historyRowWords(e, host), vals) {
+			words := ""
+			if len(match.words) != 0 {
+				words = historyRowWords(e, host) + " " + historyTimeWords(e.At, now, zone)
+			}
+			if match.accepts(words, vals) {
 				rows[i].e = e
 				if !visit(rows[i], vals) {
 					return nil
@@ -178,6 +190,7 @@ func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access 
 			return nil
 		}
 		before = rows[len(rows)-1].e.Seq
+		batch = nextBatch
 	}
 }
 
@@ -199,18 +212,15 @@ func historySuggestions(q *Request, r *contract.HistorySuggestionsRequest) (cont
 	}
 	found := map[key]contract.HistorySuggestion{}
 	prefix := historySearchWords(deref(r.Prefix))
-	err = walkHistoryMatches(q, &filter, access, false, match, 0, func(row historyStored, vals []historyValue) bool {
+	err = walkHistoryMatches(q, &filter, access, historyReadsHostReleases(q), match, 0, func(row historyStored, vals []historyValue) bool {
 		for _, v := range vals {
 			if r.Field != nil && *r.Field != v.field {
 				continue
 			}
-			if !historySuggestionPrefix(v.label, prefix) {
-				continue
-			}
 			k := key{v.field, v.value}
-			item, ok := found[k]
-			if !ok {
-				item = contract.HistorySuggestion{Field: v.field, Value: v.value, Label: v.label}
+			item := found[k]
+			if item.Label == "" && historySuggestionPrefix(v.label, prefix) {
+				item.Field, item.Value, item.Label = v.field, v.value, v.label
 				if v.field == contract.HistoryFieldSession {
 					item.LastAt = ptr(row.e.At)
 					for _, fact := range vals {
@@ -228,10 +238,24 @@ func historySuggestions(q *Request, r *contract.HistorySuggestionsRequest) (cont
 	if err != nil {
 		return out, err
 	}
-	out.Suggestions = append(out.Suggestions, slices.Collect(maps.Values(found))...)
+	for _, item := range found {
+		if item.Label != "" {
+			out.Suggestions = append(out.Suggestions, item)
+		}
+	}
 	slices.SortFunc(out.Suggestions, func(a, b contract.HistorySuggestion) int {
 		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Label, b.Label), cmp.Compare(a.Field, b.Field), cmp.Compare(a.Value, b.Value))
 	})
+	if len(prefix) == 0 {
+		// The selected History search opens with 40 options. Keep that many
+		// choices per field so narrower requests can discover the tail.
+		const perField = 40
+		shown := map[contract.HistoryField]int{}
+		out.Suggestions = slices.DeleteFunc(out.Suggestions, func(item contract.HistorySuggestion) bool {
+			shown[item.Field]++
+			return shown[item.Field] > perField
+		})
+	}
 	return out, nil
 }
 

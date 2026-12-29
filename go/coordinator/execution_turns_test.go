@@ -10084,6 +10084,42 @@ func TestSQLRules(t *testing.T) {
 				}
 				last, filter["before"] = &row, page.NextCursor
 			}
+			// Cross the first search batch and the unprefixed suggestion limit
+			// with events written by the normal tool-run activity trigger.
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) "+
+				"SELECT 'history-batch-' || n, 'tool_run', 'succeeded', $1, $2, now(), now(), "+
+				"jsonb_build_object('agentConnectionId','batch-connection','mcpSessionId',CASE WHEN n <= 2 THEN 'batch-rename' ELSE 'batch-other' END, "+
+				"'clientClaim','codex','tool','batchprobe:' || (n%45)) FROM generate_series(1,541) n", project, testOwnerEmail)
+			for i, name := range []string{"Alpha", "Beta"} {
+				stated := time.Now().Add(time.Duration(-14+i) * 24 * time.Hour)
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,at,value) VALUES ($1,$2,'agent-session:batch-connection/batch-rename','signature',$3,$4::jsonb)",
+					newID(), testOwnerEmail, stated, string(jsonBytes(signatureOf("codex", name, "Invented"))))
+				lifecycleSQL(t, e, "UPDATE activity SET at=$2 WHERE subject=$1", fmt.Sprintf("execution:history-batch-%d", i+1), stated.Add(time.Hour))
+			}
+			batchFilter := doc{"query": "batchprobe",
+				"conditions": []doc{{"field": "kind", "value": "call"}, {"field": "project", "value": project}}}
+			askHints := func(field, prefix string) []contract.HistorySuggestion {
+				t.Helper()
+				out, err := e.app.runOp(&Request{app: e.app, person: person}, "history_suggestions",
+					jsonBytes(doc{"filter": batchFilter, "field": field, "prefix": prefix}), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out.(contract.HistorySuggestionsReply).Suggestions
+			}
+			if hints := askHints("operation", ""); len(hints) != 40 || hints[0].Value != "batchprobe:1" || hints[0].Count != 13 {
+				t.Errorf("top operation suggestions: %+v", hints)
+			}
+			if hints := askHints("session", "Alpha"); len(hints) != 1 || hints[0].Count != 2 || !strings.Contains(hints[0].Label, "Alpha") {
+				t.Errorf("suggestion for a past session name: %+v", hints)
+			}
+			date := time.Date(2026, time.December, 18, 23, 30, 0, 0, time.UTC)
+			lifecycleSQL(t, e, "UPDATE activity SET at=$1 WHERE subject='execution:history-batch-1'", date)
+			checkHistorySearch(person, doc{"query": "19 Dec batchprobe", "timezone": "Asia/Bangkok", "since": date.Add(-time.Hour).UnixMilli(), "until": date.Add(time.Hour).UnixMilli()}, 1)
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE subject LIKE 'execution:history-batch-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'history-batch-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'history-batch-%'")
+			lifecycleSQL(t, e, "DELETE FROM audit_log WHERE target='agent-session:batch-connection/batch-rename'")
 			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email='history-search@example.test'")
 			lifecycleSQL(t, e, "DELETE FROM person WHERE email='history-search@example.test'")
 			for who, c := range map[*Person][]string{
@@ -10405,6 +10441,23 @@ func TestSQLRules(t *testing.T) {
 				}
 				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"call"}, "query": "external agent " + owner}); err != nil || !strings.Contains(got, `"subject":"execution:hubrow-call-`+own+`"`) || strings.Contains(got, `"subject":"execution:hubrow-call-`+other+`"`) {
 					t.Errorf("search for an external signature of %s in %s: %v %.1000s", owner, own, err, got)
+				}
+				for _, op := range []string{"history_summary", "history_suggestions"} {
+					request := doc{"projectId": own, "filter": doc{
+						"projectIds": []string{other}, "sessionId": "hubrow-" + own, "query": "heliotrope", "verbs": []string{"wrote"},
+					}}
+					if op == "history_suggestions" {
+						request["field"] = "kind"
+					}
+					out, err := read(op, request)
+					var reply struct {
+						Events      int64                        `json:"events"`
+						Suggestions []contract.HistorySuggestion `json:"suggestions"`
+					}
+					if err != nil || json.Unmarshal([]byte(out), &reply) != nil || (op == "history_summary" && reply.Events != 3) ||
+						(op == "history_suggestions" && (len(reply.Suggestions) != 1 || reply.Suggestions[0].Count != 3)) {
+						t.Errorf("%s scoped to %s: %v %.1000s", op, own, err, out)
+					}
 				}
 				// A name of two people gives the entries of both.
 				lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,actor,project_id,group_key) VALUES ('settings','changed','info','system','bot:hubrow-1',$1,$2,'hubrow'),('settings','changed','info','system','bot:hubrow-2','two-projects@namesake.test',$2,'hubrow')`, reader, own)

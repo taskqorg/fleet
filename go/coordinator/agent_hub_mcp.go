@@ -440,6 +440,18 @@ func hubSummaryTool(name string, op contract.Operation, projects []string) mcpse
 	props["projectId"] = jsonBytes(hubProjectProp(projects))
 	description := op.Description
 	switch name {
+	case "history_view":
+		delete(props, "excludeProjectIds")
+		limit := recOf(props["limit"])
+		limit["maximum"] = jsonBytes(100)
+		props["limit"] = jsonBytes(limit)
+	case "history_summary", "history_suggestions":
+		filter := recOf(props["filter"])
+		fields := recOf(filter["properties"])
+		delete(fields, "projectIds")
+		delete(fields, "excludeProjectIds")
+		filter["properties"] = jsonBytes(fields)
+		props["filter"] = jsonBytes(filter)
 	case "publishing_status":
 		delete(props, "excludeProjectIds")
 		description = "Publishing status of a granted project's pull or merge requests: stage, checks, review, merge readiness, release and landing. Give taskId for the requests of one task. Read it before problem_recover."
@@ -504,10 +516,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 		}
 	}
 	minOne := 1
-	historyKinds := hubSchemaProp{Type: "string"}
-	for _, k := range contract.HistoryKindValues {
-		historyKinds.Enum = append(historyKinds.Enum, string(k))
-	}
+
 	maxRows := 500
 	maxPage := 100
 
@@ -630,33 +639,9 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 					},
 				}),
 			},
-			mcpserve.Tool{
-				Name:        "history_view",
-				Description: "Read the history of a granted project, newest first, with the filters of the History page. Use event type call for External agents (Hub calls only). Page older entries with before set to the reply's nextCursor. A task's pause is kind task with verb paused: its reason is detail.reason, and detail.held says whether it is a hold; the resume is the move with detail.from paused. Event type release is read under project fleet, by a person with full access.",
-				InputSchema: jsonBytes(hubToolSchema{
-					Type:     "object",
-					Required: []string{"projectId"},
-					Properties: map[string]hubSchemaProp{
-						"projectId":    hubProjectProp(allIDs),
-						"taskId":       {Type: "string", Description: "Optional task, by id or code (T-FLT-42)"},
-						"sessionId":    {Type: "string", Description: "Optional conversation, by id or code"},
-						"experimentId": {Type: "string", Description: "Optional experiment, by id or code"},
-						"botId":        {Type: "string", Description: "Optional bot, by id or code"},
-						"hostId":       {Type: "string", Description: "Optional event host"},
-						"kinds":        {Type: "array", Description: "Only these event types", Items: &historyKinds},
-						"excludeKinds": {Type: "array", Description: "Leave these event types out, for example problem", Items: &historyKinds},
-						"excludeVerbs": {Type: "array", Description: "Leave entries with these verbs out: started leaves runs under way out, wrote leaves messages out", Items: &hubSchemaProp{Type: "string"}},
-						"verbs":        {Type: "array", Description: "Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.", Items: &hubSchemaProp{Type: "string"}},
-						"actor":        {Type: "string", Description: "Only entries by this actor, as an entry's actorId gives it: a person's name (two people with one name give the entries of both), a bot id, an agent (claude, codex, antigravity) for a run without a bot, an MCP session of an external agent (agent-connection:...) or fleet. A Hub call is stored under its person."},
-						"outcome":      {Type: "string", Description: "Only this event result", Enum: []string{"ok", "failed", "stopped", "waiting", "running", "info"}},
-						"since":        {Type: "integer", Description: "Only entries at or after this time, in ms"},
-						"until":        {Type: "integer", Description: "Only entries before this time, in ms"},
-						"fold":         {Type: "boolean", Description: "Fold repeats into one entry with n; off, every event is its own entry"},
-						"before":       {Type: "integer", Description: "nextCursor of the previous page"},
-						"limit":        {Type: "integer", Description: "Entries to return (1-100)", Minimum: &minOne, Maximum: &maxPage},
-					},
-				}),
-			},
+			hubSummaryTool("history_view", contract.Operations["history_view"], allIDs),
+			hubSummaryTool("history_summary", contract.Operations["history_summary"], allIDs),
+			hubSummaryTool("history_suggestions", contract.Operations["history_suggestions"], allIDs),
 			mcpserve.Tool{
 				Name:        "access_grants",
 				Description: "List the access grants of a granted project: databases, files, YouTrack, sites and servers.",
@@ -1034,7 +1019,7 @@ func hubMethodLabel(method string) string {
 // hubToolClass names the dispatch path a tool takes, mirroring dispatchHubTool; an unregistered name is "unknown".
 func hubToolClass(tool string, fleet bool) string {
 	switch tool {
-	case "my_access", hubDoctorTool, hubRepairTool, "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
+	case "my_access", hubDoctorTool, hubRepairTool, "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "history_summary", "history_suggestions", "access_grants":
 		return "read"
 	case "artifact_get":
 		return "artifact"
@@ -1290,7 +1275,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 		reply.AgentConnection.ClientClaim = auth.clientClaim
 		return hubToolOutcome{result: reply}, nil
 
-	case "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
+	case "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "history_summary", "history_suggestions", "access_grants":
 		return a.dispatchHubReadOp(ctx, r, auth, tool, rawArgs)
 
 	case "artifact_get":
@@ -1553,6 +1538,22 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 			return hubToolOutcome{projectID: &pid}, fail(400, "Invalid arguments")
 		}
 		h.ProjectIds, h.ExcludeProjectIds, h.Limit = []string{pid}, nil, ptr(int64(limit))
+		opBody = jsonBytes(h)
+	case "history_summary":
+		opName = tool
+		var h contract.HistorySummaryRequest
+		if err := json.Unmarshal(rawArgs, &h); err != nil {
+			return hubToolOutcome{projectID: &pid}, fail(400, "Invalid arguments")
+		}
+		h.Filter.ProjectIds, h.Filter.ExcludeProjectIds = []string{pid}, nil
+		opBody = jsonBytes(h)
+	case "history_suggestions":
+		opName = tool
+		var h contract.HistorySuggestionsRequest
+		if err := json.Unmarshal(rawArgs, &h); err != nil {
+			return hubToolOutcome{projectID: &pid}, fail(400, "Invalid arguments")
+		}
+		h.Filter.ProjectIds, h.Filter.ExcludeProjectIds = []string{pid}, nil
 		opBody = jsonBytes(h)
 	case "access_grants":
 		opName = "access_grants"

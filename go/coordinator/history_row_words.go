@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 )
@@ -65,6 +66,27 @@ func historyRowWords(e contract.HistoryEntry, host string) string {
 		row += " " + strings.Join(contract.Vocabulary.Glossary["externalAgent"].Aliases, " ")
 	}
 	return row + " " + deref(e.Actor) + " " + historyOutcomeWords(e.Outcome)
+}
+
+// The row's time marker has a compact visible age and an exact local tooltip.
+func historyTimeWords(at float64, now time.Time, zone *time.Location) string {
+	event := time.UnixMilli(int64(at)).In(zone)
+	age := max(0, now.Sub(event))
+	exact := event.Format("2 Jan 2006 15:04")
+	switch {
+	case age < 5*time.Second:
+		return exact + " just now"
+	case age < time.Minute:
+		return exact + " " + strconv.FormatInt(int64(age/time.Second), 10) + "s"
+	case age < time.Hour:
+		return exact + " " + strconv.FormatInt(int64(age/time.Minute), 10) + "m"
+	case age < 24*time.Hour:
+		return exact + " " + strconv.FormatInt(int64(age/time.Hour), 10) + "h"
+	case age < 7*24*time.Hour:
+		return exact + " " + strconv.FormatInt(int64(age/(24*time.Hour)), 10) + "d"
+	default:
+		return exact
+	}
 }
 
 // historyRowSentence is the coordinator's History sentence used by search.
