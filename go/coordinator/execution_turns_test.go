@@ -4390,6 +4390,94 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("the refused run left the task %s", got)
 			}
 		}
+		// A cancelled or failed task has its merge switched off like a held one: its wake stays open and repeats a failed
+		// command until one succeeds. Later a run's merge request is switched off too, a person's is not.
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('ended-host',now(),jsonb_build_object('capabilities',jsonb_build_array($1::text)))`,
+			contract.PublishingHostCapability("github", "github.com", repo))
+		for number, trigger := range map[int64]string{8: "cancel", 9: "recovery_fail", 10: "hold"} {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
+			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+			receipt := func(field, source string) {
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES($1,'invented',$2,$3,$4,$5::text::jsonb)", newID(), "publishing:"+repo, field, project,
+					string(jsonBytes(doc{"provider": "github", "host": "github.com", "repo": repo, "number": number, "branch": "fleet/" + sid, "headSha": head, "state": "open", "sourceExecutionId": source})))
+			}
+			write := func(fn func(*Request) error) {
+				t.Helper()
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, fn); err != nil {
+					t.Fatalf("%s: %v", trigger, err)
+				}
+			}
+			wake := func(name string, commands int, open bool) {
+				t.Helper()
+				write(func(q *Request) error {
+					w, err := q.db().TaskWakeGet(q.ctx(), "task:"+task)
+					if err != nil || w.Disposition != nil {
+						return err
+					}
+					return applyTaskWake(q, w.NextAttemptAt.Add(time.Second), &kitClaim{Key: w.ID, Guard: []any{w.Revision}})
+				})
+				var sent int
+				var stays bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM command WHERE payload->'payload'->>'action'='cancel_merge_request' AND payload->'payload'->>'number'=$2::text),
+					disposition IS NULL FROM task_wake WHERE id='task:'||$1::text`, task, strconv.FormatInt(number, 10)).Scan(&sent, &stays); err != nil || sent != commands || stays != open {
+					t.Errorf("%s, %s: %d switch-off commands, wake open %t, %v, want %d, %t", trigger, name, sent, stays, err, commands, open)
+				}
+			}
+			ends := func(status string) {
+				lifecycleSQL(t, e, "UPDATE command SET status=$2::command_status WHERE payload->'payload'->>'action'='cancel_merge_request' AND payload->'payload'->>'number'=$1::text", strconv.FormatInt(number, 10), status)
+			}
+			merge := func(source string) {
+				receipt("request_merge", source)
+				write(func(q *Request) error { return wakeStoppedTaskMerge(q, project, repo, number) })
+			}
+			change := func(trigger string) {
+				t.Helper()
+				write(func(q *Request) error {
+					q.person = &Person{Email: testOwnerEmail, Owner: true}
+					_, err := taskTransition(q, task, trigger, "Invented")
+					return err
+				})
+			}
+			shown := func(want string) { // the open wake is the ended task's next action, in task_get's read-only transaction
+				t.Helper()
+				code, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders())
+				var got string
+				if next, _ := reply["nextAction"].(map[string]any); next != nil {
+					got = fmt.Sprintf("%v: %v", next["kind"], next["error"])
+				}
+				if code != 200 || got != want {
+					t.Errorf("%s: task_get %d %v, next action %q, want %q", trigger, code, reply["error"], got, want)
+				}
+			}
+			receipt("publish_draft", run)
+			receipt("request_merge", run)
+			if trigger == "hold" { // the cancel of a held task gives no new reason: a person may have set a merge since
+				lifecycleSQL(t, e, "UPDATE task SET state='queued' WHERE id=$1", task)
+				change("hold")
+				wake("held", 1, true)
+				ends("completed")
+				wake("the forge confirmed the hold", 1, false)
+				change("cancel")
+				wake("cancelled after the hold", 1, false)
+				continue
+			}
+			change(trigger)
+			wake("ended", 1, true)
+			wake("the command is on its way", 1, true)
+			ends("failed")
+			wake("the command failed", 2, true)
+			shown("reconcile: switching off the merge of a closed task")
+			ends("completed")
+			wake("the forge confirmed", 2, false)
+			shown("")
+			merge("")
+			wake("a person's merge request", 2, false)
+			merge(run)
+			wake("a run's late merge request", 3, true)
+		}
 	})
 
 	// A rule that fires without a fault sends an agent to look at nothing. A closed Bugsink problem comes back at the bar of

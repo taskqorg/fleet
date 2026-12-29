@@ -45,7 +45,8 @@ func IsMergePermissionError(message string) bool {
 		strings.HasPrefix(message, ForgePermissionDenied+": HTTP 403 on ")
 }
 
-// IsMergeRefusal reports an answer by which the forge definitely did nothing: no merge and no auto-merge.
+// IsMergeRefusal reports an answer by which this call did nothing at the forge: no merge and no auto-merge. An earlier call
+// may have done either.
 func IsMergeRefusal(message string) bool {
 	return IsMergePermissionError(message) || strings.HasPrefix(message, PublishingMergeRefused)
 }
