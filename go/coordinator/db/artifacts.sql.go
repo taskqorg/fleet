@@ -915,9 +915,9 @@ func (q *Queries) ArtMarkRequired(ctx context.Context, arg ArtMarkRequiredParams
 }
 
 const artMarkResult = `-- name: ArtMarkResult :exec
-UPDATE artifact SET task_id=coalesce(task_id,$1::text,
-  (SELECT c.data->>'hubTaskId' FROM execution c WHERE c.id=$2::text)),summary=coalesce(summary,$3::text)
-WHERE id= $4
+UPDATE artifact SET task_id=coalesce(artifact.task_id,$1::text,
+  (SELECT c.data->>'hubTaskId' FROM execution c WHERE c.id=$2::text)),summary=coalesce(artifact.summary,$3::text)
+WHERE artifact.id= $4
 `
 
 type ArtMarkResultParams struct {
