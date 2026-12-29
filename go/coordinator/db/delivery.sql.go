@@ -713,10 +713,7 @@ func (q *Queries) DeliverySampleChecks(ctx context.Context, arg DeliverySampleCh
 	var items []DeliverySampleChecksRow
 	for rows.Next() {
 		var i DeliverySampleChecksRow
-		if err := rows.Scan(
-			&i.At,
-			&i.Payload,
-		); err != nil {
+		if err := rows.Scan(&i.At, &i.Payload); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

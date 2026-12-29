@@ -42,7 +42,7 @@ func (v *AgentEnvironment) Validate() error {
 	return nil
 }
 
-// CiJob: runner: the self-hosted runner's name, else the hosted label (ubuntu-latest). Times in ms.
+// CiJob: runner: the self-hosted runner's name, else the hosted label (ubuntu-latest). Times in ms. source: main, pull request or merge queue, when the run's listing says it.
 type CiJob struct {
 	Conclusion *string  `json:"conclusion,omitempty"`
 	CreatedAt  *float64 `json:"createdAt"`
@@ -2772,6 +2772,7 @@ func (v *LiveDeliveryCell) Validate() error {
 	return nil
 }
 
+// LiveDeliveryChecks: Runs of the checks workflow started in one hour, by their last conclusion. A cancelled run is not counted. An hour the coordinator did not see completely has no entry.
 type LiveDeliveryChecks struct {
 	Failed int64 `json:"failed"`
 	Index  int64 `json:"index"`

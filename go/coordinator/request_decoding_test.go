@@ -306,11 +306,11 @@ func TestRequestDecoding(t *testing.T) {
 		for i := range page {
 			page[i] = checkRun(float64(100+i), at(15, 30)+time.Duration(ciListPage-i)*time.Second, "success")
 		}
-		gap := ciNoteRuns(page, day, day.Add(at(17, 10)))
-		_, partial := gap[day.Add(at(15, 0))]
+		behind := ciNoteRuns(page, day, day.Add(at(17, 10)))
+		_, partial := behind[day.Add(at(15, 0))]
 		if first[day.Add(at(10, 0))] != (ciHourCount{Passed: 1, Failed: 1}) || open || len(first) != 11 || later[day.Add(at(11, 0))] != (ciHourCount{Passed: 1}) ||
-			partial || gap[day.Add(at(16, 0))] != (ciHourCount{}) || len(gap) != 1 {
-			t.Errorf("checks per hour: first %v, after the run ended %v, behind a gap %v", first, later, gap)
+			partial || behind[day.Add(at(16, 0))] != (ciHourCount{}) || len(behind) != 1 {
+			t.Errorf("checks per hour: first %v, after the run ended %v, behind a gap %v", first, later, behind)
 		}
 		ciHours = nil
 		// A failed job is one row: no summary job beside its part, and nothing of a run that a newer push cancelled.
