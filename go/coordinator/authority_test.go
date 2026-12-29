@@ -133,6 +133,10 @@ func TestAuthority(t *testing.T) {
 		by := personOr(&login, names, "task:t completed")
 		check("accepted by "+login+" reads "+want, err == nil && deref(by) == want, true)
 	}
+	for _, c := range [][3]string{{"p@invented.test", "execution:x", "execution:x"}, {"site-agents", "execution:x", "execution:x"}, {"Fleet", "execution:x", "Fleet"},
+		{"p@invented.test", "p@invented.test", "p@invented.test"}, {"p@invented.test", "", "p@invented.test"}} {
+		check("a message of "+c[0]+" by "+c[1]+" is sent by "+c[2], senderOf(c[0], c[1]) == c[2], true)
+	}
 	pictures := &unsealedDesign{Note: "Invented"}
 	told := unsealedDesignQuestion(db.Task{Title: "Invented"}, pictures, "unnamed") + unsealedDesignNotice(db.Question{ID: "q"}, pictures, "unnamed")
 	check("a design choice names who made it, not the owner", strings.Count(told, "unnamed") == 3 && !strings.Contains(strings.ToLower(told), "owner"), true)

@@ -360,10 +360,10 @@ func executionSignature(q *Request, x db.HistoryExecutionActorsRow) contract.Sig
 	return signatureOf(x.Harness, work, firstString(bot, whomOf(q, x.DirectedBy, "Fleet")))
 }
 
-// outsideActs: who acted in the given tasks and their questions, where an outside session did, by "<subject> <verb>" as
-// History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
+// outsideActs: who acted in the given tasks and their questions, and in the given subjects (questions and access grants),
+// where an outside session did, by "<subject> <verb>" as History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
 // each by itself.
-func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (map[string]string, error) {
+func outsideActs(q *Request, taskIDs, subjects []string, stored ...*string) (map[string]string, error) {
 	var keys []string
 	var entries []contract.HistoryEntry
 	add := func(key, actor string, at float64) {
@@ -374,12 +374,8 @@ func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (
 			add(*s, *s, 0)
 		}
 	}
-	if len(taskIDs)+len(questionIDs) > 0 {
-		questions := make([]string, len(questionIDs))
-		for i, id := range questionIDs {
-			questions[i] = "question:" + id
-		}
-		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Questions: questions})
+	if len(taskIDs)+len(subjects) > 0 {
+		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Subjects: subjects})
 		if err != nil {
 			return nil, err
 		}

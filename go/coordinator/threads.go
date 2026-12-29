@@ -79,6 +79,7 @@ type member struct {
 	waitReason, waitDetail *string // why a queued or waiting run has not started (dispatch's waitDetail)
 	reviewNote, failure    *string
 	reviewPending          bool
+	traceActor             string
 	seq                    int64
 	known                  bool
 	// pub: the delivery stage of its linked pull request, when pubRead (prefetchPublishing reads a page's at once).
@@ -127,7 +128,7 @@ type memberRow = db.ThreadMemberOfRow
 
 func memberOf(r memberRow) member {
 	m := member{id: r.ID, sessionID: r.SessionID, projectID: r.ProjectID, harness: r.Harness, model: r.Model, state: r.State, observation: r.Observation, startedAt: r.StartedAt, endedAt: r.EndedAt, seq: r.Seq, known: true,
-		waitReason: r.WaitReason, waitDetail: nonEmpty(&r.WaitDetail), reviewNote: nonEmpty(&r.ReviewNote), reviewPending: r.ReviewPending, failure: nonEmpty(&r.Failure)}
+		waitReason: r.WaitReason, waitDetail: nonEmpty(&r.WaitDetail), reviewNote: nonEmpty(&r.ReviewNote), reviewPending: r.ReviewPending, traceActor: r.TraceActor, failure: nonEmpty(&r.Failure)}
 	json.Unmarshal(r.Effort, &m.effort)
 	return m
 }
@@ -317,7 +318,7 @@ type threadQuestion struct {
 func questionBlock(q *Request, raw []byte, seq int64) (threadBlock, error) {
 	var qu threadQuestion
 	json.Unmarshal(raw, &qu)
-	names, err := outsideActs(q, nonEmptyStrings(deref(qu.TaskID)), []string{qu.ID}, qu.AskedBy, qu.AnsweredBy) // ponytail: one read for each question of the window
+	names, err := outsideActs(q, nonEmptyStrings(deref(qu.TaskID)), []string{"question:" + qu.ID}, qu.AskedBy, qu.AnsweredBy) // ponytail: one read for each question of the window
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +465,7 @@ func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 		if json.Unmarshal(v.Text, &t) != nil || t == nil {
 			return nil, nil
 		}
-		by, err := signedAs(q, deref(v.SentBy), 0)
+		by, err := signedAs(q, senderOf(deref(v.SentBy), e.traceActor), 0)
 		if err != nil {
 			return nil, err
 		}

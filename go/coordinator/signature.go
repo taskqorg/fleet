@@ -221,9 +221,18 @@ func signedAs(q *Request, actor string, at float64) (*contract.Signature, error)
 	return e[0].Signature, err
 }
 
+// senderOf: who sent the message that started a run. sentBy keeps the person whose rights it has; a run that wrote it is in
+// traceActor. What Fleet sends itself, for example a trigger, stays Fleet's.
+func senderOf(sentBy, traceActor string) string {
+	if sentBy != "Fleet" && strings.HasPrefix(traceActor, "execution:") {
+		return traceActor
+	}
+	return sentBy
+}
+
 // answererOf: the signature of who answered the question whose row names by; "" for nobody.
 func answererOf(q *Request, question, by string) (string, error) {
-	names, err := outsideActs(q, nil, []string{question}, &by)
+	names, err := outsideActs(q, nil, []string{"question:" + question}, &by)
 	return deref(personOr(&by, names, "question:"+question+" answered")), err
 }
 

@@ -2677,15 +2677,15 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			ids = append(ids, r.ID)
 		}
 	}
-	var ofPeople []string
+	var ofPeople, subjects []string
 	stored := make([]*string, 0, 2*len(rs))
 	for _, r := range rs {
 		if r.TaskID != nil && strings.Contains(deref(r.AskedBy), "@") {
 			ofPeople = append(ofPeople, *r.TaskID)
 		}
-		stored = append(stored, r.AskedBy, r.AnsweredBy)
+		stored, subjects = append(stored, r.AskedBy, r.AnsweredBy), append(subjects, "question:"+r.ID)
 	}
-	acts, err := outsideActs(q, ofPeople, ids, stored...)
+	acts, err := outsideActs(q, ofPeople, subjects, stored...)
 	if err != nil {
 		return nil, err
 	}
