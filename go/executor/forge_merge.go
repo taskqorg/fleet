@@ -433,7 +433,7 @@ func forgeMergeReadinessCheck(repo contract.ProjectRepo, p contract.ForgeMergePe
 	observation := "unknown"
 	detail := p.Detail()
 	if p.Repository {
-		detail += ", repository visible to publishing API"
+		detail += contract.ForgeRepositoryVisible
 	}
 	if p.CanMerge != nil {
 		if !*p.CanMerge {

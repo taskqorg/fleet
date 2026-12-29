@@ -21,9 +21,17 @@ const (
 // ReadinessCheckWorkerScope reports available worker isolation controls.
 const ReadinessCheckWorkerScope = "worker-scope"
 
+// ForgeRepositoryVisible ends the reason of a merge check whose repository the publishing API shows.
+const ForgeRepositoryVisible = ", repository visible to publishing API"
+
+// RulesUnread: a merge check that saw the repository but could not read its branch rules. It is noted and refuses nothing.
+func (c ReadinessCheck) RulesUnread() bool {
+	return c.Check == "forge-merge" && c.Status == CheckStatusUnknown && c.Reason != nil && strings.HasSuffix(*c.Reason, ForgeRepositoryVisible)
+}
+
 // ReportOnly: the check is read by the project's readiness answer alone: it never makes a host unready or a route down.
 func (c ReadinessCheck) ReportOnly() bool {
-	return c.ProjectPolicy() || c.Check == CheckPush || c.Check == CheckForgeHygiene || c.Check == CheckHostCleanup
+	return c.ProjectPolicy() || c.Check == CheckPush || c.Check == CheckForgeHygiene || c.Check == CheckHostCleanup || c.RulesUnread()
 }
 
 // GitNetworkFailure: git's stderr says it got no answer, not a refusal.
