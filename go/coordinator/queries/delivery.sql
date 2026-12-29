@@ -58,8 +58,14 @@ WITH open_tasks AS MATERIALIZED (
 ), matched_drafts AS (
  SELECT a.project_id, a.target, a.value, a.at, a.seq, e.task_id, e.result_destination
  FROM open_execs e
- JOIN audit_log a ON a.publishing_receipt_source_key=e.receipt_key AND a.project_id=e.project_id
-  AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+ CROSS JOIN LATERAL (
+  SELECT a.project_id, a.target, a.value, a.at, a.seq
+  FROM audit_log a
+  WHERE a.publishing_receipt_source_key=e.receipt_key AND a.project_id=e.project_id
+   AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+  -- One index probe per run. As a plain join, each call read every receipt in the index.
+  OFFSET 0
+ ) a
  WHERE coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')=e.execution_id
   AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
   AND coalesce((a.value->>'number')::bigint,0)>0
