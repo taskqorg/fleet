@@ -520,12 +520,17 @@ type routeProblemData struct {
 }
 
 // routeClosedSince: somebody closed the Problem of these routes after their last failure, so there is nothing new to report.
-// A later failure, another cause or another route opens it again.
+// A later failure, another cause or another route opens it again, and so does a route that is still down after routeFallSoon:
+// a test without a verdict leaves no later failure.
 func routeClosedSince(q *Request, cause string, now routeProblemData, read *time.Time) (bool, error) {
 	if read == nil {
 		return false, nil
 	}
-	recent, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: cause, Since: tsOf(read)})
+	since := time.Now().Add(-routeFallSoon)
+	if read.After(since) {
+		since = *read
+	}
+	recent, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: cause, Since: tsOf(&since)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	} else if err != nil {

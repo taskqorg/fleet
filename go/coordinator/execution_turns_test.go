@@ -3654,14 +3654,16 @@ func TestSQLRules(t *testing.T) {
 		for _, c := range []struct {
 			name, cause string
 			tested      time.Duration
+			closed      int // minutes ago
 			state       string
 		}{
-			{"the failed test from before the close", "host-checkout", -time.Hour, "closed"},
-			{"another cause", "host-remote", -time.Hour, "open"},
-			{"a failed test after the close", "host-checkout", time.Hour, "open"},
+			{"the failed test from before the close", "host-checkout", -time.Hour, 0, "closed"},
+			{"still down without a later verdict", "host-checkout", -time.Hour, 31, "open"},
+			{"another cause", "host-remote", -time.Hour, 0, "open"},
+			{"a failed test after the close", "host-checkout", time.Hour, 0, "open"},
 		} {
-			lifecycleSQL(t, e, `UPDATE problem SET lifecycle='condition',state='closed',closed_at=now(),close_reason='fixed',work='',
-				data='{"routeCause":"host-checkout","routes":["claude · invented · project invented"]}' WHERE id=$1`, "route-watch")
+			lifecycleSQL(t, e, `UPDATE problem SET lifecycle='condition',state='closed',closed_at=now()-make_interval(mins => $2),close_reason='fixed',work='',
+				data='{"routeCause":"host-checkout","routes":["claude · invented · project invented"]}' WHERE id=$1`, "route-watch", c.closed)
 			var state string
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				if err := routeProblems(q, routeSeen{}, []db.RouteHealth{{HostID: "invented", AgentKind: "claude", AccountID: "invented", ProjectID: "invented", State: RouteDown,

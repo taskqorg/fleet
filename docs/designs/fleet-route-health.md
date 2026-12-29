@@ -58,7 +58,7 @@ A route that no test can answer for (no project or no project settings, a host t
 2.  A second failure opens one Problem (source `route-health`) that names the host, agent kind, account, project, the cause and the last test. Routes of one host with the same failed check on the same repository share it, and so do all routes that cannot write the host's folder for worktrees. The duty bot's Problem trigger is made due at once, so it wakes also when no work waits.
 3.  When the duty bot's own run waits on a route that is `down`, the Problem goes to the coordinator's list.
 4.  A watch on the Problem ends when the route fails for another reason, or when a test after the start of the watch fails and no open task is linked ([Watching](fleet-system-management.md#problems-anomalies-with-a-bot-owner)).
-5.  The Problem closes only when no route names it, so only on a passing test or a run that succeeded (or when its host is removed). A bot or a person may close it earlier: the failure from before that close does not open it again. A failed test or a new fall after the close, another cause or another affected route does.
+5.  The Problem closes only when no route names it, so only on a passing test or a run that succeeded (or when its host is removed). A bot or a person may close it earlier: the failure from before that close does not open it again. A failed test or a new fall after the close, another cause or another affected route does, and so does a route that is still down 30 minutes after the close.
 
 A route that fails again within 30 minutes of a passing test goes `down` and gets its Problem at once, with both facts. Tests still run, but a passing one opens it only after those 30 minutes: it does not flip.
 
