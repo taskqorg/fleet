@@ -2534,7 +2534,18 @@ func TestSQLRules(t *testing.T) {
 			{"state='ready'", true}, {"expires_at=now()-interval '1 second'", false}, {"expires_at=NULL", true}, {"state='revoking'", false},
 			{"state='asked'", false}, {"state='provisioning'", false}, {"state='ready',deleted_at=now()", false}, {"deleted_at=NULL", true},
 		} {
-			lifecycleSQL(t, e, "UPDATE access_grant SET "+c.set+" WHERE id='grant:desiign-invented-server'")
+			if err := pgx.BeginFunc(e.ctx, e.ownerStore.pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(e.ctx, "SELECT set_config('fleet.project_ids','*',true), set_config('fleet.deleted','on',true)"); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(e.ctx, "UPDATE access_grant SET "+c.set+" WHERE id='grant:desiign-invented-server'")
+				if err == nil && tag.RowsAffected() != 1 {
+					t.Errorf("%s changed %d grants, want 1", c.set, tag.RowsAffected())
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 				snap, err := connSnapshot(q)
 				if a := snap.Connections["desiign-invented-server"].Access; err == nil && (a != nil) != c.want {
