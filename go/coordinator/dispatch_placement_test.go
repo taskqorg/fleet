@@ -145,6 +145,20 @@ func TestContinuationPlace(t *testing.T) {
 		}
 	})
 
+	t.Run("another harness takes the old host first", func(t *testing.T) {
+		for _, c := range []struct{ name, full, model, want string }{
+			{name: "both hosts free", model: "m", want: host},
+			{name: "the old host is full", full: "full", model: "m", want: "other"},
+			{name: "the old host has only a later model", model: "later", want: "other"},
+		} {
+			routes := []*candidate{{Host: "denied", Model: "m", Skipped: "missing grant"}, {Host: "other", Model: "m"}, {Host: host, Model: c.model, Skipped: c.full}}
+			oldHostFirst(routes, host)
+			if best, _, held := dispatchChoice(routes); best == nil || best.Host != c.want || held != nil || len(routes) != 3 || routes[0].Host != "denied" {
+				t.Errorf("%s: best %+v, held %+v, want host %s", c.name, best, held, c.want)
+			}
+		}
+	})
+
 	t.Run("native session", func(t *testing.T) {
 		native := ptr("native-session")
 		if nativeFor(native, ptr(host), host) != native || nativeFor(native, nil, host) != native {

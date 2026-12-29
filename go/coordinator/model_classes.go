@@ -283,6 +283,23 @@ func harnessOut(e *dispatchExecution, k *dispatchContext, cs []*candidate, now i
 	return !pauseWait || e.PauseWaitSince != nil && now-*e.PauseWaitSince >= continuationHostWait, pauseWait
 }
 
+// oldHostFirst: of the free routes of the model whose turn it is, the one on the conversation's last host goes first,
+// because uncommitted work lives there. A preference only: without such a route the order stays.
+func oldHostFirst(cs []*candidate, host string) {
+	first := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped == "" })
+	if first < 0 {
+		return
+	}
+	old := slices.IndexFunc(cs, func(c *candidate) bool {
+		return c.Skipped == "" && c.Host == host && c.Harness == cs[first].Harness && c.Model == cs[first].Model
+	})
+	if old > first {
+		c := cs[old]
+		copy(cs[first+1:old+1], cs[first:old])
+		cs[first] = c
+	}
+}
+
 // continuationFallbackCandidates evaluates alternate harnesses of the session's pinned model class when a
 // class-backed continuation cannot start on its bound harness because every route for that harness is durably
 // incompatible and its home is not holding. Pinned profiles, native forks, bots, reviewers, pipeline steps,
@@ -346,6 +363,7 @@ func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k
 	for _, c := range alt {
 		c.continuationSwitch = true
 	}
+	oldHostFirst(alt, deref(e.Dispatch.Last))
 	if to := slices.IndexFunc(alt, func(c *candidate) bool { return c.Skipped == "" }); to >= 0 {
 		if fromHost := deref(e.Dispatch.Last); fromHost != "" {
 			move := &placementMove{
