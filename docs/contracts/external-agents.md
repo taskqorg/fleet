@@ -30,7 +30,7 @@ Long-lived external-agent chats across all projects continue working across Flee
 - **Local connectors (`fleet-executor mcp connection <name>`)** serve only operations that require local host execution or local file transfer (for example uploading a local file via YouTrack `attachment_add`, or accessing connections when Hub does not expose a local-file path).
 - **Route transparency:** Hub `my_access` answers `routes`, computed live: for each project the Hub serves to the person, `hub` with the person's role; for a YouTrack write grant, `attachment_add` as `local` with the person's local connectors that hold `youtrack` now, or `none` when there is none. A project closed to outside agents has no route, and no local connector is suggested for it. `Not built:` the local connector's own replies do not state the route.
 - **No silent escalation or duplicate writes:** switching or falling back between routes never expands permissions, never changes the acting person, and never replays a non-idempotent write.
-- **Web-to-MCP parity (FLT-109):** Hub tool exposure is audited against web operations (`TestWebAgentOperationParity`). Operations marked `agent: no` and secret-bearing operations stay intentionally human-only; other parity gaps are explicitly tracked and classified rather than silently omitted.
+- **Web-to-MCP parity (FLT-109):** the Hub offers fixed lists of operations (`agentHubToolsList`), never all that the site can do. Operations marked `agent: no` and those in `closedToAgents` stay human-only. Every other operation that is missing on the Hub is not decided yet; no test compares the two lists. `task_live_check_attach` records evidence under the person's project access and accepts nothing by itself.
 
 ## 4. Client, role and capability matrix
 

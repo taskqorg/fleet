@@ -7128,6 +7128,16 @@ func TestSQLRules(t *testing.T) {
 			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": task, "title": "Invented outside task, edited"})); err != nil {
 				t.Fatal(err)
 			}
+			// Both reach the operation itself, bound to the project of the call.
+			if out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "publishing_status", jsonBytes(doc{"projectId": project, "taskId": task})); err != nil {
+				t.Errorf("publishing_status on the hub: %v", err)
+			} else if got, ok := out.result.(contract.PublishingStatusReply); !ok || slices.ContainsFunc(got.Capabilities, func(c contract.PublishingCapability) bool { return c.ProjectId != project }) {
+				t.Errorf("publishing_status on the hub: %s", jsonBytes(out.result))
+			}
+			attach := doc{"projectId": project, "taskId": task, "observed": "Invented", "checkedAt": time.Now().Format(time.RFC3339), "installedVersion": "1.0", "outcome": "affirmative", "complete": true}
+			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_live_check_attach", jsonBytes(attach)); err == nil || !strings.Contains(err.Error(), "no verified installed delivery") {
+				t.Errorf("task_live_check_attach on the hub: %v", err)
+			}
 			var creator, by, behalf, shown string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.created_by, a.actor, a.on_behalf_of, h.actor FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='edited'
 				JOIN activity h ON h.subject='task:'||t.id AND h.verb='created' WHERE t.id=$1`, task).Scan(&creator, &by, &behalf, &shown); err != nil ||
