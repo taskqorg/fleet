@@ -239,7 +239,7 @@ Cases from [PROOF](https://fleet.ufobe.com/tasks/3b0e18c5-0267-4e36-bf9d-0f4ac61
 
 - **PR-P1.** A diagnostic release closes a lost-reply Problem as `fixed` and the reply is lost again. Both openings read `not_proven`.
 - **PR-P2.** A recovery Problem closes as `cleared` while its installed delivery was only partly checked. The outcome is `cleared`, the cause `not_proven` and the task's own result is shown.
-- **PR-P3.** A check run after acceptance has its file refused. The task reads `accepted` with that file in `unstored`.
+- **PR-P3.** A check run after acceptance could not store its file. The task reads `accepted` with that file in `unstored`.
 - **PR-P4.** A proof is recorded, then the Problem reopens. The new opening reads `not_proven`, `earlier_episode`.
 - **PR-P5.** A `duplicate` close keeps `duplicateOf`; the main Problem's proof is read on the main Problem.
 

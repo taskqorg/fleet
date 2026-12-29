@@ -2082,11 +2082,11 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 			if err := w.db().TaskLifecycleLock(w.ctx(), run.TaskID); err != nil {
 				return err
 			}
-			task, err := taskLoad(w, run.TaskID)
+			accepted, err := w.db().ReservationTaskAccepted(w.ctx(), b.ExecutionId)
 			if err != nil {
 				return err
 			}
-			if task.AcceptedAt != nil {
+			if accepted {
 				return fail(409, "Cannot declare a required artifact after task acceptance")
 			}
 		} else {

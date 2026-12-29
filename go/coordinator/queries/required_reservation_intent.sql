@@ -40,7 +40,9 @@ SELECT task_id, coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS requir
 FROM execution WHERE id=$1 FOR UPDATE;
 
 -- name: ReservationTaskAccepted :one
-SELECT (accepted_at IS NOT NULL)::boolean AS accepted FROM task WHERE id=$1;
+-- Whether the task accepted its result while or after this run worked. A later run is no part of that result.
+SELECT EXISTS (SELECT 1 FROM execution e JOIN task t ON t.id=e.task_id
+ WHERE e.id=$1 AND t.accepted_at IS NOT NULL AND (e.started_at IS NULL OR e.started_at<=t.accepted_at))::boolean AS accepted;
 
 -- name: ReservationClaimStatusLock :one
 SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue,initiation_store_id FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE;

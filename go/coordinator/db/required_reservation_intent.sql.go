@@ -334,9 +334,11 @@ func (q *Queries) ReservationStallProblemExists(ctx context.Context, artifactID 
 }
 
 const reservationTaskAccepted = `-- name: ReservationTaskAccepted :one
-SELECT (accepted_at IS NOT NULL)::boolean AS accepted FROM task WHERE id=$1
+SELECT EXISTS (SELECT 1 FROM execution e JOIN task t ON t.id=e.task_id
+ WHERE e.id=$1 AND t.accepted_at IS NOT NULL AND (e.started_at IS NULL OR e.started_at<=t.accepted_at))::boolean AS accepted
 `
 
+// Whether the task accepted its result while or after this run worked. A later run is no part of that result.
 func (q *Queries) ReservationTaskAccepted(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, reservationTaskAccepted, id)
 	var accepted bool
