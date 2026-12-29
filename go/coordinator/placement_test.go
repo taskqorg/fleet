@@ -260,6 +260,8 @@ func TestPlacement(t *testing.T) {
 		{"more free memory on the failed host", oomRetry{Host: "h", Free: 9 * gb}, 15 * gb, 0, false},
 		{"more free memory on the failed host, asked by a person", oomRetry{Host: "h", Free: 9 * gb, SameHost: true}, 15 * gb, 0, true},
 	} {
+		figures := c.retry.refusal("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age)).Value != nil
+		check("figures after out of memory, "+c.name, figures, c.free <= c.retry.Free)
 		check("after out of memory, "+c.name, c.retry.allows("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age), now), c.want)
 	}
 	// Free disk below which new work is refused: 30 GB, and on the database host what its nightly jobs took. As long as

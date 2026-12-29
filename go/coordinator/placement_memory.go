@@ -185,7 +185,7 @@ func (r oomRetry) allows(host string, load *hostLoadObservation, now int64) bool
 func (r oomRetry) refusal(host string, load *hostLoadObservation) hostRefusal {
 	out := hostRefusal{code: RefusalHostOverloaded, cause: "host:" + host + ":overloaded", Check: "memory after out of memory",
 		Text: host + " cannot provide a larger free-memory budget after the OOM"}
-	if !r.excludes(host) && load != nil {
+	if !r.excludes(host) && load != nil && load.MemFree != nil && *load.MemFree <= r.Free { // an old reading refuses by its age, not by its figure
 		out.Value, out.Limit = load.MemFree, &r.Free
 	}
 	return out
