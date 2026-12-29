@@ -2881,7 +2881,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
  AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
@@ -3282,7 +3282,7 @@ func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 }
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
  AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz

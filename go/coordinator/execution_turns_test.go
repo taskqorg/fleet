@@ -3524,7 +3524,7 @@ func TestSQLRules(t *testing.T) {
 			want         bool
 		}{
 			{"a hand-up of this minute", "UPDATE problem SET wake_reason='changed' WHERE id=$1", false},
-			{"untaken, with a question to the owner", "UPDATE question SET data='{\"problemId\":\"'||$1||'\"}' WHERE id='to-bot'", false},
+			{"untaken, with a question to the owner", "UPDATE question SET data=jsonb_build_object('problemId',$1::text) WHERE id='to-bot'", false},
 			{"untaken", "UPDATE question SET data='{}' WHERE id='to-bot' AND $1<>''", true},
 			{"the pass after its wake", aged, false},
 			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
