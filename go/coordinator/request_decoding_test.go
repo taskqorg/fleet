@@ -279,14 +279,14 @@ func TestRequestDecoding(t *testing.T) {
 		// A program that must report is silent also when the table has no row of it.
 		updateSpanDir = t.TempDir()
 		silentOnes, err := spanRules(ctx, &passHistory{})
-		got := ""
+		silence := ""
 		for _, f := range silentOnes {
-			got += f.Cause + " " + deref(f.Text) + "\n"
+			silence += f.Cause + " " + deref(f.Text) + "\n"
 		}
 		const unknown = ". Until it reports again, no recorded errors does not mean that it works.\n"
 		if want := "problem:absence:program.fleet-update Program fleet-update has sent no telemetry for at least 7 days" + unknown +
-			"problem:absence:program.publisher Program publisher has sent no telemetry for 31 minutes" + unknown; err != nil || got != want {
-			t.Errorf("silent programs: %q, %v; want %q", got, err, want)
+			"problem:absence:program.publisher Program publisher has sent no telemetry for 31 minutes" + unknown; err != nil || silence != want {
+			t.Errorf("silent programs: %q, %v; want %q", silence, err, want)
 		}
 		updateSpanDir = dir
 		noLongest = true
