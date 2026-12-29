@@ -751,6 +751,11 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 			return err
 		}
 	}
+	if kind == "host_job" && state != prev && (state == "failed" || state == "cancelled") {
+		if err := ownerMergeEnded(q, id, firstString(e.text("error"), e.text("stopDetail"))); err != nil {
+			return err
+		}
+	}
 	t, err := q.db().ExecutionTaskOf(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		t, err = nil, nil
@@ -1580,7 +1585,7 @@ func reconcileLostReason(cause string) string {
 	case "host_offline":
 		return "reconciled (host_offline): host offline, the run's host stopped polling"
 	case "retirement_host_offline":
-		return "reconciled (retirement_host_offline): retirement host stopped polling"
+		return "reconciled (retirement_host_offline): the host of this job stopped polling"
 	case "terminal_command_open_execution":
 		return "reconciled (terminal_command_open_execution): startup or host job command already terminal"
 	case "workspace_teardown":
