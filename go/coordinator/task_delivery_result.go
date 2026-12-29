@@ -1118,7 +1118,7 @@ func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceE
 			return err
 		}
 		if offered {
-			return closeSettledDelivery(q, t.ID)
+			return problemClose(q, taskRecoveryCause(t.ID, "delivery"))
 		}
 	} else {
 		reason += " The required live check is still open."
@@ -2613,8 +2613,8 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "", time.Time{}, err
 	}
 	if accepted {
-		return "delivered result settled", time.Time{}, errors.Join(closeTaskRecoveryKind(q, t.ID, "stalled"), closeSettledDelivery(q, t.ID), problemsClose(q, []string{
-			taskRecoveryCause(t.ID, recoveryContinuationBlocked), taskRecoveryCause(t.ID, "result"),
+		return "delivered result settled", time.Time{}, errors.Join(closeTaskRecoveryKind(q, t.ID, "stalled"), problemsClose(q, []string{
+			taskRecoveryCause(t.ID, "delivery"), taskRecoveryCause(t.ID, recoveryContinuationBlocked), taskRecoveryCause(t.ID, "result"),
 		}))
 	}
 	return "delivery rejected", time.Time{}, deliveredTaskDecision(q, t, e, "The delivered result was previously rejected.")

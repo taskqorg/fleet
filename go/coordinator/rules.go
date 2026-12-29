@@ -251,7 +251,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}); err != nil {
 		return err
 	}
-	passErr = errors.Join(spanErr, history.err, latencyErr, inboxBudgetErr, healthErr, diskErr, digestErr, followUpEvents(ctx, a))
+	passErr = errors.Join(spanErr, history.err, latencyErr, inboxBudgetErr, healthErr, diskErr, digestErr)
 	rulesMu.Lock()
 	rulesIncomplete = passErr != nil || spanStore == nil
 	if !rulesIncomplete {
