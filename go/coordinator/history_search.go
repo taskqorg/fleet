@@ -122,7 +122,7 @@ func historyValues(e contract.HistoryEntry, host, session, storedActor string) [
 			vals = append(vals, historyValue{contract.HistoryFieldWhom, s.Whom, s.Whom})
 		}
 		name := s.Whom
-		if name == "" && s.Agent == nil {
+		if name == "" {
 			name = s.Work
 		}
 		if name != "" && name != "unnamed" {

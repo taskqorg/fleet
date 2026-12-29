@@ -10148,8 +10148,17 @@ func TestSQLRules(t *testing.T) {
 				"Cl InvPM":               {ID: "x", Harness: "claude", BotName: "Inv PM", BotTalk: true},
 				"Cl Session for InvPM":   {ID: "x", Harness: "claude", BotName: "Inv PM", DirectedBy: testOwnerEmail},
 			} {
-				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
+				got := executionSignature(&Request{app: e.app}, x)
+				if got.Text != want {
 					t.Errorf("a run reads %q, want %q", got.Text, want)
+				}
+				if x.BotTalk {
+					values := historyValues(contract.HistoryEntry{Signature: &got}, "", "", "")
+					for field, match := range map[contract.HistoryField]bool{contract.HistoryFieldAnyRole: true, contract.HistoryFieldNoAgent: false} {
+						if found := slices.ContainsFunc(values, func(v historyValue) bool { return v.field == field && v.value == "InvPM" }); found != match {
+							t.Errorf("bot's own runs match %s=%v, want %v", field, found, match)
+						}
+					}
 				}
 			}
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {

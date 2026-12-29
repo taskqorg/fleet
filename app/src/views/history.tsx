@@ -162,7 +162,7 @@ function historySentence(e: Entry, hostName: (id: string) => string): JSX.Elemen
       : e.outcome === 'ok' && e.detail?.reads === true ? ''
       : e.outcome === 'ok' && e.detail?.reads === false ? 'Changed'
       : capital(e.verb);
-    const operation = typeof e.detail?.tool === 'string' ? e.detail.tool : historyTitle(e, true);
+    const operation = historyTitle(e, true);
     return [operation, status].filter(Boolean).join(' · ');
   }
   const full = historyText(e, hostName);
@@ -358,6 +358,7 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
     for (const key of OBJECT_KEYS) if (r[key]) params.set(key, r[key]!);
     if (r.section) params.set('section', r.section);
     if (r.kinds?.length === 1) params.set('kind', r.kinds[0]);
+    if (r.excludeKinds?.includes('problem')) params.set('problems', '0');
     if (r.projectIds?.length === 1) params.append('condition', tokenFor({ field: 'project', value: r.projectIds[0], label: r.projectIds[0] }));
     return params;
   });
@@ -525,10 +526,12 @@ export function History() {
   const committedText = () => q().getAll('text').join(' ').trim();
   const filtersFor = (params: URLSearchParams): Req => {
     const object = OBJECT_KEYS.some(key => key !== 'hostId' && params.get(key));
+    const conditions = readConditions(params);
+    const explicitProject = conditions.some(c => c.field === 'project' && !c.exclude);
     const from = params.get('since'), to = params.get('until');
     const absolute = from !== null && to !== null && /^\d+$/.test(from) && /^\d+$/.test(to)
       && Number.isSafeInteger(Number(from)) && Number.isSafeInteger(Number(to)) && Number(from) < Number(to);
-    const r: Req = { ...(object ? {} : scopeIds()), timezone,
+    const r: Req = { ...(object || explicitProject ? {} : scopeIds()), timezone,
       ...(absolute ? { since: Number(from), until: Number(to) } : { since: since() }) };
     for (const key of OBJECT_KEYS) { const v = params.get(key); if (v) r[key] = v; }
     const section = params.get('section');
@@ -537,7 +540,6 @@ export function History() {
     Object.assign(r, kindsAsked(kind, params.get('problems') === '0'));
     if (params.get('actor')) r.actor = params.get('actor')!;
     if (params.get('outcome') === 'failed') r.outcome = 'failed';
-    const conditions = readConditions(params);
     if (conditions.length) r.conditions = conditions.map(({ field, value, exclude }) => ({ field, value, exclude }));
     return r;
   };
@@ -632,10 +634,18 @@ export function History() {
     setEditing(undefined);
     setSessionsOpen(false);
   };
-  const clear = (period?: string) => {
+  const setPeriod = (hours: string) => changeAddress(n => {
+    n.delete('since');
+    n.delete('until');
+    n.set('hours', hours);
+  });
+  const clear = (keepPeriod = false) => {
+    const selected = filter();
+    const period = new URLSearchParams(keepPeriod ? selected.until != null
+      ? { since: String(selected.since), until: String(selected.until) } : { hours: hours() } : {});
     setResetAt(Date.now());
     setText('');
-    setAddress(new URLSearchParams(period ? { hours: period } : {}));
+    setAddress(period);
     close();
   };
   const localOptions = (f: Field) => f === 'section' ? SECTIONS : f === 'actor' ? actors() : PERIODS;
@@ -814,11 +824,7 @@ export function History() {
             pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
           <Button label={glossary.fold.label} icon="layers-2" iconOnly kind="quiet" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
           <Show when={folded() && rowCount() !== undefined}><span>{plural(rowCount()!, 'loaded row')}</span></Show>
-          <PickMenu label="Period" icon="clock" value={filter().until == null ? hours() : 'Custom period'} options={PERIODS} onChange={v => changeAddress(n => {
-            n.delete('since');
-            n.delete('until');
-            n.set('hours', v);
-          })} />
+          <PickMenu label="Period" icon="clock" value={filter().until == null ? hours() : 'Custom period'} options={PERIODS} onChange={setPeriod} />
           <Show when={filter().until != null}>
             <span class="history-period">{exact(filter().since!)} – {exact(filter().until!)}</span>
           </Show>
@@ -830,8 +836,8 @@ export function History() {
         </div>
       </header>;
     }} empty={() => <Empty text="No matching events" action={<>
-      <Button label="Search 30 days" kind="quiet" onClick={() => set('hours', '720')} />
-      <Button label="Clear filters" kind="quiet" onClick={() => clear(hours())} />
+      <Button label="Search 30 days" kind="quiet" onClick={() => setPeriod('720')} />
+      <Button label="Clear filters" kind="quiet" onClick={() => clear(true)} />
     </>} />} />
   </div>;
 }

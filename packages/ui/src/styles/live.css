@@ -218,7 +218,7 @@
   .history-event-card { padding: var(--space-2) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); overflow-wrap: anywhere; }
   .history-event-bar, .history-event-filters, .history-event-label, .history-event-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
   .history-event-bar, .history-event-filters { max-inline-size: 620px; }
-  .history-event-bar { margin-block-end: var(--space-2); }
+  .history-event-bar { margin-block-end: var(--space-2); column-gap: var(--space-3); }
   .history-event-bar time { margin-inline-end: auto; }
   .history-event-meta { flex: 1 1 auto; color: var(--fg-muted); }
   .history-event-filters { align-items: baseline; column-gap: var(--space-4); }
@@ -226,6 +226,8 @@
   .history-event-groups { display: grid; gap: var(--space-1); min-inline-size: 0; }
   .history-event-actions[hidden], .history-event-actions:empty { display: none; }
   .history-event-card .btn { max-inline-size: 100%; white-space: normal; text-align: start; }
+  .history-event-card .history-event-secondary { color: var(--fg-muted); }
+  .history-event-less .icon { rotate: 180deg; }
   .history-event-card .history-event-filter { background: var(--selected); }
   .history-event-filter .icon { color: var(--running-fg); }
   .history-event-filter[aria-pressed=true] { color: var(--running-fg); }
