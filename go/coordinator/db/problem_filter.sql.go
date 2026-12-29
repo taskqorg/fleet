@@ -72,8 +72,8 @@ func (q *Queries) ProblemFilterWait(ctx context.Context, id string) error {
 }
 
 const problemTypicalClear = `-- name: ProblemTypicalClear :one
-WITH signal AS (
-  SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by, p.lifecycle, p.target_kind, p.target_id, p.defect_class, p.disposition_until, p.observation FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = $1::text
+WITH signal AS MATERIALIZED (
+  SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by, p.lifecycle, p.target_kind, p.target_id, p.defect_class, p.disposition_until, p.observation, 'problem:P-' || p.seq AS target FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = $1::text
 ), finished AS (
   SELECT extract(epoch FROM p.closed_at - p.opened_at)::float8 AS seconds,
     p.close_reason = 'cleared' AND p.phase = 'new' AND p.work = '' AS by_itself
@@ -83,7 +83,7 @@ WITH signal AS (
     bool_and(CASE h.field WHEN 'close' THEN h.value #>> '{}' = 'cleared' ELSE h.field = 'open' END)
   FROM (SELECT p.seq AS problem, a.seq, a.at, a.field, a.value, count(*) FILTER (WHERE a.field = 'open') OVER (PARTITION BY p.seq ORDER BY a.seq) AS opening
     FROM signal p CROSS JOIN LATERAL (SELECT l.seq, l.at, l.field, l.value FROM audit_log l
-      WHERE l.target = 'problem:P-' || p.seq AND l.field IN ('open', 'close', 'phase', 'work') OFFSET 0) a
+      WHERE l.target = p.target AND l.field IN ('open', 'close', 'phase', 'work') OFFSET 0) a
     WHERE p.reopened > 0) h
   WHERE h.opening > 0 GROUP BY h.problem, h.opening HAVING bool_or(h.field = 'close')
 )
@@ -100,7 +100,8 @@ type ProblemTypicalClearRow struct {
 // How long this kind of signal (its rule, else its source) usually stays open: the median of its finished openings. One
 // that somebody worked on or closed by hand counts as "never by itself" (infinity). The row of a Problem that never
 // returned holds its one opening; a return overwrites the row, so the others are read from the audit: one
-// read by key for each Problem (OFFSET 0 keeps that order), whose rows count to the opening before them.
+// read by key for each Problem (OFFSET 0 keeps that order), whose rows count to the opening before them. The key is
+// finished in the materialized step: built beside the comparison, row security takes the index away (S2a).
 func (q *Queries) ProblemTypicalClear(ctx context.Context, kind string) (ProblemTypicalClearRow, error) {
 	row := q.db.QueryRow(ctx, problemTypicalClear, kind)
 	var i ProblemTypicalClearRow

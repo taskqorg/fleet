@@ -2,9 +2,10 @@
 -- How long this kind of signal (its rule, else its source) usually stays open: the median of its finished openings. One
 -- that somebody worked on or closed by hand counts as "never by itself" (infinity). The row of a Problem that never
 -- returned holds its one opening; a return overwrites the row, so the others are read from the audit: one
--- read by key for each Problem (OFFSET 0 keeps that order), whose rows count to the opening before them.
-WITH signal AS (
-  SELECT p.* FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = @kind::text
+-- read by key for each Problem (OFFSET 0 keeps that order), whose rows count to the opening before them. The key is
+-- finished in the materialized step: built beside the comparison, row security takes the index away (S2a).
+WITH signal AS MATERIALIZED (
+  SELECT p.*, 'problem:P-' || p.seq AS target FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = @kind::text
 ), finished AS (
   SELECT extract(epoch FROM p.closed_at - p.opened_at)::float8 AS seconds,
     p.close_reason = 'cleared' AND p.phase = 'new' AND p.work = '' AS by_itself
@@ -14,7 +15,7 @@ WITH signal AS (
     bool_and(CASE h.field WHEN 'close' THEN h.value #>> '{}' = 'cleared' ELSE h.field = 'open' END)
   FROM (SELECT p.seq AS problem, a.*, count(*) FILTER (WHERE a.field = 'open') OVER (PARTITION BY p.seq ORDER BY a.seq) AS opening
     FROM signal p CROSS JOIN LATERAL (SELECT l.seq, l.at, l.field, l.value FROM audit_log l
-      WHERE l.target = 'problem:P-' || p.seq AND l.field IN ('open', 'close', 'phase', 'work') OFFSET 0) a
+      WHERE l.target = p.target AND l.field IN ('open', 'close', 'phase', 'work') OFFSET 0) a
     WHERE p.reopened > 0) h
   WHERE h.opening > 0 GROUP BY h.problem, h.opening HAVING bool_or(h.field = 'close')
 )
