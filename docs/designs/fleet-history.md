@@ -43,7 +43,7 @@ Use the [Fleet glossary](../../contracts/README.md#fleet-glossary) for event, at
 
 | Audit change | Activity kind |
 |---|---|
-| Configuration and definition edits, including project, bot, trigger, host, account and connection settings, and the [capacity numbers of placement](../contracts/persistent-bots.md#capacity-numbers-of-placement) | `settings` |
+| Configuration and definition edits, including project, bot, trigger, host, account and connection settings, and what balancing sets for the whole installation: shares, preferences for agents and models, and the [capacity numbers of placement](../contracts/persistent-bots.md#capacity-numbers-of-placement) | `settings` |
 | Grants, access administration, people and person group changes. Whoever `person_groups` gives a group reads its changes, as in `setting_changes`. Changes of the people list go to whoever reads the management roster | `access` |
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
 | A merge admitted or refused (`publishing-merge:`), with its task where a receipt names one. The admission is stored twice; the row of its command is the entry | `delivery` |

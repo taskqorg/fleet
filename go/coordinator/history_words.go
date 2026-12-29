@@ -59,6 +59,9 @@ var historyWords = map[string]string{
 	"host release":                    "updated{from}{to}",
 	"host state":                      "{value}",
 	"installation capacity":           "capacity numbers changed",
+	"installation harnessPreferences": "preference for {arg} changed",
+	"installation modelPreferences":   "preference for {arg} changed",
+	"installation weights":            "shares changed",
 	"people cloudflare-access":        "sign-in access changed",
 	"people people":                   "changed",
 	"person agentConnectionsRevoked":  strings.ToLower(contract.Vocabulary.Glossary["connection"].Plural) + " revoked",
@@ -165,14 +168,42 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 				}
 			}
 			what = strings.Join(agents, ", ")
-		case field == capacityField && e.Subject == installationBalanceTarget:
-			what = capacityWords(e.Detail["previous"], e.Detail["value"])
+		case e.Subject == installationBalanceTarget:
+			what = balancingWords(field, e.Detail["previous"], e.Detail["value"])
 		}
 		if what != "" {
 			e.Verb += ": " + what
 		}
 	}
 	return nil
+}
+
+// balancingWords: what balancing had for the whole installation and what it has now: "normal to prefer".
+func balancingWords(field string, previous, value json.RawMessage) string {
+	if field == capacityField {
+		return capacityWords(previous, value)
+	}
+	say := func(raw json.RawMessage) string {
+		if field == "weights" {
+			var shares []string
+			weights, _ := jsonAs[[]int64](raw)
+			for i, weight := range weights[:min(len(weights), len(balanceWeightKinds))] {
+				if weight > 0 {
+					shares = append(shares, balanceWeightKinds[i]+" "+strconv.FormatInt(weight, 10))
+				}
+			}
+			return firstString(strings.Join(shares, ", "), "none")
+		}
+		p, _ := jsonAs[contract.BalancePreferenceSetting](raw)
+		if p.Value == "" || p.Value == contract.BalancePreferenceDefault {
+			return "normal"
+		}
+		return string(p.Value)
+	}
+	if from, to := say(previous), say(value); from != to {
+		return from + " to " + to
+	}
+	return ""
 }
 
 // definitionFields: the fields of a saved definition, those of a project's settings by their own names. A name that both have
