@@ -5769,8 +5769,9 @@ func TestSQLRules(t *testing.T) {
 					setting := func(key, value string) string {
 						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
-					passedBy := func(by string) string { // a check that failed, then passed, both attached
-						return `INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
+					passedBy := func(by string) string { // reported work and a check that failed, then passed, both attached
+						return `WITH reported AS (UPDATE execution SET state='succeeded',data='{"report":{"outcome":"succeeded","summary":"Ready."}}' WHERE task_id=$1)
+							INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
 							SELECT o||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute','` + by + `','` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
 							FROM task, (VALUES ('failed',9),('affirmative',5)) c(o,m) WHERE id=$1`
 					}
