@@ -214,7 +214,7 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 	for _, a := range agents {
 		reads := false
 		if i := slices.IndexFunc(trials, func(t *labRun) bool { return t.ID == a.RunID }); i >= 0 {
-			if reads, err = pinsReadsInstead(q, trials[i], last, now); err != nil {
+			if reads, err = pinsReadsInstead(q, trials[i], last); err != nil {
 				return false, err
 			}
 		}
@@ -235,7 +235,7 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 		ended = false
 		var finished int64
 		_ = json.Unmarshal(t.FinishedAt, &finished)
-		reads, err := pinsReadsInstead(q, t, last, now)
+		reads, err := pinsReadsInstead(q, t, last)
 		if err != nil {
 			return false, err
 		}
@@ -274,7 +274,7 @@ func pinsReads(t *labRun) bool { return t.run != nil && t.run.Overrides.Access =
 
 // pinsReadsInstead: the trial t that did not start goes on as a read-only one, because ordinary placement starts only read
 // runs of its CLI on its host (pinsOnlyReads) and writing is proven on another host (pinsWriteProven).
-func pinsReadsInstead(q *Request, t *labRun, last map[string]*labRun, now time.Time) (bool, error) {
+func pinsReadsInstead(q *Request, t *labRun, last map[string]*labRun) (bool, error) {
 	if !pinsWriteProven(t, last) {
 		return false, nil
 	}
@@ -290,14 +290,15 @@ func pinsReadsInstead(q *Request, t *labRun, last map[string]*labRun, now time.T
 	if err := lenientDecode(r.Payload, &o); err != nil {
 		return false, err
 	}
-	return pinsOnlyReads(o, of.Harness, now), nil
+	return r.LastSeenAt != nil && pinsOnlyReads(o, of.Harness, *r.LastSeenAt), nil
 }
 
 // pinsOnlyReads: the CLI's write probe has had no result on the host for as long as work may wait for it before it leaves
-// that host. A shorter gap, such as after a restart, changes no trial.
-func pinsOnlyReads(o hostSeen, harness string, now time.Time) bool {
+// that host, up to its last report at seen: silence after it proves nothing. A shorter gap, such as after a restart, changes
+// no trial.
+func pinsOnlyReads(o hostSeen, harness string, seen time.Time) bool {
 	since := o.writesUnproven(harness)
-	return since > 0 && now.UnixMilli()-since >= continuationHostWait
+	return since > 0 && seen.UnixMilli()-since >= continuationHostWait
 }
 
 // pinsWriteProven: a trial on another host ran the payload and model of t with write access. A trial that is read-only
