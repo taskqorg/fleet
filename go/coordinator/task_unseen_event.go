@@ -120,7 +120,7 @@ func followUpEvent(q *Request, w db.TaskEventsDueRow) error {
 	if err != nil {
 		return err
 	}
-	n, err := q.db().TaskEventFollowed(q.ctx(), db.TaskEventFollowedParams{Position: w.Position, FollowUp: firstString(deref(follow.Code), follow.ID), TaskID: w.TaskID})
+	n, err := q.db().TaskEventFollowed(q.ctx(), db.TaskEventFollowedParams{Place: w.Place, FollowUp: firstString(deref(follow.Code), follow.ID), TaskID: w.TaskID})
 	if err == nil && n == 0 {
 		err = errEventFollowed
 	}

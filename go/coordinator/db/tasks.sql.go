@@ -1011,13 +1011,13 @@ WHERE id = $3 AND NOT (acceptance_evidence->'events'-> $1::int) ? 'followUp'
 `
 
 type TaskEventFollowedParams struct {
-	Position int32
+	Place    int32
 	FollowUp string
 	TaskID   string
 }
 
 func (q *Queries) TaskEventFollowed(ctx context.Context, arg TaskEventFollowedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, taskEventFollowed, arg.Position, arg.FollowUp, arg.TaskID)
+	result, err := q.db.Exec(ctx, taskEventFollowed, arg.Place, arg.FollowUp, arg.TaskID)
 	if err != nil {
 		return 0, err
 	}
@@ -1043,7 +1043,7 @@ func (q *Queries) TaskEventsAdd(ctx context.Context, arg TaskEventsAddParams) (i
 }
 
 const taskEventsDue = `-- name: TaskEventsDue :many
-SELECT t.id AS task_id, (w.n - 1)::int AS position, (w.event->>'event')::text AS event, (w.event->>'rule')::text AS rule,
+SELECT t.id AS task_id, (w.n - 1)::int AS place, (w.event->>'event')::text AS event, (w.event->>'rule')::text AS rule,
   (w.event->>'rule' <> ALL($1::text[]))::boolean AS unwatched
 FROM task t CROSS JOIN LATERAL jsonb_array_elements(t.acceptance_evidence->'events') WITH ORDINALITY AS w(event, n)
 WHERE t.state = 'completed' AND t.accepted_at IS NOT NULL AND NOT w.event ? 'followUp'
@@ -1054,7 +1054,7 @@ ORDER BY t.id, w.n
 
 type TaskEventsDueRow struct {
 	TaskID    string
-	Position  int32
+	Place     int32
 	Event     string
 	Rule      string
 	Unwatched bool
@@ -1072,7 +1072,7 @@ func (q *Queries) TaskEventsDue(ctx context.Context, rules []string) ([]TaskEven
 		var i TaskEventsDueRow
 		if err := rows.Scan(
 			&i.TaskID,
-			&i.Position,
+			&i.Place,
 			&i.Event,
 			&i.Rule,
 			&i.Unwatched,

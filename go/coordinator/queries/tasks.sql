@@ -1006,7 +1006,7 @@ WHERE t.id = ANY(sqlc.arg(ids)::text[]);
 
 -- name: TaskEventsDue :many
 -- Accepted events without a follow-up (task_unseen_event.go) whose Problem rule was seen since the acceptance, or is gone.
-SELECT t.id AS task_id, (w.n - 1)::int AS position, (w.event->>'event')::text AS event, (w.event->>'rule')::text AS rule,
+SELECT t.id AS task_id, (w.n - 1)::int AS place, (w.event->>'event')::text AS event, (w.event->>'rule')::text AS rule,
   (w.event->>'rule' <> ALL(@rules::text[]))::boolean AS unwatched
 FROM task t CROSS JOIN LATERAL jsonb_array_elements(t.acceptance_evidence->'events') WITH ORDINALITY AS w(event, n)
 WHERE t.state = 'completed' AND t.accepted_at IS NOT NULL AND NOT w.event ? 'followUp'
@@ -1015,8 +1015,8 @@ WHERE t.state = 'completed' AND t.accepted_at IS NOT NULL AND NOT w.event ? 'fol
 ORDER BY t.id, w.n;
 
 -- name: TaskEventFollowed :execrows
-UPDATE task SET acceptance_evidence = jsonb_set(acceptance_evidence, ARRAY['events', @position::int::text, 'followUp'], to_jsonb(@follow_up::text))
-WHERE id = @task_id AND NOT (acceptance_evidence->'events'-> @position::int) ? 'followUp';
+UPDATE task SET acceptance_evidence = jsonb_set(acceptance_evidence, ARRAY['events', sqlc.arg(place)::int::text, 'followUp'], to_jsonb(@follow_up::text))
+WHERE id = @task_id AND NOT (acceptance_evidence->'events'-> sqlc.arg(place)::int) ? 'followUp';
 
 -- name: TaskEventsAdd :execrows
 UPDATE task SET acceptance_evidence = acceptance_evidence || jsonb_build_object('events', @events::jsonb)
