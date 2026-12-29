@@ -160,14 +160,19 @@ func returnIdleProblems(q *Request) (int64, error) {
 	return int64(len(rows)), nil
 }
 
-// wakeUntakenHandUps wakes each bot once for a hand-up that nobody took (ProblemsUntaken). The Problem stays handed up.
+// wakeUntakenHandUps wakes each bot once for a hand-up that nobody took, and once more when what it waited for has ended
+// (ProblemsUntaken). The Problem stays handed up.
 func wakeUntakenHandUps(q *Request) (int64, error) {
 	rows, err := q.db().ProblemsUntaken(q.ctx())
 	if err != nil {
 		return 0, err
 	}
 	for _, p := range rows {
-		if err := audit(q, "problem:"+problemCode(p.Seq), "returned", nil, wakeUntaken, auditExtra{ProjectID: p.ProjectID, Reason: "Handed up, and nobody took it for 30 minutes."}); err != nil {
+		reason := "Handed up, and nobody took it for 30 minutes."
+		if p.Ended != "" {
+			reason = "Handed up, and nobody took it. What it waited for has ended: " + p.Ended + "."
+		}
+		if err := audit(q, "problem:"+problemCode(p.Seq), "returned", nil, wakeUntaken, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
 			return 0, err
 		}
 	}

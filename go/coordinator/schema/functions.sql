@@ -2740,6 +2740,31 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.problem_wait_ended(p problem)
+ RETURNS TABLE(label text, ended_at timestamp with time zone)
+ LANGUAGE plpgsql
+ STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
+AS $function$
+-- The task or question that a held Problem waited for and that ended last since the hold: what it was, how and when it ended.
+-- No row while the Problem still waits for something. The task that the Problem is about is no wait.
+DECLARE prev text := current_setting('fleet.project_ids', true);
+BEGIN
+ IF p.held_at IS NULL OR p.work = '' AND p.question_id IS NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true);
+ RETURN QUERY SELECT e.code || ' (' || e.how || ')', e.at FROM (
+   SELECT c.code, t.state::text AS how, t.state_at AS at FROM entity_code c JOIN task t ON t.id = c.entity_id
+   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m)) AND c.type = 'T'
+    AND c.entity_id IS DISTINCT FROM p.data->>'taskId' AND t.state IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL
+   UNION ALL
+   SELECT coalesce(q.code, q.id), q.state::text, coalesce(q.answered_at, q.updated_at) FROM question q
+   WHERE q.state <> 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
+    OR q.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)))
+  ) e WHERE e.at > p.held_at ORDER BY e.at DESC LIMIT 1;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.problem_wait_subjects(p problem)
  RETURNS TABLE(kind text, ref text, label text, unconfirmed boolean, recipient text, question_id text)
  LANGUAGE plpgsql

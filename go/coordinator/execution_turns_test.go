@@ -3650,6 +3650,9 @@ func TestSQLRules(t *testing.T) {
 			{"the pass after its wake", aged, false},
 			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
 				FROM problem,(VALUES ('open','"back"'),('holder','"coordinator"')) x(f,v) WHERE problem.id=$1`, false},
+			{"it waits for a task", "UPDATE problem SET work='" + repair + "' WHERE id=$1", false},
+			{"that task ended", "UPDATE task SET state='cancelled',state_at=now(),wait_reason=NULL WHERE code='" + repair + "' AND $1<>''", true},
+			{"the pass after that", aged, false},
 		} {
 			if strings.HasPrefix(c.name, "untaken,") {
 				lifecycleSQL(t, e, aged, handed.problem)
@@ -3667,6 +3670,11 @@ func TestSQLRules(t *testing.T) {
 			}
 			woken(c.name, c.want)
 		}
+		if reason := waits("the task ended", doc{})[handed.problem].Reason; !strings.Contains(reason, ": Restart the invented service. What it waited for has ended: "+repair+" (cancelled) at ") {
+			t.Errorf("the list does not say what ended: %q", reason)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='awaiting recovery' WHERE code=$1", repair)
+		lifecycleSQL(t, e, "UPDATE problem SET work='' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
