@@ -16,6 +16,8 @@ export type AccessHostRuntime = {
   online: boolean;
   executes?: boolean;
   sandboxWrite?: 'passed' | 'failed' | 'not-measured' | 'unknown';
+  /** Why the last attempt of the write probe gave no proof. */
+  sandboxReason?: string;
   hasSandboxWriteCapability?: boolean;
   browserAvailable?: boolean;
   browserUnready?: boolean;
@@ -82,7 +84,7 @@ function runAvailabilityCell(
   if (item.state === 'paused' || item.pausedWith) return { text: 'Paused', tone: '' };
   if (item.provider === 'antigravity') {
     if (!runtime) return { text: 'Unverified', tone: '' };
-    if (runtime.sandboxWrite === 'failed') return { text: 'Blocked · sandbox write', tone: 't-danger' };
+    if (runtime.sandboxWrite === 'failed' || runtime.sandboxReason) return { text: 'Blocked · sandbox write', tone: 't-danger' };
     if (runtime.sandboxWrite === 'not-measured') return { text: 'Sandbox write measuring', tone: 't-attention' };
     if (runtime.sandboxWrite === 'unknown') return { text: 'Unverified', tone: '' };
     if (!runtime.hasSandboxWriteCapability) return { text: 'Blocked · sandbox write', tone: 't-danger' };
@@ -182,6 +184,7 @@ export function AccessSubscriptionsByHost(props: {
                       <Show when={binding()} fallback={<span class="muted">No binding on {hostName()}.</span>}>
                         <span>Binding · {binding()}</span>
                         <Show when={host()?.stateText}><span class="muted">{host()!.stateText}</span></Show>
+                        <Show when={item().provider === 'antigravity' && runtime()?.online ? runtime()?.sandboxReason : undefined}>{reason => <span class="muted">Writing runs do not start here · {reason()}</span>}</Show>
                         <Show when={host()?.observedAt}>{at => <span class="muted">Last check · <AgeChip t={at()} /></span>}</Show>
                       </Show>
                       <Show when={item().note}><span class="muted">{item().note}</span></Show>
@@ -218,7 +221,7 @@ export function AccessRunCapabilities(props: {
 }) {
   const [open, setOpen] = createSignal(false);
   const available = createMemo(() => (props.hosts ?? []).filter(h => h.online && h.browserAvailable && !h.browserUnready));
-  const other = createMemo(() => (props.hosts ?? []).filter(h => !(h.online && h.browserAvailable && !h.browserUnready) && (h.executes !== false || h.browserUnready || h.browserNote)));
+  const other = createMemo(() => (props.hosts ?? []).filter(h => !(h.online && h.browserAvailable && !h.browserUnready) && (h.executes !== false || h.browserUnready) || h.browserNote));
   const primaryLine = () => {
     if (props.hostError) return 'Host status unavailable';
     const ready = available();
