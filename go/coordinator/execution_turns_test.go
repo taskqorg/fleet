@@ -3517,6 +3517,35 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=CASE WHEN held_at IS NULL THEN NULL ELSE 'changed' END WHERE owner_bot_id='paused-bot'")
 		woken("held", false)
+		// Nobody took the hand-up: its bot is woken once, and a person's hold of the same age wakes nobody.
+		aged := "UPDATE problem SET held_at=now()-interval '31 minutes',wake_reason='changed' WHERE held_at IS NOT NULL AND $1<>''"
+		for _, c := range []struct {
+			name, change string
+			want         bool
+		}{
+			{"a hand-up of this minute", "UPDATE problem SET wake_reason='changed' WHERE id=$1", false},
+			{"untaken, with a question to the owner", "UPDATE question SET data='{\"problemId\":\"'||$1||'\"}' WHERE id='to-bot'", false},
+			{"untaken", "UPDATE question SET data='{}' WHERE id='to-bot' AND $1<>''", true},
+			{"the pass after its wake", aged, false},
+			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
+				FROM problem,(VALUES ('open','"back"'),('holder','"coordinator"')) x(f,v) WHERE problem.id=$1`, false},
+		} {
+			if strings.HasPrefix(c.name, "untaken,") {
+				lifecycleSQL(t, e, aged, handed.problem)
+				lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
+			}
+			lifecycleSQL(t, e, c.change, handed.problem)
+			if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, func(q *Request) error {
+				n, err := wakeUntakenHandUps(q)
+				if err == nil && (n == 1) != c.want {
+					t.Errorf("%s: %d bots woken, want one: %v", c.name, n, c.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			woken(c.name, c.want)
+		}
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
