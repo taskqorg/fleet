@@ -1949,6 +1949,8 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 /* In Work B + duration bars */
 .live .iwnew { display: block; }
 .live .iwnew .iwhead {
+  margin: 0;
+  font-weight: var(--font-weight-bold);
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1958,12 +1960,13 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   min-block-size: var(--section-head);
 }
 .live .iwnew .iwhead:first-of-type { padding-top: var(--space-1); }
+.live .iwnew .iwhead .mono { font-weight: normal; }
 .live .iwnew .iwhead .mono,
-.live .iwnew .iwcounts,
-.live .iwnew .iwstate,
-.live .iwnew .waitnote { font-size: var(--live-caption); color: var(--fg-muted); }
-.live .iwnew .iwcounts { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.live .iwnew .iwcounts .hot { color: var(--danger-fg); }
+.live .iwnew .iwstate { font-size: var(--live-caption); color: var(--fg-muted); }
+.live .iwnew .iwhead .iwattention {
+  color: var(--attention-fg);
+  font-weight: var(--font-weight-bold);
+}
 .live .iwnew .causeband {
   display: flex;
   align-items: center;
@@ -1974,7 +1977,8 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .iwnew .causeunit {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  min-block-size: var(--space-6);
   font: inherit;
   font-size: var(--live-caption);
   background: none;
@@ -1985,13 +1989,29 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   color: var(--fg-muted);
 }
 .live .iwnew .causeunit .mono { color: var(--fg); }
+.live .iwnew .causeunit > span:last-child {
+  max-inline-size: 19ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .live .iwnew .causeunit:hover,
 .live .iwnew .causeunit[aria-pressed=true] { color: var(--fg); }
 .live .iwnew .causeunit[aria-pressed=true] { text-decoration: underline; }
-.live .iwnew .mini { display: flex; align-items: center; gap: 2px; height: 1.3125rem; }
-.live .iwnew .mini > span { display: flex; align-items: end; height: 100%; width: 0.5rem; }
-.live .iwnew .mini i { width: 100%; background: var(--danger-fg); border-radius: 1px; }
-.live .iwnew .waitnote { padding: var(--space-2) var(--space-1) var(--space-1); }
+.live .iwnew .mini { display: flex; align-items: center; block-size: 1em; }
+.live .iwnew .mini > span {
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  block-size: 100%;
+  inline-size: calc(.25em + 2px);
+}
+.live .iwnew .mini i {
+  inline-size: .25em;
+  min-block-size: 2px;
+  background: var(--danger-fg);
+  border-radius: 1px;
+}
 .live .iwnew .live-list > .lrow > .lr-in { padding-block: var(--space-2); min-block-size: var(--detail-hit); }
 .live .iwnew .lrow[data-group] .lr-main { white-space: normal; overflow: visible; display: block; overflow-wrap: anywhere; }
 .live .iwnew .lrow[data-group] .lr-text { white-space: normal; overflow: visible; display: inline; }
@@ -2140,7 +2160,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   }
   .live .live-signals-list .unit.bots > summary:has(.question-preview) > span:nth-child(2) { white-space: normal; }
   .live .iwnew .duration { width: 2.125rem; }
-  .live .iwnew .causeband { gap: var(--space-2); }
+  .live .iwnew .causeband { gap: var(--space-2) var(--space-3); }
 }
 @media (pointer: coarse) {
   .live { --section-head: var(--size-hit-phone); }
