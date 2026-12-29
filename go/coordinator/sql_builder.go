@@ -1520,10 +1520,13 @@ const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
 // sqlHistoryPage: a page of activity (history_view) under the request's scope, newest first, below seq before (0: from
 // the newest). Every condition is a plain comparison of a column the indexes of migration 122 lead with, so under RLS a
 // scoped page starts from its index.
-func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner bool, groups []string) (string, []any) {
+func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster bool, groups []string) (string, []any) {
 	var c []string
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }
+	if !roster { // the people list's changes hold roles and grants: whoever may read the roster (people_list) reads them
+		c = append(c, "subject <> 'people'")
+	}
 	if !owner { // a person group has no row security: only the groups that person_groups gives, as in setting_changes
 		c = append(c, "(subject NOT LIKE 'person-group:%' OR subject = ANY("+arg(groups)+"::text[]))")
 	}

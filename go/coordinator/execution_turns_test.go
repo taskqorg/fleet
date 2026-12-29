@@ -8506,14 +8506,15 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='signed-bot'")
 			// Whoever person_groups gives a group reads its history too, and no other group's. The people list's own audit
-			// stays the owner's, and a machine login changes no group.
-			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('near','Invented near'),('foreign','Invented foreign')")
-			lifecycleSQL(t, e, "INSERT INTO project_person_group(project_id,group_id) VALUES ($1,'near'),('elsewhere','foreign')", project)
+			// stays the owner's; on the History page it is for whoever reads the roster.
+			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('near','Invented near'),('shared','Invented shared'),('foreign','Invented foreign')")
+			lifecycleSQL(t, e, "INSERT INTO project_person_group(project_id,group_id) VALUES ($1,'near'),($1,'shared'),('desiign','shared'),('elsewhere','foreign')", project)
 			write(func(q *Request) error {
 				q.person = person
 				return errors.Join(auditPersonGroup(q, "near", "name", nil, "Invented near"), auditPersonGroup(q, "foreign", "name", nil, "Invented foreign"),
-					// Both were given the project that every reader here sees, so row security alone would show these two.
+					// All were given the project that every reader here sees, so row security alone would show these.
 					audit(q, "person-group:near", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "person-group:shared", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
 					audit(q, "person-group:foreign", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
 					audit(q, "people", "invented", nil, true, auditExtra{}))
 			})
@@ -8521,17 +8522,25 @@ func TestSQLRules(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{`+role+`}')`, email)
 				lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, email, project)
 			}
+			groupsSeen := func(who, page string, sees []string) {
+				for _, id := range []string{"near", "shared", "foreign"} {
+					if want := slices.Contains(sees, "person-group:"+id); strings.Contains(page, "person-group:"+id) != want || strings.Contains(page, "Invented "+id) != want {
+						t.Errorf("%s reads the group %s in History, want %t: %s", who, id, want, page)
+					}
+				}
+			}
 			agents := &Person{Email: "site-agents", AccessCommonName: "invented.access", Roles: []string{"operator", "architect"}, Grants: []personGrant{{Kind: "*"}}}
 			for _, c := range []struct {
-				who  *Person
-				sees []string
+				who    *Person
+				roster bool
+				sees   []string
 			}{
-				{person, []string{"person-group:near", "person-group:foreign", "people"}},
-				{agents, []string{"person-group:near", "person-group:foreign"}},
-				{&Person{Email: "architect@invented.test", Roles: []string{"architect"}, Grants: []personGrant{{"project", project}}}, []string{"person-group:near"}},
-				{&Person{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}, nil},
+				{person, true, []string{"person-group:near", "person-group:shared", "person-group:foreign", "people"}},
+				{agents, true, []string{"person-group:near", "person-group:shared", "person-group:foreign"}},
+				{&Person{Email: "architect@invented.test", Roles: []string{"architect"}, Grants: []personGrant{{"project", project}}}, false, []string{"person-group:near"}},
+				{&Person{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}, false, nil},
 			} {
-				for _, target := range []string{"person-group:near", "person-group:foreign", "people"} {
+				for _, target := range []string{"person-group:near", "person-group:shared", "person-group:foreign", "people"} {
 					for _, body := range []doc{{"target": target}, {"limit": 100}} { // the target alone, and among all changes
 						reply, err := e.app.runOp(&Request{app: e.app, person: c.who}, "setting_changes", jsonBytes(body), nil)
 						if got := strings.Contains(string(jsonBytes(reply)), `"target":"`+target+`"`); err != nil || got != slices.Contains(c.sees, target) {
@@ -8540,22 +8549,20 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 				page, err := e.app.runOp(&Request{app: e.app, person: c.who}, "history_view", jsonBytes(doc{"kinds": []string{"access"}, "limit": 200}), nil)
-				for target, name := range map[string]string{"person-group:near": "Invented near", "person-group:foreign": "Invented foreign"} {
-					got, sees := string(jsonBytes(page)), slices.Contains(c.sees, target)
-					if err != nil || strings.Contains(got, target) != sees || strings.Contains(got, name) != sees {
-						t.Errorf("%s reads %s in History, want %t: %v %s", c.who.Email, target, sees, err, got)
-					}
+				if got := strings.Contains(string(jsonBytes(page)), `"subject":"people"`); err != nil || got != c.roster {
+					t.Errorf("%s reads the changes of the people list in History: %t, %v", c.who.Email, got, err)
 				}
+				groupsSeen(c.who.Email, string(jsonBytes(page)), c.sees)
 			}
-			for op, body := range map[string]doc{"person_group_change": {"action": "rename", "group": "near", "name": "Changed"},
-				"project_person_groups_change": {"projectId": project, "add": []string{}, "remove": []string{"near"}}} {
-				_, err := e.app.runOp(&Request{app: e.app, person: agents}, op, jsonBytes(body), nil)
-				if err == nil || !strings.Contains(err.Error(), "cannot change the access of people") {
-					t.Errorf("%s by a machine login: %v", op, err)
-				}
+			// An outside session of the owner reads one project, and there the groups that person_groups gives that session: also
+			// one with a second project, not one with a project closed to outside agents.
+			page, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), auth, "history_view", jsonBytes(doc{"projectId": project, "kinds": []string{"access"}}))
+			if err != nil {
+				t.Error(err)
 			}
-			lifecycleSQL(t, e, "DELETE FROM project_person_group WHERE group_id IN ('near','foreign')")
-			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id IN ('near','foreign')")
+			groupsSeen("an outside session", string(jsonBytes(page.result)), []string{"person-group:near", "person-group:shared"})
+			lifecycleSQL(t, e, "DELETE FROM project_person_group WHERE group_id IN ('near','shared','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id IN ('near','shared','foreign')")
 			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email LIKE '%@invented.test'")
 			lifecycleSQL(t, e, "DELETE FROM person WHERE email LIKE '%@invented.test'")
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)

@@ -40,7 +40,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | Audit change | Activity kind |
 |---|---|
 | Configuration and definition edits, including project, bot, trigger, host, account and connection settings | `settings` |
-| Grants, access administration, people and person group changes. Whoever `person_groups` gives a group reads its changes, as in `setting_changes` | `access` |
+| Grants, access administration, people and person group changes. Whoever `person_groups` gives a group reads its changes, as in `setting_changes`. Changes of the people list go to whoever reads the management roster | `access` |
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
 | A merge admitted or refused (`publishing-merge:`), with its task where a receipt names one. The admission is stored twice; the row of its command is the entry | `delivery` |
 | A pull request of Fleet's own repository merged outside Fleet (`outside-merge:`), written by the delivery history pass when it first sees the merge, within about ten minutes | `delivery` |

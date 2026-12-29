@@ -580,5 +580,5 @@ func meReply(q *Request) contract.MeReply {
 	}
 	g := grantsVersion(p)
 	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, ManagesPeople: ptr(fullAccess(p)),
-		ReadsGroups: ptr(canManagePersonGroups(p)), ChangesGroups: ptr(canChangePersonGroups(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
+		ReadsGroups: ptr(canManagePersonGroups(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
 }

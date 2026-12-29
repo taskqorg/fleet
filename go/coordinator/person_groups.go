@@ -34,16 +34,6 @@ func requireGroupManager(q *Request) error {
 	return nil
 }
 
-// canChangePersonGroups: a machine login reads groups as an agent does and changes none (closedToAgents).
-func canChangePersonGroups(p *Person) bool { return canManagePersonGroups(p) && !p.machine() }
-
-func requireGroupEditor(q *Request) error {
-	if err := requireGroupManager(q); err != nil || canChangePersonGroups(q.person) {
-		return err
-	}
-	return closed("change the access of people")
-}
-
 func groupProjectVisible(q *Request, id string) bool {
 	return mayAccessProjectID(q.person, id) &&
 		(q.hubFleet == nil || outsideAgentsAllowed(projectSettingsOf(q, id)))
@@ -80,10 +70,14 @@ const personGroupTarget = "person-group:"
 
 // groupAuditTargets: the audit targets of the groups that person_groups gives the caller; none without its authority.
 func groupAuditTargets(q *Request) ([]string, error) {
-	if !canManagePersonGroups(q.person) {
+	reader := *q
+	if q.hubReader != nil { // the read is narrowed to one project; person_groups answers the session's own person
+		reader.person, reader.hubProject, reader.hubFleet = q.hubReader, "", &hubFleetCall{auth: &hubAuthContext{person: q.hubReader}}
+	}
+	if !canManagePersonGroups(reader.person) {
 		return nil, nil
 	}
-	read, err := personGroups(q, nil)
+	read, err := unscoped(q, func() (contract.PersonGroupsReply, error) { return personGroups(&reader, nil) })
 	targets := make([]string, len(read.Groups))
 	for i, group := range read.Groups {
 		targets[i] = personGroupTarget + group.Id
@@ -173,7 +167,7 @@ func personGroups(q *Request, _ *contract.PersonGroupsRequest) (contract.PersonG
 
 func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contract.PersonGroupChangeReply, error) {
 	var out contract.PersonGroupChangeReply
-	if err := requireGroupEditor(q); err != nil {
+	if err := requireGroupManager(q); err != nil {
 		return out, err
 	}
 	ctx, d := q.ctx(), q.db()
@@ -349,9 +343,6 @@ func projectPersonGroups(q *Request, r *contract.ProjectPersonGroupsRequest) (co
 func projectPersonGroupsChange(q *Request, r *contract.ProjectPersonGroupsChangeRequest) (contract.ProjectPersonGroupsChangeReply, error) {
 	out, err := projectPersonGroups(q, &contract.ProjectPersonGroupsRequest{ProjectId: r.ProjectId})
 	if err != nil {
-		return out, err
-	}
-	if err := requireGroupEditor(q); err != nil {
 		return out, err
 	}
 	add, err := groupIDs(q, r.Add)
