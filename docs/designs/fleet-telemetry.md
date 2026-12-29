@@ -193,6 +193,14 @@ The executor samples two Linux kernel files once per `host.heartbeat`. The pagin
 | `/proc/pressure/memory` `some total` | `fleet.memory_stall_some_us` | `memoryStallSomeUs` | microseconds with at least one task stalled on memory |
 | `/proc/pressure/memory` `full total` | `fleet.memory_stall_full_us` | `memoryStallFullUs` | microseconds with all non-idle tasks stalled on memory |
 
+On a host with worker scopes the same heartbeat reads the cgroup of all runs together, `fleetwork.slice`. Read these attributes with `telemetry_query {name: "host.heartbeat"}`.
+
+| File in the slice | Span attribute | Meaning |
+|---|---|---|
+| `memory.current`, `memory.max` | `fleet.slice_memory_current`, `fleet.slice_memory_max` | bytes charged now, and the limit (`max` when there is none) |
+| `memory.events.local` `high`, `max` | `fleet.slice_memory_high_events`, `fleet.slice_memory_max_events` | times since the preceding heartbeat that the runs together went over the slice's soft limit, and that they reached its hard limit |
+| `memory.events` `oom_kill` | `fleet.slice_oom_kills` | processes of any run killed for memory since the preceding heartbeat |
+
 Each counter is tracked independently. The first valid sample and a decreased counter establish a baseline without emitting a delta. An unreadable file or absent or invalid counter clears that counter's baseline, so the first valid sample after a gap also emits no delta. The span records the reason under `missing.` with the same suffix. Equal consecutive valid values emit zero. Non-Linux executors omit these attributes and their missing markers.
 
 The summary exposes the fields from the latest heartbeat at the reported time and version under its existing system telemetry permission. An absent field is unknown for that heartbeat. The summary does not substitute values from earlier heartbeats. See [host readings](fleet-host-cleanup.md#5-readings) for swap occupancy and other pressure readings.
