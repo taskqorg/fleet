@@ -428,8 +428,8 @@ func validOperation(op Operation) bool {
 		strings.ContainsAny(op.Branch, " ~^:?*[\\\x00\t\n\r") || strings.Contains(op.Branch, "..") {
 		return false
 	}
-	if op.Repo != "" && op.Repo != Repo && (!repositoryName.MatchString(op.Repo) || op.CI != nil || op.Action == ClosePR) {
-		return false // CI reruns and closing serve Fleet's repository alone
+	if op.Repo != "" && op.Repo != Repo && (!repositoryName.MatchString(op.Repo) || op.CI != nil) {
+		return false // CI reruns serve Fleet's repository alone
 	}
 	if op.Action == FenceTaskPushes {
 		return op.TaskID != "" && op.Branch == "" && op.Number == 0
@@ -528,15 +528,8 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 		return err
 	}
 	if op.Action == ClosePR {
-		ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
-		result, err := ManagedRetirementStep(ctx, ref, op, func(callCtx context.Context, method, path string, payload, out any) error {
-			// Get an issue exposes the PR's current closer. Fleet's
-			// public repository supports this read without an Issues grant.
-			if method == http.MethodGet && path == g.repoPath()+"/issues/"+strconv.FormatInt(op.Number, 10) {
-				return g.installation.api(callCtx, "", method, path, nil, out)
-			}
-			return g.rest(callCtx, method, path, payload, out)
-		}, Actor, func(branch, head string) error {
+		ref := contract.RepoRef{Provider: "github", Host: Host, Slug: t.repo.Name}
+		result, err := ManagedRetirementStep(ctx, ref, op, g.rest, Actor, func(branch, head string) error {
 			return deleteRemoteBranch(ctx, branch, head, t)
 		})
 		if err != nil {

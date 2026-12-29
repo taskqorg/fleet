@@ -447,7 +447,6 @@ func publishAppRetirement(
 	authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error),
 ) (contract.PublishingAppReply, error) {
 	var reply contract.PublishingAppReply
-	ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
 	provider := func(op projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
 		var observation projectpublisher.RetirementObservation
 		ctx, cancel := context.WithTimeout(q.ctx(), 30*time.Second)
@@ -462,9 +461,9 @@ func publishAppRetirement(
 	var result map[string]any
 	var err error
 	if projectpublisher.IsHygieneStep(g.op.RetirementStep) {
-		result, err = projectpublisher.RunPublishingHygiene(ref, g.op, provider)
+		result, err = projectpublisher.RunPublishingHygiene(g.ref, g.op, provider)
 	} else {
-		result, err = projectpublisher.RunRetirement(ref, g.op, provider, func(next contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
+		result, err = projectpublisher.RunRetirement(g.ref, g.op, provider, func(next contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
 			next.HostId, next.ExecutionId, next.CommandId = b.HostId, b.ExecutionId, b.CommandId
 			return publishingRetirementCheckpoint(q, &next, true)
 		})

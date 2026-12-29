@@ -290,47 +290,48 @@ func (t retirementTarget) closureActor(ctx context.Context, observed retirementR
 	return login, nil
 }
 
+// githubAppClosureActor reads who closed the pull request from its events: the App's pull request permission covers them,
+// also in a private repository. The issue record with the closer would need the Issues permission.
 func (t retirementTarget) githubAppClosureActor(ctx context.Context, observed retirementRequest) (string, error) {
-	var issue struct {
-		Number   int64     `json:"number"`
-		Node     string    `json:"node_id"`
-		State    string    `json:"state"`
-		URL      string    `json:"html_url"`
-		ClosedAt time.Time `json:"closed_at"`
-		ClosedBy struct {
+	type event struct {
+		Event     string    `json:"event"`
+		CreatedAt time.Time `json:"created_at"`
+		Actor     struct {
 			Login string `json:"login"`
 			Type  string `json:"type"`
-		} `json:"closed_by"`
-		Pull *struct {
-			URL      string    `json:"html_url"`
-			MergedAt time.Time `json:"merged_at"`
-		} `json:"pull_request"`
+		} `json:"actor"`
 	}
-	path := t.repoPath + "/issues/" + strconv.FormatInt(t.op.Number, 10)
-	if err := t.api(ctx, http.MethodGet, path, nil, &issue); err != nil {
-		return "", err
+	var last event
+	for page := 1; ; page++ {
+		var events []event
+		path := fmt.Sprintf("%s/issues/%d/events?per_page=100&page=%d", t.repoPath, t.op.Number, page)
+		if err := t.api(ctx, http.MethodGet, path, nil, &events); err != nil {
+			return "", err
+		}
+		for _, e := range events {
+			if e.Event == "closed" || e.Event == "reopened" {
+				last = e
+			}
+		}
+		if len(events) < 100 {
+			break
+		}
 	}
-	if observed.node == "" || issue.Node != observed.node || issue.Number != t.op.Number || issue.State != "closed" ||
-		issue.URL != observed.url || issue.Pull == nil || issue.Pull.URL != observed.url || !issue.Pull.MergedAt.IsZero() ||
-		!issue.ClosedAt.Equal(observed.closedAt) {
-		return "", refusedRetirement("pull request binding changed or is unverified during closure attribution")
-	}
-	if issue.ClosedBy.Login == "" {
+	if last.Event != "closed" || !last.CreatedAt.Equal(observed.closedAt) || last.Actor.Login == "" {
 		return "", closureActorPending
 	}
-	// The issue record carries the current closer. The authenticated pull
-	// request read rechecks the repository, source, head and closure.
+	// The events name the closer. The pull request read rechecks the repository, source, head and closure.
 	fresh, err := t.request(ctx, false)
 	if err != nil {
 		return "", err
 	}
-	if fresh.state != "closed" || fresh.node != observed.node || !fresh.closedAt.Equal(observed.closedAt) {
+	if observed.node == "" || fresh.state != "closed" || fresh.node != observed.node || !fresh.closedAt.Equal(observed.closedAt) {
 		return "", refusedRetirement("pull request changed during closure attribution")
 	}
-	if issue.ClosedBy.Type != "Bot" {
+	if last.Actor.Type != "Bot" {
 		return "", refusedRetirement("provider closure actor differs from Fleet publishing identity")
 	}
-	return issue.ClosedBy.Login, nil
+	return last.Actor.Login, nil
 }
 
 func (t retirementTarget) readClosureActor(observed retirementRequest) (string, error) {

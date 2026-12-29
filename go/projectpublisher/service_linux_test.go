@@ -56,6 +56,10 @@ func earlierWriterCannotPush(t *testing.T) {
 		if got := validOperation(Operation{Action: "status", Repo: repo, Branch: "fleet/invented", Base: "main"}); got != admitted {
 			t.Errorf("repository %q: admitted %t", repo, got)
 		}
+		if got := validOperation(Operation{Action: ClosePR, Repo: repo, Branch: "fleet/invented", Prefix: "fleet", Base: "main",
+			Number: 1, Head: strings.Repeat("a", 40), RetirementStep: RetireClose}); got != admitted {
+			t.Errorf("closing in repository %q: admitted %t", repo, got)
+		}
 	}
 	p := &publisher{tickets: make(map[string]pushTicket)}
 	const task = "invented-task"
