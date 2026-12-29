@@ -9561,7 +9561,7 @@ func TestSQLRules(t *testing.T) {
 					if !advises {
 						body["requestId"], body["methodId"], body["query"] = "hub-run-4", "coding-task", "Invented"
 					}
-					if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, starter.sessionID, tool, jsonBytes(body)); rpcErr != nil || !res.IsError || !strings.Contains(strings.ToLower(res.Content[0].Text), "found") || strings.Contains(res.Content[0].Text, "ask again") != advises {
+					if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "ms_advised.signature", tool, jsonBytes(body)); rpcErr != nil || !res.IsError || !strings.Contains(strings.ToLower(res.Content[0].Text), "found") || strings.Contains(res.Content[0].Text, "ask again") != advises {
 						t.Errorf("%s for a task of another project: %v %+v", tool, rpcErr, res.Content)
 					}
 				}
