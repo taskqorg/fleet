@@ -7110,11 +7110,11 @@ func TestSQLRules(t *testing.T) {
 						}
 					}
 					// Before any check, the look is the latest run. The check and the wake after a closed Problem go to the builder.
+					lifecycleSQL(t, e, "UPDATE execution SET tombstoned_at=now() WHERE id IN ($1,$2)", gap, seen)
 					for _, wake := range []bool{false, true} {
 						undo := errors.New("undo")
 						if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 							for _, change := range []string{"DELETE FROM task_delivery_verification WHERE task_id=$1",
-								"UPDATE execution SET tombstoned_at=now() WHERE task_id=$1 AND data->'report'->>'liveCheck' IS NOT NULL",
 								`INSERT INTO problem(id,cause,source,project_id,text,data,state) SELECT 'invented-'||id,'problem:invented:'||id,'direct',project_id,'Invented','{}','closed' FROM task WHERE id=$1`} {
 								if err := exec(q, change, task); err != nil {
 									return err
@@ -7154,6 +7154,7 @@ func TestSQLRules(t *testing.T) {
 							t.Errorf("work after a look, wake %t: %v", wake, err)
 						}
 					}
+					lifecycleSQL(t, e, "UPDATE execution SET tombstoned_at=NULL WHERE id IN ($1,$2)", gap, seen)
 					if offer = request(); offer.HumanOnly || offer.ExecutionID != publisher {
 						t.Fatalf("the passed check left the task without its result: %+v", offer)
 					}
