@@ -969,7 +969,7 @@ export function Live(props: { wall: boolean }) {
       color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
       pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
   };
-  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
+  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', fold: true, limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
   const events = createMemo(() => recent.data?.entries ?? []);
   const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
     e.outcome === 'ok' && !!e.title && e.detail?.executionKind !== 'host_job');

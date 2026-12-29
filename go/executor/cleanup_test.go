@@ -36,6 +36,7 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
 	t.Run("urgent sweep", urgentSweepWaitsForAChange)
 	t.Run("refused transcript", refusedTranscriptNamesItsReason)
+	t.Run("web build store", webBuildStoreIsKeptAndFilled)
 }
 
 // A transcript codex does not delete stays, and the error the log prints has what codex said, without credentials.
@@ -46,6 +47,46 @@ func refusedTranscriptNamesItsReason(t *testing.T) {
 	err := codexDelete(registryEntry{Harness: "codex", Home: home, NativeHome: home, Executable: codex}, "019b0000-0000-7000-8000-000000000001")
 	if got := fmt.Sprint(err); !strings.Contains(got, "exit status 1: Error: failed to delete session") || strings.Contains(got, "abcdefghij") {
 		t.Errorf("error %q, want the exit status and codex's own words without the credential", got)
+	}
+}
+
+// A store that lacks the lockfile of origin/main gets one download a day; its failure is named, a check that waited for
+// it passes, and no sweep removes it. The store of another project goes.
+func webBuildStoreIsKeptAndFilled(t *testing.T) {
+	checkout, bin := fixtureRepo(t), t.TempDir()
+	root, err := canon(t.TempDir())
+	noErr(t, err)
+	runGit(t, checkout, "tag", "origin/main") // must not win over the remote branch
+	mustWriteCleanup(t, filepath.Join(checkout, "package.json"), "{}")
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "new")
+	runGit(t, checkout, "add", ".")
+	runGit(t, checkout, "commit", "-qm", "lock")
+	runGit(t, checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "old")
+	// The registry answers from its second call on.
+	pnpm, calls := filepath.Join(bin, "pnpm"), filepath.Join(bin, "calls")
+	noErr(t, os.WriteFile(pnpm, []byte("#!/bin/sh\nfor store; do :; done\n"+
+		"case \"$*\" in *--offline*) [ -d \"$store/v10\" ]; exit;; esac\necho \"$(cat pnpm-lock.yaml) $*\" >> "+calls+
+		"\n[ $(wc -l < "+calls+") -gt 1 ] || { echo ERR_PNPM_FETCH_503; exit 1; }\nmkdir -p \"$store/v10\"\n"), 0o700))
+	tried := filepath.Join(root, "web-build-fill-"+sha([]byte("new")))
+	for i, step := range []struct{ calls, failure string }{{"1", "ERR_PNPM_FETCH_503"}, {"1", "ERR_PNPM_FETCH_503"}, {"2", ""}, {"2", ""}} {
+		if i == 2 {
+			yesterday := time.Now().Add(-24 * time.Hour)
+			noErr(t, os.Chtimes(tried, yesterday, yesterday))
+		}
+		err := verifyPnpmStore(root, webBuildProject, checkout, pnpm, nil)
+		if (err == nil) != (step.failure == "") || err != nil && !strings.Contains(err.Error(), step.failure) {
+			t.Errorf("check %d: %v, want %q", i+1, err, step.failure)
+		}
+		b, _ := os.ReadFile(calls)
+		if got := strings.Count(string(b), "new install --frozen-lockfile --ignore-scripts"); strconv.Itoa(got) != step.calls {
+			t.Errorf("check %d: %d downloads, want %s: %s", i+1, got, step.calls, b)
+		}
+	}
+	other := filepath.Join(root, "go-cache", sha([]byte("other")), "pnpm-store", "v10")
+	noErr(t, os.MkdirAll(other, 0o700))
+	if units := boundedUnits(root, maxEvictionTier); len(units) != 1 || units[0].path != other {
+		t.Errorf("the sweep may remove %v, want only %s", units, other)
 	}
 }
 

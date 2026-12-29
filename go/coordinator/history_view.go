@@ -2,7 +2,7 @@ package main
 
 // History (history_view, docs/designs/fleet-history.md): the activity entries fleet_activity() writes, read as one list
 // for every scope. The global feed, a section's history and an object's history differ only in the request's filters.
-// Repeated turns fold across the page. Other repeats fold when consecutive (OR-58).
+// Every stored entry is a row. With fold, repeated turns fold across the page and other repeats when consecutive.
 
 import (
 	"encoding/json"
@@ -61,7 +61,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			out.ScopeTitle = &t
 		}
 	}
-	raw := limit*historyRaw + 1
+	fold, raw := r.Fold != nil && *r.Fold, limit+1
+	if fold {
+		raw = limit*historyRaw + 1
+	}
 	sql, args := sqlHistoryPage(r, before, raw)
 	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
@@ -123,6 +126,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	consumed, previous := 0, -1
 	for i, s := range all {
 		e := s.e
+		if !fold {
+			out.Entries, consumed = append(out.Entries, e), i+1
+			continue
+		}
 		index := -1
 		if scope, id := historyRunScope(e); scope != "" {
 			key := runGroup{deref(e.ProjectId), scope, id}
@@ -138,10 +145,11 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			group.add(&out.Entries[group.index], e)
 		} else if i > 0 && previous >= 0 && all[i-1].group == s.group &&
 			all[i-1].e.Kind == e.Kind && deref(all[i-1].e.ProjectId) == deref(e.ProjectId) &&
-			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome {
+			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome &&
+			string(all[i-1].e.Detail["reason"]) == string(e.Detail["reason"]) {
 			index = previous
 			out.Entries[index].N++
-			out.Entries[index].FirstAt = e.At
+			out.Entries[index].FirstAt, out.Entries[index].FirstSeq = e.At, &e.Seq
 		} else {
 			if len(out.Entries) == limit {
 				break
@@ -462,7 +470,9 @@ func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry)
 		return
 	}
 	g.seen[e.Subject] = true
-	entry.FirstAt = e.At
+	if entry.FirstAt = e.At; e.Seq != entry.Seq {
+		entry.FirstSeq = &e.Seq
+	}
 	switch e.Outcome {
 	case "failed":
 		if g.failed == 0 { // the row says how the worst run ended: the newest such run signs it

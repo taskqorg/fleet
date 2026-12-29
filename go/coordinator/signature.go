@@ -241,10 +241,11 @@ func signText(q *Request, stored ...*string) error {
 	return err
 }
 
-// senderOf: who sent the message that started a run. sentBy keeps the person whose rights it has; a run that wrote it is in
-// traceActor. What Fleet sends itself, for example a trigger, stays Fleet's.
+// senderOf: who sent the message that started a run. sentBy keeps the person whose rights it has; a run or an outside session
+// that wrote it, or Fleet for a step of a pipeline, is in traceActor. What Fleet sends in its own name stays Fleet's.
 func senderOf(sentBy, traceActor string) string {
-	if !strings.EqualFold(sentBy, "Fleet") && strings.HasPrefix(traceActor, "execution:") {
+	wrote := strings.HasPrefix(traceActor, "execution:") || strings.HasPrefix(traceActor, outsideSessionPrefix) || traceActor == "fleet"
+	if wrote && !strings.EqualFold(sentBy, "Fleet") {
 		return traceActor
 	}
 	return sentBy

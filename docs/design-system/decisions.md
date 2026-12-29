@@ -773,3 +773,7 @@ For [T-FLT-1518](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1518), Fleet f
 ### 2026-12-27 · Bot Configuration read-through
 
 The owner selected the designer’s read-through pictures (Q-FLT-2372). Configuration shows the sources and provenance in order, with inherited defaults folded. The source index required a selection for each source. The read-through keeps comparison available while scrolling on a phone. See [Library](pages/library.md).
+
+## 2026-12-29: History shows every event
+
+The owner accepted an agreement round («Реализуй») in which History opens unfolded and **Fold repeats** is a switch, off by default. [OR-58](owner-rules.md) stays for Problem rows and Live groups. See [History](pages/history.md).
