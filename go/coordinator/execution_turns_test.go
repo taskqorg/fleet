@@ -7459,9 +7459,10 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	task, sid, first, repair, unrelated := newID(), newID(), newID(), newID(), newID()
+	author, written := newID(), newID()
 	makeProof := func(number int64, stage string, when time.Time) deliveryMergedPR {
 		return deliveryMergedPR{Number: number, Repo: repo, URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
-			HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40),
+			Branch: "fleet/invented", HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40),
 			Stage: stage, Delivered: stage == "installed", Release: "v" + installedVersion, ReleaseCovered: true,
 			MergedAt: when.Add(-time.Minute).Format(time.RFC3339), DeliveredAt: when.Format(time.RFC3339),
 			InstalledOn: []taskDeliveryHostProof{{Target: host, Version: installedVersion}}}
@@ -7482,12 +7483,18 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		return retainTaskDelivery(q, row, proof)
 	}
 	write(func(q *Request) error {
-		if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: task,
-			DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "codex-researcher", "model": "gpt-6.2-sol"})}); err != nil {
-			return err
+		for id, access := range map[string]string{author: "write", sid: "read"} { // the check ran unmarked beside the author (T-FLT-1693)
+			if err := sessionPut(q, &agentSession{ID: id, ProjectID: project, TaskID: task, Access: access, Branch: ptr(access == "write"),
+				DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "codex-researcher", "model": "gpt-6.2-sol"})}); err != nil {
+				return err
+			}
 		}
 		return retain(q, task, target)
 	})
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,host_id,started_at,ended_at)
+		VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$7::timestamptz-interval '2 hours',$7::timestamptz-interval '1 hour')`, written, task, author, project, testOwnerEmail, host, now)
+	lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,$4,$5)", newID(), "publishing:"+repo, project, now.Add(-time.Hour),
+		jsonBytes(doc{"host": "github.com", "repo": repo, "number": target.Number, "branch": target.Branch, "headSha": target.HeadSHA, "sourceExecutionId": written}))
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,host_id,started_at)
 		VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,$6,$7)`, first, task, sid, project, testOwnerEmail, host, now)
 	write(func(q *Request) error {
@@ -7538,13 +7545,49 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 
 	finish(first, "failed", "Invented wrong result", nil)
+	// decided reads what one decision after change does, and undoes both.
+	decided := func(name, change string, args []any, query string, want string) {
+		t.Helper()
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			for range 2 { // the second decision repeats nothing
+				if _, err := q.tx.Exec(q.ctx(), change, args...); err != nil {
+					return err
+				}
+				if _, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task}); err != nil {
+					return err
+				}
+			}
+			var got string
+			if err := q.tx.QueryRow(q.ctx(), query, task).Scan(&got); err != nil || got != want {
+				return fmt.Errorf("%s: got %q, want %q (%w)", name, got, want, err)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
+	}
+	const turns = `SELECT concat_ws(' ',count(*),max(s.payload->>'access'),bool_or(s.id='%s')) FROM execution e JOIN session s ON s.id=e.session_id
+		WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s')`
+	repairs := fmt.Sprintf(turns, author, first, written)
+	decided("archived author", "UPDATE session SET archived_at=now() WHERE id=$1", []any{author}, repairs, "1 write f")
+	decided("archived author whose end is unproven", `WITH archived AS (UPDATE session SET archived_at=now() WHERE id=$1)
+		UPDATE execution SET observation='unconfirmed' WHERE id=$2`, []any{author, written}, repairs, "0")
+	decided("repair turn withdrawn before its start", "UPDATE execution SET state='cancelled',ended_at=now() WHERE task_id=$1 AND state='preparing'", []any{task}, repairs, "1 write t")
 	wake("task:"+task, time.Now().Add(time.Second))
-	refused, quiet := newID(), newID()
+	// The failure goes back to the conversation that published the change.
+	var refused, session string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id,session_id FROM execution WHERE task_id=$1 AND id NOT IN ($2,$3)", task, first, written).Scan(&refused, &session); err != nil || session != author {
+		t.Fatalf("the failed check went to conversation %q, want %s (%v)", session, author, err)
+	}
+	if err := e.app.dispatchPass(e.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	quiet := newID()
 	turn := func(id, state string) {
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,host_id,started_at,ended_at)
 			VALUES($1,'agent_run',$2::text::execution_state,'confirmed',$3,$4,$5,$6,$7,now(),CASE WHEN $2::text='succeeded' THEN now() END)`, id, state, task, sid, project, testOwnerEmail, host)
 	}
-	turn(refused, "running")
 	finish(refused, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
 	turn(quiet, "succeeded")
 	wake("task:"+task, time.Now().Add(time.Second))
@@ -7554,6 +7597,8 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	if err := e.app.dispatchPass(e.ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	decided("retry crashed without a report", "UPDATE execution SET state='failed',ended_at=now() WHERE id=$1", []any{retried},
+		"SELECT coalesce(max(data->>'refusedRun'),'') FROM problem WHERE state='open' AND data->>'taskId'=$1", refused)
 	finish(retried, "failed", missing, ptr(contract.LiveCheckGapUnavailableEvidence))
 	wake("task:"+task, time.Now().Add(time.Hour))
 	attempts(2)
@@ -7566,6 +7611,9 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		t.Fatalf("retry eligibility did not name the missing capability: %v (%v)", problem, err)
 	}
 	call("problem_recover", doc{"id": read.Problem.Id, "action": "retry", "reason": "Invented recovery request"}, 409)
+	if action, _ := call("task_get", doc{"taskId": task}, 200)["nextAction"].(map[string]any); action["owner"] != "session:"+author {
+		t.Fatalf("the task does not name the responsible conversation: %v", action)
+	}
 	var stored string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws('|',data->>'missingItem',data->>'refusedRun',data->>'remover',data->>'resumes') FROM problem WHERE id=$1", read.Problem.Id).Scan(&stored); err != nil ||
 		!strings.HasPrefix(stored, missing+"|"+retried+"|Problems duty|The check starts again when") {
@@ -7640,6 +7688,8 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id,at) VALUES($1,'task:'||$2,'edited','["liveCheck"]',$3,$4,$5)`,
 		newID(), task, testOwnerEmail, project, now.Add(500*time.Millisecond))
+	// The repair ended while the retry ran: its report is later, its start is not.
+	lifecycleSQL(t, e, "UPDATE execution SET data=jsonb_set(data,'{report,at}',to_jsonb($2::bigint)) WHERE id=$1", retried, now.Add(time.Hour).UnixMilli())
 	wake("blocker:"+repair, completion)
 	scheduled, err := db.New(e.ownerStore.pool).TaskWakeGet(e.ctx, "task:"+task)
 	if err != nil || !scheduled.NextAttemptAt.After(completion) || scheduled.NextAttemptAt.After(completion.Add(30*time.Second)) {
