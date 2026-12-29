@@ -145,7 +145,8 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			group.add(&out.Entries[group.index], e)
 		} else if i > 0 && previous >= 0 && all[i-1].group == s.group &&
 			all[i-1].e.Kind == e.Kind && deref(all[i-1].e.ProjectId) == deref(e.ProjectId) &&
-			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome {
+			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome &&
+			string(all[i-1].e.Detail["reason"]) == string(e.Detail["reason"]) {
 			index = previous
 			out.Entries[index].N++
 			out.Entries[index].FirstAt = e.At

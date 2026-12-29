@@ -50,6 +50,13 @@ export function failedReason(e: Entry): string {
   return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
 }
 
+/** Why a task was held, paused or cancelled, as given then; an entry written before reasons were kept has none. */
+function stopReason(e: Entry): string {
+  const why = e.kind === 'task' ? e.detail?.reason : undefined;
+  return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
+}
+const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
+
 /** The row's sentence: the subject's title and what happened to it. */
 export function historyText(e: Entry, hostName: (id: string) => string = id => id): string {
   const what = e.title || untitled(e);
@@ -65,7 +72,10 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     const clip = (x: string) => (x.length > 60 ? `${x.slice(0, 59)}…` : x);
     return `${what}: replan applied by Fleet. ${total ? `Dropped ${total}.` : 'Nothing dropped.'}${follow.length ? ` Follow-up: ${follow.join(', ')}.` : ''}${total ? ` ${dropped.map(clip).join('; ')}${more ? `; and ${more} more` : ''}.` : ''} ${String(v.Change ?? '')}`;
   }
-  if (e.kind === 'task' && e.verb !== 'created') return `${what} ${TASK_WORDS[e.verb] ?? e.verb}`;
+  if (e.kind === 'task') {
+    const why = stopReason(e), word = e.verb === 'created' ? e.detail?.held ? 'created, held' : 'created' : taskWord(e);
+    return `${what} ${word}${why && `: ${why}`}`;
+  }
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;
   if (e.kind === 'run' && e.verb === 'trials') {
@@ -121,8 +131,8 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
       const sentence = p.groupedFinished ? e.title : historyText(e, hostName);
-      const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
-      const simple = e.title && sentence === e.title + ' ' + verb;
+      const verb = e.kind === 'task' && e.verb !== 'created' ? taskWord(e) : e.verb;
+      const simple = e.title && (sentence === e.title + ' ' + verb || !p.groupedFinished && !!stopReason(e));
       const subject = simple ? e.title : sentence;
       const code = subject.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
       const action = simple ? verb.replaceAll('_', ' ') : undefined;
@@ -136,7 +146,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open}
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
         facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={e.title.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0]} />} />
     </>;
   }}</For>;

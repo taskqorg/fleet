@@ -2716,6 +2716,36 @@ func TestSQLRules(t *testing.T) {
 			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
 				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
 			}
+			// History keeps who stopped it and why after the task has moved on; the gate is no reason to cancel.
+			end, given := "task_cancel", firstString(jsonPathString(jsonBytes(c.body), "reason"), jsonPathString(jsonBytes(c.body), "holdReason"))
+			if c.op == "task_update" {
+				end = c.op
+			}
+			want := map[string]string{"paused": firstString(given, "no reason given"), "cancelled": firstString(given, "no reason given")}
+			body := doc{"taskId": made["id"], "action": "cancel", "reason": given}
+			if given == "fplan" {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 400 {
+					t.Errorf("a cancel took the gate: %d %v", code, reply)
+				}
+				body["reason"], want["cancelled"] = "", "no reason given"
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 200 {
+				t.Errorf("cancel after %v: %d %v", c.body, code, reply)
+			}
+			var history contract.HistoryViewReply
+			_, entries := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": made["id"], "kinds": []string{"task"}}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(entries), &history); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range history.Entries {
+				if reason, ok := want[entry.Verb]; ok && jsonPathString(jsonBytes(entry.Detail), "reason") == reason && entry.Signature != nil && entry.Signature.Whom != "" &&
+					string(entry.Detail["held"]) == strconv.FormatBool(entry.Verb == "paused" && c.op == "task_hold") {
+					delete(want, entry.Verb)
+				}
+			}
+			if len(want) > 0 {
+				t.Errorf("History after %v lacks %v: %s", c.body, want, jsonBytes(entries))
+			}
 		}
 		architect := Person{Email: "architect@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		withoutGrant := architect
@@ -7512,7 +7542,7 @@ func TestSQLRules(t *testing.T) {
 		settle()
 		beforeDone = func(string) {}
 		check("a task linked just before State Done", 2, false, 1, clean)
-		write(func(q *Request) error { return cancelTask(q, "late-task") })
+		write(func(q *Request) error { return cancelTask(q, "late-task", "") })
 		reconcile()
 		check("the last open task cancelled", 2, false, 1, clean)
 
@@ -7602,7 +7632,7 @@ func TestSQLRules(t *testing.T) {
 		if open, _, _ := problems(); open != 1 {
 			t.Errorf("%d open Problems, want one for the issue closed after its link", open)
 		}
-		write(func(q *Request) error { return cancelTask(q, ended) })
+		write(func(q *Request) error { return cancelTask(q, ended, "") })
 		reconcile()
 		if open, _, _ := problems(); open != 0 {
 			t.Error("the Problem stays open after its task ended")
@@ -8342,15 +8372,22 @@ func TestSQLRules(t *testing.T) {
 			for _, run := range []string{"signed-1", "signed-3"} {
 				lifecycleSQL(t, e, "UPDATE execution SET started_at=now(),ended_at=now() WHERE id=$1", run)
 			}
+			// Two holds for one reason fold, one for another reason does not.
+			for _, why := range []string{"Invented", "Invented", "Another"} {
+				lifecycleSQL(t, e, "UPDATE task SET state='paused',pause_reason='held',hold_reason=$1 WHERE id='signed-task'", why)
+				lifecycleSQL(t, e, "UPDATE task SET state='queued',pause_reason=NULL,hold_reason=NULL WHERE id='signed-task'")
+			}
+			run, hold := []string{"run"}, []string{"task"}
 			for _, c := range []struct {
 				body doc
 				want []int64 // n of each entry
-			}{{doc{}, []int64{1, 1}}, {doc{"fold": true}, []int64{2}}, {doc{"limit": 1}, []int64{1}}} {
-				c.body["taskId"], c.body["kinds"] = "signed-task", []string{"run"}
+			}{{doc{"kinds": run}, []int64{1, 1}}, {doc{"kinds": run, "fold": true}, []int64{2}}, {doc{"kinds": run, "limit": 1}, []int64{1}},
+				{doc{"kinds": hold, "outcome": "stopped"}, []int64{1, 1, 1}}, {doc{"kinds": hold, "outcome": "stopped", "fold": true}, []int64{1, 2}}} {
+				c.body["taskId"] = "signed-task"
 				var got contract.HistoryViewReply
 				_, body := e.callJSON(t, "POST", "/api/ops/history_view", c.body, e.ownerHeaders())
-				if json.Unmarshal(jsonBytes(body), &got) != nil || len(got.Entries) != len(c.want) || got.Entries[0].N != c.want[0] || (got.NextCursor != nil) != (c.body["limit"] != nil) {
-					t.Errorf("History of two runs for %v: %s", c.body, jsonBytes(body))
+				if json.Unmarshal(jsonBytes(body), &got) != nil || !slices.EqualFunc(got.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) || (got.NextCursor != nil) != (c.body["limit"] != nil) {
+					t.Errorf("History of the signed task for %v: %s", c.body, jsonBytes(body))
 				}
 			}
 		}()
@@ -9174,7 +9211,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		if err := q.db().ProblemQuietWake(q.ctx(), []string{read.Problem.Id}); err != nil {
 			return err
 		}
-		return cancelTask(q, cancelled)
+		return cancelTask(q, cancelled, "")
 	})
 	wake("blocker:"+cancelled, completion.Add(-time.Minute))
 	wake("task:"+task, completion.Add(-time.Minute))
