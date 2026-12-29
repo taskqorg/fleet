@@ -144,7 +144,7 @@ func taskOutcomeInstallationWithPolicy(q *Request, t db.Task, retained db.TaskDe
 	if len(retained.Proof) == 0 {
 		return "not_delivered", deliveryMergedPR{}, time.Time{}, nil
 	}
-	pr, err := scopedRetainedDelivery(q, retained)
+	pr, err := shownDelivery(q, t, retained)
 	if err != nil {
 		return "", pr, time.Time{}, err
 	}
@@ -213,7 +213,7 @@ func latestInstalledTaskProof(q *Request, t db.Task, pr deliveryMergedPR, key st
 // installedCheckVerdict: the last verdict that a check of this installation recorded, empty when none did. A check that could
 // not run records none, so it does not cover an earlier failure. A failure counts under every text the check has had, so an
 // edit does not hide it; a failed check attached from outside counts too. An attached pass lifts a failure only when neither
-// the task's own work nor whoever decides now (q) attached it.
+// the task's own work nor whoever decides now (q) attached it; that pass is the verdict, also when they attached a later one.
 func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed time.Time) (none taskProofObservation, _ error) {
 	present := ""
 	if check, err := taskLiveCheck(t); err != nil {
@@ -262,8 +262,8 @@ func installedCheckVerdict(q *Request, t db.Task, pr deliveryMergedPR, installed
 		run, isRun := strings.CutPrefix(o.by, "execution:")
 		return isRun && workOfTask(q, run, t.ID) || o.by != "" && q.person != nil && (o.by == q.person.Email || o.by == actor(q, ""))
 	})
-	if proof := latestTaskProof(independent); len(independent) > 0 && proof.verdict == "not_yet_proven" {
-		return proof, nil
+	if len(independent) > 0 {
+		return latestTaskProof(independent), nil
 	}
 	return last, nil
 }

@@ -2752,18 +2752,19 @@ func TestSQLRules(t *testing.T) {
 			MergedAt: now.Add(-time.Hour).Format(time.RFC3339), DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339),
 			Stage: "installed", Delivered: true,
 		}
-		retain := func(proof deliveryMergedPR) {
+		retainAt := func(proof deliveryMergedPR, at time.Time) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				row, err := taskLoad(q, "dep-a")
 				if err != nil {
 					return err
 				}
-				return retainTaskDelivery(q, row, proof, now)
+				return retainTaskDelivery(q, row, proof, at)
 			}); err != nil {
 				t.Fatal(err)
 			}
 		}
+		retain := func(proof deliveryMergedPR) { t.Helper(); retainAt(proof, now) }
 		lifecycleSQL(t, e, "DELETE FROM task_delivery_result WHERE task_id='dep-a'")
 		lifecycleSQL(t, e, "UPDATE task SET state='waiting',accepted_at=NULL,accepted_by=NULL WHERE id='dep-a'")
 		waive := func(reason string, want int) {
@@ -2782,6 +2783,39 @@ func TestSQLRules(t *testing.T) {
 		rolledBack.RollbackConfirmed = true
 		retain(rolledBack)
 		waive("Invented decision", 409)
+		retain(installed)
+		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
+		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		hour := now.Truncate(time.Hour).Add(time.Hour)
+		for _, look := range []struct {
+			name string
+			pr   deliveryMergedPR
+			at   time.Time
+			wake bool
+		}{
+			{"first of the hour", installed, hour, true},
+			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(12 * time.Minute), true},
+			{"installed again", installed, hour.Add(18 * time.Minute), true},
+			{"the next hour", installed, hour.Add(time.Hour), true},
+		} {
+			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
+				ON CONFLICT (id) DO UPDATE SET disposition='settled'`)
+			retainAt(look.pr, look.at)
+			var woken bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition IS NULL FROM task_wake WHERE id='task:dep-a'`).Scan(&woken); err != nil || woken != look.wake {
+				t.Errorf("delivery look %s: woken %v, %v, want %v", look.name, woken, err, look.wake)
+			}
+		}
+		for reason, missing := range map[string]bool{"delivered": false, "awaiting design": true} {
+			lifecycleSQL(t, e, `UPDATE task_wake SET disposition='settled' WHERE id='task:dep-a'`)
+			lifecycleSQL(t, e, `UPDATE task SET wait_reason=$1,delivered_result='{}' WHERE id='dep-a'`, reason)
+			ids, err := db.New(e.ownerStore.pool).TaskWakeAuditTasks(e.ctx, db.TaskWakeAuditTasksParams{Lim: taskWakeCohort, RecoveryWindowSeconds: 3600})
+			if err != nil || slices.Contains(ids, "dep-a") != missing {
+				t.Errorf("%s: audit restores the wakes of %v, %v, want dep-a %v", reason, ids, err, missing)
+			}
+		}
+		lifecycleSQL(t, e, `UPDATE task SET wait_reason='delivered',delivered_result=NULL WHERE id='dep-a'`)
 		retain(installed)
 		waive("", 400)
 		var waiting bool
@@ -4152,6 +4186,34 @@ func TestSQLRules(t *testing.T) {
 			if err := ready(); err != nil {
 				t.Errorf("mark ready after the release: %v", err)
 			}
+			// One request to merge is sent once, until the forge definitely refuses it: then the same request may ask again.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				b := &contract.PublishingHostRecord{ProjectId: ptr(project), RequestId: ptr(newID()), Provider: "gitlab", Host: "gitlab.example.test",
+					Repo: repo, BaseBranch: ptr("main"), Branch: "fleet/" + run, Number: 7, HeadSha: head}
+				command := agentCommand{ID: newID()}
+				stable, binding := mergeRequestBinding(project, b), mergeReceiptBinding(project, command.ID, b)
+				for i, want := range []bool{false, true, false, true} {
+					admitted, err := legacyMergeAlreadyAdmitted(q, project, command.ID, b, stable, binding)
+					if err != nil {
+						return err
+					}
+					if admitted != want {
+						t.Errorf("merge request, step %d: admitted %v, want %v", i, admitted, want)
+					}
+					if admitted {
+						err = releaseMergeAdmission(q, b, command)
+					} else {
+						err = errors.Join(audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}),
+							audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}))
+					}
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			// An agent releases it like a person (fleet.md R7): a machine login, an outside agent on a person's connection and
 			// a run of other work. The task's own run and a retry leave the stop in force.
 			otherRun := newID()
@@ -4682,11 +4744,13 @@ func TestSQLRules(t *testing.T) {
 	t.Run("finished outside", func(t *testing.T) {
 		const project, host, repo, branch = "outside", "gitlab.ufobe.com", "gradus/cyprusbz", "fleet/outside"
 		const url = "https://" + host + "/" + repo + "/-/merge_requests/7"
-		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
-			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
-			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+		settings := doc{"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}
+		content := doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": settings}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": content}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
+		tasks := map[string]string{}
 		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
 		const retry, complete = "problem_recover retry", "problem_recover complete_with_gap"
 		at := func(minutes int) time.Time {
@@ -4821,6 +4885,25 @@ func TestSQLRules(t *testing.T) {
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
 			}
+			tasks[c.name] = task
+		}
+		// A deploy setting changed later: the accepted task keeps the installation it closed on, an open one needs new evidence.
+		shown := func(name string) string {
+			t.Helper()
+			_, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": tasks[name]}, e.ownerHeaders())
+			outcome, _ := reply["outcome"].(map[string]any)
+			return fmt.Sprintf("%v %v %v", outcome["state"], outcome["delivery"], outcome["proof"])
+		}
+		closed := shown("no evidence")
+		if open := shown("failed check"); !strings.HasPrefix(closed, "delivered installed ") || !strings.Contains(open, " installed ") {
+			t.Errorf("before the setting: closed %q, open %q", closed, open)
+		}
+		settings["delivery"] = doc{"gitlab": doc{"deployJobs": []string{"deploy"}, "healthUrl": "https://example.test/health"}}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": content}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		if after, open := shown("no evidence"), shown("failed check"); after != closed || !strings.Contains(open, " merged ") {
+			t.Errorf("after the setting: closed %q, want %q; open %q, want merged", after, closed, open)
 		}
 	})
 
@@ -5925,11 +6008,11 @@ func TestSQLRules(t *testing.T) {
 					setting := func(key, value string) string {
 						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
-					passedBy := func(by string) string { // reported work and a check that failed, then passed, both attached
+					passedBy := func(by, later string) string { // reported work and a check that failed, then passed, then passed again, all attached
 						return `WITH reported AS (UPDATE execution SET state='succeeded',data='{"report":{"outcome":"succeeded","summary":"Ready."}}' WHERE task_id=$1)
 							INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
-							SELECT o||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute','` + by + `','` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
-							FROM task, (VALUES ('failed',9),('affirmative',5)) c(o,m) WHERE id=$1`
+							SELECT o||m||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute',by,'` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
+							FROM task, (VALUES ('failed',9,'` + by + `'),('affirmative',5,'` + by + `'),('affirmative',2,'` + later + `')) c(o,m,by) WHERE id=$1`
 					}
 					for _, r := range []struct {
 						name, agent, departure, unsaid, prepare, conditions, passed string
@@ -5952,9 +6035,10 @@ func TestSQLRules(t *testing.T) {
 							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
 							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
 							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
-						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email), want: 403},
-						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:" + publisher), want: 403},
-						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email), want: ok},
+						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: 403},
+						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:"+publisher, "execution:"+publisher), want: 403},
+						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: ok},
+						{name: "the same, then a pass of the accepting login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, testOwnerEmail), want: ok},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						const byPerson = "a project that wants a person"

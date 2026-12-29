@@ -252,8 +252,9 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: AuditAnyMergeAdmission :one
 SELECT EXISTS(
-  SELECT 1 FROM audit_log WHERE target = ANY(@targets::text[]) AND project_id = @project_id::text
-    AND field IN ('merge_admitted', 'merge_refused')
+  SELECT 1 FROM audit_log a WHERE a.target = ANY(@targets::text[]) AND a.project_id = @project_id::text AND a.field = 'merge_admitted'
+    AND NOT EXISTS (SELECT 1 FROM audit_log r WHERE r.target = a.target AND r.project_id = a.project_id
+      AND r.field = 'merge_refused' AND r.seq > a.seq)
 )::boolean;
 
 -- name: AuditTriggerAuthor :one

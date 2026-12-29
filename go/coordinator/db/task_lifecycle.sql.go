@@ -3570,6 +3570,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    -- A settled wake that offered the delivered result left it to whoever accepts it.
+    AND NOT (wake.disposition IS NOT NULL AND t.delivered_result IS NOT NULL AND coalesce(t.wait_reason,'')='delivered')
     -- A task its owner finishes outside Fleet has nothing to reconcile (T-FLT-1141).
     AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
     AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p

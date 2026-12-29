@@ -195,21 +195,28 @@ func checkBotAuthority(q *Request, director, project, profile string) error {
 	return err
 }
 
+// storedBotAuthority checks the bot's director and profile and returns its project. Every agent tool call asks this, so it
+// reads these three fields, not the bot's runs and memory (BotGet).
+func storedBotAuthority(q *Request, botID string) (string, error) {
+	b, err := unscoped(q, func() (db.BotAuthorityInputsRow, error) {
+		return q.db().BotAuthorityInputs(q.ctx(), botID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fail(403, "Bot no longer exists")
+	}
+	if err != nil {
+		return "", err
+	}
+	return b.ProjectID, checkBotAuthority(q, b.Director, b.ProjectID, b.ProfileID)
+}
+
 func verifyQueuedBotAuthority(q *Request, botID, projectID, directedBy string) error {
 	if botID != "" {
-		b, err := unscoped(q, func() (botFull, error) {
-			return readBotFull(q, botID)
-		})
-		if errors.Is(err, errNotFound) {
-			return fail(403, "Bot no longer exists")
-		}
+		botProject, err := storedBotAuthority(q, botID)
 		if err != nil {
 			return err
 		}
-		if err := botAuthorityCheck(q, &b); err != nil {
-			return err
-		}
-		if projectID != "" && b.ProjectId != projectID {
+		if projectID != "" && botProject != projectID {
 			return fail(403, "Bot execution project mismatch")
 		}
 	}

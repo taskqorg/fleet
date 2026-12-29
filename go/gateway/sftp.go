@@ -37,6 +37,7 @@ const (
 	fxpOpen      = 3
 	fxpClose     = 4
 	fxpRead      = 5
+	fxpFstat     = 8
 	fxpOpendir   = 11
 	fxpReaddir   = 12
 	fxpStat      = 17
@@ -54,6 +55,9 @@ const (
 	attrTimes    = 8
 	attrExtends  = 0x80000000
 	sftpChunk    = 32 << 10
+
+	filesTailMax    = 16 << 20  // the most tailBytes serves
+	filesReplyBytes = 256 << 20 // the largest download of a files connection that sets no replyBytes
 )
 
 type sftpSession struct {
@@ -303,8 +307,9 @@ func (f *sftpSession) list(dir string) ([]fileEntry, error) {
 	return out, nil
 }
 
-func (f *sftpSession) stat(p string) (sftpAttrs, error) {
-	t, r, err := f.call(fxpStat, sftpString(p))
+// stat reads the attributes of a path (fxpStat) or of an open handle (fxpFstat).
+func (f *sftpSession) stat(kind byte, name string) (sftpAttrs, error) {
+	t, r, err := f.call(kind, sftpString(name))
 	if err != nil {
 		return sftpAttrs{}, err
 	}
@@ -315,8 +320,6 @@ func (f *sftpSession) stat(p string) (sftpAttrs, error) {
 	return a, r.err
 }
 
-// streamSFTP sends one file as a download (the X-Fleet-File stream the connection client saves), with a started and
-// a completed spool line like an HTTP download.
 func accessFileError(err error) string {
 	if errors.Is(err, os.ErrNotExist) {
 		return "file-not-found"
@@ -324,7 +327,9 @@ func accessFileError(err error) string {
 	return "file-refused"
 }
 
-func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request, f *sftpSession, p string, replyCap int64) *answer {
+// streamSFTP sends one file, or only its last tail bytes, as a download (the X-Fleet-File stream the connection client
+// saves), with a started and a completed spool line like an HTTP download.
+func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request, f *sftpSession, p string, tail *int64) *answer {
 	g.transfers.Add(1)
 	defer g.transfers.Add(-1)
 	detail := "get: " + p
@@ -336,51 +341,69 @@ func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request
 		a.detail = detail
 		return a
 	}
-	a, err := f.stat(p)
+	if tail != nil && (*tail < 1 || *tail > filesTailMax) {
+		return fail(400, "bad-request", fmt.Sprintf("tailBytes must be from 1 to %d", filesTailMax))
+	}
+	a, err := f.stat(fxpStat, p)
 	if err != nil {
 		return fail(404, accessFileError(err), err.Error())
 	}
 	if a.perms&0o170000 != 0o100000 {
 		return fail(400, "bad-path", p+" is not a file; list it with files_list")
 	}
-	_, limit, _, _ := limits(q.c)
-	if limit > 0 && a.size > limit {
-		return fail(413, "reply-too-large", fmt.Sprintf("the file is larger than the connection's limit of %d bytes", limit))
-	}
 	h, err := f.handle(fxpOpen, append(append(sftpString(p), binary.BigEndian.AppendUint32(nil, fxfRead)...), 0, 0, 0, 0))
 	if err != nil {
 		return fail(404, accessFileError(err), err.Error())
 	}
 	defer f.closeHandle(h)
-	name := path.Base(p)
+	// The size of the opened file: a log rotated since the first look is another file under the same path.
+	if a, err = f.stat(fxpFstat, string(h)); err != nil || a.size < 0 {
+		return fail(404, "file-refused", fmt.Sprintf("%s has no readable size (%v)", p, err))
+	}
+	name, size := path.Base(p), a.size
+	meta := downloadHeaderMeta{}
+	if tail != nil {
+		name, size, meta.WholeBytes = "tail-"+name, min(*tail, a.size), &a.size
+		detail += fmt.Sprintf("; last %d of %d bytes", size, a.size)
+	}
+	_, limit, _, _ := limits(q.c)
+	if limit <= 0 {
+		limit = filesReplyBytes
+	}
+	if size > limit {
+		return fail(413, "reply-too-large", fmt.Sprintf("the file has %d bytes, more than the connection's limit of %d; nothing was read. Ask for its end with tailBytes (at most %d)", a.size, limit, filesTailMax))
+	}
 	mediaType, _, _ := strings.Cut(mime.TypeByExtension(path.Ext(name)), ";")
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
 	}
 	started := g.line(q, &answer{status: 200, outcome: "unknown", err: "download-unfinished", detail: detail})
 	started.Phase = ptr(contract.CallPhaseStarted)
-	started.Transfer = &contract.CallTransfer{Direction: contract.CallTransferDirectionDownload, Bytes: a.size, MediaType: mediaType, Name: name}
+	started.Transfer = &contract.CallTransfer{Direction: contract.CallTransferDirectionDownload, Bytes: size, MediaType: mediaType, Name: name}
 	if !g.spool.append(started) {
 		return fail(503, "spool-failed", "the call could not be recorded; the file was not sent")
 	}
-	meta, _ := json.Marshal(downloadHeaderMeta{Bytes: a.size, MediaType: mediaType, Name: name})
-	writeRaw(w, a.size, map[string]string{"X-Fleet-Call-Id": q.id, "X-Fleet-Outcome": "ok", "X-Fleet-File": base64.RawURLEncoding.EncodeToString(meta)})
+	meta.Bytes, meta.MediaType, meta.Name = size, mediaType, name
+	header, _ := json.Marshal(meta)
+	writeRaw(w, size, map[string]string{"X-Fleet-Call-Id": q.id, "X-Fleet-Outcome": "ok", "X-Fleet-File": base64.RawURLEncoding.EncodeToString(header)})
 	hash := sha256.New()
 	var delivered int64
 	code := ""
-	for code == "" && delivered < a.size {
+	for code == "" && delivered < size {
 		if errors.Is(callerCtx.Err(), context.Canceled) {
 			code = "caller-cancelled"
 			break
 		}
-		req := append(append(sftpString(string(h)), binary.BigEndian.AppendUint64(nil, uint64(delivered))...), binary.BigEndian.AppendUint32(nil, sftpChunk)...)
+		// Never past the announced size: a log that grows meanwhile would answer more than the stream may carry.
+		req := binary.BigEndian.AppendUint64(sftpString(string(h)), uint64(a.size-size+delivered))
+		req = binary.BigEndian.AppendUint32(req, uint32(min(sftpChunk, size-delivered)))
 		t, r, err := f.call(fxpRead, req)
 		if err != nil || t != fxpData {
 			code = "download-cut"
 			break
 		}
 		data := r.str()
-		if r.err != nil || len(data) == 0 || delivered+int64(len(data)) > a.size {
+		if r.err != nil || len(data) == 0 || delivered+int64(len(data)) > size {
 			code = "download-cut"
 			break
 		}
