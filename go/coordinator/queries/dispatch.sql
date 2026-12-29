@@ -331,8 +331,8 @@ WITH flagged AS (
    ) < extract(epoch FROM now() - make_interval(secs => @secs::float8)) * 1000) AS is_unconfirmed,
   (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND (
-    (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
-    OR EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1)) AND r.state IN ('succeeded','failed','cancelled') AND coalesce(r.ended_at, r.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))
+    (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=step_run.id))
+    OR EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=step_run.id AND r.state IN ('succeeded','failed','cancelled') AND coalesce(r.ended_at, r.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))
    )) AS is_orphan_step
  FROM execution
  LEFT JOIN host_observation ho ON ho.id=execution.host_id
@@ -365,6 +365,8 @@ WITH flagged AS (
   WHERE ex->>'executionId'=execution.id AND (ex->>'terminalQueued'='true'
    OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb)) LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
+ -- The run's id is its own step: under row security a condition that computes it may use no index.
+ CROSS JOIN LATERAL (SELECT coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))::text AS id OFFSET 0) step_run
  WHERE state IN ('preparing','running','waiting')
   AND execution.seq > sqlc.arg(after_seq)::bigint
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))

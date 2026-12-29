@@ -39,14 +39,15 @@ SELECT d.id::text AS id,
         AND NOT EXISTS (SELECT 1 FROM artifact_copy p WHERE p.store_id = c.store_id AND p.state = 'purge_pending')
     )))::bool AS outputs_stored
 FROM unnest(@ids::text[]) AS d(id)
--- Resolve the named records before joining full tables under row-level security.
+-- Resolve the named records before joining full tables under row-level security. There coalesce() or substr() in a
+-- condition keeps it from every index, so a CASE of plain columns or a step of its own (OFFSET 0) chooses the id.
 LEFT JOIN LATERAL (
   SELECT id, project_id, task_id, subject, archived_at, created_by_execution_id,
          parent_execution_id, pipeline_run_id, bot_id, tombstoned_at, payload
   FROM session WHERE id = d.id LIMIT 1
 ) s ON true
 LEFT JOIN LATERAL (
-  SELECT task_id FROM execution WHERE id = coalesce(s.created_by_execution_id, s.parent_execution_id)
+  SELECT task_id FROM execution WHERE id = CASE WHEN s.created_by_execution_id IS NOT NULL THEN s.created_by_execution_id ELSE s.parent_execution_id END
     AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
   LIMIT 1
 ) parent ON true
@@ -60,11 +61,11 @@ LEFT JOIN LATERAL (
   WHERE e.kind = 'agent_run'
   ORDER BY e.seq DESC LIMIT 1
 ) latest_task ON s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
-LEFT JOIN LATERAL (
-  SELECT id, accepted_at, state FROM task WHERE id = coalesce(s.task_id,
-    CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, latest_task.task_id, parent.task_id)
-  LIMIT 1
-) t ON true
+CROSS JOIN LATERAL (
+  SELECT coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END,
+    latest_task.task_id, parent.task_id)::text AS id OFFSET 0
+) named_task
+LEFT JOIN LATERAL (SELECT id, accepted_at, state FROM task WHERE id = named_task.id LIMIT 1) t ON true
 ORDER BY d.id COLLATE "C";
 
 -- name: InventoryDiskRuns :many
