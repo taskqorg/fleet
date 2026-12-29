@@ -5534,6 +5534,13 @@ func TestSQLRules(t *testing.T) {
 										evidence == nil || evidence.Actor != actorCase.person.Email || evidence.AutomaticBy != nil {
 										return fmt.Errorf("acceptance actor or evidence lost: %v", evidence)
 									}
+									// An old record keeps checked as one string (FLT-133): the task and its Problem still read it.
+									row.AcceptanceEvidence = jsonBytes(doc{"actor": "x@invented", "checked": "Invented triage", "manual": true, "gap": "Not seen live."})
+									work, err := problemWorkResult(q, row)
+									evidence = taskAcceptanceEvidenceFor(row)
+									if kind, _ := youtrackOutcome(row); err != nil || work.Result != "accepted_with_gap" || kind != "gap" || !slices.Equal(evidence.Checked, []string{"Invented triage"}) {
+										return fmt.Errorf("the old acceptance record reads %v, %v, %q (%v)", evidence, work, kind, err)
+									}
 								} else if row.State != db.TaskStateWaiting || row.AcceptedAt != nil {
 									return fmt.Errorf("refused acceptance changed the task: %s", row.State)
 								}
