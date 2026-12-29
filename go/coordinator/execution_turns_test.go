@@ -2046,6 +2046,37 @@ func TestSQLRules(t *testing.T) {
 						t.Errorf("%s in %q: %q, %v, wanted %q", c.pipeline, c.project, gap, err, c.want)
 					}
 				}
+				// The card: two good runs and a failed one on the newest revision, 0.5 USD paid each time, 4% of a week in one; an
+				// older revision and a Lab run do not count; the failed run was started by its pipeline and names no method.
+				for _, sql := range []string{
+					`INSERT INTO execution(id,kind,state,observation,project_id,config_ref,pipeline_id,pipeline_revision,experiment_id,problem,started_at,ended_at,data)
+						SELECT 'card-'||id,'pipeline_run',state::execution_state,'confirmed','desiign',CASE id WHEN 'b' THEN '{}' ELSE '{"method":"image-quick"}' END::jsonb,'image-brief',revision,nullif(lab,''),nullif(problem,''),at::timestamptz,at::timestamptz+wall::interval,'{}'
+						FROM (VALUES ('a','succeeded',3,'','','2026-06-03T10:00:00Z','10 s'), ('b','failed',3,'','provider refused','2026-06-02T10:00:00Z','1 s'),
+							('c','succeeded',3,'','','2026-06-01T10:00:00Z','20 s'), ('old','succeeded',2,'','','2026-05-01T10:00:00Z','90 s'),
+							('lab','succeeded',4,'card-lab','','2026-06-04T10:00:00Z','90 s')) r(id,state,revision,lab,problem,at,wall)`,
+					`INSERT INTO execution(id,kind,state,observation,project_id,parent_execution_id,started_at,ended_at,data)
+						SELECT id||'-call','tool_run',state,'confirmed',project_id,id,started_at,ended_at,'{}' FROM execution WHERE id LIKE 'card-_'`,
+					`INSERT INTO execution_totals(execution_id,project_id,connection_cost,connection_cost_basis)
+						SELECT id,project_id,'{"currency":"USD","amount":0.5}','measured' FROM execution WHERE id LIKE 'card-_-call' ON CONFLICT (execution_id) DO UPDATE SET connection_cost=excluded.connection_cost,connection_cost_basis='measured'`,
+					`INSERT INTO event(id,delta,execution_id,project_id,event_seq,type,at,payload) SELECT 'card-'||pct,false,'card-a-call','desiign',pct,'limit_reading',now(),
+						jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object('period','weekly','pct',pct)))) FROM unnest(ARRAY[10,14]) pct`,
+				} {
+					if _, err := q.tx.Exec(q.ctx(), sql); err != nil {
+						return err
+					}
+				}
+				cards, err := methodCards(q, "desiign", []labMethod{{ID: "image-quick", Pipeline: "image-brief.json"},
+					{ID: "invented", Pipeline: "doc-recognize-agent.json", Overrides: json.RawMessage(`{"profile":"doc-reader-codex"}`)}})
+				if err != nil {
+					return err
+				}
+				if cards[0].LastAt != nil && cards[0].LastFailure != nil { // the database's zone is not the test's
+					cards[0].LastAt, cards[0].LastFailure.At = ptr((*cards[0].LastAt)[:7]), cards[0].LastFailure.At[:7]
+				}
+				if got, want := string(jsonBytes(cards)), `[{"costPerGood":{"billedUsd":0.75,"subscriptionUsd":0},"good":2,"lastAt":"2026-06","lastFailure":{"at":"2026-06","cause":"provider refused"},`+
+					`"paid":[{"basis":"per_use","name":"google-ai"}],"revision":3,"runs":3,"wallMsMedian":10000,"weekPctPerGood":2},{"good":0,"paid":[{"basis":"subscription","name":"Codex"}],"runs":0}]`; got != want {
+					t.Errorf("the cards: %s, want %s", got, want)
+				}
 				shipped, _, err := headText(q, "catalogue", "catalogue")
 				if err != nil {
 					return err
