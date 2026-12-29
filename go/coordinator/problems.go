@@ -207,6 +207,9 @@ func problemReopen(q *Request, r db.ProblemReopenParams) error {
 		return err
 	}
 	if r.Severity != string(contract.ProblemSeverityCritical) && sameEvidence(was.Source, was.Data, r.Data) {
+		if deref(was.HeldNeed) != "" && deref(was.CloseReason) == "cleared" { // handed up already and nothing is new: the bot does not start over
+			return holdProblem(q, was.ID, was.Seq, was.ProjectID, deref(was.HeldBy), *was.HeldNeed)
+		}
 		return q.db().ProblemFilterWait(q.ctx(), was.ID)
 	}
 	return nil
@@ -1254,6 +1257,15 @@ func callerRunLives(q *Request) error {
 	return nil
 }
 
+// problemTaken refuses a bot once a person or an outside agent holds the Problem. One that only stands on the coordinator's
+// list, handed up by a bot or put there by Fleet, stays its bot's to act on (owner decision 2026-12-29).
+func problemTaken(p db.Problem) error {
+	if by := deref(p.HeldBy); p.HeldAt != nil && by != "fleet" && !strings.HasPrefix(by, "bot:") {
+		return fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+	}
+	return nil
+}
+
 // problemMayAct checks the assigned bot's problem grant or Fleet administration access.
 func problemMayAct(q *Request, p db.Problem) error {
 	if bot, _ := problemCaller(q); bot != "" {
@@ -1261,10 +1273,7 @@ func problemMayAct(q *Request, p db.Problem) error {
 			return err
 		}
 		if p.OwnerBotID != nil && *p.OwnerBotID == bot && (p.ProjectID == nil || mayAccessProjectID(q.person, *p.ProjectID)) {
-			if p.HeldAt != nil {
-				return fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
-			}
-			return nil
+			return problemTaken(p)
 		}
 		return fail(403, "Only the problem's owner bot or the owner acts on it")
 	}
@@ -1310,6 +1319,11 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	if p.State != "open" {
 		return contract.ProblemUpdateReply{}, fail(409, "The problem is closed")
+	}
+	bot, _ := problemCaller(q)
+	handedUp := bot != "" && p.HeldAt != nil
+	if handedUp && (r.Close != nil || r.Proof != nil || r.DecisionSettlement != nil) {
+		return contract.ProblemUpdateReply{}, fail(409, "This Problem is handed up. Go on with it by naming an open repair task or a run that you started in work, or leave it to the coordinator, who decides how it ends.")
 	}
 	returning := valueOr(r.GiveBack)
 	if err := checkProblemTakeover(q, p, r.Takeover, returning); err != nil {
@@ -1389,15 +1403,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if phase != nil && *phase == "snoozed" && p.StallStage != nil && strings.HasPrefix(q.agent, "execution:") {
 		return contract.ProblemUpdateReply{}, fail(409, "A bot's snooze does not stop the deadlines of a stalled task. Act on it, or hand it up with problem_escalate, kind coordinator.")
 	}
-	if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" && deadline == nil {
+	if bot != "" && phase != nil && *phase == "snoozed" && deadline == nil {
 		return contract.ProblemUpdateReply{}, fail(400, "A bot snoozes a problem until a time: set snoozedUntil")
 	}
 	if phase != nil && *phase == "snoozed" && p.Source == "digest-rules" {
-		if bot, _ := problemCaller(q); bot != "" && (r.Note == nil || strings.TrimSpace(*r.Note) == "") {
+		if bot != "" && (r.Note == nil || strings.TrimSpace(*r.Note) == "") {
 			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")
 		}
 	}
-	if bot, _ := problemCaller(q); bot != "" && r.Close != nil && strings.TrimSpace(deref(r.Note)) == "" {
+	if bot != "" && r.Close != nil && strings.TrimSpace(deref(r.Note)) == "" {
 		return contract.ProblemUpdateReply{}, fail(400, "A bot closes a Problem with a note: what was done, or why there is nothing to do")
 	}
 	if r.Close != nil && *r.Close == contract.ProblemCloseTracked {
@@ -1421,7 +1435,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if byRun {
 			return contract.ProblemUpdateReply{}, fail(403, "Only a person or an outside agent gives a Problem back to its bot")
 		}
-		if n, err := q.db().ProblemGiveBack(q.ctx(), p.ID); err != nil {
+		if n, err := q.db().ProblemGiveBack(q.ctx(), db.ProblemGiveBackParams{ID: p.ID, Wake: true}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		} else if n == 0 {
 			return contract.ProblemUpdateReply{}, fail(409, "The coordinator does not hold this Problem")
@@ -1434,7 +1448,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil) && r.Close == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
-		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
+		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: problemHolderName(q)}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		} else if n > 0 {
 			if err := audit(q, target, "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID, Transition: "taken"}); err != nil {
@@ -1453,10 +1467,18 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
-		bot, _ := problemCaller(q)
 		if bot != "" && r.Work != nil && r.Close == nil {
 			if err := checkWorkRuns(q, p.ID); err != nil {
 				return contract.ProblemUpdateReply{}, err
+			}
+		}
+		if handedUp && r.Work != nil {
+			if waits, err := q.db().ProblemWaitsFor(q.ctx(), p.ID); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			} else if waits != "" {
+				if err := resumeHandedUp(q, p); err != nil {
+					return contract.ProblemUpdateReply{}, err
+				}
 			}
 		}
 		if bot != "" && phase != nil && *phase == "snoozed" {
@@ -1580,6 +1602,11 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if errors.As(err, &conflict) {
 		err = explainProblemEscalationConflict(q, conflict)
 	}
+	if err == nil && bot != "" && p.HeldAt != nil { // the owner's question takes the place of the hand-up, and his answer wakes the bot
+		if err = resumeHandedUp(q, p); err == nil {
+			reply.Problem.Held = nil
+		}
+	}
 	if err == nil && r.Takeover != nil {
 		var wait string
 		wait, err = q.db().ProblemTakeoverWait(q.ctx(), db.ProblemTakeoverWaitParams{ID: p.ID})
@@ -1588,6 +1615,22 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		}
 	}
 	return reply, err
+}
+
+// resumeHandedUp: the bot goes on with a Problem that it handed up and nobody has taken, so it is off the coordinator's list.
+func resumeHandedUp(q *Request, p db.Problem) error {
+	if n, err := q.db().ProblemGiveBack(q.ctx(), db.ProblemGiveBackParams{ID: p.ID}); err != nil || n == 0 {
+		return err
+	}
+	return audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID})
+}
+
+// problemHolderName names who takes a Problem: the person, and for an outside agent the agent too.
+func problemHolderName(q *Request) string {
+	if q.hubFleet != nil {
+		return firstString(q.hubFleet.auth.label, q.hubFleet.auth.clientClaim, "outside agent") + " for " + actor(q, "fleet")
+	}
+	return actor(q, "fleet")
 }
 
 // handUpProblem: the Problem leaves its bot and waits on the coordinator's list with who handed it up, when and what is needed.

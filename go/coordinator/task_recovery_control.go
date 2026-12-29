@@ -53,8 +53,11 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		if err := callerRunLives(q); err != nil {
 			return out, err
 		}
-		if p.HeldAt != nil {
-			return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+		if err := problemTaken(p); err != nil {
+			return out, err
+		}
+		if p.HeldAt != nil && action != "retry" && action != requestReviewAgain {
+			return out, fail(409, "This Problem is handed up: you may still retry it. How it ends is the coordinator's decision.")
 		}
 	}
 	if action == requestReviewAgain {

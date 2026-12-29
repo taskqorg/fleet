@@ -40,7 +40,7 @@ func giveBackBrokenRunHolds(q *Request, bot, executionID string) error {
 		return err
 	}
 	for _, p := range rows {
-		if _, err := q.db().ProblemGiveBack(q.ctx(), p.ID); err != nil {
+		if _, err := q.db().ProblemGiveBack(q.ctx(), db.ProblemGiveBackParams{ID: p.ID, Wake: true}); err != nil {
 			return err
 		}
 		if err := audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID,

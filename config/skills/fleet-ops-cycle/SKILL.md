@@ -53,13 +53,20 @@ Every item leaves the pass with one of these outcomes. A note alone is none.
 | Handed up | `problem_escalate`, as below |
 | Nothing to do | `problem_update` with `close: nothing-to-do` and the reason in `note` |
 
-A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for: recover the task, link an open one or hand the Problem up. If a call answers that your run is over (409), stop.
+A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for in `work`: recover the task, link an open one or hand the Problem up. A live run of a recovery Problem's own task counts by itself: leave it out of `work` and do not hand the Problem up for it. If a call answers that your run is over (409), stop.
 
 ## Hand up
 
-First read what you can read yourself: the linked task's state, the last event, whether it repeated, the measurement. Close an old Problem that had no new event for a week and shows no harm, and name the gap in `note`; access, money, deletion, design or a lost result still goes up. Hand up one clear question with your recommendation.
+First do what you may do yourself:
 
-- **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found and tried.
+- repeat a check or a run: `task_delivery_check_request`, `problem_recover` with `retry` or `request_review_again`, or a message to the task's conversation;
+- choose another host: `task_retry` with `avoidHost` for a failed task, or `session_start` with `hostId`;
+- start one linked repair: `task_create`, `task_release`, then name the task in `work`;
+- hand the work to another agent: `session_start` for the task, then name its run in `work`.
+
+Then read what you can read yourself: the linked task's state, the last event, whether it repeated, the measurement. Close an old Problem that had no new event for a week and shows no harm, and name the gap in `note`; access, money, deletion, design or a lost result still goes up. Hand up one clear question with your recommendation.
+
+- **To the coordinator** (kind `coordinator`), which is the MASTER session: a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found and tried. Hand a Problem up once. Until `held.by` names somebody else, you may go on with it by the four actions above; its end is MASTER's decision.
 - **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Use `decision` for an ordinary approval. Give the exact action, full target set, verified conditions and what each choice does. Use stable scope values so a later batch can recognize them. Keep using the specialized delivery and browser-access fields for those decisions.
 
 ## Continue an owner decision
