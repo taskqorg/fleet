@@ -419,6 +419,12 @@ var hubRowReads = []string{"search", "thread_search", "thread_entries", "artifac
 
 const hubRowLimit, hubRowMaxLimit = 10, 50
 
+// hubReadsFleetOwn: a Problem without a project is Fleet's own. The hub reads it under project fleet, for a person with
+// full access (refreshRequestAccess). These reads only: the wider row scope holds for the whole operation.
+func hubReadsFleetOwn(name, project string) bool {
+	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history"}, name)
+}
+
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
 var hubSpanReads = []string{"telemetry_query", "telemetry_trace"}
 
@@ -510,7 +516,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{
 				"sessionTitle": {Type: "string", Description: "Optional short title of your session, for example MASTER. Fleet shows it, as you state it, beside what the session does. Only the main session states it: a subagent shares the session and would rename it."},
-				"machine":      {Type: "string", Description: "Optional name of the machine you run on. System, Access shows it for this connection, as you state it."},
+				"machine":      {Type: "string", Description: "Optional id of the Fleet host you run on, as Fleet lists its hosts. Another name matches no host. System, Access shows it for this connection, as you state it."},
 			}, AdditionalProperties: false}),
 		},
 	}
@@ -1271,11 +1277,12 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 		}
 	}
 	q := &Request{
-		app:        a,
-		r:          r.WithContext(ctx),
-		person:     scopedPerson(auth.person, pid),
-		hubProject: pid,
-		hubRows:    rows,
+		app:         a,
+		r:           r.WithContext(ctx),
+		person:      scopedPerson(auth.person, pid),
+		hubProject:  pid,
+		hubRows:     rows,
+		hubFleetOwn: hubReadsFleetOwn(name, pid),
 	}
 	res, err := a.runOp(q, name, jsonBytes(args), nil)
 	if err == nil && rows && limit > 1 && len(jsonBytes(res)) > agentHubMaxReplyBytes { // a cut page would lose its cursor

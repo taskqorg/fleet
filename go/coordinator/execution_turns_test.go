@@ -3596,6 +3596,62 @@ func TestSQLRules(t *testing.T) {
 		}); !errors.Is(err, takenBack) {
 			t.Fatal(err)
 		}
+		// Fleet's own Problem has no project. Only a person with full access reads it through the hub, under project fleet.
+		for id, settings := range map[string]string{
+			"fleet":           `"name":"Fleet","repos":[]`,
+			"invented-closed": `"name":"Invented closed","data":"personal","repos":[{"id":"main","remote":"git@git.invented:group/closed-repo.git"}]`,
+		} {
+			lifecycleSQL(t, e, `INSERT INTO definition SELECT (jsonb_populate_record(d, jsonb_build_object('id', $2::text, 'path', 'config/projects/' || $2 || '/project.json'))).* FROM definition d WHERE kind='project' AND id=$1`, project, id)
+			lifecycleSQL(t, e, `INSERT INTO definition_revision SELECT (jsonb_populate_record(r, jsonb_build_object('id', $2::text, 'content', $3::text))).* FROM definition_revision r WHERE kind='project' AND id=$1`,
+				project, id, `{"settings":{"id":"`+id+`",`+settings+`,"contextFiles":[]},"contextFiles":[]}`)
+		}
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project','fleet')`, limited)
+		limitedPerson.Grants = append(limitedPerson.Grants, personGrant{Kind: "project", ID: "fleet"})
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('hub-own','problem:signal:hub-own','direct',NULL,'Harmless','{}'),('hub-fleet','problem:signal:hub-fleet','direct','fleet','Harmless','{}'),
+			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
+		for _, c := range []struct {
+			reader  *Person
+			project string
+			sees    bool
+		}{{taker.auth.person, "fleet", true}, {taker.auth.person, project, false}, {limitedPerson, "fleet", false}} {
+			auth := *taker.auth
+			auth.person = c.reader
+			call := func(op, id string) (string, error) {
+				body, hub := jsonBytes(doc{"projectId": c.project, "id": id}), &hubFleetCall{auth: &auth, started: time.Now()}
+				if op == "problems_list" {
+					body = jsonBytes(doc{"projectId": c.project, "limit": 200})
+				}
+				if slices.Contains(hubFleetOps, op) {
+					out, err := e.app.dispatchHubFleetOp(e.ctx, request, hub, op, body)
+					return string(jsonBytes(out.result)), err
+				}
+				out, err := e.app.dispatchHubTool(e.ctx, request, &auth, op, body)
+				return string(jsonBytes(out.result)), err
+			}
+			for _, op := range []string{"problem_get", "problem_history", "problem_update"} {
+				_, unknown := call(op, "hub-none")
+				got, err := call(op, "hub-own")
+				if sees := c.sees && op != "problem_update"; sees && (err != nil || op == "problem_get" && !strings.Contains(got, `"fleetOwn":true`)) ||
+					!sees && (err == nil || unknown == nil || err.Error() != unknown.Error()) {
+					t.Errorf("%s of Fleet's own Problem by %s under %s: %v (unknown: %v) %s", op, c.reader.Email, c.project, err, unknown, got)
+				}
+			}
+			list, err := call("problems_list", "")
+			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
+				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
+			}
+			// A Problem that names a project closed to outside agents gives its code and state, not its words.
+			if one, err := call("problem_get", "hub-closed"); c.sees {
+				for _, got := range []string{one, list} {
+					if err != nil || !strings.Contains(got, `"id":"hub-closed"`) || !strings.Contains(got, "The details are on the site.") || strings.Contains(got, "closed-repo") || strings.Contains(got, "signal:hub-closed") {
+						t.Errorf("a Problem that names a closed project: %v %s", err, got)
+					}
+				}
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed')")
+		lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id IN ('fleet','invented-closed')")
+		lifecycleSQL(t, e, "DELETE FROM definition WHERE kind='project' AND id IN ('fleet','invented-closed')")
 		delete(people, limited) // later cases count the people of the project
 		e.app.publishPeople(people)
 		lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", limited)
