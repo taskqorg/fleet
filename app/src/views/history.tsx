@@ -59,7 +59,12 @@ function stopReason(e: Entry): string {
 }
 const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
 
-/** The row's sentence: the subject's title and what happened to it. */
+/** The task code that a row's title already shows, alone or after its conversation's code, so the signature leaves it out
+ *  (docs/contracts/signature.md, rule 11). */
+export const shownTaskCode = (title: string) => title.match(/^(?:C-[A-Z0-9]+-\d+ · )?(T-[A-Z0-9]+-\d+)(?= )/)?.[1];
+
+/** The row's sentence: the subject's title and what happened to it. A changed setting or access, a host's release and
+ *  Fleet's own delivery steps come with their words from history_view. */
 export function historyText(e: Entry, hostName: (id: string) => string = id => id): string {
   const what = e.title || untitled(e);
   if (e.kind === 'task' && e.detail?.field === 'live_check_attached') {
@@ -165,14 +170,14 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
         code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
         workStatus={action && action[0].toUpperCase() + action.slice(1)}
         returnKey={returnKey} onOpen={open}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={code} time={<AgeChip t={e.at} />} />} />;
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(subject)} time={<AgeChip t={e.at} />} />} />;
     }
     const prev = i() > 0 ? p.entries[i() - 1] : null;
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
       <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={e.title.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0]} />} />
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(e.title)} />} />
     </>;
   }}</For>;
 }
@@ -275,7 +280,7 @@ export function History() {
   const actorOptions = createMemo(() => [['', 'Anyone'] as const, ['fleet', 'Fleet'] as const,
     ['claude', 'Claude'] as const, ['codex', 'Codex'] as const, ['antigravity', 'Antigravity'] as const,
     ...(bots.data?.bots ?? []).map(b => [b.id, b.name] as const).toSorted(byName),
-    ...(people.data?.people ?? []).map(p => [String(p.email), String(p.name || p.email)] as const).toSorted(byName)]);
+    ...(people.data?.people ?? []).filter(p => !p.machine).map(p => [String(p.email), String(p.name || p.email)] as const).toSorted(byName)]);
   // The object's readable name comes with the first page (scopeTitle); this read shares the feed's (one cache key).
   const first = useOp('history_view', () => request());
   const scope = createMemo(() => SCOPES.flatMap(s => {

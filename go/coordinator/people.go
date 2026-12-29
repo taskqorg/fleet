@@ -272,7 +272,11 @@ func init() {
 		sort.Slice(people, func(i, j int) bool { return people[i].Email < people[j].Email })
 		for _, p := range people {
 			if fullAccess(q.person) || p.Email == q.person.Email {
-				out.People = append(out.People, recOf(publicPerson(p)))
+				rec := recOf(publicPerson(p))
+				if p.machine() {
+					rec["machine"] = jsonBytes(true)
+				}
+				out.People = append(out.People, rec)
 			}
 			if manage {
 				initial, err := q.db().DefInitialMemberships(q.ctx(), &p.Email)

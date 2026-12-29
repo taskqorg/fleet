@@ -69,7 +69,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if fold {
 		raw = limit*historyRaw + 1
 	}
-	sql, args := sqlHistoryPage(r, before, raw)
+	sql, args := sqlHistoryPage(r, before, raw, q.person != nil && q.person.Owner)
 	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
 	if err != nil {
@@ -109,6 +109,11 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			if reads, known := callReads(tool); known {
 				s.e.Detail["reads"] = jsonBytes(reads)
 			}
+			if fold && s.e.Outcome != "failed" { // equal calls of one session are repeats; each failure stays a row
+				if session, ok := outsideSessionOf(s.e); ok {
+					s.group = session.titleTarget() + " " + s.e.Title
+				}
+			}
 		}
 		s.e.FirstAt, s.e.N = s.e.At, 1
 		all = append(all, s)
@@ -119,6 +124,13 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	donePage(scanErr)
 	if scanErr != nil {
 		return out, scanErr
+	}
+	read := make([]*contract.HistoryEntry, len(all))
+	for i := range all {
+		read[i] = &all[i].e
+	}
+	if err := wordHistory(q, read); err != nil {
+		return out, err
 	}
 	doneFold := phase(q.ctx(), "fold")
 	// Consume a contiguous prefix so the cursor always leaves the next unseen group on the next page.
