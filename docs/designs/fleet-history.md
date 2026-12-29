@@ -35,7 +35,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 - a task created or moving state. A task held, paused or cancelled keeps the reason given then in the entry (`detail.reason`, `detail.held`), also after the task moves on and forgets it; without one the entry says `no reason given`. Entries from before 29 December 2026 have no reason, and none is made up for them. Every move names who made it: the person, the run, the outside session, or Fleet for its own;
 - a question asked, answered or withdrawn;
 - an experiment created, moving state or decided;
-- a message that starts a run, from a person, an agent, a trigger or a wake, as kind `conversation` with the verb `wrote`: who wrote and in which conversation, never the text. Messages from before this source have no entry;
+- a message that starts a run or that a running turn takes, from a person, an agent, a trigger or a wake, as kind `conversation` with the verb `wrote`: who wrote and in which conversation, never the text. Messages from before this source have no entry;
 - allowlisted audit changes.
 
 | Audit change | Activity kind |
@@ -116,7 +116,6 @@ The following have no entry yet:
 
 - delivery stages (`delivery_pr` is a GitHub mirror without an actor);
 - a trigger's firing: a run it starts is the entry. About 137 a day at most on 28 December 2026, from 6 triggers; a quiet check starts nothing and has nothing to read;
-- a message sent into a running turn: 74 in the day. It stays in `queued_message` and never becomes a row of `message`;
 - host commands without a job of their own, and readiness checks: 6,843 commands in the day, 3,095 of them failed `teardown` commands, which are repaired first;
 - placement decisions: 1,819 in the day for 1,030 runs. Later only a run that found no host;
 - Fleet's answers in Telegram. A person's message there is a message like any other.

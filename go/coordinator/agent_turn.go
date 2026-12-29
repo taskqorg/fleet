@@ -1624,6 +1624,22 @@ func wakeResult(text, executionID string) string {
 	return text[i+len(wakeResultOpen) : j]
 }
 
+// steeredMessage: a running turn took this message, so from now on it is a message of that run, where its conversation, the
+// search and History read it. It has the queue row's id, so a repeated receipt writes it once, and no request id: a repeated
+// send is answered by the queue row. The run does not know who wrote it (senderOf), so the message keeps that itself.
+func steeredMessage(q *Request, m *agentQueued) error {
+	m.State = "steered"
+	if err := queuedMessagePut(q, m); err != nil {
+		return err
+	}
+	trace := m.TraceActor
+	if len(m.StartedBy) > 0 && m.StartedBy[0] == "fleet:"+string(fleetTask) {
+		trace = "fleet"
+	}
+	return messagePut(q, &agentMessage{ID: m.ID, SessionID: m.SessionID, ExecutionID: m.ExecutionID, ProjectID: m.ProjectID, Text: m.Text, SentBy: m.SentBy,
+		Source: m.Source, Automatic: m.Automatic, rest: recordRest{"writer": jsonBytes(senderOf(m.SentBy, firstString(m.ActingSession, trace)))}})
+}
+
 // agentCommandReceipt: steer queue state, the completion wake and handoff delivery state for a receipt (status legacy).
 func agentCommandReceipt(q *Request, c *agentCommand, e *agentExecution, status string) error {
 	if c.Kind == "steer" {
@@ -1637,7 +1653,7 @@ func agentCommandReceipt(q *Request, c *agentCommand, e *agentExecution, status 
 		}
 		switch status {
 		case "completed":
-			m.State = "steered"
+			return steeredMessage(q, &m)
 		case "failed":
 			m.State, m.SteerCommandID = "queued", ""
 			if isTrue(e.StopRequested) && e.AutomaticStop != nativeInactivity {

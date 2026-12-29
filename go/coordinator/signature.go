@@ -264,7 +264,8 @@ func signSenders[M ~map[string]json.RawMessage](q *Request, messages []M, by fun
 		if json.Unmarshal(record["startedBy"], &from) == nil && len(from) > 0 && from[0] == "fleet:"+string(fleetTask) {
 			writer = "fleet" // as trace_actor in queries/threads.sql
 		}
-		sender := senderOf(rawText(m["sentBy"]), firstString(rawText(record["actingSession"]), writer))
+		sender := firstString(rawText(m["writer"]), senderOf(rawText(m["sentBy"]), firstString(rawText(record["actingSession"]), writer)))
+		delete(m, "writer")
 		senders[i].Actor = &sender
 		senders[i].At, _ = jsonNumber(record["createdAt"])
 	}
