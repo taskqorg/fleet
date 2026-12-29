@@ -403,7 +403,13 @@ WITH eligible_tasks AS MATERIALIZED (
     SELECT e.id, e.task_id, s.task_id AS session_task_id, e.review_task_id,
            e.started_at, e.ended_at, e.updated_at, e.observation, e.state, e.last_seen_at, e.problem
     FROM execution e
-    LEFT JOIN candidate_sessions s ON s.id = e.session_id
+    LEFT JOIN LATERAL (
+        -- One probe per run (OFFSET 0): a join to candidate_sessions compares every run with every session.
+        SELECT s.task_id FROM session s WHERE s.id = e.session_id
+          AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(s.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
+          AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(s.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
+        OFFSET 0
+    ) s ON true
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND (sqlc.narg(project_ids)::text[] IS NULL OR coalesce(e.project_id, '-') = ANY(sqlc.narg(project_ids)::text[]))
       AND (sqlc.narg(exclude_project_ids)::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY(sqlc.narg(exclude_project_ids)::text[])))
