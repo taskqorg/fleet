@@ -460,8 +460,16 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if !strings.Contains(said, lacksProbe) {
 		t.Errorf("at creation the task says %q, want %q", said, lacksProbe)
 	}
-	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher", "taskId": probed,
-		"requestId": "probed", "text": "Run the invented check."}, e.ownerHeaders(), &session)
+	// An outside session starts it: its message names the session, and what rights read keeps the person.
+	lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('starts-client','fixture',ARRAY['http://localhost/callback'])`)
+	lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('invented',$1,'Invented agent','starts-client','fixture','')`, testOwnerEmail)
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	outside := &Request{app: e.app, r: httptest.NewRequest("POST", "/mcp", nil), person: owner, hubFleet: &hubFleetCall{auth: &hubAuthContext{person: owner, connID: "invented"}, sessionID: "ms_starts.signature"}}
+	started, err := e.app.runOp(outside, "session_start", jsonBytes(doc{"hostId": host, "projectId": project, "profileId": "codex-researcher", "taskId": probed,
+		"requestId": "probed", "text": "Run the invented check."}), nil)
+	if err != nil || json.Unmarshal(jsonBytes(started), &session) != nil {
+		t.Fatal(started, err)
+	}
 	run, _ = jsonText(session.ExecutionId)
 	gapProblem := func(want int) {
 		t.Helper()
@@ -475,6 +483,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	gapProblem(1)
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("a host has the declared tool", 1, "", "")
+	var rights string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'traceActor' FROM execution WHERE id=$1", run).Scan(&rights); err != nil || rights != testOwnerEmail {
+		t.Errorf("the run of an outside session has the rights of %q, %v", rights, err)
+	}
+	if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"task": probed}, "limit": 20}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Session for Owner"`) {
+		t.Errorf("the message of an outside session: %s", jsonBytes(thread))
+	}
 	gapProblem(0)
 	// A delivery check of the verifier role gets the reads its gap report named and, behind an accepted agreement, the
 	// plan that its start text sends it to.

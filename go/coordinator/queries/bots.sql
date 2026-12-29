@@ -215,7 +215,7 @@ SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_
        e.observation::text AS observation,
        coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean) AS verdict,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
-       coalesce(m.sent_by, '')::text AS sent_by, coalesce(e.data->>'traceActor', '')::text AS trace_actor, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
+       coalesce(m.sent_by, '')::text AS sent_by, coalesce(e.data->>'actingSession', e.data->>'traceActor', '')::text AS trace_actor, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
        coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
        coalesce(m.payload->'botWake'->>'name', '')::text AS trigger_name,
        coalesce((m.payload->'botWake'->>'revision')::int, 0)::int AS trigger_revision,
