@@ -512,8 +512,12 @@ func definitionSave(q *Request, r *contract.DefinitionSaveRequest) (contract.Def
 	if ps := problems(string(r.Kind), r.Id, text); len(ps) > 0 {
 		return out, &HTTPError{Code: 409, Msg: "Invalid content: " + ps[0].Message, Extra: conflictExtra(contract.ConflictReasonInvalidDraft, head.Head, head.RepoSha)}
 	}
-	if err := refuseMissingConnections(q, string(r.Kind), text); err != nil {
+	if err := refuseMissingParts(q, string(r.Kind), text); err != nil {
 		return out, err
+	}
+	if r.Kind == contract.DefinitionKindCatalogue && droppedMethod(string(head.Content), text) != "" {
+		gone := droppedMethod(string(head.Content), text)
+		return out, fail(409, "Method "+gone+" is missing: a method is not deleted or renamed. Set its status to deprecated and name its successor in replacedBy")
 	}
 	if strings.TrimSpace(r.Message) == "" {
 		return out, fail(400, "Expected message")
@@ -571,7 +575,7 @@ func definitionCreate(q *Request, r *contract.DefinitionCreateRequest) (contract
 	if ps := problems(string(r.Kind), r.Id, text); len(ps) > 0 {
 		return out, &HTTPError{Code: 409, Msg: "Invalid content: " + ps[0].Message, Extra: conflictExtra(contract.ConflictReasonInvalidDraft, 0, nil)}
 	}
-	if err := refuseMissingConnections(q, string(r.Kind), text); err != nil {
+	if err := refuseMissingParts(q, string(r.Kind), text); err != nil {
 		return out, err
 	}
 	if strings.TrimSpace(r.Message) == "" {

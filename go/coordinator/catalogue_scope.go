@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"fleet/contract"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // catalogueRules: a capability always has one default, so a call that names only the capability runs: one recommended
@@ -53,9 +56,9 @@ func chooseMethod(c rawObject, methodID, capability, mark string) (json.RawMessa
 		source, _ := jsonString(c["recommendationSource"])
 		if isNull(c["recommendedEntry"]) {
 			if capability != "" {
-				return nil, "", fail(400, "No unique recommendation for capability. Choose methodId from catalogue.")
+				return nil, "", fail(400, "No unique recommendation for capability. Choose methodId from catalogue."+methodsNow(c))
 			}
-			return nil, "", fail(400, "Selected method unavailable for project")
+			return nil, "", fail(400, "Selected method unavailable for project."+methodsNow(c))
 		}
 		return c["recommendedEntry"], source, nil
 	}
@@ -80,11 +83,11 @@ func chooseMethod(c rawObject, methodID, capability, mark string) (json.RawMessa
 	case mark != "" && len(shared) == 1:
 		return shared[0], "mark:" + mark, nil
 	case mark != "":
-		return nil, "", fail(400, "No method of "+capability+" carries the mark "+mark+". Leave it out for the default, or choose methodId from catalogue.")
+		return nil, "", fail(400, "No method of "+capability+" carries the mark "+mark+". Leave it out for the default, or choose methodId from catalogue."+methodsNow(c))
 	case len(own)+len(shared) > 1:
-		return nil, "", fail(400, "Selected method is ambiguous for project")
+		return nil, "", fail(400, "Selected method is ambiguous for project."+methodsNow(c))
 	case len(own)+len(shared) == 0:
-		return nil, "", fail(400, "Selected method unavailable for project")
+		return nil, "", fail(400, "Selected method unavailable for project."+methodsNow(c))
 	}
 	return append(own, shared...)[0], "explicit", nil
 }
@@ -96,6 +99,98 @@ func methodReason(source string) string {
 	}
 	return map[string]string{"explicit": "the call named it", "project-selected": "the project chose it", "project": "the project recommends it",
 		"shared": "it is the default of its capability"}[source]
+}
+
+// methodsNow: the current methods of c in one sentence, for a refused call, so the caller can choose again at once.
+func methodsNow(c rawObject) string {
+	chosen, _ := jsonString(c["recommendedMethod"])
+	names := []string{}
+	for _, raw := range agentView[labCatalogueView](c).Methods {
+		m := agentView[labMethod](raw)
+		switch {
+		case m.ID == chosen:
+			names = append(names, m.ID+" (default)")
+		case m.ReplacedBy != "":
+			names = append(names, m.ID+" (deprecated, use "+m.ReplacedBy+")")
+		default:
+			names = append(names, m.ID)
+		}
+	}
+	if len(names) == 0 {
+		return " This project has no method here."
+	}
+	return " Methods now: " + strings.Join(names, ", ") + "."
+}
+
+// droppedMethod: a method of the catalogue text old that text new no longer has, "" when it keeps them all.
+func droppedMethod(old, text string) string {
+	kept := map[[2]string]bool{}
+	for _, raw := range agentView[labCatalogueView](json.RawMessage(text)).Methods {
+		m := agentView[labMethod](raw)
+		kept[[2]string{m.Scope, m.ID}] = true
+	}
+	for _, raw := range agentView[labCatalogueView](json.RawMessage(old)).Methods {
+		if m := agentView[labMethod](raw); !kept[[2]string{m.Scope, m.ID}] {
+			return m.ID
+		}
+	}
+	return ""
+}
+
+// methodGap: what a method lacks to run, "" when nothing: its pipeline, or a step's connection, tool, profile or pinned
+// host does not exist. With a project, also that the project's placement excludes the pinned host: such a step would
+// wait for ever. It looks past the caller's row scope, as the authority check of a step does.
+func methodGap(q *Request, project string, m labMethod) (string, error) {
+	return unscoped(q, func() (string, error) {
+		if m.Pipeline == "" { // a task-bound method
+			return "", nil
+		}
+		def, err := loadPipelineDef(q, m.Pipeline)
+		var he *HTTPError
+		if errors.As(err, &he) { // an unknown or invalid pipeline
+			return he.Msg, nil
+		} else if err != nil {
+			return "", err
+		}
+		overrides := agentView[pipelineOverrides](m.Overrides)
+		only, err := (&dispatchContext{}).projectOnly(q, project)
+		if err != nil {
+			return "", err
+		}
+		for _, s := range def.Steps {
+			switch s.Kind {
+			case "api":
+				if c, err := apiConnectionMaybe(q, "connection:"+s.Connection); err != nil {
+					return "", err
+				} else if c == nil {
+					return "no connection " + s.Connection + " (step " + s.ID + ")", nil
+				} else if !slices.Contains(c.Tools, s.Tool) {
+					return "connection " + s.Connection + " has no tool " + s.Tool + " (step " + s.ID + ")", nil
+				}
+			case "agent":
+				profile := firstString(overrides.Profile, s.Profile)
+				if _, err := q.db().PipelineProfileLive(q.ctx(), profile); errors.Is(err, pgx.ErrNoRows) {
+					return "no agent profile " + profile + " (step " + s.ID + ")", nil
+				} else if err != nil {
+					return "", err
+				}
+			case "script":
+				host := firstString(overrides.host(), s.Host)
+				if host == "" {
+					continue
+				}
+				if h, err := liveHost(q, host); err != nil {
+					return "", err
+				} else if h == nil {
+					return "no host " + host + " (step " + s.ID + ")", nil
+				}
+				if !placementHostAllowed(only, host) {
+					return "step " + s.ID + " runs only on " + host + ", which this project's placement excludes", nil
+				}
+			}
+		}
+		return "", nil
+	})
 }
 
 type catalogueRecommendation struct {

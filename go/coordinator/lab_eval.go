@@ -453,6 +453,9 @@ func expPromote(q *Request, id, label string) (contract.LabPromoteReply, error) 
 		if ps := problems("catalogue", "catalogue", text); len(ps) > 0 {
 			return out, fail(400, "The promoted catalogue is invalid: "+ps[0].Message)
 		}
+		if err := refuseMissingParts(q, "catalogue", text); err != nil {
+			return out, err
+		}
 		message := fmt.Sprintf("Promote %s from %s", label, id)
 		rev, err := appendRevision(q, "catalogue", "catalogue", head.Head, &text, head.RepoSha, "lab", message)
 		if err != nil {

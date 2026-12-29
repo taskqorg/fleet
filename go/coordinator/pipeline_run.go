@@ -1048,6 +1048,11 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		if file == "" {
 			return fail(400, "Selected method is task-bound. Start the project designer role on the task.")
 		}
+		if gap, err := methodGap(q, projectID, method); err != nil {
+			return err
+		} else if gap != "" {
+			return fail(409, "Method "+method.ID+" cannot run here: "+gap+"."+methodsNow(cd))
+		}
 		example := jsonBytes(struct {
 			Prompt string `json:"prompt"`
 			Query  string `json:"query"`

@@ -806,8 +806,22 @@ func missingProfileConnections(q *Request, raw []byte) ([]string, error) {
 	return missing, nil
 }
 
-// refuseMissingConnections: a save or create of an agent profile that names a missing connection is refused.
-func refuseMissingConnections(q *Request, kind, text string) error {
+// refuseMissingParts: a save, create or promotion is refused when an agent profile names a missing connection, or a
+// catalogue method that is not deprecated names something missing (methodGap).
+func refuseMissingParts(q *Request, kind, text string) error {
+	if kind == "catalogue" {
+		for _, raw := range agentView[labCatalogueView](json.RawMessage(text)).Methods {
+			m := agentView[labMethod](raw)
+			if m.Status == string(contract.CatalogueMethodStatusDeprecated) {
+				continue
+			}
+			if gap, err := methodGap(q, "", m); err != nil {
+				return err
+			} else if gap != "" {
+				return fail(409, "Method "+m.ID+": "+gap)
+			}
+		}
+	}
 	if kind != "agent" {
 		return nil
 	}
