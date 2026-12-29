@@ -627,7 +627,7 @@ func (m *migrationData) alter(stmt *pg.AlterTableStmt) {
 			}
 		case pg.AlterTableType_AT_AddConstraint, pg.AlterTableType_AT_ValidateConstraint, pg.AlterTableType_AT_DropConstraint,
 			pg.AlterTableType_AT_ColumnDefault, pg.AlterTableType_AT_SetNotNull, pg.AlterTableType_AT_DropNotNull,
-			pg.AlterTableType_AT_SetStatistics, pg.AlterTableType_AT_SetStorage, pg.AlterTableType_AT_SetCompression,
+			pg.AlterTableType_AT_SetStatistics, pg.AlterTableType_AT_SetOptions, pg.AlterTableType_AT_SetStorage, pg.AlterTableType_AT_SetCompression,
 			pg.AlterTableType_AT_SetRelOptions, pg.AlterTableType_AT_ResetRelOptions, pg.AlterTableType_AT_ReplicaIdentity,
 			pg.AlterTableType_AT_EnableRowSecurity, pg.AlterTableType_AT_ForceRowSecurity:
 		case pg.AlterTableType_AT_DropColumn:
