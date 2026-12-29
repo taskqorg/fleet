@@ -181,7 +181,7 @@ func (a *App) nameSession(ctx context.Context, r *http.Request, call *hubFleetCa
 			if host != nil { // its display name, whole; a stated machine that Fleet does not know names nothing
 				names = append(names, signatureWord(deref(host.Name), 0))
 			}
-			borrowed := []string{"Fleet", "for"} // "unnamed" and "Session" are longer than a cut word
+			borrowed := []string{"Fleet", "for", "unnamed"} // "Session" is the word without a name
 			for _, h := range contract.Vocabulary.Harnesses {
 				borrowed = append(borrowed, h.BalanceToken)
 			}
