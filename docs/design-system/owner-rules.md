@@ -20,6 +20,7 @@ Every screen serves these three, in this order. A rule below that conflicts with
 
 Standing principles:
 
+- **Shared words.** Use the [Fleet glossary](../../contracts/README.md#fleet-glossary) when naming a control, suggestion or filter. Keep previous names searchable through the same concept.
 - **Useful empty pane.** An idle detail pane shows the page summary, findings or recent history, never "Pick a row" (UR-35).
 - **Infinite lists.** No Show more or less, no `+N` toggles, no page buttons; one request per page; a card preview shows a fixed count and its title opens the full list (OR-65, OR-30).
 - **Row facts.** Counts are glyphs with numbers, never words (OR-73); time is the rightmost fact (OR-64); work facts in the quiet form (OR-63); repeats fold into `×N` (OR-58).

@@ -5,6 +5,10 @@ import "encoding/json"
 // Vocabulary: contracts/vocabulary.json, the words the app and the coordinator share (harnesses, view grammar, system
 // presets). The app imports the same file; go generate copies it into vocabulary_gen.go.
 type VocabularyData struct {
+	Glossary map[string]struct {
+		Label, Plural, Meaning, Source string
+		Aliases                        []string
+	}
 	Causes []struct {
 		ID, Text string
 		Match    []string

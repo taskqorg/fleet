@@ -9,6 +9,8 @@ description: Design visible Fleet UI changes in isolated scene previews before p
 
 Run `node scripts/ui-context.ts <page>` and read the principles card and linked specifications before design or production work. For Live the command is `node scripts/ui-context.ts live`. Read the [person preference contract](../../../docs/design-system/patterns/app-shell.md#person-preferences) when controls keep personal choices. The handoff gives the reviewer this page context and the comparison evidence below.
 
+Use the [Fleet glossary](../../../contracts/README.md#fleet-glossary) for labels, suggestions and filters. Check the owning specification before introducing a new concept.
+
 ## Browser for Fleet visual QA
 
 In Fleet, use managed Linux Chromium through `project-browser` for visual QA. Never launch or fall back to user-installed macOS Chrome, including Playwright `channel: "chrome"`. If the required Linux browser is unavailable, record the affected check as unverified. This rule also applies outside native design admission.
