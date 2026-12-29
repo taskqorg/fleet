@@ -67,7 +67,7 @@ func TestZZLost(t *testing.T) {
 		}
 	}
 	marks := map[string][2]string{
-		"lost":     {"execution.state IN ('preparing','running','waiting')", "execution.zz_open"},
+		"lost":     {"WHERE state IN ('preparing','running','waiting')\n  AND execution.seq", "WHERE execution.zz_open AND execution.seq"},
 		"stalled":  {"e.state='running'", "e.zz_open AND e.state='running'"},
 		"unhanded": {"e.state='preparing'", "e.zz_open AND e.state='preparing'"},
 	}
