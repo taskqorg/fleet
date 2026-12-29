@@ -87,6 +87,7 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	}
 	out = aggregateLiveDelivery(decodeDeliveryRecords[contract.DeliveryPr](prs), decodeDeliveryRecords[contract.DeliveryRun](runs), from, now, bucket, buckets, priorBaseline)
 	out.Repo = ciOwner + "/" + ciRepo
+	out.Checks = ciChecksIn(from, bucket, buckets)
 	if priorBaseline {
 		out.Coverage = &contract.LiveDeliveryCoverage{ProjectIds: []string{ciProject}}
 	}

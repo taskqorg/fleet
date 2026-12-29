@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,10 +11,12 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // ciRepo: the repository whose CI the screen shows, and the project its keyed reads are made for.
@@ -95,6 +98,205 @@ type ciRun struct {
 	ID         *float64 `json:"id"`
 	RunAttempt float64  `json:"run_attempt"`
 	Status     string   `json:"status"`
+	Conclusion *string  `json:"conclusion"`
+	Event      string   `json:"event"`
+	HeadBranch string   `json:"head_branch"`
+	Path       string   `json:"path"`
+	CreatedAt  string   `json:"created_at"`
+}
+
+// source: where a run comes from in words, for the row of a failed job.
+func (r ciRun) source() *string {
+	switch {
+	case r.Event == "pull_request":
+		return ptr("pull request")
+	case r.Event == "merge_group":
+		return ptr("merge queue")
+	case r.Event == "push" && r.HeadBranch == "main":
+		return ptr("main")
+	}
+	return nil
+}
+
+// ciSummaryJob only repeats the result of go-build, go-test and ui-stability (ci.yml).
+const ciSummaryJob = "go"
+
+// ciFailedShown: the failed jobs worth a row. A run that a newer push cancelled is no failure, though its summary job
+// says "failure"; and the summary job is left out when one of its parts tells the cause, so no failure counts twice.
+func ciFailedShown(failed []contract.CiJob, cancelled map[int64]bool) []contract.CiJob {
+	parts := map[int64]bool{}
+	for _, j := range failed {
+		parts[j.RunId] = parts[j.RunId] || j.Name != ciSummaryJob
+	}
+	return slices.DeleteFunc(failed, func(j contract.CiJob) bool {
+		return cancelled[j.RunId] || j.Name == ciSummaryJob && parts[j.RunId]
+	})
+}
+
+// Finished checks per hour, for the Delivery chart (owner, 29 December 2026: more errors than usual must show).
+// The pass already lists the 100 newest runs; each run of the checks workflow is kept here by the hour it started,
+// with its last conclusion. An hour is written once, as one delivery_sample row {"checks": {...}}, when it is over,
+// the listings covered it without a gap and all its runs have ended; a cancelled run is no result and is not counted.
+// An hour that was not seen completely gets no row and is drawn empty, never as zero. Rows leave with the samples
+// (7 days). ciHours is what is stored, read once at a start.
+type ciSeenRun struct {
+	created      time.Time
+	done, failed bool
+	counted      bool
+}
+
+type ciHourCount struct {
+	Passed int64 `json:"passed"`
+	Failed int64 `json:"failed"`
+}
+
+var (
+	ciSeen        = map[int64]ciSeenRun{}
+	ciCoveredFrom time.Time // every run started since then was listed
+	ciListedAt    time.Time // when the runs were last listed
+	ciHours       map[time.Time]ciHourCount
+)
+
+const ciListPage = 100 // runs_recent: per_page
+
+// ciNoteRuns takes one listing (newest first, all workflows, started on or after dayStart) and returns the hours that
+// are now complete and not stored.
+func ciNoteRuns(runs []ciRun, dayStart, now time.Time) map[time.Time]ciHourCount {
+	from := dayStart // a full page reaches back only to its oldest run
+	for i, r := range runs {
+		created, err := time.Parse(time.RFC3339, r.CreatedAt)
+		if err != nil || r.ID == nil {
+			continue
+		}
+		if len(runs) >= ciListPage && (i == 0 || created.Before(from)) {
+			from = created
+		}
+		if strings.HasSuffix(r.Path, "/"+deliveryWorkflow) {
+			conclusion := deref(r.Conclusion)
+			failed := failedRequiredCI(conclusion)
+			ciSeen[int64(*r.ID)] = ciSeenRun{created.UTC(), r.Status == "completed", failed, failed || conclusion == "success"}
+		}
+	}
+	if ciCoveredFrom.IsZero() || from.After(ciListedAt) { // runs started between the two listings were never seen
+		ciCoveredFrom = from
+	}
+	ciListedAt = now
+	open, counts := map[time.Time]bool{}, map[time.Time]ciHourCount{}
+	for id, r := range ciSeen {
+		hour := r.created.Truncate(time.Hour)
+		if now.Sub(r.created) > 48*time.Hour {
+			delete(ciSeen, id)
+			continue
+		}
+		c := counts[hour]
+		switch {
+		case !r.done:
+			open[hour] = true
+		case r.failed:
+			c.Failed++
+		case r.counted:
+			c.Passed++
+		}
+		counts[hour] = c
+	}
+	out := map[time.Time]ciHourCount{}
+	for hour := ciCoveredFrom.Truncate(time.Hour); !hour.Add(time.Hour).After(now); hour = hour.Add(time.Hour) {
+		if _, stored := ciHours[hour]; !stored && !hour.Before(ciCoveredFrom) && !open[hour] {
+			out[hour] = counts[hour]
+		}
+	}
+	return out
+}
+
+// ciStoreHours loads the stored hours once and writes the new complete ones.
+func ciStoreHours(ctx context.Context, a *App, runs []ciRun, dayStart, now time.Time) error {
+	ciMu.Lock()
+	loaded := ciHours != nil
+	ciMu.Unlock()
+	if !loaded {
+		stored := map[time.Time]ciHourCount{}
+		if err := a.store.Read(ctx, nil, func(q *Request) error {
+			rows, err := q.db().DeliverySampleChecks(q.ctx(), db.DeliverySampleChecksParams{ProjectID: ciProject, Since: now.Add(-8 * 24 * time.Hour)})
+			for _, r := range rows {
+				var p struct {
+					Checks ciHourCount `json:"checks"`
+				}
+				if json.Unmarshal(r.Payload, &p) == nil {
+					stored[r.At.UTC()] = p.Checks
+				}
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		ciMu.Lock()
+		if ciHours == nil {
+			ciHours = stored
+		}
+		ciMu.Unlock()
+	}
+	ciMu.Lock()
+	fresh := ciNoteRuns(runs, dayStart, now)
+	ciMu.Unlock()
+	if len(fresh) == 0 {
+		return nil
+	}
+	repo := ciOwner + "/" + ciRepo
+	if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		for hour, c := range fresh {
+			if err := q.db().DeliverySampleAdd(q.ctx(), db.DeliverySampleAddParams{ProjectID: ciProject, Repo: &repo, At: hour,
+				Payload: jsonBytes(map[string]ciHourCount{"checks": c})}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	ciMu.Lock()
+	for hour, c := range fresh {
+		ciHours[hour] = c
+	}
+	ciMu.Unlock()
+	return nil
+}
+
+// ciChecksIn: the stored hours on a chart's buckets.
+func ciChecksIn(from time.Time, bucket time.Duration, buckets int) []contract.LiveDeliveryChecks {
+	ciMu.Lock()
+	defer ciMu.Unlock()
+	by := map[int64]contract.LiveDeliveryChecks{}
+	for hour, c := range ciHours {
+		if i := int64(hour.Sub(from) / bucket); !hour.Before(from) && i < int64(buckets) {
+			by[i] = contract.LiveDeliveryChecks{Index: i, Passed: by[i].Passed + c.Passed, Failed: by[i].Failed + c.Failed}
+		}
+	}
+	out := make([]contract.LiveDeliveryChecks, 0, len(by))
+	for _, c := range by {
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b contract.LiveDeliveryChecks) int { return cmp.Compare(a.Index, b.Index) })
+	return out
+}
+
+// ciListDay: the day the listing starts at. Two hours into a new day it still starts at yesterday, so the last hours
+// of a day are seen to their end.
+func ciListDay(now time.Time) time.Time { return now.Add(-2 * time.Hour).Truncate(24 * time.Hour) }
+
+// ciChecksOnly lists the runs once for the hourly counts, when nobody looks at Live and the full pass sleeps.
+func ciChecksOnly(ctx context.Context, a *App) error {
+	now := time.Now().UTC()
+	b, _, err := githubRead(ctx, a, ciProject, "runs_recent", map[string]string{"owner": ciOwner, "repo": ciRepo, "date": ciListDay(now).Format(time.DateOnly)})
+	var r struct {
+		Runs []ciRun `json:"workflow_runs"`
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil || r.Runs == nil {
+		return err
+	}
+	return ciStoreHours(ctx, a, r.Runs, ciListDay(now), now)
 }
 
 // ciLast: the last pass (ciPass), which executions_ci serves; nil before the first one ends.
@@ -134,7 +336,14 @@ func ciPass(ctx context.Context, a *App, first bool) error {
 	idle := !first && time.Since(ciViewedAt) > 10*time.Minute
 	ciLastMu.Unlock()
 	if idle {
-		return nil
+		// Without a viewer only the hourly counts go on: one listing an hour, which about 100 runs cover.
+		ciMu.Lock()
+		due := time.Since(ciListedAt) >= time.Hour
+		ciMu.Unlock()
+		if !due {
+			return nil
+		}
+		return ciChecksOnly(ctx, a)
 	}
 	r, err := ciRead(ctx, a)
 	ciLastMu.Lock()
@@ -230,15 +439,30 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	}
 	pollCtx := forgePollContext(ctx, "github.com", ciOwner+"/"+ciRepo)
 	active := append(runIDs(runsOf(pollCtx, "runs_in_progress")), runIDs(runsOf(pollCtx, "runs_queued"))...)
-	recent := runsOf(ctx, "runs_recent", "date", today)
+	recent := runsOf(ctx, "runs_recent", "date", ciListDay(now).Format(time.DateOnly))
+	if recent != nil {
+		if err := ciStoreHours(ctx, a, recent, ciListDay(now), now); err != nil {
+			problems = append(problems, "Hourly check counts not stored: "+err.Error())
+		}
+	}
+	// The rest of this pass is about today, as before.
+	recent = slices.DeleteFunc(recent, func(r ciRun) bool { return r.CreatedAt != "" && r.CreatedAt < today })
 	jobs := []contract.CiJob{}
 	failedJobs := []contract.CiJob{}
 	byID := map[int64]ciJob{}
+	runOf, cancelled := map[int64]ciRun{}, map[int64]bool{}
+	for _, run := range recent {
+		runOf[runID(run)] = run
+		cancelled[runID(run)] = deref(run.Conclusion) == "cancelled"
+	}
 	record := func(j ciJob) {
+		if deref(j.Conclusion) == "cancelled" {
+			cancelled[j.RunID] = true
+		}
 		name, hosted := ciRunner(j)
 		row := contract.CiJob{Id: j.ID, RunId: j.RunID, Workflow: j.WorkflowRun, Name: j.Name, Status: j.Status, Url: j.URL,
 			Runner: name, Hosted: hosted, RunnerName: j.RunnerName, CreatedAt: ciMs(j.CreatedAt), StartedAt: ciMs(j.StartedAt),
-			EndedAt: ciMs(deref(j.CompletedAt)), Conclusion: j.Conclusion}
+			EndedAt: ciMs(deref(j.CompletedAt)), Conclusion: j.Conclusion, Source: runOf[j.RunID].source()}
 		if j.RunAttempt > 0 {
 			row.RunAttempt = &j.RunAttempt
 		}
@@ -377,7 +601,7 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	for _, n := range names {
 		mins = append(mins, contract.CiMinutes{Runner: n, Hosted: minutes[n].hosted, Minutes: minutes[n].minutes, Jobs: int64(minutes[n].jobs)})
 	}
-	out := contract.ExecutionsCiReply{ServerNow: now.UnixMilli(), Keyed: keyed, Jobs: jobs, FailedJobs: failedJobs, MinutesToday: mins, RunsUncounted: int64(missing), Problems: problems}
+	out := contract.ExecutionsCiReply{ServerNow: now.UnixMilli(), Keyed: keyed, Jobs: jobs, FailedJobs: ciFailedShown(failedJobs, cancelled), MinutesToday: mins, RunsUncounted: int64(missing), Problems: problems}
 	if len(recent) >= 100 {
 		out.RunsUncounted = int64(missing) + 1 // more runs today than one page holds
 	}

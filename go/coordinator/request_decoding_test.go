@@ -287,6 +287,37 @@ func TestRequestDecoding(t *testing.T) {
 				t.Errorf("first wait of %s after a start: %v, %v; want %v", pass, got, err, want)
 			}
 		}
+		// Checks per hour: an hour counts when it is over, was listed without a gap and all its runs ended. A cancelled
+		// run is no result, a run counts by its last conclusion, and an hour behind a gap stays unknown, not zero.
+		ciHours, ciSeen, ciCoveredFrom, ciListedAt = map[time.Time]ciHourCount{}, map[int64]ciSeenRun{}, time.Time{}, time.Time{}
+		day := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+		checkRun := func(id float64, at time.Duration, conclusion string) ciRun {
+			r := ciRun{ID: &id, Status: "in_progress", Path: ".github/workflows/ci.yml", CreatedAt: day.Add(at).Format(time.RFC3339)}
+			if conclusion != "" {
+				r.Status, r.Conclusion = "completed", &conclusion
+			}
+			return r
+		}
+		at := func(h, m int) time.Duration { return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute }
+		first := ciNoteRuns([]ciRun{checkRun(4, at(11, 10), ""), checkRun(3, at(10, 30), "cancelled"), checkRun(2, at(10, 20), "failure"), checkRun(1, at(10, 5), "success")}, day, day.Add(at(12, 10)))
+		_, open := first[day.Add(at(11, 0))]
+		later := ciNoteRuns([]ciRun{checkRun(4, at(11, 10), "success")}, day, day.Add(at(12, 20)))
+		page := make([]ciRun, ciListPage)
+		for i := range page {
+			page[i] = checkRun(float64(100+i), at(15, 30)+time.Duration(ciListPage-i)*time.Second, "success")
+		}
+		gap := ciNoteRuns(page, day, day.Add(at(17, 10)))
+		_, partial := gap[day.Add(at(15, 0))]
+		if first[day.Add(at(10, 0))] != (ciHourCount{Passed: 1, Failed: 1}) || open || len(first) != 11 || later[day.Add(at(11, 0))] != (ciHourCount{Passed: 1}) ||
+			partial || gap[day.Add(at(16, 0))] != (ciHourCount{}) || len(gap) != 1 {
+			t.Errorf("checks per hour: first %v, after the run ended %v, behind a gap %v", first, later, gap)
+		}
+		ciHours = nil
+		// A failed job is one row: no summary job beside its part, and nothing of a run that a newer push cancelled.
+		shown := ciFailedShown([]contract.CiJob{{RunId: 1, Name: ciSummaryJob}, {RunId: 1, Name: "go-test"}, {RunId: 2, Name: ciSummaryJob}, {RunId: 3, Name: "go-build"}}, map[int64]bool{3: true})
+		if len(shown) != 2 || shown[0].Name != "go-test" || shown[1].RunId != 2 {
+			t.Errorf("failed jobs shown: %+v", shown)
+		}
 		updateSpanDir = t.TempDir()
 		silentOnes, err := spanRules(ctx, &passHistory{})
 		silence := ""

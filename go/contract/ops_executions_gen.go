@@ -54,6 +54,7 @@ type CiJob struct {
 	RunId      int64    `json:"runId"`
 	Runner     string   `json:"runner"`
 	RunnerName *string  `json:"runnerName"`
+	Source     *string  `json:"source,omitempty"`
 	StartedAt  *float64 `json:"startedAt"`
 	Status     string   `json:"status"`
 	Url        string   `json:"url"`
@@ -2771,6 +2772,17 @@ func (v *LiveDeliveryCell) Validate() error {
 	return nil
 }
 
+type LiveDeliveryChecks struct {
+	Failed int64 `json:"failed"`
+	Index  int64 `json:"index"`
+	Passed int64 `json:"passed"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveDeliveryChecks) Validate() error {
+	return nil
+}
+
 type LiveDeliveryCoverage struct {
 	ProjectIds []string `json:"projectIds"`
 }
@@ -2788,6 +2800,7 @@ type LiveDeliveryHistoryReply struct {
 	BaselineVersion *string                         `json:"baselineVersion,omitempty"`
 	BucketMs        int64                           `json:"bucketMs"`
 	Buckets         int64                           `json:"buckets"`
+	Checks          []LiveDeliveryChecks            `json:"checks,omitempty"`
 	Coverage        *LiveDeliveryCoverage           `json:"coverage,omitempty"`
 	FromMs          int64                           `json:"fromMs"`
 	InstallsFrom    *string                         `json:"installsFrom,omitempty"`
@@ -2802,6 +2815,11 @@ type LiveDeliveryHistoryReply struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *LiveDeliveryHistoryReply) Validate() error {
+	for i := range v.Checks {
+		if err := Check(&v.Checks[i], "checks"); err != nil {
+			return err
+		}
+	}
 	if v.Coverage != nil {
 		if err := Check(v.Coverage, "coverage"); err != nil {
 			return err

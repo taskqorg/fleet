@@ -689,6 +689,44 @@ func (q *Queries) DeliverySampleAdd(ctx context.Context, arg DeliverySampleAddPa
 	return err
 }
 
+const deliverySampleChecks = `-- name: DeliverySampleChecks :many
+SELECT at, payload FROM delivery_sample WHERE project_id = $1 AND at >= $2 AND payload ? 'checks' ORDER BY at, seq
+`
+
+type DeliverySampleChecksParams struct {
+	ProjectID string
+	Since     time.Time
+}
+
+type DeliverySampleChecksRow struct {
+	At      time.Time
+	Payload []byte
+}
+
+// The hours of finished checks (runners_ci.go), read once at a coordinator start.
+func (q *Queries) DeliverySampleChecks(ctx context.Context, arg DeliverySampleChecksParams) ([]DeliverySampleChecksRow, error) {
+	rows, err := q.db.Query(ctx, deliverySampleChecks, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliverySampleChecksRow
+	for rows.Next() {
+		var i DeliverySampleChecksRow
+		if err := rows.Scan(
+			&i.At,
+			&i.Payload,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliverySamplePrune = `-- name: DeliverySamplePrune :exec
 DELETE FROM delivery_sample WHERE at < now() - interval '7 days'
 `

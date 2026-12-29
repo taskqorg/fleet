@@ -1767,6 +1767,8 @@
 .dv-clear > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .dv-sync .dv-stage { display: grid; grid-template-columns: var(--dv-name) minmax(0, 1fr) var(--dv-value); align-items: center; gap: var(--dv-gap); min-block-size: calc(2.8rem + 1px); border-block-end: 1px solid var(--line-soft); }
 .dv-sync .dv-graph { block-size: 2.2rem; min-inline-size: 0; }
+.dv-graph[data-checks] { --li-peak: var(--fg-faint); --li-spike: var(--danger-fg); }
+.dv-check-max { position: absolute; inset-block-start: 0; transform: translateX(-50%); font-size: var(--live-caption); color: var(--danger-fg); pointer-events: none; }
 .dv-stage-name { font-size: var(--live-caption); font-weight: var(--font-weight-medium); color: var(--fg); white-space: nowrap; }
 .dv-stage[data-picked=true] .dv-stage-name { font-weight: 600; }
 .dv-stage-value { text-align: end; font-size: var(--live-body); font-weight: 600; color: var(--fg-muted); }
