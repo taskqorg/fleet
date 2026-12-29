@@ -8,6 +8,7 @@ The target interface is one end-to-end variant over the rail sections ([informat
 |---|---|---|---|
 | Live | [live.md](live.md) | [live](../board/screens/live.bl) | [overview.md](overview.md), parts of [hosts.md](hosts.md), [runners.md](runners.md), [delivery.md](delivery.md) |
 | History | [history.md](history.md) | [history](../board/screens/history.bl) | Live's Just now, the audit (`setting_changes`) |
+| Atlas | [atlas.md](atlas.md) | private selection | |
 | Schedule | [schedule.md](schedule.md) | none yet | System › Triggers |
 | (every section) | [session.md](session.md): the one session view | [session](../board/screens/session.bl) | the conversation page of [conversations.md](conversations.md) |
 | Conversations | [conversations.md](conversations.md#target) | [conversations](../board/screens/conversations.bl) | |

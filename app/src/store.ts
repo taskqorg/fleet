@@ -976,6 +976,11 @@ function watch(m: Mounted) {
   mounted.add(m);
   installInteractionHooks();
   opFeed ??= subscribe({
+    // The span store commits independently of the PostgreSQL change cursor. The shared
+    // stream keepalive advances the Atlas window, even when only telemetry has arrived.
+    pulse: () => {
+      for (const x of mounted) if (x.name === 'atlas_view') readOrDefer(x);
+    },
     resync: () => {
       readResyncEpoch.value = readResyncEpoch.peek() + 1;
       for (const x of mounted) {

@@ -24,6 +24,7 @@ export const readOps: ReadonlySet<string> = new Set([
   "artifact_get",
   "artifact_list",
   "artifact_rule_preview",
+  "atlas_view",
   "balance_agent_preference_get",
   "balance_roles",
   "balance_summary",

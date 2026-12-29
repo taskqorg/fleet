@@ -1,0 +1,39 @@
+import type { Family, Focus, Lens, Mark } from './model.ts';
+
+type Point = readonly [number, number];
+type Formation = Readonly<{ k: string; a: readonly Mark[]; x: number; y: number; r: number }>;
+type Shape = {
+  grow(group: Formation, radius: number, put: (id: string, x: number, y: number) => void): void;
+  draw(group: Formation, x: number, y: number, radius: number, color: string): string;
+};
+type Rule = {
+  when(mark: Mark, lens: Lens): boolean;
+  shape(mark: Mark, lens: Lens): string;
+};
+type Extensions = {
+  families?: readonly Family[];
+  shapes?: Readonly<Record<string, Shape>>;
+  rules?: readonly Rule[];
+};
+export type MapState = {
+  width: number;
+  height: number;
+  start: number;
+  from: number;
+  span: number;
+  lens: Lens;
+  layoutKey: string;
+  marks: readonly Mark[];
+  focus?: Focus;
+  inside: boolean;
+  event?: string;
+  z: number;
+  cx: number;
+  cy: number;
+  arrivals: ReadonlySet<string>;
+  empty: string;
+};
+export function createMap(extensions?: Extensions): {
+  paint(state: MapState): string;
+  picked(x: Point[0], y: Point[1]): string | undefined;
+};
