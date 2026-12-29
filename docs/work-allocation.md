@@ -183,7 +183,7 @@ Keep each affected subject durable before advancing a shared cursor. Reconcile u
 
 Agents get every capability first (fleet.md R7); the web screen uses the same operations.
 
-Calls use the director's existing grants and the resource checks below. Fleet records writes against the agent and the person it acted for. Agents use the [owner-delegated preference operations](contracts/persistent-bots.md#owner-delegated-agent-type-preference) for installation agent-type preferences. The [closed operation rules](contracts/persistent-bots.md#closed-to-every-agent) reserve `balance_set` and `balance_undo` for people.
+Calls use the director's existing grants and the resource checks below. Fleet records writes against the agent and the person it acted for. Agents use the [owner-delegated preference operations](contracts/persistent-bots.md#owner-delegated-agent-type-preference) for installation agent-type preferences. `balance_set` and `balance_undo` are open to an agent with its director's rights, except a [general bot](contracts/persistent-bots.md#general-bots).
 
 | Operation | Does | Authority |
 |---|---|---|

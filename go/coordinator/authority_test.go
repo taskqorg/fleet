@@ -205,7 +205,7 @@ func TestAuthority(t *testing.T) {
 		{"a designer", owner, true, "question_ask", true},
 		{"a designer", owner, true, "pipeline_run", false},
 		{"a designer", owner, true, "recommendation_set", false},
-		{"the owner's run", owner, false, "balance_set", false},
+		{"the owner's run", owner, false, "balance_set", true},
 		{"the owner's run", owner, false, capacitySet, true},
 		{"an operator's run", operator, false, capacitySet, false},
 		{"the owner's run", owner, false, forgeHygieneOp, false},

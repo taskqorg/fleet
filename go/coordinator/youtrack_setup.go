@@ -318,6 +318,9 @@ func youtrackProvision(q *Request, b db.YoutrackBinding, r *contract.YoutrackPro
 	if exists && r.AgentHandoff == nil {
 		b.AgentHandoff = saved.AgentHandoff // an omitted setting keeps the binding's value
 	}
+	if err := agentMayConnectYoutrack(q, saved, b); err != nil {
+		return err
+	}
 	*agentHandoff = b.AgentHandoff
 	changed := exists && (saved.Disconnected || !youtrackSameBinding(saved, b))
 	if exists && (saved.ProjectID != b.ProjectID || saved.BotID != b.BotID || saved.Instance != b.Instance ||

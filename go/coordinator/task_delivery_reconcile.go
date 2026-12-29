@@ -285,7 +285,7 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 		}
 		if !d.autoAccept(false) {
 			if !q.person.Owner || !mayAcceptInstalledGap(q, t, old) {
-				return fail(403, "Only the Fleet owner may waive missing evidence here. Request an offer to review the installed change.")
+				return fail(403, "Only the Fleet owner, or an independent agent acting for the owner, may waive missing evidence here. Request an offer to review the installed change.")
 			}
 			current, gap, err := installedHumanOffer(q, t, false)
 			if err != nil {
@@ -294,13 +294,13 @@ func applyDeliveryProofVerdict(q *Request, t db.Task, old deliveryMergedPR, live
 			if gap == "" || !sameDeliveryRef(&current, &old) {
 				return fail(409, installedChangeLabel(old)+" No missing evidence was found for a waiver. Request ordinary acceptance.")
 			}
-			detail := gap + " Owner's reason: " + reason
+			detail := gap + " Reason given: " + reason
 			if err := acceptTaskResult(q, t.ID, actor(q, "operator"), nil, acceptanceBasis{
 				delivery: &current, gap: true, gapDetail: detail,
 			}); err != nil {
 				return err
 			}
-			return recordDeliveredGap(q, t, deliveredGap{delivery: current, kind: "human_acceptance", detail: detail})
+			return recordDeliveredGap(q, t, deliveredGap{delivery: current, kind: gapDecider(q), detail: detail})
 		}
 		plan, err := planRecoveryDeliveredGapFor(q, t, nil)
 		if err != nil {

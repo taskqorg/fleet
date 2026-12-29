@@ -295,11 +295,11 @@ func backendOnlyInstalledChange(pr deliveryMergedPR) bool {
 }
 
 func mayAcceptInstalledGap(q *Request, t db.Task, pr deliveryMergedPR) bool {
-	if !answersInPerson(q) || !mayEditProject(q) || !mayDecideTask(q, t.ID) {
+	if !mayEditProject(q) || !mayDecideTask(q, t.ID) {
 		return false
 	}
-	// Only the owner may waive screenshot evidence when UI scope is known
-	// to include UI or could not be established.
+	// Only the owner, or an agent that acts for the owner, may waive screenshot
+	// evidence when UI scope is known to include UI or could not be established.
 	return !minorUITask(t) || backendOnlyInstalledChange(pr) || q.person.Owner
 }
 

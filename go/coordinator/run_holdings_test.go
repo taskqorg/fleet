@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: a run receives only the push rights, connections, production sites and checkouts of its role and its
@@ -211,6 +212,24 @@ func TestWhatARunMayHold(t *testing.T) {
 	})
 
 	t.Run("outside agent connections", func(t *testing.T) {
+		// An agent keeps the YouTrack reviewer and the person that a person named: they decide whose rights the tasks get.
+		bound := db.YoutrackBinding{ID: "b", ReviewerUserID: "1-1", ReviewerPerson: "owner@example.invalid"}
+		for _, c := range []struct {
+			name, agent string
+			saved, next db.YoutrackBinding
+			refused     bool
+		}{
+			{"an agent reconnects", "execution:invented", bound, bound, false},
+			{"an agent connects first", "execution:invented", db.YoutrackBinding{}, bound, true},
+			{"an agent names another person", "execution:invented", bound, db.YoutrackBinding{ID: "b", ReviewerUserID: "1-1", ReviewerPerson: "other@example.invalid"}, true},
+			{"an agent names another reviewer", "execution:invented", bound, db.YoutrackBinding{ID: "b", ReviewerUserID: "1-2", ReviewerPerson: bound.ReviewerPerson}, true},
+			{"an agent turns the handoff on", "execution:invented", bound, db.YoutrackBinding{ID: "b", ReviewerUserID: "1-1", ReviewerPerson: bound.ReviewerPerson, AgentHandoff: true}, true},
+			{"a person connects first", "", db.YoutrackBinding{}, bound, false},
+		} {
+			if err := agentMayConnectYoutrack(&Request{agent: c.agent}, c.saved, c.next); (err != nil) != c.refused {
+				t.Errorf("%s: %v, refused should be %v", c.name, err, c.refused)
+			}
+		}
 		person := &Person{Email: "director@trial.test"}
 		conns := []apiConnection{
 			{Name: "search", Provider: "tavily", Intake: "all", Tools: []string{"web_search"}, Access: connAccess{Projects: []string{"app"}}},

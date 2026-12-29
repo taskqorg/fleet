@@ -2092,6 +2092,9 @@ func TestSQLRules(t *testing.T) {
 			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, agents},
 			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, agents},
 			{"access_grant_revoke", doc{"grant": "unknown"}, agents},
+			{"account_update", doc{"accountId": "unknown", "plan": "Invented", "monthlyFeeUsd": 200}, nobody},
+			{"account_update", doc{"accountId": "unknown", "monthlyFeeUsd": 200, "holder": "invented@example.invalid"}, agents},
+			{"account_update", doc{"accountId": "unknown", "intake": "paused"}, agents},
 			{"bot_avatar_clear", doc{"botId": other}, nobody},
 			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
 			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, nobody},
@@ -2160,9 +2163,14 @@ func TestSQLRules(t *testing.T) {
 			if got := call(botRun, "bot_settings_save", proposal, 200).(contract.BotSettingsSaveReply); got.Bot.Revision != 2 || got.Bot.Settings.ProfileId != "coding-worker" || got.Bot.Settings.Duty == nil {
 				t.Fatalf("approved update was not saved: %+v", got)
 			}
+			instructed := proposal // instructions and SOUL need no card, but no bot writes its own
+			instructed.BaseRevision, instructed.Settings.Instructions, instructed.Settings.Soul = 2, "Changed by an agent", "Calm"
+			if got := call(botRun, "bot_settings_save", instructed, 200).(contract.BotSettingsSaveReply); got.Bot.Revision != 3 || got.Bot.Settings.Instructions != "Changed by an agent" || got.ApprovalQuestionId != nil {
+				t.Fatalf("an agent's instructions for another bot were not saved: %+v", got)
+			}
 			operation := contract.BotSettingsSaveRequest{ProjectId: "specq", BotId: own, BaseRevision: 1,
 				Settings: contract.BotSettings{Name: "Invented", ProfileId: "pm", Instructions: "Operator guidance"}}
-			call(otherRun, "bot_settings_save", operation, 403)
+			call(botRun, "bot_settings_save", operation, 403)
 			call("", "bot_settings_save", operation, 200)
 			memory := contract.BotMemorySaveRequest{BotId: own, Memory: "Working notes"}
 			call(otherRun, "bot_memory_save", memory, 403)
@@ -2330,7 +2338,7 @@ func TestSQLRules(t *testing.T) {
 		})
 		// Closed before this list, so closed by it: without a line these would open to a run that the owner directs.
 		for _, name := range strings.Fields(`people_set access_grant_revoke connections_key_move connections_token_revoke budget_set
-			balance_set object_delete system_purge hosts_remove project_archive`) {
+			connections_set_key_policy object_delete system_purge hosts_remove project_archive`) {
 			if closedToAgents[name] == "" {
 				t.Errorf("%s is open to an agent", name)
 			}
@@ -4112,9 +4120,13 @@ func TestSQLRules(t *testing.T) {
 		refusedBot("the bot works on a Problem that a person took", "problem_update", doc{"id": paused.problem, "note": "Mine"}, 409, "holds this Problem")
 		refusedBot("the bot hands the same Problem up again", "problem_escalate", doc{"id": handed.problem, "kind": "coordinator", "text": "Again"}, 409, "already")
 		for name, open := range map[string]bool{"task_delivery_check_request": true, "task_retry": true, "session_start": true, "task_create": true, "task_release": true,
-			"message_send": true, "price_add": true, "access_onboard": false, "youtrack_project_connect": false, "youtrack_project_disconnect": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
+			"message_send": true, "price_add": true, "access_onboard": false, "youtrack_project_connect": true, "youtrack_project_disconnect": true, "balance_set": true, "balance_undo": true,
+			"connections_set_intake": true, "connections_set_limits": true, "connections_set_key_policy": false, "budget_set": false, "person_group_change": false, "access_grant_people": false, "connections_set_access": false, "artifact_purge": false} {
 			if err := agentMayCall(asBot, name); (err == nil) != open {
 				t.Errorf("%s for a bot: %v, want open %v", name, err, open)
+			}
+			if err := agentMayCall(&Request{agent: asBot.agent, botHome: "desiign"}, name); slices.Contains(installationWide, name) && err == nil {
+				t.Errorf("%s is open to a general bot", name)
 			}
 		}
 		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "note": "More evidence"}), nil); err != nil {
@@ -7789,8 +7801,9 @@ func TestSQLRules(t *testing.T) {
 						hub    bool
 						allow  bool
 					}{
-						{"site-agents", machine, "", false, !human && !offer.HumanOnly && !missingSite},
-						{"authorized Hub", owner, "", true, !human && !offer.HumanOnly && !missingSite},
+						// A named gap: an agent of the owner accepts it, another operator's agent only without UI; a visual one takes a review.
+						{"site-agents", machine, "", false, !human && !missingSite && (!offer.HumanOnly || c.impact == "nonvisual")},
+						{"authorized Hub", owner, "", true, !human && !missingSite && (!offer.HumanOnly || c.impact != "visual")},
 						{"task publisher", owner, "execution:" + publisher, false, false},
 						{"project viewer", viewer, "", false, false},
 					} {
@@ -8034,7 +8047,7 @@ func TestSQLRules(t *testing.T) {
 							}
 							var gap string
 							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||
-								!strings.Contains(gap, "an independent agent accepted") {
+								!strings.Contains(gap, "an independent agent accepted with unverified items") {
 								return fmt.Errorf("the gap names the wrong decider: %q, %v", gap, err)
 							}
 							// The outcome finds a closed gap too, by the cause that Go writes (deliveryGapCause).

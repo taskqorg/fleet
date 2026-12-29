@@ -1096,7 +1096,7 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 		case "human_acceptance":
 			gap = "a person accepted with unverified items"
 		case "agent_review":
-			gap = "an independent agent accepted against the approved design with unverified items"
+			gap = "an independent agent accepted with unverified items"
 		case gapRequiredOriginal:
 			gap = "required originals are missing"
 		case gapHistoricalFailure:
