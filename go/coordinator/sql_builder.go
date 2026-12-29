@@ -1564,6 +1564,12 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 			c = append(c, "project_id IS NOT NULL")
 		}
 	}
+	if r.Since != nil {
+		c = append(c, "at >= "+arg(time.UnixMilli(*r.Since)))
+	}
+	if r.Until != nil {
+		c = append(c, "at < "+arg(time.UnixMilli(*r.Until)))
+	}
 	if before > 0 {
 		c = append(c, "seq < "+arg(before))
 	}
