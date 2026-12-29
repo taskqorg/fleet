@@ -830,6 +830,11 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	}
 	restoreBase := ""
 	if dehydrated != nil {
+		defer func() {
+			if err != nil && dehydrated != nil {
+				err = fmt.Errorf("%w; the files are kept in refs/fleet-kept/%s", err, session)
+			}
+		}()
 		if dehydrated.Repo != top {
 			return "", "", false, false, errors.New("dehydrated worktree belongs to a different source")
 		}
@@ -841,6 +846,11 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 		restoreBase, err = teardownGit(top, "rev-parse", snapshot+"^1")
 		if err != nil {
 			return "", "", false, false, err
+		}
+		if !exists(w) {
+			if err = clearDehydratedWorktree(dir, w, top); err != nil {
+				return "", "", false, false, err
+			}
 		}
 	}
 	retainedPrivate := privateGitPathExists(dir)
@@ -877,20 +887,17 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 			return "", "", false, false, errors.New("existing dehydrated checkout ownership or head changed")
 		}
 		if dehydrated.Restoring {
-			if private != retainedPrivate {
-				return "", "", false, false, errors.New("restoring checkout isolation changed")
-			}
-			if err := restoreDehydratedWorktree(top, w, session, dehydrated, private); err != nil {
-				return "", "", false, false, fmt.Errorf("resume interrupted worktree restore: %w", err)
-			}
-			if err := linkWorktreePaths(top, w, project.Worktree); err != nil {
+			// No agent has worked in an unfinished restore, and any of its files can be missing: start it again.
+			if err := clearDehydratedWorktree(dir, w, top); err != nil {
 				return "", "", false, false, err
 			}
-		}
-		// Without the restore marker the original worktree survived
-		// dehydration. Keep its live files and index exactly as they are.
-		if err := os.Remove(filepath.Join(dir, dehydratedWorktreeFile)); err != nil {
-			return "", "", false, false, err
+			existing, retainedPrivate = false, false
+		} else {
+			// The original worktree survived dehydration. Keep its live files and index exactly as they are.
+			if err := os.Remove(filepath.Join(dir, dehydratedWorktreeFile)); err != nil {
+				return "", "", false, false, err
+			}
+			dehydrated, restoreBase = nil, ""
 		}
 	}
 	if existing && (!private || retainedPrivate) {

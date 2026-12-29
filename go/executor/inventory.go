@@ -131,7 +131,7 @@ func takeInventory(roots []string, scan *diskFileScan) ([]inventoryEntry, contra
 				otherCount++
 				continue
 			}
-			e := inventoryEntry{root: root, id: en.Name(), legacy: i > 0, worktrees: ws, bytes: size, workBytes: int64(local.work + local.workEgm), changed: newest}
+			e := inventoryEntry{root: root, id: en.Name(), legacy: i > 0, worktrees: ws, bytes: size, workBytes: int64(local.work + local.workEgm)}
 			only, read := false, true
 			for _, w := range ws {
 				dir := inventoryWorkspaceDirectory(w, filepath.Join(p, "worktree"))
@@ -141,6 +141,11 @@ func takeInventory(roots []string, scan *diskFileScan) ([]inventoryEntry, contra
 						e.workspaceBytes = map[string]int64{}
 					}
 					e.workspaceBytes[dir] = n
+				}
+				if st, err := os.Lstat(w); err == nil {
+					if at, _ := recent(w, st, 2); at.After(e.changed) {
+						e.changed = at
+					}
 				}
 				if _, err := os.Lstat(filepath.Join(w, "output")); err == nil {
 					e.output = true
