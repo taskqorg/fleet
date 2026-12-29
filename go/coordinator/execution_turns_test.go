@@ -5860,10 +5860,16 @@ func TestSQLRules(t *testing.T) {
 					setting := func(key, value string) string {
 						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
+					passedBy := func(by string) string { // reported work and a check that failed, then passed, both attached
+						return `WITH reported AS (UPDATE execution SET state='succeeded',data='{"report":{"outcome":"succeeded","summary":"Ready."}}' WHERE task_id=$1)
+							INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
+							SELECT o||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute','` + by + `','` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
+							FROM task, (VALUES ('failed',9),('affirmative',5)) c(o,m) WHERE id=$1`
+					}
 					for _, r := range []struct {
-						name, agent, departure, unsaid, prepare, conditions string
-						person                                              *Person
-						want                                                int
+						name, agent, departure, unsaid, prepare, conditions, passed string
+						person                                                      *Person
+						want                                                        int
 					}{
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
@@ -5881,10 +5887,13 @@ func TestSQLRules(t *testing.T) {
 							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
 							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
 							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
+						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email), want: 403},
+						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:" + publisher), want: 403},
+						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email), want: ok},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						const byPerson = "a project that wants a person"
-						if !offer.HumanOnly && !human && r.name != byPerson { // complete evidence
+						if !offer.HumanOnly && !human && r.name != byPerson || r.passed != "" && check == "" { // complete evidence; no check
 							continue
 						}
 						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
@@ -5902,11 +5911,26 @@ func TestSQLRules(t *testing.T) {
 									return err
 								}
 							}
+							offer := offer
+							if r.passed != "" { // the attached pass completes the evidence: Fleet offers the result again
+								if _, err := requestAcceptanceWithDelivery(q, acceptTask{ID: task, Title: c.name, ProjectID: strPtr(project)}, nil, nil, testOwnerEmail, nil); err != nil {
+									return err
+								}
+								row, err := taskLoad(q, task)
+								if err != nil {
+									return err
+								}
+								if offer, _ = deliveredTaskResultOf(row); offer.HumanOnly {
+									return fmt.Errorf("the attached pass did not complete the evidence: %+v", offer)
+								}
+							}
 							var accepted contract.TaskDetail
 							accept := func(departure string) (err error) {
 								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
 								if r.unsaid != "" {
 									review.NotChecked = " "
+								} else if r.passed != "" && r.want != 200 {
+									review = nil // complete evidence needs none
 								}
 								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
 								return err
@@ -5962,8 +5986,11 @@ func TestSQLRules(t *testing.T) {
 							if err := json.Unmarshal(row.AcceptanceEvidence, &stored); err != nil {
 								return err
 							}
-							checked := strings.Join(stored.Checked, "\n")
-							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", "live check: not checked"} {
+							checked, live := strings.Join(stored.Checked, "\n"), "live check: not checked"
+							if r.passed != "" {
+								live = "live check: passed, attached by " + r.passed
+							}
+							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
 								if !strings.Contains(checked, said) {
 									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
 								}
@@ -5973,6 +6000,9 @@ func TestSQLRules(t *testing.T) {
 							}
 							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail {
 								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							}
+							if r.passed != "" {
+								return undo
 							}
 							var gap string
 							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||
