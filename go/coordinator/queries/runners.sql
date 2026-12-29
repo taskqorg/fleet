@@ -37,8 +37,8 @@ c AS (
   coalesce(p.id, e.task_id, 'conn:' || coalesce(e.data->>'connection', ''))::text AS caller,
   e.project_id, CASE WHEN e.project_id IS NULL THEN e.directed_by END AS directed_by,
   e.state::text AS state, e.session_id, e.task_id, e.parent_execution_id, e.problem,
-  coalesce(e.problem IN ('unknown:caller-cancelled','step:caller-cancelled') OR e.data->>'errorClass' = 'caller'
-   OR e.data->>'errorClass' IS NULL AND e.data->>'status' IN ('400','403','404','409','413'), false) AS stopped,
+  coalesce(e.problem IN ('unknown:caller-cancelled','step:caller-cancelled') OR coalesce(e.data->>'status','') NOT IN ('401','403')
+   AND (e.data->>'errorClass' = 'caller' OR e.data->>'errorClass' IS NULL AND e.data->>'status' IN ('400','404','409','413')), false) AS stopped,
   coalesce(e.started_at, coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at, e.ended_at, x.wall_ms,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_currency END AS currency,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_basis END AS basis,
@@ -83,8 +83,8 @@ SELECT (CASE WHEN EXISTS (SELECT 1 FROM runner_call_hour_done d WHERE d.hour = d
 -- from execution_spend, priced once per call; a stale or multi-currency spend row counts as unpriced here.
 -- A finished call without an end time is old and in no hour: it is left out.
 -- A call that its caller stopped, or that was refused for what the caller asked (class caller; the hub's own refusals carry only
--- a status), is not a failed call; its problem is given only when no call of the group failed. Failed
--- calls without a problem leave the group without one.
+-- a status), is not a failed call, but 401 and 403 are: a key or a grant may be lost. Its problem is given only when no call
+-- of the group failed. Failed calls without a problem leave the group without one.
 WITH summed AS (
  SELECT h.host_id AS host, h.caller, h.currency, h.basis, h.calls, h.failed, false AS running, h.started_min, h.ended_max, h.wall_ms,
   h.value, h.unpriced, h.last_seq, h.session_id, h.task_id, h.parent_execution_id, h.problem, h.problem_seq
@@ -94,8 +94,8 @@ WITH summed AS (
   coalesce(p.id, e.task_id, 'conn:' || coalesce(e.data->>'connection', ''))::text AS caller,
   e.project_id, CASE WHEN e.project_id IS NULL THEN e.directed_by END AS directed_by,
   e.state::text AS state, e.session_id, e.task_id, e.parent_execution_id, e.problem,
-  coalesce(e.problem IN ('unknown:caller-cancelled','step:caller-cancelled') OR e.data->>'errorClass' = 'caller'
-   OR e.data->>'errorClass' IS NULL AND e.data->>'status' IN ('400','403','404','409','413'), false) AS stopped,
+  coalesce(e.problem IN ('unknown:caller-cancelled','step:caller-cancelled') OR coalesce(e.data->>'status','') NOT IN ('401','403')
+   AND (e.data->>'errorClass' = 'caller' OR e.data->>'errorClass' IS NULL AND e.data->>'status' IN ('400','404','409','413')), false) AS stopped,
   coalesce(e.started_at, coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at, e.ended_at, x.wall_ms,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_currency END AS currency,
   CASE WHEN s.stale OR s.payload IS NOT NULL THEN NULL ELSE s.cost_basis END AS basis,
