@@ -631,7 +631,7 @@ export function DeliveryPace(p: {
     return {
       by: new Map(hours.map(c => [c.index, c])),
       stack: new Map(hours.map(c => [c.index, { values: [c.failed, c.passed] }])),
-      max: Math.max(1, ...hours.map(c => c.failed + c.passed)),
+      max: 1.5 * Math.max(1, ...hours.map(c => c.failed + c.passed)), // room above the tallest bar for the peak label
       worst: hours.reduce<typeof hours[number] | undefined>((top, c) => c.failed > (top?.failed ?? 0) ? c : top, undefined),
       share: total ? Math.round(100 * failed / total) : undefined,
     };
@@ -770,7 +770,7 @@ export function DeliveryPace(p: {
       }}>
         <div class="hp-label">
           <strong>{flowModel().done.length} installed</strong>
-          <span>· {flowModel().tip.n} in progress{flowModel().med != null ? ` · ${fmtSec(flowModel().med!)} median` : ''}{checks().share != null ? ` · ${checks().share}% checks failed` : ''}</span>
+          <span>· {flowModel().tip.n} in progress{flowModel().med != null ? ` · ${fmtSec(flowModel().med!)} median` : ''}<Show when={checks().share != null}> · <span class="dv-check-text">{checks().share}% checks failed</span></Show></span>
           <Show when={flowModel().missing.length > 0}>
             <button type="button" class="hp-count" aria-expanded={evidenceOpen() ? 'true' : 'false'}
               aria-label={`${flowModel().missing.length} PRs missing installation records`}
@@ -875,7 +875,7 @@ export function DeliveryPace(p: {
         }
       }}>
       <Show when={p.data.checks?.length}><div class="dv-stage">
-        <strong class="dv-stage-name">Checks</strong>
+        <strong class="dv-stage-name">Checks<small class="dv-check-text">Failed</small></strong>
         <div class="dv-graph" data-checks=""
           onPointerMove={event => {
             if (p.passive || isPinned() || event.pointerType === 'touch') return;
@@ -885,7 +885,7 @@ export function DeliveryPace(p: {
           }}
           onClick={event => { if (!p.passive && !isPinned()) selectHour(locate(event.currentTarget, selected()?.row ?? 0, event.clientX)); }}>
           <Plot mode="checks" hours={slots()} days={[]} max={checks().max} stack={checks().stack} />
-          <Show when={checks().worst}>{worst => <span class="dv-check-max mono" aria-hidden="true" style={{ left: x(worst().index) + '%' }}>{worst().failed}</span>}</Show>
+          <Show when={checks().worst}>{worst => <span class="dv-check-max mono" aria-hidden="true" style={{ left: x(worst().index) + '%', bottom: 100 * (worst().failed + worst().passed) / checks().max + '%' }}>{worst().failed}</span>}</Show>
         </div>
         {(hour => <span class="dv-stage-value mono" title={hour() ? `${hour()!.failed} of ${hour()!.failed + hour()!.passed} checks failed` : 'No data for this hour'}>{hour() ? `${hour()!.failed}/${hour()!.failed + hour()!.passed}` : '–'}</span>)(() => checks().by.get(index()))}
       </div></Show>
