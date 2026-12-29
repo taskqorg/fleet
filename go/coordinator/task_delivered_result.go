@@ -253,7 +253,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 	}
 	offer := deliveredTaskResult{questionData: data, ResultID: newID(), ExecutionID: executionID,
 		OfferedBy: askedBy, Summary: summary, At: time.Now().UTC()}
-	if exists && before.ExecutionID == executionID && string(jsonBytes(before.questionData)) == string(jsonBytes(data)) {
+	if exists && before.ExecutionID == executionID && sameOffer(before.questionData, data) {
 		offer = before
 	} else if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: taskID, Result: jsonBytes(offer)}); err != nil {
 		return err
@@ -271,6 +271,19 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 		return errors.Join(err, closeTaskRecoveryKind(q, taskID, recoveryExhaustedStall))
 	}
 	return nil
+}
+
+// sameOffer leaves out InstalledOn, the version each host runs now: every release of Fleet changes it, and a new result
+// id then refused the person who had read the same result (T-FLT-1539). Acceptance reads the installation again itself.
+func sameOffer(a, b questionData) bool {
+	for _, data := range []*questionData{&a, &b} {
+		if data.Delivery != nil {
+			pr := *data.Delivery
+			pr.InstalledOn = nil
+			data.Delivery = &pr
+		}
+	}
+	return string(jsonBytes(a)) == string(jsonBytes(b))
 }
 
 func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reopen bool) (contract.TaskDetail, error) {
