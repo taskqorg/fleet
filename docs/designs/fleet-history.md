@@ -1,6 +1,6 @@
 # History: one feed of what happened, for every scope
 
-Status: accepted (owner picked option A with the panel, 2026-11-26). Built: Telegram row security and grant moves with their project; the activity table and `history_view`; the History page, Lab's chip and empty pane, the task's History tab and Live's Just now.
+Status: accepted (owner picked option A with the panel, 2026-11-26). Built: Telegram row security and grant moves with their project; the activity table and `history_view`; the History page, Lab's chip and empty pane, the task's History tab and Live's Just now. Seen in production: merges outside Fleet, first on 29 December 2026 (#3312, #3314, #3317 and #3318, 07:50 UTC). Not seen yet: a host update that did not succeed.
 
 ## Problem
 
