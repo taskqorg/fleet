@@ -67,7 +67,7 @@ Steps 1 to 4 are read from the updater's code and are not exercised on PDS18. A 
 
 ## Payload retention
 
-- Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.
+- Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting. The pass runs every 10 seconds and takes at most 64 commands, 64 prompt or preparation events and 64 other events.
 - Full execution event reads hydrate and verify archived payloads concurrently, preserving the full records and their established order.
 
 ## Host diagnosis and capacity
