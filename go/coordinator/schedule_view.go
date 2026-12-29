@@ -36,8 +36,7 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 	var setters []*string
 	for _, tr := range triggers {
 		t := tr.Trigger
-		// Fleet's own jobs stand in project fleet; an outside agent reads them only with Fleet's own rows.
-		if !listed(deref(t.ProjectID), false) || t.Op == "fleet_job" && q.hubFleet != nil && !q.hubFleetOwn {
+		if !listed(deref(t.ProjectID), false) {
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)

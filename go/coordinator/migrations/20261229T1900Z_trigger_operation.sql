@@ -2,6 +2,7 @@
 -- op '' is the older form: the entry wakes its bot or conversation. An entry with an op has no target and stands in a
 -- project. The task column of 29 December goes: its entries become calls of task_create.
 SELECT migration_save_table('trigger');
+SELECT migration_save_changes('trigger');
 ALTER TABLE trigger ADD COLUMN op text NOT NULL DEFAULT '', ADD COLUMN op_input jsonb;
 ALTER TABLE trigger DROP CONSTRAINT trigger_check;
 UPDATE trigger SET op = 'task_create', project_id = task_project_id, bot_id = NULL, session_id = NULL,

@@ -1621,8 +1621,8 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("a served one-time trigger saved as daily has a next time: %+v", daily.Trigger)
 		}
 		// An entry that calls an operation: operation and input are checked at save; one call is made as whoever saved the
-		// entry last; an input the operation no longer accepts shows as a failure; what is closed to agents stays closed
-		// to an entry a run saved, and Fleet itself calls only its own jobs.
+		// entry last; an input the operation no longer accepts shows as a failure; Fleet itself calls only its own jobs,
+		// and a saver that is neither a person nor a run calls nothing.
 		entry := newID()
 		caller := func(op string, input doc) doc {
 			return doc{"id": entry, "baseRevision": 0, "settings": doc{"name": "Invented entry", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true, "op": op, "opInput": input}}
@@ -1633,7 +1633,6 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		e.opInto(t, "trigger_save", caller("task_create", doc{"projectId": "specq", "title": "Invented task from an entry", "expectedOutcome": "Invented outcome"}), e.ownerHeaders(), &doc{})
-		lifecycleSQL(t, e, `UPDATE execution SET directed_by=$2 WHERE id=$1`, otherRun, testOwnerEmail)
 		for _, c := range []struct {
 			change, saver string
 			tasks         int
@@ -1642,7 +1641,7 @@ func TestSQLRules(t *testing.T) {
 			{"", "", 1, ""},
 			{`{"projectId":"specq"}`, "", 1, "title"},
 			{`{"projectId":"specq","title":"Invented task from an entry"}`, "fleet", 1, "Fleet itself calls only its own jobs"},
-			{`{"job":"daily-summary"}`, "execution:" + otherRun, 1, "Closed to every agent"},
+			{`{"job":"daily-summary"}`, "invented-machine", 1, "cannot call an operation"},
 		} {
 			if c.change != "" {
 				lifecycleSQL(t, e, `UPDATE trigger SET op_input=$2::jsonb, op=CASE WHEN $2::jsonb ? 'job' THEN 'fleet_job' ELSE 'task_create' END WHERE id=$1`, entry, c.change)
@@ -4397,7 +4396,7 @@ func TestSQLRules(t *testing.T) {
 			if got, err := call("schedule_outside", ""); err != nil || strings.Contains(got, `"timer:`) || strings.Contains(got, `"server:`) {
 				t.Errorf("schedule_outside under %s for %s: %v %s", c.project, c.reader.Email, err, got)
 			}
-			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, "hub-own-job") != c.sees {
+			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") || strings.Contains(got, "hub-own-job") != (c.project == "fleet") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
 			// Entries outside Fleet: a source that cannot be read is one row, never nothing; server timers are for full access only.

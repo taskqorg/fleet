@@ -299,7 +299,7 @@ func passFirstWait(d time.Duration, lastEnd time.Time) time.Duration {
 }
 
 // passLastEnds reads once per process when each pass's last run ended, from the spans every run already leaves. A
-// run that a stop cancelled does not count. A failed read leaves all ends unknown.
+// run that a stop cancelled does not count. A failed read leaves all ends unknown and one log line.
 var passLastEnds struct {
 	sync.Once
 	m map[string]time.Time
@@ -309,7 +309,10 @@ func passLastEnd(ctx context.Context, name string) time.Time {
 	passLastEnds.Do(func() {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		passLastEnds.m, _ = readPassLastEnds(ctx)
+		var err error
+		if passLastEnds.m, err = readPassLastEnds(ctx); err != nil {
+			log.Printf("pass-last-ends: not read, long passes run a minute after this start: %v", err)
+		}
 	})
 	return passLastEnds.m["pass."+name]
 }
