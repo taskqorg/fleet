@@ -29,6 +29,9 @@ func init() {
 		if !production {
 			return
 		}
+		if host := pds18Host(); host != "" {
+			databaseHostDisk.Store(&nightlyDisk{host: host})
+		}
 		every(ctx, "postgres-backup", time.Minute, func(ctx context.Context) error {
 			text := postgresBackupProblem("/backup/fleet/daily", time.Now())
 			var problems []Problem
