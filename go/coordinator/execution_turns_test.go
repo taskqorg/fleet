@@ -3396,6 +3396,10 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s reads the holder %q of %s through the hub, want %q: %s", c.reader.Email, c.text, c.holder, c.want, jsonBytes(out.result))
 			}
 		}
+		delete(people, limited) // later cases count the people of the project
+		e.app.publishPeople(people)
+		lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", limited)
+		lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", limited)
 		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, name)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.kind='tool_run' AND e.data->>'tool'='problem_update') SELECT 1") // later cases count the calls
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE kind='tool_run' AND data->>'tool'='problem_update'")
