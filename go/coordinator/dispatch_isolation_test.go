@@ -755,6 +755,26 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if !readinessFinished(last) || readinessFinished(jobs[0]) || readinessFinished(timedOut) {
 		t.Fatal("only the finished check spares the read of an older one")
 	}
+	// The open check holds the answer for the settings it was queued with, and for no others.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		in, err := readReadinessInputs(q, nowMs())
+		for _, changed := range []bool{false, true} {
+			settings := projectSettingsOf(q, bare)
+			if changed {
+				settings["cleanup"] = json.RawMessage(`{"invented":"other"}`)
+			}
+			r, readErr := projectReadinessOf(q, in, bare, settings)
+			if err = errors.Join(err, readErr); err != nil {
+				return err
+			}
+			if r.wave == changed {
+				t.Errorf("settings changed %t: the open check counts %t", changed, r.wave)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// A held host is checked daily while nothing waits, whatever another host could do; a waiting start finds its
 	// 31 minutes old check due at once. The gate calls the other host free, yet no start gets there.
 	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
