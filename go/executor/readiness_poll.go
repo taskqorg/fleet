@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -417,6 +418,9 @@ func verifyPnpmStore(root, project, checkout, pnpmPath string, storeDirs []strin
 			return err
 		}
 	}
+	if err := refuseConfigDependencies(filepath.Join(tmp, "package.json")); err != nil {
+		return err
+	}
 	var lastErr error
 	for _, store := range storeDirs {
 		if lastErr = offlinePnpmInstall(pnpmPath, tmp, store); lastErr == nil {
@@ -430,6 +434,28 @@ func verifyPnpmStore(root, project, checkout, pnpmPath string, storeDirs []strin
 		return errors.New("no offline pnpm store available")
 	}
 	return lastErr
+}
+
+// refuseConfigDependencies: the check supports no configDependencies. Maps, not a struct: a struct field also takes a key
+// in other letter case.
+func refuseConfigDependencies(file string) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var manifest, settings map[string]json.RawMessage
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		return fmt.Errorf("package.json: %w", err)
+	}
+	if manifest["pnpm"] != nil {
+		if err := json.Unmarshal(manifest["pnpm"], &settings); err != nil {
+			return fmt.Errorf("package.json pnpm: %w", err)
+		}
+	}
+	if _, has := settings["configDependencies"]; has {
+		return errors.New("the check supports no configDependencies")
+	}
+	return nil
 }
 
 // webBuildProject: the one project whose placement reads the web-build entry (taskNeedsWebBuild in go/coordinator).

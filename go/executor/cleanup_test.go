@@ -71,6 +71,11 @@ func webBuildStoreIsKeptAndFilled(t *testing.T) {
 			t.Errorf("check %d: %d downloads, want %s: %s", i+1, got, step.calls, b)
 		}
 	}
+	runGit(t, checkout, "update-ref", "-d", "refs/remotes/origin/main") // its own files count
+	mustWriteCleanup(t, filepath.Join(checkout, "package.json"), `{"pnpm":{"configDependencies":{}}}`)
+	if err := verifyPnpmStore(root, webBuildProject, checkout, pnpm, nil); err == nil || !strings.Contains(err.Error(), "configDependencies") {
+		t.Errorf("configDependencies: %v, want a refusal", err)
+	}
 	other := filepath.Join(root, "go-cache", sha([]byte("other")), "pnpm-store", "v10")
 	noErr(t, os.MkdirAll(other, 0o700))
 	if units := boundedUnits(root, maxEvictionTier); len(units) != 1 || units[0].path != other {
