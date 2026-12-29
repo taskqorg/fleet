@@ -409,7 +409,9 @@ export function ProjectEditor(props: {
   const visual = createMemo(() => visualAcceptance(bundle().settings));
   const setVisual = (key: 'visualAcceptance' | 'visualConditions', value: string) => {
     const integration = latest.settings.integration;
-    setting('integration', { ...(isRec(integration) ? integration : {}), [key]: value });
+    // Conditions left empty return to the default with the choice: a person's project hides the field.
+    const empty = key === 'visualAcceptance' && !visual().conditions.trim() ? { visualConditions: undefined } : {};
+    setting('integration', { ...(isRec(integration) ? integration : {}), ...empty, [key]: value });
   };
   const saveDisabled = () => {
     if (props.id && conflict()) return 'Review the current saved revision';
