@@ -435,6 +435,11 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	if pass(nil) != first || pass(doc{"renew": true}) != first || len(signIns) != 1 {
 		t.Errorf("a new pass was not kept: %d sign-ins", len(signIns))
 	}
+	for token, want := range map[string]string{first: "issued", "invented.other.session": "other", "": "absent"} {
+		if got := e.app.sitePasses.known(token); got != want {
+			t.Errorf("a request's Access token reads %q, want %q", got, want)
+		}
+	}
 	var recorded string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(value::text || payload::text, ' ') FROM audit_log WHERE target=$1 AND field='pass'`,
 		"site:"+project+"/dev").Scan(&recorded); err != nil || !strings.Contains(recorded, host) || strings.Contains(recorded, first) {

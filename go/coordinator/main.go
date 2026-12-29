@@ -836,6 +836,9 @@ func (a *App) authorize(q *Request) error {
 	if err != nil {
 		return err
 	}
+	if p.AccessCommonName != "" && strings.EqualFold(p.AccessCommonName, email) {
+		setHTTPSpanAttr(q.ctx(), "fleet.site_pass", a.sitePasses.known(h.Get("Cf-Access-Jwt-Assertion")))
+	}
 	if q.person.MachineProjects != nil {
 		if !strings.EqualFold(q.person.AccessCommonName, email) {
 			return fail(403, "The machine must authenticate with its Fleet service credential")
