@@ -4,7 +4,8 @@ package main
 // block in the run's stored events, fleetNormalized.blocks) and a failed gateway call (a tool_run row of spool ingest)
 // get a gap class from the rule table config/agent-gaps.json at ingest; agent_gap keeps one row per classified failure.
 // agent_gaps reads a window grouped by class with daily counts and the setting that controls each class;
-// agent_gaps_reclassify, and the agent-gaps pass when the rules change, classify the retained window again.
+// when the rules change, the agent-gaps pass classifies the recorded gaps again; agent_gaps_reclassify reads every run of
+// the window.
 
 import (
 	"context"
@@ -75,7 +76,6 @@ type gapRule struct {
 	Tools  []string `json:"tools"`
 	Match  string   `json:"match"`
 	Class  string   `json:"class"`
-	Why    string   `json:"why"`
 	re     *regexp.Regexp
 }
 
@@ -140,7 +140,12 @@ func parseGapRules(raw []byte) (*gapRules, error) {
 			}
 		}
 	}
-	h := sha256.Sum256(raw)
+	// Only what decides a class: an edited label, setting, reason or finding threshold classifies nothing again.
+	classifier, err := json.Marshal([]any{r.ShellTools, r.Rules})
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.Sum256(classifier)
 	r.digest = hex.EncodeToString(h[:6])
 	return &r, nil
 }
@@ -760,19 +765,24 @@ const gapPage = 50
 
 // reclassifyGaps classifies the failures of the last days again with the current rules: agent runs a page at a
 // time (each page one transaction: its rows cleared, its failed events read and classified), then the failed gateway
-// calls of the window. It records the pass so the agent-gaps pass does not repeat it.
-func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract.AgentGapsReclassifyReply, error) {
+// calls of the window. It records the pass so the agent-gaps pass does not repeat it. staleOnly reads only the runs that
+// hold a gap of other rules; a rewritten run holds none, so a pass stopped by a restart goes on with the rest.
+func reclassifyGaps(ctx context.Context, a *App, q *Request, days int, staleOnly bool) (contract.AgentGapsReclassifyReply, error) {
 	r, err := loadGapRules()
 	if err != nil {
 		return contract.AgentGapsReclassifyReply{}, fail(400, "config/agent-gaps.json: "+err.Error())
 	}
 	out := contract.AgentGapsReclassifyReply{Rules: r.digest}
 	since := gapTime(time.Now().Add(-time.Duration(days) * 24 * time.Hour))
+	var staleRules *string
+	if staleOnly {
+		staleRules = &r.digest
+	}
 	after := ""
 	for {
 		var runs []db.AgentGapRunsRow
 		if err := a.store.Read(ctx, q, func(q *Request) (err error) {
-			runs, err = q.db().AgentGapRuns(q.ctx(), db.AgentGapRunsParams{Since: since, After: after, Lim: gapPage})
+			runs, err = q.db().AgentGapRuns(q.ctx(), db.AgentGapRunsParams{Since: since, After: after, StaleRules: staleRules, Lim: gapPage})
 			return err
 		}); err != nil {
 			return out, err
@@ -871,7 +881,7 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 }
 
 // agentGapsCatchUp: the agent-gaps pass. When no classification with the current rules covered gapReclassDays (a
-// first start, or a changed rule table), it classifies that window again; then it moves the findings
+// first start, or changed classification rules), it classifies the recorded gaps of that window again; then it moves the findings
 // (agent_gap_findings.go).
 func agentGapsCatchUp(ctx context.Context, a *App) error {
 	r, err := loadGapRules()
@@ -886,7 +896,7 @@ func agentGapsCatchUp(ctx context.Context, a *App) error {
 		return err
 	}
 	if !done {
-		if _, err := reclassifyGaps(ctx, a, nil, gapReclassDays); err != nil {
+		if _, err := reclassifyGaps(ctx, a, nil, gapReclassDays, true); err != nil {
 			return err
 		}
 	}
@@ -908,7 +918,7 @@ func agentGapsReclassify(q *Request, r *contract.AgentGapsReclassifyRequest) (co
 	if days < 1 || days > gapReclassMax {
 		return contract.AgentGapsReclassifyReply{}, fail(400, fmt.Sprintf("days: 1 to %d", gapReclassMax))
 	}
-	return reclassifyGaps(q.ctx(), q.app, q, days)
+	return reclassifyGaps(q.ctx(), q.app, q, days, false)
 }
 
 // ---- the read ----

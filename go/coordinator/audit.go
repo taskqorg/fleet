@@ -1,11 +1,12 @@
 // The audit (docs/designs/fleet-standard.md S4, migration 82): every changed setting or object writes one audit_log
-// row through audit(), the only writer. The actor is always actor(q): the calling agent execution (acting for its
-// director, onBehalfOf), else the request person, else 'fleet' (Fleet's own background pass). setting_changes and the
+// row through audit(), the only writer. The actor is the outside session of a hub call or else actor(q): the calling agent
+// execution (both act for a person, onBehalfOf), the request person, or 'fleet' (Fleet's own background pass). setting_changes and the
 // account and connection histories read the rows as records (queries/audit.sql).
 package main
 
 import (
 	"encoding/json"
+	"strings"
 
 	"fleet/coordinator/db"
 )
@@ -31,8 +32,12 @@ func audit(q *Request, target, field string, prev, next any, extra auditExtra) e
 }
 
 func auditChange(q *Request, target, field string, prev, next any, extra auditExtra) (string, error) {
+	by := actor(q, "fleet")
+	if q.hubFleet != nil && !strings.HasPrefix(q.agent, "execution:") { // a text that a run wrote stays that run's
+		by = q.hubFleet.session()
+	}
 	var onBehalfOf *string
-	if q.agent != "" && q.person != nil { // an agent's change: the execution acts for its director (fleet-pm-agent.md §1)
+	if byAgent(q) && q.person != nil { // an agent's change: the execution or session acts for its director (fleet-pm-agent.md §1)
 		onBehalfOf = &q.person.Email
 	}
 	payload, _ := json.Marshal(struct {
@@ -46,7 +51,7 @@ func auditChange(q *Request, target, field string, prev, next any, extra auditEx
 	}{extra.Reason, extra.Until, extra.Fallback, extra.Note, extra.AskedBy, extra.AnsweredBy, extra.Transition})
 	id := newID()
 	err := q.db().AuditInsert(q.ctx(), db.AuditInsertParams{ID: id, Target: target, Field: field, Previous: auditValue(prev), Value: auditValue(next),
-		Actor: actor(q, "fleet"), OnBehalfOf: onBehalfOf, Holder: optStr(extra.Holder), ProjectID: extra.ProjectID, Payload: payload})
+		Actor: by, OnBehalfOf: onBehalfOf, Holder: optStr(extra.Holder), ProjectID: extra.ProjectID, Payload: payload})
 	return id, err
 }
 
