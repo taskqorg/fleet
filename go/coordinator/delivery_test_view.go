@@ -53,7 +53,7 @@ func deliveryTestReport(q *Request, request *contract.DeliveryTestReportRequest)
 		return out, err
 	}
 	out.Compile, out.Execution = summary.Compile, summary.Execution
-	var histories []ciTestSummary
+	var histories []ciTestSummary // nil when this report is not compared: its answer has no sample counts
 	if row.State == "complete" && row.Runner != "" {
 		previous, err := q.db().DeliveryTestBaseline(q.ctx(), db.DeliveryTestBaselineParams{
 			Runner: row.Runner, Event: row.Event, CompletedAt: row.CompletedAt, RunID: request.Run,
@@ -61,6 +61,7 @@ func deliveryTestReport(q *Request, request *contract.DeliveryTestReportRequest)
 		if err != nil {
 			return out, err
 		}
+		histories = make([]ciTestSummary, 0, len(previous))
 		for _, raw := range previous {
 			var prior ciTestSummary
 			if err := json.Unmarshal(raw, &prior); err != nil {
@@ -128,7 +129,7 @@ func compareCITestSummary(current ciTestSummary, history []ciTestSummary) ([]con
 		past := byTest[key]
 		row := contract.DeliveryTestComparison{
 			Package: test.Pkg, Test: test.Name, Repeat: int64(test.Repeat), Stream: test.Stream, Group: test.Group,
-			Outcome: test.Outcome, Now: test.Elapsed, Samples: int64(len(past)),
+			Outcome: test.Outcome, Now: test.Elapsed, Samples: ciTestSampleCount(past, history),
 		}
 		if len(history) != 0 && !seen[key] {
 			row.NewToHistory = ptr(true)
@@ -159,6 +160,13 @@ func compareCITestSummary(current ciTestSummary, history []ciTestSummary) ([]con
 	return tests, top
 }
 
+func ciTestSampleCount(values []float64, history []ciTestSummary) *int64 {
+	if history == nil {
+		return nil
+	}
+	return ptr(int64(len(values)))
+}
+
 func ciTestMedian(values []float64) float64 {
 	slices.Sort(values)
 	return (values[len(values)/2] + values[(len(values)-1)/2]) / 2
@@ -186,7 +194,7 @@ func compareCITestPhases(current ciTestSummary, history []ciTestSummary) []contr
 				}
 			}
 		}
-		row := contract.DeliveryTestPhase{Phase: phase.name, Samples: int64(len(values)), Now: phase.read(current)}
+		row := contract.DeliveryTestPhase{Phase: phase.name, Samples: ciTestSampleCount(values, history), Now: phase.read(current)}
 		if row.Now != nil && len(values) >= 5 {
 			median := ciTestMedian(values)
 			row.Median, row.Delta = &median, ptr(*row.Now-median)

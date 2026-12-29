@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,8 +177,8 @@ func checkLiveDeliverySeries(t *testing.T) {
 	}
 }
 
-// Risk: a skipped test gets a comparison, or a report without tests claims one. The partial report has the shape of CI run
-// 52316029591: the test binaries did not build, so only the job times and the start of compilation exist.
+// Risk: a skipped test gets a comparison, or a report that was never compared claims a count of comparable runs. Run 20 has
+// the shape of CI run 52316029591: the test binaries did not build, so only the job times and the start of compilation exist.
 func checkDeliveryTestReport(t *testing.T, e *testCoordEnv) {
 	put := func(run int64, conclusion, raw string) {
 		t.Helper()
@@ -210,6 +211,7 @@ func checkDeliveryTestReport(t *testing.T, e *testCoordEnv) {
 	put(10, "success", complete(`"outcome":"skip","elapsed":0`))
 	put(20, "failure", `{"version":1,"state":"partial","runner":"github-hosted","buildCache":"restored",
 		"compileStart":"2026-12-28T14:32:39.5Z","streams":[]}`)
+	put(30, "failure", strings.Replace(complete(`"outcome":""`), `"complete"`, `"partial"`, 1))
 	const job = `"url":"https://github.com/taskqorg/fleet/actions/runs/`
 	for run, want := range map[int64]string{
 		10: `{"compile":11,"conclusion":"success","execution":5,"job":11,"phases":[` +
@@ -219,9 +221,14 @@ func checkDeliveryTestReport(t *testing.T, e *testCoordEnv) {
 			`{"delta":0,"group":"serial-1","median":3,"now":3,"outcome":"pass","package":"fleet/executor","repeat":1,"samples":5,"stream":"executor-0","test":"TestRuns"},` +
 			`{"group":"serial-2","now":0,"outcome":"skip","package":"fleet/executor","repeat":1,"samples":5,"stream":"executor-0","test":"TestNeedsTool"}],` +
 			job + `10/job/11"}`,
-		20: `{"conclusion":"failure","job":21,"phases":[{"now":2,"phase":"wait","samples":0},{"now":26.5,"phase":"preparation","samples":0},` +
-			`{"phase":"compile","samples":0},{"phase":"execution","samples":0},{"phase":"remaining","samples":0}],"state":"partial",` +
+		20: `{"conclusion":"failure","job":21,"phases":[{"now":2,"phase":"wait"},{"now":26.5,"phase":"preparation"},` +
+			`{"phase":"compile"},{"phase":"execution"},{"phase":"remaining"}],"state":"partial",` +
 			job + `20/job/21"}`,
+		30: `{"compile":11,"conclusion":"failure","execution":5,"job":31,"phases":[{"now":2,"phase":"wait"},{"now":26,"phase":"preparation"},` +
+			`{"now":11,"phase":"compile"},{"now":5,"phase":"execution"},{"now":6,"phase":"remaining"}],"state":"partial","tests":[` +
+			`{"group":"serial-1","now":3,"outcome":"pass","package":"fleet/executor","repeat":1,"stream":"executor-0","test":"TestRuns"},` +
+			`{"group":"serial-2","outcome":"","package":"fleet/executor","repeat":1,"stream":"executor-0","test":"TestNeedsTool"}],` +
+			job + `30/job/31"}`,
 	} {
 		var got any
 		e.opInto(t, "delivery_test_report", doc{"run": run, "attempt": 1}, e.ownerHeaders(), &got)
