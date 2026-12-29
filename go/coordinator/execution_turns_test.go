@@ -1556,6 +1556,13 @@ func TestSQLRules(t *testing.T) {
 		}
 		otherRun, card, trigger := seed(other, other, "", ""), newID(), newID()
 		e.opInto(t, "trigger_save", doc{"id": trigger, "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true}}, e.ownerHeaders(), &doc{})
+		var schedule, elsewhere contract.ScheduleViewReply
+		e.opInto(t, "schedule_view", doc{}, e.ownerHeaders(), &schedule)
+		e.opInto(t, "schedule_view", doc{"projectId": "invented-elsewhere"}, e.ownerHeaders(), &elsewhere)
+		listed := func(r contract.ScheduleRow) bool { return deref(r.TriggerId) == trigger }
+		if i := slices.IndexFunc(schedule.Rows, listed); i < 0 || schedule.Rows[i].When != "On demand" || schedule.Rows[i].Group != contract.ScheduleGroupRepeating || slices.ContainsFunc(elsewhere.Rows, listed) {
+			t.Fatalf("schedule_view lists the saved trigger once, and not under another project: %+v / %+v", schedule.Rows, elsewhere.Rows)
+		}
 		ask := func(id, data string) {
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'operator_decision','Invented','specq','open',$2::text::jsonb)`, id, data)
 		}

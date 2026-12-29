@@ -103,6 +103,14 @@ trigger or bot reads Paused. Manual triggers read Manual. Missing or stale sched
   them after the standard consecutive clean observations. The monitor does not change a trigger's settings,
   schedule, or ability to fire.
 
+## Schedule
+
+Owner decision, 2026-12-29 (YouTrack FLT-143; the agreement round and its approved revision are in the tight repository, `handoff-2026-12-26/schedule-2026-12-29/`): one section, Schedule, shows everything that happens at a time or repeatedly, in general and by project, and triggers are the one mechanism behind what Fleet itself schedules.
+
+`schedule_view` is its one read, the same for the page and for agents. A row has `id`, `group` (`next` one-time by date, `repeating`, `change`, `notify`, `outside`), `name`, `does` (what happens when it is due), `when` (the schedule in words), `state` (`ok`, `late`, `failed`, `paused`, `unknown`) with `evidence`, `nextAt`, `lastAt`, `setBy` as a signature, `projectId` and an open Problem's code. A row that a trigger operation can change carries `triggerId`, `revision` and `canChange`; any other row is read only. `projectId` in the request keeps one project's rows. `passes` counts the coordinator's own passes (`every` in `background.go`), which are loops of the program and are not listed.
+
+Built so far: the rows of triggers, from the read and the monitor states of `trigger_overview` (`overdue` reads `late`, `runaway` reads `failed`), so the caller's project access decides what is listed. Not built: rows for dates on other records, Fleet's own daily jobs, host timers and scheduled workflows; a trigger that fires once at a time; the action that creates a task; the page.
+
 ## Nightly check
 
 A trigger made from the `nightly-check` preset proves each night that a task goes through Fleet: the bot creates it, and Fleet starts, writes, reviews, merges and accepts it on its normal placement. The project needs `integration.autoMerge` and `integration.autoAccept` true, and a repository that deletes merged branches.
@@ -136,6 +144,7 @@ Agents first ([R7](../../fleet.md#principles)); the UI moves later (the session 
 | Operation | Request | Reply |
 | --- | --- | --- |
 | `trigger_overview` | Empty | Visible triggers with state, schedule, recent evidence, and open Problem code and owner when available |
+| `schedule_view` | `projectId?` | Every entry of the [schedule](#schedule), one row shape, and the count of the coordinator's own passes |
 | `trigger_list` | `sessionId` or `botId` | triggers with state, `canManage`, presets |
 | `trigger_save` | `id`, `baseRevision` (0 creates), target, `presetId?`, fields | the saved trigger |
 | `trigger_delete` | `id`, `baseRevision` | `{deleted}` |
