@@ -9,7 +9,7 @@ import (
 )
 
 // Requirement: docs/designs/fleet-route-health.md: a route that fails before the agent starts is tested, closes when a
-// test or a second run fails, and opens again only on a passing test or a started run. Risk: a broken route takes and
+// test or a second run fails, and opens again only on a passing test or a run that succeeded. Risk: a broken route takes and
 // fails every run, a flapping route opens and closes without end, or a route stays closed and its queue stops.
 func TestRouteState(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -27,12 +27,29 @@ func TestRouteState(t *testing.T) {
 			"preparation failed: git worktree add: no space left on device":                 "host-files",
 			"preparation failed: project-forge-unready":                                     "host-not-ready",
 			browserGrantRefusal: "host-not-ready", // requeued, no route failure
-			"preparation failed: native account/session binding mismatch":      "",
-			"preparation failed: " + contract.ForgePermissionDenied + ": push": "",
-			"harness exited with status 1":                                     "",
+			"preparation failed: native account/session binding mismatch":                                       "",
+			"preparation failed: " + contract.ForgePermissionDenied + ": push":                                  "",
+			"preparation failed: forge-actor-auth-unready: no working gitlab login for gitlab.example.com on a": "host-forge-login",
+			"harness exited with status 1":                                                                      "",
 		} {
 			if got := hostFaultKind(problem); got != want {
 				t.Errorf("%s: host fault %q, want %q", problem, got, want)
+			}
+		}
+		empty, login := nothingDelivered, "preparation failed: forge-actor-auth-unready"
+		for name, c := range map[string]struct {
+			run            db.Execution
+			proof, failure bool
+		}{
+			"started":                      {run: db.Execution{State: db.ExecutionStateRunning, StartedAt: &now}},
+			"started, then lost":           {run: db.Execution{State: db.ExecutionStateFailed, Observation: db.ObservationUnconfirmed, StartedAt: &now}},
+			"ended with nothing delivered": {run: db.Execution{State: db.ExecutionStateFailed, StartedAt: &now, Problem: &empty}},
+			"succeeded":                    {run: db.Execution{State: db.ExecutionStateSucceeded, StartedAt: &now}, proof: true},
+			"no forge login for the start": {run: db.Execution{State: db.ExecutionStateFailed, Problem: &login}, failure: true},
+		} {
+			c.run.Observation = db.Observation(firstString(string(c.run.Observation), string(db.ObservationConfirmed)))
+			if ev := routeRunEvent(c.run); ev.Proof != c.proof || ev.Failure != c.failure {
+				t.Errorf("a run %s: proof %t, failure %t", name, ev.Proof, ev.Failure)
 			}
 		}
 	})
@@ -53,7 +70,7 @@ func TestRouteState(t *testing.T) {
 			{"first failure", db.RouteHealth{}, fail, RouteSuspect},
 			{"the same cause again", suspect, fail, RouteDown},
 			{"soon after a passing test", db.RouteHealth{State: RouteHealthy, PassedAt: &ago}, fail, RouteDown},
-			{"suspect, a run started", suspect, routeEvent{Proof: true, Began: now}, RouteHealthy},
+			{"suspect, a run succeeded", suspect, routeEvent{Proof: true, Began: now}, RouteHealthy},
 			{"suspect, a run from before the fall", suspect, routeEvent{Proof: true, Began: now.Add(-time.Hour)}, RouteSuspect},
 			{"suspect, the test passes", suspect, pass, RouteHealthy},
 			{"suspect, the test fails", suspect, failed, RouteDown},
