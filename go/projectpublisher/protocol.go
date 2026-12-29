@@ -98,7 +98,7 @@ func NewPackObjects(head, base []byte) []byte {
 
 // served: the repositories that Fleet's App publishes, each with the one project whose runs may publish it. Every other
 // repository keeps the login of its host. This is the only place that says so.
-var served = map[string]string{Repo: "fleet", Owner + "/fleet-canary": "fleet-canary"}
+var served = map[string]string{Repo: "fleet", Owner + "/fleet-canary": "fleet-canary", Owner + "/fin": "fin"}
 
 func servedFor(ref contract.RepoRef) string {
 	if ref.Provider != "github" || ref.Host != Host {
