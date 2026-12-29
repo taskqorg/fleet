@@ -147,6 +147,7 @@ type gateway struct {
 	values sync.Map
 	// App signing keys and installation tokens are process-local, keyed by fingerprint.
 	githubApps sync.Map
+	keyEnds    sync.Map // the last answer about each key's end day (usageReport)
 	// Keys the provider refused here, persisted in <state>/disabled-keys.
 	disabledLock sync.Mutex
 	disabled     map[string]disabledKey
@@ -234,6 +235,7 @@ func newGateway(c *config) (*gateway, error) {
 type usageReportReply struct {
 	At   int64            `json:"at"`
 	Keys []usageReportRow `json:"keys"`
+	Ends []usageReportRow `json:"ends"`
 }
 
 type usageReportRow struct {
@@ -242,24 +244,35 @@ type usageReportRow struct {
 	Usage      *float64 `json:"usage"`
 	Cycle      *float64 `json:"cycle,omitempty"`
 	Unknown    string   `json:"unknown,omitempty"`
+	ExpiresAt  *string  `json:"expiresAt,omitempty"`
+	readAt     time.Time
 }
 
-// usageReport probes provider usage for active and disabled keys with a value (reconcile, §2).
+// usageReport probes provider usage for active and disabled keys with a value (reconcile, §2). Once a day it also asks
+// GitLab on which day each active key ends, and keeps that day alone. Without an answer the next report asks again.
 func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 	s := g.snapshot.Load()
-	rows := []usageReportRow{}
+	rows, ends := []usageReportRow{}, []usageReportRow{}
 	for name, c := range s.Connections {
 		p := s.Providers[c.Provider]
-		if p.Usage == nil || p.Usage.Path == "" || p.Usage.Field == "" {
+		path, end := "/api/v4/personal_access_tokens/self", c.Provider == "gitlab"
+		if !end && (p.Usage == nil || p.Usage.Path == "" || p.Usage.Field == "") {
 			continue
+		}
+		if !end {
+			path = p.Usage.Path
 		}
 		for _, k := range c.Keys {
 			value, ok := g.value(k.Id)
-			if k.State == "draining" || k.State == "retired" || !ok {
+			if k.State == "draining" || k.State == "retired" || end && k.State != "active" || !ok {
+				continue
+			}
+			if held, ok := g.keyEnds.Load(k.Id); ok && end && time.Since(held.(usageReportRow).readAt) < 24*time.Hour {
+				ends = append(ends, held.(usageReportRow))
 				continue
 			}
 			row := usageReportRow{Connection: name, Key: k.Id}
-			response, data, err := g.send(ctx, "GET", providerURL(p, value, p.Usage.Path), deref(p.KeyHeader), keyInHeader(p, value), body{}, nil)
+			response, data, err := g.send(ctx, "GET", providerURL(p, value, path), deref(p.KeyHeader), keyInHeader(p, value), body{}, nil)
 			switch {
 			case errors.Is(err, context.DeadlineExceeded) && response == nil:
 				row.Unknown = "usage request timed out"
@@ -269,6 +282,14 @@ func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 				row.Unknown = fmt.Sprintf("usage HTTP %d", response.StatusCode)
 			case err != nil:
 				row.Unknown = "usage body cut off, too large or too slow"
+			case end:
+				var token map[string]json.RawMessage
+				if json.Unmarshal(data, &token) != nil || json.Unmarshal(token["expires_at"], &row.ExpiresAt) != nil {
+					row.Unknown = "usage reply has no expires_at"
+				} else {
+					row.readAt = time.Now()
+					g.keyEnds.Store(k.Id, row)
+				}
 			default:
 				if number, ok := floatAt(data, p.Usage.Field); ok {
 					row.Usage = &number
@@ -281,10 +302,14 @@ func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 					row.Unknown = "usage reply has no " + p.Usage.Field
 				}
 			}
-			rows = append(rows, row)
+			if end {
+				ends = append(ends, row)
+			} else {
+				rows = append(rows, row)
+			}
 		}
 	}
-	return usageReportReply{At: nowMs(), Keys: rows}
+	return usageReportReply{At: nowMs(), Keys: rows, Ends: ends}
 }
 
 type healthReply struct {

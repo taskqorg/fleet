@@ -9826,6 +9826,30 @@ func TestSQLRules(t *testing.T) {
 			}
 			readings("a stranger at a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", shown[h/24], h)
 		}
+		// The end day of a key: one Problem from 30 days before it, until the key is out of use.
+		lifecycleSQL(t, e, `UPDATE api_connection SET payload='{"access":{"projects":["invented-one","invented-two"]}}' WHERE id='connection:used'`)
+		numbers := strings.TrimSuffix(usage, "}")
+		inDays := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly) }
+		for _, c := range []struct{ what, end, state, failure, saved, problem string }{
+			{"a refused first read", `"unknown":"usage HTTP 403"`, "active", "usage unavailable: used: usage HTTP 403", "", ""},
+			{"a far end", `"expiresAt":"` + inDays(60) + `"`, "active", "<nil>", inDays(60), ""},
+			{"a near end", `"expiresAt":"` + inDays(20) + `"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20) + ", the day that tavily names. Projects that lose the connection then: invented-one, invented-two. The owner renews it"},
+			{"a silent provider", `"unknown":"usage HTTP 503"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20)},
+			{"a refused read", `"unknown":"usage HTTP 403"`, "active", "usage unavailable: used: usage HTTP 403", inDays(20), "used ends on " + inDays(20)},
+			{"a key out of use", `"expiresAt":"` + inDays(20) + `"`, "draining", "<nil>", inDays(20), ""},
+			{"a key without an end", `"usage":null`, "active", "<nil>", "never", ""},
+		} {
+			lifecycleSQL(t, e, "UPDATE connection_key SET state=$1 WHERE id='key:usedkey'", c.state)
+			usage = numbers + `,"ends":[{"connection":"used","key":"usedkey",` + c.end + `}]}`
+			if err := connReconcile(e.ctx, e.app); fmt.Sprint(err) != c.failure {
+				t.Errorf("%s: %v, want %s", c.what, err, c.failure)
+			}
+			var saved, problem string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(payload->>'expiresAt',''), (SELECT coalesce(string_agg(text,' '),'') FROM problem WHERE cause LIKE 'problem:connection:%:key-end:%' AND closed_at IS NULL)
+				FROM connection_key WHERE id='key:usedkey'`).Scan(&saved, &problem); err != nil || saved != c.saved || !strings.Contains(problem, c.problem) || c.problem == "" && problem != "" {
+				t.Errorf("%s: saved %q, Problem %q (%v)", c.what, saved, problem, err)
+			}
+		}
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")
 		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id IN ('connection:used','connection:left')")
