@@ -58,7 +58,7 @@ const (
 const (
 	GitReadRefused  = "git-read-refused"  // Fleet or GitHub refused it: every host gets the same answer
 	CheckoutSetting = "checkout-setting-" // then "<section>-<key>" of a Git setting that Fleet does not accept in a checkout
-	CheckoutLayout  = "checkout-layout"   // the checkout borrows the objects of another clone or keeps its refs as a reftable
+	CheckoutLayout  = "checkout-layout"   // the checkout borrows the objects of another clone, keeps its refs as a reftable, or has a link for its objects or refs
 )
 
 // CheckoutSettingStep says how to repair a CheckoutSetting or CheckoutLayout reason; "" for any other. It names no address: the full name
@@ -66,7 +66,7 @@ const (
 func CheckoutSettingStep(reason string) string {
 	code, _, _ := strings.Cut(reason, ":")
 	if code == CheckoutLayout {
-		return "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates) or keeps its refs as a reftable"
+		return "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates), keeps its refs as a reftable, or has a link in place of a folder of its objects or refs"
 	}
 	name, ok := strings.CutPrefix(code, CheckoutSetting)
 	section, key, named := strings.Cut(name, "-")

@@ -116,12 +116,19 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	if err, next := fetch(), runGit(t, origin, "rev-parse", "HEAD"); err != nil || tip() != next || runGit(t, top, "rev-parse", next+"^") != ahead {
 		t.Errorf("a damaged object of the checkout stopped a fetch at %s, want %s: %v", tip(), next, err)
 	}
-	noErr(t, os.WriteFile(filepath.Join(top, ".git", "objects", "info", "alternates"), nil, 0o644))
+	alternates, pack := filepath.Join(top, ".git", "objects", "info", "alternates"), filepath.Join(top, ".git", "objects", "pack")
+	noErr(t, os.WriteFile(alternates, nil, 0o644))
 	if err := fetch(); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutLayout+": ") {
 		t.Errorf("a checkout that borrows objects: %v", err)
 	}
-	left, _ := filepath.Glob(filepath.Join(data, "run-tmp", "*"))
-	if len(left) > 0 || !exists(filepath.Join(data, "run-tmp")) {
+	noErr(t, os.Remove(alternates))
+	noErr(t, os.Rename(pack, pack+"-moved"))
+	noErr(t, os.Symlink(pack+"-moved", pack))
+	if err := fetch(); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutLayout+": ") {
+		t.Errorf("a checkout with a link for its packs: %v", err)
+	}
+	left, _ := filepath.Glob(filepath.Join(data, "shell-guard", "captures", "*"))
+	if len(left) > 0 || !exists(filepath.Join(data, "shell-guard", "captures")) {
 		t.Errorf("temporary repositories left: %v", left)
 	}
 }

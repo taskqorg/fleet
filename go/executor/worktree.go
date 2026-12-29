@@ -326,11 +326,11 @@ const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 // refusedRead: Fleet or GitHub refused the read, which every host meets.
 var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
 
-var checkoutSetting = regexp.MustCompile(contract.CheckoutLayout + "|" + contract.CheckoutSetting + `[a-z]+-[a-z0-9]+`)
+var checkoutSetting = regexp.MustCompile("(" + contract.CheckoutLayout + "|" + contract.CheckoutSetting + `[a-z]+-[a-z0-9]+):`)
 
 // readCause puts the code of a failed read that no key of this host repairs in front of text; "" for any other failure.
 func readCause(text string) string {
-	code := checkoutSetting.FindString(text)
+	code := strings.TrimSuffix(checkoutSetting.FindString(text), ":")
 	if refusedRead.MatchString(text) {
 		code = contract.GitReadRefused
 	}
@@ -436,17 +436,11 @@ func gitFetchBaseWith(run func(*exec.Cmd) error, top string, project contract.Pr
 }
 
 func verifyCheckoutOrigin(top string, want contract.RepoRef) error {
-	return verifyCheckoutOriginWith(obs.RunCmd, top, want)
-}
-
-func verifyCheckoutOriginWith(run func(*exec.Cmd) error, top string, want contract.RepoRef) error {
-	c := hardenedGit("-C", top, "remote", "get-url", "origin")
-	var out bytes.Buffer
-	c.Stdout = &out
-	if err := run(c.Cmd); err != nil {
+	origin, err := teardownGit(top, "remote", "get-url", "origin")
+	if err != nil {
 		return errors.New("could not read checkout origin remote")
 	}
-	return originNames(strings.TrimSpace(out.String()), want)
+	return originNames(origin, want)
 }
 
 func originNames(origin string, want contract.RepoRef) error {
@@ -457,28 +451,9 @@ func originNames(origin string, want contract.RepoRef) error {
 	return nil
 }
 
-// fetchOriginBranch verifies the checkout's origin matches the primary repo (when configured)
-// and fetches one exact remote branch head into refs/remotes/origin/<branch>, failing if absent.
+// fetchOriginBranch fetches one exact branch of origin, the primary repo's, into refs/remotes/origin/<branch>.
 func fetchOriginBranch(top string, project contract.ProjectContext, branch string) error {
-	primary := gitRepo(project, nil)
-	if primary != nil && str0(primary.Remote) != "" {
-		if want, ok := contract.ParseRepoRemote(*primary.Remote, str0(primary.Forge), str0(primary.Host)); ok {
-			if err := verifyCheckoutOrigin(top, want); err != nil {
-				return err
-			}
-		}
-	}
-	access, err := gitEnv(project, primary, connectionsDir())
-	if err != nil {
-		return remoteFailure("git access for origin/" + branch + ": " + err.Error())
-	}
-	if err = fetchApart(obs.RunCmd, top, primary, access, branch); err != nil {
-		fetchRetryPause()
-		if access, err = gitEnv(project, primary, connectionsDir()); err == nil { // a refused token is replaced
-			err = fetchApart(obs.RunCmd, top, primary, access, branch)
-		}
-	}
-	if err != nil {
+	if err := gitFetchBase(top, project, nil, false, branch); err != nil {
 		return remoteFailure("git fetch failed for origin/" + branch + ": " + err.Error())
 	}
 	return nil
@@ -568,7 +543,7 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 			specs[i] = "+" + sources[i] + ":" + refs[i]
 		}
 	}
-	c := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "--git-dir=" + apart, "fetch", "--quiet", "--no-tags",
+	c := cleanCmd("git", append([]string{"--git-dir=" + apart, "fetch", "--quiet", "--no-tags",
 		"--no-write-fetch-head", "--no-auto-maintenance", "--", origin}, specs...)...)
 	c.Dir = top // a relative origin is read from here
 	gitApply(c.Cmd, access)
@@ -582,7 +557,7 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 		return err
 	}
 	for i, source := range sources {
-		sha, ok := fetchIsolated(run, top, origin, access, source)
+		sha, ok := fetchIsolated(run, top, folder, origin, access, source)
 		if !ok || refs[i] != "" && hardenedGit("--git-dir="+apart, "update-ref", refs[i], sha).Run() != nil {
 			return fmt.Errorf("%w; the isolated re-fetch did not repair it", err)
 		}
@@ -590,14 +565,12 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 	return nil
 }
 
-// fetchTempDir is a new folder beside the temporary folders of the runs: the executor's start clears what a crash left.
+// fetchTempDir is a new folder in the install paths: the shells of runs do not write there, and the executor's start
+// clears what a crash left (cleanupAtStart).
 func fetchTempDir() (string, error) {
-	dir := os.Getenv("FLEET_DATA_DIR")
-	if dir != "" {
-		dir = filepath.Join(dir, "run-tmp")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", err
-		}
+	dir := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", "captures")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
 	}
 	return os.MkdirTemp(dir, "fetch-")
 }
@@ -605,8 +578,8 @@ func fetchTempDir() (string, error) {
 // gitFolderApart makes a temporary bare Git folder with links to the objects and the refs of the Git folder of a
 // checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
 func gitFolderApart(folder string) (string, error) {
-	for _, unsupported := range []string{"objects/info/alternates", "reftable"} {
-		if _, err := os.Lstat(filepath.Join(folder, unsupported)); err == nil {
+	for i, name := range []string{"objects/info/alternates", "reftable", "objects", "objects/pack", "refs", "refs/remotes", "refs/remotes/origin"} {
+		if st, err := os.Lstat(filepath.Join(folder, name)); err == nil && (i < 2 || st.Mode()&os.ModeSymlink != 0) {
 			return "", errors.New(contract.CheckoutLayout + ": " + contract.CheckoutSettingStep(contract.CheckoutLayout))
 		}
 	}
@@ -626,12 +599,8 @@ func gitFolderApart(folder string) (string, error) {
 }
 
 // fetchIsolated fetches want into a repository that shares nothing with the checkout top, so its damaged refs and objects
-// cannot stop it. The new objects are added to top's pack folder; it answers the commit.
-func fetchIsolated(run func(*exec.Cmd) error, top, origin string, access []string, want string) (string, bool) {
-	gd, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", false
-	}
+// cannot stop it. The new objects are added to the pack folder of top's Git folder; it answers the commit.
+func fetchIsolated(run func(*exec.Cmd) error, top, folder, origin string, access []string, want string) (string, bool) {
 	tmp, err := fetchTempDir()
 	if err != nil {
 		return "", false
@@ -641,7 +610,7 @@ func fetchIsolated(run func(*exec.Cmd) error, top, origin string, access []strin
 		return "", false
 	}
 	// No objects are borrowed: Git would read the damaged ones. A full pack is larger but correct.
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=user", "--git-dir="+tmp, "fetch", "--quiet", "--no-tags", "--", origin, "+"+want+":refs/heads/fetched")
+	c := cleanCmd("git", "-c", "protocol.file.allow=user", "--git-dir="+tmp, "fetch", "--quiet", "--no-tags", "--", origin, "+"+want+":refs/heads/fetched")
 	c.Dir = top // a relative origin is read from here
 	gitApply(c.Cmd, access)
 	if run(c.Cmd) != nil {
@@ -655,7 +624,7 @@ func fetchIsolated(run func(*exec.Cmd) error, top, origin string, access []strin
 	for _, p := range packs {
 		for _, ext := range []string{".pack", ".idx"} { // pack first: an index without its pack is never visible
 			src := strings.TrimSuffix(p, ".pack") + ext
-			dst := filepath.Join(gd, "objects", "pack", filepath.Base(src))
+			dst := filepath.Join(folder, "objects", "pack", filepath.Base(src))
 			if !exists(dst) && !copyAtomic(src, dst) {
 				return "", false
 			}
