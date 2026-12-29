@@ -508,7 +508,7 @@ func (k *workKit) queue(name string) *kitQueue { return kitQueueNamed(name) }
 
 // read runs fn in one read-only transaction.
 func (k *workKit) read(ctx context.Context, fn func(q *Request) error) error {
-	return k.a.store.readOnce(ctx, backgroundRequest(ctx, k.a, nil), fn)
+	return k.a.store.readOnce(context.WithValue(ctx, backgroundTxKey{}, true), backgroundRequest(ctx, k.a, nil), fn)
 }
 
 // tx runs fn in one write transaction attempt.
