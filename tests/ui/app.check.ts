@@ -125,13 +125,21 @@ try {
       assert.ok(row.facts >= 2 && row.em >= 8 && !row.covered, `In work at ${width} px with 200 % text: ${JSON.stringify(row)}`);
     }
 
-    // A run with every fact and its caller on Runners: the title and both codes stay readable, the facts beside the strip.
+    // Runners: with every fact and a caller the title and both codes stay readable, the facts beside the strip. A run with few
+    // facts has its strip at the same place. A readiness check that reported a gap, stored as failed, shows no red mark.
     const ran = { id: 'fixture-full-run', kind: 'agent_run', state: 'succeeded', hostId: 'pds18', harness: 'claude', model: 'fixture', projectId: 'fleet', taskId: null, taskTitle: null, sessionId: null,
       problem: null, startedAt: Date.now() - 7_200_000, endedAt: Date.now() - 3_600_000, lastSeenAt: null, wallMs: 3_600_000, cpuMs: 1_830_000, peakMemoryBytes: 1_288_490_188, tokens: 24_600_000, calls: 214, failedCalls: 12,
       parentExecutionId: 'fixture-caller', attempt: 12, cost: [{ value: 12.34, currency: 'USD', basis: 'estimated' }, { value: 3.21, currency: 'EUR', basis: 'estimated' }] };
+    const gap = { ...ran, id: 'fixture-gap', kind: 'host_job', state: 'failed', problem: 'preparation failed: readiness-check-failed: podman podman-missing', harness: null, model: null,
+      cpuMs: null, peakMemoryBytes: null, tokens: null, calls: null, failedCalls: null, parentExecutionId: null, attempt: null, cost: [] };
     await page.route('**/api/ops/executions_runners', async route => {
       const response = await route.fetch(), json = await response.json();
-      await route.fulfill({ response, json: { ...json, runs: [ran] } });
+      await route.fulfill({ response, json: { ...json, runs: [ran, gap] } });
+    });
+    await page.route('**/api/ops/entity_refs', async route => {
+      const response = await route.fetch(), json = await response.json(), refs: { id?: string }[] = route.request().postDataJSON().refs;
+      const items = refs.flatMap(({ id }, ref) => id === gap.id ? [{ ref, kind: 'execution', id, code: null, state: gap.state, title: 'Run' }] : []);
+      await route.fulfill({ response, json: { ...json, items: [...json.items, ...items] } });
     });
     for (const width of [1728, 1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -145,6 +153,10 @@ try {
           covered: [...row.querySelectorAll('.row-facts > *')].map(box).filter(a => a.left < box(row).left || a.right > box(row).right || a.left < strip.right - 1 && strip.left < a.right - 1 && a.top < strip.bottom - 1 && strip.top < a.bottom - 1).length };
       });
       assert.ok(!seen.cut && !seen.codes && !seen.covered, `Runners at ${width} px: ${JSON.stringify(seen)}`);
+      const mark = page.locator('.runner-rows > .vl-row').nth(1).locator('[data-ui=entity-code][data-state]');
+      await mark.waitFor();
+      const places = await page.locator('.runner-rows .tstrip').evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(b => `${Math.round(b.left)}-${Math.round(b.right)}`));
+      assert.deepEqual({ places, gap: await mark.getAttribute('data-state') }, { places: places.map(() => places[0]), gap: 'succeeded' }, `Runners at ${width} px`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
