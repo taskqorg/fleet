@@ -7145,8 +7145,11 @@ func TestSQLRules(t *testing.T) {
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed", session: outsideSessionPrefix + "listed/1"}
 		call := func(tool string, args doc) (string, error) {
 			args["projectId"] = project
+			site, hub := browserOrigin, e.app.agentHubOrigin // the record opens on the site: the Hub's address has no pages
+			browserOrigin, e.app.agentHubOrigin = "https://site.invented.test", "https://hub.invented.test"
 			out, err := e.app.dispatchHubYoutrackTool(e.ctx, auth, tool, jsonBytes(args))
-			if line := "— [Session for unnamed](" + e.app.hubOrigin() + "/executions/" + out.recordID + `)"`; err == nil && (out.recordID != "") != strings.Contains(strings.Join(sent, "\n"), line) {
+			browserOrigin, e.app.agentHubOrigin = site, hub
+			if line := "— [Session for unnamed](https://site.invented.test/executions/" + out.recordID + `)"`; err == nil && (out.recordID != "") != strings.Contains(strings.Join(sent, "\n"), line) {
 				t.Errorf("%s reached YouTrack without its signature and record %q: %v", tool, out.recordID, sent)
 			}
 			return string(jsonBytes(out.result)), err

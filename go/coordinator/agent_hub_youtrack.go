@@ -395,7 +395,7 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 			return out, err
 		}
 		out.recordID = newHubRecordID()
-		signed = "\n\n— [" + by.Text + "](" + a.hubOrigin() + "/executions/" + out.recordID + ")"
+		signed = "\n\n— [" + by.Text + "](" + siteOrigin() + "/executions/" + out.recordID + ")"
 	}
 	line, err := runHubYoutrackTool(ctx, call, tool, grant, args, signed, &out.detail)
 	out.observeGateway(line)
