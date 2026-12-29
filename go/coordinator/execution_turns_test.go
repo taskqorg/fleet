@@ -2143,9 +2143,21 @@ func TestSQLRules(t *testing.T) {
 		if item < 0 || len(bots.Bots[item].ActiveRuns) != 3 || deref(bots.Bots[item].ConversationId) != legacyID {
 			t.Fatalf("bot list omitted the active conversations or legacy destination: %+v", bots.Bots)
 		}
+		// Stop in one conversation ends the run that conversation shows. The bot's older and newer runs go on.
+		e.opInto(t, "session_view", doc{"sessionId": secondID}, headers, &view)
+		var one contract.ExecutionStopReply
+		e.opInto(t, "execution_stop", doc{"executionId": deref(view.Composer.ActiveExecutionId)}, headers, &one)
+		e.opInto(t, "bot_get", doc{"botId": bot}, headers, &detail)
+		var left []string
+		for _, run := range detail.Bot.ActiveRuns {
+			left = append(left, run.SessionId)
+		}
+		if one.Stop.State != "cancelled" || deref(one.SessionId) != secondID || !slices.Equal(left, []string{legacyID, firstID.(string)}) {
+			t.Fatalf("stop of one conversation: %+v, runs left in %v", one, left)
+		}
 		var stopped contract.BotStopAllReply
 		e.opInto(t, "bot_stop_all", doc{"botId": bot}, headers, &stopped)
-		if len(stopped.Outcomes) != 3 {
+		if len(stopped.Outcomes) != 2 {
 			t.Fatalf("bulk stop reported %+v", stopped)
 		}
 		for _, outcome := range stopped.Outcomes {
