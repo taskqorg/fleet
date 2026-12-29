@@ -3,7 +3,7 @@
 // Live's failed figure counts a failed agent run and not a readiness check that reported a gap, and only a task with an
 // open question that waits for a person says "Waiting for you", also without an addressee or after its delivery.
 // A bot's failed run shows on its page however old it is.
-// A stuck Problem that the coordinator holds says on Live when the hold ends.
+// A stuck Problem that the coordinator holds says on Live when the hold ends, and its open card follows the change.
 // Just now names a failed call's or run's stored reason in words. In work stays readable with text at 200 %. A saved Live
 // choice survives a reload, and other people see neither it nor another project's work.
 // CI runs it on every change. Run: node tests/ui/app.check.ts
@@ -264,6 +264,10 @@ try {
     const stuck = page.locator('.live-signals .incident', { hasText: 'Stuck fixture' });
     await stuck.locator('summary').first().click();
     await stuck.getByText('Ends on return to Fixture bot', { exact: true }).waitFor();
+    // The same open card follows its Problem: the hold ends, and the card says so without a reload.
+    seed.sql(`UPDATE problem SET held_by=NULL,held_at=NULL WHERE id='fixture-stuck'`);
+    await stuck.getByText('No action confirmed', { exact: true }).waitFor();
+    assert.equal(await stuck.getByText('Ends on return to').count(), 0, 'an ended hold leaves the open stuck card');
     console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text, saved choices and the Live pin passed');
   } finally {
     await browser.close();

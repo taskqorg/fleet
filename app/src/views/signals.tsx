@@ -189,6 +189,75 @@ function SignalChildRow(p: DisclosureMemory & {
   </Disclosure>;
 }
 
+// StuckCard reads its row: an open Live page then shows each change of the Problem (Next, Last action, the end of a hold).
+function StuckCard(p: DisclosureMemory & { row: Signal; confirmed: boolean }) {
+  const problem = () => p.row.problem;
+  const key = () => 'signal:' + problem().code;
+  const owner = () => problem().ownerName ?? (problem().ownerBotId ? 'Owner' : 'System');
+  const next = () => problemNextStepLabel(problem(), p.confirmed);
+  const tracked = () => problem().trackedTaskCode
+    || problem().work?.match(/^\s*(T-[A-Z0-9]+-\d+)\b/)?.[1]
+    || p.row.task?.code;
+  const nextStep = () => {
+    const workLine = firstNoteLine(problem().work)
+      .replace(/^T-[A-Z0-9]+-\d+\s*(?:[·:-]\s*)?/, '')
+      .replace(/https?:\/\/\S+/g, '')
+      .trim();
+    const seen = problem().observation;
+    const change = problem().workChange;
+    const observed = seen && [`Events ${formatShortDate(seen.observedOn)}`, change && `${change.kind} ${change.kind === 'MR' ? '!' : '#'}${change.number}`].filter(Boolean).join(' · ');
+    return workLine || observed || (tracked() ? 'Open tracked task' : '');
+  };
+  return <>
+    <Disclosure cls="unit incident" open={p.expanded.has(key())} onToggle={open => p.onToggle(key(), open)}
+      summary={<><LiveChevron />
+        <span><b class="hot">{problem().phase === 'stuck' ? 'Stuck' : phaseLabel[problem().phase]}</b>{'\u3000'}{problemTitle(problem())}</span>
+        <span class="end"><span class="next">Next · {next()}</span></span>
+      </>}>
+      <div class="contents">
+        <div class="lead">
+          <span class="route">{owner()}<span class="ic" aria-hidden="true"><Icon name="arrow-right" /></span>{next()}</span>
+          <Show when={p.row.task} keyed>{task =>
+            <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key() + ':task'}>{task.code}</SignalLink>
+          }</Show>
+          <Show when={tracked() !== p.row.task?.code && tracked()} keyed>{code =>
+            <SignalLink href={'/tasks/' + encodeURIComponent(code)} returnKey={key() + ':tracked-task'}>{code}</SignalLink>
+          }</Show>
+          <time datetime={problem().openedAt}>{formatDayTime(problem().openedAt)}</time>
+        </div>
+      </div>
+      <div class="av-line info"><span>Last action</span><span>{problemConfirmedActionLabel(problem(), p.confirmed)}</span></div>
+      <WaitLine row={problem()} />
+      <div class="low">
+        <Disclosure cls="unit" summary={<><LiveChevron /><span>Report excerpt</span><span class="end" /></>}>
+          <p class="excerpt">{problem().text}</p>
+        </Disclosure>
+        <Show when={problem().note}>
+          <Disclosure cls="unit" summary={<><LiveChevron /><span>Latest note</span><span class="end" /></>}>
+            <p class="excerpt">{problem().note}</p>
+          </Disclosure>
+        </Show>
+        <span class="return">
+          <ReturnEnd row={problem()} owner={owner()} />
+          <SignalLink href={problemPath(problem().code)} returnKey={key() + ':problem'}>Open {problem().code}</SignalLink>
+        </span>
+      </div>
+    </Disclosure>
+    <Show when={nextStep() || tracked()}>
+      <div class="av-line info content-next-step">
+        <span>{nextStep()}</span>
+        <Show when={tracked()} keyed>{code =>
+          <SignalLink href={'/tasks/' + encodeURIComponent(code)} returnKey={key() + ':tracked'}>{code}</SignalLink>
+        }</Show>
+      </div>
+    </Show>
+    <div class="av-line info context">
+      <span>{[problem().code, repeatLabel(problem())].filter(Boolean).join(' · ')}</span>
+      <span>{formatShortDate(problem().openedAt)}</span>
+    </div>
+  </>;
+}
+
 export function Signals(p: DisclosureMemory & {
   rows: readonly ProblemRow[];
   outsideRows?: readonly ProblemRow[];
@@ -277,72 +346,6 @@ export function Signals(p: DisclosureMemory & {
     return parts.join(' · ');
   };
 
-  const renderIncident = (row: Signal) => {
-    const problem = row.problem;
-    const key = 'signal:' + problem.code;
-    const owner = problem.ownerName ?? (problem.ownerBotId ? 'Owner' : 'System');
-    const tracked = problem.trackedTaskCode
-      || problem.work?.match(/^\s*(T-[A-Z0-9]+-\d+)\b/)?.[1]
-      || row.task?.code;
-    const workLine = firstNoteLine(problem.work)
-      .replace(/^T-[A-Z0-9]+-\d+\s*(?:[·:-]\s*)?/, '')
-      .replace(/https?:\/\/\S+/g, '')
-      .trim();
-    const seen = problem.observation;
-    const change = problem.workChange;
-    const observed = seen && [`Events ${formatShortDate(seen.observedOn)}`, change && `${change.kind} ${change.kind === 'MR' ? '!' : '#'}${change.number}`].filter(Boolean).join(' · ');
-    const nextStep = workLine || observed || (tracked ? 'Open tracked task' : '');
-    const rep = repeatLabel(problem);
-    return <>
-      <Disclosure cls="unit incident" open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
-        summary={<><LiveChevron />
-          <span><b class="hot">{problem.phase === 'stuck' ? 'Stuck' : phaseLabel[problem.phase]}</b>{'\u3000'}{problemTitle(problem)}</span>
-          <span class="end"><span class="next">Next · {problemNextStepLabel(problem, confirmed())}</span></span>
-        </>}>
-        <div class="contents">
-          <div class="lead">
-            <span class="route">{owner}<span class="ic" aria-hidden="true"><Icon name="arrow-right" /></span>{problemNextStepLabel(problem, confirmed())}</span>
-            <Show when={row.task} keyed>{task =>
-              <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key + ':task'}>{task.code}</SignalLink>
-            }</Show>
-            <Show when={tracked && tracked !== row.task?.code && tracked} keyed>{code =>
-              <SignalLink href={'/tasks/' + encodeURIComponent(code)} returnKey={key + ':tracked-task'}>{code}</SignalLink>
-            }</Show>
-            <time datetime={problem.openedAt}>{formatDayTime(problem.openedAt)}</time>
-          </div>
-        </div>
-        <div class="av-line info"><span>Last action</span><span>{problemConfirmedActionLabel(problem, confirmed())}</span></div>
-        <WaitLine row={problem} />
-        <div class="low">
-          <Disclosure cls="unit" summary={<><LiveChevron /><span>Report excerpt</span><span class="end" /></>}>
-            <p class="excerpt">{problem.text}</p>
-          </Disclosure>
-          <Show when={problem.note}>
-            <Disclosure cls="unit" summary={<><LiveChevron /><span>Latest note</span><span class="end" /></>}>
-              <p class="excerpt">{problem.note}</p>
-            </Disclosure>
-          </Show>
-          <span class="return">
-            <ReturnEnd row={problem} owner={owner} />
-            <SignalLink href={problemPath(problem.code)} returnKey={key + ':problem'}>Open {problem.code}</SignalLink>
-          </span>
-        </div>
-      </Disclosure>
-      <Show when={nextStep || tracked}>
-        <div class="av-line info content-next-step">
-          <span>{nextStep}</span>
-          <Show when={tracked} keyed>{code =>
-            <SignalLink href={'/tasks/' + encodeURIComponent(code)} returnKey={key + ':tracked'}>{code}</SignalLink>
-          }</Show>
-        </div>
-      </Show>
-      <div class="av-line info context">
-        <span>{[problem.code, rep].filter(Boolean).join(' · ')}</span>
-        <span>{formatShortDate(problem.openedAt)}</span>
-      </div>
-    </>;
-  };
-
   return <section class="live-signals" aria-label="Problems">
     <div class="live-signals-head">
       <h2><SignalLink href="/system/problems">Problems <Icon name="external-link" /></SignalLink></h2>
@@ -371,11 +374,15 @@ export function Signals(p: DisclosureMemory & {
           <div class="av-line info"><span>Stuck</span><span class="mono">{outsideBuckets()?.failing} outside</span></div>
         </Show>
       }>
-        <For each={groups().active.slice(0, 3)} keyed={r => r.problem.id}>{row => renderIncident(row())}</For>
+        <For each={groups().active.slice(0, 3)} keyed={r => r.problem.id}>{row =>
+          <StuckCard row={row()} expanded={p.expanded} onToggle={p.onToggle} confirmed={confirmed()} />
+        }</For>
         <Show when={groups().active.length > 3}>
           <Disclosure cls="unit bots" open={p.groupOpen('live-problems-failing')} onToggle={open => p.onGroupToggle('live-problems-failing', open)}
             summary={<><LiveChevron /><span>More stuck <span class="mono ref">{groups().active.length - 3}</span></span><span class="end" /></>}>
-            <For each={groups().active.slice(3)} keyed={r => r.problem.id}>{row => renderIncident(row())}</For>
+            <For each={groups().active.slice(3)} keyed={r => r.problem.id}>{row =>
+              <StuckCard row={row()} expanded={p.expanded} onToggle={p.onToggle} confirmed={confirmed()} />
+            }</For>
           </Disclosure>
         </Show>
       </Show>
