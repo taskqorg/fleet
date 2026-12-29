@@ -6248,6 +6248,7 @@ func TestSQLRules(t *testing.T) {
 			{name: "own change open", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "own change open, the text names report-only", outcome: "The report-only pattern is not widened.", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "report-only", outcome: "A report-only answer."},
+			{name: "report-only, a failed check", outcome: "A report-only answer."},
 			{name: "report-only with a live check", outcome: "A report-only answer.", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
 			{name: "result only with a live check", requirements: `"resultOnly":true,"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
 			{name: "closed on the forge after the record", known: "record open, then closed", wait: deliveredResult, summary: said},
@@ -6361,6 +6362,36 @@ func TestSQLRules(t *testing.T) {
 					return f(q)
 				})
 			}
+			// The run of T-FLT-1772 (29 December 2026) said FAIL in its summary alone, and its task closed over the finding.
+			failedCheck := c.name == "report-only, a failed check"
+			if failedCheck {
+				lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL,data=data-'report' WHERE id=$1", run)
+				part := []contract.WorkerRequirement{{Id: "case 1", Missing: ptr("Invented: the second start fails")}}
+				for _, r := range []struct {
+					verdict *string
+					parts   []contract.WorkerRequirement
+					want    string
+				}{
+					{nil, nil, "Send verdict"},
+					{ptr("FAIL"), part, "Send verdict"},
+					{ptr("fail"), nil, "Name each part"},
+					{ptr("partial"), []contract.WorkerRequirement{{Id: "case 1", Evidence: ptr("FAIL")}}, "Name each part"},
+					{ptr("fail"), part, ""},
+				} {
+					if err := write(nil, func(q *Request) error {
+						q.agent = "execution:" + run
+						got, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: run, Outcome: jsonBytes("succeeded"),
+							Summary: jsonBytes("Verdict FAIL, case 1."), Verdict: r.verdict, Requirements: r.parts})
+						if err == nil && ((got.Action == "accepted") != (r.want == "") || !strings.HasPrefix(deref(got.Reason), r.want)) {
+							t.Errorf("%s: verdict %q with %d parts: %s %q", c.name, deref(r.verdict), len(r.parts), got.Action, deref(got.Reason))
+						}
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", run)
+			}
 			ended := ""
 			if err := write(nil, func(q *Request) error {
 				record, err := executionRawMaybe(q, run)
@@ -6407,6 +6438,11 @@ func TestSQLRules(t *testing.T) {
 			if c.wait == "" {
 				if current.State != db.TaskStateCompleted {
 					t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
+				}
+				var carried int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM task WHERE project_id=$1 AND title LIKE 'Remainder of %' AND title LIKE '%: '||$2 AND expected_outcome LIKE '%the second start fails%'",
+					project, c.name).Scan(&carried); err != nil || (carried == 1) != failedCheck {
+					t.Errorf("%s: %d follow-ups carry the failed part, %v", c.name, carried, err)
 				}
 				continue
 			}
