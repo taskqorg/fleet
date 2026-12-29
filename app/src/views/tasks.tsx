@@ -4,8 +4,9 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import type { JSX } from '@solidjs/web';
 import { closeWork, hasWorkOrigin, useLocation, useTalkContext } from '../router.ts';
 import { closeStallTask } from '../stall-recovery.tsx';
+import { stallHead } from '../live-stall.ts';
 import {
-  ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, CopyButton, WorkFacts, peerFence,
+  Disclosure, ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, CopyButton, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, TaskRepositoryFact, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
@@ -704,12 +705,15 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             disabledReason={busy() && busy() !== 'paused-stop' ? 'Task action in progress' : disabled()}
             onStop={stopSupported() ? count => act('cancel', count) : undefined}
             onReturnFocus={() => detail?.focus({ preventScroll: true })} />
-          <Show when={t()?.stall} keyed>{stall =>
+          <Show when={t()?.stall} keyed>{stall => <>
             <p class="state-line">
-              <LiveStallReason reason={stall.reason} tone={stall.kind === 'question' ? 'attention' : 'danger'} />
+              <LiveStallReason reason={stallHead(stall.reason)} tone={stall.kind === 'question' ? 'attention' : 'danger'} />
               <span>Stalled since <time datetime={new Date(stall.since).toISOString()}>{exact(stall.since)}</time></span>
             </p>
-          }</Show>
+            <Show when={stall.reason.length > stallHead(stall.reason).length + 1}>
+              <Disclosure summary="Full reason"><p class="stall-reasons">{stall.reason}</p></Disclosure>
+            </Show>
+          </>}</Show>
           <Show when={prs().length > 0}>
             <Show when={deliveryUnknown()}><p class="muted">Last observed pull requests. Current delivery is unknown.</p></Show>
             <ul class="live-list" aria-label="Pull requests">

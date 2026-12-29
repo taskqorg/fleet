@@ -44,7 +44,11 @@ const WAITS = new Set(['question', 'start_permission', 'start_pending', 'start_c
 // `cause` is missing on a row restored from a snapshot saved before the field existed.
 export const isStartStall = (stall: { cause?: string }) => !!stall.cause?.startsWith('start_');
 
-/** The cause a stall is grouped under: its typed cause in words; a cause without words (`other`, handoff, silent, system) keeps the server's reason. */
+/** The first sentence of a stall's reason, without the per-host appendix: a worker's report can run to many lines, and a
+ * heading says only what is wrong. The whole text stands beside it. */
+export const stallHead = (reason: string) => reason.split(REFUSALS)[0].split(/\.\s+(?=\p{Lu})/u)[0].replace(/\.$/, '').trim();
+
+/** The cause a stall is grouped under: its typed cause in words; a cause without words (`other`, handoff, silent, system) keeps the first sentence of the server's reason. */
 export function liveStallCause(stall: WorkStallRow): StallCause {
   const cause = stall.cause ?? 'other';
   // Amber when the stall waits on a person or a prerequisite; red for trouble (OR-56).
@@ -52,7 +56,7 @@ export function liveStallCause(stall: WorkStallRow): StallCause {
   const known = WORDS[cause];
   if (known) return { key: cause, text: known, tone };
   const reason = (stall.reason ?? '').split(REFUSALS)[0];
-  return { key: cause + ':' + stall.kind + ':' + reason, text: reason || 'Stalled, cause not recorded', tone };
+  return { key: cause + ':' + stall.kind + ':' + reason, text: stallHead(reason) || 'Stalled, cause not recorded', tone };
 }
 
 /** The lines behind a cause, each once: the server's main reasons (the text before the host appendix) unless the cause
