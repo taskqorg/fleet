@@ -461,7 +461,7 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 		return withAntigravityProbeQuota(func() (M, error) {
 			return antigravityReadLimits(binding)
 		}, func(quota func(model string) error) error {
-			return runAntigravitySandboxProbe(e.baseCtx(), e.sessions, key, func(ctx context.Context, model string, write func() error) error {
+			return runAntigravitySandboxProbe(e.baseCtx(), e.sessions, e.workerGoToolExec, e.workerGoToolLock, key, func(ctx context.Context, model string, write func() error) error {
 				if err := quota(model); err != nil {
 					return err
 				}
@@ -599,7 +599,7 @@ func addAntigravityGitWorkspace(cmd *exec.Cmd, work string) error {
 	return nil
 }
 
-func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigravityProbeKey, sendPrompt func(ctx context.Context, model string, write func() error) error) error {
+func runAntigravitySandboxProbe(ctx context.Context, sessions, goTool, goLock string, key antigravityProbeKey, sendPrompt func(ctx context.Context, model string, write func() error) error) error {
 	if err := os.MkdirAll(sessions, 0700); err != nil {
 		return antigravityProbeUnavailable("could not prepare the session root for the probe")
 	}
@@ -648,6 +648,8 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 		return antigravityProbeUnavailable("could not verify the probe worktree's Git directory")
 	}
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
+	applyWorkerGoToolEnv(cmd, goTool, goLock)
+	addAntigravityGoTool(cmd)
 	if err := guardHarnessCommand(cmd); err != nil {
 		return antigravityProbeUnavailable("could not guard the install paths for the probe: " + err.Error())
 	}
