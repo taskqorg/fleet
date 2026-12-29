@@ -112,7 +112,7 @@ export const MASTERS_LIVE: MasterSpec[] = [
       onGo={() => {}} pinned={[]} onPins={() => {}} /> },
   // The current section is a property, so a screen of any section shows its own item current.
   { name: 'Nav rail', w: 220, texts: ['count', 'count', 'count', 'avatar'],
-    axes: { current: ['live', 'history', 'conversations', 'questions', 'projects', 'lab', 'library', 'system'] },
+    axes: { current: ['live', 'history', 'schedule', 'conversations', 'questions', 'projects', 'lab', 'library', 'system'] },
     render: v => <NavRail items={NAV_SLOTS} current={v.current} onGo={() => {}} pinned={[]} onPins={() => {}} head={railHead} foot={railFoot} /> },
   // One tab of the bottom bar: the first (Live), current or not.
   { name: 'Tab item', axes: { state: ['default', 'current'] }, pick: '.tab-i',
