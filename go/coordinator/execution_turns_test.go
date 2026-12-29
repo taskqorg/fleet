@@ -8829,6 +8829,38 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// Work on a completed task: a read-only site visit leaves the ratio of the Waste alert, a writing run and a failed visit stay.
+		visited := newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,title,state,project_id,accepted_at) VALUES($1,$1,'completed',$2,'2026-06-01T09:00:00Z')", visited, project)
+		for access, runs := range map[string]map[string]float64{"read": {"succeeded": 1, "failed": 4}, "write": {"succeeded": 2}} {
+			for state, usd := range runs {
+				run := visited + access + state
+				lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,project_id,payload) VALUES($1,$2,$3,$4,jsonb_build_object('access',$5::text,'branch',$5='write','siteTargetId','web'))`,
+					run, visited, testOwnerEmail, project, access)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at)
+					VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$1,$4,$5,'2026-06-01T10:10:00Z','2026-06-01T10:20:00Z')`, run, state, visited, project, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution_spend(execution_id,project_id,started_at,kind,state,purpose,cost_currency,cost_basis,cost_value)
+					SELECT id,project_id,started_at,kind,state,'task','USD','subscription',$2::float8 FROM execution WHERE id=$1
+					ON CONFLICT (execution_id) DO UPDATE SET stale=false,payload=NULL,cost_unpriced=0,cost_currency='USD',cost_basis='subscription',cost_value=$2::float8`, run, usd)
+			}
+		}
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			hour := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+			rows, err := q.db().LiveWasteSpend(q.ctx(), db.LiveWasteSpendParams{WinFrom: hour, WinTo: hour.Add(time.Hour), TaskIds: []string{visited}})
+			got := ""
+			for _, row := range rows {
+				got += fmt.Sprintf("%s %v excluded %v;", row.Category, row.Usd, row.PostSiteUsd)
+			}
+			if got != "failed 4 excluded 0;unattributed 3 excluded 1;" {
+				t.Errorf("spend on a completed task: %s", got)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE task_id=$1", visited)
+		lifecycleSQL(t, e, "DELETE FROM session WHERE task_id=$1", visited)
+		lifecycleSQL(t, e, "DELETE FROM task WHERE id=$1", visited)
 		// History shows the signature of the session that called. A session that Fleet never named reads as one, with the
 		// product its program says it is and the person, whatever else the program states.
 		whom := " for " + signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)
