@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -19,13 +20,7 @@ import (
 
 func init() {
 	op("fplan_get", fplanGet)
-	op("fplan_apply", func(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyReply, error) {
-		out, err := fplanApply(q, r)
-		if err == nil {
-			out.Plan, err = signPlan(q, out.Plan)
-		}
-		return out, err
-	})
+	op("fplan_apply", fplanApply)
 }
 
 type fplanEvidence struct {
@@ -109,17 +104,7 @@ func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, 
 		if err := fplanProjectStatus(q, &plan); err != nil {
 			return reply, err
 		}
-		view := map[string]any{"current": plan}
-		if isTrue(r.History) {
-			history := make([]map[string]any, 0, len(rows))
-			for _, revision := range rows {
-				history = append(history, map[string]any{
-					"revision": revision.Revision, "recordedBy": revision.RecordedBy, "recordedAt": revision.RecordedAt,
-					"snapshot": json.RawMessage(revision.Snapshot),
-				})
-			}
-			view["history"] = history
-		}
+		view := map[string]any{"current": &plan}
 		anchor, err := fplanTask(q, id)
 		if err != nil {
 			return reply, err
@@ -127,48 +112,68 @@ func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, 
 		if err := addFplanTrackerPreview(q, anchor, plan, view); err != nil {
 			return reply, err
 		}
-		signed, err := signPlan(q, jsonBytes(view))
+		snapshots, err := signPlan(q, rows, &plan)
 		if err != nil {
 			return reply, err
 		}
-		reply.Plans = append(reply.Plans, signed)
+		if isTrue(r.History) {
+			history := make([]map[string]any, 0, len(rows))
+			for i, revision := range rows {
+				history = append(history, map[string]any{
+					"revision": revision.Revision, "recordedBy": revision.RecordedBy, "recordedAt": revision.RecordedAt,
+					"snapshot": snapshots[i],
+				})
+			}
+			view["history"] = history
+		}
+		reply.Plans = append(reply.Plans, jsonBytes(view))
 	}
 	return reply, nil
 }
 
-// signPlan names who recorded, reported and checked in a plan or a view of its revisions. The stored snapshots keep the
-// actor, which the check of the verifier compares.
-func signPlan(q *Request, plan json.RawMessage) (json.RawMessage, error) {
-	var doc any
-	if err := json.Unmarshal(plan, &doc); err != nil {
-		return nil, err
-	}
+// signPlan names who acted in a plan and in its stored revisions, newest first, and returns the revisions' snapshots. Each
+// signature is that of the time of the act: a report or a check counts from the first revision that holds it. The stored
+// snapshots keep the actor, which the check of the verifier compares.
+func signPlan(q *Request, rows []db.FplanHistoryRow, plan *fplanSnapshot) ([]fplanSnapshot, error) {
+	first := map[string]time.Time{}
 	var stored []*string
-	var put []func()
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case []any:
-			for _, x := range v {
-				walk(x)
-			}
-		case map[string]any:
-			for key, x := range v {
-				if by, ok := x.(string); ok && slices.Contains([]string{"recordedBy", "reportedBy", "actor"}, key) {
-					stored, put = append(stored, &by), append(put, func() { v[key] = by })
-				}
-				walk(x)
+	var entries []contract.HistoryEntry
+	add := func(by *string, act string, at time.Time) {
+		if *by == "" {
+			return
+		}
+		if _, known := first[act]; !known {
+			first[act] = at
+		}
+		stored, entries = append(stored, by), append(entries, contract.HistoryEntry{Actor: by, At: float64(first[act].UnixMilli())})
+	}
+	addPlan := func(p *fplanSnapshot, at time.Time) {
+		check := func(item string, e *fplanEvidence) {
+			if e != nil {
+				add(&e.Actor, "check "+item+string(jsonBytes(e)), at)
 			}
 		}
+		check("", p.GoalEvidence)
+		for i := range p.Items {
+			item := &p.Items[i]
+			add(&item.ReportedBy, "report "+item.Id+" "+item.ReportedBy+" "+item.ReportedVersion, at)
+			check(item.Id, item.Evidence)
+		}
 	}
-	walk(doc)
-	if err := signText(q, stored...); err != nil {
-		return nil, err
+	snapshots := make([]fplanSnapshot, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		if err := json.Unmarshal(rows[i].Snapshot, &snapshots[i]); err != nil {
+			return nil, err
+		}
+		add(&rows[i].RecordedBy, fmt.Sprint("revision ", rows[i].Revision), rows[i].RecordedAt)
+		addPlan(&snapshots[i], rows[i].RecordedAt)
 	}
-	for _, f := range put {
-		f()
+	addPlan(plan, time.Now())
+	err := resolveHistoryActors(q, entries)
+	for i, e := range entries {
+		*stored[i] = deref(e.Actor)
 	}
-	return jsonBytes(doc), nil
+	return snapshots, err
 }
 
 func fplanApply(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyReply, error) {
@@ -267,14 +272,22 @@ func fplanApply(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyR
 	if err := queueFplanTracker(q, task, plan); err != nil {
 		return reply, err
 	}
-	return contract.FplanApplyReply{Plan: jsonBytes(plan)}, nil
+	return signedPlanReply(q, plan)
+}
+
+func signedPlanReply(q *Request, plan fplanSnapshot) (contract.FplanApplyReply, error) {
+	rows, err := q.db().FplanHistory(q.ctx(), plan.TaskID)
+	if err == nil {
+		_, err = signPlan(q, rows, &plan)
+	}
+	return contract.FplanApplyReply{Plan: jsonBytes(plan)}, err
 }
 
 func fplanReply(q *Request, plan fplanSnapshot) (contract.FplanApplyReply, error) {
 	if err := fplanProjectStatus(q, &plan); err != nil {
 		return contract.FplanApplyReply{}, err
 	}
-	return contract.FplanApplyReply{Plan: jsonBytes(plan)}, nil
+	return signedPlanReply(q, plan)
 }
 
 var fplanItemID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
@@ -475,9 +488,9 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 		role = firstString(session.Role, "reviewer")
 		independent = target == task.ID || item != nil && slices.Contains(item.TaskIds, target)
 	}
-	reportedByVerifier := item != nil && item.ReportedBy == who
+	reportedByVerifier := item != nil && fplanParty(item.ReportedBy) == fplanParty(who)
 	if item == nil {
-		reportedByVerifier = slices.ContainsFunc(plan.Items, func(i fplanItem) bool { return i.ReportedBy == who })
+		reportedByVerifier = slices.ContainsFunc(plan.Items, func(i fplanItem) bool { return fplanParty(i.ReportedBy) == fplanParty(who) })
 	}
 	if !independent || reportedByVerifier {
 		return fail(403, "Verification requires an independent reviewer")
@@ -576,9 +589,18 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 
 func fplanActor(q *Request) string {
 	if q.hubFleet != nil {
-		return "agent-connection:" + q.hubFleet.auth.connID
+		return q.hubFleet.session()
 	}
 	return actor(q, "")
+}
+
+// fplanParty: whose act it is for the independence of a check. All sessions of one outside connection are one party; an
+// actor stored before plans named the session has the connection only.
+func fplanParty(by string) string {
+	if strings.HasPrefix(by, outsideSessionPrefix) {
+		by, _, _ = strings.Cut(by, "/")
+	}
+	return by
 }
 
 func wakeFplanTaskChange(q *Request, task db.Task) error {
