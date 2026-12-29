@@ -5236,6 +5236,26 @@ func TestSQLRules(t *testing.T) {
 		if calls != 1 {
 			t.Errorf("%d tool calls today, want 1", calls)
 		}
+		// Grouped calls, read live and then from the summed hours: a call that its caller stopped is not a failed call.
+		for _, call := range [][2]string{{"mixed", "step:bad-request"}, {"mixed", "unknown:caller-cancelled"}, {"stopped", "unknown:caller-cancelled"}} {
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,problem,directed_by,ended_at,data)
+				VALUES($1,'tool_run','failed',$2,$3,now()-interval '2 hours',jsonb_build_object('connection',$4::text))`, newID(), call[1], testOwnerEmail, call[0])
+		}
+		for _, source := range []string{"live", "summed"} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { spend, err = executionsRunners(q, nil); return err }); err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, r := range spend.Runs {
+				got[r.Id] = fmt.Sprint(r.State, " ", deref(r.FailedCalls), " ", deref(r.Problem))
+			}
+			if mixed, stopped := got["calls:/conn:mixed"], got["calls:/conn:stopped"]; mixed != "failed 1 step:bad-request" || stopped != "succeeded 0 unknown:caller-cancelled" {
+				t.Errorf("%s calls: mixed %q, stopped %q", source, mixed, stopped)
+			}
+			if err := runnerCallHours(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Swap on Live's host cards: readings of one hour in GB of 10, and what the last one says.
 		for _, c := range []struct{ platform, level, readings, want string }{
 			{"linux", "", "3 3 3", ""}, {"linux", "", "3 3 4", "growing"}, {"linux", "", "4 4 3", ""}, {"linux", "", "8 8 8", ""}, {"linux", "", "9 9 9", "high"},
