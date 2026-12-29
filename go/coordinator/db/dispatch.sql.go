@@ -1296,7 +1296,7 @@ func (q *Queries) DispQueuedIDs(ctx context.Context) ([]string, error) {
 }
 
 const dispQueuedRank = `-- name: DispQueuedRank :many
-SELECT e.id, coalesce(t.code,'')::text AS code, coalesce(t.project_id,'')::text AS project_id,
+SELECT e.id, coalesce(t.project_id,'')::text AS project_id,
  coalesce(t.priority,'')::text AS priority,
  concat_ws('|', coalesce(e.data->'dispatch'->>'harness',''), coalesce(e.model,''),
   coalesce(e.data->'dispatch'->>'host',''), coalesce(e.data->'dispatch'->>'account',''))::text AS resources,
@@ -1314,7 +1314,6 @@ WHERE e.host_id IS NULL AND e.state='preparing' AND e.kind='agent_run'
 
 type DispQueuedRankRow struct {
 	ID        string
-	Code      string
 	ProjectID string
 	Priority  string
 	Resources string
@@ -1322,7 +1321,7 @@ type DispQueuedRankRow struct {
 	Unlocks   int32
 }
 
-// The facts of each queued execution that queue priority compares (queue_priority.go). unlocks counts the open tasks of
+// The facts of each queued execution that queue priority sorts by (queue_priority.go). unlocks counts the open tasks of
 // the same project that accepting this execution's task alone would make ready.
 func (q *Queries) DispQueuedRank(ctx context.Context) ([]DispQueuedRankRow, error) {
 	rows, err := q.db.Query(ctx, dispQueuedRank)
@@ -1335,7 +1334,6 @@ func (q *Queries) DispQueuedRank(ctx context.Context) ([]DispQueuedRankRow, erro
 		var i DispQueuedRankRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Code,
 			&i.ProjectID,
 			&i.Priority,
 			&i.Resources,

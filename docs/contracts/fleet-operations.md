@@ -56,7 +56,7 @@ Fleet runs, `project-publishing`, reviewer sessions and `record_code_review` are
 |---|---|---|
 | Isolated author | A person's own agent or clone on their own machine | Not exercised |
 | Publication | A push and pull request under a person's own GitHub login; agents hold no such login and never log in | Not exercised |
-| Review of the same head | None approved. The `code-review` status comes from an independent reviewer through Fleet; repository admins can bypass the [ruleset](../../deploy/github/ruleset-main.json) | Blocked: needs an owner decision |
+| Review of the same head | An agent that did not write the change reviews it, GitHub's checks on that head are green, and MASTER, the coordinating session, merges as an administrator past the `code-review` status of the [ruleset](../../deploy/github/ruleset-main.json). Source: the owner's decision of 22 December 2026 that MASTER merges past Fleet. He did not name a stopped coordinator; that his decision covers it is MASTER's reading | In use while Fleet runs, for example #3414. Not exercised with the coordinator stopped |
 | CI and merge | GitHub checks and merge queue; pull request checks use hosted runners | By the workflow files |
 | Release | `release.yml`; its `build` job runs on the PDS18 runners, so it needs that host | By the workflow file |
 | Install | `fleet-update pds18` on its root timer reads the latest release from GitHub and installs it | `TestInstall/stopped_coordinator`, on a stand |
