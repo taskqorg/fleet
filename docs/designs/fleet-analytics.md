@@ -109,12 +109,12 @@ Before implementation, audit the seven-day cohort against the completion sources
 `analytics_work_report {from?, to?, hours?, top?, thresholds?}` is the read an agent makes first to see where a day's agent
 resources went and what was wasted. It is an agent tool for bots and local agents; there is no screen. The window is
 `[from, to)`, or the last `hours` (default 24) before `to` (default now) when no explicit start is given. The window of the same length before it is the comparison.
-Nothing is stored: one read builds it from `execution` (kind `agent_run` only; gateway calls are `tool_run` rows and
-never runs), `execution_totals`, `execution_spend` (the cost `spend_summary` reads), `session`, `task`, `question`,
+Nothing is stored: one read builds it from `execution` (kind `agent_run`; gateway calls are `tool_run` rows, never
+runs: only the cost of the paid ones counts, in the totals, by project, in `unit` and for their task and session), `execution_totals`, `execution_spend` (the cost `spend_summary` reads), `session`, `task`, `question`,
 `queued_message` and the [delivery history](fleet-delivery-pipeline.md).
 
 It is a new operation and not a `spend_summary` grouping: `spend_summary` answers one breakdown of all leaf executions
-for the Spend screen, in `CostFigure[]`; the report is agent runs only and joins questions, the queue and delivery,
+for the Spend screen, in `CostFigure[]`; the report counts agent runs and joins questions, the queue and delivery,
 which that reply has no place for. It reuses the priced cost, the completed-task count and the delivery records.
 
 | Part | Content |
@@ -129,7 +129,7 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
 | `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
-| `notes` | The count and cost of the window's child agents, which are left out, and what is not recorded: the subscription bill, a task's time box, the cost of a question, local sessions Fleet did not run. |
+| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box, the cost of a question, local sessions Fleet did not run. |
 
 **Cost.** `{billedUsd, subscriptionUsd, basis, unpriced, repricing}`: the two known USD figures, never added, with the one
 basis of their runs, `mixed` when they differ, or `unavailable`. A run without one ready
