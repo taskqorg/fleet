@@ -217,7 +217,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
 	}
 	if name == hubPipelineRun { // the hub's own field: the operation has none
-		call.taskID = body.text("taskId")
+		if given, ok := body["taskId"]; ok && (json.Unmarshal(given, &call.taskID) != nil || call.taskID == "") {
+			return hubToolOutcome{}, fail(400, "taskId takes the id or the code of one task as text. Leave it out for a run without a task")
+		}
 		delete(body, "taskId")
 		args = jsonBytes(body)
 	}
