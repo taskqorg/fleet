@@ -3,6 +3,7 @@ import type { JSX } from '@solidjs/web';
 import type { ProblemRow } from '../../../contracts/generated/ops.ts';
 import { Disclosure, Icon, LiveChevron, utcClock, utcDayLabel } from '../../../packages/ui/src/index.ts';
 import { useLocation } from '../router.ts';
+import { problemConfirmedActionLabel, problemNextStepLabel } from './problem-responsibility.ts';
 import { problemPath } from './problem-signals.ts';
 
 const phaseLabel = {
@@ -63,26 +64,6 @@ function repeatLabel(row: ProblemRow) {
   return undefined;
 }
 
-const NEXT_ACTOR_LABEL: Record<string, string> = {
-  run: 'Running agent',
-  owner: 'Owner',
-  question_recipient: 'Question recipient',
-  observation: 'Watching',
-  coordinator: 'Coordinator',
-  dependency: 'Dependency',
-  duty: 'Duty',
-  unknown: 'Unconfirmed',
-};
-
-function nextOwner(row: ProblemRow) {
-  if (row.ownerPaused) return 'Paused';
-  const next = row.responsibility?.next;
-  if (next && next in NEXT_ACTOR_LABEL) return NEXT_ACTOR_LABEL[next];
-  if (row.phase === 'watching' || row.phase === 'snoozed') return 'Watching';
-  if (row.phase === 'review') return 'Review';
-  return 'Unconfirmed';
-}
-
 function linkedQuestionRef(row: ProblemRow): string | undefined {
   const exit = row.responsibility?.exits?.find(e => (e.kind === 'question' || e.kind === 'owner_question') && e.ref);
   return exit?.ref || undefined;
@@ -100,6 +81,14 @@ function formatShortDate(iso: string | null | undefined) {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '';
   return utcDayLabel(new Date(ms));
+}
+
+// waitEnd: the date on which a watch or a snooze ends by itself, as label and value; undefined when neither runs.
+function waitEnd(row: ProblemRow): [string, string] | undefined {
+  const exit = row.responsibility?.exits?.find(e => e.kind === 'watch' || e.kind === 'snooze');
+  const day = formatShortDate(exit?.deadline);
+  if (exit?.kind === 'snooze') return day ? ['Snooze ends', day] : ['Snoozed', 'until cleared'];
+  return day ? ['Watch until', day] : undefined;
 }
 
 function firstNoteLine(note: string | null | undefined) {
@@ -120,18 +109,25 @@ function SignalChildRow(p: DisclosureMemory & {
   row: Signal;
   decisions?: ReadonlyMap<string, Decision>;
   kind: 'question' | 'other';
+  confirmed: boolean;
 }) {
   const problem = () => p.row.problem;
   const key = () => 'signal:' + problem().code;
   const owner = () => problem().ownerName ?? (problem().ownerBotId ? 'Owner' : 'System');
   const decision = () => p.row.linkedDecision ?? (problem().questionId ? p.decisions?.get(problem().questionId!) : undefined);
+  const next = () => problemNextStepLabel(problem(), p.confirmed);
+  const wait = () => waitEnd(problem());
+  const givesBack = () => problem().responsibility?.exits?.some(e => e.kind === 'give_back');
   const endText = () => {
     if (p.kind === 'question') {
       return decision()?.eligibility === 'eligible'
         ? <span class="ask">Answer · {owner()}</span>
         : <span>Awaiting answer</span>;
     }
-    return <span class="turn">Next · {nextOwner(problem())}</span>;
+    // The date stands for the next step only while nobody is to act before it.
+    const end = wait();
+    if (end && (problem().phase === 'snoozed' || problem().responsibility?.next === 'observation')) return <span>{end.join(' ')}</span>;
+    return <span class="turn">Next · {next()}</span>;
   };
   const label = () => {
     const code = p.row.task?.code;
@@ -152,7 +148,7 @@ function SignalChildRow(p: DisclosureMemory & {
             <SignalLink href={'/questions/' + encodeURIComponent(code)} returnKey={key() + ':decision'}>{code}</SignalLink>
           </span>
         }</Show>
-        <span class="route">{owner()}<span class="ic" aria-hidden="true"><Icon name="arrow-right" /></span>{nextOwner(problem())}</span>
+        <span class="route">{owner()}<span class="ic" aria-hidden="true"><Icon name="arrow-right" /></span>{next()}</span>
         <Show when={p.row.task} keyed>{task =>
           <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key() + ':task'}>{task.code}</SignalLink>
         }</Show>
@@ -162,6 +158,8 @@ function SignalChildRow(p: DisclosureMemory & {
         <Show when={ts()}><time datetime={ts()}>{formatDayTime(ts())}</time></Show>
       </div>
     </div>
+    <div class="av-line info"><span>Last action</span><span>{problemConfirmedActionLabel(problem(), p.confirmed)}</span></div>
+    <Show when={wait()} keyed>{end => <div class="av-line info"><span>{end[0]}</span><span>{end[1]}</span></div>}</Show>
     <div class="low">
       <Disclosure cls="unit" summary={<><LiveChevron /><span>Report excerpt</span><span class="end" /></>}>
         <p class="excerpt">{problem().text}</p>
@@ -172,9 +170,11 @@ function SignalChildRow(p: DisclosureMemory & {
         </Disclosure>
       </Show>
       <span class="return">
-        <span class="ic" aria-hidden="true"><Icon name="undo-2" /></span>
-        <span>Ends on return to {owner()}</span>
-        {' · '}
+        <Show when={givesBack()}>
+          <span class="ic" aria-hidden="true"><Icon name="undo-2" /></span>
+          <span>Ends on return to {owner()}</span>
+          {' · '}
+        </Show>
         <SignalLink href={problemPath(problem().code)} returnKey={key() + ':problem'}>{problem().code}</SignalLink>
       </span>
     </div>
@@ -289,11 +289,11 @@ export function Signals(p: DisclosureMemory & {
       <Disclosure cls="unit incident" open={p.expanded.has(key)} onToggle={open => p.onToggle(key, open)}
         summary={<><LiveChevron />
           <span><b class="hot">{problem.phase === 'stuck' ? 'Stuck' : phaseLabel[problem.phase]}</b>{'\u3000'}{problemTitle(problem)}</span>
-          <span class="end"><span class="next">Next · {nextOwner(problem)}</span></span>
+          <span class="end"><span class="next">Next · {problemNextStepLabel(problem, confirmed())}</span></span>
         </>}>
         <div class="contents">
           <div class="lead">
-            <span class="route">{owner}<span class="ic" aria-hidden="true"><Icon name="arrow-right" /></span>{nextOwner(problem)}</span>
+            <span class="route">{owner}<span class="ic" aria-hidden="true"><Icon name="arrow-right" /></span>{problemNextStepLabel(problem, confirmed())}</span>
             <Show when={row.task} keyed>{task =>
               <SignalLink href={'/tasks/' + encodeURIComponent(task.code)} returnKey={key + ':task'}>{task.code}</SignalLink>
             }</Show>
@@ -303,6 +303,7 @@ export function Signals(p: DisclosureMemory & {
             <time datetime={problem.openedAt}>{formatDayTime(problem.openedAt)}</time>
           </div>
         </div>
+        <div class="av-line info"><span>Last action</span><span>{problemConfirmedActionLabel(problem, confirmed())}</span></div>
         <div class="low">
           <Disclosure cls="unit" summary={<><LiveChevron /><span>Report excerpt</span><span class="end" /></>}>
             <p class="excerpt">{problem.text}</p>
@@ -349,7 +350,7 @@ export function Signals(p: DisclosureMemory & {
           </>}>
           <Show when={groups().needs.length} fallback={<p class="info">{scopedKnown() ? 'No open questions.' : 'Total unconfirmed.'}</p>}>
             <For each={groups().needs} keyed={r => r.problem.id}>{row =>
-              <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="question" />
+              <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="question" confirmed={confirmed()} />
             }</For>
           </Show>
         </Disclosure>
@@ -376,19 +377,19 @@ export function Signals(p: DisclosureMemory & {
         </>}>
         <Show when={groups().background.length} fallback={<p class="info">{scopedKnown() ? 'No open Problems in scope.' : 'Total unconfirmed.'}</p>}>
           <For each={groups().working.slice(0, 3)} keyed={r => r.problem.id}>{row =>
-            <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="other" />
+            <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="other" confirmed={confirmed()} />
           }</For>
           <Show when={groups().working.length > 3}>
             <Disclosure cls="unit" summary={<><LiveChevron /><span>More with coordinator</span><span class="end">{groups().working.length - 3}</span></>}>
               <For each={groups().working.slice(3)} keyed={r => r.problem.id}>{row =>
-                <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="other" />
+                <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="other" confirmed={confirmed()} />
               }</For>
             </Disclosure>
           </Show>
           <Show when={groups().watching.length > 0}>
             <Disclosure cls="unit" summary={<><LiveChevron /><span>Watching</span><span class="end">{groups().watching.length}</span></>}>
               <For each={groups().watching} keyed={r => r.problem.id}>{row =>
-                <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="other" />
+                <SignalChildRow row={row()} decisions={p.decisions} expanded={p.expanded} onToggle={p.onToggle} kind="other" confirmed={confirmed()} />
               }</For>
             </Disclosure>
           </Show>
