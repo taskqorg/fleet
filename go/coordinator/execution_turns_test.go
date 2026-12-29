@@ -1779,13 +1779,12 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a steer to %s: %d commands, %+v, %v", harness, count, reply.queued, err)
 			}
 		}
+		// The person's conversation ran a web search itself: that pipeline has ended, the conversation has not.
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,session_id,parent_execution_id,started_at,ended_at,data) VALUES
+			('own-search','pipeline_run','succeeded','confirmed','desiign',$1,$2,NULL,now(),now(),'{}'),
+			('own-search:step:0','pipeline_step','succeeded','confirmed','desiign',$1,$2,'own-search',now(),now(),'{}')`, testOwnerEmail, there)
 		ended := func(child, queued string, lostReport ...string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
-			// The person's conversation ran a web search of its own before: that pipeline has ended, the conversation has not.
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,session_id,parent_execution_id,started_at,ended_at,data) VALUES
-				($1,'pipeline_run','succeeded','confirmed','desiign',$2,$3,NULL,now(),now(),'{}'),
-				($1||':step:0','pipeline_step','succeeded','confirmed','desiign',$2,$3,$1,now(),now(),'{}'),
-				($1||':call','tool_run','succeeded','confirmed','desiign',$2,$3,$1||':step:0',now(),now(),'{}')`, newID(), testOwnerEmail, there)
 			return turn(there, queued, as(""), in(there, func(q *Request) error {
 				s, err := sessionByID(q, sessionOf(child))
 				if err != nil {
