@@ -395,6 +395,9 @@ run its connections (§4), whatever the host's own harness settings say.
     `fleet-executor`); `harness` is `claude`, `codex` or `antigravity`. The token names every connection the person may
     use (`connAllowedFor` for the person, and the [project access](fleet-project-access.md#how-agents-use-a-grant)
     connections of the projects they see), so `fleet-postgres` comes with it for a person who sees project `fleet`.
+    Seven paid providers are left out (`hubOnlyProviders`: `google-ai`, `openai`, `meshy`, `tripo`, `huggingface`,
+    `typesafe`, `tavily`; owner, 2026-12-29): the agent calls them with the hub's `connection_call`, which names the project
+    that pays. A token made before keeps them until it is refreshed.
 *   **`local_agent_connect {machine, harness}`** (owner or full access; a person, not an agent): mints the token, or
     replaces its connections with the current list when it exists (`connections_token_set`, the value stays), and
     answers the one command to run on that machine. A new value is answered once, inside the command; a refresh answers
@@ -422,7 +425,7 @@ run its connections (§4), whatever the host's own harness settings say.
     connection has one, and prints what answered; a connection without one shows its first real call in the report.
 *   **`local_agents {}`** (person): the report, per machine: each local agent with its token state (live, revoked),
     its connections, and per connection the last successful call and the last failure of that token (`tool_run` rows
-    with `data.tokenName`), plus drift: connections the person may use that the token lacks (run `local_agent_connect`
+    with `data.tokenName`), plus drift: connections of that list that the token lacks (run `local_agent_connect`
     again, then the command), and a token unused since it was connected. The last calls are kept on the token as its
     calls are recorded (`connRecord`), so the report reads no call history.
 *   **`local_agent_disconnect {machine, harness}`** (owner or full access): revokes the token; the report shows the

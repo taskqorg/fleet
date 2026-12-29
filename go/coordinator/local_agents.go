@@ -1,5 +1,5 @@
 // Local agents (docs/designs/fleet-connections.md#13-local-agents): a person's own Claude Code, Codex or Antigravity on
-// one machine, served by the personal token <machine>-<harness> that names every connection the person may use.
+// one machine, served by the personal token <machine>-<harness> that names the connections of localAgentWanted.
 // local_agent_connect mints it (or refreshes its connections) and answers the command to run on that machine;
 // local_agents is the per-machine report: each local agent's connections with their last call, and its drift.
 package main
@@ -27,7 +27,11 @@ var localAgentName = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*)-(claude|codex|ant
 // localAgentToken: the token name of a machine's harness; the machine is a Fleet host id.
 func localAgentToken(machine, harness string) string { return machine + "-" + harness }
 
-// localAgentWanted: every connection the person may use, as a personal token of theirs reaches it.
+// hubOnlyProviders: paid providers that a person's own agent calls through the hub alone, where the call names its project
+// (owner, 2026-12-29).
+var hubOnlyProviders = []string{"google-ai", "openai", "meshy", "tripo", "huggingface", "typesafe", "tavily"}
+
+// localAgentWanted: every connection the person may use, as a personal token of theirs reaches it, but hubOnlyProviders.
 func localAgentWanted(q *Request, name string) ([]string, error) {
 	all, err := apiConnectionAll(q)
 	if err != nil {
@@ -37,7 +41,7 @@ func localAgentWanted(q *Request, name string) ([]string, error) {
 	run := mintRun{DirectedBy: &director, Personal: &name}
 	out := []string{}
 	for _, c := range all {
-		if c.Intake == "all" && runConnectionAllowed(q, c, run) {
+		if c.Intake == "all" && !slices.Contains(hubOnlyProviders, c.Provider) && runConnectionAllowed(q, c, run) {
 			out = append(out, c.Name)
 		}
 	}
