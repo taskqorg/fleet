@@ -589,7 +589,7 @@ func fenceLegacySiteCommand(q *Request, cmd contract.Command, projectID string) 
 		return &cmd, nil
 	}
 	declared := func(settings rawObject) bool {
-		p := agentView[siteAccessProject](jsonBytes(settings))
+		p := agentView[siteAccessProject](settings)
 		return ambientSiteAccess(projectID, p.Config) != nil
 	}
 	if !declared(settings) && !legacySiteRetired(secretDir(), projectID) {
