@@ -1,0 +1,79 @@
+// Schedule (docs/design-system/pages/schedule.md): everything set to happen at a time or repeatedly, in one list.
+// schedule_view gives the rows Fleet holds; schedule_outside reads the rest from where it runs, on its own, so the page
+// never waits for it.
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { Ago, Empty, ErrorBanner, exact, GroupHeader, LiveRow, PickMenu, Skeleton, timeOf } from '../../../packages/ui/src/index.ts';
+import type { IconName, Tone } from '../../../packages/ui/src/index.ts';
+import type { Ops } from '../api.ts';
+import { useLocation, useSearch } from '../router.ts';
+import { useOp, useView } from '../store.ts';
+
+type Row = Ops['schedule_view']['reply']['rows'][number];
+const GROUPS: readonly { id: string; label: string; icon: IconName }[] = [
+  { id: 'look', label: 'Needs a look', icon: 'circle-alert' }, { id: 'next', label: 'Next', icon: 'clock' },
+  { id: 'repeating', label: 'Repeating', icon: 'repeat' }, { id: 'change', label: 'On change', icon: 'activity' },
+  { id: 'notify', label: 'Notifications to you', icon: 'messages-square' }, { id: 'outside', label: 'Outside Fleet', icon: 'panels-top-left' },
+];
+const TONE: Record<Row['state'], Tone> = { ok: 'success', late: 'attention', failed: 'danger', paused: 'neutral', unknown: 'neutral' };
+const WORD: Record<Row['state'], string> = { ok: 'On time', late: 'Late', failed: 'Failed', paused: 'Paused', unknown: 'Unknown' };
+
+export function Schedule() {
+  const [, go] = useLocation();
+  const search = useSearch();
+  const project = createMemo(() => new URLSearchParams(search()).get('project') ?? '');
+  const read = useView('schedule_view', () => ({}));
+  const outside = useOp('schedule_outside', () => ({}));
+  const [closed, setClosed] = createSignal<Record<string, boolean>>({});
+  const all = createMemo<Row[]>(() => [...(read.data?.rows ?? []), ...(outside.data?.rows ?? [])]);
+  const projects = createMemo(() => [['', 'All projects'] as const,
+    ...[...new Set(all().flatMap(r => r.projectId ? [r.projectId] : []))].toSorted().map(id => [id, id] as const)]);
+  const groups = createMemo(() => {
+    const shown = all().filter(r => !project() || r.projectId === project());
+    const look = (r: Row) => r.state === 'failed' || r.state === 'late';
+    return GROUPS.map(g => ({ ...g, rows: shown.filter(r => g.id === 'look' ? look(r) : r.group === g.id && !look(r)) }));
+  });
+  const facts = (r: Row) => {
+    const next = timeOf(r.nextAt), last = timeOf(r.lastAt);
+    return <>
+      <span class="lr-fact">{WORD[r.state]}</span>
+      <Show when={r.projectId}><span class="lr-fact">{r.projectId}</span></Show>
+      <Show when={next != null}><span class="lr-fact">Next {exact(next!)}</span></Show>
+      <Show when={r.setBy}><span class="lr-fact">{r.setBy}</span></Show>
+      <Show when={last != null}><Ago t={last!} /></Show>
+    </>;
+  };
+  return (
+    <div class="live" data-ui="schedule">
+      <div class="fbar">
+        <div class="fbar-line">
+          <PickMenu label="Project" icon="folder-open" value={project()} options={projects()}
+            onChange={v => go('/schedule' + (v ? '?project=' + encodeURIComponent(v) : ''), { replace: true })} />
+        </div>
+      </div>
+      <section class="panel">
+        <Show when={!read.error} fallback={<ErrorBanner text="The schedule is unavailable." onRetry={read.reload} />}>
+          <Show when={read.data} fallback={<Skeleton rows={5} />}>
+            <For each={groups()}>{g =>
+              <Show when={g.rows.length > 0 || g.id === 'outside'}>
+                <GroupHeader icon={g.icon} label={g.label} count={g.rows.length} open={!closed()[g.id]} tone={g.id === 'look' ? 'danger' : undefined}
+                  onToggle={() => setClosed(old => ({ ...old, [g.id]: !old[g.id] }))} />
+                <Show when={!closed()[g.id]}>
+                  <For each={g.rows}>{r =>
+                    <LiveRow kind="route" tone={TONE[r.state]} name={r.name} fact={[r.does, r.when, r.evidence].filter(Boolean).join(' · ')}
+                      trouble={r.state === 'failed'} facts={facts(r)} />}</For>
+                  <Show when={g.id === 'outside'}>
+                    <Show when={outside.error}><ErrorBanner text="The entries outside Fleet could not be read." onRetry={outside.reload} /></Show>
+                    <Show when={!outside.data && !outside.error}><Skeleton rows={2} /></Show>
+                    <Show when={outside.data?.note}>{note => <Empty text={note()} />}</Show>
+                  </Show>
+                </Show>
+              </Show>}</For>
+            <Show when={(read.data?.passes ?? 0) > 0}>
+              <Empty text={`Fleet's ${read.data!.passes} internal passes are not listed.`} />
+            </Show>
+          </Show>
+        </Show>
+      </section>
+    </div>
+  );
+}

@@ -2,12 +2,12 @@
 
 **Code.** `NavRail` in `packages/ui`. Demo: [book](../book/index.html#nav-rail).
 
-**Purpose.** Moves between the eight sections (OR-46): Live, History, Conversations, Questions, Projects, Lab, Library, System. Each person may pin the ones they follow first ([D9](../decisions.md)); pinning everywhere follows [OR-12](row-pin.md#rules-kept-here).
+**Purpose.** Moves between the nine sections (OR-46): Live, History, Schedule, Conversations, Questions, Projects, Lab, Library, System. Each person may pin the ones they follow first ([D9](../decisions.md)); pinning everywhere follows [OR-12](row-pin.md#rules-kept-here).
 
 **Anatomy.** A left column of width `size-rail`, from top to bottom:
 0. The head: the Fleet mark and name ([D23](../decisions.md#2026-11-11-d23-name-and-mark)) and the "N need you" chip. The collapse button, the search icon and the focus chip are not here: they sit in the shell header beside the rail (OR-42, OR-43, [app shell](../patterns/app-shell.md)).
 1. The pinned group, in the order the person set.
-2. The eight sections in their fixed order, Live first and History next, with no group headings. Live has no place of its own: it is pinned and unpinned like any section, and the logo opens it either way. Every other screen belongs to one of them and highlights it while open (OR-57): Tasks, Results and Delivery are Projects, Bots and the definitions are Library, Hosts, Runners, keys, Spend and People are System.
+2. The nine sections in their fixed order, Live first, then History and Schedule, with no group headings. Live has no place of its own: it is pinned and unpinned like any section, and the logo opens it either way. Every other screen belongs to one of them and highlights it while open (OR-57): Tasks, Results and Delivery are Projects, Bots and the definitions are Library, Hosts, Runners, keys, Spend and People are System.
 3. When the person turns it on, the Pinned zone (**Pinned** below), at the bottom above the user block.
 4. At the bottom, the current user block ([board](../board/screens/shell.bl)): the update strip when a newer app is ready, then the avatar and name, then the version (**Version** below). A click (or right-click) on the person opens a short menu with Versions and Logout, the Cloudflare Access logout (OR-42). The avatar is the person's initial on the `selected` surface in `fg`: the same in every state, theme and width, with no dot or tone.
 

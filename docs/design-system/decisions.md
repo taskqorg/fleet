@@ -777,3 +777,7 @@ The owner selected the designer’s read-through pictures (Q-FLT-2372). Configur
 ## 2026-12-29: History shows every event
 
 The owner accepted an agreement round («Реализуй») in which History opens unfolded and **Fold repeats** is a switch, off by default. [OR-58](owner-rules.md) stays for Problem rows and Live groups. See [History](pages/history.md).
+
+## 2026-12-29: Schedule is a section
+
+The owner asked for one place where he sees everything set to happen at a time, once or repeatedly, for all projects and for one, and answered «делай» to an agreement round of nine points (YouTrack FLT-143). Point three adds **Schedule** to the rail as the third section, after History; [OR-46](patterns/navigation-and-columns.md#rules-kept-here) now names nine sections. The phone bar keeps its five tabs, and More holds Schedule. See [Schedule](pages/schedule.md).
