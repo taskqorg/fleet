@@ -7,6 +7,10 @@ SELECT coalesce(holder, '')::text AS holder FROM managed_account WHERE id=$1;
 -- name: PeopleConnectionHolder :one
 SELECT coalesce(holder, '')::text AS holder FROM api_connection WHERE id=$1;
 
+-- name: PersonByGithubLogin :one
+-- The one person who has this GitHub login in their settings, for display only.
+SELECT min(email)::text AS email FROM person_setting WHERE lower(payload->>'githubLogin')=lower(@login::text) HAVING count(*)=1;
+
 -- name: PersonSettingPayload :one
 SELECT payload FROM person_setting WHERE id=$1;
 

@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"regexp"
@@ -16,6 +17,8 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
@@ -303,6 +306,7 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 		}
 	}
 	botNames, executions := map[string]string{}, map[string]db.HistoryExecutionActorsRow{}
+	logins := map[string]string{} // a GitHub login to the one person who has it in their settings, else the login
 	if len(botIDs) > 0 {
 		done := historyStage(q, "bot_names")
 		rows, err := q.db().HistoryBotNames(q.ctx(), botIDs)
@@ -364,9 +368,16 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 		} else if actor == "lab:gate" || actor == "youtrack" || actor != "" && actor != "operator" && fleetActor(actor) {
 			s = signatureOf("", "Fleet", "")
 		} else if login, ok := strings.CutPrefix(actor, "github:"); ok { // the author of a merge outside Fleet: no session is known
+			if logins[login] == "" {
+				who, err := unscoped(q, func() (string, error) { return q.db().PersonByGithubLogin(q.ctx(), login) })
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				logins[login] = firstString(who, login)
+			}
 			var agent string
 			_ = json.Unmarshal(e.Detail["harness"], &agent)
-			if s = signatureOf("", "", whomOf(q, login, "unnamed")); agent != "" {
+			if s = signatureOf("", "", whomOf(q, logins[login], "unnamed")); agent != "" {
 				s = signatureOf(agent, "Session", s.Whom)
 			}
 		} else if strings.Contains(actor, "@") {

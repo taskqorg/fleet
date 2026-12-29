@@ -133,13 +133,15 @@ type personSettingPayload struct {
 	Panels             map[string]bool                              `json:"panels"`
 	TelegramNotify     *contract.TelegramNotify                     `json:"telegramNotify,omitempty"`
 	Timezone           string                                       `json:"timezone,omitempty"`
+	// GithubLogin is for display only: it gives no right and decides nothing, and it is used only when exactly one person has it.
+	GithubLogin *string `json:"githubLogin,omitempty"`
 }
 
 // putPersonSettings writes under the caller's person lock and unscoped transaction.
 func putPersonSettings(q *Request, ps contract.PersonSettings) error {
 	payload := personSettingPayload{TranscriptDepth: ps.TranscriptDepth, Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
 		Ignored: ps.Ignored, Widths: ps.Widths, RowPins: ps.RowPins, NavCollapsed: ps.NavCollapsed, RailPinned: ps.RailPinned,
-		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, LiveHost: ps.LiveHost, Timezone: ps.Timezone,
+		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, LiveHost: ps.LiveHost, Timezone: ps.Timezone, GithubLogin: ps.GithubLogin,
 		TelegramNotify: ps.TelegramNotify, HarnessPreferences: ps.HarnessPreferences, ModelPreferences: ps.ModelPreferences}
 	return putPersonSettingPayload(q, ps.Email, jsonBytes(payload))
 }
@@ -352,6 +354,12 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		}
 		next.Timezone = *r.Timezone
 	}
+	if r.GithubLogin != nil {
+		if *r.GithubLogin != "" && !githubLogin.MatchString(*r.GithubLogin) {
+			return contract.PersonSettings{}, fail(400, "githubLogin: a login on GitHub, such as octocat")
+		}
+		next.GithubLogin = optStr(*r.GithubLogin)
+	}
 	if r.RailPinned != nil {
 		next.RailPinned = *r.RailPinned
 	}
@@ -430,7 +438,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 			name            string
 			previous, value any
 		}{{"pins", prev.Pins, next.Pins}, {"views", prev.Views, next.Views}, {"focus", prev.Focus, next.Focus},
-			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"liveHost", valueOr(prev.LiveHost), valueOr(next.LiveHost)}, {"navCounters", prev.NavCounters, next.NavCounters}, {"transcriptDepth", prev.TranscriptDepth, next.TranscriptDepth}, {"timezone", prev.Timezone, next.Timezone}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
+			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"liveHost", valueOr(prev.LiveHost), valueOr(next.LiveHost)}, {"navCounters", prev.NavCounters, next.NavCounters}, {"transcriptDepth", prev.TranscriptDepth, next.TranscriptDepth}, {"timezone", prev.Timezone, next.Timezone}, {"githubLogin", prev.GithubLogin, next.GithubLogin}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
 			// lastViews is where the person was and listGroups which groups they folded, not settings: they change as the person
 			// moves around a list and are not audited.
 			a, _ := json.Marshal(f.previous)
@@ -466,6 +474,8 @@ func checkView(v contract.SavedView) error {
 	}
 	return nil
 }
+
+var githubLogin = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 
 var sectionID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
@@ -642,7 +652,7 @@ func timezoneOnlyPatch(r *contract.PersonSettingsSetRequest) bool {
 	return r.Order == nil && r.Pins == nil && r.Views == nil && r.Focus == nil && r.FocusPresets == nil &&
 		r.Ignored == nil && r.Widths == nil && r.RowPins == nil && r.NavCollapsed == nil && r.RailPinned == nil &&
 		r.LastViews == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil && r.LiveHost == nil &&
-		r.TelegramNotify == nil && r.ViewPut == nil && r.ViewDelete == nil && r.RowPin == nil &&
+		r.TelegramNotify == nil && r.GithubLogin == nil && r.ViewPut == nil && r.ViewDelete == nil && r.RowPin == nil &&
 		r.FocusPresetPut == nil && r.FocusPresetDelete == nil && r.Ignore == nil
 }
 
