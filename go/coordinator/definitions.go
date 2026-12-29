@@ -413,6 +413,14 @@ func (x definitionRow) state() contract.DefinitionState {
 	return definitionState(x.EverShipped, x.RepoSha, x.RepoContentSha, headSha, base)
 }
 
+// savedBy: the stored actor of the revision; reconcile is Fleet.
+func (x definitionRow) savedBy() *string {
+	if id := deref(x.ByExecution); id != "" {
+		return ptr("execution:" + id)
+	}
+	return ptr(firstString(deref(x.ByEmail), "fleet"))
+}
+
 func (x definitionRow) revisionView(q *Request) contract.Revision {
 	a := contract.Actor{Kind: contract.ActorKind(x.ActorKind)}
 	if x.ByEmail != nil {

@@ -44,13 +44,14 @@ func unsealedDesignRecord(row db.Question) (*unsealedDesign, error) {
 	return d.Selection, nil
 }
 
-func (s *unsealedDesign) reply(row db.Question, inForce bool) contract.DesignUnsealedSelectReply {
+func (s *unsealedDesign) reply(q *Request, row db.Question, inForce bool) (contract.DesignUnsealedSelectReply, error) {
 	state := "selected"
 	if !inForce {
 		state = "superseded"
 	}
+	owner, err := answererOf(q, row.ID, deref(row.AnsweredBy))
 	return contract.DesignUnsealedSelectReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID),
-		Repository: s.Repository, State: state, Unsealed: true, Owner: deref(row.AnsweredBy), Artifacts: s.Artifacts, Note: strPtr(s.Note)}
+		Repository: s.Repository, State: state, Unsealed: true, Owner: owner, RightsOf: rightsOf(deref(row.AnsweredBy)), Artifacts: s.Artifacts, Note: strPtr(s.Note)}, err
 }
 
 // designChoiceAuthority: a design choice needs Fleet owner authority (the owner or a full-access grant). The addressee
@@ -226,22 +227,22 @@ func (s *unsealedDesign) inputs(prefix string) []contract.InputArtifact {
 	return out
 }
 
-// unsealedDesignNotice tells the writer whose pictures the owner chose and how they were taken.
-func unsealedDesignNotice(row db.Question, s *unsealedDesign) string {
+// unsealedDesignNotice tells the writer who chose which pictures and how they were taken.
+func unsealedDesignNotice(row db.Question, s *unsealedDesign, chooser string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n\nDesign selection: the Fleet owner chose these pictures for the task (decision %s). ", firstString(deref(row.Code), row.ID))
+	fmt.Fprintf(&b, "\n\nDesign selection: %s chose these pictures for the task (decision %s). ", chooser, firstString(deref(row.Code), row.ID))
 	b.WriteString("The designer took them in its own run: Fleet rendered no four-frame references to verify against. ")
-	b.WriteString("Wherever the pull request cites the design selection, name it the owner's selection of the designer's pictures with that decision code.\n")
+	fmt.Fprintf(&b, "Wherever the pull request cites the design selection, write that %s chose the designer's pictures, with that decision code.\n", chooser)
 	if s.Note != "" {
-		fmt.Fprintf(&b, "\nOwner note: %s\n", s.Note)
+		fmt.Fprintf(&b, "\nNote on the choice: %s\n", s.Note)
 	}
-	b.WriteString("\nUse these owner-selected draft inputs for the current turn.\n")
+	b.WriteString("\nUse these selected draft inputs for the current turn.\n")
 	return b.String()
 }
 
-func unsealedDesignQuestion(task db.Task, s *unsealedDesign) string {
+func unsealedDesignQuestion(task db.Task, s *unsealedDesign, chooser string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Design selection for %s. The Fleet owner chose these pictures for the production stage. The designer took them in its own run; Fleet did not render them itself.", firstString(deref(task.Code), task.Title))
+	fmt.Fprintf(&b, "Design selection for %s. %s chose these pictures for the production stage. The designer took them in its own run; Fleet did not render them itself.", firstString(deref(task.Code), task.Title), chooser)
 	for _, a := range s.Artifacts {
 		if code := deref(a.Code); code != "" {
 			fmt.Fprintf(&b, "\n%s · %s", code, a.Name)
@@ -250,7 +251,7 @@ func unsealedDesignQuestion(task db.Task, s *unsealedDesign) string {
 		}
 	}
 	if s.Note != "" {
-		fmt.Fprintf(&b, "\n\nOwner note: %s", s.Note)
+		fmt.Fprintf(&b, "\n\nNote on the choice: %s", s.Note)
 	}
 	return b.String()
 }
@@ -380,21 +381,26 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 		return out, err
 	}
 	if plan.previous != nil {
-		return plan.selection.reply(*plan.previous, true), nil
+		return plan.selection.reply(q, *plan.previous, true)
 	}
 	t, s, replaced := plan.task, plan.selection, plan.replaced
 
 	owner := q.person.Email
+	chooser, err := actingAs(q) // through a design card a run or an outside session chooses with this person's authority
+	if err != nil {
+		return out, err
+	}
 	// The decision is answered in the transaction that asks it: it never blocks the task, so the task is not settled.
 	id := newID()
 	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: id, Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
-		Text: unsealedDesignQuestion(t, &s), Options: jsonBytes([]string{designUnsealedAnswer}), AskedBy: &owner, Data: jsonBytes(unsealedDesignData{Selection: &s})}); err != nil {
+		Text: unsealedDesignQuestion(t, &s, chooser), Options: jsonBytes([]string{designUnsealedAnswer}), AskedBy: &owner, Data: jsonBytes(unsealedDesignData{Selection: &s})}); err != nil {
 		return out, err
 	}
 	if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: id}); err != nil {
 		return out, err
 	}
-	moved, err := questionTransition(q, id, questionEvent{To: "answered", Answer: ptr(designUnsealedAnswer), AnsweredBy: &owner, AnsweredNow: true})
+	// The row keeps the person, whose authority every admission checks again; the audit keeps who chose.
+	moved, err := recordQuestionAnswer(q, db.Question{ID: id, ProjectID: t.ProjectID, AskedBy: &owner}, designUnsealedAnswer, owner)
 	if err != nil {
 		return out, err
 	}
@@ -412,7 +418,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if err != nil {
 		return out, err
 	}
-	return s.reply(row, true), nil
+	return s.reply(q, row, true)
 }
 
 func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contract.DesignUnsealedGetReply, error) {
@@ -437,7 +443,10 @@ func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contra
 	if s == nil {
 		return nil, errNotFound
 	}
-	reply := s.reply(row, inForce)
+	reply, err := s.reply(q, row, inForce)
+	if err != nil {
+		return nil, err
+	}
 	switch t.State {
 	case db.TaskStatePaused, db.TaskStateCancelled, db.TaskStateFailed:
 		reply.State = "inactive"

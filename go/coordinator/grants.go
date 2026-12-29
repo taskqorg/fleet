@@ -176,7 +176,8 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 			return contract.ConnectionsDriftReply{}, err
 		}
 	}
-	last := map[string]contract.GrantChange{}
+	last := map[string]*contract.GrantChange{}
+	var changers []*string
 	for _, r := range audits {
 		var v struct {
 			Field      string  `json:"field"`
@@ -185,8 +186,13 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 			At         int64   `json:"at"`
 		}
 		if json.Unmarshal(r.Data, &v) == nil {
-			last[strings.TrimPrefix(r.Target, "connection:")] = contract.GrantChange{Field: v.Field, Actor: v.Actor, OnBehalfOf: v.OnBehalfOf, At: float64(v.At), Op: "connections_set_" + grantOpOf(v.Field)}
+			change := &contract.GrantChange{Field: v.Field, Actor: v.Actor, OnBehalfOf: v.OnBehalfOf, At: float64(v.At), Op: "connections_set_" + grantOpOf(v.Field)}
+			last[strings.TrimPrefix(r.Target, "connection:")] = change
+			changers = append(changers, &change.Actor)
 		}
+	}
+	if err := signText(q, changers...); err != nil {
+		return contract.ConnectionsDriftReply{}, err
 	}
 	ci := "github"
 	names := map[string]apiConnection{}
@@ -306,9 +312,7 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 				}
 			}
 		}
-		if l, ok := last[c.Name]; ok {
-			d.LastChange = &l
-		}
+		d.LastChange = last[c.Name]
 		out.Missing += int64(len(d.Missing))
 		out.Connections = append(out.Connections, d)
 	}

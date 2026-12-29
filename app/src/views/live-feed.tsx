@@ -2,10 +2,10 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Ops } from '../api.ts';
 import {
-  AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts, harnesses,
+  AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { historyPath, historyText } from './history.tsx';
+import { failedReason, historyPath, historyText, shownTaskCode } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -14,63 +14,26 @@ type FeedTone = 'read' | 'change' | 'run' | 'done' | 'waiting' | 'error';
 const LIFE: Record<Entry['outcome'], Life> = {
   ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep',
 };
-const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
 
-const WRITE_TOKENS = new Set([
-  'create', 'update', 'delete', 'remove', 'add', 'save', 'send', 'ask', 'reply', 'start', 'stop', 'kill',
-  'cancel', 'close', 'merge', 'publish', 'mark', 'rerun', 'cleanup', 'record', 'attach', 'command',
-  'withdraw', 'rename', 'fork', 'resume', 'transition', 'done', 'report', 'request', 'write', 'edit',
-  'set', 'put', 'post', 'patch', 'approve', 'reject', 'dismiss', 'resolve', 'reopen', 'hold', 'release',
-  'snooze', 'pause', 'assign',
-]);
-const READ_SUFFIXES = new Set([
-  'get', 'list', 'status', 'search', 'history', 'schema', 'query', 'read', 'logs', 'state', 'timers',
-  'count', 'view', 'check', 'capabilities', 'projects', 'issues', 'events', 'comments', 'apps',
-  'stacktrace', 'presets', 'handoffs', 'context', 'indices', 'series', 'expand', 'time', 'diagnose',
-  'catalogue', 'questions', 'grants', 'summary', 'detail', 'details', 'info', 'health', 'metrics',
-  'stats', 'diff',
-]);
-
-function isReadOnlyTool(tool: string): boolean {
-  const name = tool.split(' · ')[0].trim().toLowerCase();
-  const tokens = name.split(/[^a-z0-9]+/).filter(Boolean);
-  if (!tokens.length) return true;
-  if (tokens.some(t => WRITE_TOKENS.has(t))) return false;
-  return READ_SUFFIXES.has(tokens[tokens.length - 1]);
-}
-
-/** A failure's stored code in a few words. A code outside these tables adds nothing to "Failed". */
-const FAILED_WORDS: Record<string, string> = {
-  nothing_delivered: 'nothing delivered', 'query-refused': 'query refused', 'bad-query': 'query refused',
-};
-const SQL_WORDS: Record<string, string> = {
-  '42703': 'unknown column', '42P01': 'unknown table', '42883': 'unknown function', '42501': 'no permission',
-  '42601': 'syntax error', '22P02': 'invalid value',
-};
 function failedText(e: Entry): string {
-  const words = FAILED_WORDS[String(e.detail?.errorCode ?? e.detail?.problem)];
-  if (!words) return e.verb && e.verb !== 'failed' ? `Failed · ${e.verb}` : 'Failed';
-  const sql = SQL_WORDS[String(e.detail?.sqlState)];
-  return `Failed · ${words}${sql ? `: ${sql}` : ''}`;
+  const reason = failedReason(e) || (e.verb !== 'failed' ? e.verb : '');
+  return reason ? `Failed · ${reason}` : 'Failed';
 }
 
-function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; readOp?: string; statusText?: string } {
+/** An outside agent's call is titled by its tool alone: the signature on the row says who made it. */
+const outsidePrefix = 'Outside agent · ';
+const entryTitle = (e: Entry) => e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
+
+function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; statusText?: string } {
   if (e.outcome === 'failed') {
     return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: failedText(e) };
   }
   if (e.outcome === 'waiting') {
     return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
   }
-  const outsidePrefix = 'Outside agent · ';
-  const isToolRun = e.kind === 'run' && (e.detail?.executionKind === 'tool_run' || e.title.startsWith(outsidePrefix));
-  if (isToolRun) {
-    const toolLabel = e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
-    const rawTool = typeof e.detail?.tool === 'string' && e.detail.tool ? e.detail.tool : toolLabel;
-    if (isReadOnlyTool(rawTool)) {
-      return { row: 1, tone: 'read', icon: 'terminal', readOp: toolLabel };
-    }
-    return { row: 2, tone: 'change', icon: 'terminal', statusText: e.verb ? `Changed · ${e.verb}` : 'Changed' };
+  if (e.kind === 'call') {
+    if (e.detail?.reads === true) return { row: 1, tone: 'read', icon: 'terminal' };
+    return { row: 2, tone: 'change', icon: 'terminal', statusText: e.detail?.reads === false ? `Changed · ${e.verb}` : e.verb };
   }
   if (e.kind === 'task' && (e.verb === 'completed' || e.outcome === 'ok')) {
     return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${e.verb}` };
@@ -127,8 +90,7 @@ export function LiveFeedSection(p: {
         const isRead = () => item().tone === 'read';
         const chosen = () => chosenSeq() === e().seq;
         const to = () => historyPath(e());
-        const actor = () => e().actor && !(e().actor! in harnesses) ? shortActor(e().actor!) : undefined;
-        const subject = () => isRead() ? (item().readOp || e().title) : (e().title || historyText(e(), hostName));
+        const subject = () => entryTitle(e()) || historyText(e(), hostName);
         const code = () => isRead() ? undefined : subject().match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
         const title = () => code() ? subject().slice(code()!.length + 1) : subject();
         const open = () => {
@@ -155,13 +117,7 @@ export function LiveFeedSection(p: {
               <span class="sr-only">{e().verb}</span>
             </Show>
           </span>}
-          facts={<span class="row-facts" data-ui="row-facts">
-            <Show when={isRead() && actor()}><span class="who">{actor()}</span></Show>
-            <Show when={!isRead()}>
-              <WorkFacts attempts={e().verb === 'trials' ? 1 : e().n} agent={e().actor} time={<AgeChip t={e().at} />} />
-            </Show>
-            <Show when={isRead()}><AgeChip t={e().at} /></Show>
-          </span>} />;
+          facts={<WorkFacts attempts={isRead() || e().verb === 'trials' ? 1 : e().n} by={e().signature} code={isRead() ? undefined : shownTaskCode(subject())} time={<AgeChip t={e().at} />} />} />;
       }}</For>
     </ul>
   </section>;

@@ -150,7 +150,7 @@ func (e *executor) cleanHostProject(cmd contract.Command) string {
 		if shared {
 			continue
 		}
-		if err := e.cleanOwnedBaseCheckout(checkout, p.ProjectId, &ledger); err != nil {
+		if err := e.cleanOwnedBaseCheckout(checkout, p.ProjectId, cmd.ExecutionId(), &ledger); err != nil {
 			return "host-project-cleanup-base-checkout-unverified"
 		}
 	}
@@ -432,7 +432,7 @@ func removeProjectOwnedDirectory(root, path string, ledger *cleanupLedger) error
 	return nil
 }
 
-func (e *executor) cleanOwnedBaseCheckout(checkout, project string, ledger *cleanupLedger) error {
+func (e *executor) cleanOwnedBaseCheckout(checkout, project, execution string, ledger *cleanupLedger) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -495,16 +495,16 @@ func (e *executor) cleanOwnedBaseCheckout(checkout, project string, ledger *clea
 	if err := projectCleanupTreeIsClean(checkout); err != nil {
 		return err
 	}
-	if err := cleanFleetBaseRefs(checkout, original.PrepareCheckout.Payload.Repo); err != nil {
+	if err := cleanFleetBaseRefs(checkout, original.PrepareCheckout.Payload.Repo, gitReadsFor(contract.ProjectContext{}, project, execution)); err != nil {
 		return err
 	}
 	return removeProjectOwnedDirectory(parent, checkout, ledger)
 }
 
-func cleanFleetBaseRefs(checkout string, repo contract.ProjectRepo) error {
+func cleanFleetBaseRefs(checkout string, repo contract.ProjectRepo, project contract.ProjectContext) error {
 	// Confirm ordinary refs against the remote immediately before removal.
 	// Hidden refs, notes, stashes and any other local-only data keep the clone.
-	access, err := gitEnv(contract.ProjectContext{}, &repo, connectionsDir())
+	access, err := gitEnv(project, &repo, connectionsDir())
 	if err != nil {
 		return err
 	}
@@ -512,7 +512,7 @@ func cleanFleetBaseRefs(checkout string, repo contract.ProjectRepo) error {
 		access = append(access, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}
 	cmd := cleanCmd("git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
-		"ls-remote", "--refs", "--", str0(repo.Remote))
+		"--git-dir=/dev/null", "ls-remote", "--refs", "--", str0(repo.Remote))
 	gitApply(cmd.Cmd, access)
 	raw, err := boundedOutput(cmd.Cmd, probeWait)
 	if err != nil {

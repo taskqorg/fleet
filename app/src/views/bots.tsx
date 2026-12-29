@@ -349,11 +349,11 @@ function BotOverviewTab(props: {
     && !props.runsRead.stale && !props.runsRead.error;
   const activeOrWaitingTasks = createMemo(() => props.tasks.filter(t => classifyBotTaskBucket(t.state) !== 'history'));
   // Failed runs come first and are read on their own: the newest page of a busy bot may hold none of them (FLT-62). Other
-  // problems of the loaded page fill the rest; a shadow wake is a logged comparison, no run. No total is known or shown.
+  // problems of the loaded page fill the rest. No total is known or shown.
   const failedRuns = useOp('bot_runs', () => ({ botId: props.bot.id, state: 'failed', limit: 3 }));
   const runProblems = createMemo(() => [
     ...failedRuns.data?.runs ?? props.runs.filter(r => r.state === 'failed'),
-    ...props.runs.filter(r => r.state !== 'failed' && r.reason !== 'shadow' && (r.observation === 'unconfirmed' || !!r.problem)),
+    ...props.runs.filter(r => r.state !== 'failed' && (r.observation === 'unconfirmed' || !!r.problem)),
   ].slice(0, 3));
 
   return (
@@ -710,19 +710,9 @@ function BotConfiguration(props: {
   );
 }
 
-type BotRevisionAuthor = NonNullable<NonNullable<Ops['bot_get']['reply']['settingsRevision']>['provenance']>;
 type ConfigurationValue = {
   key: string; title: string; value: string; source: string; author?: string; revision?: number; stale?: boolean; base?: string;
 };
-
-function botRevisionAuthor(author: BotRevisionAuthor | undefined, bot: Bot) {
-  if (author?.actor === 'human') return author.authorName || 'Human operator';
-  if (author?.actor === 'agent') return 'Fleet agent';
-  if (author?.actor === 'fleet') return 'Fleet';
-  if (author?.actor === 'bot:' + bot.id) return bot.settings.name;
-  if (author?.actor.startsWith('bot:')) return 'Fleet bot';
-  return 'Author unavailable';
-}
 
 function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boolean; chatDisabled?: string }) {
   const [, go] = useLocation();
@@ -752,8 +742,8 @@ function BotConfigurationRead(props: { bot: Bot; canEdit?: boolean; stale: boole
   const profile = () => revisions.data?.standingInstructions;
   const settingsRow = (key: 'purpose' | 'soul' | 'instructions', title: string): ConfigurationValue => ({
     key, title, value: props.bot.settings[key], source: 'Bot settings', revision: props.bot.revision, stale: props.stale, base: blank[key],
-    author: botRevisionAuthor(current(revisions) && revisions.data?.settingsRevision?.revision === props.bot.revision
-      ? revisions.data.settingsRevision.provenance : undefined, props.bot),
+    author: (current(revisions) && revisions.data?.settingsRevision?.revision === props.bot.revision
+      ? revisions.data.settingsRevision.provenance : undefined)?.authorName ?? 'Author unavailable',
   });
   const action = (event: MouseEvent, value?: ConfigurationValue) => {
     blurSoulOnReturn = value?.key === 'soul' && 'pointerType' in event && event.pointerType === 'touch';
@@ -805,8 +795,8 @@ Requested change: `;
           <ConfigurationReadRow value={{
             key: 'automation:' + trigger().id, title: 'Automation prompt', value: trigger().settings.text,
             source: trigger().settings.name, revision: trigger().revision, stale: !current(triggers),
-            author: botRevisionAuthor(current(revision) && revision.data?.revision === trigger().revision
-              ? revision.data?.provenance : undefined, props.bot),
+            author: (current(revision) && revision.data?.revision === trigger().revision
+              ? revision.data?.provenance : undefined)?.authorName ?? 'Author unavailable',
           }} disabled={reason()} onChange={action} />
         </Show>;
       }}</For>
@@ -818,8 +808,8 @@ Requested change: `;
       <ConfigurationReadRow value={{
         key: 'memory', title: 'Memory (bot notes)', value: props.bot.memory,
         source: 'Bot project memory', revision: props.bot.memoryRevision || undefined, stale: props.stale,
-        author: botRevisionAuthor(current(revisions) && revisions.data?.memoryRevision?.revision === props.bot.memoryRevision
-          ? revisions.data.memoryRevision.provenance : undefined, props.bot),
+        author: (current(revisions) && revisions.data?.memoryRevision?.revision === props.bot.memoryRevision
+          ? revisions.data.memoryRevision.provenance : undefined)?.authorName ?? 'Author unavailable',
       }} disabled={reason()} onChange={action} />
     </Show>
     <InheritedRows count={inheritedKeys().length + runtimeDefaults().length}>

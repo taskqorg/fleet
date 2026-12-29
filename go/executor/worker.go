@@ -776,7 +776,7 @@ func runWorker(args []string) error {
 		l.deadline = time.Now().Add(time.Duration(*spec.TimeoutMs) * time.Millisecond)
 	}
 	killFail := func() {
-		proc.Kill()
+		proc.End(errors.New("the run did not start"))
 		proc.Wait()
 		closePipeSide()
 	}
@@ -897,6 +897,7 @@ func runWorker(args []string) error {
 				case "stop":
 					mu.Lock()
 					l.stopped = true
+					proc.Ending(context.Canceled)
 					if killOwned() == nil {
 						resp.Ok, resp.Accepted = true, true
 					} else {
@@ -997,6 +998,7 @@ func runWorker(args []string) error {
 		if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && !preTurnRejected(event) {
 			markCleanupUnknown(cleanupProtocolFailed)
 			l.stopped = true
+			proc.Ending(errors.New("the protocol failed"))
 		}
 		if kind == "turn.failed" && event["stopReason"] == antigravityQuotaStop {
 			quotaRejected = true
@@ -1174,7 +1176,9 @@ func runWorker(args []string) error {
 					// The final native result already states the harness outcome. The leader only lingers (a
 					// background task, a slow shutdown), so this teardown ends the run without making it unknown.
 					resultTeardown = true
+					proc.Ending(nil)
 				default:
+					proc.Ending(errors.New("the harness did not exit"))
 					markCleanupUnknown(cleanupHarnessExit)
 				}
 				if err := killOwned(); err != nil {
@@ -1190,6 +1194,7 @@ func runWorker(args []string) error {
 			mu.Lock()
 			if !l.exitedNow() && !l.stopped {
 				l.timedOut, l.stopped = true, true
+				proc.Ending(context.DeadlineExceeded)
 				l.seq++
 				_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: string(contract.FleetEventTypeScriptTimeout), Data: json.RawMessage(enc(contract.ScriptTimeout{TimeoutMs: l.timeoutMs}))})
 				if killOwned() != nil {

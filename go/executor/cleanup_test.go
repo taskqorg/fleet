@@ -34,6 +34,87 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
+	t.Run("urgent sweep", urgentSweepWaitsForAChange)
+	t.Run("refused transcript", refusedTranscriptNamesItsReason)
+	t.Run("web build store", webBuildStoreIsKeptAndFilled)
+}
+
+// A transcript codex does not delete stays, and the error the log prints has what codex said, without credentials.
+func refusedTranscriptNamesItsReason(t *testing.T) {
+	home := t.TempDir()
+	codex := filepath.Join(home, "codex")
+	noErr(t, os.WriteFile(codex, []byte("#!/bin/sh\necho \"Error: failed to $1 session; Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456\" >&2\nexit 1\n"), 0o700))
+	err := codexDelete(registryEntry{Harness: "codex", Home: home, NativeHome: home, Executable: codex}, "019b0000-0000-7000-8000-000000000001")
+	if got := fmt.Sprint(err); !strings.Contains(got, "exit status 1: Error: failed to delete session") || strings.Contains(got, "abcdefghij") {
+		t.Errorf("error %q, want the exit status and codex's own words without the credential", got)
+	}
+}
+
+// A store that lacks the lockfile of origin/main gets one download a day; its failure is named, a check that waited for
+// it passes, and no sweep removes it. The store of another project goes.
+func webBuildStoreIsKeptAndFilled(t *testing.T) {
+	checkout, bin := fixtureRepo(t), t.TempDir()
+	root, err := canon(t.TempDir())
+	noErr(t, err)
+	runGit(t, checkout, "tag", "origin/main") // must not win over the remote branch
+	mustWriteCleanup(t, filepath.Join(checkout, "package.json"), "{}")
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "new")
+	runGit(t, checkout, "add", ".")
+	runGit(t, checkout, "commit", "-qm", "lock")
+	runGit(t, checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "old")
+	// The registry answers from its second call on.
+	pnpm, calls := filepath.Join(bin, "pnpm"), filepath.Join(bin, "calls")
+	noErr(t, os.WriteFile(pnpm, []byte("#!/bin/sh\nfor store; do :; done\n"+
+		"case \"$*\" in *--offline*) [ -d \"$store/v10\" ]; exit;; esac\necho \"$(cat pnpm-lock.yaml) $*\" >> "+calls+
+		"\n[ $(wc -l < "+calls+") -gt 1 ] || { echo ERR_PNPM_FETCH_503; exit 1; }\nmkdir -p \"$store/v10\"\n"), 0o700))
+	tried := filepath.Join(root, "web-build-fill-"+sha([]byte("new")))
+	for i, step := range []struct{ calls, failure string }{{"1", "ERR_PNPM_FETCH_503"}, {"1", "ERR_PNPM_FETCH_503"}, {"2", ""}, {"2", ""}} {
+		if i == 2 {
+			yesterday := time.Now().Add(-24 * time.Hour)
+			noErr(t, os.Chtimes(tried, yesterday, yesterday))
+		}
+		err := verifyPnpmStore(root, webBuildProject, checkout, pnpm, nil)
+		if (err == nil) != (step.failure == "") || err != nil && !strings.Contains(err.Error(), step.failure) {
+			t.Errorf("check %d: %v, want %q", i+1, err, step.failure)
+		}
+		b, _ := os.ReadFile(calls)
+		if got := strings.Count(string(b), "new install --frozen-lockfile --ignore-scripts"); strconv.Itoa(got) != step.calls {
+			t.Errorf("check %d: %d downloads, want %s: %s", i+1, got, step.calls, b)
+		}
+	}
+	other := filepath.Join(root, "go-cache", sha([]byte("other")), "pnpm-store", "v10")
+	noErr(t, os.MkdirAll(other, 0o700))
+	if units := boundedUnits(root, maxEvictionTier); len(units) != 1 || units[0].path != other {
+		t.Errorf("the sweep may remove %v, want only %s", units, other)
+	}
+}
+
+// Below the reserve a sweep that did not restore it repeats after an hour or after a further loss, not on every pass.
+func urgentSweepWaitsForAChange(t *testing.T) {
+	const gb = 1e9
+	e, free, tiers := &executor{}, 150*gb, []int{}
+	for _, step := range []struct {
+		name   string
+		change func()
+		want   []int // tiers of all sweeps so far
+	}{
+		{"low", func() {}, []int{0}},
+		{"an hour later", func() { e.urgent.at = e.urgent.at.Add(-urgentEscalationEvery) }, []int{0, 1}},
+		{"29 GB less", func() { free -= 29 * gb }, []int{0, 1}},
+		{"30 GB less", func() { free -= gb }, []int{0, 1, 2}},
+		{"restored", func() { free = 250 * gb }, []int{0, 1, 2}},
+		{"low again", func() { free = 150 * gb }, []int{0, 1, 2, 0}},
+	} {
+		step.change()
+		for range 3 {
+			e.placementDisk(func() (*float64, *float64) { return new(free), new(2000 * gb) },
+				func(_ int64, tier int) { tiers = append(tiers, tier) })
+		}
+		if !slices.Equal(tiers, step.want) {
+			t.Errorf("%s: sweeps at tiers %v, want %v", step.name, tiers, step.want)
+		}
+	}
 }
 
 // fstrim runs where it is found and permitted; where it is missing or refused the ledger has the reason, and a call
@@ -169,7 +250,8 @@ func sweepKeepsSessionsInUse(t *testing.T) {
 	}
 }
 
-// A checkout only old commands name does not hide the host total; one a current definition names still does.
+// A declared folder that is not a Git checkout counts with its files and does not hide the host total; one that
+// cannot be read still does, by name.
 func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	root, err := canon(t.TempDir())
 	noErr(t, err)
@@ -178,26 +260,43 @@ func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	noErr(t, exec.Command("git", "init", "-q", live).Run())
 	e := &executor{db: journal(t), root: t.TempDir(), sessions: t.TempDir(), host: "h"}
 	e.cleanupDB = e.db
-	for _, path := range []string{live, old} {
+	own := filepath.Join(e.root, "checkouts", "own") // an earlier checkout in the executor's own directory
+	noErr(t, exec.Command("git", "init", "-q", own).Run())
+	declare := func(path string) {
 		_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES(?1,json_object('payload',json_object('projectId',?1,'project',
 			json_object('environments',json_array(json_object('hostId','h','checkoutPath',?1))))),1)`, path)
 		noErr(t, err)
 	}
-	for _, c := range []struct {
-		targets []string
-		gap     string
-	}{{nil, old + ": not a usable Git checkout"}, {[]string{live}, ""}, {[]string{live, old}, old + ": not a usable Git checkout"}} {
-		var targets []contract.HostReadinessTarget
-		for _, path := range c.targets {
-			targets = append(targets, contract.HostReadinessTarget{Project: path, CheckoutPath: &path})
-		}
-		e.readinessCache.setTargets(targets)
+	for _, path := range []string{live, old, own} {
+		declare(path)
+	}
+	check := func(gap string, oldCounts bool) {
+		t.Helper()
 		scan := newDiskFileScan()
-		_, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
-		if n == 0 || complete != (c.gap == "") || scan.gap != c.gap {
-			t.Errorf("targets %v: %d bytes, complete %t, gap %q", c.targets, n, complete, scan.gap)
+		projects, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
+		if derefInt64(projects[live].BaseCheckouts) == 0 || derefInt64(projects[own].BaseCheckouts) == 0 || complete != (gap == "") || scan.gap != gap || (derefInt64(projects[old].BaseCheckouts) > 0) != oldCounts {
+			t.Errorf("%d bytes, complete %t, gap %q, projects %+v", n, complete, scan.gap, projects)
 		}
 	}
+	check("", false)
+	noErr(t, os.WriteFile(filepath.Join(old, "left"), []byte("left"), 0o600))
+	check("", true)
+	linked, inner := filepath.Join(root, "linked"), filepath.Join(old, "inner")
+	noErr(t, os.Mkdir(linked, 0o700))
+	noErr(t, os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: "+filepath.Join(root, "gone")), 0o600))
+	declare(linked)
+	check(linked+": not a usable Git checkout", true) // the main repository of a linked worktree is missing
+	noErr(t, os.RemoveAll(linked))
+	check("", true) // a folder that is gone holds nothing
+	if os.Geteuid() == 0 {
+		return // root reads every folder
+	}
+	noErr(t, os.Mkdir(inner, 0o700))
+	noErr(t, os.Chmod(old, 0))
+	t.Cleanup(func() { _ = os.Chmod(old, 0o700) })
+	check(old+": permission denied", false)
+	declare(inner)
+	check(inner+": permission denied", false) // its parent cannot be read
 }
 
 func preparingSessionIsBusy(t *testing.T) {
@@ -327,9 +426,21 @@ func sweepKeepsUnstoredResults(t *testing.T) {
 		t.Fatal("quarantine reused proof from before an accepted and completed command")
 	}
 
+	// The temporary Git folders of publishing servers: one a crash left goes, one in use and every other file stay, also
+	// when an executor starts beside a running server.
+	spool := func(name string) string { return filepath.Join(e.root, "spool", name) }
+	for _, name := range []string{publishingTemp + "left", publishingTemp + "used", "upload"} {
+		mustWriteCleanup(t, filepath.Join(spool(name), "HEAD"), "invented")
+		age(t, spool(name), 48*time.Hour)
+	}
+	noErr(t, os.Chtimes(filepath.Join(spool(publishingTemp+"used"), "HEAD"), time.Now(), time.Now()))
+	cleanupAtStart(e.root, nil)
 	e.sweepLocal(e.sessionSweepRoots(), false, 0)
 	if exists(stored) {
 		t.Fatal("the sweep kept an idle directory with matching stored bytes")
+	}
+	if exists(spool(publishingTemp+"left")) || !exists(spool(publishingTemp+"used")) || !exists(spool("upload")) {
+		t.Error("the sweep of the spool removed a wrong folder")
 	}
 	for _, session := range []string{"missing-proof", "legacy", "verifying"} {
 		if !exists(filepath.Join(e.sessions, session, "output", "result.json")) {
@@ -344,7 +455,7 @@ func sweepTmpKeepsFreshFiles(t *testing.T) {
 	mustWriteCleanup(t, filepath.Join(dir, "fresh/a/f"), "")
 	age(t, dir, 48*time.Hour)
 	noErr(t, os.Chtimes(filepath.Join(dir, "fresh/a/f"), time.Now(), time.Now()))
-	if c := sweepTmp(dir, 24*time.Hour, time.Now()); c.dirs != 1 || exists(filepath.Join(dir, "stale")) || !exists(filepath.Join(dir, "fresh")) {
+	if c := sweepTmp(dir, "", 24*time.Hour, time.Now()); c.dirs != 1 || exists(filepath.Join(dir, "stale")) || !exists(filepath.Join(dir, "fresh")) {
 		t.Fatalf("%+v", c)
 	}
 }
@@ -417,6 +528,91 @@ func teardownSavesSource(t *testing.T) {
 			if got := runGit(t, top, "show", object); got != want {
 				t.Errorf("%s = %q, want %q", object, got, want)
 			}
+		}
+	}
+	// An idle worktree of an open task goes only with empty output folders and no open launch; the next launch restores it.
+	const idle = "0a1b2c3d-1234-4234-a234-0123456789ab"
+	dir := e.commandDir(idle, "")
+	w := filepath.Join(dir, "worktree")
+	runGit(t, top, "worktree", "add", "-q", "-b", "fleet/"+idle, w)
+	mustWriteCleanup(t, filepath.Join(w, "tracked"), "staged")
+	runGit(t, w, "add", "tracked")
+	mustWriteCleanup(t, filepath.Join(w, "new"), "untracked")
+	result := mustWriteCleanup(t, filepath.Join(w, "output/sub/result.json"), "{}")
+	dehydrate := func(session string) contract.Teardown {
+		return e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": session, "hostId": "local",
+			"payload": M{"retentionTeardown": true, "preserveSource": true, "dehydrate": true, "project": M{}, "workingDirectory": top}}), "c", session)
+	}
+	launch := func(session string) string { // the restored worktree's status, or the refusal
+		w, _, _, _, err := worktree(e.commandDir(session, ""), session, top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false, false)
+		if err != nil {
+			return err.Error()
+		}
+		return runGit(t, w, "status", "--porcelain")
+	}
+	for _, tc := range []struct{ name, change, reason string }{
+		{"file in output", "", "dehydrate-output-kept"},
+		{"open launch", "INSERT INTO launches(execution,command,session) VALUES('idle','c-idle','" + idle + "')", string(contract.InventoryOutcomeBusyLaunch)},
+		{"empty output", "DELETE FROM launches WHERE session='" + idle + "'", ""},
+	} {
+		if tc.change != "" {
+			_ = os.Remove(result)
+			_, err := e.db.Exec(tc.change)
+			noErr(t, err)
+		}
+		got := dehydrate(idle)
+		if str0(got.Reason) != tc.reason || got.Removed != (tc.reason == "") || exists(w) != (tc.reason != "") {
+			t.Fatalf("%s: teardown = %+v, reason %q, want %q", tc.name, got, str0(got.Reason), tc.reason)
+		}
+	}
+	if got := launch(idle); got != "M  tracked\n?? new" {
+		t.Errorf("restored worktree status %q", got)
+	}
+	// The host can crash at each step after the marker; the next launch still has every file.
+	for i, tc := range []struct {
+		name      string
+		restoring bool
+		crash     func(session, w string)
+	}{
+		{"before the removal, asked again", false, func(session, _ string) { dehydrate(session) }},
+		{"folder gone, still registered, swept", false, func(_, w string) {
+			mustWriteCleanup(t, filepath.Join(filepath.Dir(w), ".sweep-worktree-1", "worktree", "left"), "")
+			noErr(t, os.RemoveAll(w))
+			e.sweepWorktreeRegistrations([]string{e.sessions}, []knownRepository{{common: filepath.Join(top, ".git")}})
+		}},
+		{"halfway through the restore", true, func(_, w string) {
+			runGit(t, top, "worktree", "lock", "--reason", "initializing", w)
+			noErr(t, os.Remove(filepath.Join(w, "tracked")))
+		}},
+	} {
+		session := fmt.Sprintf("0a1b2c3d-1234-4234-a234-0123456789a%d", i)
+		dir := e.commandDir(session, "")
+		w := filepath.Join(dir, "worktree")
+		runGit(t, top, "worktree", "add", "-q", "-b", "fleet/"+session, w)
+		mustWriteCleanup(t, filepath.Join(w, "added"), "staged")
+		runGit(t, w, "add", "added")
+		mustWriteCleanup(t, filepath.Join(w, "new"), "untracked")
+		status, err := dehydrateStatus(w, []string{"-C", w, "status", "--porcelain=v1", "-z", "--untracked-files=all"})
+		noErr(t, err)
+		ref, err := keepWorktreeSource(dir, w, session, status)
+		noErr(t, err)
+		noErr(t, writeDehydratedMarker(dir, filepath.Join(dir, dehydratedWorktreeFile), dehydratedWorktree{Repo: top, Commit: runGit(t, top, "rev-parse", ref), Restoring: tc.restoring}))
+		tc.crash(session, w)
+		if got := launch(session); got != "A  added\n?? new" {
+			t.Errorf("crash %s: launch %q", tc.name, got)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, ".sweep-worktree-*")); len(left) != 0 {
+			t.Errorf("crash %s: %v stays", tc.name, left)
+		}
+	}
+	// A workspace without a worktree goes with its session directory, unless another workspace of it still has one.
+	for session, detail := range map[string]string{"no-worktree": "", "source-not-saved": "directory-kept"} {
+		dir := e.commandDir(session, "other")
+		mustWriteCleanup(t, filepath.Join(dir, "marker"), "account")
+		got := e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": session, "hostId": "local",
+			"payload": M{"retentionTeardown": true, "releaseWorkspace": true, "keepBranch": true, "preserveSource": true, "workspaceKey": "other", "project": M{}, "workingDirectory": top}}), "c", session)
+		if str0(got.Reason) != "no-worktree" || str0(got.Detail) != detail || exists(dir) != (detail != "") {
+			t.Errorf("%s: teardown = %+v, reason %q, detail %q, directory there %v", session, got, str0(got.Reason), str0(got.Detail), exists(dir))
 		}
 	}
 	// Each teardown the coordinator hands out ends in a receipt, also of an attempt that failed preparing here; the

@@ -1,17 +1,19 @@
 // History (docs/designs/fleet-history.md, docs/design-system/pages/history.md): what happened in Fleet, newest first. One
 // list for every scope: the History page reads everything, a section its own (Lab: section lab), an object its own
 // (taskId, sessionId, hostId, botId, experimentId). Data: history_view; its first page rereads on activity changes and
-// older pages load on scroll (OR-65). Repeats come folded from the server with ×N (OR-58); the time is rightmost (OR-64).
+// older pages load on scroll (OR-65). Every event is its own row; Fold repeats asks
+// the server to fold them with ×N. The time is rightmost (OR-64).
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, harnesses, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, day, dayStart, hostLabel, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
+import { problemPath } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -20,13 +22,9 @@ type Entry = Ops['history_view']['reply']['entries'][number];
 const LIFE: Record<Entry['outcome'], Life> = { ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep' };
 const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', completed: 'done', cancelled: 'cancelled', waiting: 'waiting', paused: 'paused', failed: 'failed', queued: 'queued' };
 
-/** An actor as a row shows it: a person by the name part of their email, an agent execution as "agent", never a raw UUID (OR-38). */
-const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
-
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release' };
+const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: 'conversation', call: 'outside call' };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {
@@ -34,7 +32,39 @@ function untitled(e: Entry): string {
   return e.kind === 'run' && typeof k === 'string' && k in RUN_WORDS ? RUN_WORDS[k] : KIND_WORDS[e.kind] ?? '';
 }
 
-/** The row's sentence: the subject's title and what happened to it. */
+/** A failure's stored code, or its HTTP status, in a few words. A value outside these tables adds nothing. */
+const FAILED_WORDS: Record<string, string> = {
+  nothing_delivered: 'nothing delivered', 'query-refused': 'query refused', 'bad-query': 'query refused',
+};
+const SQL_WORDS: Record<string, string> = {
+  '42703': 'unknown column', '42P01': 'unknown table', '42883': 'unknown function', '42501': 'no permission',
+  '42601': 'syntax error', '22P02': 'invalid value',
+};
+const STATUS_WORDS: Record<string, string> = {
+  400: 'wrong input', 401: 'no access', 403: 'no access', 404: 'not found', 409: 'conflict', 413: 'too large', 429: 'too many calls',
+  500: 'internal error', 502: 'service failed', 503: 'service unavailable', 504: 'timed out',
+};
+/** What an outside agent's failed call asked for, by code, and why it failed. */
+export function failedReason(e: Entry): string {
+  const d = e.detail ?? {}, sql = SQL_WORDS[String(d.sqlState)];
+  const why = FAILED_WORDS[String(d.errorCode ?? d.problem)] ?? STATUS_WORDS[String(d.status)];
+  return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
+}
+
+/** Why a task was held, paused or cancelled, or a host's update did not succeed, as given then, or a review's own summary
+ *  of its verdict; an entry written before reasons were kept has none. */
+function stopReason(e: Entry): string {
+  const why = e.kind === 'task' || e.kind === 'release' || e.kind === 'delivery' ? e.detail?.reason : undefined;
+  return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
+}
+const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
+
+/** The task code that a row's title already shows, alone or after its conversation's code, so the signature leaves it out
+ *  (docs/contracts/signature.md, rule 11). */
+export const shownTaskCode = (title: string) => title.match(/^(?:C-[A-Z0-9]+-\d+ · )?(T-[A-Z0-9]+-\d+)(?= )/)?.[1];
+
+/** The row's sentence: the subject's title and what happened to it. A changed setting or access, a host's release and
+ *  Fleet's own delivery steps come with their words from history_view. */
 export function historyText(e: Entry, hostName: (id: string) => string = id => id): string {
   const what = e.title || untitled(e);
   if (e.kind === 'task' && e.detail?.field === 'live_check_attached') {
@@ -49,14 +79,43 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     const clip = (x: string) => (x.length > 60 ? `${x.slice(0, 59)}…` : x);
     return `${what}: replan applied by Fleet. ${total ? `Dropped ${total}.` : 'Nothing dropped.'}${follow.length ? ` Follow-up: ${follow.join(', ')}.` : ''}${total ? ` ${dropped.map(clip).join('; ')}${more ? `; and ${more} more` : ''}.` : ''} ${String(v.Change ?? '')}`;
   }
-  if (e.kind === 'task' && e.verb !== 'created') return `${what} ${TASK_WORDS[e.verb] ?? e.verb}`;
+  if (e.kind === 'task' && e.verb === 'edited') {
+    const fields = Array.isArray(e.detail?.value) ? (e.detail.value as string[]).map(f => f.replace(/[A-Z]/g, x => ' ' + x.toLowerCase())) : [];
+    return `${what} edited${fields.length ? `: ${fields.join(', ')}` : ''}`;
+  }
+  if (e.kind === 'task' && e.verb === 'dependency changed') {
+    const { from, to, reason } = e.detail ?? {};
+    const change = from && to ? `waits for ${to} instead of ${from}` : to ? `waits for ${to}` : `no longer waits for ${from ?? 'another task'}`;
+    return `${what} ${change}${reason ? `: ${reason}` : ''}`;
+  }
+  if (e.kind === 'task') {
+    const why = stopReason(e), word = e.verb === 'created' ? e.detail?.held ? 'created, held' : 'created' : taskWord(e);
+    return `${what} ${word}${why && `: ${why}`}`;
+  }
+  if (e.kind === 'release' && e.detail?.field === 'update') {
+    const why = stopReason(e);
+    return `${what}${e.hostId ? ` on ${hostName(e.hostId)}` : ''} ${e.verb}${why && `: ${why}`}`;
+  }
+  if (e.kind === 'delivery') {
+    const why = stopReason(e);
+    return `${what} ${e.verb}${why && `: ${why}`}`;
+  }
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
+  if (e.kind === 'problem') {
+    const how = e.detail?.value;
+    return `Problem ${e.verb}${e.verb === 'closed' && typeof how === 'string' ? `, ${how.replaceAll('-', ' ')}` : ''}: ${what}`;
+  }
+  if (e.kind === 'conversation') return `Conversation ${e.verb}: ${what}`;
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;
   if (e.kind === 'run' && e.verb === 'trials') {
     // An experiment's trials in one entry (history_view folds them): how many, and how they stand.
     const d = e.detail ?? {}, c = (k: string) => (typeof d[k] === 'number' ? d[k] as number : 0);
     const parts = [`${e.n} ${e.n === 1 ? 'trial' : 'trials'}`, ...(['running', 'finished', 'failed', 'stopped'] as const).filter(k => c(k) > 0).map(k => `${c(k)} ${k}`)];
     return `${e.title.replace(/ trial$/, '')}: ${parts.join(', ')}`;
+  }
+  if (e.kind === 'call') {
+    const reason = e.outcome === 'failed' ? failedReason(e) : '';
+    return `${what} ${e.verb}${reason && ` · ${reason}`}`;
   }
   if (e.kind === 'run') {
     // A host job names its host; an untitled run (written before fleet_activity named it) its harness.
@@ -76,6 +135,8 @@ export function historyPath(e: Entry, inside?: 'task'): string | null {
   if (e.kind === 'question' && e.subject.startsWith('question:') && e.section !== 'system') {
     return '/questions/' + encodeURIComponent(e.subject.slice('question:'.length));
   }
+  if (e.kind === 'conversation' && e.sessionId) return `/conversations/${encodeURIComponent(e.sessionId)}`;
+  if (e.kind === 'problem') return problemPath(e.subject.slice('problem:'.length));
   if (e.taskId && inside !== 'task') return `/tasks/${encodeURIComponent(e.taskId)}`;
   if (e.experimentId) return `/lab/${encodeURIComponent(e.experimentId)}`;
   if (e.sessionId) return `/conversations/${encodeURIComponent(e.sessionId)}`;
@@ -103,29 +164,24 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
-      const actor = e.actor && !(e.actor in harnesses) ? shortActor(e.actor) : undefined;
       const sentence = p.groupedFinished ? e.title : historyText(e, hostName);
-      const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
-      const simple = e.title && sentence === e.title + ' ' + verb;
+      const verb = e.kind === 'task' && e.verb !== 'created' ? taskWord(e) : e.verb;
+      const simple = e.title && (sentence === e.title + ' ' + verb || !p.groupedFinished && !!stopReason(e));
       const subject = simple ? e.title : sentence;
       const code = subject.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
       const action = simple ? verb.replaceAll('_', ' ') : undefined;
       return <LiveRow kind="event" layout="work" related={!!p.relatedTaskId && e.taskId === p.relatedTaskId} state={LIFE[e.outcome]}
         code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
-        workStatus={[action && action[0].toUpperCase() + action.slice(1), actor].filter(Boolean).join(' · ')}
+        workStatus={action && action[0].toUpperCase() + action.slice(1)}
         returnKey={returnKey} onOpen={open}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} time={<AgeChip t={e.at} />} />} />;
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(subject)} time={<AgeChip t={e.at} />} />} />;
     }
     const prev = i() > 0 ? p.entries[i() - 1] : null;
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open}
-        facts={<>
-          {/* A harness shows as its mark in the work facts; a person, bot or system actor as a quiet name. */}
-          <Show when={e.actor && !(e.actor in harnesses)}><span class="lr-fact muted">{shortActor(e.actor!)}</span></Show>
-          <WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} />
-        </>} />
+      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(e.title)} />} />
     </>;
   }}</For>;
 }
@@ -134,6 +190,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
 export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task' }) {
   const paged = useOpPages('history_view', () => p.request(), {
     page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: before => ({ before }), key: e => String(e.seq),
+    range: e => [e.seq, e.firstSeq ?? e.seq],
   });
   const rows = createMemo(() => paged.pages.rows);
   return <Show when={paged.first.data || paged.first.error} fallback={<Skeleton rows={8} />}>
@@ -162,11 +219,28 @@ export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: s
 }
 
 // The History page's filters, kept in the address so a scope is a link (Lab's History heading opens ?section=lab).
-const KINDS = [
-  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
+export const HISTORY_KINDS = [
+  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'call', label: 'Outside calls' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
   { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
+  { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
+  { id: 'conversation', label: 'Conversations' },
 ] as const;
-type KindTab = (typeof KINDS)[number]['id'];
+export type KindTab = (typeof HISTORY_KINDS)[number]['id'];
+/** The kinds a list asks for: one of them, or all, with or without Problems. */
+export const kindsAsked = (kind: KindTab, hideProblems: boolean): Pick<Req, 'kinds' | 'excludeKinds'> =>
+  kind !== 'all' ? { kinds: [kind] } : hideProblems ? { excludeKinds: ['problem'] } : {};
+/** The kind chips, and a switch that leaves Problems, which come by the hundred a day, out of All. */
+export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hideProblems: boolean; onHideProblems: (on: boolean) => void }) {
+  return <>
+    <div class="presets" role="group" aria-label="Kinds">
+      <For each={HISTORY_KINDS}>{k => <Button label={k.label} kind="quiet" pressed={p.kind === k.id} onClick={() => p.onKind(k.id)} />}</For>
+    </div>
+    <Show when={p.kind === 'all'}>
+      <Button label="Hide Problems" icon="circle-alert" pressed={p.hideProblems} onClick={() => p.onHideProblems(!p.hideProblems)} />
+    </Show>
+  </>;
+}
+const PERIODS = [['', 'Any time'], ['1', 'Last hour'], ['24', 'Last 24 hours'], ['168', 'Last 7 days']] as const;
 const SCOPES = [
   { key: 'section', label: (v: string) => ({ work: 'Work', lab: 'Lab', system: 'System' } as Record<string, string>)[v] ?? v },
   { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `Conversation ${v}` },
@@ -184,18 +258,33 @@ export function History() {
     const s = n.toString();
     go('/history' + (s ? '?' + s : ''), { replace: true });
   };
-  const kind = createMemo<KindTab>(() => (KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
+  const kind = createMemo<KindTab>(() => (HISTORY_KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
   const failed = createMemo(() => q().get('outcome') === 'failed');
+  const folded = createMemo(() => q().get('fold') === '1');
   const request = createMemo<Req>(() => {
     // The header focus, as Live and every cross-project screen apply it (prefs scopeIds); one object's history is that
-    // object's, whatever the focus.
-    const object = SCOPES.some(s => s.key !== 'section' && q().get(s.key));
+    // object's, whatever the focus. A host is a filter here, and the focus stays.
+    const object = SCOPES.some(s => s.key !== 'section' && s.key !== 'hostId' && q().get(s.key));
     const r: Req = object ? {} : { ...scopeIds() };
     for (const s of SCOPES) { const v = q().get(s.key); if (v) (r as Record<string, string>)[s.key] = v; }
-    if (kind() !== 'all') r.kinds = [kind() as Exclude<KindTab, 'all'>];
+    Object.assign(r, kindsAsked(kind(), q().get('problems') === '0'));
+    const actor = q().get('actor'), hours = Number(q().get('hours'));
+    if (actor) r.actor = actor;
+    if (hours > 0) r.since = Math.floor(Date.now() / 60_000 - hours * 60) * 60_000;
     if (failed()) r.outcome = 'failed';
+    if (folded()) r.fold = r.foldCalls = true;
     return r;
   });
+  const hosts = useOp('hosts_list', {}, { quiet: 30_000 });
+  const people = useOp('people_list', {});
+  const bots = useOp('bot_list', () => scopeIds(false), { quiet: 30_000 });
+  const byName = (a: readonly [string, string], b: readonly [string, string]) => a[1].localeCompare(b[1]);
+  const hostOptions = createMemo(() => [['', 'All hosts'] as const, ...(hosts.data?.hosts ?? []).map(h => [h.id, hostLabel(h)] as const).toSorted(byName)]);
+  // A run is stored under its bot, one without a bot under its agent; the rest under the person or Fleet.
+  const actorOptions = createMemo(() => [['', 'Anyone'] as const, ['fleet', 'Fleet'] as const,
+    ['claude', 'Claude'] as const, ['codex', 'Codex'] as const, ['antigravity', 'Antigravity'] as const,
+    ...(bots.data?.bots ?? []).map(b => [b.id, b.name] as const).toSorted(byName),
+    ...(people.data?.people ?? []).filter(p => !p.machine).map(p => [String(p.email), String(p.name || p.email)] as const).toSorted(byName)]);
   // The object's readable name comes with the first page (scopeTitle); this read shares the feed's (one cache key).
   const first = useOp('history_view', () => request());
   const scope = createMemo(() => SCOPES.flatMap(s => {
@@ -219,10 +308,13 @@ export function History() {
           <Button label="Time" icon="clock" kind="quiet" returnKey="history-time" onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
         <div class="fbar-line">
-          <div class="presets" role="group" aria-label="Kinds">
-            <For each={KINDS}>{k => <Button label={k.label} kind="quiet" pressed={kind() === k.id} onClick={() => set('kind', k.id === 'all' ? null : k.id)} />}</For>
-          </div>
+          <KindChips kind={kind()} onKind={k => set('kind', k === 'all' ? null : k)}
+            hideProblems={q().get('problems') === '0'} onHideProblems={on => set('problems', on ? '0' : null)} />
+          <PickMenu label="Who" icon="bot" value={q().get('actor') ?? ''} options={actorOptions()} onChange={v => set('actor', v || null)} />
+          <PickMenu label="Host" icon="panels-top-left" value={q().get('hostId') ?? ''} options={hostOptions()} onChange={v => set('hostId', v || null)} />
+          <PickMenu label="Period" icon="clock" value={q().get('hours') ?? ''} options={PERIODS} onChange={v => set('hours', v || null)} />
           <Button label="Failed" icon="octagon-x" pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
+          <Button label="Fold repeats" icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
         </div>
       </div>
       <section class="panel">

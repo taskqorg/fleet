@@ -35,6 +35,7 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("start origin", startNeedsItsRepository)
 	t.Run("start refused without origin", startRefusedWithoutOrigin)
 	t.Run("start after a short outage", startAfterShortOutage)
+	t.Run("fetch without the settings of the checkout", fetchLeavesCheckoutOut)
 }
 
 // A reviewer's commands run on the exact head in a copy that reaches nothing of the host; what the host lacks is
@@ -346,11 +347,60 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 			}
 		}
 	}
-	dir := t.TempDir()
-	runGit(t, dir, "init", "-q")
-	runGit(t, dir, "config", "remote.https://github.com/invented/project.git.url", "https://example.test/other.git")
-	if err := checkCleanTransportConfig(forgeContext{Workdir: dir, Home: dir}); err == nil {
-		t.Error("the Git configuration of the checkout redirects a push")
+	// A push and each login of the base refresh work in a Git folder of the executor: no setting of the checkout, which
+	// could run a command or lead them elsewhere, takes part, and a remote is reached only by the protocols of a remote.
+	const url = "https://github.com/invented/project.git"
+	top, dir := fixtureRepo(t), t.TempDir()
+	remote, ran, base := filepath.Join(dir, "remote"), filepath.Join(dir, "ran"), filepath.Join(top, ".git", "refs", "remotes", "origin", "main")
+	runGit(t, top, "clone", "-q", "--bare", top, remote)
+	runGit(t, remote, "config", "receive.autogc", "false") // its own maintenance would be in the trace below
+	head, command := runGit(t, top, "rev-parse", "HEAD"), "touch "+ran
+	real, err := exec.LookPath("git")
+	noErr(t, err)
+	for name, text := range map[string]string{"invented/id_ed25519": "invented", "known_hosts": "invented",
+		"bin/git": "#!/bin/sh\nexport GIT_TRACE='" + filepath.Join(dir, "trace") + "'\nexec '" + real + "' -c 'url." + remote + ".insteadOf=" + url + "' \"$@\"\n"} {
+		mustWriteCleanup(t, filepath.Join(dir, name), text)
+	}
+	noErr(t, os.Chmod(filepath.Join(dir, "bin", "git"), 0o700))
+	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, setting := range [][2]string{{"url.ext::" + command + " .insteadOf", url}, {"remote." + url + ".url", "ext::" + command}, {"protocol.ext.allow", "always"},
+		{"core.sshCommand", command}, {"credential.helper", "!" + command}, {"hook.invented.command", command}, {"hook.invented.event", "reference-transaction"},
+		{"http.proxy", "http://127.0.0.1:1"}, {"remote.origin.url", "ext::" + command}} {
+		runGit(t, top, "config", setting[0], setting[1])
+	}
+	for i, login := range []forgeContext{{Connection: "invented", ConnectionsDir: dir}, {Store: dir}, {}} {
+		noErr(t, os.Remove(base))
+		login.Workdir, login.Home, login.Remote = top, dir, url
+		if err := fetchStaleBaseRef(login, "main"); err != nil || !exists(base) {
+			t.Fatalf("login %d: the base was not refreshed: %v", i, err)
+		}
+	}
+	push := forgeContext{Workdir: top, Home: dir, Store: dir, Branch: "fleet/fixture", pushSource: head}
+	if err := (githubAdapter{}).pushBranch(push, contract.RepoRef{Slug: "invented/project"}, ""); err != nil || runGit(t, remote, "rev-parse", "fleet/fixture") != head {
+		t.Errorf("the push did not arrive: %v", err)
+	}
+	trace, err := os.ReadFile(filepath.Join(dir, "trace"))
+	noErr(t, err)
+	if text := string(trace); !strings.Contains(text, "fetch") || strings.Contains(text, "maintenance run") || strings.Contains(text, "gc --auto") {
+		t.Errorf("a login or a push started Git's automatic maintenance, or the trace is empty:\n%s", text)
+	}
+	t.Setenv("FLEET_DATA_DIR", os.DevNull) // the publishing server of a run knows the data folder by the journal only
+	push.Journal, push.Branch = filepath.Join(dir, "journal.sqlite"), "fleet/second"
+	if err := (githubAdapter{}).pushBranch(push, contract.RepoRef{Slug: "invented/project"}, ""); err != nil || runGit(t, remote, "rev-parse", "fleet/second") != head {
+		t.Errorf("the push of a publishing server did not arrive: %v", err)
+	}
+	t.Setenv("FLEET_DATA_DIR", dir)
+	if left, _ := filepath.Glob(filepath.Join(dir, "spool", publishingTemp+"*")); len(left) > 0 {
+		t.Errorf("a push left %v", left)
+	}
+	if err := fetchStaleBaseRef(forgeContext{Workdir: top, Home: dir, Remote: "ext::" + command}, "main"); err == nil {
+		t.Error("a base refresh used another protocol")
+	}
+	if err := fetchOriginBranch(top, contract.ProjectContext{}, "main"); err == nil {
+		t.Error("a fetch used another protocol")
+	}
+	if exists(ran) {
+		t.Error("a setting of the checkout ran a command")
 	}
 }
 

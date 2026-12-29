@@ -79,6 +79,7 @@ type member struct {
 	waitReason, waitDetail *string // why a queued or waiting run has not started (dispatch's waitDetail)
 	reviewNote, failure    *string
 	reviewPending          bool
+	traceActor             string
 	seq                    int64
 	known                  bool
 	// pub: the delivery stage of its linked pull request, when pubRead (prefetchPublishing reads a page's at once).
@@ -127,7 +128,7 @@ type memberRow = db.ThreadMemberOfRow
 
 func memberOf(r memberRow) member {
 	m := member{id: r.ID, sessionID: r.SessionID, projectID: r.ProjectID, harness: r.Harness, model: r.Model, state: r.State, observation: r.Observation, startedAt: r.StartedAt, endedAt: r.EndedAt, seq: r.Seq, known: true,
-		waitReason: r.WaitReason, waitDetail: nonEmpty(&r.WaitDetail), reviewNote: nonEmpty(&r.ReviewNote), reviewPending: r.ReviewPending, failure: nonEmpty(&r.Failure)}
+		waitReason: r.WaitReason, waitDetail: nonEmpty(&r.WaitDetail), reviewNote: nonEmpty(&r.ReviewNote), reviewPending: r.ReviewPending, traceActor: r.TraceActor, failure: nonEmpty(&r.Failure)}
 	json.Unmarshal(r.Effort, &m.effort)
 	return m
 }
@@ -260,6 +261,7 @@ func boundary(e member) threadBlock {
 	return blockOf(b)
 }
 
+// attachBoundaryResources adds what a run's line shows from other tables: its usage and its host change.
 func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	ids, seen := []string{}, map[string]bool{}
 	for _, b := range bs {
@@ -277,10 +279,21 @@ func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	if err != nil {
 		return err
 	}
+	moves, err := q.db().ThreadMoves(q.ctx(), db.ThreadMovesParams{WithReason: scopeOf(q.person) == nil, Ids: ids})
+	if err != nil {
+		return err
+	}
+	moved := map[string]string{}
+	for _, m := range moves {
+		moved[m.ExecutionID] = m.Note
+	}
 	for _, b := range bs {
 		if b.text("kind") == "boundary" {
 			if res, ok := resMap[b.text("executionId")]; ok {
 				b["resources"] = jsonBytes(res)
+			}
+			if note := moved[b.text("executionId")]; note != "" {
+				b["moveNote"] = jsonBytes(note)
 			}
 		}
 	}
@@ -291,6 +304,8 @@ func attachBoundaryResources(q *Request, bs []threadBlock) error {
 type threadQuestion struct {
 	ID          string          `json:"id"`
 	ExecutionID *string         `json:"execution_id"`
+	TaskID      *string         `json:"task_id"`
+	AskedBy     *string         `json:"asked_by"`
 	Text        string          `json:"text"`
 	Options     json.RawMessage `json:"options"`
 	State       string          `json:"state"`
@@ -303,13 +318,11 @@ type threadQuestion struct {
 func questionBlock(q *Request, raw []byte, seq int64) (threadBlock, error) {
 	var qu threadQuestion
 	json.Unmarshal(raw, &qu)
-	if strings.Contains(deref(qu.AnsweredBy), "@") { // ponytail: one read for each answered question of the window
-		acts, err := outsideActs(q, nil, []string{qu.ID})
-		if err != nil {
-			return nil, err
-		}
-		qu.AnsweredBy = personOr(qu.AnsweredBy, acts, "question:"+qu.ID+" answered")
+	names, err := outsideActs(q, nonEmptyStrings(deref(qu.TaskID)), []string{"question:" + qu.ID}, qu.AskedBy, qu.AnsweredBy) // ponytail: one read for each question of the window
+	if err != nil {
+		return nil, err
 	}
+	qu.AskedBy, qu.AnsweredBy = personOr(qu.AskedBy, names, "question:"+qu.ID+" asked"), personOr(qu.AnsweredBy, names, "question:"+qu.ID+" answered")
 	at := func(s *string) *int64 {
 		if s == nil {
 			return nil
@@ -317,7 +330,7 @@ func questionBlock(q *Request, raw []byte, seq int64) (threadBlock, error) {
 		return msPtr(*s)
 	}
 	b := contract.QuestionBlock{Kind: "question", Key: bkey{seq, 0}.String(), ExecutionId: nonEmpty(qu.ExecutionID), QuestionId: qu.ID, Text: qu.Text,
-		Options: json.RawMessage("[]"), State: qu.State, AskedAt: at(qu.AskedAt), AnsweredAt: at(qu.AnsweredAt), AnsweredBy: nonEmpty(qu.AnsweredBy)}
+		Options: json.RawMessage("[]"), State: qu.State, AskedAt: at(qu.AskedAt), AskedBy: nonEmpty(qu.AskedBy), AnsweredAt: at(qu.AnsweredAt), AnsweredBy: nonEmpty(qu.AnsweredBy)}
 	if len(qu.Options) > 0 && string(qu.Options) != "null" {
 		b.Options = qu.Options
 	}
@@ -435,6 +448,10 @@ func streamTextRead(q *Request, executionID, id string) (string, bool, error) {
 // expand: the blocks of one row, in index order.
 func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 	if r.src == "question" {
+		var kind struct{ Kind db.QuestionKind }
+		if q.hubProject != "" && json.Unmarshal(r.v, &kind) == nil && kind.Kind == db.QuestionKindSecret {
+			return nil, nil // a request for a secret is not an outside agent's to read
+		}
 		b, err := questionBlock(q, r.v, r.seq)
 		return []threadBlock{b}, err
 	}
@@ -448,7 +465,15 @@ func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 		if json.Unmarshal(v.Text, &t) != nil || t == nil {
 			return nil, nil
 		}
-		b := contract.TextBlock{Kind: "text", Key: at(0), ExecutionId: nonEmpty(v.ExecutionID), Role: "operator", Markdown: *t, Plain: t, At: msPtr(rawValue(v.At)), By: nonEmpty(v.SentBy)}
+		sent := msPtr(rawValue(v.At))
+		by, err := signedAs(q, senderOf(deref(v.SentBy), e.traceActor), float64(deref64(sent)))
+		if err != nil {
+			return nil, err
+		}
+		b := contract.TextBlock{Kind: "text", Key: at(0), ExecutionId: nonEmpty(v.ExecutionID), Role: "operator", Markdown: *t, Plain: t, At: sent}
+		if by != nil {
+			b.By = &by.Text
+		}
 		for _, x := range v.Attachments {
 			var a rawObject
 			json.Unmarshal(x, &a)
@@ -1193,10 +1218,7 @@ func mdCode(s string) string {
 // whoOf: the author line of a text block: the person (email local part) or the agent as harness, model and effort.
 func whoOf(b threadBlock) string {
 	if b.text("role") == "operator" {
-		if e := b.text("by"); e != "" {
-			return strings.SplitN(e, "@", 2)[0]
-		}
-		return "You"
+		return firstString(b.text("by"), "You")
 	}
 	parts := []string{}
 	for _, k := range []string{"harness", "model", "effort"} {

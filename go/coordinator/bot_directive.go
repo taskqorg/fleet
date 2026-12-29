@@ -78,8 +78,8 @@ func readBotDirective(q *Request, botID string) (botDirective, error) {
 	return d, nil
 }
 
-func botDirectiveView(d botDirective) contract.BotDirective {
-	out := contract.BotDirective{Revision: d.Revision, Text: d.Text, Active: d.activeAt(nowMs()), Provenance: revisionProvenanceOf(d.by)}
+func botDirectiveView(q *Request, d botDirective) contract.BotDirective {
+	out := contract.BotDirective{Revision: d.Revision, Text: d.Text, Active: d.activeAt(nowMs()), Provenance: revisionProvenanceOf(q, d.by)}
 	if d.Until != 0 {
 		out.Until = &d.Until
 	}
@@ -99,7 +99,7 @@ func botDirectiveGet(q *Request, r *contract.BotDirectiveGetRequest) (contract.B
 	if err != nil {
 		return out, err
 	}
-	out = contract.BotDirectiveGetReply{ProjectId: bot.ProjectId, Directive: botDirectiveView(d), MaxLength: botDirectiveMax}
+	out = contract.BotDirectiveGetReply{ProjectId: bot.ProjectId, Directive: botDirectiveView(q, d), MaxLength: botDirectiveMax}
 	open, err := q.db().BotDirectiveOpenApprovals(q.ctx(), bot.Id)
 	if err != nil {
 		return out, err
@@ -161,7 +161,7 @@ func botDirectiveSave(q *Request, r *contract.BotDirectiveSaveRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	out.Directive = botDirectiveView(current)
+	out.Directive = botDirectiveView(q, current)
 	if (current.Revision == r.BaseRevision || current.Revision == next.Revision) && current.Text == next.Text && current.Until == next.Until {
 		return out, nil // a repeat of an applied change
 	}
@@ -213,7 +213,7 @@ func botDirectiveSave(q *Request, r *contract.BotDirectiveSaveRequest) (contract
 		return out, err
 	}
 	saved, err := readBotDirective(q, bot.Id)
-	out.Directive = botDirectiveView(saved)
+	out.Directive = botDirectiveView(q, saved)
 	return out, err
 }
 
@@ -276,7 +276,7 @@ func botDirectiveAsk(q *Request, run db.Execution, bot contract.BotRecord, curre
 	}
 	scope := approvalScope{
 		RequestID: key, Action: botDirectiveApproval, Risk: "radical",
-		What:     fmt.Sprintf("Change the temporary operator directive of bot %q from %s to %s. Requested by an agent acting for %s", bot.Settings.Name, describe(before), describe(next), q.person.Email),
+		What:     fmt.Sprintf("Change the temporary operator directive of bot %q from %s to %s", bot.Settings.Name, describe(before), describe(next)),
 		Where:    fmt.Sprintf("Bot %s in %s, directive revision %d", bot.Id, bot.ProjectId, current.Revision),
 		Rollback: "Save the directive with empty text, or the earlier text",
 	}

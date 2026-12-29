@@ -197,21 +197,9 @@ func resolveAttemptContextWithContext(ctx context.Context, project contract.Proj
 		kind, err := git("cat-file", "-t", source.Revision)
 		fetchFailed := ""
 		if err != nil && inputDir != "" { // a start fetches once; readiness (no inputDir) only looks
-			reason := "no repository access for this checkout"
-			run := func(c *exec.Cmd) error {
-				var se tailBuf
-				c.Stderr = &se
-				e := boundedRunContext(context.Background(), c, probeWait)
-				if e != nil {
-					reason = gitFailureReason(e, se.String())
-				}
-				return e
-			}
-			// The check above reads the configured URL; rewrites can send the fetch, with its connection, elsewhere.
-			if to, e := git("remote", "get-url", "origin"); e != nil || sourceRemoteIdentity(strings.TrimSpace(string(to))) != sourceRemoteIdentity(str0(repo.Remote)) {
-				fetchFailed = "; not fetched: git would contact another remote than the declared one"
-			} else if _, ok := gitFetchBaseWith(run, root, project, repo, true, ""); !ok {
-				fetchFailed = "; git fetch origin failed: " + reason
+			run := func(c *exec.Cmd) error { return boundedRunContext(context.Background(), c, probeWait) }
+			if e := gitFetchBaseWith(run, root, project, repo, true, source.Revision); e != nil {
+				fetchFailed = "; git fetch origin failed: " + e.Error()
 			}
 			kind, err = git("cat-file", "-t", source.Revision)
 		}

@@ -3,9 +3,9 @@
 // a doc or an editor keeps who wrote each message, when, and its code blocks.
 import { agentLabel, stamp } from './format.ts';
 
-/** Who wrote a message: the person (email local part), or the agent as harness, model and effort. Same as the coordinator's whoOf. */
+/** Who wrote a message: the signature the coordinator gives, or the agent as harness, model and effort. Same as the coordinator's whoOf. */
 export function author(b: { role?: string; by?: string | null; harness?: string | null; model?: string | null; effort?: string | null }): string {
-  if (b.role === 'operator') return b.by ? b.by.split('@')[0] : 'You';
+  if (b.role === 'operator') return b.by || 'You';
   return [b.harness, agentLabel(b.model).replace(/ · /g, ' '), b.effort].filter(Boolean).join(' ') || 'Agent';
 }
 

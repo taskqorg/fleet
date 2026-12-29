@@ -470,7 +470,7 @@ func (q *Queries) BalanceTaskCodes(ctx context.Context, ids []string) ([]Balance
 }
 
 const balanceWeightsChange = `-- name: BalanceWeightsChange :one
-SELECT value, coalesce(on_behalf_of, actor)::text AS set_by, at, payload
+SELECT value, actor::text AS set_by, at, payload
 FROM audit_log WHERE target = 'installation:balancing' AND field = 'weights' ORDER BY seq DESC LIMIT 1
 `
 

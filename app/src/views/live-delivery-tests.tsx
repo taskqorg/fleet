@@ -49,7 +49,7 @@ function Measures(p: { value: Measurement }) {
 }
 
 function SampleCount(p: { value: Measurement }) {
-  return <Show when={p.value.now != null}>
+  return <Show when={p.value.now != null && p.value.samples != null}>
     <small class="dt-count">{p.value.samples} comparable {p.value.samples === 1 ? 'run' : 'runs'}</small>
   </Show>;
 }

@@ -459,7 +459,7 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		}
 	}
 	// Cancel through the normal transition. A superseded task has no accepted result of its own.
-	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
+	if _, err := taskTransition(q, t.ID, "cancel", reason); err != nil {
 		return "", nil, err
 	}
 	evidence := struct {

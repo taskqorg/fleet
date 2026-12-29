@@ -83,7 +83,7 @@ A departure from them blocks only under [Findings and verdict](#findings-and-ver
 Only the independent reviewer's stored artifact sets the `code-review` check through `project-publishing` `record_code_review`.
 
 1. **Check your own change once, before the first push**
-   - Fetch the base when Git network access is available (`git fetch origin <base>`). Verify clean status, exact head, merge base, `git diff --check origin/<base>...HEAD` and the commit list.
+   - Fetch the base when Git network access is available (`git fetch origin <base>`, or `project-forge` `delivery` with action `fetch` and the branch when Git has no login). Verify clean status, exact head, merge base, `git diff --check origin/<base>...HEAD` and the commit list.
    - Read the whole diff and the relevant callers and contracts as a reviewer would, and fix what would block. Do not widen the scope.
    - Try each new condition on real stored records, and a change whose harm cannot be undone on a copy. What you cannot produce is "not proven live": say so in the pull request, with the other known gaps.
    - A saved self-check is optional. Keep the file in a gitignored path (for example `output/code-review-<shortsha>.md`) and store it with `artifact_save`; it does not set the check.
@@ -95,7 +95,7 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
    - Start a reviewer with `session_start` (`role: "reviewer"`, a stable `requestId`, `reviewHeadSha`: the exact 40-character pushed head, `reviewBranch`: your branch). Name the task with any narrowed scope, PR, branch and base, and ask for a report under [Findings and verdict](#findings-and-verdict).
    - **First review**: list the changed files (`git diff --stat origin/<base>...HEAD`) and ask for one full search.
    - **Later reviews**: start a new reviewer for each new head; a review conversation keeps the checkout it started with. Ask for a closing check and say what you changed for each blocking finding. Name the last reviewed head. Fleet gives the reviewer the earlier reports and the differences it can confirm; after a push outside `publish_draft`, also pass the delta patch (`git diff <prev_head>..HEAD`).
-   - Wait for the result (`Review result stored as <artifactId>`) and read it with `artifact_get`.
+   - End the turn. The result (`Review result stored as <artifactId>`) arrives as a message that starts your next run; read it there with `artifact_get`.
 
 4. **Act on the result**
    - **Remarks (on `Pass` and `Fail`)**: one line each in the PR description via an authorized PR-update tool, else in the delivery summary. Never push a commit for them.
@@ -106,5 +106,6 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
    - `record_code_review` with `requestId`, `expectedHeadSha` (40-char lowercase SHA), `artifactId` (the independent reviewer's stored artifact ID for that head), and single-line `description` (`<= 140` bytes, e.g. `"medium, 0 findings fixed"`).
    - `mark_ready` with `requestId` and `expectedHeadSha` to mark the PR/MR ready for review.
    - `request_merge` with `requestId` and `expectedHeadSha` to enable auto-merge / merge-when-pipeline-succeeds / enter the merge queue (when `integration.autoMerge` is granted). A run that works for a bot asks nobody for this and calls it once `status` shows the required checks of that head green.
+   - Without that grant, wait in your turn until `status` shows the checks of that head green, because nobody asks later for you. Then call `approval_ask` (`action: "live-deploy"`, `version`: that head) instead. The owner's yes makes Fleet merge it. After "Not now", leave the change open and ask again only for a new head.
    - `status` to confirm `isDraft: false`, `code-review` success on `headSha`, and active auto-merge or merge queue state.
    - Use the granted provider connection for other repository facts and `ci_logs` for a failed job on the bound live head. If the managed run lacks a required operation or grant, report its scope and reason. Host CLI login, authenticated shell forge calls and shell pushes are outside this delivery path.

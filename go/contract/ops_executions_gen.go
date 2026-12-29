@@ -890,7 +890,7 @@ type DeliveryTestComparison struct {
 	Outcome      string   `json:"outcome"`
 	Package      string   `json:"package"`
 	Repeat       int64    `json:"repeat"`
-	Samples      int64    `json:"samples"`
+	Samples      *int64   `json:"samples,omitempty"`
 	Stream       string   `json:"stream"`
 	Test         string   `json:"test"`
 }
@@ -950,7 +950,7 @@ type DeliveryTestPhase struct {
 	Median  *float64 `json:"median,omitempty"`
 	Now     *float64 `json:"now,omitempty"`
 	Phase   string   `json:"phase"`
-	Samples int64    `json:"samples"`
+	Samples *int64   `json:"samples,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

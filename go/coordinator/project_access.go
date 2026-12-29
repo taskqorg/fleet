@@ -239,12 +239,13 @@ func refreshRequestAccess(q *Request) error {
 	if q.caller != nil {
 		p = q.caller.narrow(p)
 	}
+	q.hubFleetOwn = q.hubFleetOwn && fullAccess(p) // before the person is narrowed to the project
 	if project := q.hubProject; project != "" {
 		if !mayAccessProjectID(p, project) {
 			return fail(403, "Project "+project+" is not accessible to your outside agent")
 		}
 		if q.hubFleet == nil {
-			p = scopedPerson(p, project)
+			q.hubReader, p = p, scopedPerson(p, project)
 		} else {
 			context, err := projectContext(q, project)
 			if err != nil {
@@ -268,6 +269,12 @@ func refreshRequestAccess(q *Request) error {
 		ids, person := "*", ""
 		if sc != nil {
 			ids, person = sc.ProjectIDs, sc.Person
+		}
+		if q.hubRows { // the person is checked above; rows they hold, direct or are asked outside the project stay out
+			person = ""
+		}
+		if q.hubFleetOwn {
+			ids += "," // the empty id: rows without a project (fleet_visible)
 		}
 		ctx := q.ctx()
 		var scopeRefresh *obs.Span

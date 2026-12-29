@@ -88,7 +88,7 @@ var reviewedTriggers = map[string]string{
 	"execution_spend_on_totals_ins":    "82964304694b4aaf", // recomputes execution_spend; derived
 	"execution_spend_on_totals_upd":    "4a6bdfc2a22b9b18", // recomputes execution_spend; derived
 	"execution_workspace_write":        "f6f63e49bdb962fd", // keeps execution_workspace; derived from the execution's dispatch key
-	"fleet_activity":                   "4c111970697eeea9", // appends to activity
+	"fleet_activity":                   "8ebb6c973f3e9abc", // appends to activity
 	"fleet_append_only":                "ccfc6466358cd12d", // only refuses
 	"fleet_artifact_change":            "dcbb59fb9d741681", // appends to change and wake_outbox
 	"fleet_change":                     "04663d57b8f37944", // appends state, cause and owner snapshots to change and signals wake_outbox
@@ -627,7 +627,7 @@ func (m *migrationData) alter(stmt *pg.AlterTableStmt) {
 			}
 		case pg.AlterTableType_AT_AddConstraint, pg.AlterTableType_AT_ValidateConstraint, pg.AlterTableType_AT_DropConstraint,
 			pg.AlterTableType_AT_ColumnDefault, pg.AlterTableType_AT_SetNotNull, pg.AlterTableType_AT_DropNotNull,
-			pg.AlterTableType_AT_SetStatistics, pg.AlterTableType_AT_SetStorage, pg.AlterTableType_AT_SetCompression,
+			pg.AlterTableType_AT_SetStatistics, pg.AlterTableType_AT_SetOptions, pg.AlterTableType_AT_SetStorage, pg.AlterTableType_AT_SetCompression,
 			pg.AlterTableType_AT_SetRelOptions, pg.AlterTableType_AT_ResetRelOptions, pg.AlterTableType_AT_ReplicaIdentity,
 			pg.AlterTableType_AT_EnableRowSecurity, pg.AlterTableType_AT_ForceRowSecurity:
 		case pg.AlterTableType_AT_DropColumn:

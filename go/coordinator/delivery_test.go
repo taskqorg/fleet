@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: a person sees only the delivery data of repositories listed by projects they may see.
@@ -170,5 +174,66 @@ func checkLiveDeliverySeries(t *testing.T) {
 	if len(cells) != 2 || cells[0].BaselineN == nil || *cells[0].BaselineN != 12 ||
 		valueOr(cells[1].MedianMs) != 12 || cells[1].N != 2 || cells[1].PeakMs != 100 || valueOr(cells[1].Pr) != 16 {
 		t.Fatalf("late arrivals must go in their completion hour: %+v", cells)
+	}
+}
+
+// Risk: a skipped test gets a comparison, or a report that was never compared claims a count of comparable runs. Run 20 has
+// the shape of CI run 52316029591: the test binaries did not build, so only the job times and the start of compilation exist.
+func checkDeliveryTestReport(t *testing.T, e *testCoordEnv) {
+	put := func(run int64, conclusion, raw string) {
+		t.Helper()
+		var details bytes.Buffer
+		zip := gzip.NewWriter(&details)
+		zip.Write([]byte(raw))
+		zip.Close()
+		report, err := readCITestReport(details.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := ciJob{CreatedAt: "2026-12-28T14:32:11Z", StartedAt: "2026-12-28T14:32:13Z", CompletedAt: ptr("2026-12-28T14:33:01Z")}
+		if err := db.New(e.ownerStore.pool).DeliveryTestPut(e.ctx, db.DeliveryTestPutParams{
+			RunID: run, Attempt: 1, JobID: run + 1, Event: "pull_request", Runner: "GitHub-hosted", Conclusion: conclusion,
+			CompletedAt: time.Unix(run, 0), State: report.State, CompressedReport: details.Bytes(), Summary: jsonBytes(report.summary(job)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete := func(second string) string {
+		return `{"version":1,"state":"complete","runner":"github-hosted","buildCache":"restored","compileStart":"2026-12-28T14:32:39Z",
+			"testStart":"2026-12-28T14:32:50Z","testEnd":"2026-12-28T14:32:55Z","compile":11,"execution":5,"streams":[{"pkg":"fleet/executor",
+			"shard":"executor-0","outcome":"pass","cached":false,"subtests":[],"tests":[
+			{"id":1,"repeat":1,"name":"TestRuns","group":"serial-1","outcome":"pass","elapsed":3},
+			{"id":2,"repeat":1,"name":"TestNeedsTool","group":"serial-2",` + second + `}]}]}`
+	}
+	for run := range int64(5) {
+		put(run+1, "success", complete(`"outcome":"pass","elapsed":1`))
+	}
+	put(10, "success", complete(`"outcome":"skip","elapsed":0`))
+	put(20, "failure", `{"version":1,"state":"partial","runner":"github-hosted","buildCache":"restored",
+		"compileStart":"2026-12-28T14:32:39.5Z","streams":[]}`)
+	put(30, "failure", strings.Replace(complete(`"outcome":""`), `"complete"`, `"partial"`, 1))
+	const job = `"url":"https://github.com/taskqorg/fleet/actions/runs/`
+	for run, want := range map[int64]string{
+		10: `{"compile":11,"conclusion":"success","execution":5,"job":11,"phases":[` +
+			`{"delta":0,"median":2,"now":2,"phase":"wait","samples":5},{"delta":0,"median":26,"now":26,"phase":"preparation","samples":5},` +
+			`{"delta":0,"median":11,"now":11,"phase":"compile","samples":5},{"delta":0,"median":5,"now":5,"phase":"execution","samples":5},` +
+			`{"delta":0,"median":6,"now":6,"phase":"remaining","samples":5}],"state":"complete","tests":[` +
+			`{"delta":0,"group":"serial-1","median":3,"now":3,"outcome":"pass","package":"fleet/executor","repeat":1,"samples":5,"stream":"executor-0","test":"TestRuns"},` +
+			`{"group":"serial-2","now":0,"outcome":"skip","package":"fleet/executor","repeat":1,"samples":5,"stream":"executor-0","test":"TestNeedsTool"}],` +
+			job + `10/job/11"}`,
+		20: `{"conclusion":"failure","job":21,"phases":[{"now":2,"phase":"wait"},{"now":26.5,"phase":"preparation"},` +
+			`{"phase":"compile"},{"phase":"execution"},{"phase":"remaining"}],"state":"partial",` +
+			job + `20/job/21"}`,
+		30: `{"compile":11,"conclusion":"failure","execution":5,"job":31,"phases":[{"now":2,"phase":"wait"},{"now":26,"phase":"preparation"},` +
+			`{"now":11,"phase":"compile"},{"now":5,"phase":"execution"},{"now":6,"phase":"remaining"}],"state":"partial","tests":[` +
+			`{"group":"serial-1","now":3,"outcome":"pass","package":"fleet/executor","repeat":1,"stream":"executor-0","test":"TestRuns"},` +
+			`{"group":"serial-2","outcome":"","package":"fleet/executor","repeat":1,"stream":"executor-0","test":"TestNeedsTool"}],` +
+			job + `30/job/31"}`,
+	} {
+		var got any
+		e.opInto(t, "delivery_test_report", doc{"run": run, "attempt": 1}, e.ownerHeaders(), &got)
+		if reply := string(jsonBytes(got)); reply != want {
+			t.Errorf("run %d answers\n%s\nwant\n%s", run, reply, want)
+		}
 	}
 }

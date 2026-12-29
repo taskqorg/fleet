@@ -51,7 +51,7 @@ func liveHostHourly(q *Request, args db.LiveHostStartsParams, focused bool, reco
 		}
 	}
 	if fullAccess(q.person) {
-		hourly.Capacity, err = liveHostCapacity(q, host, asOf.UnixMilli(), records, observations)
+		hourly.Capacity, err = liveHostCapacity(q, host, records, observations)
 		if err != nil {
 			return nil, err
 		}
@@ -100,13 +100,13 @@ func applyLiveHostResources(h *contract.LiveHostHourly, points []liveHostPoint) 
 		p := liveHostReading(point)
 		if p.AtMs >= from && p.AtMs < until {
 			i := (p.AtMs - from) / time.Hour.Milliseconds()
-			closed[i].add(&h.Points[i], p)
+			closed[i].add(&h.Points[i], point.Host, p)
 		}
 		if p.AtMs >= h.Current.FromMs && p.AtMs < h.AsOfMs {
-			current.add(&h.Current, p)
+			current.add(&h.Current, point.Host, p)
 		}
 		if p.AtMs >= h.Recent15m.FromMs && p.AtMs < h.AsOfMs {
-			recent.add(&h.Recent15m, p)
+			recent.add(&h.Recent15m, point.Host, p)
 			if h.AsOfMs-p.AtMs < hostLoadStaleMs && (h.Latest == nil || p.AtMs > h.Latest.AtMs) {
 				h.Latest = &p
 			}
@@ -117,12 +117,13 @@ func applyLiveHostResources(h *contract.LiveHostHourly, points []liveHostPoint) 
 // One bit per minute cell. Repeated samples in a cell can change its extremum but cannot fill another cell.
 type liveHostCoverage struct{ cpu, ram, disk uint64 }
 
-func (c *liveHostCoverage) add(x *contract.LiveHostInterval, p contract.LiveHostLatest) {
+func (c *liveHostCoverage) add(x *contract.LiveHostInterval, host string, p contract.LiveHostLatest) {
 	cell := uint64(1) << ((p.AtMs - x.FromMs) / time.Minute.Milliseconds())
 	recordHostExtremum(&x.CpuLoadPct, p.CpuLoadPct, p.AtMs, cell, &c.cpu, false)
 	recordHostExtremum(&x.RamUsedPct, p.RamUsedPct, p.AtMs, cell, &c.ram, false)
 	if recordHostExtremum(&x.DiskFreeBytes, p.DiskFreeBytes, p.AtMs, cell, &c.disk, true) {
 		x.DiskTotalBytes, x.DiskSource = p.DiskTotalBytes, p.DiskSource
+		x.DiskSeverity = liveDiskSeverity(host, *p.DiskFreeBytes, p.DiskTotalBytes)
 	}
 }
 
@@ -140,7 +141,7 @@ func recordHostExtremum(dst **contract.LiveHostExtremum, value *float64, at int6
 	return false
 }
 
-func liveHostCapacity(q *Request, host string, now int64, records []hostRecord, observations []hostObservation) (*contract.LiveHostCapacity, error) {
+func liveHostCapacity(q *Request, host string, records []hostRecord, observations []hostObservation) (*contract.LiveHostCapacity, error) {
 	rows, err := q.db().RunningByHostHarness(q.ctx())
 	if err != nil {
 		return nil, err
@@ -162,7 +163,9 @@ func liveHostCapacity(q *Request, host string, now int64, records []hostRecord, 
 	if j >= 0 {
 		obsLoad = observations[j].Load
 	}
-	slots.SlotLimit = hostSlotLimit(configuredLimit, configured, q.app.effectiveHostLoad(host, obsLoad), now)
+	// Read the clock after the load: a poll that lands during this request is not a reading from the future.
+	load := q.app.effectiveHostLoad(host, obsLoad)
+	slots.SlotLimit = hostSlotLimit(configuredLimit, configured, load, nowMs())
 	if slots.SlotLimit != nil {
 		slots.FreeSlots = ptr(max(0, *slots.SlotLimit-slots.OccupiedSlots))
 	}

@@ -2,6 +2,7 @@
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id)
 SELECT 'task:'||t.id,'task',t.id,t.id,t.project_id FROM task t
 WHERE t.id=$1 AND (t.state IN ('queued','in_progress','waiting','paused')
+ OR (t.state IN ('failed','cancelled') AND EXISTS (SELECT 1 FROM audit_log a WHERE a.target='task:'||t.id AND a.field='merge_stop_requested'))
  OR (t.state='failed' AND EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
   AND dr.project_id=t.project_id AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
   AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true')))
@@ -334,6 +335,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    -- A settled wake that offered the delivered result left it to whoever accepts it.
+    AND NOT (wake.disposition IS NOT NULL AND t.delivered_result IS NOT NULL AND coalesce(t.wait_reason,'')='delivered')
     -- A task its owner finishes outside Fleet has nothing to reconcile (T-FLT-1141).
     AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
     AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
@@ -1015,9 +1018,9 @@ UNION ALL
 SELECT q.id,q.project_id,q.seq,''::text,''::text, 2
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.task_id IS NOT NULL
- AND q.kind='operator_decision' AND q.asked_by='fleet'
- AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
-      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb))
+ AND (q.data->'approval'->>'action'='merge' OR q.kind='operator_decision' AND q.asked_by='fleet'
+  AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
+      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb)))
  AND sqlc.narg(task_id)::text IS NULL AND sqlc.narg(problem_ids)::text[] IS NULL
  AND sqlc.arg(audit_delivery)::boolean
 ) decision
@@ -1363,31 +1366,33 @@ WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.cre
 
 -- name: TaskOutcomeChecks :many
 -- An admission binds a failed report to the delivery. A confirmed process exit does not decide the report outcome.
+-- The record of a run is large and each access to data decompresses all of it, so the report is read once (OFFSET 0).
 SELECT e.id, e.ended_at AS observed_at,
- CASE WHEN e.data->'report'->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
-      WHEN e.data->'report'->>'outcome'='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
- coalesce(e.data->'report'->>'summary', '')::text AS summary
-FROM execution e
+ CASE WHEN e.report->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
+      WHEN e.report->>'outcome'='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
+ coalesce(e.report->>'summary', '')::text AS summary
+FROM (
+ SELECT x.id, x.task_id, x.project_id, x.state, x.observation, x.ended_at, x.data->'report' AS report FROM execution x
+ WHERE x.task_id=sqlc.arg(task_id)::text AND x.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+  AND x.kind='agent_run' AND x.tombstoned_at IS NULL AND x.ended_at>=sqlc.arg(installed_at)::timestamptz OFFSET 0
+) e
 LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
  AND v.project_id IS NOT DISTINCT FROM e.project_id AND v.verification_key=sqlc.arg(verification_key)::text
-WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
- AND e.kind='agent_run' AND e.tombstoned_at IS NULL
- AND e.ended_at>=sqlc.arg(installed_at)::timestamptz
- AND (
-  (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
-   (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
-    AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text)
-   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
+WHERE (
+  (e.observation='confirmed' AND e.report->>'liveCheckGap' IS NULL AND (
+   (e.state='succeeded' AND e.report->>'outcome'='succeeded'
+    AND e.report->>'liveCheck'=sqlc.arg(verification_key)::text)
+   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL AND e.report->>'outcome'='failed')
   ))
   OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL
-   AND e.data->'report'->>'outcome'='failed'
-   AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
-   AND e.data->'report'->>'liveCheckGap' IN ('missing_fixture','expired_observation_window','unavailable_evidence')
-   AND nullif(btrim(e.data->'report'->>'summary'), '') IS NOT NULL
+   AND e.report->>'outcome'='failed'
+   AND e.report->>'liveCheck'=sqlc.arg(verification_key)::text
+   AND e.report->>'liveCheckGap' IN ('missing_fixture','expired_observation_window','unavailable_evidence')
+   AND nullif(btrim(e.report->>'summary'), '') IS NOT NULL
    AND (e.observation='confirmed' OR EXISTS (
     SELECT 1 FROM worker_done w
     WHERE w.execution_id=e.id AND w.project_id IS NOT DISTINCT FROM e.project_id
-     AND w.payload->>'action'='accepted' AND w.payload->'report'=e.data->'report'
+     AND w.payload->>'action'='accepted' AND w.payload->'report'=e.report
    )))
  );
 
@@ -1399,13 +1404,14 @@ WHERE v.task_id=sqlc.arg(task_id)::text AND e.tombstoned_at IS NULL AND e.ended_
 -- name: TaskOutcomeGaps :many
 -- A report-backed Problem records a disposition of an earlier observation.
 -- For a disposition made directly by an operator, opened_at is the observation.
+-- The cause (deliveryGapCause) finds the rows by index.
 SELECT p.id, coalesce(e.ended_at, p.opened_at)::timestamptz AS observed_at, (p.data->>'reason')::text AS reason
 FROM problem p
 LEFT JOIN execution e ON e.id=p.data->>'executionId' AND e.task_id=sqlc.arg(task_id)::text
  AND e.project_id IS NOT DISTINCT FROM p.project_id AND e.kind='agent_run'
  AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
  AND e.ended_at>=sqlc.arg(installed_at)::timestamptz AND e.tombstoned_at IS NULL
-WHERE p.target_kind='task' AND p.target_id=sqlc.arg(task_id)::text
+WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text AND p.target_kind='task' AND p.target_id=sqlc.arg(task_id)::text
  AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
  AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
  AND p.defect_class='delivery-verification' AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text

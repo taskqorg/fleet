@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -32,6 +34,8 @@ func TestRunAccess(t *testing.T) {
 	t.Run("server filter", serverFilterHidesOtherTools)
 	t.Run("Git folders", gitFoldersOfRunOnly)
 	t.Run("Git hooks", repositoryHooksDoNotRun)
+	t.Run("Git read token", gitReadTokenStaysInPipe)
+	t.Run("Git fetch for the agent", deliveryFetchesOneBranch)
 	t.Run("install paths", installPathsAreDenied)
 	t.Run("empty install set", emptyInstallSetRefuses)
 	t.Run("install paths in a shell", sandboxRefusesInstallWrites)
@@ -276,6 +280,9 @@ func startArgumentsFit(t *testing.T) {
 	for _, name := range []string{"codex", "claude"} {
 		cmd := exec.Command(name)
 		harness{name: name}.WireMCP(cmd, M{}, servers, nil)
+		if !strings.Contains(strings.Join(cmd.Args, " "), "approval_ask") {
+			t.Errorf("%s does not get an operation of its start command", name)
+		}
 		for _, a := range cmd.Args {
 			if len(a) > 64<<10 {
 				t.Errorf("%s: one argument is %d bytes", name, len(a))
@@ -408,6 +415,128 @@ func repositoryHooksDoNotRun(t *testing.T) {
 	}
 }
 
+// A repository that Fleet reads gets its login through a pipe: nothing of it is in the environment, the arguments or a
+// file, a kept token is used again until 10 minutes before its end, and a refusal is final.
+func gitReadTokenStaysInPipe(t *testing.T) {
+	const token = "invented-read-token"
+	var asked, status atomic.Int32
+	var left atomic.Int64
+	fleet := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b contract.GitReadRequest
+		if json.NewDecoder(r.Body).Decode(&b); r.URL.Path != contract.RouteGitRead.Path || b.ExecutionId != "run-1" {
+			t.Errorf("asked %s for %s", r.URL.Path, b.ExecutionId)
+		}
+		if status.Load() == http.StatusFound { // a sign-in page before Fleet
+			http.Redirect(w, r, "/sign-in", http.StatusFound)
+			return
+		}
+		if n := asked.Add(1); n == 1 || status.Load() != 0 { // the first answer: a coordinator that restarts
+			w.WriteHeader(cmp.Or(int(status.Load()), http.StatusServiceUnavailable))
+			io.WriteString(w, `{"message":"invented reason"}`)
+			return
+		}
+		io.WriteString(w, enc(contract.GitReadReply{Token: token, ExpiresAt: time.Now().Add(time.Duration(left.Load())).UTC().Format(time.RFC3339)}))
+	}))
+	defer fleet.Close()
+	pause := fetchRetryPause
+	fetchRetryPause, gitReads.url, gitReads.hostToken = func() {}, fleet.URL, "invented-host"
+	defer func() { fetchRetryPause, gitReads.url, gitReads.kept = pause, "", nil }()
+	repo := &contract.ProjectRepo{Remote: new("git@github.com:invented/read.git"), Connection: new(contract.FleetGitConnection)}
+	project := gitReadsFor(contract.ProjectContext{}, "invented", "run-1")
+	access := func(want int32) (vars []string) {
+		t.Helper()
+		vars, err := gitEnv(project, repo, "")
+		if err != nil || asked.Load() != want {
+			t.Errorf("access: %v after %d requests, want %d", err, asked.Load(), want)
+		}
+		return vars
+	}
+	left.Store(int64(9 * time.Minute))
+	access(2)
+	left.Store(int64(time.Hour))
+	access(3)
+	vars := access(3)
+
+	top := fixtureRepo(t)
+	runGit(t, top, "remote", "add", "origin", *repo.Remote)
+	git := func(input string, args ...string) (string, error) {
+		c := cleanCmd("git", append([]string{"-C", top}, args...)...).Cmd
+		gitApply(c, vars)
+		if strings.Contains(strings.Join(append(c.Env, c.Args...), " "), token) {
+			t.Error("the token is in the environment or the arguments")
+		}
+		c.Stdin = strings.NewReader(input)
+		b, err := c.CombinedOutput()
+		return string(b), err
+	}
+	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err != nil || !strings.Contains(out, "password="+token+"\n") {
+		t.Errorf("Git got no login: %v", err)
+	}
+	if out, err := git("protocol=https\nhost=example.invalid\n\n", "credential", "fill"); err == nil || strings.Contains(out, token) {
+		t.Error("another host got the login")
+	}
+	if out, _ := git("", "remote", "get-url", "origin"); out != "https://github.com/invented/read.git\n" {
+		t.Errorf("origin is read at %s", out)
+	}
+	if out, err := git("", "ls-remote", "ssh://git@example.invalid/x.git"); err == nil || !strings.Contains(out, "not allowed") {
+		t.Errorf("SSH was tried: %s", out)
+	}
+	if _, err := git("protocol=https\nhost=github.com\nusername=x-access-token\npassword="+token+"\n\n", "credential", "reject"); err != nil {
+		t.Error(err)
+	}
+	access(4) // GitHub refused the kept token
+
+	gitReads.kept = nil
+	status.Store(http.StatusFound)
+	if _, err := gitEnv(project, repo, ""); err == nil || !strings.HasPrefix(err.Error(), contract.GitReadBlocked+": ") || strings.Contains(remoteFailure(err.Error()).Error(), contract.GitReadRefused) {
+		t.Errorf("a sign-in page in Fleet's place: %v", err)
+	}
+	status.Store(http.StatusForbidden)
+	if _, err := gitEnv(project, repo, ""); err == nil || !strings.Contains(err.Error(), "invented reason") || asked.Load() != 5 {
+		t.Errorf("refusal: %v after %d requests", err, asked.Load())
+	}
+	project.Repos = []contract.ProjectRepo{*repo}
+	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.GitReadRefused+": ") {
+		t.Errorf("a run told of a refused read: %v", err)
+	}
+	refused := contract.Readiness{Checks: []contract.ReadinessCheck{check("remote", "main", contract.GitReadRefused+": HTTP 403")}}
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.GitReadRefused+": ") {
+		t.Errorf("a readiness check of a refused read: %s", got)
+	}
+	refused.Checks = append(refused.Checks[:0], check("push", "main", "push-check-failed"), check("remote", "main", contract.CheckoutLayout+": Replace it"))
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.CheckoutLayout+": ") {
+		t.Errorf("a readiness check of a checkout that cannot be used: %s", got)
+	}
+	for _, code := range []string{contract.CheckoutLayout, contract.GitReadRefused} {
+		if err := remoteFailure("git fetch failed for origin/my-" + code + ": no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+			t.Errorf("the name of a branch was taken for a cause: %v", err)
+		}
+		if got := readCause("readiness-check-failed: push failed, " + contract.RouteCheckFetch + " " + code + ": invented"); !strings.HasPrefix(got, code+": ") {
+			t.Errorf("a route test that names %s: %q", code, got)
+		}
+	}
+}
+
+// An agent whose Git has no login refreshes one branch of its own repository through delivery, a rewritten one too.
+func deliveryFetchesOneBranch(t *testing.T) {
+	origin, work := fixtureRepo(t), fixtureRepo(t)
+	runGit(t, origin, "commit", "--amend", "-qm", "rewritten")
+	want := runGit(t, origin, "rev-parse", "HEAD")
+	ctx := forgeContext{Remote: origin, Workdir: work}
+	if _, err := forgeCall("delivery", M{"action": "fetch", "branch": "main"}, ctx); err != nil || runGit(t, work, "rev-parse", "origin/main") != want {
+		t.Errorf("origin/main was not refreshed: %v", err)
+	}
+	for _, branch := range []string{"", "*", "main:refs/heads/other", "main other"} {
+		if _, err := forgeCall("delivery", M{"action": "fetch", "branch": branch}, ctx); err == nil || !strings.Contains(err.Error(), "invalid branch") {
+			t.Errorf("branch %q was taken: %v", branch, err)
+		}
+	}
+	noErr(t, os.Mkdir(filepath.Join(filepath.Dir(work), privateGitName), 0o700))
+	if _, err := forgeCall("delivery", M{"action": "fetch", "branch": "main"}, ctx); err == nil || !strings.HasPrefix(err.Error(), "fetch-unsupported") {
+		t.Errorf("a fetch into the private Git folder of a run: %v", err)
+	}
+}
+
 func installPathsAreDenied(t *testing.T) {
 	home, _ := installFixture(t)
 	unit := ".config/systemd/user"
@@ -452,6 +581,7 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	}
 	home, work := installFixture(t)
 	noErr(t, ensureInstallPaths())
+	checkout := fixtureRepo(t)
 	command := func(script string) *exec.Cmd {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
@@ -487,6 +617,10 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	}
 	if out, err := command("echo ok > '" + filepath.Join(work, "ok") + "'").CombinedOutput(); err != nil {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
+	}
+	// The publishing server of a guarded agent is behind the same guard.
+	if out, err := command("'" + selfPath + "' git-apart '" + checkout + "' '" + filepath.Join(dataDirIn(home), "journal.sqlite") + "'").CombinedOutput(); err != nil {
+		t.Errorf("a guarded publishing server cannot prepare a push: %v %s", err, out)
 	}
 	if runtime.GOOS == "linux" {
 		codeModePrefixInWorker(t, home, env, scripts)

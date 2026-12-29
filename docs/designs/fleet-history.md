@@ -1,6 +1,6 @@
 # History: one feed of what happened, for every scope
 
-Status: accepted (owner picked option A with the panel, 2026-11-26). Built: Telegram row security and grant moves with their project; the activity table and `history_view`; the History page, Lab's chip and empty pane, the task's History tab and Live's Just now.
+Status: accepted (owner picked option A with the panel, 2026-11-26). Built: Telegram row security and grant moves with their project; the activity table and `history_view`; the History page, Lab's chip and empty pane, the task's History tab and Live's Just now. Seen in production: merges outside Fleet, first on 29 December 2026 (#3312, #3314, #3317 and #3318, 07:50 UTC). Not seen yet: a host update that did not succeed.
 
 ## Problem
 
@@ -18,7 +18,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **An activity entry** (table `activity`) records an event surfaced in History. It holds:
 
-- `kind`: `run`, `task`, `question`, `lab`, `settings`, `access`, `delivery` or `release`;
+- `kind`: `run`, `call` (an outside agent's call through the hub), `task`, `question`, `lab`, `settings`, `access`, `delivery`, `release`, `problem` or `conversation`;
 - `verb`, such as finished, failed, created, answered or changed;
 - `outcome`: `ok`, `failed`, `stopped`, `waiting`, `running` or `info`;
 - `section`: `work`, `lab` or `system`;
@@ -30,8 +30,9 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 
 **One writer.** `fleet_activity()` (`schema/functions.sql`) runs from triggers on `execution`, `task`, `question`, `experiment` and `audit_log`, in the same transaction as the write it records. It records:
 
-- the end of an agent run, pipeline run or host job that started. Active runs belong in `/live`;
-- a task created or moving state;
+- an agent run (a child agent too) or pipeline run starting and ending, and a pipeline step or host job ending. `/live` shows what runs now, so its Just now asks for entries without the starts;
+- an outside agent's call through the hub, when it ends. It is stored as a run entry whose detail names the agent connection, and answered as the kind `call`, also for entries from before that kind;
+- a task created or moving state. A task held, paused or cancelled keeps the reason given then in the entry (`detail.reason`, `detail.held`), also after the task moves on and forgets it; without one the entry says `no reason given`. Entries from before 29 December 2026 have no reason, and none is made up for them. Every move names who made it: the person, the run, the outside session, or Fleet for its own;
 - a question asked, answered or withdrawn;
 - an experiment created, moving state or decided;
 - allowlisted audit changes.
@@ -39,37 +40,49 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | Audit change | Activity kind |
 |---|---|
 | Configuration and definition edits, including project, bot, trigger, host, account and connection settings | `settings` |
-| Grants, access administration and people changes | `access` |
+| Grants, access administration, people and person group changes. Whoever `person_groups` gives a group reads its changes, as in `setting_changes`. Changes of the people list go to whoever reads the management roster | `access` |
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
-| A host switching to a new release | `release` |
+| A merge admitted or refused (`publishing-merge:`), with its task where a receipt names one. The admission is stored twice; the row of its command is the entry | `delivery` |
+| A pull request of Fleet's own repository merged outside Fleet (`outside-merge:`), written by the delivery history pass when it first sees the merge, within about ten minutes | `delivery` |
+| A review's verdict, Pass or Fail (`review-verdict:`), on the task it judges, with the reviewer's run as the actor and the verdict's one-line summary as the reason. It is written where the verdict is stored, so a retry adds none. A Fail is a judgement and no fault: its outcome is `stopped`, as for a refused acceptance. A review without a readable verdict has no entry | `delivery` |
+| A Problem opened, returned or closed, with its task; a closing says how (cleared, fixed, …), never the free text | `problem` |
+| A host switching to a new release; a host's update that failed, was rolled back, refused or held, with its reason. An update under way has no entry | `release` |
 | A task moving from visual to minor UI or nonvisual | `task` |
+| A task edited (which fields), its hold reason changed later, a dependency changed, its acceptance refused, each with the reason given | `task` |
+| A conversation archived or opened again; the entry takes its project and task from the conversation | `conversation` |
 
-All audit records stay in `audit_log`. Publishing status reads, problem stall checks, merge admissions, personal preferences and other audit changes outside the allowlist have no activity entry.
+All audit records stay in `audit_log`. Publishing status reads, the steps between a Problem's opening and closing, personal preferences and other audit changes outside the allowlist have no activity entry.
 
 A run uses its task title or the experiment title for a trial. Untitled sessions, including the placeholder `Conversation`, use the session code with available task or bot context. The reader refreshes fallback titles and resolves execution actors to their bot or person in batches under the caller's access scope. An unresolved execution actor reads as Agent.
 
-Who acted reads as the [signature](../contracts/signature.md). `Not built:` until the signature function lands, an outside session reads as its stated title or program, the start of its number and the person. The `actor` filter takes the stored actor, as for runs and bots, not this text. A task an outside session creates or moves, a question it asks or answers and a setting it changes read the same way: the entry names the session, and the task or question itself keeps the person. `task_get` and `questions_list` answer the session as who created, accepted, asked or answered; `directedBy` stays the person.
+A changed setting or access, a host's release and Fleet's own delivery step are worded when read (`historyWords`, `history_words.go`): the title is the name of the thing, looked up in the caller's scope, and the verb says what happened with the stored values that are plain words. The stored entry keeps the raw target, field, previous and value; a forge record keeps the number and title of its change.
 
-The task list, the question card on hover and the question in a conversation name the session too, also for an answered question without a task. `acceptedBy` stays the person, as `directedBy` does: authority checks compare it. An approval that an outside agent asks for (a bot directive, an agent preference) stores the asking connection; it reads as that connection's session without a number. Not named: who asked a question without a task, when the row stores the person. The names take the newest act of an outside session. That holds while an answered question and a completed task never open again; if they ever can, the newest act of anyone must decide.
+Who acted reads as the [signature](../contracts/signature.md). An entry carries it in parts (`signature`) and as text (`actor`). An entry keeps the signature its session had at that time; one from before the session had any reads the title of its time, else `Session`. A merge outside Fleet names its author on GitHub (`github:<login>`): the person who has that login in their settings (`githubLogin`, display only, used when exactly one person has it), else the login. It names the agent that the request's own text names ("Generated with …"); no session is known, so it reads `Session`, and without an agent the person alone. The `actor` filter takes the stored actor, as for runs and bots, not this text. A task an outside session creates or moves, a question it asks or answers and a setting it changes read the same way: the entry names the session, and the task or question itself keeps the person. `task_get` and `questions_list` answer the session as who created, accepted, asked or answered; `directedBy` stays the person. The moves that Fleet makes itself read `Fleet`, and a host job reads who started it. An entry from before 29 December 2026 can have no name: its record does not say who acted.
+
+The task list, the question card on hover and the question in a conversation name the session too, also for an answered question without a task. `acceptedBy` in every reply says who accepted, as a signature. The stored column keeps the login, as `directedBy` does: rights and counts read it. The acceptance record (`acceptanceEvidence.actor`) stores the signature of that moment, for a person their short name; an older record that holds the login is signed when it is read. No right reads the record's actor. An approval that an outside agent asks for (a bot directive, an agent preference) stores the asking connection; it reads as that connection's session without a number. Not named: who asked a question without a task, when the row stores the person. The names take the newest act of an outside session. That holds while an answered question and a completed task never open again; if they ever can, the newest act of anyone must decide.
 
 The `audit()` writer's rows reach history through the trigger. The function writes in the coordinator's scope, so recording never fails a write, and a reader sees an entry through the table's policy:
 
 - the reader sees its project;
 - or, for an entry without a project, the reader sees its session or holds the entry.
 
-The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries, removes audit-only entries and run starts, and restores task associations for older session-linked runs. Entries have no default expiry ([R5](../../fleet.md)).
+The initial migration backfills from what the source tables still hold. The semantic kinds migration reclassifies earlier audit entries, removes audit-only entries and run starts, and restores task associations for older session-linked runs. Entries have no default expiry ([R5](../../fleet.md)): nothing deletes from `activity` at run time, and the purge of deleted objects leaves the table out. On 29 December 2026 the table held about 101,000 entries in 79 MB, about 780 bytes each with indexes; the day before brought about 18,400, of which 15,400 were outside agents' calls. At that rate it grows by about 0.5 GB a month, which is accepted for now.
 
 **One read.** `history_view` (`view: true`, `changes: ["activity"]`) returns entries newest first:
 
 - Narrow with `section`, `projectIds` (`-`: outside projects) or one object (`taskId`, `sessionId`, `hostId`, `botId`, `experimentId`).
-- Filter with `kinds`, `actor` and `outcome`.
+- An outside call states whether its tool only reads (`detail.reads`), from the table that declares the tool; it is left out when the record cannot say it.
+- Filter with `kinds`, `excludeKinds`, `excludeVerbs`, `actor`, `outcome` and time (`since`, `until`, in ms). Kind, actor and time have an index each.
 - Page older entries with `before` set to the reply's `nextCursor`.
+- Every stored entry is one entry of the reply. Fold repeats with `fold: true`; the default is off (owner, 2026-12-29).
 
-Scope filters use the activity indexes ([data layer](fleet-data-layer.md)). Consecutive entries of one kind and group with the same verb and outcome fold together (OR-58). Completed turns of the same task, or the same session for taskless work, fold within a page even when other entries intervene. The newest turn determines the row position and identity, the oldest determines `firstAt`, and `n` counts distinct runs. A failure takes precedence over a stop, then a successful finish. Filters apply to stored entries before folding. Lab trials still fold by experiment and count outcomes in `detail`.
+The outside agents' hub tool `history_view` takes the same filters and pages for one project; what the page can ask, an agent can. Scope filters use the activity indexes ([data layer](fleet-data-layer.md)).
 
-The page consumes a contiguous prefix of matching rows. When full, it can absorb repeats of groups already shown until it reaches the next new group or the raw read boundary. The cursor is the last consumed sequence so intervening entries remain reachable. A group can appear again on a later page.
+**Folding, only with `fold`.** The History page has it as a switch; Live's Just now and Lab's empty pane always ask for it (OR-58). Consecutive entries of one kind and group with the same verb, outcome and reason fold together. With `foldCalls`, which only the History page's switch asks for, successful calls of an outside agent group by its session and the call's title, so equal neighbours fold; a failed call never does. Live shows every call as its own row. Completed turns of the same task, or the same session for taskless work, fold within a page even when other entries intervene. The newest turn determines the row position and identity, the oldest determines `firstAt`, and `n` counts distinct runs. A failure takes precedence over a stop, then a successful finish. Filters apply to stored entries before folding. A start does not fold into completed turns. Lab trials still fold by experiment and count outcomes in `detail`, with those still running.
 
-**Live tail.** Each entry is a change of kind `activity`. A mounted history rereads its first page when one arrives. The first page is small, and entries are far fewer than execution changes.
+A folded page consumes a contiguous prefix of matching rows. When full, it can absorb repeats of groups already shown until it reaches the next new group or the raw read boundary. The cursor is the last consumed sequence so intervening entries remain reachable. A group can appear again on a later page.
+
+**Live tail.** Each entry is a change of kind `activity`. A mounted history rereads its first page when one arrives. The first page is small, and entries are far fewer than execution changes. The page keeps the rows of a first page that moved on, so a list left open has no gap; after a jump of more than a page it starts again from the newest entry. A folded row that reaches below the reread page (`firstSeq`) can stand beside its newer version until the list is read again.
 
 **The same list for every scope:**
 
@@ -99,7 +112,10 @@ The board is `docs/design-system/board/drafts/history.bl`.
 The following have no entry yet:
 
 - delivery stages (`delivery_pr` is a GitHub mirror without an actor);
-- trigger quiet checks;
+- a trigger's firing: a run it starts is the entry. About 137 a day at most on 28 December 2026, from 6 triggers; a quiet check starts nothing and has nothing to read;
+- wakes: about 15,700 a day at most, and a wake says nothing that the run it starts does not;
+- host commands: 6,843 in the day, 3,095 of them failed `teardown` commands, which are repaired first. Later their failures only;
+- placement decisions: 1,819 in the day for 1,030 runs. Later only a run that found no host;
 - Telegram turns.
 
-Each joins through `fleet_activity()` when its source table gets a trigger.
+Each joins through `fleet_activity()` when its source table gets a trigger. A new source is counted for one day before it is switched on: review verdicts were at most 215 on 28 December 2026 (calls of the statement that stores a verdict, `ReviewResultSetVerdict`, in Fleet's telemetry; a retry and an unreadable verdict count there too), against about 16,600 entries that day.

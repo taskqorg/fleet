@@ -55,6 +55,7 @@ type agentProvenance struct {
 	Source                    string `json:"source,omitempty"`
 	Traceparent               string `json:"traceparent,omitempty"`
 	TraceActor                string `json:"traceActor,omitempty"`
+	ActingSession             string `json:"actingSession,omitempty"`
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
 	TriggerID string `json:"triggerId,omitempty"`
 	QueuedAt  int64
@@ -407,7 +408,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		e.Definitions = jsonBytes(refs)
 	}
 	if prov != nil && validTraceparent(prov.Traceparent) {
-		e.Traceparent, e.TraceActor = prov.Traceparent, prov.TraceActor
+		e.Traceparent, e.TraceActor, e.ActingSession = prov.Traceparent, prov.TraceActor, prov.ActingSession
 	}
 	if prov != nil {
 		e.LaunchTriggerID = prov.TriggerID
@@ -465,20 +466,32 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return e, nil
 }
 
-// queueView: a queued message as message_send and queue_list show it: its record, queued and its place in the queue.
+// queueViews: queued messages as message_send and queue_list show them: each its record, queued and its place in the queue.
+func queueViews(q *Request, ms []agentQueued) ([]map[string]json.RawMessage, error) {
+	out := make([]map[string]json.RawMessage, 0, len(ms))
+	for _, m := range ms {
+		qs, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &m.SessionID, State: ptr("queued")})
+		if err != nil {
+			return nil, err
+		}
+		v := recOf(m)
+		v["queued"], v["position"] = json.RawMessage("true"), json.RawMessage("null")
+		for i, x := range qs {
+			if x.ID == m.ID {
+				v["position"] = jsonBytes(i + 1)
+			}
+		}
+		out = append(out, v)
+	}
+	return out, signSenders(q, out, itself)
+}
+
 func queueView(q *Request, m agentQueued) (map[string]json.RawMessage, error) {
-	qs, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &m.SessionID, State: ptr("queued")})
+	vs, err := queueViews(q, []agentQueued{m})
 	if err != nil {
 		return nil, err
 	}
-	v := recOf(m)
-	v["queued"], v["position"] = json.RawMessage("true"), json.RawMessage("null")
-	for i, x := range qs {
-		if x.ID == m.ID {
-			v["position"] = jsonBytes(i + 1)
-		}
-	}
-	return v, nil
+	return vs[0], nil
 }
 
 // agentSubmitted: what a message became: the execution it started (or that a repeated request started), or its queue
@@ -1465,7 +1478,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
 			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
-			e, err := enqueueConfiguredMessage(q, &s, text, requestID, payload, extra, host, m.SentBy, &agentProvenance{TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID, Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
+			e, err := enqueueConfiguredMessage(q, &s, text, requestID, payload, extra, host, m.SentBy, &agentProvenance{TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID, Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, ActingSession: m.ActingSession, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
 			endPromoteSpan(call, err)
 			return e, err
 		}()

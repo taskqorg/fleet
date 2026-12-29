@@ -314,13 +314,14 @@ var forgeTools = []any{
 	},
 	M{
 		"name":        "delivery",
-		"description": "Read this branch PR/MR checks/head/status, post exact-SHA code-review status with verified Fleet review evidence (head_sha, artifact_id, description), mark it ready, or enable project-authorized auto-merge through required checks. Independent review remains required.",
+		"description": "Read this branch PR/MR checks/head/status, post exact-SHA code-review status with verified Fleet review evidence (head_sha, artifact_id, description), mark it ready, or enable project-authorized auto-merge through required checks. Use action=fetch to refresh origin/<branch> of this repository in your checkout when git fetch has no login. Independent review remains required.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
 			"required":             []any{"action"},
 			"properties": M{
-				"action":      M{"type": "string", "enum": []any{"status", "code_review", "ready", "auto_merge"}},
+				"action":      M{"type": "string", "enum": []any{"status", "code_review", "ready", "auto_merge", "fetch"}},
+				"branch":      M{"type": "string", "description": "Branch of this repository for action=fetch, for example main."},
 				"head_sha":    M{"type": "string", "description": "Full 40-character lowercase commit SHA for action=code_review."},
 				"artifact_id": M{"type": "string", "description": "Stored Fleet review artifact ID referencing head_sha for action=code_review."},
 				"description": M{"type": "string", "description": "Single-line review summary (<=140 chars) for action=code_review."},
@@ -471,6 +472,7 @@ type forgeArgs struct {
 	Title          *string `json:"title"`
 	Body           *string `json:"body"`
 	Action         string  `json:"action"`
+	Branch         *string `json:"branch"`
 	HeadSha        *string `json:"head_sha"`
 	ArtifactId     *string `json:"artifact_id"`
 	Description    *string `json:"description"`
@@ -808,40 +810,37 @@ func withPushedHead(pr pubView, pushed string) pubView {
 	return pr
 }
 
-func checkCleanTransportConfig(ctx forgeContext) error {
-	// Git can resolve a literal URL as a configured remote name.
-	rewrites, err := boundedOutput(forgeCommand(ctx, "git", "config", "--get-regexp", `^(url\.|http\.|https\.|core\.gitproxy$|remote\.(https://|ssh://|git@))`), probeWait)
-	var absent *exec.ExitError
-	if err == nil || len(rewrites) > 0 || !errors.As(err, &absent) || absent.ExitCode() != 1 {
-		return errors.New("repository transport overrides absent check failed")
+// gitApart is ctx for a Git process with a login: it works in a Git folder of the executor (gitFolderApart), so no
+// setting of the checkout takes part. done removes the folder.
+func (ctx forgeContext) gitApart() (_ forgeContext, done func(), _ error) {
+	folder, err := teardownGit(ctx.Workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return ctx, nil, errors.New("the Git folder of the checkout is unknown")
 	}
-	return nil
+	ctx.Workdir, err = publishingTempDir(ctx.Journal)
+	if err != nil {
+		return ctx, nil, err
+	}
+	done = func() { _ = removeTree(ctx.Workdir) }
+	if err := gitFolderApart(ctx.Workdir, folder); err != nil {
+		done()
+		return ctx, nil, err
+	}
+	return ctx, done, nil
 }
 
-// forgePushArgs: a pinned source (a full commit SHA) is pushed as is; otherwise HEAD, or the branch ref under a lease.
-func forgePushArgs(branch, remote, leaseSHA, pinned string) []string {
-	ref := "refs/heads/" + branch
+// pushArgs pushes the commit pushSource. A bare SHA could match a local ref of that name first; "^{commit}" is never a
+// valid ref name, so git resolves it as the object.
+func (ctx forgeContext) pushArgs(remote, leaseSHA string) []string {
+	ref := "refs/heads/" + ctx.Branch
 	args := []string{"-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no"}
-	source := "HEAD"
+	if ctx.dryRun {
+		args = append(args, "--dry-run")
+	}
 	if leaseSHA != "" {
 		args = append(args, "--force-with-lease="+ref+":"+leaseSHA)
-		source = ref
 	}
-	if validForgeHex40(pinned) {
-		// A bare SHA could match a local ref of that name first; "^{commit}" is never a valid ref name, so git
-		// resolves it as the object.
-		source = pinned + "^{commit}"
-	}
-	return append(args, "--", remote, source+":"+ref)
-}
-
-// pushArgs: forgePushArgs as this context pushes.
-func (ctx forgeContext) pushArgs(remote, leaseSHA string) []string {
-	args := forgePushArgs(ctx.Branch, remote, leaseSHA, ctx.pushSource)
-	if ctx.dryRun {
-		args = slices.Insert(args, slices.Index(args, "push")+1, "--dry-run")
-	}
-	return args
+	return append(args, "--", remote, ctx.pushSource+"^{commit}:"+ref)
 }
 
 // runPush runs a push command; a failed dry run answers why, as a reason code.
@@ -870,6 +869,7 @@ func pushDryRun(parent context.Context, repo contract.ProjectRepo, ref contract.
 		Connection: str0(repo.Connection), ConnectionsDir: connectionsDir(), Store: store, GlabStore: resolveGlabStore(store),
 		CredentialHome: os.Getenv("HOME"), Home: os.TempDir(), Workdir: checkout, Branch: "fleet/readiness-check",
 		observation: parent, dryRun: true}
+	ctx.pushSource = forgeLocalHead(ctx)
 	failed := "forge-credential-store-missing"
 	if ctx.hasCredentialStore(ref.Provider) {
 		failed = ""
@@ -962,11 +962,14 @@ func (a githubAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
 }
 
 func (a githubAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseSHA string) error {
-	if err := checkCleanTransportConfig(ctx); err != nil {
+	ctx, done, err := ctx.gitApart()
+	if err != nil {
 		return err
 	}
+	defer done()
 	args := ctx.pushArgs("https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"}, args...)...)
+	limitGit(c)
 	if _, err := ctx.runPush(c); err != nil {
 		if ctx.dryRun {
 			return err
@@ -1415,9 +1418,11 @@ func gitlabPushError(out []byte, err error, leaseSHA string) error {
 }
 
 func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseSHA string) error {
-	if err := checkCleanTransportConfig(ctx); err != nil {
+	ctx, done, err := ctx.gitApart()
+	if err != nil {
 		return err
 	}
+	defer done()
 	// If the repo binds an SSH remote and its Git connection key exists, push using the connection's SSH key.
 	if (strings.HasPrefix(ctx.Remote, "git@") || strings.HasPrefix(ctx.Remote, "ssh://")) && ctx.Connection != "" && ctx.ConnectionsDir != "" {
 		proj := contract.ProjectContext{}
@@ -1436,6 +1441,7 @@ func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 	}
 	args := ctx.pushArgs("https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"}, args...)...)
+	limitGit(c)
 	if out, err := ctx.runPush(c); err != nil {
 		if ctx.dryRun {
 			return err
@@ -1567,6 +1573,11 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 				return pubView{}, nil, errors.New("merge request is not open for this execution branch")
 			}
 			mr = mrs[0]
+		}
+		if mr.IID > 0 {
+			// GitLab's list names no head pipeline, and a merge asked for without knowing that it runs is refused.
+			ctx.Number = mr.IID
+			return a.liveStatus(ctx, allowUnpublished)
 		}
 	}
 	if allowUnpublished && (mr.IID <= 0 || mr.State == "" || mr.WebURL == "" || mr.SourceBranch == "" || !validForgeHex40(mr.SHA)) {
@@ -1748,11 +1759,9 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 			case http.StatusUnauthorized, http.StatusForbidden:
 				base := firstStr(pr.BaseRefName, ctx.Base)
 				return contract.MergePermissionError(reply.StatusCode, base, a.mergePermission(ctx, base))
-			case http.StatusUnprocessableEntity:
-				if queue {
-					return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge queue label update rejected). Inspect exact-head status before retry")
-				}
-				return errors.New(contract.PublishingMergeRefused + " GitLab HTTP 422 (merge action rejected). Inspect exact-head status before retry")
+			case http.StatusMethodNotAllowed, http.StatusConflict, http.StatusUnprocessableEntity:
+				return fmt.Errorf("%s GitLab HTTP %d (merge state %s, pipeline %s). This call merged nothing and set nothing to merge. An earlier request may have done so: read status first. If the change is still open, wait until its head is mergeable, then request the merge again",
+					contract.PublishingMergeRefused, reply.StatusCode, firstStr(pr.MergeStateStatus, "unknown"), firstStr(pr.ChecksState, "unknown"))
 			}
 		}
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
@@ -2629,7 +2638,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			pr.NoQueueAdmitted = declared
 		}
 		if err := adapter.requestMerge(ctx, &pr, method); err != nil {
-			if contract.IsMergePermissionError(err.Error()) {
+			if contract.IsMergeRefusal(err.Error()) {
 				reply := journalPublishingRecord(ctx, ref, adapter, action, pr, reqID, nil, optStr(err.Error()))
 				detail := contract.MergePermissionProblemDetail(err.Error(), str0(reply.ProblemCode))
 				return M{"number": pr.Number, "headSha": pr.HeadRefOid, "branch": pr.HeadRefName, "baseBranch": firstStr(pr.BaseRefName, ctx.Base)}, errors.New(detail)
@@ -2795,7 +2804,8 @@ func forgeCall(name string, arguments, context any) (any, error) {
 	keys, _ := jClone(arguments).(M)
 	a := typed[forgeArgs](keys)
 	validDelivery := (a.Action == "status" || a.Action == "ready" || a.Action == "auto_merge") && len(keys) == 1 ||
-		a.Action == "code_review" && len(keys) == 4 && a.HeadSha != nil && a.ArtifactId != nil && a.Description != nil
+		a.Action == "code_review" && len(keys) == 4 && a.HeadSha != nil && a.ArtifactId != nil && a.Description != nil ||
+		a.Action == "fetch" && len(keys) == 2 && a.Branch != nil
 	leaseSHA := ""
 	publishKeys := 2
 	if _, hasLease := keys["force_with_lease"]; name == "publish_draft" && hasLease {
@@ -2818,6 +2828,22 @@ func forgeCall(name string, arguments, context any) (any, error) {
 			return mcpText(out, &no), nil
 		}
 		return mcpText(M{"url": out["url"], "number": out["number"], "existing": out["existing"]}, &no), nil
+	}
+	if a.Action == "fetch" {
+		if hardenedGit("check-ref-format", "refs/heads/"+*a.Branch).Run() != nil {
+			return nil, errors.New("invalid branch: expected the name of one branch of this repository")
+		}
+		if privateGitPathExists(filepath.Dir(ctx.Workdir)) { // the turn's own, which host Git does not open (privatePublishingCheckout)
+			return nil, errors.New("fetch-unsupported: this run has a private Git folder; publish_draft refreshes the base itself")
+		}
+		if err := fetchStaleBaseRef(ctx, *a.Branch); err != nil {
+			return nil, err
+		}
+		head, err := teardownGit(ctx.Workdir, "rev-parse", "--verify", "refs/remotes/origin/"+*a.Branch)
+		if err != nil {
+			return nil, err
+		}
+		return mcpText(M{"ref": "origin/" + *a.Branch, "headSha": head}, &no), nil
 	}
 	mapped := a.Action
 	switch a.Action {
@@ -3088,7 +3114,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		msg := err.Error()
 		rec.Error = &msg
 		rec.State = "FAILED"
-		if contract.IsMergePermissionError(msg) {
+		if contract.IsMergeRefusal(msg) {
 			rec.Number = typed[forgePRView](res).Number
 			rec.HeadSha, _ = res["headSha"].(string)
 			if branch, _ := res["branch"].(string); branch != "" {

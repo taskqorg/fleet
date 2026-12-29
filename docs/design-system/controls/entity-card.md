@@ -20,7 +20,7 @@
 * The copy slot (`code` and `chip` with a code): a slot reserved immediately to the right; hover, keyboard focus or touch reveals Copy, which writes the displayed code and briefly replaces the icon with a check. The slot keeps its size (OR-23).
 * A reference never becomes a plain link or plain text, and no screen draws its own code chip (the check-design warning below). One exception: a row that is itself a link to its entity (a project overview line, a live row) shows its own code as text inside that link, since a button cannot sit inside a link; the row opens the entity.
 
-**Live state (OR-6).** A reference shows the state the server has now. When the object's state or title changes while the reference is on screen (a conversation, a list, a detail, an open card), the reference updates in place: the icon's tone and the badge change, the width does not (the badge slot is fixed per family), and the change tints briefly in the neutral tone, green or red only where the state means success or failure (merged, failed). Nothing moves around it (OR-23). A reference that is no longer visible to the reader (forbidden, deleted) keeps its code and loses the tone (neutral), and its card says why.
+**Live state (OR-6).** A reference shows the state the server has now. When the object's state or title changes while the reference is on screen (a conversation, a list, a detail, an open card), the reference updates in place: the icon's tone and the badge change, the width does not (the badge slot is fixed per family), and the change tints briefly in the neutral tone, green or red only where the state means success or failure (merged, failed). Nothing moves around it (OR-23). A screen whose own rule reads the stored state otherwise gives the reference that state (`shownState`): on [Runners](../pages/runners.md) a readiness check that reported a gap is stored as failed and shows as succeeded, as its row does. A reference that is no longer visible to the reader (forbidden, deleted) keeps its code and loses the tone (neutral), and its card says why.
 
 ## The card
 
@@ -50,6 +50,8 @@
 Project references read the project title and current code. Only the full project card computes its open-task, running-execution and open-question counts.
 
 Conversation references read code, title and state together for all requested conversations. They use the card's title and state rules. The full card also reads the activity timestamp and card details.
+
+Run references and result references are each read together in one query. A run reference does not read who started the run; the full card does.
 
 Pull request and release references and cards use the visible Delivery snapshot. The `delivery_status` operation adds task and session links and parked task state to that projection.
 

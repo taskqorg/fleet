@@ -288,6 +288,48 @@ func checkReceiptRejectsStaleLockPlan(t *testing.T, e *testCoordEnv) {
 	})
 }
 
+// One GLOBAL transaction for a whole inventory held every other write for seconds (P-5664). A session whose turn is
+// being admitted (its lock is held) keeps its workspace.
+func checkInventoryReleasesOneSessionPerTransaction(t *testing.T, e *testCoordEnv) {
+	const host = "inventory-host"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now(),jsonb_build_object('capabilities',jsonb_build_array($2::text)))
+		ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`, host, string(contract.CapabilityWorkspaceReleaseV1))
+	req := contract.HostInventoryRequest{}
+	for _, sid := range []string{"settled-a", "settled-b", "settled-c"} {
+		lifecycleSQL(t, e, `INSERT INTO session(id,archived_at) VALUES ($1,now())`, sid)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,session_id,data)
+			VALUES ($1||'-run','agent_run','succeeded',$2,$1,'{"dispatch":{"workspaceKey":""}}')`, sid, host)
+		req.Sessions = append(req.Sessions, contract.HostInventorySession{Id: sid, Bytes: 1})
+	}
+	turn, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Rollback(e.ctx)
+	if err := db.New(turn).AdvisoryXactLock(e.ctx, "session:settled-b"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.callJSON(t, "POST", contract.RouteInventory.Path, req, headers); code != 200 || body["deferred"] != float64(1) {
+		t.Fatalf("inventory %d %v, want settled-b deferred", code, body)
+	}
+	var released string
+	var transactions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(session_id,' ' ORDER BY session_id),''),count(DISTINCT xmin::text)
+		FROM command WHERE host_id=$1 AND kind='teardown'`, host).Scan(&released, &transactions); err != nil {
+		t.Fatal(err)
+	}
+	if released != "settled-a settled-c" || transactions != 2 {
+		t.Fatalf("released %q in %d transactions, want settled-a and settled-c in one each", released, transactions)
+	}
+	// "unknown" is an executor's word after its restart: that teardown runs no more, and the next turn may start.
+	lifecycleSQL(t, e, `UPDATE command SET status='unknown', payload='{"payload":{"dehydrate":true}}' WHERE session_id='settled-a'`)
+	settled := "settled-a"
+	if held, err := db.New(e.ownerStore.pool).SessionReleasePending(e.ctx, &settled); err != nil || held {
+		t.Fatalf("an interrupted teardown holds the session: %v, %v", held, err)
+	}
+}
+
 // Host routes share one database: each check seeds executions, commands and projects of its own ids.
 func TestHostReceiptsUnderLocks(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -299,9 +341,11 @@ func TestHostReceiptsUnderLocks(t *testing.T) {
 		{"standalone job receipt under shared locks", checkStandaloneJobTerminalReceiptUnderSharedLocks},
 		{"stale lock plan", checkReceiptRejectsStaleLockPlan},
 		{"dispatch while a terminal receipt waits", checkDispatchWakeBurstDuringTerminalReceipt},
+		{"inventory releases one session per transaction", checkInventoryReleasesOneSessionPerTransaction},
 		{"site pass", sitePassKeepsTheKey},
 		{"Fleet browser capture grant", fleetBrowserCaptureGrant},
 		{"MCP GET latency", mcpGetLatency},
+		{"CI test report shapes", checkDeliveryTestReport},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
 	}

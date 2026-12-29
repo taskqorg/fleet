@@ -228,7 +228,7 @@ SELECT coalesce(bot_id, '')::text FROM execution WHERE session_id=$1 AND bot_id 
 UPDATE execution SET observation= @observation, project_id= sqlc.narg(project_id), task_id=coalesce(task_id, sqlc.narg(task_id)), bot_id=coalesce(bot_id, sqlc.narg(bot_id)), experiment_id= sqlc.narg(experiment_id),
  variant= sqlc.narg(variant), parent_execution_id= sqlc.narg(parent_execution_id), session_id= sqlc.narg(session_id), account_id= sqlc.narg(account_id),
  host_id= sqlc.narg(host_id), harness= sqlc.narg(harness), model= sqlc.narg(model), config_ref= @config_ref, started_at= sqlc.narg(started_at), ended_at= sqlc.narg(ended_at),
- data= jsonb_delete(@data::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
+ data= jsonb_delete(@data::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','actingSession',data->'actingSession','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
  profile_id=coalesce(sqlc.narg(profile_id),profile_id), profile_revision=coalesce(sqlc.narg(profile_revision),profile_revision),
  pipeline_id=coalesce(sqlc.narg(pipeline_id),pipeline_id), pipeline_revision=coalesce(sqlc.narg(pipeline_revision),pipeline_revision), step_id=coalesce(sqlc.narg(step_id),step_id)
  WHERE id= @id;

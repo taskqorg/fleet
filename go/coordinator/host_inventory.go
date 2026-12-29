@@ -81,12 +81,13 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	ids := make([]string, 0, len(b.Sessions))
 	bytes := map[string]float64{}
 	workBytes := map[string]int64{}
-	attribution := map[string]contract.DiskProjectAllocation{}
+	attribution := make(map[string]contract.DiskProjectAllocation, len(b.DiskProjects))
 	output := map[string]bool{}
 	outputAbsent := map[string]bool{}
 	outputOnly := map[string]*bool{}
 	workspaces := map[string][]string{}
 	branchScans := map[string]*contract.InventoryBranchScan{}
+	changed := map[string]float64{}
 	measuredAll := b.RetentionTeardown != nil && *b.RetentionTeardown && b.Disk != nil && b.Disk.SessionGoCacheCount != nil
 	for _, s := range b.Sessions {
 		if s.Id == "" || len(ids) >= maxInventorySessions {
@@ -108,6 +109,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		outputOnly[s.Id] = s.OutputOnly
 		workspaces[s.Id] = s.Workspaces
 		branchScans[s.Id] = s.Branches
+		changed[s.Id] = max(changed[s.Id], s.ChangedAt)
 	}
 	summary := inventorySummary{HostDiskReading: contract.HostDiskReading{Projects: []contract.HostDiskProject{}}}
 	if b.Disk != nil {
@@ -125,183 +127,47 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			keysBySession[id] = inventoryPersonalOutputKeys(workspaces[id], outputKeys[id])
 		}
 	}
-	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
-		timing := beginHostInventoryHold(q, len(bytes))
-		scans = nil
-		summary.AllocatedBytes = b.AllocatedBytes
-		summary.AllocationGap = deref(b.AllocationGap)
-		summary.AllocationReported = b.BudgetSwept != nil
-		summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
-		out.BudgetSweepBytes = nil
-		summary.IdleBytes = 0
-		summary.Footprint = nil
-		attribution = make(map[string]contract.DiskProjectAllocation, len(b.DiskProjects))
-		for id, value := range b.DiskProjects {
-			if b.Footprint != nil && value.BaseCheckouts != nil {
-				shared := b.Footprint.SharedBaseBytes[id]
-				value.BaseCheckouts = new(*value.BaseCheckouts - min(max(0, shared), *value.BaseCheckouts))
-			}
-			attribution[id] = value
+	summary.AllocatedBytes = b.AllocatedBytes
+	summary.AllocationGap = deref(b.AllocationGap)
+	summary.AllocationReported = b.BudgetSwept != nil
+	summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
+	for id, value := range b.DiskProjects {
+		if b.Footprint != nil && value.BaseCheckouts != nil {
+			shared := b.Footprint.SharedBaseBytes[id]
+			value.BaseCheckouts = new(*value.BaseCheckouts - min(max(0, shared), *value.BaseCheckouts))
 		}
-		if outputKeys != nil {
-			summary.PersonalOutputTraces = make(map[string][]string)
-		}
-		var prev inventorySummary
-		phaseStarted := time.Now()
-		if r, err := q.db().HostObservationOf(q.ctx(), host); err == nil {
-			var p struct {
-				Inventory inventorySummary `json:"inventory"`
-			}
-			json.Unmarshal(r.Payload, &p)
-			prev = p.Inventory
-		}
-		timing.previous.record(time.Since(phaseStarted))
-		at = max(nowMs(), int64(prev.At)+1)
-		summary.At = float64(at)
+		attribution[id] = value
+	}
+	// The batch is read before GLOBAL: each release below takes the lock for its own session only and rechecks it there.
+	var rows, otherRows []db.InventorySessionsRow
+	var footprint *diskInventory
+	if err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
 		// Retry after Git removal even if the host no longer reports a worktree.
-		phaseStarted = time.Now()
 		retries, err := q.db().InventoryReleaseRetrySessions(q.ctx(), &host)
-		timing.retrySelector.record(time.Since(phaseStarted))
 		if err != nil {
 			return err
 		}
-		timing.selectedRetries = len(retries)
+		batch := slices.Clone(ids)
 		for _, id := range retries {
 			if _, reported := bytes[id]; !reported {
-				ids = append(ids, id)
-				timing.addedRetries++
+				batch = append(batch, id)
 			}
 		}
-		timing.batchIDs = len(ids)
-		phaseStarted = time.Now()
-		rows, err := q.db().InventorySessions(q.ctx(), ids)
-		timing.batch.record(time.Since(phaseStarted))
-		if err != nil {
+		if rows, err = q.db().InventorySessions(q.ctx(), batch); err != nil {
 			return err
-		}
-		projects := map[string]*contract.HostDiskProject{}
-		footprint, err := inventoryFootprint(q, host, b, ids[:len(bytes)])
-		if err != nil {
-			return err
-		}
-		var terminalKeep, outputOnlyLeftovers int64
-		outputOnlyComplete := measuredAll
-		closedComplete := measuredAll
-		closedWorktrees := map[string]int{}
-		for _, r := range rows {
-			rowStarted, freshBefore := time.Now(), timing.fresh.elapsed
-			if _, reported := bytes[r.ID]; !reported {
-				_, err := inventoryTeardownOf(q, host, r, nil, false, nil, nil)
-				timing.recordRow(false, rowStarted, freshBefore)
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			p := projects[r.ProjectID]
-			if p == nil {
-				p = &contract.HostDiskProject{ProjectId: r.ProjectID}
-				projects[r.ProjectID] = p
-			}
-			p.Bytes += bytes[r.ID]
-			p.Worktrees++
-			if b.AllocatedBytes != nil || b.DiskProjects != nil {
-				value := attribution[r.ProjectID]
-				value.Worktrees = new(deref64(value.Worktrees) + workBytes[r.ID])
-				value.Sessions = new(deref64(value.Sessions) + max(0, int64(bytes[r.ID])-workBytes[r.ID]))
-				attribution[r.ProjectID] = value
-			}
-			if r.Known && r.TaskTerminal {
-				if n := len(workspaces[r.ID]); n > 0 {
-					closedWorktrees[r.ID] = n
-				} else {
-					closedComplete = false
-				}
-			}
-			var queued map[string]bool
-			if footprint != nil {
-				queued = map[string]bool{}
-			}
-			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID], queued)
-			if err != nil {
-				timing.recordRow(true, rowStarted, freshBefore)
-				return err
-			}
-			if footprint != nil {
-				footprint.addSession(r, verdict, queued)
-			}
-			if verdict == inventoryKeep && r.AllTerminal {
-				terminalKeep++
-			}
-			if !r.Live && !r.Bot && verdict != inventoryRetained {
-				switch result := outputOnly[r.ID]; {
-				case result == nil:
-					outputOnlyComplete = false
-				case *result:
-					outputOnlyLeftovers++
-				}
-			}
-			switch verdict {
-			case inventoryTeardown:
-				summary.IdleBytes += int64(bytes[r.ID])
-				out.Teardown = append(out.Teardown, r.ID)
-			case inventoryKept:
-				summary.Kept++
-				timing.reportedKept++
-			case inventoryUnknown:
-				summary.IdleBytes += int64(bytes[r.ID])
-				out.Unknown = append(out.Unknown, r.ID)
-			case inventoryKeep:
-				out.Keep++
-			case inventoryDeferred:
-				summary.Deferred++
-				timing.reportedDeferred++
-			}
-			timing.recordRow(true, rowStarted, freshBefore)
 		}
 		if len(b.DiskSessionBytes) > 0 {
 			otherIDs := slices.Sorted(maps.Keys(b.DiskSessionBytes))
-			if len(otherIDs) > maxInventorySessions {
-				otherIDs = otherIDs[:maxInventorySessions]
-			}
-			otherRows, err := q.db().InventorySessions(q.ctx(), otherIDs)
-			if err != nil {
+			if otherRows, err = q.db().InventorySessions(q.ctx(), otherIDs[:min(len(otherIDs), maxInventorySessions)]); err != nil {
 				return err
 			}
-			for _, r := range otherRows {
-				if footprint != nil {
-					footprint.addOtherSession(r, b.DiskSessionBytes[r.ID])
-				}
-				value := attribution[r.ProjectID]
-				value.Sessions = new(deref64(value.Sessions) + b.DiskSessionBytes[r.ID])
-				attribution[r.ProjectID] = value
-			}
 		}
-		if footprint != nil {
-			summary.Footprint = footprint.finish(b, attribution)
+		if footprint, err = inventoryFootprint(q, host, b, ids); err != nil {
+			return err
 		}
-		phaseStarted = time.Now()
-		if measuredAll {
-			summary.TerminalKeep = &terminalKeep
-		}
-		if closedComplete {
-			summary.ClosedTaskWorktrees = &closedWorktrees
-		}
-		if outputOnlyComplete {
-			summary.OutputOnlyLeftovers = &outputOnlyLeftovers
-		}
-		out.Deferred = &summary.Deferred
-		summary.Keep, summary.Teardown, summary.Unknown = out.Keep, int64(len(out.Teardown)), int64(len(out.Unknown))
-		for _, id := range append(slices.Clone(out.Teardown), out.Unknown...) {
-			summary.Leftovers = append(summary.Leftovers, id)
-			if summary.LeftoverBytes == nil {
-				summary.LeftoverBytes = new(float64)
-			}
-			*summary.LeftoverBytes += bytes[id]
-			if slices.Contains(prev.Leftovers, id) {
-				summary.Repeated++
-				summary.RepeatedBytes += bytes[id]
-			}
+		scans, summary.Personal, summary.PersonalOutputTraces = nil, nil, nil
+		if outputKeys != nil {
+			summary.PersonalOutputTraces = make(map[string][]string)
 		}
 		personal := map[string]bool{}
 		for _, r := range rows {
@@ -310,58 +176,162 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			isPersonal, checked := personal[r.ProjectID]
 			if !checked {
-				subStarted := time.Now()
 				isPersonal = projectPersonal(q, r.ProjectID)
 				personal[r.ProjectID] = isPersonal
-				timing.summaryPersonal.record(time.Since(subStarted))
 			}
 			if isPersonal {
 				if summary.Personal == nil {
 					summary.Personal = map[string]int64{}
 				}
 				summary.Personal[r.ProjectID]++
-				subStarted := time.Now()
-				rowScans := inventoryPersonalOutputScans(q, host, r, keysBySession[r.ID])
-				timing.summaryScans.record(time.Since(subStarted))
-				for _, scan := range rowScans {
+				for _, scan := range inventoryPersonalOutputScans(q, host, r, keysBySession[r.ID]) {
 					summary.PersonalOutputTraces[r.ProjectID] = append(summary.PersonalOutputTraces[r.ProjectID], scan.key)
 					scans = append(scans, scan)
 				}
 			}
 		}
-		for _, p := range projects {
-			summary.Projects = append(summary.Projects, *p)
-		}
-		slices.SortFunc(summary.Projects, func(a, b contract.HostDiskProject) int {
-			switch {
-			case a.Bytes > b.Bytes:
-				return -1
-			case a.Bytes < b.Bytes:
-				return 1
+		return nil
+	}); err != nil {
+		return out, err
+	}
+	projects := map[string]*contract.HostDiskProject{}
+	var terminalKeep, outputOnlyLeftovers int64
+	outputOnlyComplete := measuredAll
+	closedComplete := measuredAll
+	closedWorktrees := map[string]int{}
+	for _, r := range rows {
+		verdict := classifyInventory(r)
+		var queued map[string]bool
+		if verdict == inventoryTeardown || inventoryMayDehydrate(r, verdict, host, workspaces[r.ID]) {
+			if err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) (err error) {
+				queued = map[string]bool{}
+				verdict, err = inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID], changed[r.ID], queued)
+				return err
+			}); err != nil {
+				return out, err
 			}
-			return 0
-		})
+		}
+		if _, reported := bytes[r.ID]; !reported {
+			continue
+		}
+		p := projects[r.ProjectID]
+		if p == nil {
+			p = &contract.HostDiskProject{ProjectId: r.ProjectID}
+			projects[r.ProjectID] = p
+		}
+		p.Bytes += bytes[r.ID]
+		p.Worktrees++
+		if b.AllocatedBytes != nil || b.DiskProjects != nil {
+			value := attribution[r.ProjectID]
+			value.Worktrees = new(deref64(value.Worktrees) + workBytes[r.ID])
+			value.Sessions = new(deref64(value.Sessions) + max(0, int64(bytes[r.ID])-workBytes[r.ID]))
+			attribution[r.ProjectID] = value
+		}
+		if r.Known && r.TaskTerminal {
+			if n := len(workspaces[r.ID]); n > 0 {
+				closedWorktrees[r.ID] = n
+			} else {
+				closedComplete = false
+			}
+		}
+		if footprint != nil {
+			footprint.addSession(r, verdict, queued)
+		}
+		if verdict == inventoryKeep && r.AllTerminal {
+			terminalKeep++
+		}
+		if !r.Live && !r.Bot && verdict != inventoryRetained {
+			switch result := outputOnly[r.ID]; {
+			case result == nil:
+				outputOnlyComplete = false
+			case *result:
+				outputOnlyLeftovers++
+			}
+		}
+		switch verdict {
+		case inventoryTeardown:
+			summary.IdleBytes += int64(bytes[r.ID])
+			out.Teardown = append(out.Teardown, r.ID)
+		case inventoryKept:
+			summary.Kept++
+		case inventoryUnknown:
+			summary.IdleBytes += int64(bytes[r.ID])
+			out.Unknown = append(out.Unknown, r.ID)
+		case inventoryKeep:
+			out.Keep++
+		case inventoryDeferred:
+			summary.Deferred++
+		}
+	}
+	for _, r := range otherRows {
+		if footprint != nil {
+			footprint.addOtherSession(r, b.DiskSessionBytes[r.ID])
+		}
+		value := attribution[r.ProjectID]
+		value.Sessions = new(deref64(value.Sessions) + b.DiskSessionBytes[r.ID])
+		attribution[r.ProjectID] = value
+	}
+	if footprint != nil {
+		summary.Footprint = footprint.finish(b, attribution)
+	}
+	if measuredAll {
+		summary.TerminalKeep = &terminalKeep
+	}
+	if closedComplete {
+		summary.ClosedTaskWorktrees = &closedWorktrees
+	}
+	if outputOnlyComplete {
+		summary.OutputOnlyLeftovers = &outputOnlyLeftovers
+	}
+	out.Deferred = &summary.Deferred
+	summary.Keep, summary.Teardown, summary.Unknown = out.Keep, int64(len(out.Teardown)), int64(len(out.Unknown))
+	for _, id := range append(slices.Clone(out.Teardown), out.Unknown...) {
+		summary.Leftovers = append(summary.Leftovers, id)
+		if summary.LeftoverBytes == nil {
+			summary.LeftoverBytes = new(float64)
+		}
+		*summary.LeftoverBytes += bytes[id]
+	}
+	for _, p := range projects {
+		summary.Projects = append(summary.Projects, *p)
+	}
+	slices.SortFunc(summary.Projects, func(a, b contract.HostDiskProject) int {
+		switch {
+		case a.Bytes > b.Bytes:
+			return -1
+		case a.Bytes < b.Bytes:
+			return 1
+		}
+		return 0
+	})
+	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
+		var prev inventorySummary
+		if r, err := q.db().HostObservationOf(q.ctx(), host); err == nil {
+			var p struct {
+				Inventory inventorySummary `json:"inventory"`
+			}
+			json.Unmarshal(r.Payload, &p)
+			prev = p.Inventory
+		}
+		at = max(nowMs(), int64(prev.At)+1)
+		summary.At = float64(at)
+		summary.Repeated, summary.RepeatedBytes = 0, 0
+		for _, id := range summary.Leftovers {
+			if slices.Contains(prev.Leftovers, id) {
+				summary.Repeated++
+				summary.RepeatedBytes += bytes[id]
+			}
+		}
 		if b.AllocatedBytes != nil {
 			h, err := liveHost(q, host)
 			if err != nil {
 				return err
 			}
 			if !summary.BudgetSwept && h != nil && summary.overDiskWatermark(h.FleetMaxBytes) {
-				need := summary.IdleBytes
-				if h.FleetMaxBytes != nil {
-					need = max(need, *summary.AllocatedBytes-(*h.FleetMaxBytes-*h.FleetMaxBytes/5)+1)
-				}
-				out.BudgetSweepBytes = &need
+				out.BudgetSweepBytes = new(*summary.AllocatedBytes - (*h.FleetMaxBytes - *h.FleetMaxBytes/5) + 1)
 			}
 		}
-		summaryElapsed := time.Since(phaseStarted)
-		timing.reported.record(summaryElapsed)
-		if other, ok := (hostInventoryPhase{elapsed: summaryElapsed}).remainder(timing.summaryPersonal, timing.summaryScans); ok {
-			timing.summaryOther.record(other)
-		}
-		phaseStarted = time.Now()
 		n, err := q.db().HostInventorySet(q.ctx(), db.HostInventorySetParams{ID: host, Inventory: jsonBytes(summary)})
-		timing.save.record(time.Since(phaseStarted))
 		saved = n
 		if err == nil && n > 0 && summary.AllocationReported {
 			wakeDispatchAfter(q)
@@ -424,8 +394,7 @@ type personalOutputKey struct {
 	dir, key string
 }
 
-// The reported keys only depend on the request. Their run attribution uses
-// current state in the inventory write transaction.
+// The reported keys only depend on the request. Their run attribution is read with the batch, before GLOBAL.
 func inventoryPersonalOutputKeys(dirs []string, keys map[string]string) []personalOutputKey {
 	var result []personalOutputKey
 	seen := map[string]bool{}
@@ -491,13 +460,29 @@ func (s personalOutputScan) record(host string, at int64) {
 	span.End(nil)
 }
 
-// inventoryTeardownOf uses the most recent launch for each workspace the
-// reporting host still holds. The delivery path visits the same launch set.
-func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan, queuedWorkspaces map[string]bool) (inventoryVerdict, error) {
-	verdict := classifyInventory(r)
-	dehydrate := (verdict == inventoryRetained || verdict == inventoryDeferred && !r.Busy && !r.Uploading) &&
+// inventoryMayDehydrate: the worktrees of a session that stays may still go, if its host can restore them.
+func inventoryMayDehydrate(r db.InventorySessionsRow, verdict inventoryVerdict, host string, workspaceDirs []string) bool {
+	return (verdict == inventoryRetained || verdict == inventoryDeferred && !r.Busy && !r.Uploading) &&
 		host != "" && !r.Bot && !r.Taskless && !r.Review && !r.Pipeline && !r.Archived && !r.TaskTerminal && !r.Accepted &&
 		len(workspaceDirs) > 0
+}
+
+// dehydrateDue: nearly every session that continues does so within a day, and a restored worktree must rebuild its
+// dependencies, so a worktree goes a day after its last run. A refusal stands until a file in the worktree changes or
+// another run is the last one; a busy workspace is asked again.
+func dehydrateDue(finishedAt json.RawMessage, last db.KeptTeardownWorkspacesRow, changedAt float64, now time.Time) bool {
+	var finished int64
+	if json.Unmarshal(finishedAt, &finished) != nil || finished == 0 || now.Sub(time.UnixMilli(finished)) < 24*time.Hour {
+		return false
+	}
+	return last.Reason == "" || strings.HasPrefix(last.Reason, "busy-") || last.At != nil && changedAt > float64(last.At.UnixMilli())
+}
+
+// inventoryTeardownOf uses the most recent launch for each workspace the
+// reporting host still holds. The delivery path visits the same launch set.
+func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan, changedAt float64, queuedWorkspaces map[string]bool) (inventoryVerdict, error) {
+	verdict := classifyInventory(r)
+	dehydrate := inventoryMayDehydrate(r, verdict, host, workspaceDirs)
 	if dehydrate {
 		ready, err := capable(q, host, string(contract.CapabilityWorktreeDehydrateV1))
 		if err != nil {
@@ -511,34 +496,15 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	// A new turn uses this same lock before reading its release fence.
 	// Recheck after taking it so an inventory cannot race an admitted turn.
 	lock := "session:" + r.ID
-	// Timing only: sub-phases of an inventory row (host_inventory_timing.go).
-	var inventoryHold *hostInventoryHold
-	if host != "" {
-		inventoryHold = inventoryHoldOf(q)
-	}
-	subStarted := time.Now()
-	sub := func(p func(*hostInventorySplit) *hostInventoryPhase) {
-		now := time.Now()
-		if inventoryHold != nil {
-			p(&inventoryHold.row).record(now.Sub(subStarted))
-		}
-		subStarted = now
-	}
 	if !txHasLock(q.tx, lock) {
 		if !canAcquireTxLock(q.tx, lock) {
 			return inventoryDeferred, nil
 		}
-		subStarted = time.Now()
 		busy, err := trySessionLock(q, r.ID)
-		sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.sessionLock })
 		if err != nil || busy {
 			return inventoryDeferred, err
 		}
-		readStarted := time.Now()
 		current, err := q.db().InventorySessions(q.ctx(), []string{r.ID})
-		if inventoryHold != nil {
-			inventoryHold.fresh.record(time.Since(readStarted))
-		}
 		if err != nil {
 			return inventoryKeep, err
 		}
@@ -548,9 +514,7 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 			return inventoryDeferred, nil
 		}
 	}
-	subStarted = time.Now()
 	s, err := sessionByID(q, r.ID)
-	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.session })
 	if err != nil {
 		return inventoryKeep, err
 	}
@@ -558,23 +522,18 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		// Closing work has already authorized this coordinator-owned
 		// action, including when the closer cannot edit the session.
 		err := unscopedNoVal(q, func() error { return markSessionArchived(q, &s) })
-		sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.archive })
 		if err != nil {
 			return inventoryKeep, err
 		}
 	}
-	subStarted = time.Now()
 	candidates, ids, err := inventoryLastRuns(q, r.ID, host, workspaceDirs)
-	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.runs })
 	if err != nil {
 		return inventoryKeep, err
 	}
 	if len(ids) == 0 {
 		return inventoryKept, nil
 	}
-	subStarted = time.Now()
 	kept, err := q.db().KeptTeardownWorkspaces(q.ctx(), ids)
-	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.kept })
 	if err != nil {
 		return inventoryKeep, err
 	}
@@ -596,29 +555,21 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	}
 	for _, last := range candidates {
 		result := previous[last.ID]
+		if dehydrate && !dehydrateDue(last.FinishedAt, result, changedAt, time.Now()) {
+			continue
+		}
 		if keepBot && (result.Reason == "teardown-failed" || result.Reason == "bot-retained") {
 			continue
 		}
 		if host == "" && result.Removed && result.Reason == "" && !r.TaskCancelled {
 			continue
 		}
-		var nested time.Duration
-		if inventoryHold != nil {
-			inventoryHold.inCommand = true
-			nested = inventoryHold.row.hostChecks.elapsed + inventoryHold.row.outputs.elapsed
-		}
-		subStarted = time.Now()
 		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{
 			preserveSource: true, deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline,
 			release: !keepBot && !dehydrate, dehydrate: dehydrate, keepBranch: r.TaskFailed || (!r.Archived && !r.Bot && r.Taskless && !r.Review && !r.Pipeline),
 			discardSource: r.TaskCancelled, keepBot: keepBot, merges: merges, priorKeep: result,
 			outputAbsent: outputAbsent, branchScan: branchScan,
 		})
-		if inventoryHold != nil {
-			inventoryHold.inCommand = false
-			nested = inventoryHold.row.hostChecks.elapsed + inventoryHold.row.outputs.elapsed - nested
-			inventoryHold.row.command.record(time.Since(subStarted) - nested)
-		}
 		if err != nil {
 			return inventoryKeep, err
 		}
@@ -674,9 +625,10 @@ func projectPersonal(q *Request, id string) bool {
 	return err == nil && found && projectHeadSettings(id, head).text("data") == "personal"
 }
 
-// overDiskWatermark: the host is asked for a guarded sweep. The Problem has its own test (diskBudgetFinding).
+// overDiskWatermark: the host is asked for a guarded sweep, which evicts caches. Idle worktrees are no reason: every
+// inventory removes them itself, and what its guards keep stays. The Problem has its own test (diskBudgetFinding).
 func (s inventorySummary) overDiskWatermark(limit *int64) bool {
-	return s.AllocatedBytes != nil && (s.IdleBytes > 0 || limit != nil && *s.AllocatedBytes >= *limit-*limit/5)
+	return s.AllocatedBytes != nil && limit != nil && *s.AllocatedBytes >= *limit-*limit/5
 }
 
 func recordDiskAllocation(host string, at int64, summary inventorySummary, projects map[string]contract.DiskProjectAllocation) {

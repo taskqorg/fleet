@@ -221,7 +221,7 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 		return scriptPlacementWait(hostID + " observation is stale and its concurrency limit is unknown")
 	}
 	if slots > 0 {
-		runningRows, err := q.db().DispRunningByHost(q.ctx())
+		runningRows, err := runningByHost(q)
 		if err != nil {
 			return err
 		}
@@ -546,6 +546,9 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 				head, verdict, summary := reviewVerdictDetail(review.Report)
 				if head == "" && verdict != reviewPass {
 					head = run.reviewHead()
+				}
+				if err := reviewVerdictHistory(q, step.ExecutionID, run.ProjectID, run.TaskID, verdict, summary); err != nil {
+					return err
 				}
 				if err := q.db().ReviewResultRecordPipeline(q.ctx(), db.ReviewResultRecordPipelineParams{
 					ExecutionID: step.ExecutionID, Status: "completed", ArtifactID: reportArtifactID,
@@ -1288,6 +1291,9 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	}
 	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {
 		s.Access, s.Branch, s.Role = "read", new(false), "reviewer"
+	}
+	if overrides.Access == "read" {
+		s.Access, s.Branch = "read", new(false)
 	}
 	if choice != "" {
 		s.Account, s.ReviewChoice, s.ReviewPending = "", choice, true

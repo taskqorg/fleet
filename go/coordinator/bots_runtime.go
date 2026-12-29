@@ -195,21 +195,28 @@ func checkBotAuthority(q *Request, director, project, profile string) error {
 	return err
 }
 
+// storedBotAuthority checks the bot's director and profile and returns its project. Every agent tool call asks this, so it
+// reads these three fields, not the bot's runs and memory (BotGet).
+func storedBotAuthority(q *Request, botID string) (string, error) {
+	b, err := unscoped(q, func() (db.BotAuthorityInputsRow, error) {
+		return q.db().BotAuthorityInputs(q.ctx(), botID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fail(403, "Bot no longer exists")
+	}
+	if err != nil {
+		return "", err
+	}
+	return b.ProjectID, checkBotAuthority(q, b.Director, b.ProjectID, b.ProfileID)
+}
+
 func verifyQueuedBotAuthority(q *Request, botID, projectID, directedBy string) error {
 	if botID != "" {
-		b, err := unscoped(q, func() (botFull, error) {
-			return readBotFull(q, botID)
-		})
-		if errors.Is(err, errNotFound) {
-			return fail(403, "Bot no longer exists")
-		}
+		botProject, err := storedBotAuthority(q, botID)
 		if err != nil {
 			return err
 		}
-		if err := botAuthorityCheck(q, &b); err != nil {
-			return err
-		}
-		if projectID != "" && b.ProjectId != projectID {
+		if projectID != "" && botProject != projectID {
 			return fail(403, "Bot execution project mismatch")
 		}
 	}
@@ -497,17 +504,6 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		profileChanged = last.Harness != "" && d.Harness != "" && last.Harness != d.Harness
 		accountChanged = last.AccountBinding != effectiveAccount
 	}
-	workspaceSessionChanged := false
-	if liveSession.row.Subject != nil && native != "" {
-		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{
-			SessionID: &liveSession.ID,
-			NativeID:  native,
-		})
-		if err != nil {
-			return err
-		}
-		workspaceSessionChanged = workspaceSession != "" && workspaceSession != liveSession.ID
-	}
 	// The native session of a batch knows nothing of the turns before it: this turn gets them with the history.
 	afterBatch := false
 	if reporter := nativeReporter(liveSession); reporter != "" {
@@ -517,7 +513,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		}
 		afterBatch = batch != nil && batch.FreshContext
 	}
-	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged && !afterBatch {
+	if !projectChanged && !hostChanged && !workspaceChanged && !profileChanged && !accountChanged && !afterBatch {
 		return nil
 	}
 	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
@@ -543,8 +539,6 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		source = "profile change"
 	case accountChanged:
 		source = "account change"
-	case workspaceSessionChanged:
-		source = "conversation workspace change"
 	case workspaceChanged:
 		source = "workspace change"
 	case afterBatch:
@@ -552,7 +546,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	}
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
-	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !afterBatch && !d.NativeStale {
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !profileChanged && !afterBatch && !d.NativeStale {
 		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
@@ -579,10 +573,6 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	}
 	liveSession.NativeSessionID = nil
 	delete(liveSession.rest, "nativeSessionId")
-	if workspaceSessionChanged {
-		liveSession.ForkNativeSessionID = ""
-		delete(liveSession.rest, "forkNativeSessionId")
-	}
 	if projectChanged {
 		delete(liveSession.rest, "nativeSessions")
 	}
@@ -593,7 +583,7 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 }
 
 // botAccountThread: the native thread the account binding's latest run of this conversation ran a turn on, when that
-// run was in the dispatch's host, project, harness and workspace and under this session's directory, and the turns
+// run was in the dispatch's host, project, harness, workspace and directory, and the turns
 // after it; "" when the account has no such thread. Only a succeeded latest run proves the thread: a failed run
 // records the thread it was asked to resume even when the harness refused it.
 func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, binding, host, dir string, d dispatchSpec, turns []agentTurn) (string, []agentTurn, error) {
@@ -609,12 +599,6 @@ func botAccountThread(q *Request, e *dispatchExecution, s *dispatchSession, bind
 	if !x.Succeeded || x.NativeSessionID == "" || x.HostID != host || x.ProjectID != deref(d.ProjectID) || x.Harness != d.Harness || x.WorkspaceKey != deref(d.WorkspaceKey) ||
 		effectiveBotWorkingDir(x.WorkingDirectory, x.WorkspaceProject, x.HostID) != dir {
 		return "", nil, nil
-	}
-	if s.row.Subject != nil { // as the caller checks the session's current thread
-		workspaceSession, err := q.db().BotNativeWorkspaceSession(q.ctx(), db.BotNativeWorkspaceSessionParams{SessionID: &sid, NativeID: x.NativeSessionID})
-		if err != nil || workspaceSession != "" && workspaceSession != sid {
-			return "", nil, err
-		}
 	}
 	since, ok := turnsSince(turns, x.ID, e.ID)
 	if !ok {
@@ -690,8 +674,17 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	if len(rows) == 0 {
 		return contract.BotRunRecord{}, errNotFound
 	}
+	senders, err := botRunSenders(q, rows[:1])
+	if err != nil {
+		return contract.BotRunRecord{}, err
+	}
+	signed := func(taskIDs []string) contract.BotRunRecord {
+		run := botRunRowToContract(rows[0], taskIDs)
+		run.SentBy = senders[0]
+		return run
+	}
 	if rows[0].ExecutionID == "" {
-		return botRunRowToContract(rows[0], nil), nil
+		return signed(nil), nil
 	}
 	links, err := q.db().BotTasksByRunIDs(q.ctx(), []string{id})
 	if err != nil {
@@ -701,7 +694,21 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 	for _, l := range links {
 		taskIDs = append(taskIDs, l.TaskID)
 	}
-	return botRunRowToContract(rows[0], taskIDs), nil
+	return signed(taskIDs), nil
+}
+
+// botRunSenders: the signature of who asked for each run: the run or the outside session that did, else the stored sender.
+func botRunSenders(q *Request, rows []db.BotRunsListRow) ([]*string, error) {
+	entries, out := make([]contract.HistoryEntry, len(rows)), make([]*string, len(rows))
+	for i, row := range rows {
+		sender := senderOf(row.SentBy, row.TraceActor)
+		entries[i] = contract.HistoryEntry{Actor: &sender, At: float64(row.CreatedAt.Time.UnixMilli())}
+	}
+	err := resolveHistoryActors(q, entries)
+	for i, e := range entries {
+		out[i] = nonEmpty(e.Actor)
+	}
+	return out, err
 }
 
 // botWakeProvenance is captured on admission and carried through queued turns.
@@ -1222,11 +1229,17 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 			linkedByRun[l.ExecutionID] = append(linkedByRun[l.ExecutionID], l.TaskID)
 		}
 	}
-	for _, row := range rows {
+	senders, err := botRunSenders(q, rows)
+	if err != nil {
+		return out, err
+	}
+	for i, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		out.Runs = append(out.Runs, botRunRowToContract(row, linkedByRun[row.ID]))
+		run := botRunRowToContract(row, linkedByRun[row.ID])
+		run.SentBy = senders[i]
+		out.Runs = append(out.Runs, run)
 	}
 	if out.HasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -1411,10 +1424,22 @@ func botTasksOp(q *Request, r *contract.BotTasksRequest) (contract.BotTasksReply
 		out.HasMore = true
 		rows = rows[:limit]
 	}
+	var accepted []string
+	var stored []*string
+	for _, row := range rows {
+		if stored = append(stored, row.AcceptedBy); strings.Contains(deref(row.AcceptedBy), "@") {
+			accepted = append(accepted, row.TaskID)
+		}
+	}
+	acts, err := outsideActs(q, accepted, nil, stored...)
+	if err != nil {
+		return out, err
+	}
 	for _, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
+		row.AcceptedBy = personOr(row.AcceptedBy, acts, "task:"+row.TaskID+" completed")
 		out.Tasks = append(out.Tasks, botTaskRowToContract(row))
 	}
 	if out.HasMore && len(rows) > 0 {

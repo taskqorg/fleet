@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -325,7 +326,7 @@ func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 	}, nil)
 }
 
-func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error), sendPrompt func(context.Context, func() error) error) (M, error) {
+func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error), sendPrompt func(context.Context, func() error) error) (_ M, err error) {
 	ctx, cancel := context.WithTimeout(parent, probeWait)
 	defer cancel()
 	in, err := cmd.StdinPipe()
@@ -351,7 +352,7 @@ func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { p.Kill(); p.Wait() }() // the CLI runs in its own group
+	defer func() { p.End(cmp.Or(ctx.Err(), err)); p.Wait() }() // the CLI runs in its own group
 	auth := probeAuthDiagnostics(errOut)
 	for _, f := range frames {
 		if _, err := in.Write([]byte(enc(f) + "\n")); err != nil {
@@ -593,7 +594,7 @@ func antigravityUsageWindows(text string) []contract.LimitWindow {
 }
 
 // textExchange returns stdout once the headless CLI exits. A classified authentication refusal ends the wait early.
-func textExchange(cmd *exec.Cmd) (string, error) {
+func textExchange(cmd *exec.Cmd) (_ string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 	defer cancel()
 	out, w, err := os.Pipe()
@@ -614,7 +615,7 @@ func textExchange(cmd *exec.Cmd) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer func() { p.Kill(); p.Wait() }() // the CLI runs in its own group
+	defer func() { p.End(cmp.Or(ctx.Err(), err)); p.Wait() }() // the CLI runs in its own group
 	read := make(chan string, 1)
 	stderr := probeAuthDiagnostics(errOut)
 	errtrack.Go("text.read", func() {
@@ -919,7 +920,7 @@ func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPay
 		o.Login = &prompt
 		if active != nil {
 			if err := e.queueLoginObservation(c, o); err != nil {
-				active.proc.Kill()
+				active.proc.End(err)
 				return err
 			}
 			attempt := contract.AccountLoginAttempt{AccountId: p.AccountId, Binding: binding, StartedAt: prompt.StartedAt}
@@ -1010,7 +1011,7 @@ func (e *executor) deliverLoginCodes(deliveries []contract.AccountLoginDelivery)
 			_, err := io.WriteString(login.stdin, delivery.Code+"\n")
 			login.stdin.Close()
 			if err != nil {
-				login.proc.Kill()
+				login.proc.End(err)
 			}
 		}
 	}
@@ -1112,7 +1113,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		stdin.Close()
 		return withText(out, "Could not start the host login."), nil
 	}
-	stop := context.AfterFunc(ctx, proc.Kill)
+	stop := context.AfterFunc(ctx, func() { proc.End(ctx.Err()) })
 	errtrack.Go("account.login.cleanup", func() {
 		<-proc.Done()
 		stop()
@@ -1161,7 +1162,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		case <-proc.Done():
 			return loginOutcome(out.StartedAt, proc, &output), nil
 		case <-deadline.C:
-			proc.Kill()
+			proc.End(context.DeadlineExceeded)
 			return withText(out, "The host login printed no sign-in link within a minute."), nil
 		case <-linkReady:
 			delayPassed = true

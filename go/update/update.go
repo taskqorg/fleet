@@ -144,6 +144,7 @@ type updater struct {
 	migrates     func(staged string) (backupMode, error)
 	cacheDir     string               // conditional GET cache (ETag and body per URL); "" caches nothing
 	bugsinkDir   string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
+	captureDir   string               // the design capture's installation, whose tools stay (captureTools)
 	published    map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
 }
 
@@ -151,7 +152,7 @@ func newUpdater(key ed25519.PublicKey) *updater {
 	return &updater{base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
-		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink",
+		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink", captureDir: "/opt/fleet-design-verifier",
 		dumpCmd: pgDump, migrates: stagedMigrates, backupDir: backupRoot, backupReport: reportBackup}
 }
 
@@ -550,7 +551,8 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 	allowSelfExec := p.selfExec
 	for {
 		resumeExecutor := p.name == "executor" && !restart
-		if restart && allowSelfExec {
+		inPlace := restart && allowSelfExec
+		if inPlace {
 			allowSelfExec = false
 			if release == nil {
 				var err error
@@ -576,7 +578,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		if restart && release == nil {
 			var err error
 			release, err = p.beginDrain(false)
-			if err != nil {
+			if inPlace && errors.Is(err, syscall.ECONNREFUSED) {
+				restart = false // the poller is replaced and still starting: it listens after its startup reconcile, so probe it
+			} else if err != nil {
 				return u.drainResult(ver, err)
 			}
 		}

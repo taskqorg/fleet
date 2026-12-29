@@ -589,13 +589,19 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 			return err
 		}
 		e["traceparent"], e["traceActor"] = jsonBytes(tp), jsonBytes(actor(q, "fleet"))
+		if by := actingSession(q); by != "" {
+			e["actingSession"] = jsonBytes(by)
+		}
 	}
 	project := firstString(e.text("projectId"), sess.ProjectID)
 	task := firstString(e.text("deliveryId"), sess.DeliveryID, sess.TaskID)
 	profile := e.object("agentConfig").text("id")
 	harness := ""
 	if kind == "agent_run" && (e.object("dispatch").text("reviewer") == "" || jsonIsObject(e["agentConfig"])) {
-		harness = harnessOfProfile(e["agentConfig"])
+		// A run whose model class is not placed yet has no agent kind: binding the candidate writes it.
+		if p, _ := profileOf(e["agentConfig"]); p.Harness != "" || p.ModelClass == "" {
+			harness = harnessOfProfile(e["agentConfig"])
+		}
 	}
 	experiment, variant, err := executionLabContext(q, parent, project, e.val("experimentId"), e.val("variant"))
 	if err != nil {
@@ -745,6 +751,11 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 	}
 	if !inserted {
 		if err := settleBotRun(q, id); err != nil {
+			return err
+		}
+	}
+	if kind == "host_job" && state != prev && (state == "failed" || state == "cancelled") {
+		if err := ownerMergeEnded(q, id, firstString(e.text("error"), e.text("stopDetail"))); err != nil {
 			return err
 		}
 	}
@@ -1577,7 +1588,7 @@ func reconcileLostReason(cause string) string {
 	case "host_offline":
 		return "reconciled (host_offline): host offline, the run's host stopped polling"
 	case "retirement_host_offline":
-		return "reconciled (retirement_host_offline): retirement host stopped polling"
+		return "reconciled (retirement_host_offline): the host of this job stopped polling"
 	case "terminal_command_open_execution":
 		return "reconciled (terminal_command_open_execution): startup or host job command already terminal"
 	case "workspace_teardown":
@@ -1919,7 +1930,9 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 		func(q *Request, page *passCursor) ([]db.DispLostCandidatesRow, error) {
 			args := lostCandidateParams(nil)
 			args.AfterSeq = page.after
-			rows, err := q.db().DispLostCandidates(q.ctx(), args)
+			rows, err := genericPlans(q, func() ([]db.DispLostCandidatesRow, error) {
+				return q.db().DispLostCandidates(q.ctx(), args)
+			})
 			return slices.DeleteFunc(rows, func(c db.DispLostCandidatesRow) bool { return !lostCandidateEligible(a, c) }), err
 		},
 		func(c db.DispLostCandidatesRow) (int64, string) { return c.Seq, c.ID },
@@ -2026,7 +2039,9 @@ func requestStalledTurnShutdowns(ctx context.Context, a *App) error {
 		func(q *Request, page *passCursor) ([]db.DispStalledTurnShutdownsRow, error) {
 			filter := args
 			filter.AfterSeq = page.after
-			return q.db().DispStalledTurnShutdowns(q.ctx(), filter)
+			return walkingIndex(q, func() ([]db.DispStalledTurnShutdownsRow, error) {
+				return q.db().DispStalledTurnShutdowns(q.ctx(), filter)
+			})
 		},
 		func(row db.DispStalledTurnShutdownsRow) (int64, string) { return row.Seq, row.ID },
 		func(q *Request, candidate db.DispStalledTurnShutdownsRow) error {

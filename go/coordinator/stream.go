@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -201,10 +203,40 @@ func since(ctx context.Context, tx pgx.Tx, cursor int64, limit int) (out []chang
 	if len(out) > 0 {
 		next = out[len(out)-1].Seq
 	}
+	if err = runTouches(ctx, d, out); err != nil {
+		return
+	}
 	if len(out) < limit {
 		held, err = d.StreamChangesHeld(ctx)
 	}
 	return
+}
+
+// runTouches adds the operations that only some changes of runs touch: a run of a bot's conversation (execution.bot) and
+// a run that moves or waits to start or go on (execution.state). Every other write to a run made each open page read
+// these operations again.
+func runTouches(ctx context.Context, d *db.Queries, cs []change) error {
+	runs := map[int64]*change{}
+	for i := range cs {
+		if cs[i].Kind == "execution" {
+			runs[cs[i].Seq] = &cs[i]
+		}
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	rows, err := d.StreamRunKinds(ctx, slices.Collect(maps.Keys(runs)))
+	for _, r := range rows {
+		kinds := []string{"execution"}
+		if r.Bot {
+			kinds = append(kinds, "execution.bot")
+		}
+		if r.State {
+			kinds = append(kinds, "execution.state")
+		}
+		runs[r.Seq].Touches = contract.Touches(runs[r.Seq].Id, kinds...)
+	}
+	return err
 }
 
 // changeOf is the change of one row of the log.
@@ -215,7 +247,7 @@ func changeOf(r db.StreamChangesFirstRow) change {
 	if r.Kind == "task" && r.TaskWatchState != nil && *r.TaskWatchState != "" {
 		c.TaskState = r.TaskWatchState // a state move: the open Questions list hides or shows its questions (T-FLT-1223)
 	}
-	c.Touches = contract.Touches(r.Kind, c.Id) // the operations the contract says this change can alter
+	c.Touches = contract.Touches(c.Id, r.Kind) // the operations the contract says this change can alter
 	return c
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/json"
 	"errors"
 	"fleet/harnessrelease"
 	"fleet/obs"
@@ -239,7 +240,10 @@ func executable(st fs.FileInfo) bool {
 }
 
 func (u *updater) retainedHarnesses(p *part) (map[string]bool, error) {
-	keep := map[string]bool{}
+	keep, err := captureTools(u.captureDir)
+	if err != nil {
+		return nil, err
+	}
 	dirs := []string{"current", "previous"}
 	pinned, err := activeReleaseLocks(p.dataDir)
 	if err != nil {
@@ -260,6 +264,31 @@ func (u *updater) retainedHarnesses(p *part) (map[string]bool, error) {
 				keep[asset.Dir(name)] = true
 			}
 		}
+	}
+	return keep, nil
+}
+
+// captureTools: the tool folders that the design capture on PDS18 reads from this store. It serves for weeks with one older
+// release (deploy/design-verifier/README.md), so neither current nor previous names them. None on a host without the
+// capture; a record that cannot be read is an error, and then nothing is pruned.
+func captureTools(dir string) (map[string]bool, error) {
+	keep := map[string]bool{}
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return keep, nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "current", "deploy", "design-verifier", "host-payload.json"))
+	if err != nil {
+		return nil, err
+	}
+	var payload struct{ Pins map[string]string }
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, fmt.Errorf("design capture host-payload.json: %w", err)
+	}
+	for _, name := range []string{"node", "chromium", "playwright"} {
+		if payload.Pins[name] == "" {
+			return nil, fmt.Errorf("design capture host-payload.json pins no %s", name)
+		}
+		keep[filepath.Join(harnessrelease.Tools.Dir, name, payload.Pins[name])] = true
 	}
 	return keep, nil
 }

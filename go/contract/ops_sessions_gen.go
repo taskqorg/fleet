@@ -44,6 +44,7 @@ func (v ApprovalAction) Valid() bool {
 type ApprovalAskReply struct {
 	AnsweredBy *string       `json:"answeredBy,omitempty"`
 	QuestionId *string       `json:"questionId,omitempty"`
+	RightsOf   *string       `json:"rightsOf,omitempty"`
 	Risk       ApprovalRisk  `json:"risk"`
 	State      ApprovalState `json:"state"`
 	WaitingFor []string      `json:"waitingFor"`
@@ -173,6 +174,7 @@ type BoundaryBlock struct {
 	Key           string           `json:"key"`
 	Kind          string           `json:"kind"`
 	Model         *string          `json:"model,omitempty"`
+	MoveNote      *string          `json:"moveNote,omitempty"`
 	Resources     *ResourceSummary `json:"resources,omitempty"`
 	ReviewNote    *string          `json:"reviewNote,omitempty"`
 	ReviewPending *bool            `json:"reviewPending,omitempty"`
@@ -339,6 +341,7 @@ type DesignOfferReply struct {
 	ProjectId      string               `json:"projectId"`
 	QuestionId     string               `json:"questionId"`
 	Repository     string               `json:"repository"`
+	RightsOf       *string              `json:"rightsOf,omitempty"`
 	Selected       *string              `json:"selected,omitempty"`
 	State          string               `json:"state"`
 	TaskId         string               `json:"taskId"`
@@ -499,6 +502,7 @@ type DesignUnsealedSelectReply struct {
 	ProjectId  string                   `json:"projectId"`
 	QuestionId string                   `json:"questionId"`
 	Repository string                   `json:"repository"`
+	RightsOf   *string                  `json:"rightsOf,omitempty"`
 	State      string                   `json:"state"`
 	TaskId     string                   `json:"taskId"`
 	Unsealed   bool                     `json:"unsealed"`
@@ -648,6 +652,7 @@ type QuestionBlock struct {
 	AnsweredAt     *int64          `json:"answeredAt,omitempty"`
 	AnsweredBy     *string         `json:"answeredBy,omitempty"`
 	AskedAt        *int64          `json:"askedAt,omitempty"`
+	AskedBy        *string         `json:"askedBy,omitempty"`
 	ExecutionId    *string         `json:"executionId,omitempty"`
 	Key            string          `json:"key"`
 	Kind           string          `json:"kind"`
@@ -1357,7 +1362,7 @@ func (v *SessionLastMessage) Validate() error {
 	return nil
 }
 
-// SessionMessage: A message record of the session as stored.
+// SessionMessage: A message record of the session. sentBy names who wrote the text (docs/contracts/signature.md); rightsOf is the person whose rights it has.
 type SessionMessage struct {
 	Attachments []json.RawMessage `json:"attachments,omitempty"`
 	Text        *string           `json:"text,omitempty"`
@@ -1555,7 +1560,7 @@ func (v *SessionProfileRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*SessionProfileRequest) Closed() bool { return true }
 
-// SessionQuestion: A question record of the session as stored.
+// SessionQuestion: A question record of the session. answeredBy names who answered (docs/contracts/signature.md); rightsOf is the person whose rights the answer has.
 type SessionQuestion struct {
 	AskedAt  json.RawMessage `json:"askedAt,omitempty"`
 	Id       string          `json:"id"`
@@ -3270,7 +3275,7 @@ func (v *WorkerRequirement) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"approval_ask":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Before a radical action (LIVE deploy, deleting or banning accounts, messages to real users, keys, money, dropping data) ask for approval and wait: Fleet rates the action by the project's risk rules (settings.risks, settings.approvals); a radical one becomes an approval card (a question with Approve / Not now, shown in its Telegram room and in Needs you) naming exactly what, where, version and rollback. Call again with the same requestId after the reply arrives to read the state; a changed scope withdraws the old card and asks again. Free and reversible actions answer not-needed: do them and report (reversible: say how to undo). Never take keys or secrets from chat: point to System > Access.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"$comment\":\"Action classes of approval_ask; settings.risks of a project may rate any of them free, reversible or radical.\",\"enum\":[\"read\",\"analyze\",\"mockup\",\"task\",\"dev-branch\",\"dev-deploy\",\"test-data\",\"live-deploy\",\"delete-accounts\",\"ban-accounts\",\"user-messages\",\"keys\",\"access\",\"money\",\"data-drop\",\"other-radical\"],\"type\":\"string\"},\"executionId\":{\"type\":\"string\"},\"requestId\":{\"$comment\":\"One id per action; the same id reads the card's state.\",\"type\":\"string\"},\"rollback\":{\"$comment\":\"How to undo it.\",\"type\":\"string\"},\"version\":{\"$comment\":\"The exact commit, release or data set.\",\"type\":\"string\"},\"what\":{\"$comment\":\"Exactly what will change, as the asker understood it (ban 114 accounts of the Nov 23-24 campaign).\",\"type\":\"string\"},\"where\":{\"$comment\":\"The environment or target (LIVE P\\u0026H).\",\"type\":\"string\"}},\"required\":[\"executionId\",\"requestId\",\"action\",\"what\",\"where\"],\"type\":\"object\"}")},
+		"approval_ask":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Before a radical action (LIVE deploy, deleting or banning accounts, messages to real users, keys, money, dropping data) ask for approval and wait: Fleet rates the action by the project's risk rules (settings.risks, settings.approvals); a radical one becomes an approval card (a question with Approve / Not now, shown in its Telegram room and in Needs you) naming exactly what, where, version and rollback. Call again with the same requestId after the reply arrives to read the state; a changed scope withdraws the old card and asks again. In a project without auto-merge, live-deploy with version set to the exact head of your ready, reviewed change asks the owner to merge it. First wait in your turn until project-publishing status shows its checks passed: nobody asks later for you. In what, say what changes for people and yes or no for a migration, uploads and calls to outside services; in rollback, the way back. On the owner's yes Fleet merges that commit; do not merge it yourself. If that merge fails, you get a message with the reason. Free and reversible actions answer not-needed: do them and report (reversible: say how to undo). Never take keys or secrets from chat: point to System > Access.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"$comment\":\"Action classes of approval_ask; settings.risks of a project may rate any of them free, reversible or radical.\",\"enum\":[\"read\",\"analyze\",\"mockup\",\"task\",\"dev-branch\",\"dev-deploy\",\"test-data\",\"live-deploy\",\"delete-accounts\",\"ban-accounts\",\"user-messages\",\"keys\",\"access\",\"money\",\"data-drop\",\"other-radical\"],\"type\":\"string\"},\"executionId\":{\"type\":\"string\"},\"requestId\":{\"$comment\":\"One id per action; the same id reads the card's state.\",\"type\":\"string\"},\"rollback\":{\"$comment\":\"How to undo it.\",\"type\":\"string\"},\"version\":{\"$comment\":\"The exact commit, release or data set.\",\"type\":\"string\"},\"what\":{\"$comment\":\"Exactly what will change, as the asker understood it (ban 114 accounts of the Nov 23-24 campaign).\",\"type\":\"string\"},\"where\":{\"$comment\":\"The environment or target (LIVE P\\u0026H).\",\"type\":\"string\"}},\"required\":[\"executionId\",\"requestId\",\"action\",\"what\",\"where\"],\"type\":\"object\"}")},
 		"ask":                       {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "bound:session", Description: "For a follow-up on the same task and cause, start the text with For Q-…, using the existing question code. Fleet reuses that question and its answer authority. An unreferenced task ask also reuses an open question with the same text and ordered options. Set taskLaunch: true only when the sole pending action is launching work on the question’s task. Fleet withdraws it when that task is cancelled. For a persistent CI or delivery access or diagnostic blocker use publishing_report_blocker. Otherwise ask a fresh question with question + requestId and taskId for an existing-task blocker (without attaching the PM session), adding options for multiple-choice buttons, or read its answer with resume=<questionId> alone; never combine these modes or put continuation prose in resume", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"},\"options\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"question\":{\"$comment\":\"Fresh ask text. Requires requestId; do not combine with resume.\",\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"resume\":{\"$comment\":\"Existing question ID to read, never continuation prose. Do not combine with question or requestId.\",\"type\":\"string\"},\"taskId\":{\"$comment\":\"Fresh ask about this granted task; does not attach the PM session. Omit for a session-only question or bound-worker inference.\",\"type\":\"string\"},\"taskLaunch\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"changes_since":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "No cursor: the head, with no changes. limit is clamped to 1..1000 (default 500).", InputSchema: json.RawMessage("{\"$comment\":\"No cursor: the head, with no changes. limit is clamped to 1..1000 (default 500).\",\"additionalProperties\":true,\"properties\":{\"cursor\":{\"type\":\"integer\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\"}")},
 		"design_capture":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "tool", Description: "For the active Fleet Design execution only. Start the fixed capture with requestId and the execution's stored overlay and fixture artifact IDs. Reuse requestId to check status, verify the archive for same-execution artifact_get, or cancel. The approved host and base are selected by Fleet.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"start\",\"status\",\"stage\",\"cancel\"],\"type\":\"string\"},\"fixtureArtifactId\":{\"type\":\"string\"},\"overlayArtifactId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"action\",\"requestId\"],\"type\":\"object\"}")},

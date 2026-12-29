@@ -340,7 +340,7 @@ func workerSystemctl(ctx context.Context, dir string, args ...string) (string, e
 	select {
 	case <-proc.Done():
 	case <-ctx.Done():
-		proc.Kill()
+		proc.End(ctx.Err())
 	}
 	err = proc.Wait()
 	return out.String(), err

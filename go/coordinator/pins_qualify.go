@@ -255,6 +255,7 @@ type pinsQualifyState struct {
 	Unchecked []string
 	Trials    int
 	Ok        int      // trials that succeeded and passed their check
+	ReadOnly  []string // of Ok: trials that ran read-only (pinsReadsInstead)
 	Unscored  []string // of Failures: trials that succeeded with no pass_fail score yet (pending while the experiment runs)
 	Waiting   string   // the trial that has waited too long to start, and why
 	Skipped   string   // hosts left out and why: from the experiment's goal (pinsLiveVariants), and those that stopped allowing a CLI
@@ -333,6 +334,9 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 			}
 		default:
 			st.Ok++
+			if pinsReads(r) {
+				st.ReadOnly = append(st.ReadOnly, v)
+			}
 		}
 	}
 	st.Skipped = strings.Join(pinsDropNames(dropped), ", ")
@@ -536,15 +540,22 @@ func pinsQualifyExampleID(q *Request) (string, error) {
 }
 
 // pinsHostPass: step 4 for the open CLI proposals whose head passed offline qualification and has no qualify-hosts yet.
-// Returns the blocking reasons and the proposal causes whose host recovery is still unverified.
+// Returns the blocking reasons and the proposal causes (of every kind) whose recovery is still unverified.
 func pinsHostPass(ctx context.Context, a *App, open []ghPull) (waits map[string]string, unverified map[string]bool) {
 	waits = map[string]string{}
 	unverified = map[string]bool{}
 	for _, pr := range open {
-		if pinsKind(pr.Head.Ref) != "cli" || !strings.EqualFold(pr.Head.Repo.FullName, githubPublicRepo) {
+		kind := pinsKind(pr.Head.Ref)
+		if kind == "" || !strings.EqualFold(pr.Head.Repo.FullName, githubPublicRepo) {
 			continue
 		}
-		cause := pinsProblemCause("cli", pr.Number)
+		cause := pinsProblemCause(kind, pr.Number)
+		if kind != "cli" { // while a rebuilt proposal is qualified again its body has no result: an open line stays
+			if !strings.Contains(pr.Body, pinsResult) {
+				unverified[cause] = true
+			}
+			continue
+		}
 		unverified[cause] = true
 		if pinsWritable(pr) != nil {
 			continue
@@ -620,6 +631,9 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) (waits map[string]
 			}
 			waits[pr.Head.SHA] = pinsVerdictText(st)
 		}
+		if len(st.ReadOnly) > 0 {
+			desc += "; read-only: " + strings.Join(st.ReadOnly, ", ")
+		}
 		if st.Skipped != "" {
 			desc += "; skipped " + st.Skipped
 		}
@@ -654,11 +668,13 @@ func pinsHeadState(ctx context.Context, a *App, sha string) (state *pinsQualifyS
 }
 
 // pinsAsOwner: the owner approved the procedure (2026-11-26); the experiment is requested and read in their name.
+// Fleet starts and ends it, so the name is borrowed for the rest of the request.
 func pinsAsOwner(q *Request) error {
 	owner := q.peopleSnapshot().person(ownerEmail(q))
 	if owner == nil {
 		return fmt.Errorf("pins qualification: no owner")
 	}
+	borrowsPerson(q)
 	q.person = owner
 	return nil
 }

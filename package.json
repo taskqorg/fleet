@@ -37,7 +37,7 @@
     "playwright": "1.56.1",
     "typescript": "7.0.2"
   },
-  "packageManager": "pnpm@10.34.9",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=22.18"
   }

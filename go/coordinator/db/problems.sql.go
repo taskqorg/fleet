@@ -1054,7 +1054,7 @@ func (q *Queries) ProblemHold(ctx context.Context, arg ProblemHoldParams) (int64
 }
 
 const problemHoldAct = `-- name: ProblemHoldAct :one
-SELECT a.at, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
+SELECT a.at, a.actor, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
 WHERE a.target = $1::text AND a.field = 'holder' AND a.value = '"coordinator"'
   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = a.target AND o.field = 'open' AND o.at = a.at)
 ORDER BY a.seq DESC LIMIT 1
@@ -1062,15 +1062,16 @@ ORDER BY a.seq DESC LIMIT 1
 
 type ProblemHoldActRow struct {
 	At     time.Time
+	Actor  string
 	Person string
 }
 
-// The act by which the present holder got the Problem: its time, and the person for whom an agent did it. A reopening
+// The act by which the present holder got the Problem: its time, its actor and the person for whom an agent did it. A reopening
 // that puts the holder back records that in one transaction with the opening; it is not the holder's act.
 func (q *Queries) ProblemHoldAct(ctx context.Context, target string) (ProblemHoldActRow, error) {
 	row := q.db.QueryRow(ctx, problemHoldAct, target)
 	var i ProblemHoldActRow
-	err := row.Scan(&i.At, &i.Person)
+	err := row.Scan(&i.At, &i.Actor, &i.Person)
 	return i, err
 }
 
@@ -2880,7 +2881,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
  AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
@@ -3281,7 +3282,7 @@ func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 }
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
  AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz

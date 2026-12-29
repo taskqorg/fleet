@@ -208,7 +208,7 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 	if err != nil {
 		return c, err
 	}
-	pr, err := scopedRetainedDelivery(q, proof)
+	pr, err := shownDelivery(q, t, proof)
 	if err != nil {
 		return c, err
 	}

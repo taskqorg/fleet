@@ -333,6 +333,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err != nil {
 		return fail(1, err.Error())
 	}
+	project = gitReadsFor(project, str0(sp.ProjectId), execution)
 	if bunDir != "" {
 		applyNativeToolPath(cmd, bunDir)
 	}
@@ -502,6 +503,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if sp.Project != nil {
 		// Bind git credentials to the actual checkout directory when present, else the primary repo.
 		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
+		if repo != nil && str0(repo.Connection) == contract.FleetGitConnection {
+			repo = nil // Fleet's read token is the executor's alone: the agent keeps the host's own access
+		}
 		access, err := gitEnv(project, repo, connectionsDir())
 		if err != nil {
 			return fail(1, err.Error())
@@ -574,10 +578,13 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}
+		ref, refOK := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 		if reason := publishingReadiness(context.WithoutCancel(e.baseCtx()), str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); reason != "" {
+			if reason == "forge-actor-auth-unready" {
+				reason += ": no working " + ref.Provider + " login for " + ref.Host + " on " + e.host
+			}
 			return fail(1, reason)
 		}
-		ref, refOK := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 		store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 		branchBytes, err := obs.Command("git", "-C", work, "symbolic-ref", "--short", "HEAD").Output()
 		if err != nil || !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {

@@ -851,13 +851,37 @@ func init() {
 			return reconcileAcceptedReviewProblems(ctx, a, taskWakeCohort)
 		})
 	})
-	op("problems_list", problemsList)
-	op("problem_get", problemGetOp)
+	op("problems_list", func(q *Request, r *contract.ProblemsListRequest) (contract.ProblemsListReply, error) {
+		out, err := problemsList(q, r)
+		if err != nil || !q.hubFleetOwn {
+			return out, err
+		}
+		closed, err := namesClosedProject(q)
+		for i, row := range out.Problems {
+			if err == nil && valueOr(row.FleetOwn) && closed(row) {
+				out.Problems[i] = withheldProblem(row, closed)
+			}
+		}
+		return out, err
+	})
+	op("problem_get", func(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGetReply, error) {
+		out, err := problemGetOp(q, r)
+		if err != nil || !valueOr(out.Problem.FleetOwn) {
+			return out, err
+		}
+		closed, err := namesClosedProject(q)
+		if err == nil && closed(out) {
+			out = contract.ProblemGetReply{Problem: withheldProblem(out.Problem, closed)}
+		}
+		return out, err
+	})
 	op("problem_history", problemHistoryOp)
 	op("problem_update", problemUpdateOp)
 	op("problem_escalate", problemEscalateOp)
 	op("problem_talk", problemTalkOp)
 }
+
+var problemCodePattern = regexp.MustCompile(`^P-[1-9][0-9]{0,11}$`)
 
 func problemCode(seq int64) string { return "P-" + strconv.FormatInt(seq, 10) }
 
@@ -928,7 +952,11 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		Reopened: int64(p.Reopened), Lifecycle: &p.Lifecycle, TargetKind: &p.TargetKind, TargetId: &p.TargetID,
 		DefectClass: &p.DefectClass, RecurrenceCount: ptr(int64(p.Reopened)), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
+	out.Text, out.Data = visibleHandoffStall(q, p)
 	out.Observation = problemObservation(p)
+	if q.hubFleetOwn && p.ProjectID == nil {
+		out.FleetOwn = ptr(true)
+	}
 	if p.Source == gapSource {
 		evidence, _ := jsonAs[gapProblemData](p.Data)
 		out.MeasuredRepeat = evidence.MeasuredRepeat
@@ -964,19 +992,56 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 			out.OwnerBotId = nil
 		}
 	}
-	hold := p // held_at is the time of the hand-up or of a reopening; the holder took it at the time of its record
-	if problemTaken(p) != nil && deref(p.HeldNeed) != "" {
-		if act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+out.Code); err == nil {
-			hold.HeldAt = &act.At
-		}
-	}
-	out.Held = problemHold(q, hold, owners)
+	out.Held = problemHold(q, p, owners)
 	if conversation && p.OwnerBotID != nil {
 		if id, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: p.OwnerBotID, Subject: strPtr(problemSubject(p.ID))}); err == nil {
 			out.ConversationId = &id
 		}
 	}
 	return out
+}
+
+// namesClosedProject tells whether an answer names a project that is closed to outside agents: its id, name or
+// repository as a whole word. A Problem without a project can carry raw text of any project.
+func namesClosedProject(q *Request) (func(answer any) bool, error) {
+	heads, err := headTexts(q, "project")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	add := func(name string) {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, regexp.QuoteMeta(strings.Trim(js(name), `"`)))
+		}
+	}
+	for _, h := range heads {
+		set := rawObject(recOf(recOf(json.RawMessage(h.text))["settings"]))
+		if outsideAgentsAllowed(set) {
+			continue
+		}
+		add(h.id)
+		add(set.text("name"))
+		repos, _ := jsonAs[[]projectRepo](set["repos"])
+		for _, repo := range repos {
+			remote := strings.TrimSuffix(strings.TrimRight(repo.Remote, "/"), ".git")
+			add(remote[strings.LastIndexAny(remote, "/:")+1:])
+		}
+	}
+	// The answer is searched as JSON, where an escape such as \n can stand directly before a name.
+	word, err := regexp.Compile(`(?i)(?:^|[^\pL\pN]|\\[bfnrt]|\\u[0-9a-f]{4})(?:` + strings.Join(names, "|") + `)(?:$|[^\pL\pN])`)
+	return func(answer any) bool { return len(names) != 0 && word.MatchString(js(answer)) }, err
+}
+
+// withheldProblem keeps the code, class, state and times of a Problem. The defect class can be the cause itself and
+// goes when it names the project.
+func withheldProblem(p contract.ProblemRow, closed func(any) bool) contract.ProblemRow {
+	if closed(p.DefectClass) {
+		p.DefectClass = nil
+	}
+	return contract.ProblemRow{Id: p.Id, Code: p.Code, FleetOwn: p.FleetOwn, Source: p.Source, Rule: p.Rule, DefectClass: p.DefectClass,
+		Severity: p.Severity, Lifecycle: p.Lifecycle, State: p.State, Phase: p.Phase, Count: p.Count, Reopened: p.Reopened,
+		RecurrenceCount: p.RecurrenceCount, OpenedAt: p.OpenedAt, SeenAt: p.SeenAt, PhaseAt: p.PhaseAt, ClosedAt: p.ClosedAt,
+		SnoozedUntil: p.SnoozedUntil, Text: "This Problem names a project that is closed to outside agents. The details are on the site."}
 }
 
 func problemOwnerInfo(q *Request, id string, owners map[string]db.ProblemOwnerInfoRow) (db.ProblemOwnerInfoRow, bool) {
@@ -1036,11 +1101,15 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	}
 	// Each phase has its own span, which counts its statements, so a slow call shows where the time went.
 	var rows []db.ProblemsListRow
+	project, include := r.ProjectId, append([]string{}, r.ProjectIds...)
+	if q.hubFleetOwn {
+		project, include = nil, []string{q.hubProject, "-"} // the questions below stay with the project
+	}
 	err := requestPhase(q, "problems_list.query", func(q *Request) (err error) {
 		rows, err = q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
-			ProjectID: r.ProjectId, Before: before, Lim: queryLimit, IncludeSnoozed: r.IncludeSnoozed,
+			ProjectID: project, Before: before, Lim: queryLimit, IncludeSnoozed: r.IncludeSnoozed,
 			MinSeverity: minSeverity, Waiting: waiting, IncludeImpact: includeImpact,
-			Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...)})
+			Include: include, Exclude: append([]string{}, r.ExcludeProjectIds...)})
 		return err
 	})
 	if err != nil {
@@ -1454,7 +1523,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil) && r.Close == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
-		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: problemHolderName(q)}); err != nil {
+		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		} else if n > 0 {
 			if err := audit(q, target, "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID, Transition: "taken"}); err != nil {
@@ -1634,15 +1703,6 @@ func resumeHandedUp(q *Request, p db.Problem) error {
 		return err
 	}
 	return audit(q, "problem:"+problemCode(p.Seq), "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID})
-}
-
-// problemHolderName names who takes a Problem: the person, and for an outside agent the agent too. An agent's name is
-// stated, so it keeps no ":" and never reads as a bot's hand-up ("bot:<id>").
-func problemHolderName(q *Request) string {
-	if q.hubFleet != nil {
-		return firstString(statedName(q.hubFleet.auth.label), statedName(q.hubFleet.auth.clientClaim), "outside agent") + " for " + actor(q, "fleet")
-	}
-	return actor(q, "fleet")
 }
 
 // handUpProblem: the Problem leaves its bot and waits on the coordinator's list with who handed it up, when and what is needed.
@@ -2291,6 +2351,8 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			what = "problem returned, the last run left no outcome"
 		case wakeRunEnded:
 			what = "the run that its work names has ended: problem"
+		case wakeUntaken:
+			what = "MASTER has not taken your hand-up. Go on with your four actions (note, retry, repair task, run) or say in note what is missing. Start nothing when its project is on hold or the owner has to decide: problem"
 		}
 		own, below, found := strings.Cut(p.Text, databaseMark)
 		slow[p.ID] = found
@@ -2612,7 +2674,11 @@ func problemsWatch(q *Request) error {
 	if err != nil {
 		return err
 	}
-	if expired+snoozed+idle > 0 && q.app != nil {
+	untaken, err := wakeUntakenHandUps(q)
+	if err != nil {
+		return err
+	}
+	if expired+snoozed+idle+untaken > 0 && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	if err := syncStuckProblemClusters(q, now); err != nil {

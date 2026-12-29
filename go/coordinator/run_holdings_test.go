@@ -233,12 +233,12 @@ func TestWhatARunMayHold(t *testing.T) {
 		const site = "https://site.example"
 		roles := rawObject{"worker": jsonBytes("coding-worker"), "pm": jsonBytes("pm")}
 		parse := func(targets ...doc) (*contract.AgentSiteAccess, error) {
-			return parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": targets}), roles)
+			return parseAgentSiteAccess("cs", jsonBytes(doc{"mode": "web", "targets": targets}), roles)
 		}
 		explicit := target("explicit", "verify_read_only", site, "worker")
 		explicit["explicitSessionOnly"] = true
 		config, err := parse(target("read", "verify_read_only", site, "worker"), target("operator", "operator", site, "worker"),
-			target("pm-only", "verify_read_only", site, "pm"), target("dev-next", "operator", contract.CyprusCaptureOrigin, "worker"), explicit)
+			target("pm-only", "verify_read_only", site, "pm"), explicit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,8 +249,6 @@ func TestWhatARunMayHold(t *testing.T) {
 			{"cs", "worker", "coding-worker", "write", "", ""}, // several targets: the run names one
 			{"cs", "worker", "coding-worker", "read", "pm-only", ""},
 			{"cs", "worker", "pm", "write", "operator", ""}, // the role is mapped to another profile
-			{"cs", "worker", "coding-worker", "read", "dev-next", "dev-next"},
-			{"other", "worker", "coding-worker", "read", "dev-next", ""}, // the screenshot target is of one project
 			{"other", "worker", "coding-worker", "read", "", "read"},
 			{"other", "worker", "coding-worker", "read", "explicit", "explicit"},
 			{"other", "pm", "pm", "read", "explicit", ""},
@@ -297,10 +295,22 @@ func TestWhatARunMayHold(t *testing.T) {
 				t.Errorf("outside agent can change %s to %v", key, value)
 			}
 		}
-		for _, origin := range []string{"http://fleet.ufobe.com", "https://fleet.ufobe.com:444", "https://fleet.ufobe.com.invalid", site} {
-			if contract.SiteCaptureTarget("fleet", "web", origin) {
-				t.Errorf("capture opted in for %s", origin)
+		for _, id := range []string{"fleet", "cs"} {
+			if got := screenshotPolicy(id, nil); got != (contract.SiteScreenshotPolicy{}) {
+				t.Errorf("%s captures without a setting: %+v", id, got)
 			}
+		}
+		builtin := jsonBytes(doc{"mode": "web", "screenshots": doc{"targetId": "web", "capture": true, "storage": "task", "read": "full-access"}})
+		own, err := parseAgentSiteAccess("fleet", builtin, roles)
+		if err != nil {
+			t.Fatalf("Fleet's own site takes no screenshot setting: %v", err)
+		}
+		own.Screenshots.Read = "project"
+		if got := screenshotPolicy("fleet", own); got != (contract.SiteScreenshotPolicy{Capture: true, Target: "web", Origin: contract.ProductionBrowserOrigin, Storage: "task", Read: "full-access"}) {
+			t.Errorf("the setting of Fleet's own site gives %+v", got)
+		}
+		if _, err := parseAgentSiteAccess("cs", builtin, roles); err == nil {
+			t.Error("another project set screenshots of a site that it does not declare")
 		}
 		grant := siteAccessGrant{Target: config.Targets[0], Profiles: map[string]string{"worker": "coding-worker"}}
 		if siteGrantMatches(grant, config.Targets[0], roles) {

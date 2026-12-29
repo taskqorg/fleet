@@ -147,7 +147,25 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.w
  AND problem_holder(p) IS DISTINCT FROM 'run' AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)
 RETURNING p.id, p.seq, p.project_id;
 
+-- name: ProblemsUntaken :many
+-- A hand-up that nobody took for 30 minutes wakes the bot that made it, once: a reopening that puts the holder back is no new
+-- hand-up. Not while the bot is paused, nor while a paused task, an open question or a live run holds it.
+UPDATE problem p SET wake_reason = 'untaken'
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at <= now() - interval '30 minutes' AND p.phase NOT IN ('snoozed', 'watching')
+ AND p.held_by = 'bot:' || p.owner_bot_id AND p.wake_reason IS DISTINCT FROM 'untaken'
+ AND EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id = p.data->>'taskId' AND t.state = 'paused')
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL
+  AND (q.id = p.question_id OR q.data->>'problemId' = p.id OR q.task_id = p.data->>'taskId'))
+ AND NOT EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind IN ('question', 'owner_question', 'run'))
+ AND problem_holder(p) IS DISTINCT FROM 'run'
+ AND NOT EXISTS (SELECT 1 FROM audit_log w WHERE w.target = 'problem:P-' || p.seq AND w.field = 'returned' AND w.value = '"untaken"'
+  AND w.at > coalesce((SELECT max(h.at) FROM audit_log h WHERE h.target = w.target AND h.field = 'holder' AND h.value = '"coordinator"'
+   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = h.target AND o.field = 'open' AND o.at = h.at)), '-infinity'))
+RETURNING p.id, p.seq, p.project_id;
+
 -- name: ProblemWorkRuns :many
--- The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
-SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_runs(p) e WHERE e.id = lower(m[1]) AND NOT run_over(e) AND e.id <> @caller::text)::bool AS waits
+-- The runs, by id, that a Problem's work names, and whether it can wait for them, by the one definition of a wait: a run that its bot
+-- started and that is not over, or the live run of the task that it recovers.
+SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind = 'run' AND w.ref = lower(m[1]) AND w.ref <> @caller::text)::bool AS waits
 FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = @id::text;

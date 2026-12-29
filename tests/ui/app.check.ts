@@ -125,6 +125,41 @@ try {
       assert.ok(row.facts >= 2 && row.em >= 8 && !row.covered, `In work at ${width} px with 200 % text: ${JSON.stringify(row)}`);
     }
 
+    // Runners: with every fact and a caller the title and both codes stay readable, the facts beside the strip. A run with few
+    // facts has its strip at the same place. A readiness check that reported a gap, stored as failed, shows no red mark.
+    const ran = { id: 'fixture-full-run', kind: 'agent_run', state: 'succeeded', hostId: 'pds18', harness: 'claude', model: 'fixture', projectId: 'fleet', taskId: null, taskTitle: null, sessionId: null,
+      problem: null, startedAt: Date.now() - 7_200_000, endedAt: Date.now() - 3_600_000, lastSeenAt: null, wallMs: 3_600_000, cpuMs: 1_830_000, peakMemoryBytes: 1_288_490_188, tokens: 24_600_000, calls: 214, failedCalls: 12,
+      parentExecutionId: 'fixture-caller', attempt: 12, cost: [{ value: 12.34, currency: 'USD', basis: 'estimated' }, { value: 3.21, currency: 'EUR', basis: 'estimated' }] };
+    const gap = { ...ran, id: 'fixture-gap', kind: 'host_job', state: 'failed', problem: 'preparation failed: readiness-check-failed: podman podman-missing', harness: null, model: null,
+      cpuMs: null, peakMemoryBytes: null, tokens: null, calls: null, failedCalls: null, parentExecutionId: null, attempt: null, cost: [] };
+    await page.route('**/api/ops/executions_runners', async route => {
+      const response = await route.fetch(), json = await response.json();
+      await route.fulfill({ response, json: { ...json, runs: [ran, gap] } });
+    });
+    await page.route('**/api/ops/entity_refs', async route => {
+      const response = await route.fetch(), json = await response.json(), refs: { id?: string }[] = route.request().postDataJSON().refs;
+      const items = refs.flatMap(({ id }, ref) => id === gap.id ? [{ ref, kind: 'execution', id, code: null, state: gap.state, title: 'Run' }] : []);
+      await route.fulfill({ response, json: { ...json, items: [...json.items, ...items] } });
+    });
+    for (const width of [1728, 1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${origin}/system/runners`);
+      const row = page.locator('.runner-rows > .vl-row').first();
+      await row.waitFor();
+      const seen = await row.evaluate(row => {
+        const box = (e: Element) => e.getBoundingClientRect(), title = row.querySelector('.title')!, tt = box(row.querySelector('.tt')!), strip = box(row.querySelector('.tstrip')!);
+        return { pane: box(row).width, em: box(title).width / parseFloat(getComputedStyle(title).fontSize), cut: title.scrollWidth > title.clientWidth + 1,
+          codes: [...row.querySelectorAll('.tt > :not(.title)')].filter(e => box(e).right > tt.right + 1).length,
+          covered: [...row.querySelectorAll('.row-facts > *')].map(box).filter(a => a.left < box(row).left || a.right > box(row).right || a.left < strip.right - 1 && strip.left < a.right - 1 && a.top < strip.bottom - 1 && strip.top < a.bottom - 1).length };
+      });
+      assert.ok(!seen.cut && !seen.codes && !seen.covered, `Runners at ${width} px: ${JSON.stringify(seen)}`);
+      const mark = page.locator('.runner-rows > .vl-row').nth(1).locator('[data-ui=entity-code][data-state]');
+      await mark.waitFor();
+      const places = await page.locator('.runner-rows .tstrip').evaluateAll(all => all.map(e => e.getBoundingClientRect()).map(b => `${Math.round(b.left)}-${Math.round(b.right)}`));
+      assert.deepEqual({ places, gap: await mark.getAttribute('data-state') }, { places: places.map(() => places[0]), gap: 'succeeded' }, `Runners at ${width} px`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     // The check server passes the person of a request on; without a service worker every request carries the header.
     const liveOf = async (person: string) => {
       const context = await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': person } });
@@ -145,13 +180,23 @@ try {
     const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
     const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
-    })).status, [...people, viewer]);
+    })).status, [...people, viewer, { ...viewer, email: 'reader@trial.test', roles: ['operator'], grants: [{ kind: 'project', id: 'fleet' }] }]);
     assert.equal(added, 200, 'the owner adds a viewer');
     for (const person of ['member@trial.test', 'viewer@trial.test']) {
       const other = await liveOf(person);
       await checks(other, false).waitFor();
       assert.equal(await other.getByText('fixture-').count(), 0, `${person} sees no work of a project without a grant`);
     }
+    // A run that dispatch moved to another host says so on its own line, at the default transcript depth.
+    seed.sql(`INSERT INTO execution(id,kind,state,project_id,session_id,host_id,harness,started_at,ended_at,data) VALUES('fixture-moved-run','agent_run','succeeded','fleet',${lit(session)},'pds18','claude',now(),now(),'{}');
+      INSERT INTO route_decision(execution_id,project_id,candidates,winner) VALUES('fixture-moved-run','fleet','[]',
+        '{"host":"pds18","move":{"fromHost":"windows","cause":"host:windows:offline","reason":"windows is offline\\nsecond line"}}')`);
+    await page.goto(url);
+    await page.getByText('Moved from windows to pds18: windows is offline', { exact: true }).waitFor();
+    // A reader with a project scope gets the move without its reason.
+    const reader = await (await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: { 'x-fleet-person': 'reader@trial.test' } })).newPage();
+    await reader.goto(url);
+    await reader.getByText('Moved from windows to pds18', { exact: true }).waitFor();
     // A bot whose one failed run is older than the 50 runs its page loads first, with newer shadow wakes, which are no problem.
     seed.sql(`INSERT INTO bot(id,project_id,director,revision) VALUES('fixture-bot','fleet',${lit(OWNER)},1);
       INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES('fixture-bot',1,'Fixture bot','Watch the fixture','coding-worker','','');
@@ -164,6 +209,10 @@ try {
     const runProblems = page.locator('[data-ui=detail-section]').filter({ has: page.getByRole('heading', { name: /^Run problems/ }) });
     await runProblems.waitFor();
     assert.equal(await runProblems.locator('[data-ui=problem-row]').count(), 1, 'run problems show the old failure and no shadow wake');
+    const botRuns = await page.evaluate(async () => (await fetch('/api/ops/bot_runs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ botId: 'fixture-bot', limit: 5 }),
+    })).json());
+    assert.deepEqual(botRuns.runs.map((r: { id: string }) => r.id), [1, 2, 3, 4, 5].map(n => `fixture-bot-run-${n}`), 'the run list holds no shadow wake');
     await page.goto(`${origin}/library/bots/fixture-bot?tab=runs&runQuery=state:failed`);
     const failedRuns = page.getByRole('list', { name: 'Bot runs' }).getByRole('listitem');
     await failedRuns.first().waitFor();

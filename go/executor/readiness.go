@@ -4,12 +4,14 @@ package main
 // or secrets leave the host.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fleet/contract"
 	"fleet/obs"
 	"fleet/projectpublisher"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +53,8 @@ func readinessFailure(r contract.Readiness) string {
 	if len(failed) == 0 {
 		return "readiness-check-failed"
 	}
-	return "readiness-check-failed: " + strings.Join(failed, ", ")
+	text := "readiness-check-failed: " + strings.Join(failed, ", ")
+	return cmp.Or(readCause(text), text)
 }
 
 // projectCheck runs the short command the project declares (scripts.check) in its checkout on this host, with the
@@ -191,6 +194,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		}
 		return contract.Readiness{HostId: host, Ok: false, Checks: []contract.ReadinessCheck{check("project", host, reason)}}
 	}
+	project = gitReadsFor(project, obs.RunOf(ctx).ProjectID, obs.RunOf(ctx).ExecutionID)
 	checks := []contract.ReadinessCheck{cleanupReadiness(ctx, project, host)}
 	if _, err := resolveAttemptContextWithContext(ctx, project, host, projectRootsFor(project, host), denied, ""); err != nil {
 		checks = append(checks, check("instruction-sources", host, err.Error()))
@@ -201,11 +205,6 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	checkRemote := func(r *contract.ProjectRepo, checkout string) contract.ReadinessCheck {
 		_, span := obs.Start(ctx, "project.repo.read", obs.KindInternal)
 		span.Set("fleet.repo", str0(r.Id))
-		args := []string{"ls-remote", "--exit-code", "--", str0(r.Remote), "HEAD"}
-		if checkout != "" {
-			args = []string{"-C", checkout, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
-				"--recurse-submodules=no", "--", str0(r.Remote), "HEAD"}
-		}
 		remote := str0(r.Remote)
 		access, aerr := gitEnv(project, r, connectionsDir())
 		failed := ""
@@ -216,16 +215,36 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		case aerr != nil:
 			failed = aerr.Error()
 		default:
-			g := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"}, args...)...)
-			gitApply(g.Cmd, access)
 			var stderr tailBuf
-			g.Stderr = &stderr
-			if err := boundedRunContext(ctx, g.Cmd, probeWait); err != nil {
+			var gitErr error
+			run := func(g *exec.Cmd) error {
+				if g.Stderr != nil {
+					g.Stderr = io.MultiWriter(g.Stderr, &stderr)
+				} else {
+					g.Stderr = &stderr
+				}
+				gitErr = boundedRunContext(ctx, g, probeWait)
+				return gitErr
+			}
+			var err error
+			if checkout != "" {
+				err = fetchApart(run, checkout, r, access, "HEAD")
+			} else {
+				g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "--git-dir=/dev/null", "ls-remote", "--exit-code", "--", remote, "HEAD")
+				gitApply(g.Cmd, access)
+				err = run(g.Cmd)
+			}
+			if err != nil {
 				var exit *exec.ExitError
 				switch {
-				case errors.As(err, &exit):
+				case gitErr == nil:
+					failed = err.Error()
+				case errors.As(gitErr, &exit):
 					failed = gitReason("ls-remote", exit.ExitCode(), stderr.String())
-				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+					if refusedRead.MatchString(stderr.String()) {
+						failed = contract.GitReadRefused + ": " + failed
+					}
+				case errors.Is(gitErr, context.DeadlineExceeded), errors.Is(gitErr, context.Canceled):
 					failed = "ls-remote-deadline"
 					probeErr = err
 				default:

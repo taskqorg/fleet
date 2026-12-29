@@ -8,7 +8,7 @@ package main
 // not count against the task. The execution itself returns to the dispatch queue with no host.
 //
 // The failed start is an input of route health (routehealth.go), not a mark of its own: one failure makes the route
-// suspect (half its share of work), two with one cause in a row make it down.
+// suspect (it takes work while its test runs), two with one cause in a row make it down.
 //
 // Lost runs (abandoned on their host) are a failure input of route health too (executions.go).
 
@@ -21,7 +21,8 @@ import (
 )
 
 // hostFaultKind: the vocabulary cause of a pre-agent failure that belongs to the host or its environment; "" for any
-// other failure (invalid input, a busy session, a forge permission, a subscription login stay failures).
+// other failure (invalid input, a busy session, a forge permission, a subscription login stay failures). A missing forge
+// login is the host's: another host can hold one.
 func hostFaultKind(problem string) string {
 	if !strings.HasPrefix(problem, "preparation failed") {
 		return ""
@@ -39,7 +40,7 @@ func hostFaultKind(problem string) string {
 		return ""
 	}
 	switch f.Cause {
-	case "host-checkout", "host-remote", "host-not-ready", "host-files":
+	case "host-checkout", "host-setting", "host-remote", "host-forge-login", "host-not-ready", "host-files":
 		return f.Cause
 	}
 	return ""

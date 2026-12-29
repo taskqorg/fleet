@@ -716,7 +716,7 @@ UPDATE problem SET text = @text,
  quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND held_at IS NULL AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
  AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
@@ -735,7 +735,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
  (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND held_at IS NULL AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND (held_at IS NULL OR wake_reason = 'untaken') AND wake_reason IS NOT NULL
  AND (severity = 'critical' OR wake_reason <> 'filter-wait')
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
@@ -962,9 +962,9 @@ WHERE id = @id AND state = 'open' AND CASE WHEN held_at IS NULL THEN @need::text
  ELSE @need::text = '' AND held_by <> @by::text AND (held_by = 'fleet' OR starts_with(held_by, 'bot:')) END;
 
 -- name: ProblemHoldAct :one
--- The act by which the present holder got the Problem: its time, and the person for whom an agent did it. A reopening
+-- The act by which the present holder got the Problem: its time, its actor and the person for whom an agent did it. A reopening
 -- that puts the holder back records that in one transaction with the opening; it is not the holder's act.
-SELECT a.at, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
+SELECT a.at, a.actor, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
 WHERE a.target = @target::text AND a.field = 'holder' AND a.value = '"coordinator"'
   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = a.target AND o.field = 'open' AND o.at = a.at)
 ORDER BY a.seq DESC LIMIT 1;

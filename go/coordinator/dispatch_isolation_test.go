@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -299,6 +300,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
 	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id=$1`, host) // no owner: gets no binding
 	headers := map[string]string{"Authorization": "Bearer " + secrets[host]}
+	var updated *contract.UpdateResult
 	report := func(state contract.ReadinessProbeState, tools ...string) {
 		t.Helper()
 		var readiness []contract.HostReadinessEntry
@@ -310,11 +312,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			caps = append(caps, contract.ToolCapability(tool))
 		}
 		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
-			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps}, headers); code != 200 {
+			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps, Update: updated}, headers); code != 200 {
 			t.Fatalf("poll: %d %v", code, reply)
 		}
 	}
-	report(contract.ReadinessProbeStateFailed, "node", "browser")
+	// An updated host reports its browser after its first check: a passing wait without a Problem, for a short time only.
+	updated = &contract.UpdateResult{At: time.Now().UTC().Format(time.RFC3339), State: contract.UpdateStateOk, Version: "1.0.0"}
+	report("", "node")
 	var session contract.SessionStartReply
 	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher",
 		"requestId": "browser", "text": "Run the invented browser fixture."}, e.ownerHeaders(), &session)
@@ -352,6 +356,12 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	step("the browser is not checked since the update", 0, "its browser is not checked yet", "")
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause LIKE 'host:'||$1||':%'`, host).
+		Scan(&problems); err != nil || problems != 0 {
+		t.Fatalf("an update opened %d Problems of its host, err %v", problems, err)
+	}
+	report(contract.ReadinessProbeStateFailed, "node", "browser")
 	const noGrant = "no browser grant for project " + project
 	step("the host reports no grant", 0, noGrant, "")
 	var waitCode string
@@ -368,7 +378,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
 	refuses(true)
 	// A reader with a grant for this project only gets the text of the task page, not the hosts' own reasons.
-	for _, person := range []*Person{nil, {Email: "operator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
+	for _, person := range []*Person{nil, {Email: "agents@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			q.person = person
 			record, err := sessionGet(q, session.SessionId)
@@ -378,6 +388,21 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			s, err := sessionByID(q, session.SessionId)
 			if err != nil {
 				return err
+			}
+			routes, err := routeDecisions(q, &contract.RouteDecisionsRequest{ExecutionId: &run})
+			if err != nil {
+				return err
+			}
+			if named := strings.Contains(string(jsonBytes(routes)), host); len(routes.Decisions) == 0 || named == (person != nil) {
+				t.Errorf("route_decisions for a scoped reader (%t): %s", person != nil, jsonBytes(routes))
+			}
+			// The person holds the host, so host_diagnosis answers with the runs that skipped it.
+			diagnosis, err := diagnoseHost(q, host, 0, false)
+			if err != nil {
+				return err
+			}
+			if len(diagnosis.Waiting) != 1 || strings.Contains(deref(diagnosis.Waiting[0].SkippedHere), "node") == (person != nil) || deref(diagnosis.Waiting[0].SkippedHere) == "" {
+				t.Errorf("host_diagnosis for a scoped reader (%t): %s", person != nil, jsonBytes(diagnosis.Waiting))
 			}
 			composer, err := composerTarget(q, &s)
 			for name, reply := range map[string]string{"session_get": string(jsonBytes(record)), "thread": string(jsonBytes(composer))} {
@@ -391,6 +416,13 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	updated.State = contract.UpdateStateError // a failed update leaves the old executor, which has checked its browser
+	report("", "node")
+	step("the update failed", 0, "browser on "+host, "coding tool unavailable")
+	updated.State = contract.UpdateStateOk
+	updated.At = time.Now().Add(-browserCheckAfterUpdate).UTC().Format(time.RFC3339)
+	report("", "node")
+	step("the browser stays away after an update", 0, "browser on "+host, "coding tool unavailable")
 	report("", "node", "browser")
 	step("the host does not report", 1, "", "")
 	var command string
@@ -428,8 +460,16 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if !strings.Contains(said, lacksProbe) {
 		t.Errorf("at creation the task says %q, want %q", said, lacksProbe)
 	}
-	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher", "taskId": probed,
-		"requestId": "probed", "text": "Run the invented check."}, e.ownerHeaders(), &session)
+	// An outside session starts it: its message names the session, and what rights read keeps the person.
+	lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('starts-client','fixture',ARRAY['http://localhost/callback'])`)
+	lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('invented',$1,'Invented agent','starts-client','fixture','')`, testOwnerEmail)
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	outside := &Request{app: e.app, r: httptest.NewRequest("POST", "/mcp", nil), person: owner, hubFleet: &hubFleetCall{auth: &hubAuthContext{person: owner, connID: "invented"}, sessionID: "ms_starts.signature"}}
+	started, err := e.app.runOp(outside, "session_start", jsonBytes(doc{"hostId": host, "projectId": project, "profileId": "codex-researcher", "taskId": probed,
+		"requestId": "probed", "text": "Run the invented check."}), nil)
+	if err != nil || json.Unmarshal(jsonBytes(started), &session) != nil {
+		t.Fatal(started, err)
+	}
 	run, _ = jsonText(session.ExecutionId)
 	gapProblem := func(want int) {
 		t.Helper()
@@ -443,7 +483,175 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	gapProblem(1)
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("a host has the declared tool", 1, "", "")
+	var rights string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'traceActor' FROM execution WHERE id=$1", run).Scan(&rights); err != nil || rights != testOwnerEmail {
+		t.Errorf("the run of an outside session has the rights of %q, %v", rights, err)
+	}
+	if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"task": probed}, "limit": 20}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Session for Owner"`) {
+		t.Errorf("the message of an outside session: %s", jsonBytes(thread))
+	}
+	// The record that agents read names the same sender, and the person beside it as whose rights the message has. A first
+	// start by Fleet reads Fleet; an answer names the session that gave it.
+	senders := func(q *Request) (out []string) {
+		record, err := sessionGet(q, session.SessionId)
+		var got struct {
+			Messages, Questions []struct{ SentBy, AnsweredBy, RightsOf string }
+		}
+		if err := errors.Join(err, json.Unmarshal(jsonBytes(record), &got)); err != nil {
+			t.Error(err)
+		}
+		for _, m := range append(got.Messages, got.Questions...) {
+			out = append(out, m.SentBy+m.AnsweredBy+"/"+m.RightsOf)
+		}
+		return out
+	}
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		signed := "Session for Owner/" + testOwnerEmail
+		if got := senders(q); !slices.Equal(got, []string{signed}) {
+			t.Errorf("session_get names the sender %q", got)
+		}
+		_, err := q.tx.Exec(q.ctx(), `UPDATE execution SET data=(data-'actingSession') || '{"startedBy":["fleet:task"]}'::jsonb WHERE id=$1`, run)
+		if err == nil {
+			_, err = q.tx.Exec(q.ctx(), `INSERT INTO question(id,kind,project_id,session_id,text,asked_by,state,answer,answered_by,answered_at)
+				VALUES ('session-answer','agent_question',$1,$2,'Invented','fleet','answered','Yes',$3,now())`, project, session.SessionId, testOwnerEmail)
+		}
+		if err == nil {
+			q.person, q.hubFleet = owner, outside.hubFleet
+			err = audit(q, "question:session-answer", "state", nil, "answered", auditExtra{})
+			q.person, q.hubFleet = nil, nil
+		}
+		if got := senders(q); err != nil || !slices.Equal(got, []string{"Fleet/" + testOwnerEmail, signed}) {
+			t.Errorf("session_get names the sender of a first start and who answered %q, %v", got, err)
+		}
+		// So do the replies that carry a decision: an answer that an agent gave never reads as the person's own word.
+		scope := approvalScope{RequestID: "record", Action: "live-deploy", What: "Invented"}
+		_, err = q.tx.Exec(q.ctx(), `INSERT INTO question(id,kind,project_id,session_id,request_id,text,asked_by,state,answer,answered_by,answered_at,data)
+			VALUES ('record-answer','operator_decision',$1,$2,'record','Invented',$3,'answered',$4,$3,now(),$5::text::jsonb)`,
+			project, session.SessionId, testOwnerEmail, approvalYes, string(jsonBytes(doc{"approval": scope})))
+		q.person, q.hubFleet = owner, outside.hubFleet
+		err = errors.Join(err, audit(q, "question:record-answer", "state", nil, "asked", auditExtra{}),
+			audit(q, "question:record-answer", "state", nil, "answered", auditExtra{}))
+		q.hubFleet = nil
+		row, err2 := q.db().TaskQuestion(q.ctx(), "record-answer")
+		approval, err3 := requestApproval(q, agentExecution{SessionID: session.SessionId}, project, scope)
+		sealed, err4 := (&designSeal{}).reply(q, row)
+		chosen, err5 := (&unsealedDesign{}).reply(q, row, true)
+		q.body = jsonBytes(doc{"projectId": project, "requestId": "record", "text": "Invented"})
+		asked, err6 := operations["question_ask"].h(q)
+		q.body = jsonBytes(doc{"projectId": project})
+		history, err7 := operations["question_history"].h(q)
+		q.person, q.body = nil, nil
+		if err := errors.Join(err, err2, err3, err4, err5, err6, err7); err != nil {
+			t.Error(err)
+			return err
+		}
+		questions := history.(contract.QuestionHistoryReply).Questions
+		at := slices.IndexFunc(questions, func(v contract.ProjectQuestion) bool { return v.Id == "record-answer" })
+		if at < 0 {
+			t.Fatal("question_history lacks the question")
+		}
+		for i, v := range []contract.ProjectQuestion{asked.(contract.QuestionAskReply), questions[at]} {
+			if got := v.Actor + "/" + deref(v.AnsweredBy) + "/" + deref(v.RightsOf); got != "Session for Owner/"+signed {
+				t.Errorf("question reply %d names %q", i, got)
+			}
+		}
+		for name, got := range map[string]string{"approval_ask": deref(approval.AnsweredBy) + "/" + deref(approval.RightsOf),
+			"design_review_get": deref(sealed.Owner) + "/" + deref(sealed.RightsOf), "design_unsealed_get": chosen.Owner + "/" + deref(chosen.RightsOf)} {
+			if got != signed {
+				t.Errorf("%s names %q, want %q", name, got, signed)
+			}
+		}
+		// A run that answers with its person's authority is named too; the row keeps the person.
+		q.person, q.agent = owner, "execution:"+run
+		err = audit(q, "question:record-answer", "state", "open", "answered", auditExtra{})
+		byRun, err2 := actingAs(q)
+		q.agent = ""
+		chosen, err3 = (&unsealedDesign{}).reply(q, row, true)
+		q.person = nil
+		if err := errors.Join(err, err2, err3); err != nil || byRun == "Owner" || chosen.Owner != byRun || deref(chosen.RightsOf) != testOwnerEmail {
+			t.Errorf("a design that run %q chose names %q with the rights of %q, %v", byRun, chosen.Owner, deref(chosen.RightsOf), err)
+		}
+		return errors.New("rolled back")
+	})
+	// A message of it that waits behind that run keeps the session for the run it starts later.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		q.person, q.hubFleet = owner, outside.hubFleet
+		sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session.SessionId, RequestId: ptr("waits"), Text: ptr("Invented.")}, "", asks(q, fleetWake))
+		q.person, q.hubFleet = nil, nil
+		if sent.execution != nil {
+			t.Error("the message did not wait behind the run")
+		} else if err == nil {
+			if by := rawText(sent.view["sentBy"]) + "/" + rawText(sent.view["rightsOf"]); by != "Session for Owner/"+testOwnerEmail {
+				t.Errorf("the waiting message names the sender %q", by)
+			}
+			if _, err = q.tx.Exec(q.ctx(), "UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1", run); err == nil {
+				err = agentPromoteOnly(q, session.SessionId)
+			}
+		}
+		var by string
+		if err = errors.Join(err, q.tx.QueryRow(q.ctx(), "SELECT coalesce(data->>'actingSession','') FROM execution WHERE session_id=$1 AND id<>$2", session.SessionId, run).Scan(&by)); err != nil || by != outside.hubFleet.session() {
+			t.Errorf("the run of a message that waited names %q, %v", by, err)
+		}
+		return errors.New("rolled back")
+	})
 	gapProblem(0)
+	// A delivery check of the verifier role gets the reads its gap report named and, behind an accepted agreement, the
+	// plan that its start text sends it to.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		_, err := q.tx.Exec(q.ctx(), "UPDATE session SET payload=payload || $2::text::jsonb WHERE id=$1", session.SessionId, string(jsonBytes(doc{
+			deliveryCheckField: deliveryCheckSession{Key: "invented", Source: session.SessionId, Reads: []string{"telemetry_trace"}}})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Why no role can run a check is said as the last role with Fleet operations gave it.
+		row, err := taskLoad(q, probed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := getExecution(q, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, why, err := deliveryCheckVerifier(q, row, &last, []string{"invented_read"}); err != nil || !strings.Contains(why, "The task director may not call invented_read.") {
+			t.Errorf("no role can run the check, and the reason is %q (%v)", why, err)
+		}
+		// A command for a host without site access keeps its other tools when its project declares a site.
+		start := contract.Command{Start: &contract.StartCommand{Payload: &contract.StartPayload{ProjectId: ptr(project), Project: recOf(jsonBytes(doc{
+			"execution": doc{"tools": []string{"node", "browser"}}, "agentSiteAccess": doc{"mode": "web", "targets": []doc{{"id": "invented", "origin": "https://site.example"}}}}))}}}
+		if sent, err := fenceLegacySiteCommand(q, start, project); err != nil || string(recOf(sent.Start.Payload.Project["execution"])["tools"]) != `["node"]` {
+			t.Errorf("the command of a project with a declared site: %s (%v)", jsonBytes(sent), err)
+		}
+		for _, want := range []string{"telemetry_trace", "fplan_get telemetry_trace"} {
+			x, err := executionGetAs[dispatchExecution](q, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.AgentConfig = jsonBytes(roleProfile(q, "pm"))
+			start, err := e.app.startCommand(q, &x, host, nil)
+			var p contract.StartPayload
+			if err := errors.Join(err, lenientDecode(start.Payload, &p)); err != nil {
+				t.Fatal(err)
+			}
+			var tools []string
+			for _, raw := range p.FleetOperations {
+				tools = append(tools, agentView[agentOperation](raw).Name)
+			}
+			slices.Sort(tools)
+			told := strings.Contains(deref(p.Text), "Call fplan_get with taskId "+probed)
+			if got := strings.Join(tools, " "); got != want || told != strings.Contains(want, "fplan_get") {
+				t.Errorf("a delivery check has the tools %q, want %q; told to read the plan: %t", got, want, told)
+			}
+			if _, err := q.tx.Exec(q.ctx(), `INSERT INTO fplan_revision(task_id,project_id,revision,request_id,request,snapshot,recorded_by)
+				VALUES($1,$2,1,'invented','{}','{"items":[]}','invented') ON CONFLICT DO NOTHING`, probed, project); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q.checkProject = "another project"
+		if _, err := fplanGet(q, &contract.FplanGetRequest{TaskId: probed}); !errors.Is(err, errNotFound) {
+			t.Errorf("a delivery check of another project reads the plan: %v", err)
+		}
+		return errors.New("rolled back")
+	})
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, run) // frees the slot
 
 	// P-4742: a project without a checkout on the host stays one open Problem while other work starts there; only
@@ -551,6 +759,63 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if err != nil || len(done) != 1 || deref(done[0].ExecutionID) != finished {
 		t.Fatalf("last finished check of the host: %+v, want %s, err %v", done, finished, err)
 	}
+	last := db.ProjectHostPreparationLatestRow(done[0])
+	timedOut := last
+	timedOut.ReadinessData = []byte(`{"checks":[{"check":"project-readiness","target":"","status":"failed"}]}`)
+	if !readinessFinished(last) || readinessFinished(jobs[0]) || readinessFinished(timedOut) {
+		t.Fatal("only the finished check spares the read of an older one")
+	}
+	// The open check holds the answer for the settings it was queued with, and for no others.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		in, err := readReadinessInputs(q, nowMs())
+		for _, changed := range []bool{false, true} {
+			settings := projectSettingsOf(q, bare)
+			if changed {
+				settings["cleanup"] = json.RawMessage(`{"invented":"other"}`)
+			}
+			r, readErr := projectReadinessOf(q, in, bare, settings)
+			if err = errors.Join(err, readErr); err != nil {
+				return err
+			}
+			if r.wave == changed {
+				t.Errorf("settings changed %t: the open check counts %t", changed, r.wave)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A held host is checked daily while nothing waits, whatever another host could do; a waiting start finds its
+	// 31 minutes old check due at once. The gate calls the other host free, yet no start gets there.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		mark, err := readinessAccessMarks(q)
+		if err == nil {
+			err = saveReadinessAccessMarks(q, []string{bare}, []json.RawMessage{mark(bare, projectSettingsOf(q, bare))})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := q.tx.Exec(q.ctx(), sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		change(`UPDATE definition SET retired_at=now() WHERE kind='project' AND id<>$1`, bare) // one check per host: only this project's
+		change(`UPDATE execution SET state='failed', started_at=now()-interval '31 minutes', ended_at=now() WHERE id=$1`, open)
+		if err := q.db().SystemSettingPut(q.ctx(), db.SystemSettingPutParams{Key: readinessGateKey + bare, UpdatedBy: "test",
+			Value: jsonBytes(readinessGate{ReadyAt: 1, Hosts: map[string]string{host: "no podman", "excluded-host": ""}})}); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []int{1, 0} {
+			due, err := dueProjectReadiness(q, nowMs())
+			if err != nil || len(due) != want {
+				t.Errorf("a held host with a check 31 minutes old: %+v due, want %d (%v)", due, want, err)
+			}
+			change(`UPDATE execution SET state='cancelled', ended_at=now() WHERE project_id=$1 AND kind='agent_run' AND state='preparing'`, bare)
+		}
+		return errors.New("rolled back")
+	})
 	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
 	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
 	var fixed contract.SessionStartReply
@@ -1049,7 +1314,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			capView, err := liveHostCapacity(q, "cap-4cpu", nowMs(), recs, obs)
+			capView, err := liveHostCapacity(q, "cap-4cpu", recs, obs)
 			if err != nil {
 				return err
 			}

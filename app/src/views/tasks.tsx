@@ -10,7 +10,7 @@ import {
   OpsSummary, StatStrip, StateCounters, KvRow, TaskRepositoryFact, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
   type TreeNode, type Harness, type StateOf, type Stat, type TaskOutcomeFacts, states as states_, isFinished, openStates,
-  type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
+  type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
@@ -451,10 +451,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const showPausedWork = () => !!pausedWork() || !!t()?.pausedRunStop;
   const outcomeReason = () => {
     const task = t()!;
-    const reason = task.outcome?.reason ?? undefined;
     if (task.deliveredResult && task.outcome?.state !== 'delivered') return;
-    if (showPausedWork() && (reason === 'Paused' || reason === 'Held')) return;
-    return reason;
+    return task.outcome?.reason ?? undefined;
   };
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
   const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());
@@ -533,7 +531,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                   questionId={q().id}
                   draftKey={'question:' + q().id}
                   artifactIds={q().artifactIds}
-                  askedBy={actor(q().askedBy) || q().kind}
+                  askedBy={q().askedBy || q().kind}
                   addressedTo="you"
                   since={ms(q().askedAt) ?? now()}
                   now={now()}
@@ -542,7 +540,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                     : <TaskQuestionContext question={q()} />}
                   typed={typedAnswer(q())}
                   options={answerChoices(q()).map((c, i) => ({ ...c, kbd: String(i + 1) }))}
-                  answered={answer() ? { by: actor(answer()!.by) || 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
+                  answered={answer() ? { by: answer()!.by || 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
                   answering={answers.answering(q().id)}
                   readOnly={eligibility() !== 'eligible'}
                   feedback={<AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />}
@@ -576,7 +574,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
         <Show when={task().liveCheckAttestations?.length}>
           <DetailSection title="Live checks made outside Fleet">
             <For each={task().liveCheckAttestations}>{a =>
-              <p>{`${actor(a.recordedBy) || a.recordedBy}: ${a.outcome}${a.complete ? '' : ' (incomplete)'}, ${a.counted ? 'counted as proof' : 'not counted'}. Checked ${a.checkedAt ?? 'at an unknown time'} on ${a.installedVersion}: ${a.observed}`}</p>
+              <p>{`${a.recordedBy}: ${a.outcome}${a.complete ? '' : ' (incomplete)'}, ${a.counted ? 'counted as proof' : 'not counted'}. Checked ${a.checkedAt ?? 'at an unknown time'} on ${a.installedVersion}: ${a.observed}`}</p>
             }</For>
           </DetailSection>
         </Show>
@@ -584,7 +582,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <DetailSection title="Acceptance">
             <p>{record().automaticBy
               ? `accepted automatically by ${record().automaticBy}: checked ${record().checked.join(', ')}`
-              : `Accepted by ${actor(record().actor) || record().actor}: checked ${record().checked.join(', ')}`}</p>
+              : `Accepted by ${record().actor}: checked ${record().checked.join(', ')}`}</p>
           </DetailSection>
         }</Show>
         <Show when={result()}>{linked =>
@@ -623,7 +621,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 <p class="state-line">
                   <Icon name={q.answer === 'accepted' ? 'circle-check' : q.answer === 'rejected' ? 'circle-x' : 'message-circle-question'} />
                   <span>{q.kind === 'acceptance' ? '' : q.text + ': '}<span class="decision-answer-text">{q.answer}</span>{answerReceiptText(q)}</span>
-                  <Show when={q.answeredBy}><span class="muted">by {actor(q.answeredBy!)}</span></Show>
+                  <Show when={q.answeredBy}><span class="muted">by {q.answeredBy}</span></Show>
                   <Show when={ms(q.answeredAt)}>{at => <AgeChip t={at()} />}</Show>
                 </p>
               )}
@@ -656,7 +654,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               {pid => <EntityCode code={pid()} id={pid()} kind="project" />}
             </Show>
             <span class="grow" />
-            <Show when={conversation()}>{sid => <Button label="Open session" icon="messages-square" onClick={() => go(`/conversations/${encodeURIComponent(sid())}`)} />}</Show>
+            <Show when={conversation()}>{sid => <Button label="Open session" icon="messages-square" iconOnly={matchMedia('(max-width: 600px)').matches} onClick={() => go(`/conversations/${encodeURIComponent(sid())}`)} />}</Show>
             <Button label={pins.has(props.id) ? 'Unpin' : 'Pin'} icon={pins.has(props.id) ? 'pin-off' : 'pin'} iconOnly pressed={pins.has(props.id)} onClick={() => pins.toggle(props.id)} />
             <Show when={t()!.canControl === true && !tDoc.restored && !tDoc.error}><Show
               when={t()!.state === 'paused'}
@@ -698,8 +696,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               {state => <StateBadge family="life" state={state().indicator} label={runBudgetText(t()!.runBudgetRuns) ?? state().label} unconfirmed={unconfirmed()} reason={outcomeReason()} />}
             </Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
-            <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>
-              <span class="muted">{t()!.pauseReason === 'held' ? 'created by' : 'by'} {actor(t()!.createdBy!)}</span>
+            <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldByName === t()!.createdBy)}>
+              <span class="muted">{t()!.pauseReason === 'held' ? 'created by' : 'by'} {t()!.createdBy}</span>
             </Show>
             <Show when={ms(t()!.createdAt)}>{at => <AgeChip t={at()} />}</Show>
             <Show when={(!t()!.outcome || t()!.outcome!.delivery === 'not_delivered') && !deliveryUnknown() && prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>

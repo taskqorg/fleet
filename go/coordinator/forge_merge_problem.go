@@ -189,6 +189,18 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 				return "", err
 			}
 		}
+		// The approved merge may have waited long for its host: a review can have failed since the owner's yes.
+		if id, ok := strings.CutPrefix(request, ownerMergeRequest); ok {
+			card, err := q.db().TaskQuestion(q.ctx(), id)
+			if err != nil {
+				return "", err
+			}
+			if refusal, err := failedReviewRefusal(q, deref(card.TaskID), b.HeadSha); err != nil {
+				return "", err
+			} else if refusal != "" {
+				return "", fail(409, refusal)
+			}
+		}
 		code, err := openMergePermissionCode(q, project, d)
 		if err != nil {
 			return "", err
@@ -235,7 +247,11 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		if err := audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}); err != nil {
 			return "", err
 		}
-		return "", audit(q, binding, "merge_admitted", nil, admission, auditExtra{ProjectID: &project})
+		entry, err := mergeEntry(q, project, sourceTask, b)
+		if err != nil {
+			return "", err
+		}
+		return "", audit(q, binding, "merge_admitted", nil, admission, entry)
 	}
 	admitted, err := q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -263,7 +279,22 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 	if err != nil {
 		return "", err
 	}
-	return code, audit(q, binding, "merge_refused", nil, code, auditExtra{ProjectID: &project})
+	entry, err := mergeEntry(q, project, "", b)
+	if err != nil {
+		return "", err
+	}
+	return code, audit(q, binding, "merge_refused", nil, code, entry)
+}
+
+// mergeEntry: what History says of an admitted or refused merge: the change, and its task where a receipt or the source
+// names one.
+func mergeEntry(q *Request, project, sourceTask string, b *contract.PublishingHostRecord) (auditExtra, error) {
+	number := strconv.FormatInt(b.Number, 10)
+	task, err := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{ProjectID: project, Target: "publishing:" + b.Repo, Number: number, Branch: b.Branch})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return auditExtra{ProjectID: &project, TaskID: firstString(task, sourceTask), Change: b.Repo + "#" + number}, err
 }
 
 func mergeReceiptBinding(project, command string, b *contract.PublishingHostRecord) string {
@@ -317,6 +348,26 @@ func mayObserveMergeReceipt(q *Request, b *contract.PublishingHostRecord, c agen
 		return false, nil
 	}
 	return err == nil && confirmed.Field == "merge_admitted", err
+}
+
+// releaseMergeAdmission ends the admission of a merge request that the forge definitely refused, so the same request may
+// ask again. An unknown outcome keeps its admission: the change may be merged or set to merge.
+func releaseMergeAdmission(q *Request, b *contract.PublishingHostRecord, c agentCommand) error {
+	admitted, err := mayObserveMergeReceipt(q, b, c)
+	if err != nil || !admitted {
+		return err
+	}
+	project := deref(b.ProjectId)
+	entry, err := mergeEntry(q, project, "", b)
+	if err != nil {
+		return err
+	}
+	for _, target := range []string{mergeRequestBinding(project, b), mergeReceiptBinding(project, c.ID, b)} {
+		if err := audit(q, target, "merge_refused", nil, "", entry); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func requireMergePermissionRepair(q *Request, p db.Problem) error {

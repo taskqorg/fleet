@@ -615,6 +615,8 @@ func observeDeliveryAnswer(s *obs.Span, a answer, elapsed time.Duration) {
 	case answerRetry:
 		s.Set("fleet.transport", "retry")
 		switch {
+		case a.cancelled:
+			s.Outcome = obs.Cancelled
 		case a.timeout:
 			s.Fail("timeout")
 		case a.status == 0:
@@ -671,9 +673,9 @@ type browserToolTelemetry struct {
 	Run         *contract.CommandRun `json:"run"`
 }
 
-// browserRefusal is the adapter's error text for a call it refused before dispatch (project_browser.cjs); the group is
-// its reason code.
-var browserRefusal = regexp.MustCompile(`^Browser operation (?:denied|failed) \[([a-z-]{1,40})\]\. Action refused before dispatch\. `)
+// browserRefusal is the adapter's error text for a failed call (project_browser.cjs): its reason code, then whether the
+// call was refused before dispatch.
+var browserRefusal = regexp.MustCompile(`^Browser operation (?:denied|failed|timed out) \[([a-z-]{1,40})\]\. (Action refused before dispatch\. )?`)
 
 // record writes the span of one tool reply: payload is the reply's JSON-RPC error (failed) or result.
 func (b *browserToolTelemetry) record(request mcpRequest, payload json.RawMessage, failed bool, started time.Time) {
@@ -693,10 +695,15 @@ func (b *browserToolTelemetry) record(request mcpRequest, payload json.RawMessag
 			Message string `json:"message"`
 		}](payload).Message)
 		if refusal != nil {
-			s.Outcome = obs.Refused // no action was dispatched: not an error for the error-spike rule
 			s.Set("fleet.reason", refusal[1])
+		}
+		if refusal != nil && refusal[2] != "" {
+			s.Outcome = obs.Refused // no action was dispatched: not an error for the error-spike rule
 		} else {
 			s.Fail("internal")
+		}
+		if strings.HasSuffix(s.Attrs["fleet.reason"], "-timeout") {
+			s.ErrorClass = "timeout"
 		}
 	}
 	s.End(nil)

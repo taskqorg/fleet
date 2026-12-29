@@ -45,10 +45,13 @@ type approvalScope struct {
 	Rollback  string                  `json:"rollback,omitempty"`
 	Harness   contract.ProfileHarness `json:"harness,omitempty"`
 	Until     *int64                  `json:"until,omitempty"`
+	Stop      string                  `json:"stop,omitempty"`      // an earlier stop on the forge that the owner's merge ends
+	MergeOnly string                  `json:"mergeOnly,omitempty"` // the branch of an owner's merge with no deployment on record
+	AskedBy   string                  `json:"askedBy,omitempty"`   // the signature, shown only: another asker is no other scope
 }
 
 func (a approvalScope) same(b approvalScope) bool {
-	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback &&
+	return a.Action == b.Action && a.What == b.What && a.Where == b.Where && a.Version == b.Version && a.Rollback == b.Rollback && a.Stop == b.Stop && a.MergeOnly == b.MergeOnly &&
 		a.Harness == b.Harness && (a.Until == b.Until || a.Until != nil && b.Until != nil && *a.Until == *b.Until)
 }
 
@@ -133,6 +136,15 @@ func approvalText(a approvalScope, waiting []string) string {
 	if a.Rollback != "" {
 		b.WriteString("\nRollback: " + a.Rollback)
 	}
+	if a.Stop != "" {
+		b.WriteString("\nThis ends an earlier stop: " + a.Stop)
+	}
+	if a.Action == ownerMergeApproval {
+		b.WriteString("\n" + a.mergeYes() + ": " + a.mergeEffect("en"))
+	}
+	if a.AskedBy != "" {
+		b.WriteString("\nAsked by: " + a.AskedBy)
+	}
 	b.WriteString("\nWaiting for: " + strings.Join(waiting, ", "))
 	return b.String()
 }
@@ -166,6 +178,12 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	scope := approvalScope{RequestID: r.RequestId, Action: string(r.Action), What: strings.TrimSpace(r.What), Where: strings.TrimSpace(r.Where),
 		Version: strings.TrimSpace(deref(r.Version)), Rollback: strings.TrimSpace(deref(r.Rollback))}
 	scope.Risk = approvalRisk(approvalSettingsOf(q, project), scope.Action)
+	if err := bindOwnerMerge(q, project, e.TaskID, &scope); err != nil {
+		return out, err
+	}
+	if p := agentView[dispatchAgentProfile](e.AgentConfig); p.ID != "" && !p.FleetOperations && scope.Action != ownerMergeApproval {
+		return out, fail(403, "This run may only ask for the merge of its own change: action live-deploy, version = the full SHA of its ready, reviewed head")
+	}
 	out.Risk = contract.ApprovalRisk(scope.Risk)
 	if scope.Risk != "radical" {
 		out.State = contract.ApprovalStateNotNeeded
@@ -178,24 +196,31 @@ func requestApproval(q *Request, e agentExecution, project string, scope approva
 	out := contract.ApprovalAskReply{Risk: contract.ApprovalRisk(scope.Risk)}
 	ps := approvers(q, project, scope.Action)
 	out.WaitingFor = approverNames(ps)
-	prev, err := q.db().ApprovalByRequest(q.ctx(), db.ApprovalByRequestParams{SessionID: &e.SessionID, RequestID: scope.RequestID})
+	prev, err := q.db().ApprovalByRequest(q.ctx(), db.ApprovalByRequestParams{SessionID: &e.SessionID, TaskID: strPtr(e.TaskID), RequestID: scope.RequestID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
 	if err == nil {
 		var old approvalScope
 		_ = json.Unmarshal(prev.Approval, &old)
-		if old.same(scope) {
+		// An answered merge card stands for its commit in any words; a withdrawn one may be asked again.
+		merge := scope.Action == ownerMergeApproval
+		if old.same(scope) && !(merge && prev.State == "withdrawn") || merge && prev.State == "answered" {
 			out.QuestionId = &prev.ID
 			switch {
 			case prev.State == "open":
 				out.State = contract.ApprovalStateOpen
-			case prev.State == "answered" && prev.Answer == approvalYes:
-				out.State, out.AnsweredBy = contract.ApprovalStateApproved, &prev.AnsweredBy
+			case prev.State == "answered" && (prev.Answer == approvalYes || prev.Answer == old.mergeYes()):
+				out.State = contract.ApprovalStateApproved
 			case prev.State == "answered":
-				out.State, out.AnsweredBy = contract.ApprovalStateDeclined, &prev.AnsweredBy
+				out.State = contract.ApprovalStateDeclined
 			default:
 				out.State = contract.ApprovalStateWithdrawn
+			}
+			if prev.State == "answered" { // an agent's answer never reads as the person's own word
+				by, err := answererOf(q, prev.ID, prev.AnsweredBy)
+				out.AnsweredBy, out.RightsOf = &by, rightsOf(prev.AnsweredBy)
+				return out, err
 			}
 			return out, nil
 		}
@@ -223,16 +248,24 @@ type approvalQuestionData struct {
 }
 
 func humanOnlyApproval(action string) bool {
-	return action == botSettingsApproval || action == botDirectiveApproval || action == agentPreferenceApproval
+	return action == ownerMergeApproval || action == botSettingsApproval || action == botDirectiveApproval || action == agentPreferenceApproval
 }
 
 func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []string) (string, error) {
+	var err error
+	if scope.AskedBy, err = actingAs(q); err != nil {
+		return "", err
+	}
 	display := scope
 	if scope.Action == agentPreferenceApproval {
 		display.Version = ""
 	}
 	ask.Kind, ask.Text = "agent_question", approvalText(display, waiting)
 	ask.Options = jsonBytes([]string{approvalYes, approvalNo})
+	if scope.Action == ownerMergeApproval {
+		// Only the owner answers it, so it goes to the owner even when another person directs the task.
+		ask.Options, ask.AddressedTo = jsonBytes([]string{scope.mergeYes(), approvalNo}), strPtr(ownerEmail(q))
+	}
 	ask.Data = jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: humanOnlyApproval(scope.Action)})
 	return askQuestionAs(q, ask)
 }
@@ -248,9 +281,9 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	}
 	var scope approvalScope
 	_ = json.Unmarshal(a.Approval, &scope)
-	if scope.Action == botDirectiveApproval {
+	if scope.Action == ownerMergeApproval || scope.Action == botDirectiveApproval {
 		if !personRequests(q) || !answersInPerson(q) || !q.person.Owner {
-			return fail(403, "Operator directive approval requires the Fleet owner in person")
+			return fail(403, "Only the Fleet owner in person answers this card, not an agent, a bot or a machine login")
 		}
 		return nil
 	}

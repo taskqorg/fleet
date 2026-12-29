@@ -49,16 +49,21 @@ func experimentTransition(q *Request, id string, ev experimentEvent) (bool, erro
 		}
 		return false, nil
 	}
+	move := func(to string) error {
+		return signedMove(q, func() error {
+			return q.db().ExperimentMove(q.ctx(), db.ExperimentMoveParams{ID: id, State: to, StopReason: ev.StopReason})
+		})
+	}
 	if cur == ev.To {
 		if ev.StopReason != nil {
-			return false, q.db().ExperimentMove(q.ctx(), db.ExperimentMoveParams{ID: id, State: cur, StopReason: ev.StopReason})
+			return false, move(cur)
 		}
 		return false, nil
 	}
 	if !slices.Contains(experimentTransitions[cur], ev.To) {
 		return false, fail(409, fmt.Sprintf("Experiment %s cannot become %s", cur, ev.To))
 	}
-	if err := q.db().ExperimentMove(q.ctx(), db.ExperimentMoveParams{ID: id, State: ev.To, StopReason: ev.StopReason}); err != nil {
+	if err := move(ev.To); err != nil {
 		return false, err
 	}
 	if cur != "draft" && ev.To != "paused" {
@@ -84,7 +89,11 @@ func experimentsStop(q *Request, ids []string, reason string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	stopped, err := q.db().ExperimentsStop(q.ctx(), db.ExperimentsStopParams{Ids: ids, Reason: reason})
+	var stopped []string
+	err := signedMove(q, func() (err error) {
+		stopped, err = q.db().ExperimentsStop(q.ctx(), db.ExperimentsStopParams{Ids: ids, Reason: reason})
+		return
+	})
 	if err != nil || len(stopped) == 0 {
 		return err
 	}

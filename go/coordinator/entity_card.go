@@ -86,20 +86,18 @@ func entityRefs(q *Request, r *contract.EntityRefsRequest) (contract.EntityRefsR
 		id   string
 	}
 	targets := make([]target, len(r.Refs))
-	var conversationIDs []string
+	ids := map[contract.EntityKind][]string{}
 	for i, ref := range r.Refs {
 		kind, id, err := cardTarget(q, &ref, found, kinds)
 		if err != nil {
 			continue
 		}
 		targets[i] = target{kind, id}
-		if kind == contract.EntityKindConversation {
-			conversationIDs = append(conversationIDs, id)
-		}
+		ids[kind] = append(ids[kind], id)
 	}
 	conversations := map[string]db.EntConversationRefsRow{}
-	if len(conversationIDs) > 0 {
-		rows, err := q.db().EntConversationRefs(q.ctx(), conversationIDs)
+	if xs := ids[contract.EntityKindConversation]; len(xs) > 0 {
+		rows, err := q.db().EntConversationRefs(q.ctx(), xs)
 		if err != nil {
 			return contract.EntityRefsReply{}, err
 		}
@@ -109,6 +107,19 @@ func entityRefs(q *Request, r *contract.EntityRefsRequest) (contract.EntityRefsR
 	}
 	out := contract.EntityRefsReply{Items: []contract.EntityRefState{}}
 	seen := map[target]*contract.EntityCardReply{}
+	for kind, read := range map[contract.EntityKind]func(*Request, []string) (map[string]*contract.EntityCardReply, error){
+		contract.EntityKindExecution: executionCards, contract.EntityKindResult: resultCards} {
+		if len(ids[kind]) == 0 {
+			continue
+		}
+		cards, err := read(q, ids[kind])
+		if err != nil {
+			return contract.EntityRefsReply{}, err
+		}
+		for _, id := range ids[kind] {
+			seen[target{kind, id}] = cards[id] // nil: not visible
+		}
+	}
 	for i, ref := range targets {
 		if ref.kind == "" {
 			continue
@@ -129,7 +140,7 @@ func entityRefs(q *Request, r *contract.EntityRefsRequest) (contract.EntityRefsR
 			seen[ref] = c
 		}
 		if c != nil {
-			out.Items = append(out.Items, contract.EntityRefState{Ref: int64(i), Kind: c.Kind, Id: c.Id, Code: c.Code, State: c.State, Title: c.Title, MediaType: c.MediaType, Preview: c.Preview})
+			out.Items = append(out.Items, contract.EntityRefState{Ref: int64(i), Kind: ref.kind, Id: c.Id, Code: c.Code, State: c.State, Title: c.Title, MediaType: c.MediaType, Preview: c.Preview})
 		}
 	}
 	return out, nil
@@ -291,7 +302,7 @@ func cardQuestion(q *Request, id string) (*contract.EntityCardReply, error) {
 		path = itemPath("conversations", s)
 	}
 	answer := []rune(deref(r.Answer))
-	acts, err := outsideActs(q, nonEmptyStrings(deref(r.TaskID)), []string{r.ID}, r.AskedBy)
+	acts, err := outsideActs(q, nonEmptyStrings(deref(r.TaskID)), []string{"question:" + r.ID}, r.AskedBy, r.AnsweredBy)
 	if err != nil {
 		return nil, err
 	}
@@ -326,9 +337,35 @@ func conversationCardTitle(firstMessage string, code *string) string {
 var executionKindLabel = map[string]string{"agent_run": "Agent run", "pipeline_run": "Pipeline run", "pipeline_step": "Pipeline step", "child_agent": "Child agent", "tool_run": "Tool run", "host_job": "Host job"}
 
 func cardExecution(q *Request, id string) (*contract.EntityCardReply, error) {
-	r, err := cardRow(q.db().EntCardExecution(q.ctx(), id))
-	if r == nil || err != nil || deref(r.ExperimentID) != "" && !architect(q) { // a Lab trial is the architect's, as its experiment
+	rows, err := q.db().EntCardExecution(q.ctx(), []string{id})
+	if err != nil || len(rows) == 0 {
 		return nil, err
+	}
+	c := executionCard(q, rows[0])
+	if c == nil {
+		return nil, nil
+	}
+	var acted float64
+	if at := rows[0].StartedAt; at != nil {
+		acted = float64(at.UnixMilli())
+	}
+	c.Signature, err = signedAs(q, rows[0].Actor, acted)
+	return c, err
+}
+
+// executionCards: the runs a screen refers to, by one read and without who started them: a reference does not show it.
+func executionCards(q *Request, ids []string) (map[string]*contract.EntityCardReply, error) {
+	rows, err := q.db().EntCardExecution(q.ctx(), ids)
+	out := map[string]*contract.EntityCardReply{}
+	for _, r := range rows {
+		out[r.ID] = executionCard(q, r)
+	}
+	return out, err
+}
+
+func executionCard(q *Request, r db.EntCardExecutionRow) *contract.EntityCardReply {
+	if deref(r.ExperimentID) != "" && !architect(q) { // a Lab trial is the architect's, as its experiment
+		return nil
 	}
 	path := ptr("/runners")
 	switch {
@@ -349,25 +386,31 @@ func cardExecution(q *Request, id string) (*contract.EntityCardReply, error) {
 	} else if r.StartedAt != nil {
 		label = "started"
 	}
-	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Title: firstString(deref(r.TaskTitle), executionKindLabel[r.Kind], "Run"), State: optStr(r.State),
+	return &contract.EntityCardReply{Id: r.ID, Uuid: ptr(r.ID), Title: firstString(deref(r.TaskTitle), executionKindLabel[r.Kind], "Run"), State: optStr(r.State),
 		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(deref(r.Harness)), At: optStr(at), AtLabel: ptr(label), Path: path,
 		Facts: facts(fact("Problem", contract.EntityFactTypeText, deref(r.Problem)), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
 			fact("Duration", contract.EntityFactTypeDuration, secs), fact("Host", contract.EntityFactTypeCode, deref(r.HostID)),
-			fact("Model", contract.EntityFactTypeCode, deref(r.Model)), fact("Conversation", contract.EntityFactTypeCode, deref(r.SessionCode)))}, nil
+			fact("Model", contract.EntityFactTypeCode, deref(r.Model)), fact("Conversation", contract.EntityFactTypeCode, deref(r.SessionCode)))}
 }
 
-// cardResult: a result (artifact) by its id or its legacy id. Results kept as documents (kind artifact) are no longer
+// cardResult: a result (artifact) by its id. Results kept as documents (kind artifact) are no longer
 // written by any path; the artifact table holds every result.
 func cardResult(q *Request, id string) (*contract.EntityCardReply, error) {
-	r, err := cardRow(q.db().EntCardResult(q.ctx(), id))
-	if r == nil || err != nil {
-		return nil, err
+	cards, err := resultCards(q, []string{id})
+	return cards[id], err
+}
+
+func resultCards(q *Request, ids []string) (map[string]*contract.EntityCardReply, error) {
+	rows, err := q.db().EntCardResult(q.ctx(), ids)
+	out := map[string]*contract.EntityCardReply{}
+	for _, r := range rows {
+		out[r.ID] = &contract.EntityCardReply{Id: r.ID, Uuid: ptr(r.ID), Code: optStr(deref(r.Code)), Hash: optStr(r.ContentHash), Title: firstString(resultLabel(r.Name), "Result"), State: optStr(r.State),
+			MediaType: optStr(r.MediaType), Preview: cardPreview(r.ID, r.MediaType, r.Size, r.PreviewID),
+			ProjectId: optStr(deref(r.ProjectID)), At: optStr(cardTime(&r.CreatedAt)), AtLabel: ptr("stored"), Path: itemPath("results", firstString(deref(r.Code), r.ID)),
+			Facts: facts(fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)), fact("Type", contract.EntityFactTypeCode, r.MediaType),
+				fact("Size", contract.EntityFactTypeBytes, count(r.Size)))}
 	}
-	return &contract.EntityCardReply{Id: r.ID, Uuid: ptr(r.ID), Code: optStr(deref(r.Code)), Hash: optStr(r.ContentHash), Title: firstString(resultLabel(r.Name), "Result"), State: optStr(r.State),
-		MediaType: optStr(r.MediaType), Preview: cardPreview(r.ID, r.MediaType, r.Size, r.PreviewID),
-		ProjectId: optStr(deref(r.ProjectID)), At: optStr(cardTime(&r.CreatedAt)), AtLabel: ptr("stored"), Path: itemPath("results", firstString(deref(r.Code), r.ID)),
-		Facts: facts(fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)), fact("Type", contract.EntityFactTypeCode, r.MediaType),
-			fact("Size", contract.EntityFactTypeBytes, count(r.Size)))}, nil
+	return out, err
 }
 
 // previewMaxBytes: the largest image a card shows itself when it has no thumbnail.

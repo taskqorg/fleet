@@ -136,7 +136,7 @@ func browserRuntime() bool {
 	return isFile(os.Getenv("FLEET_PLAYWRIGHT_MODULE")) && isFile(os.Getenv("FLEET_BROWSER_EXECUTABLE"))
 }
 
-func browserConfig(payload any, origin, targetID string) (M, error) {
+func browserConfig(payload any, origin string) (M, error) {
 	projectID := browserProject(payload)
 	if projectID == "" || (origin == contract.ProductionBrowserOrigin && projectID != contract.ProductionBrowserProject) {
 		return nil, errors.New(contract.BrowserNotGranted)
@@ -171,12 +171,7 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 		}
 	}
 	if origin != "" {
-		production := M{"origin": origin}
-		// Fleet production additionally needs the coordinator's run-level authorization.
-		if contract.SiteCaptureMode(projectID, targetID, origin) == "legacy" {
-			production["capture"] = true
-		}
-		config["production"] = production
+		config["production"] = M{"origin": origin} // a capture needs the coordinator's run-level authorization
 		if projectID == "dam" && origin == "https://revilio.com" {
 			config["damVerification"] = true
 		}
@@ -482,7 +477,7 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	if err != nil {
 		return nil, err
 	}
-	config, err := browserConfig(payload, origin, deref(access.TargetId))
+	config, err := browserConfig(payload, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -566,7 +561,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 			return authority.Config, authority, nil
 		}
 	}
-	config, err := browserConfig(payload, "", "")
+	config, err := browserConfig(payload, "")
 	if err != nil {
 		if productionErr != nil {
 			return nil, nil, productionErr
@@ -866,13 +861,13 @@ func browserCallProbe(ctx context.Context, cmd *exec.Cmd, receipts string) error
 		select {
 		case <-process.Done():
 		case <-ctx.Done():
-			process.Kill()
+			process.End(ctx.Err())
 		}
 		_ = process.Wait()
 	}()
 	in.Close()
 	out.Close()
-	stop := context.AfterFunc(ctx, process.Kill)
+	stop := context.AfterFunc(ctx, func() { process.End(ctx.Err()) })
 	defer stop()
 	interrupted := func(step string) error {
 		input.Close()

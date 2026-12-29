@@ -195,7 +195,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		return jsonBytes([]any{p.Config.Screenshots, p.target(p.Config.Screenshots.TargetId)})
 	}
 	if !sameJSON(screenshotSetting(previousSite), screenshotSetting(bundle["settings"])) &&
-		(!fullAccess(q.person) || byAgent(q)) {
+		(!fullAccess(q.person) || !answersInPerson(q)) {
 		return nil, fail(403, "Changing screenshot policy requires a Fleet administrator acting in person")
 	}
 	site := agentView[siteAccessProject](bundle["settings"])

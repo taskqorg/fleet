@@ -34,6 +34,18 @@ func (q *Queries) PeopleConnectionHolder(ctx context.Context, id string) (string
 	return holder, err
 }
 
+const personByGithubLogin = `-- name: PersonByGithubLogin :one
+SELECT min(email)::text AS email FROM person_setting WHERE lower(payload->>'githubLogin')=lower($1::text) HAVING count(*)=1
+`
+
+// The one person who has this GitHub login in their settings, for display only.
+func (q *Queries) PersonByGithubLogin(ctx context.Context, login string) (string, error) {
+	row := q.db.QueryRow(ctx, personByGithubLogin, login)
+	var email string
+	err := row.Scan(&email)
+	return email, err
+}
+
 const personSettingPayload = `-- name: PersonSettingPayload :one
 SELECT payload FROM person_setting WHERE id=$1
 `

@@ -5,6 +5,7 @@ package supervise
 import (
 	"cmp"
 	"context"
+	"errors"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -40,6 +41,8 @@ type Proc struct {
 	mu                       sync.Mutex
 	exited, reaped, timedOut bool
 	leaderOnly               bool
+	ended                    bool // the caller ended the child; ending is what its span says then
+	ending                   error
 	err                      error
 	done                     chan struct{}
 }
@@ -88,7 +91,7 @@ func Spawn(s Spec) (*Proc, error) {
 		}
 		p.mu.Unlock()
 		err := c.Wait()
-		ran(err)
+		ran(p.outcome(err))
 		if timer != nil {
 			timer.Stop()
 		}
@@ -118,8 +121,42 @@ func (p *Proc) Signal(sig syscall.Signal) {
 	}
 }
 
-// Kill: Signal(SIGKILL).
-func (p *Proc) Kill() { p.Signal(syscall.SIGKILL) }
+// Kill ends the child when nobody needs its answer any more: its span is cancelled.
+func (p *Proc) Kill() { p.End(context.Canceled) }
+
+// End kills the child; Ending says what err means.
+func (p *Proc) End(err error) {
+	p.Ending(err)
+	p.Signal(syscall.SIGKILL)
+}
+
+// Ending says why the caller is about to end the child; the first reason counts. Its span then has err in place of the
+// signal: nil when the child's answer was complete and used, the reason why there is no usable answer, a deadline
+// (timeout) or context.Canceled.
+func (p *Proc) Ending(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.ended && !p.reaped {
+		p.ended, p.ending = true, err
+	}
+}
+
+// outcome is the error of the child's span. Only a death by signal has a reason of ours; an exit status stays the
+// child's own, and a signal that nobody here announced stays an error.
+func (p *Proc) outcome(err error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var exit *exec.ExitError
+	switch {
+	case !errors.As(err, &exit) || exit.ExitCode() >= 0:
+		return err
+	case p.timedOut:
+		return context.DeadlineExceeded
+	case p.ended:
+		return p.ending
+	}
+	return err
+}
 
 // Done closes once the child was reaped.
 func (p *Proc) Done() <-chan struct{} { return p.done }

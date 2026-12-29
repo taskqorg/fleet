@@ -162,6 +162,7 @@ FROM execution e
 WHERE e.host_id IS NOT NULL AND e.state IN ('preparing','running')
   AND (e.kind='agent_run' OR e.kind='host_job'
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='script'))
+ORDER BY e.seq
 `
 
 type DispAssignedMemoryRunsRow struct {
@@ -170,6 +171,7 @@ type DispAssignedMemoryRunsRow struct {
 }
 
 // Of the host jobs only a script takes the memory: the checks and errands Fleet sends (readiness and the like) are short.
+// Read in seq order (walkingIndex), as DispRunningByHost.
 func (q *Queries) DispAssignedMemoryRuns(ctx context.Context) ([]DispAssignedMemoryRunsRow, error) {
 	rows, err := q.db.Query(ctx, dispAssignedMemoryRuns)
 	if err != nil {
@@ -799,7 +801,7 @@ WITH flagged AS (
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
-    AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
+    AND c.status IN ('pending','accepted','started') AND (c.payload->'payload'->>'action'='close_pr' OR c.payload->'payload'->>'requestId' LIKE 'owner-merge:%'))
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - make_interval(secs => $4::float8))) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $5::float8)
@@ -1515,17 +1517,18 @@ func (q *Queries) DispRulePreview(ctx context.Context, arg DispRulePreviewParams
 
 const dispRunningByHost = `-- name: DispRunningByHost :many
 SELECT e.host_id::text AS host_id, count(*)::int AS n, count(*) FILTER (WHERE e.kind = 'agent_run')::int AS agent_runs
-FROM execution e
-WHERE e.host_id IS NOT NULL AND e.kind IN ('agent_run','host_job') AND e.state IN ('preparing','running')
- AND (
-   e.kind <> 'host_job'
-   OR e.state = 'running'
-   OR EXISTS (
-     SELECT 1 FROM command c
-     WHERE c.execution_id = e.id AND c.host_id = e.host_id
-       AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
-   )
- )
+FROM (SELECT r.host_id, r.kind FROM execution r
+ WHERE r.host_id IS NOT NULL AND r.kind IN ('agent_run','host_job') AND r.state IN ('preparing','running')
+  AND (
+    r.kind <> 'host_job'
+    OR r.state = 'running'
+    OR EXISTS (
+      SELECT 1 FROM command c
+      WHERE c.execution_id = r.id AND c.host_id = r.host_id
+        AND c.kind = 'script' AND c.status IN ('pending', 'accepted') AND c.handed_out = true
+    )
+  )
+ ORDER BY r.seq) e
 GROUP BY 1
 `
 
@@ -1536,7 +1539,8 @@ type DispRunningByHostRow struct {
 }
 
 // A host job counts once it runs, or once its script command is handed out to the host (pending/accepted before started);
-// a script step not yet handed out takes no slot (work-allocation B7).
+// a script step not yet handed out takes no slot (work-allocation B7). The open runs are read in seq order (walkingIndex),
+// so execution_active_seq serves them: under row security the planner combined three large indexes instead.
 func (q *Queries) DispRunningByHost(ctx context.Context) ([]DispRunningByHostRow, error) {
 	rows, err := q.db.Query(ctx, dispRunningByHost)
 	if err != nil {
@@ -1876,7 +1880,11 @@ func (q *Queries) DispWaitReason(ctx context.Context, arg DispWaitReasonParams) 
 const dispWorktreeRemoved = `-- name: DispWorktreeRemoved :one
 SELECT EXISTS(SELECT 1 FROM (SELECT ev.execution_id FROM event ev
   WHERE ev.session_id=$1::text
-   AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+   AND NOT ev.delta AND ev.type='teardown' AND (ev.payload->'data'->>'removed'='true'
+    OR ev.payload->'data'->>'reason'='no-worktree' AND EXISTS(SELECT 1 FROM command c WHERE c.execution_id=ev.execution_id
+     AND c.kind='teardown' AND c.payload->'payload'->>'releaseWorkspace'='true'
+     AND ev.id='event:' || c.execution_id || ':' || c.id || '-' || ev.event_seq::text)
+     AND ev.payload->'data'->>'detail' IS DISTINCT FROM 'directory-kept')
    AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
    AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=$2::text)
   OFFSET 0) t JOIN execution e ON e.id=t.execution_id
@@ -1895,6 +1903,8 @@ type DispWorktreeRemovedParams struct {
 // session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
 // binding marker, so it refuses to resume that native session. Both times are taken on the coordinator's side (the
 // event's arrival and the run's start or end receipt), not on the host.
+// A session without a worktree answers "no-worktree"; when that same teardown released the workspace, its directory went
+// too, unless the host says that it kept it.
 // It runs under the global write queue, so it starts from the session's events since that time (event_activity),
 // never from every run of the session: a run's data is read only for a run with such a teardown (OFFSET 0 keeps that
 // order). An event's session_id is its execution's (host_events.go ingestIn writes it from the execution).

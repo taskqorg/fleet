@@ -33,7 +33,8 @@ const (
 	readinessPipelineCausePrefix  = "problem:readiness:forge-pipeline:"
 )
 
-// readinessPipelinePolicies folds the latest eligible full-readiness receipts for the current GitLab targets.
+// readinessPipelinePolicies folds the latest eligible full-readiness receipts for the current GitLab targets; rows hold
+// the checks of the current settings only.
 func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings rawObject, rows []db.ProjectHostPreparationLatestRow) ([]readinessItem, bool) {
 	if cfg.Execution == nil || !cfg.Execution.Forge {
 		return nil, false
@@ -69,8 +70,7 @@ func readinessPipelinePolicies(in *readinessInputs, cfg runSettings, settings ra
 		host := deref(row.HostID)
 		if _, ok := bound[host]; !ok || row.Kind != "readiness" || len(row.ReadinessData) == 0 ||
 			in.now-row.CreatedAtMs >= projectReadinessDailyMs ||
-			!slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host }) ||
-			projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
+			!slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host }) {
 			continue
 		}
 		checks := readinessAnswers(row.ReadinessData).Checks

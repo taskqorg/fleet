@@ -25,12 +25,14 @@ export function Humans(props: { id?: string }) {
   const [, go] = useLocation();
   const search = useSearch();
   const me = useOp('me', {});
-  const groups = () => !props.id && new URLSearchParams(search()).get('tab') === 'groups';
-  const tabs = () => <Show when={me.data?.owner && !props.id}>
+  const manages = () => me.data?.owner === true || me.data?.managesPeople === true;
+  // An architect without full access has no roster to manage: People opens on the groups.
+  const groups = () => !props.id && me.data?.readsGroups === true && (!manages() || new URLSearchParams(search()).get('tab') === 'groups');
+  const tabs = () => <Show when={manages() && me.data?.readsGroups && !props.id}>
     <TabBar cls="detail-tabs" label="People" tabs={[{ id: 'humans', label: 'Humans' }, { id: 'groups', label: 'Groups' }]}
       value={groups() ? 'groups' : 'humans'} onChange={tab => go(tab === 'groups' ? '/humans?tab=groups' : '/humans')} />
   </Show>;
-  return <Show when={me.data?.owner && groups()} fallback={<HumansRoster id={props.id} tabs={tabs} />}>
+  return <Show when={groups()} fallback={<HumansRoster id={props.id} tabs={tabs} />}>
     <article class="detail" data-ui="detail" aria-label="People">
       {tabs()}
       <PersonGroups />

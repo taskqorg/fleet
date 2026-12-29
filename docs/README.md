@@ -6,6 +6,7 @@
 
 | Topic | Target file | Summary | Merges into the target |
 |---|---|---|---|
+| Waves of refactoring | [waves.md](waves.md) | Which decisions are being moved onto one owner, with the number of copies at the start and now. | none |
 | Task lifecycle | [contracts/task-lifecycle.md](contracts/task-lifecycle.md) | Result artifacts, acceptance, recovery, durable wakes, YouTrack handoff and task transitions. | none |
 | Project publishing | [contracts/project-publishing.md](contracts/project-publishing.md) | Managed GitHub and GitLab publishing, exact-head review, diagnostics and CI recovery. | none |
 | Execution and dispatch | [contracts/execution-and-dispatch.md](contracts/execution-and-dispatch.md) | Executor readiness, worker model preference, native turn recovery, and conversation status and reads. | none |

@@ -97,7 +97,7 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 	}
 	// Only an edit that can change a class makes the agent-gaps pass classify again.
 	for edited, again := range map[string]bool{
-		strings.Replace(string(raw), `"noFinding": ["42703", `, `"noFinding": [`, 1):              false,
+		strings.Replace(string(raw), `"noFinding": ["42", `, `"noFinding": [`, 1):                 false,
 		strings.Replace(string(raw), `"class": "sandbox-write"`, `"class": "sandbox-network"`, 1): true,
 	} {
 		rules, err := parseGapRules([]byte(edited))

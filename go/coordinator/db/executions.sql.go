@@ -766,7 +766,7 @@ const executionUpdate = `-- name: ExecutionUpdate :exec
 UPDATE execution SET observation= $1, project_id= $2, task_id=coalesce(task_id, $3), bot_id=coalesce(bot_id, $4), experiment_id= $5,
  variant= $6, parent_execution_id= $7, session_id= $8, account_id= $9,
  host_id= $10, harness= $11, model= $12, config_ref= $13, started_at= $14, ended_at= $15,
- data= jsonb_delete($16::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
+ data= jsonb_delete($16::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','actingSession',data->'actingSession','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
  profile_id=coalesce($17,profile_id), profile_revision=coalesce($18,profile_revision),
  pipeline_id=coalesce($19,pipeline_id), pipeline_revision=coalesce($20,pipeline_revision), step_id=coalesce($21,step_id)
  WHERE id= $22

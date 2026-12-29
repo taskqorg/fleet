@@ -192,10 +192,14 @@ func routeVerdict(data []byte) routeEvent {
 		tree = tree || c.Check == contract.RouteCheckWorktree
 		switch c.Status {
 		case contract.CheckStatusFailed:
+			if strings.HasPrefix(deref(c.Reason), contract.GitReadRefused) {
+				unknown = true // every host gets the same answer: it says nothing about this route
+				continue
+			}
 			lines = appendUnique(lines, routeCheckLine(c))
 			faults = appendUnique(faults, c.Check+" "+c.Target+" "+routeCheckReason(c))
-			if cause == "" {
-				cause = routeCheckCause(c.Check)
+			if cause == "" || cause == "host-forge-login" { // any other fault also stops the runs that need no login
+				cause = routeCheckCause(c)
 			}
 		case contract.CheckStatusUnknown:
 			unknown = true
@@ -221,6 +225,12 @@ func routeCheckReason(c contract.ReadinessCheck) string {
 
 // routeCheckLine: a failed check of a test in plain words; the test's own checks name no host path.
 func routeCheckLine(c contract.ReadinessCheck) string {
+	if strings.HasPrefix(deref(c.Reason), contract.CheckoutLayout) {
+		return contract.CheckoutLayoutStep
+	}
+	if strings.Contains(deref(c.Reason), contract.GitReadBlocked+": ") {
+		return "something before Fleet, such as the sign-in of its public address, answered the Git read in its place"
+	}
 	switch c.Check {
 	case contract.RouteCheckFetch, contract.RouteCheckWorktree:
 		switch routeCheckReason(c) {
@@ -240,8 +250,14 @@ func routeCheckLine(c contract.ReadinessCheck) string {
 	return "the " + c.Check + " check failed: " + safeReason(deref(c.Reason))
 }
 
-func routeCheckCause(check string) string {
-	switch check {
+func routeCheckCause(c contract.ReadinessCheck) string {
+	if strings.HasPrefix(deref(c.Reason), contract.CheckoutLayout) {
+		return "host-setting"
+	}
+	if deref(c.Reason) == "forge-actor-auth-unready" {
+		return "host-forge-login"
+	}
+	switch c.Check {
 	case "checkout":
 		return "host-checkout"
 	case "remote", contract.RouteCheckFetch:
@@ -363,7 +379,7 @@ func routeTestStep(q *Request) error {
 
 // routeProblems opens one Problem for a route that is still down after its repair, or that fell soon after a passing
 // test; routes of one host with one fault share it. It closes only when no route names it, so only on a passing test or
-// a run that started.
+// a run that succeeded.
 func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 	for i := range rows {
 		r := &rows[i]
@@ -425,7 +441,7 @@ func routeProblems(q *Request, sight routeSeen, rows []db.RouteHealth) error {
 			Tested string   `json:"lastTest"`
 		}{first.HostID, routes, first.LastCause, first.Detail, stamp(first.TestedAt)}
 		current = append(current, Problem{Cause: cause, Rule: "route-down", RefreshText: true, RefreshData: true, Data: data,
-			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes or a run starts.",
+			Text: fmt.Sprintf("Fleet cannot work on %s: %s. Routes: %s. %s Fleet tests again about every 10 minutes and closes this when a test passes or a run succeeds.",
 				first.HostID, strings.TrimSuffix(first.Detail, "."), strings.Join(routes, "; "), why)})
 	}
 	open, err := q.db().ProblemsOpenOfSource(q.ctx(), routeProblemSrc)

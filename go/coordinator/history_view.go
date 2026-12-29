@@ -2,17 +2,23 @@ package main
 
 // History (history_view, docs/designs/fleet-history.md): the activity entries fleet_activity() writes, read as one list
 // for every scope. The global feed, a section's history and an object's history differ only in the request's filters.
-// Repeated turns fold across the page. Other repeats fold when consecutive (OR-58).
+// Every stored entry is a row. With fold, repeated turns fold across the page and other repeats when consecutive.
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
@@ -59,8 +65,20 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			out.ScopeTitle = &t
 		}
 	}
-	raw := limit*historyRaw + 1
-	sql, args := sqlHistoryPage(r, before, raw)
+	fold, raw := r.Fold != nil && *r.Fold, limit+1
+	if fold {
+		raw = limit*historyRaw + 1
+	}
+	owner := q.person != nil && q.person.Owner && q.hubReader == nil // an outside session reads the groups that person_groups gives it
+	access := (len(r.Kinds) == 0 || slices.Contains(r.Kinds, contract.HistoryKindAccess)) && !slices.Contains(r.ExcludeKinds, contract.HistoryKindAccess)
+	var groups []string
+	if !owner && access { // group rows are of this kind only
+		var err error
+		if groups, err = groupAuditTargets(q); err != nil {
+			return out, err
+		}
+	}
+	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), groups)
 	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
 	if err != nil {
@@ -97,6 +115,14 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 					s.e.Title += " · " + d
 				}
 			}
+			if reads, known := callReads(tool); known {
+				s.e.Detail["reads"] = jsonBytes(reads)
+			}
+			if fold && valueOr(r.FoldCalls) && s.e.Outcome != "failed" { // equal calls of one session are repeats; each failure stays a row
+				if session, ok := outsideSessionOf(s.e); ok {
+					s.group = session.titleTarget() + " " + s.e.Title
+				}
+			}
 		}
 		s.e.FirstAt, s.e.N = s.e.At, 1
 		all = append(all, s)
@@ -107,6 +133,13 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	donePage(scanErr)
 	if scanErr != nil {
 		return out, scanErr
+	}
+	read := make([]*contract.HistoryEntry, len(all))
+	for i := range all {
+		read[i] = &all[i].e
+	}
+	if err := wordHistory(q, read); err != nil {
+		return out, err
 	}
 	doneFold := phase(q.ctx(), "fold")
 	// Consume a contiguous prefix so the cursor always leaves the next unseen group on the next page.
@@ -121,6 +154,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	consumed, previous := 0, -1
 	for i, s := range all {
 		e := s.e
+		if !fold {
+			out.Entries, consumed = append(out.Entries, e), i+1
+			continue
+		}
 		index := -1
 		if scope, id := historyRunScope(e); scope != "" {
 			key := runGroup{deref(e.ProjectId), scope, id}
@@ -136,10 +173,11 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			group.add(&out.Entries[group.index], e)
 		} else if i > 0 && previous >= 0 && all[i-1].group == s.group &&
 			all[i-1].e.Kind == e.Kind && deref(all[i-1].e.ProjectId) == deref(e.ProjectId) &&
-			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome {
+			all[i-1].e.Verb == e.Verb && all[i-1].e.Outcome == e.Outcome &&
+			string(all[i-1].e.Detail["reason"]) == string(e.Detail["reason"]) {
 			index = previous
 			out.Entries[index].N++
-			out.Entries[index].FirstAt = e.At
+			out.Entries[index].FirstAt, out.Entries[index].FirstSeq = e.At, &e.Seq
 		} else {
 			if len(out.Entries) == limit {
 				break
@@ -157,13 +195,37 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		out.NextCursor = &cursor
 	}
 	doneFold()
-	if err := resolveHistoryBotActors(q, out.Entries); err != nil {
+	if err := resolveHistoryActors(q, out.Entries); err != nil {
 		return out, err
 	}
 	if err := resolveHistoryRunTitles(q, out.Entries); err != nil {
 		return out, err
 	}
+	if err := resolveHistoryFailedCalls(q, out.Entries); err != nil {
+		return out, err
+	}
 	return out, nil
+}
+
+// callReads: whether an outside agent's call of tool only read, as the table that declares the tool says: the operations'
+// contract, the hub's own tools or the providers' catalogue. known is false where the record alone cannot say it: a site
+// call reads or writes by the site's own operation, project_readiness by its mode.
+func callReads(tool string) (reads, known bool) {
+	if op, ok := contract.Operations[tool]; ok {
+		return op.Read || slices.Contains(generalBotReads, tool), tool != projectReadinessTool && tool != siteCallTool
+	}
+	if tool == hubConnectionTools || hubToolClass(tool, false) == "read" {
+		return true, true
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(tool, "youtrack_"), "bugsink_")
+	reads = true
+	for id, provider := range gatewayProviders {
+		if t, ok := provider.Tools[name]; ok {
+			known = id != contract.ProjectHTTPProvider
+			reads = reads && (t.Method == http.MethodGet || string(t.Rest["reads"]) == "true")
+		}
+	}
+	return reads, known
 }
 
 // statedNameChar: what a name that a client states keeps in a row, so it cannot pass for a stored actor ("bot:",
@@ -171,19 +233,19 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 var statedNameChar = regexp.MustCompile(`[^\p{L}\p{N} ._/-]`)
 
 func statedName(name string) string {
-	runes := []rune(strings.TrimSpace(statedNameChar.ReplaceAllString(name, "")))
+	runes := []rune(strings.TrimSpace(statedNameChar.ReplaceAllString(oneForm(name), "")))
 	return strings.TrimSpace(string(runes[:min(len(runes), 24)]))
 }
 
-// outsideSession: who acted in an entry of an outside agent. A call states its own program and subagent; any other entry
-// names only the session (hubFleetCall.session).
+// outsideSession: who acted in an entry of an outside agent. A call states its own program; any other entry names only
+// the session (hubFleetCall.session).
 type outsideSession struct {
-	connection, number, claim, subagent, email string
+	connection, number, claim, email string
 }
 
 func outsideSessionOf(e contract.HistoryEntry) (s outsideSession, ok bool) {
 	if jsonGiven(e.Detail["agentConnectionId"]) {
-		for key, into := range map[string]*string{"agentConnectionId": &s.connection, "mcpSessionId": &s.number, "clientClaim": &s.claim, "subagent": &s.subagent} {
+		for key, into := range map[string]*string{"agentConnectionId": &s.connection, "mcpSessionId": &s.number, "clientClaim": &s.claim} {
 			_ = json.Unmarshal(e.Detail[key], into)
 		}
 		s.number, _, _ = strings.Cut(s.number, ".")
@@ -199,27 +261,10 @@ func (s outsideSession) titleTarget() string {
 	return sessionTitleTarget(s.connection + "/" + s.number)
 }
 
-// name: the session as the rows show it: its stated title, else the program it says it is, the start of the number Fleet
-// issued to it, and the person it works for. The person alone would read as that person's own act.
-func (s outsideSession) name(q *Request, title string) string {
-	program, _, _ := strings.Cut(s.claim, " ")
-	name := firstString(title, statedName(program), "outside agent") + " session"
-	if number := strings.TrimPrefix(s.number, "ms_"); number != "" {
-		name += " " + number[:min(len(number), 4)]
-	}
-	if s.subagent != "" {
-		name += " (" + s.subagent + ")"
-	}
-	if p := q.peopleSnapshot().person(s.email); p != nil && p.Name != "" {
-		s.email = p.Name
-	}
-	return name + ", for " + s.email
-}
-
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
 	var seqs []int64
 	for _, e := range entries {
-		if e.Kind == "run" && (e.ExperimentId == nil && e.SessionId != nil ||
+		if e.Kind == "run" && string(e.Detail["executionKind"]) != `"pipeline_step"` && (e.ExperimentId == nil && e.SessionId != nil ||
 			e.ExperimentId != nil && (e.Title == "" || e.Title == "Conversation")) {
 			seqs = append(seqs, e.Seq)
 		}
@@ -245,21 +290,44 @@ func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error 
 	return nil
 }
 
-// resolveHistoryBotActors resolves actor names in the caller's scope. The stored identity remains available as a filter.
-func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error {
-	var botIDs, executionIDs, connections, titleTargets []string
+// resolveHistoryFailedCalls gives a failed call of an outside agent its status and the code it asked for.
+func resolveHistoryFailedCalls(q *Request, entries []contract.HistoryEntry) error {
+	failed := map[string]contract.HistoryEntry{}
 	for _, e := range entries {
-		actor := deref(e.Actor)
+		if e.Outcome == "failed" && jsonGiven(e.Detail["agentConnectionId"]) {
+			failed[strings.TrimPrefix(e.Subject, "execution:")] = e
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	rows, err := q.db().HistoryFailedCalls(q.ctx(), slices.Collect(maps.Keys(failed)))
+	for _, row := range rows {
+		for key, value := range map[string]string{"status": row.Status, "asked": row.Asked} {
+			if value != "" {
+				failed[row.ID].Detail[key] = jsonBytes(value)
+			}
+		}
+	}
+	return err
+}
+
+// resolveHistoryActors gives each entry the signature of who acted, in the caller's scope. The stored identity remains
+// available as a filter.
+func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
+	var botIDs, executionIDs, connections, targets []string
+	for _, e := range entries {
 		if session, ok := outsideSessionOf(e); ok {
 			connections = append(connections, session.connection)
-			titleTargets = append(titleTargets, session.titleTarget())
-		} else if id, ok := strings.CutPrefix(actor, "execution:"); ok {
+			targets = append(targets, session.titleTarget())
+		} else if id := historyExecutionActorID(e); id != "" {
 			executionIDs = append(executionIDs, id)
 		} else if id := historyBotActorID(e); id != "" {
 			botIDs = append(botIDs, id)
 		}
 	}
-	botNames, executionNames := map[string]string{}, map[string]string{}
+	botNames, executions := map[string]string{}, map[string]db.HistoryExecutionActorsRow{}
+	logins := map[string]string{} // a GitHub login to the one person who has it in their settings, else the login
 	if len(botIDs) > 0 {
 		done := historyStage(q, "bot_names")
 		rows, err := q.db().HistoryBotNames(q.ctx(), botIDs)
@@ -279,16 +347,11 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 			return err
 		}
 		for _, row := range rows {
-			name := row.BotName
-			if name == "" {
-				if person := q.peopleSnapshot().person(row.DirectedBy); person != nil {
-					name = person.Name
-				}
-			}
-			executionNames[row.ID] = name
+			executions[row.ID] = row
 		}
 	}
-	outside, titles := map[string]db.HistoryOutsideSessionsRow{}, map[string]string{}
+	outside := map[string]db.HistoryOutsideSessionsRow{}
+	var stated []db.SessionStatedRow
 	if len(connections) > 0 {
 		done := historyStage(q, "outside_sessions")
 		// A project member sees who acted in it, as with the person's name before; the connection row itself is private.
@@ -300,10 +363,7 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 			for _, row := range rows {
 				outside[row.ID] = row
 			}
-			stated, err := q.db().HistorySessionStated(q.ctx(), db.HistorySessionStatedParams{Targets: titleTargets, Field: "title"})
-			for _, row := range stated {
-				titles[row.Target] = row.Stated
-			}
+			stated, err = q.db().SessionStated(q.ctx(), targets)
 			return err
 		})
 		done(err)
@@ -313,59 +373,91 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 	}
 	for i := range entries {
 		e := &entries[i]
+		actor := deref(e.Actor)
+		var s contract.Signature
 		if session, ok := outsideSessionOf(*e); ok {
 			if known := outside[session.connection]; session.email == "" { // a call states its own
 				session.claim, session.email = known.ClientClaim, known.PersonEmail
 			}
-			e.Actor = ptr(session.name(q, titles[session.titleTarget()]))
-		} else if id, ok := strings.CutPrefix(deref(e.Actor), "execution:"); ok {
-			name := executionNames[id]
-			if name == "" {
-				name = "Agent"
-			}
-			e.Actor = &name
+			s = session.signature(q, stated, e.At)
+		} else if id := historyExecutionActorID(*e); id != "" {
+			s = executionSignature(q, executions[id])
 		} else if id := historyBotActorID(*e); id != "" {
-			name := botNames[id]
-			if name == "" {
-				name = "Bot"
+			s = signatureOf("", firstString(signatureWord(botNames[id], 0), "Bot"), "")
+		} else if p := q.peopleSnapshot().person(actor); p != nil && p.machine() {
+			s = signatureOf("", "unnamed", "") // the act keeps no host
+		} else if actor == "lab:gate" || actor == "youtrack" || actor != "" && actor != "operator" && fleetActor(actor) {
+			s = signatureOf("", "Fleet", "")
+		} else if login, ok := strings.CutPrefix(actor, "github:"); ok { // the author of a merge outside Fleet: no session is known
+			if logins[login] == "" {
+				who, err := unscoped(q, func() (string, error) { return q.db().PersonByGithubLogin(q.ctx(), login) })
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				logins[login] = firstString(who, login)
 			}
-			e.Actor = &name
+			var agent string
+			_ = json.Unmarshal(e.Detail["harness"], &agent)
+			if s = signatureOf("", "", whomOf(q, logins[login], "unnamed")); agent != "" {
+				s = signatureOf(agent, "Session", s.Whom)
+			}
+		} else if strings.Contains(actor, "@") {
+			s = signatureOf("", "", whomOf(q, actor, ""))
+		} else if actor != "" {
+			s = signatureOf("", "unnamed", "")
+		} else {
+			continue
 		}
+		e.Actor, e.Signature = &s.Text, &s
 	}
 	return nil
 }
 
-// outsideActs: who acted in the given tasks and their questions, where an outside session did, by "<subject> <verb>" as
-// History shows it. The rows themselves keep the person, whom authority checks compare. An approval card stores the
-// asking connection itself: such stored values are named too, by the value.
-func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (map[string]string, error) {
+// executionSignature: a run is named by its task and its number there, one without a task by its bot, else as a session.
+func executionSignature(q *Request, x db.HistoryExecutionActorsRow) contract.Signature {
+	bot := signatureWord(x.BotName, 0)
+	switch {
+	case x.ID == "":
+		return signatureOf("", "Agent", "")
+	case x.TaskCode == "" && x.BotTalk && bot != "":
+		return signatureOf(x.Harness, bot, "")
+	case x.TaskCode == "":
+		return signatureOf(x.Harness, "Session", firstString(bot, whomOf(q, x.DirectedBy, "Fleet")))
+	}
+	work := x.TaskCode
+	if x.Number > 1 {
+		work += "/" + strconv.FormatInt(x.Number, 10)
+	}
+	return signatureOf(x.Harness, work, firstString(bot, whomOf(q, x.DirectedBy, "Fleet")))
+}
+
+// outsideActs: who acted in the given tasks and their questions, and in the given subjects (questions and access grants),
+// where an outside session or a run did, by "<subject> <verb>" as History shows it. The rows themselves keep the person, whom authority checks compare. The stored values are named too,
+// each by itself.
+func outsideActs(q *Request, taskIDs, subjects []string, stored ...*string) (map[string]string, error) {
 	var keys []string
 	var entries []contract.HistoryEntry
-	add := func(key, actor string) {
-		keys, entries = append(keys, key), append(entries, contract.HistoryEntry{Actor: &actor})
+	add := func(key, actor string, at float64) {
+		keys, entries = append(keys, key), append(entries, contract.HistoryEntry{Actor: &actor, At: at})
 	}
 	for _, s := range stored {
-		if strings.HasPrefix(deref(s), outsideSessionPrefix) {
-			add(*s, *s)
+		if deref(s) != "" {
+			add(*s, *s, 0)
 		}
 	}
-	if len(taskIDs)+len(questionIDs) > 0 {
-		questions := make([]string, len(questionIDs))
-		for i, id := range questionIDs {
-			questions[i] = "question:" + id
-		}
-		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Questions: questions})
+	if len(taskIDs)+len(subjects) > 0 {
+		rows, err := q.db().HistoryOutsideActs(q.ctx(), db.HistoryOutsideActsParams{TaskIds: taskIDs, Subjects: subjects})
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			add(row.Subject+" "+row.Verb, row.Actor)
+			add(row.Subject+" "+row.Verb, row.Actor, float64(row.At.Time.UnixMilli()))
 		}
 	}
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	if err := resolveHistoryBotActors(q, entries); err != nil {
+	if err := resolveHistoryActors(q, entries); err != nil {
 		return nil, err
 	}
 	names := map[string]string{}
@@ -375,16 +467,27 @@ func outsideActs(q *Request, taskIDs, questionIDs []string, stored ...*string) (
 	return names, nil
 }
 
-// personOr: the outside session that did act for the person whom a row names, else the row's own value.
+// personOr: the outside session or the run that did act for the person whom a row names, else the name of the row's own value.
 func personOr(stored *string, names map[string]string, act string) *string {
 	name := names[deref(stored)]
-	if strings.Contains(deref(stored), "@") {
-		name = names[act]
+	if session := names[act]; session != "" && strings.Contains(deref(stored), "@") {
+		name = session
 	}
 	if name == "" {
 		return stored
 	}
 	return &name
+}
+
+// historyExecutionActorID: the execution that acted: an agent run in its own entry, else the entry's stored actor.
+func historyExecutionActorID(e contract.HistoryEntry) string {
+	if id, ok := strings.CutPrefix(deref(e.Actor), "execution:"); ok {
+		return id
+	}
+	if e.Kind == "run" && string(e.Detail["executionKind"]) == `"agent_run"` {
+		return strings.TrimPrefix(e.Subject, "execution:")
+	}
+	return ""
 }
 
 func historyBotActorID(e contract.HistoryEntry) string {
@@ -400,13 +503,16 @@ func historyBotActorID(e contract.HistoryEntry) string {
 }
 
 func historyRunScope(e contract.HistoryEntry) (scope, id string) {
-	if e.Kind != "run" || jsonGiven(e.Detail["agentConnectionId"]) {
+	if e.Kind != "run" {
 		return "", ""
 	}
 	if e.ExperimentId != nil {
 		return "experiment", *e.ExperimentId
 	}
-	if string(e.Detail["executionKind"]) == `"host_job"` {
+	if e.Verb == "started" { // a turn under way is no completed turn
+		return "", ""
+	}
+	if kind := string(e.Detail["executionKind"]); kind == `"host_job"` || kind == `"pipeline_step"` {
 		return "", ""
 	}
 	if e.TaskId != nil {
@@ -423,6 +529,7 @@ type historyRuns struct {
 	trials                    bool
 	seen                      map[string]bool
 	finished, failed, stopped int64
+	running                   int64 // started, and no end seen after it
 }
 
 func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry) {
@@ -430,14 +537,24 @@ func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry)
 		return
 	}
 	g.seen[e.Subject] = true
-	entry.FirstAt = e.At
+	if entry.FirstAt = e.At; e.Seq != entry.Seq {
+		entry.FirstSeq = &e.Seq
+	}
 	switch e.Outcome {
 	case "failed":
+		if g.failed == 0 { // the row says how the worst run ended: the newest such run signs it
+			entry.Subject, entry.Actor = e.Subject, e.Actor
+		}
 		g.failed++
 	case "stopped":
+		if g.failed+g.stopped == 0 {
+			entry.Subject, entry.Actor = e.Subject, e.Actor
+		}
 		g.stopped++
 	case "ok":
 		g.finished++
+	case "running":
+		g.running++
 	}
 }
 
@@ -452,6 +569,6 @@ func (g *historyRuns) finish(e *contract.HistoryEntry) {
 	if g.trials {
 		e.Verb = "trials"
 		e.Detail = map[string]json.RawMessage{"trials": jsonBytes(e.N), "finished": jsonBytes(g.finished),
-			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped), "running": jsonBytes(0)}
+			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped), "running": jsonBytes(g.running)}
 	}
 }

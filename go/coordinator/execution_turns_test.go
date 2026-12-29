@@ -23,6 +23,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -198,24 +199,23 @@ func TestSQLRules(t *testing.T) {
 		var done struct{}
 		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}},
 			"settings": doc{"id": project, "name": "Invented Git read", "contextFiles": []string{"rules.md"}, "repos": []doc{
-				{"id": "main", "remote": "git@github.com:invented/read.git", "connection": fleetGitConnection},
+				{"id": "main", "remote": "git@github.com:invented/read.git", "connection": contract.FleetGitConnection},
 				{"id": "own", "remote": "git@github.com:invented/own-login.git"}}}}}, e.ownerHeaders(), &done)
 		if code, reply := e.callJSON(t, "POST", "/api/ops/connections_create", doc{"name": "github", "provider": "github"}, e.ownerHeaders()); code != 200 {
 			t.Fatalf("connection: %d %v", code, reply)
 		}
-		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
 		for id, run := range map[string][2]string{"git-live": {"running", host}, "git-ended": {"succeeded", host}, "git-elsewhere": {"running", "other-host"}} {
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,host_id,data) VALUES ($1,'agent_run',$2::execution_state,$3,$4,'{}')", id, run[0], project, run[1])
 		}
-		var refuse atomic.Bool
+		var refuse atomic.Pointer[string]
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			if r.URL.Path != "/v1/call/github/"+repoReadTokenTool || string(body) != `{"owner":"invented","repo":"read"}` {
 				t.Errorf("gateway call %s %s", r.URL.Path, body)
 			}
-			if refuse.Load() {
+			if code := refuse.Load(); code != nil {
 				w.Header().Set("X-Fleet-Outcome", "error")
-				w.Header().Set("X-Fleet-Error", "not-granted")
+				w.Header().Set("X-Fleet-Error", *code)
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -231,14 +231,23 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s asks for %s: HTTP %d, want %d: %v", run, remote, code, want, reply["message"])
 			}
 		}
+		ask("git-live", "git@github.com:invented/read.git", 403) // the project has no access to the connection yet
+		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
+		e.opInto(t, "connections_set_intake", doc{"connection": "github", "intake": "paused"}, e.ownerHeaders(), &done)
+		ask("git-live", "git@github.com:invented/read.git", 503) // a pause ends: the run waits
+		e.opInto(t, "connections_set_intake", doc{"connection": "github", "intake": "all"}, e.ownerHeaders(), &done)
 		ask("git-live", "https://github.com/invented/read.git", 200)
 		ask("git-live", "git@github.com:invented/own-login.git", 403)
 		ask("git-live", "git@github.com:invented/foreign.git", 403)
 		ask("git-live", "git@gitlab.com:invented/read.git", 400)
 		ask("git-ended", "git@github.com:invented/read.git", 403)
 		ask("git-elsewhere", "git@github.com:invented/read.git", 403)
-		refuse.Store(true)
-		ask("git-live", "git@github.com:invented/read.git", 502)
+		refuse.Store(ptr("not-granted"))
+		ask("git-live", "git@github.com:invented/read.git", 403)
+		for _, passing := range []string{"intake-paused", "provider-unreachable"} {
+			refuse.Store(&passing)
+			ask("git-live", "git@github.com:invented/read.git", 503)
+		}
 		var issued, leaked int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='gitRead' AND value @> '{"executionId":"git-live","repository":"invented/read"}'),
 			count(*) FILTER (WHERE a::text LIKE '%'||$2||'%') FROM audit_log a WHERE project_id=$1`, project, token).Scan(&issued, &leaked); err != nil || issued != 1 || leaked != 0 {
@@ -659,6 +668,17 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		// A run id in place of a conversation id: the answer names the conversation, to a caller who may see the run.
+		write(func(q *Request) error {
+			for person, want := range map[*Person]bool{e.app.peopleSnapshot().person(testOwnerEmail): true, {Email: "stranger@trial.test", Roles: []string{"operator"}}: false} {
+				q.person = person
+				_, err := agentBoundArguments(q, "execution_status", map[string]json.RawMessage{"sessionId": jsonBytes(run)}, run)
+				if err == nil || strings.Contains(err.Error(), "belongs to conversation "+session) != want {
+					t.Errorf("a run id as sessionId by %s: %v", person.Email, err)
+				}
+			}
+			return nil
+		})
 		forked := newID()
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,$3,'{"forkOf":{"executionId":"invented"}}')`, forked, testOwnerEmail, project)
 		piped := newID()
@@ -669,6 +689,8 @@ func TestSQLRules(t *testing.T) {
 			('step-agent','agent_run','succeeded','confirmed','specq',$2,NULL,'step-step',now(),'{"pipelineRunId":"step-run"}')`, piped, testOwnerEmail)
 		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
 		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
+		// The migrations analyzed execution while it was empty; autovacuum would have counted these rows by now.
+		lifecycleSQL(t, e, "ANALYZE execution")
 		write(func(q *Request) error {
 			const scans = "SELECT sum(seq_scan) FROM pg_stat_xact_user_tables WHERE relname IN ('task','execution')"
 			var before, after int
@@ -1054,8 +1076,12 @@ func TestSQLRules(t *testing.T) {
 					first = cs
 				}
 			}
+			// A host that the project's placement excludes comes first, and the refusal names the reason of the other host.
+			excluded := &candidate{Host: "invented-excluded"}
+			skipCandidate(excluded, RefusalPlacementOnlyHost, "placement:only:host", "Project placement excludes invented-excluded")
+			first = append([]*candidate{excluded}, first...)
 			reason, err := reviewSessionRefusal(q, &dispatchExecution{Dispatch: &dispatchSpec{Reviewer: reviewCodex}}, "", k, first)
-			if err != nil || !strings.Contains(reason, "First ruled out") || !strings.Contains(reason, "/Users/invented/instruction.md") {
+			if err != nil || !strings.Contains(reason, "First ruled out, "+home+": ") || !strings.Contains(reason, "/Users/invented/instruction.md") {
 				t.Errorf("the refusal of a review: %q, %v", reason, err)
 			}
 			return undo
@@ -1087,6 +1113,19 @@ func TestSQLRules(t *testing.T) {
 		for _, w := range []string{with, investigation, first} {
 			update("a run that brings nothing", 400, contract.ProblemUpdateRequest{Work: ptr("run " + w)})
 		}
+		// The run of the task that the Problem recovers is its wait whoever opened the conversation; a finished one, and a run of another task, is not.
+		recovered, live, unrelated, foreign := newID(), newID(), newID(), newID()
+		for task, run := range map[string]string{recovered: live, unrelated: foreign} {
+			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES ($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,task_id,directed_by,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,now(),'{}')", run, project, task, testOwnerEmail)
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET source='task-recovery',data=jsonb_build_object('taskId',$2::text) WHERE id=$1", item, recovered)
+		update("the live run of its own task", 200, contract.ProblemUpdateRequest{Work: ptr("run " + live)})
+		update("the live run of another task", 400, contract.ProblemUpdateRequest{Work: ptr("run " + foreign)})
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=ANY($1)", []string{live, foreign})
+		update("the finished run of its own task", 400, contract.ProblemUpdateRequest{Work: ptr("run " + live)})
+		lifecycleSQL(t, e, "UPDATE task SET state='cancelled',state_at=now() WHERE id=ANY($1)", []string{recovered, unrelated})
+		lifecycleSQL(t, e, "UPDATE problem SET source='direct',data='{}' WHERE id=$1", item)
 		update("a run of its own", 200, contract.ProblemUpdateRequest{Work: ptr("run " + child)})
 		finish(with, "succeeded", "")
 		listed("Which way?", true) // two runs left it unanswered
@@ -1228,13 +1267,14 @@ func TestSQLRules(t *testing.T) {
 				var p contract.StartPayload
 				must(errors.Join(err, lenientDecode(start.Payload, &p)))
 				packet, _, _ := strings.Cut(deref(p.Text), "\n\nCurrent request:\n")
-				for _, w := range append(want, "end of "+with, `key {"session": "`+sid+`"}`) {
+				for _, w := range append(want, "end of "+with) {
 					if p.NativeSessionId != nil || len([]rune(packet)) > hostMoveRunes || !strings.Contains(packet, w) {
 						t.Errorf("%s: no %q, native session %q, packet of %d characters: %.60q", name, w, deref(p.NativeSessionId), len([]rune(packet)), packet)
 					}
 				}
 			}
-			startNext("start on another harness", "Fleet context handoff (full_thread_summary)")
+			older := `key {"session": "` + sid + `"}`
+			startNext("start on another harness", "Fleet context handoff (full_thread_summary)", older)
 			// That handoff went out with the failed run, which reported the native session.
 			must(exec(q, "UPDATE execution SET data=data - 'freshReviewContext' || jsonb_build_object('handoffId',$2::text) WHERE id=$1", with, h.ID))
 			s, err = sessionByID(q, sid)
@@ -1242,7 +1282,25 @@ func TestSQLRules(t *testing.T) {
 			s.PendingHandoffID, s.NativeSessionID = "", "overfull"
 			s.NativeSessions = map[string]agentNative{s.continuationKey(): {NativeSessionID: "overfull", ExecutionID: with}}
 			must(sessionPut(q, &s))
-			startNext("start after a refused first turn", "Fleet context handoff (native_reset)")
+			startNext("start after a refused first turn", "Fleet context handoff (native_reset)", older)
+			// The host released the directory of a session without a worktree, and with it the native session's account marker.
+			must(exec(q, "UPDATE execution SET state='succeeded',problem=NULL,host_id='outcome-host',started_at=now()-interval '1 hour' WHERE id=$1", with))
+			must(exec(q, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
+				VALUES ('release-teardown',$1,$2,'outcome-host','teardown','completed','{"payload":{"releaseWorkspace":true}}')`, with, sid))
+			for n, c := range []struct {
+				command, detail string
+				gone            bool
+			}{{"other-teardown", "", false}, {"release-teardown", "directory-kept", false}, {"release-teardown", "", true}} {
+				seq := 1000000 + n
+				must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
+					VALUES ($1,false,$2,$3,$4,'teardown',now(),$5)`, fmt.Sprintf("event:%s:%s-%d", with, c.command, seq), with, sid, seq,
+					string(jsonBytes(doc{"data": doc{"removed": false, "reason": "no-worktree", "detail": c.detail}}))))
+				gone, err := q.db().DispWorktreeRemoved(q.ctx(), db.DispWorktreeRemovedParams{SessionID: sid, ReportedBy: with, HostID: "outcome-host"})
+				if must(err); gone != c.gone {
+					t.Errorf("no worktree at %s, detail %q: directory gone %v", c.command, c.detail, gone)
+				}
+			}
+			startNext("start after the session's directory was released", "Fleet context handoff (native_reset)", "whose worktree was removed")
 			return errors.New("rolled back")
 		})
 		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
@@ -1727,7 +1785,11 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a steer to %s: %d commands, %+v, %v", harness, count, reply.queued, err)
 			}
 		}
-		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
+		// The person's conversation ran a web search itself: that pipeline has ended, the conversation has not.
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,session_id,parent_execution_id,started_at,ended_at,data) VALUES
+			('own-search','pipeline_run','succeeded','confirmed','desiign',$1,$2,NULL,now(),now(),'{}'),
+			('own-search:step:0','pipeline_step','succeeded','confirmed','desiign',$1,$2,'own-search',now(),now(),'{}')`, testOwnerEmail, there)
+		ended := func(child, queued string, lostReport ...string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
 			return turn(there, queued, as(""), in(there, func(q *Request) error {
 				s, err := sessionByID(q, sessionOf(child))
@@ -1735,6 +1797,9 @@ func TestSQLRules(t *testing.T) {
 					return err
 				}
 				run, err := getExecution(q, child)
+				if err == nil && len(lostReport) > 0 {
+					return finishMissingReviewReport(q, &run, &s, lostReport[0], "completed")
+				}
 				if err == nil {
 					err = wakeRequester(q, &s, &run, "succeeded", "Invented", true)
 				}
@@ -1854,7 +1919,7 @@ func TestSQLRules(t *testing.T) {
 			got := call("", "bot_get", contract.BotGetRequest{BotId: own, SettingsRevision: ptr(int64(2)), MemoryRevision: ptr(int64(1))}, 200).(contract.BotGetReply)
 			if got.Bot.Settings.Instructions != "Updated guidance" || got.Bot.Memory != "Working notes" ||
 				got.SettingsRevision == nil || got.SettingsRevision.Settings.Instructions != "Operator guidance" ||
-				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" ||
+				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" || strings.Contains(deref(got.SettingsRevision.Provenance.AuthorName), "@") ||
 				got.MemoryRevision == nil || got.MemoryRevision.Provenance == nil ||
 				got.MemoryRevision.Provenance.Actor != "bot:"+own || deref(got.MemoryRevision.Provenance.ExecutionId) != botRun {
 				t.Fatalf("directives, memory or provenance changed unexpectedly: %+v", got)
@@ -1867,7 +1932,7 @@ func TestSQLRules(t *testing.T) {
 			call(otherRun, "trigger_save", update, 403)
 			call(botRun, "trigger_save", update, 200)
 			snapshot := call("", "trigger_revision_get", contract.TriggerRevisionGetRequest{Id: trigger, Revision: 2}, 200).(contract.TriggerRevisionGetReply)
-			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun {
+			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun || deref(p.AuthorName) != "Invented" {
 				t.Fatalf("trigger history lost the revision: %+v", snapshot)
 			}
 			restored := call("", "trigger_save", contract.TriggerSaveRequest{Id: trigger, BaseRevision: 2, RestoreRevision: ptr(int64(1))}, 200).(contract.TriggerSaveReply)
@@ -2015,7 +2080,8 @@ func TestSQLRules(t *testing.T) {
 			{"woken by its board post out of the queue", posted(kept, botRun), true}, {"a person's post out of the queue", posted(kept, testOwnerEmail), false}, {"its post queued by an older release", posted(older, botRun), true},
 			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), true}, {"a recovery by Fleet", recovered("", "", ""), false},
 			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), true}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), false},
-			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"the end of a review it opened, whose report was never stored", ended(started(doc{}, lastly, bot(lastly)), "", "invented"), true},
+			{"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
 			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), true}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), false},
 			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), true}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), false},
 			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), true},
@@ -2066,8 +2132,8 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
-	// The Fleet duty bot reads a project that its director may reach, whatever the session focus holds. Its writes, a
-	// project outside the director's grants and every other profile stay refused.
+	// The Fleet duty bot and a PM read a project that their director may reach, whatever the session focus holds: focus_set gives
+	// the same run the same projects. Writes, a project outside the director's grants and every other profile stay refused.
 	t.Run("reads past the focus", func(t *testing.T) {
 		reads := resourceReadsEnabled
 		resourceReadsEnabled = true
@@ -2079,13 +2145,19 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"fleet-ops", "project_detail", "desiign", 200}, {"fleet-ops", "project_detail", "cs", 404},
 			{"fleet-ops", "project_update", "desiign", 403}, {"codex-researcher", "project_detail", "desiign", 403},
+			{"pm", "project_detail", "desiign", 200}, {"pm", "project_detail", "cs", 404}, {"pm", "project_update", "desiign", 403},
+			{"pm", "focus_set", "desiign", 200}, {"pm", "focus_set", "cs", 404},
 		} {
+			args := doc{"projectId": c.project}
+			if c.tool == "focus_set" {
+				args = doc{"projectIds": []string{c.project}}
+			}
 			session, run, command := newID(), newID(), newID()
 			lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,subject,project_id,payload) VALUES ($1,'member@trial.test',$1,'desiign','{"focus":{"projectIds":["specq"]}}')`, session)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,host_id,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,'desiign','focus-host',now(),jsonb_build_object('agentConfig',jsonb_build_object('id',$3::text)))`, run, session, c.profile)
 			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES ($1,$2,'focus-host','start','started','{}')`, command, run)
 			code, reply := e.callJSON(t, "POST", contract.RouteAgentTools.Path, doc{"hostId": "focus-host", "commandId": command, "executionId": run,
-				"request": doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": c.tool, "arguments": doc{"projectId": c.project}}}}, bearer)
+				"request": doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": c.tool, "arguments": args}}}, bearer)
 			if text := js(reply); code != c.code || code == 200 && (strings.Contains(text, `"isError":true`) || !strings.Contains(text, "desiign")) {
 				t.Errorf("%s of %s by %s: %d, want %d: %.300s", c.tool, c.project, c.profile, code, c.code, text)
 			}
@@ -2262,6 +2334,9 @@ func TestSQLRules(t *testing.T) {
 		if routine.Run == nil || routine.Run.ExecutionId == nil || routine.SessionId != legacyID {
 			t.Fatalf("expected another run in the bot conversation: %+v", routine)
 		}
+		if by := deref(routine.Run.SentBy); by == "" || strings.Contains(by, "@") {
+			t.Errorf("bot_run names who asked by the login: %q", by)
+		}
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			_, err := executionTransition(q, *routine.Run.ExecutionId, executionEvent{To: "succeeded", Observation: "confirmed"})
 			return err
@@ -2269,8 +2344,10 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var checks contract.BotRunsReply
+		// The run that asked for it is its sender, not the login whose rights it has; this one names no run that is known.
+		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"traceActor":"execution:invented"}' WHERE id=$1`, *routine.Run.ExecutionId)
 		e.opInto(t, "bot_runs", doc{"botId": bot, "quiet": true}, headers, &checks)
-		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id {
+		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id || deref(checks.Runs[0].SentBy) != "Agent" {
 			t.Fatalf("quiet history did not include the completed run: %+v", checks.Runs)
 		}
 		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}, "group": "attention", "limit": 1}, headers, &listed)
@@ -2607,6 +2684,86 @@ func TestSQLRules(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("create pipeline task: %d %v", code, task)
 		}
+		// Why a task stands still: a free text is shown and gates nothing, fplan stays the gate.
+		const why = "Waits for <b>the vendor</b>; ends when the key arrives"
+		for _, c := range []struct {
+			op             string
+			body           doc
+			shown, release string
+			code           int
+		}{
+			{"task_hold", doc{"reason": why}, "Held: " + why, "task_release", 200},
+			{"task_hold", doc{}, "Held: no reason given", "task_release", 200},
+			{"task_update", doc{"action": "pause", "holdReason": why}, "Paused: " + why, "task_update", 200},
+			{"task_hold", doc{"reason": "fplan"}, "Held: waits for the owner's agreement round (fplan)", "task_release", 409},
+		} {
+			_, made := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": project, "title": "Invented paused task"}, e.ownerHeaders())
+			c.body["taskId"] = made["id"]
+			if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "action": "pause", "holdReason": "fplan"}, e.ownerHeaders()); code != 400 {
+				t.Errorf("a pause took the gate: %d %v", code, reply)
+			}
+			_, held := e.callJSON(t, "POST", "/api/ops/"+c.op, c.body, e.ownerHeaders())
+			outcome, _ := held["outcome"].(map[string]any)
+			next, _ := held["nextAction"].(map[string]any)
+			_, text, _ := strings.Cut(c.shown, ": ")
+			if release, _ := next["releaseCondition"].(string); outcome["reason"] != c.shown || !strings.HasSuffix(release, text) {
+				t.Errorf("%s %v shows %v and %v", c.op, c.body, outcome, next)
+			}
+			if code, _ := e.callJSON(t, "POST", "/api/ops/task_hold", doc{"taskId": made["id"], "reason": why}, e.ownerHeaders()); code != 409 {
+				t.Errorf("a second reason replaced the first: %d", code)
+			}
+			// The text of a task that already stands still is corrected without letting it go, but never the gate.
+			const later = "Waits for the owner; ends with his answer"
+			state, _, _ := strings.Cut(c.shown, ": ")
+			var logged int
+			if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": later}, e.ownerHeaders()); code != c.code {
+				t.Errorf("new text after %v: %d %v", c.body, code, reply)
+			} else if shown, _ := reply["outcome"].(map[string]any); code == 200 && (reply["state"] != "paused" || reply["heldBy"] != held["heldBy"] || shown["reason"] != state+": "+later) {
+				t.Errorf("new text after %v shows %v", c.body, reply)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM audit_log WHERE target='task:'||$1::text AND field='holdReason' AND value=to_jsonb($2::text)", made["id"], later).Scan(&logged); err != nil || (logged == 1) != (c.code == 200) {
+				t.Errorf("audit rows of the new text after %v: %d %v", c.body, logged, err)
+			}
+			if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": "fplan"}, e.ownerHeaders()); code != 409 {
+				t.Errorf("a text became the gate: %d", code)
+			}
+			if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": strings.Repeat("x", 501)}, e.ownerHeaders()); code != map[int]int{200: 400, 409: 409}[c.code] {
+				t.Errorf("a text of 501 characters: %d", code)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
+				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
+			}
+			// History keeps who stopped it and why after the task has moved on; the gate is no reason to cancel.
+			end, given := "task_cancel", firstString(jsonPathString(jsonBytes(c.body), "reason"), jsonPathString(jsonBytes(c.body), "holdReason"))
+			if c.op == "task_update" {
+				end = c.op
+			}
+			want := map[string]string{"paused": firstString(given, "no reason given"), "cancelled": firstString(given, "no reason given")}
+			body := doc{"taskId": made["id"], "action": "cancel", "reason": given}
+			if given == "fplan" {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 400 {
+					t.Errorf("a cancel took the gate: %d %v", code, reply)
+				}
+				body["reason"], want["cancelled"] = "", "no reason given"
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/"+end, body, e.ownerHeaders()); code != 200 {
+				t.Errorf("cancel after %v: %d %v", c.body, code, reply)
+			}
+			var history contract.HistoryViewReply
+			_, entries := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": made["id"], "kinds": []string{"task"}}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(entries), &history); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range history.Entries {
+				if reason, ok := want[entry.Verb]; ok && jsonPathString(jsonBytes(entry.Detail), "reason") == reason && entry.Signature != nil && entry.Signature.Whom != "" &&
+					string(entry.Detail["held"]) == strconv.FormatBool(entry.Verb == "paused" && c.op == "task_hold") {
+					delete(want, entry.Verb)
+				}
+			}
+			if len(want) > 0 {
+				t.Errorf("History after %v lacks %v: %s", c.body, want, jsonBytes(entries))
+			}
+		}
 		architect := Person{Email: "architect@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 		withoutGrant := architect
 		withoutGrant.Grants = nil
@@ -2669,18 +2826,19 @@ func TestSQLRules(t *testing.T) {
 			MergedAt: now.Add(-time.Hour).Format(time.RFC3339), DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339),
 			Stage: "installed", Delivered: true,
 		}
-		retain := func(proof deliveryMergedPR) {
+		retainAt := func(proof deliveryMergedPR, at time.Time) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				row, err := taskLoad(q, "dep-a")
 				if err != nil {
 					return err
 				}
-				return retainTaskDelivery(q, row, proof, now)
+				return retainTaskDelivery(q, row, proof, at)
 			}); err != nil {
 				t.Fatal(err)
 			}
 		}
+		retain := func(proof deliveryMergedPR) { t.Helper(); retainAt(proof, now) }
 		lifecycleSQL(t, e, "DELETE FROM task_delivery_result WHERE task_id='dep-a'")
 		lifecycleSQL(t, e, "UPDATE task SET state='waiting',accepted_at=NULL,accepted_by=NULL WHERE id='dep-a'")
 		waive := func(reason string, want int) {
@@ -2699,6 +2857,42 @@ func TestSQLRules(t *testing.T) {
 		rolledBack.RollbackConfirmed = true
 		retain(rolledBack)
 		waive("Invented decision", 409)
+		retain(installed)
+		// Another look at the same installation stores its time and wakes the task once an hour; a changed delivery
+		// wakes it at once. A settled task with its result on offer is not missing a wake.
+		nextRelease := installed
+		nextRelease.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261229.114"}}
+		hour := now.Truncate(time.Hour).Add(2 * time.Hour) // the next full hour can be within the five minutes that skip a look
+		for _, look := range []struct {
+			name string
+			pr   deliveryMergedPR
+			at   time.Time
+			wake bool
+		}{
+			{"first of the hour", installed, hour, true},
+			{"six minutes later", installed, hour.Add(6 * time.Minute), false},
+			{"the hosts run the next release", nextRelease, hour.Add(12 * time.Minute), false},
+			{"rolled back", rolledBack, hour.Add(18 * time.Minute), true},
+			{"installed again", installed, hour.Add(24 * time.Minute), true},
+			{"the next hour", installed, hour.Add(time.Hour), true},
+		} {
+			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:dep-a','task','dep-a','dep-a','desiign','settled')
+				ON CONFLICT (id) DO UPDATE SET disposition='settled'`)
+			retainAt(look.pr, look.at)
+			var woken bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition IS NULL FROM task_wake WHERE id='task:dep-a'`).Scan(&woken); err != nil || woken != look.wake {
+				t.Errorf("delivery look %s: woken %v, %v, want %v", look.name, woken, err, look.wake)
+			}
+		}
+		for reason, missing := range map[string]bool{"delivered": false, "awaiting design": true} {
+			lifecycleSQL(t, e, `UPDATE task_wake SET disposition='settled' WHERE id='task:dep-a'`)
+			lifecycleSQL(t, e, `UPDATE task SET wait_reason=$1,delivered_result='{}' WHERE id='dep-a'`, reason)
+			ids, err := db.New(e.ownerStore.pool).TaskWakeAuditTasks(e.ctx, db.TaskWakeAuditTasksParams{Lim: taskWakeCohort, RecoveryWindowSeconds: 3600})
+			if err != nil || slices.Contains(ids, "dep-a") != missing {
+				t.Errorf("%s: audit restores the wakes of %v, %v, want dep-a %v", reason, ids, err, missing)
+			}
+		}
+		lifecycleSQL(t, e, `UPDATE task SET wait_reason='delivered',delivered_result=NULL WHERE id='dep-a'`)
 		retain(installed)
 		waive("", 400)
 		var waiting bool
@@ -3271,6 +3465,13 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: %v, want %d %q", name, err, code, words)
 			}
 		}
+		// One question that the run may not withdraw keeps none of the others; alone, it is refused by name.
+		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state) VALUES ('ask-mine','operator_decision',$1,'Invented',$2,'open'),('ask-others','operator_decision',$1,'Invented','fleet','open')", project, "execution:"+handed.run)
+		if out, err := e.app.runOp(asBot, "questions_withdraw", jsonBytes(doc{"ids": []string{"ask-others", "ask-mine"}, "reason": "Answered elsewhere"}), nil); err != nil || js(out) != `{"skipped":[{"id":"ask-others","state":"open"}],"withdrawn":["ask-mine"]}` {
+			t.Errorf("withdraw one of two: %s, %v", js(out), err)
+		}
+		refusedBot("the bot withdraws the question of another", "questions_withdraw", doc{"ids": []string{"ask-others"}, "reason": "Invented"}, 403, "ask-others")
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id IN ('ask-mine','ask-others')")
 		refusedBot("the bot closes its hand-up", "problem_update", doc{"id": handed.problem, "close": "fixed", "note": "Invented"}, 409, "handed up")
 		for name, body := range map[string]doc{"watches": {"phase": "watching"}, "snoozes": {"phase": "snoozed", "snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}, "sets a wait for": {"snoozedUntil": now.Add(time.Hour).Format(time.RFC3339)}} {
 			body["id"] = handed.problem
@@ -3323,8 +3524,37 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=CASE WHEN held_at IS NULL THEN NULL ELSE 'changed' END WHERE owner_bot_id='paused-bot'")
 		woken("held", false)
+		// Nobody took the hand-up: its bot is woken once, and a person's hold of the same age wakes nobody.
+		aged := "UPDATE problem SET held_at=now()-interval '31 minutes',wake_reason='changed' WHERE held_at IS NOT NULL AND $1<>''"
+		for _, c := range []struct {
+			name, change string
+			want         bool
+		}{
+			{"a hand-up of this minute", "UPDATE problem SET wake_reason='changed' WHERE id=$1", false},
+			{"untaken, with a question to the owner", "UPDATE question SET data=jsonb_build_object('problemId',$1::text) WHERE id='to-bot'", false},
+			{"untaken", "UPDATE question SET data='{}' WHERE id='to-bot' AND $1<>''", true},
+			{"the pass after its wake", aged, false},
+			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
+				FROM problem,(VALUES ('open','"back"'),('holder','"coordinator"')) x(f,v) WHERE problem.id=$1`, false},
+		} {
+			if strings.HasPrefix(c.name, "untaken,") {
+				lifecycleSQL(t, e, aged, handed.problem)
+				lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
+			}
+			lifecycleSQL(t, e, c.change, handed.problem)
+			if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, func(q *Request) error {
+				n, err := wakeUntakenHandUps(q)
+				if err == nil && (n == 1) != c.want {
+					t.Errorf("%s: %d bots woken, want one: %v", c.name, n, c.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			woken(c.name, c.want)
+		}
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
-		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
+		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
 			t.Errorf("held Problems: %v", list)
 		}
@@ -3358,17 +3588,19 @@ func TestSQLRules(t *testing.T) {
 		// The outside agent of a person with full access takes it through the hub, and reads there that it is the holder.
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('taker-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('taker',$1,'Invented agent','taker-client','fixture','')`, testOwnerEmail)
-		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, started: time.Now()}
-		request, name := httptest.NewRequest("POST", "/mcp", nil), "Invented agent for "+testOwnerEmail
+		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, sessionID: "ms_taker.signature", started: time.Now()}
+		request, name := httptest.NewRequest("POST", "/mcp", nil), "Session for "+signatureWord(taker.auth.person.Name, signatureLetters)
 		if _, err := e.app.dispatchHubFleetOp(e.ctx, request, taker, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it"})); err != nil {
 			t.Errorf("take a hand-up: %v", err)
 		}
-		holder("taken from the bot", handed.problem, name+"/changed") // a recorded wake: a held Problem delivers none
+		holder("taken from the bot", handed.problem, testOwnerEmail+"/changed") // a recorded wake: a held Problem delivers none
 		if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
 			t.Errorf("read the holder through the hub: %v", err)
 		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
 			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
 		}
+		// A title the session states later changes no signature of the act.
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,value) VALUES (gen_random_uuid()::text,'invented','agent-session:taker/ms_taker','title','"Later"')`)
 		// Since: the time of the holder's own act. held_at has the hand-up, and after a reopening the reopening.
 		lifecycleSQL(t, e, "UPDATE problem SET held_at=now()-interval '6 days' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '2 days' WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem)
@@ -3414,9 +3646,9 @@ func TestSQLRules(t *testing.T) {
 			reader             *Person
 			text, holder, want string
 		}{
-			{limitedPerson, "A name in another form", limited, "A name in another form"},
+			{limitedPerson, "A name in another form", limited, name},
 			{limitedPerson, "Their agent for " + limited, other, ""},
-			{taker.auth.person, "Their agent for " + limited, other, "Their agent for " + limited},
+			{taker.auth.person, "Their agent for " + limited, other, name},
 		} {
 			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, c.text)
 			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.holder)
@@ -3428,11 +3660,125 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s reads the holder %q of %s through the hub, want %q: %s", c.reader.Email, c.text, c.holder, c.want, jsonBytes(out.result))
 			}
 		}
+		// The stall of a run that its host did not take quotes the run's wait, which can name an account of others. The
+		// record keeps it; a reader with a project scope gets the short text. The transaction is taken back.
+		takenBack := errors.New("the invented stall is taken back")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, run := newID(), newID()
+			for _, sql := range []string{
+				"INSERT INTO task(id,project_id,title,state) VALUES ($1,'" + project + "','Invented '||$2::text,'in_progress')",
+				"INSERT INTO execution(id,kind,state,observation,task_id,project_id,host_id,data) VALUES ($2,'agent_run','preparing','confirmed',$1,'" + project + "','invented-host',jsonb_build_object('waitDetail','" + (&handoutAccountLock{"invented-account"}).Error() + "'))",
+				"INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload) VALUES ($1,$2,'invented-host','start','pending',false,'{}')",
+			} {
+				if _, err := q.tx.Exec(q.ctx(), sql, task, run); err != nil {
+					return err
+				}
+			}
+			if err := recordTaskStallSignal(q, task, time.Now().Add(2*executionHandoffLimit), false); err != nil {
+				return err
+			}
+			for _, reader := range []*Person{nil, limitedPerson} {
+				q.person = reader
+				got, err := problemGetOp(q, &contract.ProblemGetRequest{Cause: ptr(taskRecoveryCause(task, "stalled"))})
+				if err != nil {
+					return err
+				}
+				if reply := string(jsonBytes(got)); strings.Contains(reply, "invented-account") == (reader != nil) || strings.Contains(reply, "Waiting for the account row lock.") != (reader != nil) {
+					t.Errorf("problem_get of a hand-out stall for a scoped reader (%t): %s", reader != nil, reply)
+				}
+				home, err := homeProblemsList(q, db.HomeProblemsSummaryParams{})
+				if err != nil {
+					return err
+				}
+				if i := slices.IndexFunc(home, func(p db.Problem) bool { return p.ID == got.Problem.Id }); i < 0 || strings.Contains(home[i].Text, "invented-account") == (reader != nil) {
+					t.Errorf("the home view of the stall for a scoped reader (%t): %+v", reader != nil, home)
+				}
+				if status, err := executionStatus(q, &contract.ExecutionStatusRequest{ExecutionId: run}); err != nil || strings.Contains(string(jsonBytes(status)), "invented-account") == (reader != nil) {
+					t.Errorf("execution_status of the same run for a scoped reader (%t): %s, %v", reader != nil, jsonBytes(status), err)
+				}
+				view, err := workStallsView(q, &contract.WorkStallsViewRequest{})
+				if err != nil {
+					return err
+				}
+				detail, err := taskDetail(q, task)
+				if err != nil {
+					return err
+				}
+				listed := slices.IndexFunc(view.Stalls, func(s contract.WorkStallRow) bool { return s.TaskId == task })
+				if listed < 0 || detail.Stall == nil {
+					return fmt.Errorf("the invented stall is not shown: %+v, %+v", view.Stalls, detail.Stall)
+				}
+				for place, reason := range map[string]string{"work_stalls_view": view.Stalls[listed].Reason, "task_get": detail.Stall.Reason} {
+					if strings.Contains(reason, "invented-account") == (reader != nil) || strings.HasSuffix(reason, "Waiting for the account row lock.") != (reader != nil) {
+						t.Errorf("%s of a hand-out stall for a scoped reader (%t): %q", place, reader != nil, reason)
+					}
+				}
+			}
+			return takenBack
+		}); !errors.Is(err, takenBack) {
+			t.Fatal(err)
+		}
+		// Fleet's own Problem has no project. Only a person with full access reads it through the hub, under project fleet.
+		for id, settings := range map[string]string{
+			"fleet":           `"name":"Fleet","repos":[]`,
+			"invented-closed": `"name":"Invented closed","data":"personal","repos":[{"id":"main","remote":"git@git.invented:group/closed-repo.git"}]`,
+		} {
+			lifecycleSQL(t, e, `INSERT INTO definition SELECT (jsonb_populate_record(d, jsonb_build_object('id', $2::text, 'path', 'config/projects/' || $2 || '/project.json'))).* FROM definition d WHERE kind='project' AND id=$1`, project, id)
+			lifecycleSQL(t, e, `INSERT INTO definition_revision SELECT (jsonb_populate_record(r, jsonb_build_object('id', $2::text, 'content', $3::text))).* FROM definition_revision r WHERE kind='project' AND id=$1`,
+				project, id, `{"settings":{"id":"`+id+`",`+settings+`,"contextFiles":[]},"contextFiles":[]}`)
+		}
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project','fleet')`, limited)
+		limitedPerson.Grants = append(limitedPerson.Grants, personGrant{Kind: "project", ID: "fleet"})
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('hub-own','problem:signal:hub-own','direct',NULL,'Harmless','{}'),('hub-fleet','problem:signal:hub-fleet','direct','fleet','Harmless','{}'),
+			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
+		for _, c := range []struct {
+			reader  *Person
+			project string
+			sees    bool
+		}{{taker.auth.person, "fleet", true}, {taker.auth.person, project, false}, {limitedPerson, "fleet", false}} {
+			auth := *taker.auth
+			auth.person = c.reader
+			call := func(op, id string) (string, error) {
+				body, hub := jsonBytes(doc{"projectId": c.project, "id": id}), &hubFleetCall{auth: &auth, started: time.Now()}
+				if op == "problems_list" {
+					body = jsonBytes(doc{"projectId": c.project, "limit": 200})
+				}
+				if slices.Contains(hubFleetOps, op) {
+					out, err := e.app.dispatchHubFleetOp(e.ctx, request, hub, op, body)
+					return string(jsonBytes(out.result)), err
+				}
+				out, err := e.app.dispatchHubTool(e.ctx, request, &auth, op, body)
+				return string(jsonBytes(out.result)), err
+			}
+			for _, op := range []string{"problem_get", "problem_history", "problem_update"} {
+				_, unknown := call(op, "hub-none")
+				got, err := call(op, "hub-own")
+				if sees := c.sees && op != "problem_update"; sees && (err != nil || op == "problem_get" && !strings.Contains(got, `"fleetOwn":true`)) ||
+					!sees && (err == nil || unknown == nil || err.Error() != unknown.Error()) {
+					t.Errorf("%s of Fleet's own Problem by %s under %s: %v (unknown: %v) %s", op, c.reader.Email, c.project, err, unknown, got)
+				}
+			}
+			list, err := call("problems_list", "")
+			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
+				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
+			}
+			// A Problem that names a project closed to outside agents gives its code and state, not its words.
+			if one, err := call("problem_get", "hub-closed"); c.sees {
+				for _, got := range []string{one, list} {
+					if err != nil || !strings.Contains(got, `"id":"hub-closed"`) || !strings.Contains(got, "The details are on the site.") || strings.Contains(got, "closed-repo") || strings.Contains(got, "signal:hub-closed") {
+						t.Errorf("a Problem that names a closed project: %v %s", err, got)
+					}
+				}
+			}
+		}
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed')")
+		lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id IN ('fleet','invented-closed')")
+		lifecycleSQL(t, e, "DELETE FROM definition WHERE kind='project' AND id IN ('fleet','invented-closed')")
 		delete(people, limited) // later cases count the people of the project
 		e.app.publishPeople(people)
 		lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", limited)
 		lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", limited)
-		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, name)
+		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, testOwnerEmail)
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.kind='tool_run' AND e.data->>'tool'='problem_update') SELECT 1") // later cases count the calls
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE kind='tool_run' AND data->>'tool'='problem_update'")
 		if reason := waits("taken", doc{})[handed.problem].Reason; !strings.HasPrefix(reason, "Taken by "+name) || !strings.HasSuffix(reason, ": Restart the invented service") {
@@ -3969,6 +4315,358 @@ func TestSQLRules(t *testing.T) {
 
 	})
 
+	// Without auto-merge a reviewed commit with passed checks is merged by one answer: the owner's, in person, for that commit.
+	t.Run("the owner's merge", func(t *testing.T) {
+		const project, host, repo = "ownermerge", "gitlab.example.test", "invented/ownermerge"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": false, "mergeMethod": "merge"}, "execution": doc{"forge": true},
+			"delivery": doc{"gitlab": doc{"branch": "main", "deployJobs": []string{"deploy"}}}, "branchPrefix": "fleet", "repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		repos, cached := deliveryLast.repos, pubRecords
+		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
+		task, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, task, sid, run, "running")
+		lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload=payload || '{"access":"write","branch":true,"harness":"claude"}' WHERE id=$1`, sid, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,harness='claude',data=data || '{"agentConfig":{"id":"coding-worker","publishing":true},"dispatch":{"projectId":"ownermerge","access":"write"}}' WHERE id=$1`, run, project)
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES('merge-host',now(),jsonb_build_object('capabilities',jsonb_build_array($1::text,$2::text)))`,
+			contract.ForgeCapability(host+"/"+repo), string(contract.CapabilityPublishingMergeAdmissionV1))
+		body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: host, Repo: repo, Kind: "mr", Number: 7, State: "OPEN",
+			Url: "https://" + host + "/" + repo + "/-/merge_requests/7", Branch: "fleet/" + sid, BaseBranch: ptr("main"), SourceExecutionId: &run}
+		observe := func(head string, checks *string, reviewed bool) {
+			body.HeadSha, body.ChecksState = head, checks
+			lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now(),$4::text::jsonb)",
+				newID(), "publishing:"+repo, project, string(jsonBytes(body)))
+			if reviewed {
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'code-review',$3,now(),$4::text::jsonb)", newID(), "forge:"+repo+":"+head, project,
+					string(jsonBytes(doc{"provider": "gitlab", "host": host, "branch": body.Branch, "headSha": head, "independent": true})))
+			}
+			rec := publishingRecordToContract(&body, time.Now().UTC().Format(time.RFC3339))
+			deliveryMu.Lock()
+			deliveryLast.repos = map[string]*deliveryRepo{}
+			deliveryMu.Unlock()
+			pubMu.Lock()
+			pubRecords = map[string]cachedPublishingRecord{publishingRecordKey(project, rec): {PublishingRecord: rec, observedAt: time.Now()}}
+			pubMu.Unlock()
+		}
+		change := forgeChange{project, contract.RepoRef{Provider: "gitlab", Host: host, Slug: repo}, 7}
+		live := forgeChangeRead{err: errors.New("invented")} // what the forge says now
+		stops := []forgeStopEvent{{"1", forgeMergeOff, "anna", time.Now().Add(-time.Hour)}}
+		write := func(who func(*Request), f func(q *Request) error) error {
+			return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				q.forgeReads, q.forgeStops = map[forgeChange]forgeChangeRead{change: live}, map[forgeChange][]forgeStopEvent{change: stops}
+				who(q)
+				return f(q)
+			})
+		}
+		worker := func(q *Request) { q.agent = "execution:" + run }
+		ask := func(head, what string) (reply contract.ApprovalAskReply, err error) {
+			err = write(worker, func(q *Request) error {
+				reply, err = approvalAsk(q, &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: "live-deploy", What: what, Where: "live", Version: &head, Rollback: ptr("Revert it.")})
+				return err
+			})
+			return reply, err
+		}
+		answer := func(who func(*Request), id, text string) error {
+			return write(who, func(q *Request) error { _, err := answerQuestion(q, id, text, "invented", nil); return err })
+		}
+		// The writer gets the tool only here, only for this merge, and only as its own run.
+		for _, c := range []struct {
+			autoMerge, access string
+			want              bool
+		}{{"false", "write", true}, {"true", "write", false}, {"false", "read", false}} {
+			_ = write(func(*Request) {}, func(q *Request) error { // rolled back
+				_, err := q.tx.Exec(q.ctx(), `UPDATE definition_revision SET content=jsonb_set(jsonb_set(content::jsonb,'{settings,integration,autoMerge}',$2::text::jsonb),
+					'{settings,environments}','[{"hostId":"merge-host","checkoutPath":"/invented/ownermerge"}]')::text WHERE kind='project' AND id=$1`, project, c.autoMerge)
+				_, err2 := q.tx.Exec(q.ctx(), "UPDATE session SET payload=jsonb_set(payload,'{access}',to_jsonb($2::text)) WHERE id=$1", sid, c.access)
+				x, err3 := executionGetAs[dispatchExecution](q, run)
+				start, err4 := e.app.startCommand(q, &x, "merge-host", nil)
+				var p contract.StartPayload
+				if err := errors.Join(err, err2, err3, err4, lenientDecode(start.Payload, &p)); err != nil {
+					t.Error(err)
+				}
+				got := slices.ContainsFunc(p.FleetOperations, func(raw json.RawMessage) bool { return agentView[agentOperation](raw).Name == "approval_ask" })
+				if got != c.want {
+					t.Errorf("autoMerge %s, access %s: the writer has approval_ask %t", c.autoMerge, c.access, got)
+				}
+				return errors.New("rolled back")
+			})
+		}
+		_ = write(worker, func(q *Request) error {
+			head := strings.Repeat("1", 40)
+			for action, version := range map[contract.ApprovalAction]*string{"money": &head, "live-deploy": nil} {
+				var refused *HTTPError
+				if _, err := approvalAsk(q, &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: action, What: "A change.", Where: "live", Version: version}); !errors.As(err, &refused) || refused.Code != 403 {
+					t.Errorf("a writer asked for %s: %v", action, err)
+				}
+			}
+			bound, err := agentBoundArguments(q, "approval_ask", map[string]json.RawMessage{"executionId": jsonBytes("another")}, run)
+			if own, _ := jsonText(bound["executionId"]); err != nil || own != run {
+				t.Errorf("a writer asks as %q, %v", own, err)
+			}
+			return errors.New("rolled back")
+		})
+		owner := func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }
+		merges := func(want int) (last contract.PublishingCommandPayload) {
+			t.Helper()
+			var n int
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*),coalesce((array_agg(id ORDER BY seq DESC))[1],'') FROM command WHERE project_id=$1 AND kind=$2", project, string(contract.CommandKindPublishing)).Scan(&n, &id); err != nil || n != want {
+				t.Fatalf("%d merge requests, %v, want %d", n, err, want)
+			}
+			if n > 0 {
+				if err := write(func(*Request) {}, func(q *Request) error {
+					c, err := commandGet(q, id)
+					if err == nil {
+						err = json.Unmarshal(c.Payload, &last)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return last
+		}
+		first, second, third := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+		for _, c := range []struct {
+			name     string
+			checks   *string
+			reviewed bool
+			head     string
+		}{{"unknown checks", nil, false, first}, {"running checks", ptr("running"), true, first}, {"failed checks", ptr("failed"), true, first},
+			{"no review", ptr("completed"), false, second}, {"another commit", ptr("completed"), true, third}} {
+			observe(c.head, c.checks, c.reviewed)
+			if c.name == "another commit" {
+				c.head = first
+			}
+			if reply, err := ask(c.head, "A change."); err == nil {
+				t.Errorf("%s: asked anyway: %+v", c.name, reply)
+			}
+		}
+		observe(first, ptr("completed"), true)
+		review := func(q *Request, head string) (run, report string, err error) { // a Fail
+			run, report = newID(), newID()
+			_, err = q.tx.Exec(q.ctx(), "INSERT INTO execution(id,kind,state,observation,project_id,review_task_id,started_at,ended_at) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,now(),now())", run, project, task)
+			_, err2 := q.tx.Exec(q.ctx(), "INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state) VALUES($1,$2,'prod','h',1,'text/plain','review.md',$3,$4,'stored')", report, project, run, task)
+			_, err3 := q.tx.Exec(q.ctx(), "INSERT INTO review_result_work(execution_id,status,review_head,verdict,artifact_id,delivered_at) VALUES($1,'completed',$2,'fail',$3,now())", run, head, report)
+			return run, report, errors.Join(err, err2, err3)
+		}
+		// A later Fail of the same commit ends its Pass. A card says that a merge deploys only where deploy jobs are on record.
+		_ = write(worker, func(q *Request) error {
+			owner(q)
+			run2, report, err := review(q, first)
+			again := &contract.ApprovalAskRequest{ExecutionId: run, RequestId: newID(), Action: "live-deploy", What: "A change.", Where: "live", Version: &first, Rollback: ptr("Revert it.")}
+			var refused *HTTPError
+			if _, err := approvalAsk(q, again); !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, report) {
+				t.Errorf("asked after a later failed review: %v", err)
+			}
+			_, err4 := q.tx.Exec(q.ctx(), "UPDATE review_result_work SET verdict='pass' WHERE execution_id=$1", run2)
+			_, err5 := q.tx.Exec(q.ctx(), "UPDATE definition_revision SET content=(content::jsonb #- '{settings,delivery}')::text WHERE kind='project' AND id=$1", project)
+			reply, err6 := approvalAsk(q, again)
+			if err := errors.Join(err, err4, err5, err6); err != nil {
+				t.Error(err)
+				return err
+			}
+			for lang, want := range map[string]string{"en": "into main. Fleet has no deployment on record", "ru": "в ветку main. Выкладка для этой ветки в Fleet не записана"} {
+				spec, err := telegramRoomCardSpec(q, *reply.QuestionId, lang, true)
+				if err != nil || len(spec.Options) != 2 || spec.Options[0].Value != ownerMergeOnlyYes || !strings.Contains(spec.Options[0].Effect, want) {
+					t.Errorf("the %s card of a merge without deploy jobs: %+v, %v", lang, spec, err)
+				}
+			}
+			return errors.New("rolled back")
+		})
+		card, err := ask(first, "A change.")
+		if err != nil || card.State != contract.ApprovalStateOpen || deref(card.QuestionId) == "" {
+			t.Fatalf("no card: %+v, %v", card, err)
+		}
+		for name, who := range map[string]func(*Request){
+			"the asking run": func(q *Request) { owner(q); worker(q) },
+			"another agent":  func(q *Request) { owner(q); q.agent = "execution:" + newID() },
+			"a bot":          func(q *Request) { owner(q); q.agent, q.host = "execution:"+newID(), &authHost{HostID: "merge-host"} },
+			"outside agent":  func(q *Request) { owner(q); q.hubFleet, q.hubProject = &hubFleetCall{}, project },
+			"site-agents": func(q *Request) {
+				q.person = &Person{Email: "site-agents", Owner: true, AccessCommonName: "invented.access"}
+			},
+			"machine login": func(q *Request) {
+				q.person = &Person{Email: testOwnerEmail, Owner: true, MachineProjects: []string{project}}
+			},
+			"another person": func(q *Request) {
+				q.person = &Person{Email: "writer@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "*"}}}
+			},
+		} {
+			for _, text := range []string{ownerMergeYes, approvalNo} {
+				var refused *HTTPError
+				if err := answer(who, *card.QuestionId, text); !errors.As(err, &refused) || refused.Code != 403 {
+					t.Errorf("%s answered %q: %v", name, text, err)
+				}
+			}
+		}
+		if err := answer(owner, *card.QuestionId, "fine"); err == nil {
+			t.Error("a free text counts as an answer")
+		}
+		merges(0)
+		// A new commit: the yes for the old one merges nothing, and the periodic sweep withdraws the card.
+		observe(second, ptr("completed"), true)
+		if err := answer(owner, *card.QuestionId, ownerMergeYes); err == nil {
+			t.Error("a yes for the old commit was accepted")
+		}
+		merges(0)
+		e.app.staleDecisionCursor = passCursor{}
+		if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		if again, err := ask(second, "A change."); err != nil || deref(again.QuestionId) == *card.QuestionId {
+			t.Errorf("the new commit has no card of its own: %+v, %v", again, err)
+		} else if err := answer(owner, *again.QuestionId, approvalNo); err != nil {
+			t.Error(err)
+		} else if same, err := ask(second, "Other words."); err != nil || same.State != contract.ApprovalStateDeclined || *same.QuestionId != *again.QuestionId {
+			t.Errorf("asked again after Not now: %+v, %v", same, err)
+		}
+		var old string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',state,addressed_to) FROM question WHERE id=$1", *card.QuestionId).Scan(&old); err != nil || old != "withdrawn "+testOwnerEmail {
+			t.Errorf("the card of the old commit is %s, %v", old, err)
+		}
+		merges(0)
+		observe(third, ptr("completed"), true)
+		if card, err = ask(third, "A change.\nWhere: elsewhere"); err != nil {
+			t.Fatal(err)
+		}
+		// Fleet's own words stand on the card, whatever a bot stored.
+		lifecycleSQL(t, e, `UPDATE question SET data=data || $2::text::jsonb WHERE id=$1`, *card.QuestionId, string(jsonBytes(doc{
+			"inboxRecommendation": doc{"option": ownerMergeYes, "reason": "Swapped."},
+			"inboxPresentation": doc{"language": "ru", "summary": "Swapped.", "options": doc{
+				ownerMergeYes: doc{"label": "Не сейчас", "effect": "Swapped."}, approvalNo: doc{"label": "Влить и выложить", "effect": "Swapped."}}}})))
+		for lang, want := range map[string][]string{"en": {"Merge and deploy", "Not now", "This deploys to production."}, "ru": {"Влить и выложить", "Не сейчас", "Это выложит изменения в продакшен."}} {
+			if err := write(owner, func(q *Request) error {
+				spec, err := telegramRoomCardSpec(q, *card.QuestionId, lang, true)
+				if err != nil {
+					return err
+				}
+				if o := spec.Options; len(o) != 2 || o[0].Value != ownerMergeYes || o[0].Label != want[0] || o[1].Label != want[1] || !strings.HasSuffix(o[0].Effect, want[2]) || o[0].Recommended ||
+					strings.Contains(string(jsonBytes(spec)), "Swapped.") || !strings.Contains(spec.Summary, "A change. Where: elsewhere") || !strings.Contains(spec.Details, "anna switched off its auto-merge") {
+					t.Errorf("the %s card is %+v", lang, spec)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The yes reads everything again. After a restart Fleet knows no status, only what the forge says.
+		refused := func(why, want string) {
+			t.Helper()
+			var no *HTTPError
+			if err := answer(owner, *card.QuestionId, ownerMergeYes); !errors.As(err, &no) || no.Code != 409 || !strings.Contains(no.Msg, want) {
+				t.Errorf("a yes with %s: %v", why, err)
+			}
+			merges(0)
+		}
+		pubMu.Lock()
+		pubRecords = map[string]cachedPublishingRecord{}
+		pubMu.Unlock()
+		refused("unknown checks", "cannot read that the checks")
+		live.err, live.pr.HeadSHA, live.pr.checks = nil, third, "running"
+		refused("running checks", "cannot read that the checks")
+		live.pr.checks = "success"
+		stops = append(stops, forgeStopEvent{"2", forgeDraft, "boris", time.Now()})
+		refused("a later stop", "boris set it to draft")
+		stops = stops[:1]
+		lifecycleSQL(t, e, `UPDATE question SET data=jsonb_set(data,'{approval,where}','"https://other.example.test/7"') WHERE id=$1`, *card.QuestionId)
+		refused("another change", changedDeliveryHead) // and that card is withdrawn
+		if card, err = ask(third, "A change."); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress' WHERE id=$1", task)
+		if err := answer(owner, *card.QuestionId, ownerMergeYes); !errors.Is(err, errPausedTaskMerge) {
+			t.Errorf("a yes while the task is paused: %v", err)
+		}
+		merges(0)
+		lifecycleSQL(t, e, "UPDATE task SET state='in_progress',state_before_pause=NULL WHERE id=$1", task)
+		if err := answer(owner, *card.QuestionId, ownerMergeYes); err != nil {
+			t.Fatal(err)
+		}
+		if got := merges(1); got.Action != "request_merge" || !got.AutoMerge || deref(got.ExpectedHeadSha) != third || valueOr(got.Number) != 7 || got.MergeMethod != "merge" {
+			t.Errorf("the merge request is %+v", got)
+		}
+		if same, err := ask(third, "Other words."); err != nil || same.State != contract.ApprovalStateApproved {
+			t.Errorf("after the yes: %+v, %v", same, err)
+		}
+		merges(1)
+		// The host asks once more before it merges. A review that failed since the yes stops the merge there.
+		_ = write(func(*Request) {}, func(q *Request) error {
+			q.host = &authHost{HostID: "merge-host"}
+			var command string
+			err := q.tx.QueryRow(q.ctx(), "SELECT id FROM command WHERE project_id=$1 ORDER BY seq DESC LIMIT 1", project).Scan(&command)
+			c, err2 := commandGet(q, command)
+			look := body
+			look.HostId, look.Action, look.RequestId = "merge-host", ptr(contract.ForgeMergeScopeCheck), ptr(ownerMergeRequest+*card.QuestionId)
+			_, before := recordLegacyMergePermission(q, &look, c, "")
+			_, report, err3 := review(q, third)
+			_, after := recordLegacyMergePermission(q, &look, c, "")
+			var refused *HTTPError
+			if err := errors.Join(err, err2, err3, before); err != nil || !errors.As(after, &refused) || !strings.Contains(refused.Msg, report) {
+				t.Errorf("the last look of the host: %v; after a failed review: %v", err, after)
+			}
+			return errors.New("rolled back")
+		})
+		// The forge refuses: the worker gets the reason, once, and the owner can be asked again.
+		body.RequestId, body.Error = ptr(ownerMergeRequest+*card.QuestionId), ptr("Invented refusal.")
+		var told []agentQueued
+		for range 2 {
+			if err := write(func(*Request) {}, func(q *Request) error {
+				if err := ownerMergeFailed(q, *body.RequestId, project, *body.Error); err != nil {
+					return err
+				}
+				told, err = queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, RequestID: ptr("failed:" + *body.RequestId)})
+				return err
+			}); err != nil || len(told) != 1 || !strings.Contains(told[0].Text, "Invented refusal.") {
+				t.Fatalf("the worker was told %+v, %v", told, err)
+			}
+		}
+		again, err := ask(third, "A change.")
+		if err != nil || again.State != contract.ApprovalStateOpen || *again.QuestionId == *card.QuestionId {
+			t.Fatalf("after the refusal: %+v, %v", again, err)
+		}
+		// The command of the next yes is refused at the handover: it ends without a result, and the worker is told too.
+		if err := answer(owner, *again.QuestionId, ownerMergeYes); err != nil {
+			t.Fatal(err)
+		}
+		request := merges(2).RequestId
+		if err := write(func(*Request) {}, func(q *Request) error {
+			var command, job string
+			if err := q.tx.QueryRow(q.ctx(), "SELECT id,execution_id FROM command WHERE project_id=$1 ORDER BY seq DESC LIMIT 1", project).Scan(&command, &job); err != nil {
+				return err
+			}
+			// A host that stopped polling loses the job after five minutes, not before.
+			for _, c := range []struct{ minutes, lost int }{{4, 0}, {6, 1}} {
+				if _, err := q.tx.Exec(q.ctx(), `WITH job AS (UPDATE execution SET last_seen_at=now()-make_interval(mins => $2) WHERE id=$1 RETURNING host_id)
+					UPDATE host_observation SET last_seen_at=now()-make_interval(mins => $2) WHERE id=(SELECT host_id FROM job)`, job, c.minutes); err != nil {
+					return err
+				}
+				rows, err := q.db().DispLostCandidates(q.ctx(), lostCandidateParams([]string{job}))
+				if err != nil {
+					return err
+				}
+				if len(rows) != c.lost || c.lost == 1 && lostCandidateCause(rows[0]) != "retirement_host_offline" {
+					t.Errorf("a merge whose host is silent for %d minutes: %+v", c.minutes, rows)
+				}
+			}
+			if err := stopPipelineCommand(q, agentCommand{ID: command}, "refused: invented"); err != nil {
+				return err
+			}
+			if _, err := executionAbandon(q, job, "no result"); err != nil {
+				return err
+			}
+			told, err = queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, RequestID: ptr("failed:" + request)})
+			return err
+		}); err != nil || len(told) != 1 || !strings.Contains(told[0].Text, "refused: invented") {
+			t.Fatalf("after a merge without a result the worker was told %+v, %v", told, err)
+		}
+		if next, err := ask(third, "A change."); err != nil || next.State != contract.ApprovalStateOpen || *next.QuestionId == *again.QuestionId {
+			t.Errorf("after a merge without a result: %+v, %v", next, err)
+		}
+	})
+
 	// Delivery recovery is about to wake the writer of a draft. A draft that Fleet left gets its turn; one that a person set
 	// holds the task until a person releases it, and a run can neither mark it ready nor release it.
 	t.Run("stopped on the forge", func(t *testing.T) {
@@ -4028,6 +4726,12 @@ func TestSQLRules(t *testing.T) {
 			if got != "paused" || runs != 1 || by != "anna on GitHub" || !strings.Contains(reason, repo+"#7: anna set it to draft at ") {
 				t.Errorf("a draft of a person: task %s by %q (%s), %d runs", got, by, reason, runs)
 			}
+			for _, note := range []string{"Ends when ana is done", "Ends when anna is done"} { // the second corrects the first
+				if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "holdReason": note}, e.ownerHeaders()); code != 200 ||
+					reply["holdReason"] != reason+". Note: "+note || reply["heldBy"] != "github:anna" && reply["heldBy"] != "gitlab:anna" {
+					t.Errorf("a note on the stop: %d %v", code, reply)
+				}
+			}
 			ready := func() error {
 				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					if err := checkTaskMerge(q, "mark_ready", project, repo, 7, "", task); err != nil {
@@ -4056,6 +4760,34 @@ func TestSQLRules(t *testing.T) {
 			if err := ready(); err != nil {
 				t.Errorf("mark ready after the release: %v", err)
 			}
+			// One request to merge is sent once, until the forge definitely refuses it: then the same request may ask again.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				b := &contract.PublishingHostRecord{ProjectId: ptr(project), RequestId: ptr(newID()), Provider: "gitlab", Host: "gitlab.example.test",
+					Repo: repo, BaseBranch: ptr("main"), Branch: "fleet/" + run, Number: 7, HeadSha: head}
+				command := agentCommand{ID: newID()}
+				stable, binding := mergeRequestBinding(project, b), mergeReceiptBinding(project, command.ID, b)
+				for i, want := range []bool{false, true, false, true} {
+					admitted, err := legacyMergeAlreadyAdmitted(q, project, command.ID, b, stable, binding)
+					if err != nil {
+						return err
+					}
+					if admitted != want {
+						t.Errorf("merge request, step %d: admitted %v, want %v", i, admitted, want)
+					}
+					if admitted {
+						err = releaseMergeAdmission(q, b, command)
+					} else {
+						err = errors.Join(audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}),
+							audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}))
+					}
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			// An agent releases it like a person (fleet.md R7): a machine login, an outside agent on a person's connection and
 			// a run of other work. The task's own run and a retry leave the stop in force.
 			otherRun := newID()
@@ -4072,7 +4804,7 @@ func TestSQLRules(t *testing.T) {
 					q.person, q.agent, q.host = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+id, &authHost{HostID: "stop-host"}
 				}
 			}
-			held := "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='github:anna' WHERE id=$1"
+			held := "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='github:anna',hold_reason='Anybody may release this' WHERE id=$1"
 			for _, c := range []struct {
 				name, trigger string
 				ends          bool
@@ -4187,6 +4919,155 @@ func TestSQLRules(t *testing.T) {
 			if got, _, _, _ := state(); got != "paused" {
 				t.Errorf("the refused run left the task %s", got)
 			}
+		}
+		// A cancelled or failed task has its merge switched off like a held one: its wake stays open and repeats a failed
+		// command until one succeeds. Later a run's merge request is switched off too, a person's is not.
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('ended-host',now(),jsonb_build_object('capabilities',jsonb_build_array($1::text)))`,
+			contract.PublishingHostCapability("github", "github.com", repo))
+		for number, trigger := range map[int64]string{8: "cancel", 9: "recovery_fail", 10: "hold"} {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
+			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+			receipt := func(field, source string) {
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES($1,'invented',$2,$3,$4,$5::text::jsonb)", newID(), "publishing:"+repo, field, project,
+					string(jsonBytes(doc{"provider": "github", "host": "github.com", "repo": repo, "number": number, "branch": "fleet/" + sid, "headSha": head, "state": "open", "sourceExecutionId": source})))
+			}
+			write := func(fn func(*Request) error) {
+				t.Helper()
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, fn); err != nil {
+					t.Fatalf("%s: %v", trigger, err)
+				}
+			}
+			wake := func(name string, commands int, open bool) {
+				t.Helper()
+				write(func(q *Request) error {
+					w, err := q.db().TaskWakeGet(q.ctx(), "task:"+task)
+					if err != nil || w.Disposition != nil {
+						return err
+					}
+					return applyTaskWake(q, w.NextAttemptAt.Add(time.Second), &kitClaim{Key: w.ID, Guard: []any{w.Revision}})
+				})
+				var sent int
+				var stays bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM command WHERE payload->'payload'->>'action'='cancel_merge_request' AND payload->'payload'->>'number'=$2::text),
+					disposition IS NULL FROM task_wake WHERE id='task:'||$1::text`, task, strconv.FormatInt(number, 10)).Scan(&sent, &stays); err != nil || sent != commands || stays != open {
+					t.Errorf("%s, %s: %d switch-off commands, wake open %t, %v, want %d, %t", trigger, name, sent, stays, err, commands, open)
+				}
+			}
+			ends := func(status string) {
+				lifecycleSQL(t, e, "UPDATE command SET status=$2::command_status WHERE payload->'payload'->>'action'='cancel_merge_request' AND payload->'payload'->>'number'=$1::text", strconv.FormatInt(number, 10), status)
+			}
+			merge := func(source string) {
+				receipt("request_merge", source)
+				write(func(q *Request) error { return wakeStoppedTaskMerge(q, project, repo, number) })
+			}
+			change := func(trigger string) {
+				t.Helper()
+				write(func(q *Request) error {
+					q.person = &Person{Email: testOwnerEmail, Owner: true}
+					_, err := taskTransition(q, task, trigger, "Invented")
+					return err
+				})
+			}
+			shown := func(want string) { // the open wake is the ended task's next action, in task_get's read-only transaction
+				t.Helper()
+				code, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders())
+				var got string
+				if next, _ := reply["nextAction"].(map[string]any); next != nil {
+					got = fmt.Sprintf("%v: %v", next["kind"], next["error"])
+				}
+				if code != 200 || got != want {
+					t.Errorf("%s: task_get %d %v, next action %q, want %q", trigger, code, reply["error"], got, want)
+				}
+			}
+			receipt("publish_draft", run)
+			receipt("request_merge", run)
+			if trigger == "hold" { // the cancel of a held task gives no new reason: a person may have set a merge since
+				lifecycleSQL(t, e, "UPDATE task SET state='queued' WHERE id=$1", task)
+				change("hold")
+				wake("held", 1, true)
+				ends("completed")
+				wake("the forge confirmed the hold", 1, false)
+				change("cancel")
+				wake("cancelled after the hold", 1, false)
+				continue
+			}
+			change(trigger)
+			// The ended task's own run is refused when it asks for a merge. A request without a run and a completed task are not.
+			refused := func(action, source string, want error) {
+				t.Helper()
+				write(func(q *Request) error {
+					if err := checkTaskMerge(q, action, project, repo, number, "", source); !errors.Is(err, want) {
+						t.Errorf("%s by task %q after %s: %v, want %v", action, source, trigger, err, want)
+					}
+					return nil
+				})
+			}
+			refused("request_merge", task, errEndedTaskMerge)
+			refused("request_merge", "", nil)
+			refused("mark_ready", task, nil)
+			// Fleet's own repository goes through its App, which derives the run from the branch when the command names none:
+			// that request is still the person's. The project "fleet" and its host exist only in this transaction.
+			// A failed task's settled conversation is archived, which the App refuses earlier; here it is still open.
+			undo := errors.New("undo")
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				const app = projectpublisher.Executor
+				for _, sql := range []string{
+					`INSERT INTO definition SELECT (jsonb_populate_record(d,'{"id":"fleet","path":"invented-fleet"}')).* FROM definition d WHERE kind='project' AND id='` + project + `'`,
+					`INSERT INTO definition_revision SELECT (jsonb_populate_record(r,jsonb_build_object('id','fleet','content',
+						jsonb_set(replace(replace(content,'` + repo + `','` + projectpublisher.Repo + `'),'"` + project + `"','"fleet"')::jsonb,'{settings,integration,autoMerge}','true')::text))).*
+						FROM definition_revision r WHERE kind='project' AND id='` + project + `'`,
+					`INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('` + app + `',now(),'{"capabilities":["` + projectpublisher.Capability + `"]}')`,
+					`UPDATE session SET project_id='fleet',archived_at=NULL WHERE id='` + sid + `'`,
+					`UPDATE execution SET project_id='fleet',host_id='ended-host' WHERE id='` + run + `'`,
+				} {
+					if err := exec(q, sql); err != nil {
+						return err
+					}
+				}
+				q.person = &Person{Email: testOwnerEmail, Owner: true}
+				for _, c := range []struct {
+					source *string
+					want   error
+				}{{&run, errEndedTaskMerge}, {nil, nil}} {
+					id, err := queuePublishingCommand(q, app, contract.PublishingCommandPayload{Action: "request_merge", RequestId: newID(), ProjectId: "fleet",
+						Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, Prefix: ptr("fleet"), Branch: ptr("fleet/" + sid), BaseBranch: "main",
+						Number: ptr(number), ExpectedHeadSha: &head, MergeMethod: "squash", AutoMerge: true, SourceExecutionId: c.source})
+					if err != nil {
+						return err
+					}
+					if err := exec(q, "UPDATE command SET status='started' WHERE id=$1", id); err != nil {
+						return err
+					}
+					command, err := commandGet(q, id)
+					if err != nil {
+						return err
+					}
+					if _, err := appPublishingScope(q, &contract.PublishingAppRequest{Action: "request_merge", HostId: app, ExecutionId: command.ExecutionID,
+						CommandId: id, ExpectedHeadSha: &head}); !errors.Is(err, c.want) {
+						t.Errorf("App merge after %s, source %q: %v, want %v", trigger, deref(c.source), err, c.want)
+					}
+				}
+				return undo
+			}); !errors.Is(err, undo) {
+				t.Fatalf("App merge after %s: %v", trigger, err)
+			}
+			wake("ended", 1, true)
+			wake("the command is on its way", 1, true)
+			ends("failed")
+			wake("the command failed", 2, true)
+			shown("reconcile: switching off the merge of a closed task")
+			ends("completed")
+			wake("the forge confirmed", 2, false)
+			shown("")
+			merge("")
+			wake("a person's merge request", 2, false)
+			merge(run)
+			wake("a run's late merge request", 3, true)
+			lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+			refused("request_merge", task, nil)
 		}
 	})
 
@@ -4526,11 +5407,13 @@ func TestSQLRules(t *testing.T) {
 	t.Run("finished outside", func(t *testing.T) {
 		const project, host, repo, branch = "outside", "gitlab.ufobe.com", "gradus/cyprusbz", "fleet/outside"
 		const url = "https://" + host + "/" + repo + "/-/merge_requests/7"
-		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
-			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
-			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+		settings := doc{"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}
+		content := doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": settings}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": content}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
+		tasks := map[string]string{}
 		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
 		const retry, complete = "problem_recover retry", "problem_recover complete_with_gap"
 		at := func(minutes int) time.Time {
@@ -4665,6 +5548,25 @@ func TestSQLRules(t *testing.T) {
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
 			}
+			tasks[c.name] = task
+		}
+		// A deploy setting changed later: the accepted task keeps the installation it closed on, an open one needs new evidence.
+		shown := func(name string) string {
+			t.Helper()
+			_, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": tasks[name]}, e.ownerHeaders())
+			outcome, _ := reply["outcome"].(map[string]any)
+			return fmt.Sprintf("%v %v %v", outcome["state"], outcome["delivery"], outcome["proof"])
+		}
+		closed := shown("no evidence")
+		if open := shown("failed check"); !strings.HasPrefix(closed, "delivered installed ") || !strings.Contains(open, " installed ") {
+			t.Errorf("before the setting: closed %q, open %q", closed, open)
+		}
+		settings["delivery"] = doc{"gitlab": doc{"deployJobs": []string{"deploy"}, "healthUrl": "https://example.test/health"}}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": content}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		if after, open := shown("no evidence"), shown("failed check"); after != closed || !strings.Contains(open, " merged ") {
+			t.Errorf("after the setting: closed %q, want %q; open %q, want merged", after, closed, open)
 		}
 	})
 
@@ -5109,6 +6011,23 @@ func TestSQLRules(t *testing.T) {
 			}
 			if len(runs) != 2 || deref(current.WaitReason) != c.wait || c.problem == "" && len(problems) > 0 || c.problem != "" && !slices.Contains(problems, c.problem) {
 				t.Errorf("%s: %d runs, task waits for %q, Problems %v; want 2, %q, %q", c.name, len(runs), deref(current.WaitReason), problems, c.wait, c.problem)
+			}
+			// A list row says what the latest run landed while the task is unfinished, not after it.
+			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_set(data,'{runHealth,work,since}',CASE WHEN id=$2 THEN '2' ELSE '1' END::jsonb) WHERE task_id=$1`, task, turn)
+			for _, want := range []int64{2, 0} {
+				if want == 0 {
+					lifecycleSQL(t, e, "UPDATE task SET state='completed',wait_reason=NULL WHERE id=$1", task)
+				}
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					sql, args, err := sqlTaskRows(rowFilter{}, taskGroups["none"], taskSorts["changed"], []string{task})
+					rows, err := taskListRows(q, sql, args, err)
+					if err == nil && (len(rows) != 1 || (rows[0].RunWork != nil) != (want > 0) || want > 0 && rows[0].RunWork.Since != want) {
+						t.Errorf("%s: list rows %+v, want the work of run %d", c.name, rows, want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
 			}
 		}
 	})
@@ -5735,7 +6654,7 @@ func TestSQLRules(t *testing.T) {
 								if actorCase.allow {
 									evidence := taskAcceptanceEvidenceFor(row)
 									if row.State != db.TaskStateCompleted || deref(row.AcceptedBy) != actorCase.person.Email ||
-										evidence == nil || evidence.Actor != actorCase.person.Email || evidence.AutomaticBy != nil {
+										evidence == nil || evidence.Actor != map[bool]string{true: "Session for unnamed", false: "unnamed"}[actorCase.hub] || evidence.AutomaticBy != nil {
 										return fmt.Errorf("acceptance actor or evidence lost: %v", evidence)
 									}
 									// An old record keeps checked as one string (FLT-133): the task and its Problem still read it.
@@ -5769,10 +6688,16 @@ func TestSQLRules(t *testing.T) {
 					setting := func(key, value string) string {
 						return `UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,integration,` + key + `}','"` + value + `"')::text WHERE kind='project' AND id='` + project + `' AND $1<>''`
 					}
+					passedBy := func(by, later string) string { // reported work and a check that failed, then passed, then passed again, all attached
+						return `WITH reported AS (UPDATE execution SET state='succeeded',data='{"report":{"outcome":"succeeded","summary":"Ready."}}' WHERE task_id=$1)
+							INSERT INTO task_live_check_attestation(id,task_id,project_id,outcome,complete,observed,installed_version,checked_at,recorded_by,delivery_key,capture_key,version_target)
+							SELECT o||m||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute',by,'` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
+							FROM task, (VALUES ('failed',9,'` + by + `'),('affirmative',5,'` + by + `'),('affirmative',2,'` + later + `')) c(o,m,by) WHERE id=$1`
+					}
 					for _, r := range []struct {
-						name, agent, departure, unsaid, prepare, conditions string
-						person                                              *Person
-						want                                                int
+						name, agent, departure, unsaid, prepare, conditions, passed string
+						person                                                      *Person
+						want                                                        int
 					}{
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
@@ -5790,10 +6715,14 @@ func TestSQLRules(t *testing.T) {
 							SELECT 'failed-check-'||id,'agent_run','failed','confirmed',id,project_id,now(),now(),'{"report":{"outcome":"failed"}}' FROM task WHERE id=$1 RETURNING *)
 							INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline)
 							SELECT 'the key of the text before the edit',task_id,project_id,id,now() FROM run`, want: 403},
+						{name: "failure lifted by a pass of the accepting login", person: machine, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: 403},
+						{name: "failure lifted by a pass of the task's own run", person: owner, passed: "its run", prepare: passedBy("execution:"+publisher, "execution:"+publisher), want: 403},
+						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: ok},
+						{name: "the same, then a pass of the accepting login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, testOwnerEmail), want: ok},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
 					} {
 						const byPerson = "a project that wants a person"
-						if !offer.HumanOnly && !human && r.name != byPerson { // complete evidence
+						if !offer.HumanOnly && !human && r.name != byPerson || r.passed != "" && check == "" { // complete evidence; no check
 							continue
 						}
 						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
@@ -5811,11 +6740,26 @@ func TestSQLRules(t *testing.T) {
 									return err
 								}
 							}
+							offer := offer
+							if r.passed != "" { // the attached pass completes the evidence: Fleet offers the result again
+								if _, err := requestAcceptanceWithDelivery(q, acceptTask{ID: task, Title: c.name, ProjectID: strPtr(project)}, nil, nil, testOwnerEmail, nil); err != nil {
+									return err
+								}
+								row, err := taskLoad(q, task)
+								if err != nil {
+									return err
+								}
+								if offer, _ = deliveredTaskResultOf(row); offer.HumanOnly {
+									return fmt.Errorf("the attached pass did not complete the evidence: %+v", offer)
+								}
+							}
 							var accepted contract.TaskDetail
 							accept := func(departure string) (err error) {
 								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
 								if r.unsaid != "" {
 									review.NotChecked = " "
+								} else if r.passed != "" && r.want != 200 {
+									review = nil // complete evidence needs none
 								}
 								accepted, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID, VisualReview: review}, false)
 								return err
@@ -5846,11 +6790,14 @@ func TestSQLRules(t *testing.T) {
 								return undo
 							}
 							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
+							if view := deliveredTaskResultFor(q, before); !strings.Contains(view.Summary, ", chosen by Owner.") || !strings.Contains(next.ReleaseCondition, ", chosen by Owner, ") {
+								return fmt.Errorf("who chose the design: %q, %q", view.Summary, next.ReleaseCondition)
+							}
 							if !strings.HasSuffix(next.ReleaseCondition, conditions) || next.Owner != "coordinator" {
 								return fmt.Errorf("the agent does not read the conditions before it accepts: %+v", next)
 							}
 							if r.departure != "" {
-								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
+								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || strings.Contains(view.Summary, "reported by execution:") || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
 									return fmt.Errorf("the departure is not with the owner: %+v", view)
 								}
 								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
@@ -5871,8 +6818,15 @@ func TestSQLRules(t *testing.T) {
 							if err := json.Unmarshal(row.AcceptanceEvidence, &stored); err != nil {
 								return err
 							}
-							checked := strings.Join(stored.Checked, "\n")
-							for _, said := range []string{"approved design ", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", "live check: not checked"} {
+							checked, live := strings.Join(stored.Checked, "\n"), "live check: not checked"
+							if r.passed != "" {
+								by := r.passed
+								if err := signText(q, &by); err != nil {
+									return err
+								}
+								live = "live check: passed, attached by " + by
+							}
+							for _, said := range []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live} {
 								if !strings.Contains(checked, said) {
 									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
 								}
@@ -5880,13 +6834,26 @@ func TestSQLRules(t *testing.T) {
 							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
 							}
-							if shown := accepted.AcceptanceEvidence.Actor; hub != strings.HasPrefix(shown, "outside agent session, for ") || shown == testOwnerEmail {
-								return fmt.Errorf("an outside agent's acceptance is shown as %q", shown)
+							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail || deref(accepted.AcceptedBy) != shown || stored.Actor != shown {
+								return fmt.Errorf("an outside agent's acceptance is shown as %q by %q", shown, deref(accepted.AcceptedBy))
+							}
+							if r.passed != "" {
+								return undo
 							}
 							var gap string
 							if err := q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1", deliveryGapCause(task)).Scan(&gap); err != nil ||
 								!strings.Contains(gap, "an independent agent accepted") {
 								return fmt.Errorf("the gap names the wrong decider: %q, %v", gap, err)
+							}
+							// The outcome finds a closed gap too, by the cause that Go writes (deliveryGapCause).
+							var gapID, key string
+							if err := q.tx.QueryRow(q.ctx(), `UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed',data=(data-'executionId')||'{"reason":"Invented"}'
+								WHERE id=(SELECT id FROM problem WHERE cause=$1 ORDER BY opened_at DESC LIMIT 1) RETURNING id,data->>'liveCheck'`, deliveryGapCause(task)).Scan(&gapID, &key); err != nil {
+								return err
+							}
+							gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{TaskID: task, ProjectID: ptr(project), VerificationKey: key, InstalledAt: tstz(time.Unix(0, 0))})
+							if err != nil || !slices.ContainsFunc(gaps, func(g db.TaskOutcomeGapsRow) bool { return g.ID == gapID }) {
+								return fmt.Errorf("the outcome does not find the closed gap %s: %v, %v", gapID, gaps, err)
 							}
 							facts, err := taskOutcomes(q, []string{task})
 							if err == nil && check == "" && deref(facts[task].Proof) != "not_checked" {
@@ -6705,7 +7672,29 @@ func TestSQLRules(t *testing.T) {
 			return nil
 		})
 
-		record(2, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": time.Now()})
+		// Work that ran after its check loses the confirmation: the item and the summary say why until it is checked again.
+		checked := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,directed_by,started_at,ended_at,data)
+			VALUES('cards-rerun','agent_run','succeeded','confirmed',$1,$2,$3,$4,$4,'{}')`, project, work, testOwnerEmail, checked.Add(time.Hour))
+		for i, c := range []struct {
+			at           time.Time
+			status, want string
+		}{
+			{checked, "awaiting_work", "A work task ran again after the check of 2 January, 03:04 UTC"},
+			{time.Now(), "confirmed", ""},
+		} {
+			record(2+i, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": c.at, "actor": testOwnerEmail})
+			view := call("fplan_get", doc{"taskId": anchor, "history": true}, 200)["plans"].([]any)[0].(map[string]any)
+			if shown := string(jsonBytes(view)); strings.Contains(shown, testOwnerEmail) || strings.Count(shown, `"actor":"Owner"`) != 4+2*i {
+				t.Errorf("who checked the plan and its revisions: %s", shown)
+			}
+			item := view["current"].(map[string]any)["items"].([]any)[0].(map[string]any)
+			summary, _ := view["summaryPreview"].(map[string]any)["always"].(string)
+			if reason, _ := item["statusReason"].(string); item["status"] != c.status || reason != c.want ||
+				!strings.Contains(summary, c.status+strings.TrimSuffix(" · "+c.want, " · ")+" · [work task]") {
+				t.Errorf("work checked at %s shows %v and %q", c.at, item, summary)
+			}
+		}
 		accept(link(16, doc{"youtrackFollowUp": true}), person, acceptanceBasis{})
 		settle()
 		check("the plan is confirmed", 16, true, 2, clean)
@@ -6723,7 +7712,7 @@ func TestSQLRules(t *testing.T) {
 		settle()
 		beforeDone = func(string) {}
 		check("a task linked just before State Done", 2, false, 1, clean)
-		write(func(q *Request) error { return cancelTask(q, "late-task") })
+		write(func(q *Request) error { return cancelTask(q, "late-task", "") })
 		reconcile()
 		check("the last open task cancelled", 2, false, 1, clean)
 
@@ -6813,7 +7802,7 @@ func TestSQLRules(t *testing.T) {
 		if open, _, _ := problems(); open != 1 {
 			t.Errorf("%d open Problems, want one for the issue closed after its link", open)
 		}
-		write(func(q *Request) error { return cancelTask(q, ended) })
+		write(func(q *Request) error { return cancelTask(q, ended, "") })
 		reconcile()
 		if open, _, _ := problems(); open != 0 {
 			t.Error("the Problem stays open after its task ended")
@@ -6991,6 +7980,23 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload) VALUES ('connection:youtrack','youtrack','youtrack',$1,$2) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`,
 			testOwnerEmail, jsonBytes(doc{"access": doc{"projects": []string{"*"}}, "intake": "all", "tools": tools}))
+		// The worker of coding-task asks for GitLab by provider. Risk: a project without it refuses every run, so no comparison starts.
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), []string{GLOBAL}, func(q *Request) error {
+			run, err := startRun(q, pipelineStartOptions{File: "coding-task.json", ProjectID: ptr(project)})
+			if err != nil {
+				return err
+			}
+			if err := run.selectStep(q, 0); err != nil {
+				return err
+			}
+			if entry := run.entry(0); run.State != "running" || entry.ExecutionRef == nil {
+				t.Errorf("a coding run in a project without GitLab: %s, %+v", run.State, entry.Problem)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
 		sent, searched, moved, key := []string{}, "", false, "BBB"
 		open, download := youtrackOpen, youtrackDownload
 		defer func() { youtrackOpen, youtrackDownload = open, download }()
@@ -7051,10 +8057,37 @@ func TestSQLRules(t *testing.T) {
 		ask(doc{"youtrackProjects": []string{"*"}}, owner, 400)
 		ask(doc{"youtrackProjects": []string{"AAA"}}, nil, 400)
 		grant := ask(doc{"youtrackProjects": []string{"bbb", "AAA"}}, owner, 200)
-		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed"}
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed", session: outsideSessionPrefix + "listed/1"}
+		// A request of an outside session names that session on the grant and on its card, not the person it works for.
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('asks-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('asks',$1,'Invented agent','asks-client','fixture','')`, testOwnerEmail)
+		session := &hubFleetCall{auth: &hubAuthContext{person: auth.person, connID: "asks"}, sessionID: "ms_asks.signature", started: time.Now()}
+		if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), session, "access_grant_ask", jsonBytes(doc{"projectId": project, "requestId": newID(), "kind": "youtrack", "level": "read",
+			"scope": doc{"youtrackProjects": []string{"CCC"}}, "people": owner, "reason": "Invented"})); err != nil {
+			t.Error(err)
+		} else {
+			card := jsonPathString(jsonBytes(out.result), "questionId")
+			if by := jsonPathString(jsonBytes(out.result), "askedBy"); !strings.HasPrefix(by, "Session for ") {
+				t.Errorf("access_grant_ask names %q", by)
+			}
+			for op, body := range map[string]doc{"access_grants": {"projectId": project}, "questions_list": {"questionId": card}, "entity_card": {"kind": "question", "id": card}} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"Session for `+signatureWord(auth.person.Name, signatureLetters)+`"`) {
+					t.Errorf("the request of an outside session in %s: %s", op, jsonBytes(reply))
+				}
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": card, "answer": approvalNo}, e.ownerHeaders()); code != 200 {
+				t.Error(code, reply)
+			}
+		}
 		call := func(tool string, args doc) (string, error) {
 			args["projectId"] = project
+			site, hub := browserOrigin, e.app.agentHubOrigin // the record opens on the site: the Hub's address has no pages
+			browserOrigin, e.app.agentHubOrigin = "https://site.invented.test", "https://hub.invented.test"
 			out, err := e.app.dispatchHubYoutrackTool(e.ctx, auth, tool, jsonBytes(args))
+			browserOrigin, e.app.agentHubOrigin = site, hub
+			if line := "— [Session for unnamed](https://site.invented.test/executions/" + out.recordID + `)"`; err == nil && (out.recordID != "") != strings.Contains(strings.Join(sent, "\n"), line) {
+				t.Errorf("%s reached YouTrack without its signature and record %q: %v", tool, out.recordID, sent)
+			}
 			return string(jsonBytes(out.result)), err
 		}
 		if _, err := call("projects", doc{}); err == nil {
@@ -7077,8 +8110,8 @@ func TestSQLRules(t *testing.T) {
 			args       doc
 			sent, got  string // what reached YouTrack, or the reply
 		}{
-			{"a comment", "comment_add", doc{"issue": "AAA-1", "text": "Invented"}, `handoff_post_comment {"issue":"2-1"`, ""},
-			{"a new issue", "issue_create", doc{"youtrackProject": "BBB", "summary": "Invented"}, `outside_issue_create {"boundProject":"0-2"`, ""},
+			{"a comment", "comment_add", doc{"issue": "AAA-1", "text": "Invented"}, `handoff_post_comment {"issue":"2-1","text":"Invented\n\n— [`, ""},
+			{"a new issue", "issue_create", doc{"youtrackProject": "BBB", "summary": "Invented"}, `outside_issue_create {"boundProject":"0-2","summary":"Invented","description":"— [`, ""},
 			{"fields", "command", doc{"issue": "BBB-1", "query": "state {In Progress} Assignee Unassigned"},
 				`"customFields":[{"name":"State","$type":"StateIssueCustomField","value":{"name":"In Progress"}},{"name":"Assignee","$type":"SingleUserIssueCustomField","value":null}]`, ""},
 			{"a move behind a field stays a field value", "command", doc{"issue": "AAA-1", "query": "State Done project CCC"}, `"value":{"name":"Done project CCC"}`, ""},
@@ -7294,15 +8327,16 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// History names the session that called beside the person it works for. The program is the client's own word, so it
-		// passes for no stored actor and hides neither the number nor the person.
-		for claim, want := range map[string]string{"invented-client 1.0": "invented-client", "bot:x": "botx", "execution:x": "executionx", "@scope/tool": "scope/tool", "": "outside agent"} {
+		// History shows the signature of the session that called. A session that Fleet never named reads as one, with the
+		// product its program says it is and the person, whatever else the program states.
+		whom := " for " + signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)
+		for claim, want := range map[string]string{"claude-code 2.1": "Cl Session", "codex-mcp-client 1": "Cx Session", "bot:x": "Session", "execution:x": "Session", "": "Session"} {
 			as := *auth
 			as.clientClaim = claim
 			write(func(q *Request) error {
 				return insertHubToolRun(q, &as, "ms_1a2bcdef.signature", "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
 			})
-			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+` session 1a2b, for `) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 1}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+want+whom+`"`) || !strings.Contains(string(jsonBytes(reply)), `"reads":true`) {
 				t.Errorf("the actor of a call by %q in History: %s", claim, jsonBytes(reply))
 			}
 		}
@@ -7334,56 +8368,677 @@ func TestSQLRules(t *testing.T) {
 				creator != testOwnerEmail || behalf != testOwnerEmail || by != "agent-connection:"+conn+"/ms_9z8yinvented" || shown != by {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
-			person := e.app.peopleSnapshot().person(testOwnerEmail)
-			for _, kind := range []string{"task", "run"} { // the task's own entry, and that of the call that made it
+			person, unnamed := e.app.peopleSnapshot().person(testOwnerEmail), "Session"+whom
+			for _, kind := range []string{"task", "call"} { // the task's own entry, and that of the call that made it
 				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}}, e.ownerHeaders())
-				if want := `"actor":"fixture session 9z8y, for ` + firstString(person.Name, person.Email) + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
+				if want := `"actor":"` + unnamed + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
 					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
 				}
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
+			// The calls can be left out: runs are without them, and so is everything else.
+			for kinds, body := range map[string]doc{"run": {"kinds": []string{"run"}}, "run and task": {"kinds": []string{"run", "task"}}, "all but calls": {"excludeKinds": []string{"call"}}} {
+				body["taskId"] = task
+				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); strings.Contains(string(jsonBytes(reply)), "agentConnectionId") || strings.Contains(string(jsonBytes(reply)), `"verb":"created"`) != (kinds != "run") {
+					t.Errorf("History of %s for a task that a call made: %s", kinds, jsonBytes(reply))
+				}
+			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"`+unnamed+`"`) {
 				t.Errorf("the creator of an outside task on its page: %s", jsonBytes(reply))
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/task_list", doc{"projectId": project}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"fixture session 9z8y, for `) {
+			if _, reply := e.callJSON(t, "POST", "/api/ops/task_list", doc{"projectId": project}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"`+unnamed+`"`) {
 				t.Errorf("the creator of an outside task in the list: %s", jsonBytes(reply))
 			}
 			// A question without a task: the stored connection of an approval card, and an answer of the session.
 			var question string
 			write(func(q *Request) (err error) {
 				q.person, q.hubFleet = person, hub
-				if question, err = askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: project, Text: "Invented question?", Data: jsonBytes(doc{"invented": true}), AskedBy: ptr("agent-connection:" + conn)}); err != nil {
+				if question, err = openApproval(q, questionAsk{ProjectID: project, AskedBy: ptr("agent-connection:" + conn)}, approvalScope{Action: "invented", What: "Invented?", Where: "Invented"}, nil); err != nil {
 					return err
 				}
 				_, err = recordQuestionAnswer(q, db.Question{ID: question, ProjectID: ptr(project)}, "Yes", person.Email)
 				return err
 			})
 			for op, body := range map[string]doc{"questions_list": {"questionId": question}, "entity_card": {"kind": "question", "id": question}} {
-				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `fixture session 9z8y, for `) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `Asked by: `+unnamed+`\n`) || strings.Contains(string(jsonBytes(reply)), "agent-connection:") {
 					t.Errorf("an outside session's question without a task in %s: %s", op, jsonBytes(reply))
 				}
 			}
-			// A title the session states names all it did, its subagent's call too; it cannot add a person of its own.
+			// A title names what the session does from then on; its earlier acts keep the signature of their time. No two live
+			// sessions have one signature: a session is live for an hour after its last call.
 			as := *auth
-			as.subagent = "reviewer"
-			for _, title := range []string{"first", "MASTER, for Invented"} {
-				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title, "machine": "invented-mac"})); rpcErr != nil || res.IsError {
+			as.clientClaim = "claude-code 2.1"
+			call := func(session, title string) contract.HistoryEntry {
+				args := doc{"machine": "invented-mac"}
+				if title != "" {
+					args["sessionTitle"] = title
+				}
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, session, "my_access", jsonBytes(args)); rpcErr != nil || res.IsError {
 					t.Fatal(title, rpcErr, res.Content)
 				}
+				var reply contract.HistoryViewReply
+				if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil || len(reply.Entries) != 1 {
+					t.Fatalf("the newest call in History: %s", jsonBytes(body))
+				}
+				return reply.Entries[0]
 			}
-			write(func(q *Request) error {
-				return insertHubToolRun(q, &as, hub.sessionID, "tasks_list", hubToolOutcome{connection: "agent-hub", projectID: ptr(project), outcome: contract.CallOutcomeOk, status: 200}, nowMs(), 5)
-			})
-			for want, body := range map[string]doc{
-				`"actor":"MASTER for Invented session 9z8y, for `:            {"taskId": task, "kinds": []string{"task"}},
-				`"actor":"MASTER for Invented session 9z8y (reviewer), for `: {"projectIds": []string{project}, "limit": 1},
+			const other, third = "ms_other.signature", "ms_third.signature"
+			acts := map[int64]string{}
+			for _, c := range []struct{ session, title, want string }{
+				{"ms_unknown.signature", "", "Cl Session"}, // the stated machine is no host of Fleet
+				{"host", "", ""},
+				{hub.sessionID, "", "Cl WorkStation"}, // the host's display name, whole
+				{hub.sessionID, "MASTER, for Invented", "Cl MASTER"},
+				{other, "master", "Cl master/2"},
+				{other, "", "Cl master/2"},
+				{other, "To\u0438\u0306 7 letters", "Cl To\u04397le"}, // one letter from its two marks
+				{other, "Fleet", "Cl WorkStation"},                    // a word that is not a session's
+				{"silent", "", ""},
+				{third, "MASTER", "Cl MASTER"},
+				{hub.sessionID, "", "Cl MASTER/2"},
+				{"restart", "", ""},
+				{"ms_fourth.signature", "MASTER", "Cl MASTER/3"},
 			} {
-				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), want) {
-					t.Errorf("a titled session in History, want %s: %s", want, jsonBytes(reply))
+				if c.session == "host" {
+					lifecycleSQL(t, e, `INSERT INTO host(id,host_id,state,payload) VALUES('host:invented-mac','invented-mac','active','{"name":"Work Station"}')`)
+					defer lifecycleSQL(t, e, "DELETE FROM host WHERE id='host:invented-mac'")
+					continue
+				}
+				if c.session == "restart" { // a new coordinator knows the live sessions from their records
+					e.app.hub().signatures = nil
+					continue
+				}
+				if c.session == "silent" {
+					h, name := e.app.hub(), hub.session()
+					h.signatures[name] = signedSession{h.signatures[name].text, time.Now().Add(-sessionLive)}
+					continue
+				}
+				entry := call(c.session, c.title)
+				acts[entry.Seq] = c.want + whom
+				if deref(entry.Actor) != c.want+whom || entry.Signature == nil || deref(entry.Signature.Agent) != "claude" || " for "+entry.Signature.Whom != whom {
+					t.Errorf("a call of %s titled %q in History, want %q: %s", c.session, c.title, c.want+whom, jsonBytes(entry))
+				}
+			}
+			var reply contract.HistoryViewReply
+			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "limit": 50}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil {
+				t.Fatalf("History: %s", jsonBytes(body))
+			}
+			for _, entry := range reply.Entries {
+				if want, ok := acts[entry.Seq]; ok && deref(entry.Actor) != want {
+					t.Errorf("an earlier call reads %q, want %q", deref(entry.Actor), want)
+				}
+			}
+			// A failed call says why, and names the code it asked for to a reader who may see what the code names.
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('asked-here','problem:invented:asked-here','direct',$1,'Invented','{}'),('asked-away','problem:invented:asked-away','direct','elsewhere','Invented','{}')`, project)
+			codeOf := func(id string) (code string) {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT 'P-' || seq FROM problem WHERE id=$1", id).Scan(&code); err != nil {
+					t.Fatal(err)
+				}
+				return code
+			}
+			here, away := codeOf("asked-here"), codeOf("asked-away")
+			for _, asked := range []string{here, away, "Invented words, " + here} {
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, third, "task_get", jsonBytes(doc{"projectId": project, "taskId": asked})); rpcErr != nil || !res.IsError {
+					t.Fatal(asked, rpcErr, res.Content)
+				}
+			}
+			_, site := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 3}, e.ownerHeaders())
+			narrow, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, "history_view", jsonBytes(doc{"projectId": project, "limit": 3}))
+			for name, c := range map[string]struct {
+				reply any
+				want  []string // newest first
+			}{"every project": {site, []string{"", away, here}}, "one project": {narrow.result, []string{"", "", here}}} {
+				var got contract.HistoryViewReply
+				if json.Unmarshal(jsonBytes(c.reply), &got) != nil || err != nil || len(got.Entries) != 3 {
+					t.Fatalf("failed calls for a reader of %s: %v %s", name, err, jsonBytes(c.reply))
+				}
+				for i, want := range c.want {
+					if detail := jsonBytes(got.Entries[i].Detail); jsonPathString(detail, "asked") != want || jsonPathString(detail, "status") != "404" {
+						t.Errorf("failed call %d for a reader of %s, want %q: %s", i, name, want, detail)
+					}
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('asked-here','asked-away')")
+			if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{"task"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"actor":"`+unnamed+`"`) {
+				t.Errorf("a task's entry from before the title: %s", jsonBytes(reply))
+			}
+			// A run is named by its task, its number there and whom it works for: the bot in works_for_bot_id, where empty is
+			// nobody and only an older run without it falls back to the bot of its task. A review counts as a run of its task.
+			lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('signed-bot',$1,$2,1)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+				VALUES ('signed-bot',1,'Inv PM','','pm','','','','',false,'{}')`)
+			// Who paused it, on its page and in the changes of its settings: the session, not the person whose login the row keeps.
+			write(func(q *Request) error {
+				q.person, q.hubFleet = person, hub
+				_, err := botPauseOp(q, &contract.BotPauseRequest{BotId: "signed-bot", Paused: true})
+				return err
+			})
+			for op, c := range map[string]struct {
+				body doc
+				name string
+			}{"bot_get": {doc{"botId": "signed-bot"}, "pausedBy"}, "setting_changes": {doc{"target": "bot:signed-bot"}, "by"}} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, c.body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"`+c.name+`":"Cl MASTER/2`+whom+`"`) {
+					t.Errorf("who paused a bot, in %s: %s", op, jsonBytes(reply))
+				}
+			}
+			lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='signed-bot'")
+			// Whoever person_groups gives a group reads its history too, and no other group's. The people list's own audit
+			// stays the owner's; on the History page it is for whoever reads the roster.
+			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('near','Invented near'),('shared','Invented shared'),('foreign','Invented foreign')")
+			lifecycleSQL(t, e, "INSERT INTO project_person_group(project_id,group_id) VALUES ($1,'near'),($1,'shared'),('desiign','shared'),('elsewhere','foreign')", project)
+			write(func(q *Request) error {
+				q.person = person
+				return errors.Join(auditPersonGroup(q, "near", "name", nil, "Invented near"), auditPersonGroup(q, "foreign", "name", nil, "Invented foreign"),
+					// All were given the project that every reader here sees, so row security alone would show these.
+					audit(q, "person-group:near", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "person-group:shared", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "person-group:foreign", "project:"+project, false, true, auditExtra{ProjectID: ptr(project)}),
+					audit(q, "people", "invented", nil, true, auditExtra{}))
+			})
+			for email, role := range map[string]string{"architect@invented.test": "architect", "operator@invented.test": "operator"} {
+				lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{`+role+`}')`, email)
+				lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, email, project)
+			}
+			groupsSeen := func(who, page string, sees []string) {
+				for _, id := range []string{"near", "shared", "foreign"} {
+					if want := slices.Contains(sees, "person-group:"+id); strings.Contains(page, "person-group:"+id) != want || strings.Contains(page, "Invented "+id) != want {
+						t.Errorf("%s reads the group %s in History, want %t: %s", who, id, want, page)
+					}
+				}
+			}
+			agents := &Person{Email: "site-agents", AccessCommonName: "invented.access", Roles: []string{"operator", "architect"}, Grants: []personGrant{{Kind: "*"}}}
+			for _, c := range []struct {
+				who    *Person
+				roster bool
+				sees   []string
+			}{
+				{person, true, []string{"person-group:near", "person-group:shared", "person-group:foreign", "people"}},
+				{agents, true, []string{"person-group:near", "person-group:shared", "person-group:foreign"}},
+				{&Person{Email: "architect@invented.test", Roles: []string{"architect"}, Grants: []personGrant{{"project", project}}}, false, []string{"person-group:near"}},
+				{&Person{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}, false, nil},
+			} {
+				for _, target := range []string{"person-group:near", "person-group:shared", "person-group:foreign", "people"} {
+					for _, body := range []doc{{"target": target}, {"limit": 100}} { // the target alone, and among all changes
+						reply, err := e.app.runOp(&Request{app: e.app, person: c.who}, "setting_changes", jsonBytes(body), nil)
+						if got := strings.Contains(string(jsonBytes(reply)), `"target":"`+target+`"`); err != nil || got != slices.Contains(c.sees, target) {
+							t.Errorf("%s reads the history of %s with %v: %t, %v", c.who.Email, target, body, got, err)
+						}
+					}
+				}
+				page, err := e.app.runOp(&Request{app: e.app, person: c.who}, "history_view", jsonBytes(doc{"kinds": []string{"access"}, "limit": 200}), nil)
+				if got := strings.Contains(string(jsonBytes(page)), `"subject":"people"`); err != nil || got != c.roster {
+					t.Errorf("%s reads the changes of the people list in History: %t, %v", c.who.Email, got, err)
+				}
+				groupsSeen(c.who.Email, string(jsonBytes(page)), c.sees)
+			}
+			// An outside session of the owner reads one project, and there the groups that person_groups gives that session: also
+			// one with a second project, not one with a project closed to outside agents.
+			page, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), auth, "history_view", jsonBytes(doc{"projectId": project, "kinds": []string{"access"}}))
+			if err != nil {
+				t.Error(err)
+			}
+			groupsSeen("an outside session", string(jsonBytes(page.result)), []string{"person-group:near", "person-group:shared"})
+			lifecycleSQL(t, e, "DELETE FROM project_person_group WHERE group_id IN ('near','shared','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id IN ('near','shared','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email LIKE '%@invented.test'")
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email LIKE '%@invented.test'")
+			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,review_task_id,works_for_bot_id,spend_bot_id) VALUES
+				('signed-1','agent_run','succeeded',$1,'codex',$2,'signed-task',NULL,'signed-bot',NULL),
+				('signed-2','agent_run','succeeded',$1,'claude',$2,NULL,'signed-task','','signed-bot'),
+				('signed-3','agent_run','succeeded',$1,'claude',$2,'signed-task',NULL,NULL,'signed-bot')`, project, testOwnerEmail)
+			var code string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id='signed-task'").Scan(&code); err != nil {
+				t.Fatal(err)
+			}
+			signed, err := db.New(e.ownerStore.pool).HistoryExecutionActors(e.ctx, []string{"signed-1", "signed-2", "signed-3"})
+			if err != nil || len(signed) != 3 {
+				t.Fatal(signed, err)
+			}
+			for _, x := range signed {
+				want := map[string]string{"signed-1": "Cx " + code + " for InvPM", "signed-2": "Cl " + code + "/2" + whom, "signed-3": "Cl " + code + "/3 for InvPM"}[x.ID]
+				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
+					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
+				}
+			}
+			// Every move and every host job is signed: Fleet's own also where it borrows a person's rights, the owner's by him.
+			lifecycleSQL(t, e, `INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')`, project)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state) SELECT 'signed-ask-'||n,'operator_decision',$1,'Invented','fleet','open' FROM generate_series(1,2) n`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) SELECT 'signed-job-'||n,'host_job','succeeded',$1,$2,now(),now(),
+				jsonb_build_object('startedBy',jsonb_build_array(CASE n WHEN 1 THEN 'fleet:host-job' ELSE 'execution:signed-1' END)) FROM generate_series(1,2) n`, project, testOwnerEmail)
+			write(func(q *Request) error {
+				if err := questionsWithdraw(q, []string{"signed-ask-1"}); err != nil {
+					return err
+				}
+				if err := pinsAsOwner(q); err != nil || q.person.Email != person.Email {
+					return errors.Join(err, errors.New("the qualification does not act as the owner"))
+				}
+				if _, err := experimentTransition(q, "signed-lab", experimentEvent{To: "running"}); err != nil {
+					return err
+				}
+				_, err := questionTransition(q, "signed-ask-2", questionEvent{To: "withdrawn"})
+				return err
+			})
+			write(func(q *Request) error {
+				q.person = person
+				return experimentsStop(q, []string{"signed-lab"}, "invented")
+			})
+			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			signedBy, act, name := map[string]string{}, "", (*string)(nil)
+			if _, err := pgx.ForEachRow(rows, []any{&act, &name}, func() error { signedBy[act] = deref(name); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			for act, want := range map[string]string{"experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
+				"question:signed-ask-2 withdrawn": "fleet", "execution:signed-job-1 finished": "fleet:host-job", "execution:signed-job-2 finished": "execution:signed-1"} {
+				if signedBy[act] != want {
+					t.Errorf("%s is signed %q, want %q", act, signedBy[act], want)
+				}
+			}
+			// What a call did is told by the table that declares its tool, never by its name.
+			for tool, want := range map[string]string{"thread_entries": "read", "my_access": "read", "connection_tools": "read", "run_jobs": "read", "web_search": "read", "bugsink_issues": "read", "youtrack_issue_get": "read",
+				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", "get_updates": "change", "sql_query": "read", "server_logs": "read", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {
+				if reads, known := callReads(tool); known != (want != "") || known && reads != (want == "read") {
+					t.Errorf("a call of %s reads %v, known %v, want %q", tool, reads, known, want)
+				}
+			}
+			// A message that a run wrote is that run's, though the row keeps the person whose rights it has.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('signed-talk',$1,$2)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `UPDATE execution SET session_id='signed-talk', data='{"traceActor":"execution:signed-1"}' WHERE id='signed-2'`)
+			lifecycleSQL(t, e, "INSERT INTO message(id,session_id,execution_id,project_id,text,sent_by,payload) VALUES ('signed-message','signed-talk','signed-2',$1,'Invented','"+testOwnerEmail+"','{}')", project)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
+				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
+			}
+			// The first start of a task is Fleet's own, in the name of the person whose rights the run has.
+			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('traceActor',$1::text,'startedBy',jsonb_build_array('fleet:task')) WHERE id='signed-2'`, testOwnerEmail)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Fleet"`) {
+				t.Errorf("the first start of a task: %s", jsonBytes(thread))
+			}
+			// A bot renamed after the run started changes no signature of that run.
+			lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='signed-1'")
+			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty,created_at)
+				VALUES ('signed-bot',2,'Renamed','','pm','','','','',false,'{}',now()+interval '1 minute')`)
+			lifecycleSQL(t, e, "UPDATE bot SET revision=2 WHERE id='signed-bot'")
+			if _, card := e.callJSON(t, "POST", "/api/ops/entity_card", doc{"kind": "execution", "id": "signed-1"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(card)), `"text":"Cx `+code+` for InvPM"`) {
+				t.Errorf("a run's own record: %s", jsonBytes(card))
+			}
+			// The references of a screen take one read for all runs and one for all results.
+			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state)
+				SELECT 'signed-result-'||n,$1,'prod','h'||n,1,'text/plain','invented.md','signed-1','stored' FROM generate_series(1,2) n`, project)
+			refs := func(as *Request, want int, ids ...string) (calls uint32) {
+				ctx, span := obs.Start(e.ctx, "refs", obs.KindInternal)
+				var r contract.EntityRefsRequest
+				for _, id := range ids {
+					kind := contract.EntityKindExecution
+					if strings.HasPrefix(id, "signed-result") {
+						kind = contract.EntityKindResult
+					}
+					r.Refs = append(r.Refs, contract.EntityCardRequest{Kind: &kind, Id: &id})
+				}
+				if err := e.app.store.Read(ctx, as, func(q *Request) error {
+					got, err := entityRefs(q, &r)
+					if err == nil && len(got.Items) != want {
+						t.Errorf("references to %v: %s", ids, jsonBytes(got))
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if span.End(nil); span.PgCalls == nil {
+					t.Fatal("the references read nothing")
+				}
+				return *span.PgCalls
+			}
+			if few, many := refs(nil, 2, "signed-1", "signed-result-1"), refs(nil, 5, "signed-1", "signed-2", "signed-3", "signed-none", "signed-result-1", "signed-result-2"); many != few {
+				t.Errorf("two references took %d database calls, six took %d", few, many)
+			}
+			// The batch keeps the rights: nothing of another project, and a Lab run only for an architect.
+			lifecycleSQL(t, e, "INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-ref-lab',$1,'single','invented')", project)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,experiment_id) VALUES ('signed-trial','pipeline_run','succeeded',$1,'signed-ref-lab')", project)
+			for _, c := range []struct {
+				role, project string
+				want          int
+			}{{"architect", project, 3}, {"operator", project, 2}, {"architect", "desiign", 0}} {
+				refs(&Request{app: e.app, person: &Person{Email: "reader@trial.test", Roles: []string{c.role}, Grants: []personGrant{{Kind: "project", ID: c.project}}}}, c.want, "signed-1", "signed-result-1", "signed-trial")
+			}
+			// A read that names a narrower kind of a run is touched by those changes only.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by,bot_id) VALUES ('signed-bot-talk',$1,$2,'signed-bot')", project, testOwnerEmail)
+			const insertRun, writeRun = "INSERT INTO execution(id,kind,project_id,session_id,state) VALUES ", "UPDATE execution SET data=coalesce(data,'{}')||'{\"invented\":1}' WHERE id="
+			for _, c := range []struct{ id, sql, want string }{
+				{"signed-own", insertRun + "('signed-own','agent_run','specq','signed-bot-talk','succeeded')", "bot_list nav_counts work_stalls_view"},
+				{"signed-own", writeRun + "'signed-own'", "bot_list"},
+				{"signed-other", insertRun + "('signed-other','agent_run','specq','signed-talk','succeeded')", "nav_counts work_stalls_view"},
+				{"signed-other", writeRun + "'signed-other'", ""},
+				{"signed-start", insertRun + "('signed-start','host_job','specq',NULL,'preparing')", "nav_counts work_stalls_view"},
+				{"signed-start", writeRun + "'signed-start'", "nav_counts work_stalls_view"}, // for example another reason to wait
+				{"signed-start", "UPDATE execution SET state='succeeded' WHERE id='signed-start'", "nav_counts work_stalls_view"},
+			} {
+				var cursor int64
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleSQL(t, e, c.sql)
+				var got []string
+				for held := true; held; { // a running transaction of the app holds the feed back for a moment
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						cs, _, _, waits, err := since(q.ctx(), q.tx, cursor, 500)
+						held, got = waits, nil
+						for _, x := range cs {
+							for _, op := range []string{"bot_list", "nav_counts", "work_stalls_view"} {
+								if x.Kind == "execution" && x.Id == c.id && slices.Contains(x.Touches, op) && !slices.Contains(got, op) {
+									got = append(got, op)
+								}
+							}
+						}
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.Join(got, " ") != c.want {
+					t.Errorf("%s touches %v, want %q", c.sql, got, c.want)
+				}
+			}
+			for actor, want := range map[string]string{"execution:signed-1": "Cx " + code + " for InvPM", testOwnerEmail: strings.TrimPrefix(whom, " for "), deliveryActor: "Fleet", "operator": "unnamed", "": "Author unavailable"} {
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					got, err := telegramAnswerHistory(q, "invented", "acceptance", "accepted", actor, nil, "en", "")
+					if err == nil && got.Actor != want {
+						t.Errorf("an answer of %q on a Telegram card reads %q, want %q", actor, got.Actor, want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for want, x := range map[string]db.HistoryExecutionActorsRow{
+				"Cx T-INV-1" + whom:      {ID: "x", Harness: "codex", TaskCode: "T-INV-1", Number: 1, DirectedBy: testOwnerEmail},
+				"Cl T-INV-1/2 for InvPM": {ID: "x", Harness: "claude", TaskCode: "T-INV-1", Number: 2, BotName: "Inv PM", DirectedBy: testOwnerEmail},
+				"Ag T-INV-1/3 for Fleet": {ID: "x", Harness: "antigravity", TaskCode: "T-INV-1", Number: 3},
+				"Cl InvPM":               {ID: "x", Harness: "claude", BotName: "Inv PM", BotTalk: true},
+				"Cl Session for InvPM":   {ID: "x", Harness: "claude", BotName: "Inv PM", DirectedBy: testOwnerEmail},
+			} {
+				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
+					t.Errorf("a run reads %q, want %q", got.Text, want)
 				}
 			}
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
 				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
+			// Two runs of one task that end one after the other are two entries, and one with ×2 only when the reader folds.
+			for _, run := range []string{"signed-1", "signed-3"} {
+				lifecycleSQL(t, e, "UPDATE execution SET started_at=now(),ended_at=now() WHERE id=$1", run)
+			}
+			// Two holds for one reason fold, one for another reason does not.
+			for _, why := range []string{"Invented", "Invented", "Another"} {
+				lifecycleSQL(t, e, "UPDATE task SET state='paused',pause_reason='held',hold_reason=$1 WHERE id='signed-task'", why)
+				lifecycleSQL(t, e, "UPDATE task SET state='queued',pause_reason=NULL,hold_reason=NULL WHERE id='signed-task'")
+			}
+			run, hold := []string{"run"}, []string{"task"}
+			for _, c := range []struct {
+				body doc
+				want []int64 // n of each entry
+			}{{doc{"kinds": run}, []int64{1, 1}}, {doc{"kinds": run, "fold": true}, []int64{2}}, {doc{"kinds": run, "limit": 1}, []int64{1}},
+				{doc{"kinds": hold, "outcome": "stopped"}, []int64{1, 1, 1}}, {doc{"kinds": hold, "outcome": "stopped", "fold": true}, []int64{1, 2}}} {
+				c.body["taskId"] = "signed-task"
+				var got contract.HistoryViewReply
+				_, body := e.callJSON(t, "POST", "/api/ops/history_view", c.body, e.ownerHeaders())
+				if json.Unmarshal(jsonBytes(body), &got) != nil || !slices.EqualFunc(got.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n && (x.FirstSeq != nil) == (n > 1) }) || (got.NextCursor != nil) != (c.body["limit"] != nil) {
+					t.Errorf("History of the signed task for %v: %s", c.body, jsonBytes(body))
+				}
+			}
+			// A run under way, a Problem of the task and one admitted merge are entries too, each of a kind the reader can leave out.
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,started_at) VALUES ('signed-4','agent_run','running',$1,'codex',$2,'signed-task',now())", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('shown','problem:invented:shown','direct',$1,'Invented wait: secret host','{"taskId":"signed-task","stallKind":"handoff","reason":"secret host"}')`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,parent_execution_id,pipeline_id,started_at,ended_at,data) VALUES ('signed-5','pipeline_step','succeeded',$1,'signed-task','signed-4','invented',now(),now(),'{"id":"preview"}')`, project)
+			lifecycleSQL(t, e, "UPDATE session SET title='Invented talk' WHERE id='signed-talk'")
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), "shown")
+				talk, serr := sessionByID(q, "signed-talk")
+				if err = errors.Join(err, serr); err != nil {
+					return err
+				}
+				for _, x := range []struct {
+					field      string
+					prev, next any
+					reason     string
+				}{{"edited", nil, []string{"title"}, ""}, {"holdReason", "Invented", "Later words", ""}, {"dependency", task, "", "Done elsewhere"}, {"acceptance_refused", nil, doc{}, "No proof"}} {
+					if err := audit(q, "task:signed-task", x.field, x.prev, x.next, auditExtra{ProjectID: ptr(project), Reason: x.reason}); err != nil {
+						return err
+					}
+				}
+				b := &contract.PublishingHostRecord{Repo: "invented", Number: 7}
+				entry, merr := mergeEntry(q, project, "signed-task", b)
+				return errors.Join(merr, markSessionArchived(q, &talk), problemHistory(q, p.Seq, p.ProjectID, "open", nil, "new", p.Text), problemHistory(q, p.Seq, p.ProjectID, "close", nil, "nothing-to-do", ""),
+					problemHistory(q, p.Seq, p.ProjectID, "open", "cleared", "back", p.Text), audit(q, mergeRequestBinding(project, b), "merge_admitted", nil, nil, entry),
+					audit(q, mergeReceiptBinding(project, "invented", b), "merge_admitted", nil, nil, entry))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wait := codeOf("shown") + " Invented wait: the hand-over waits."
+			titled, step := code+" Invented signed task", "finished invented step preview"
+			for want, body := range map[string]doc{
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, step, "started " + titled}, "\n"):                                         {"excludeKinds": hold, "limit": 6},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", step, "finished " + titled}, "\n"):                                                                                                {"excludeKinds": []string{"task", "problem"}, "excludeVerbs": []string{"started"}, "limit": 3},
+				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                                                                  {"kinds": []string{"problem"}},
+				strings.Join([]string{"acceptance refused " + titled + " · No proof", "dependency changed " + titled + " · Done elsewhere", "reason changed " + titled + " · Later words", "edited " + titled}, "\n"): {"kinds": hold, "limit": 4},
+				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk"},
+				"started " + titled:      {"kinds": run, "actor": "codex", "since": time.Now().Add(-time.Hour).UnixMilli(), "limit": 1},
+				"":                       {"until": 1},
+			} {
+				if body["sessionId"] == nil {
+					body["taskId"] = "signed-task"
+				}
+				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders())
+				body["projectId"] = project
+				hub, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, "history_view", jsonBytes(body))
+				for reader, reply := range map[string]any{"the page": reply, "an outside agent": hub.result} {
+					var got contract.HistoryViewReply
+					_ = json.Unmarshal(jsonBytes(reply), &got)
+					var words []string
+					for _, x := range got.Entries {
+						why := jsonPathString(jsonBytes(x.Detail), "reason")
+						if why != "" {
+							why = " · " + why
+						}
+						words = append(words, x.Verb+" "+x.Title+why)
+					}
+					if err != nil || strings.Join(words, "\n") != want {
+						t.Errorf("History of %s for %v: %v\n%s\nwant:\n%s", reader, body, err, strings.Join(words, "\n"), want)
+					}
+				}
+			}
+			// A review's verdict is one entry of its task, signed by the reviewer; the same verdict read again and an unreadable one add none.
+			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,delivered_at) SELECT id,'completed',now() FROM execution WHERE id IN ('signed-1','signed-2','signed-3')")
+			for _, x := range [][2]string{{"signed-1", "Fail. One place is missed"}, {"signed-2", "Pass"}, {"signed-2", "Pass"}, {"signed-3", "Unclear"}} {
+				write(func(q *Request) error {
+					_, err := recordReviewVerdict(q, &agentSession{ReviewTaskID: "signed-task"}, &agentExecution{ID: x[0], ProjectID: project}, "## Verdict\n\n"+x[1]+"\n")
+					return err
+				})
+			}
+			var reviews contract.HistoryViewReply
+			_, reviewed := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": "signed-task", "kinds": []string{"delivery"}, "excludeVerbs": []string{"merge admitted"}}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(reviewed), &reviews)
+			var verdicts []string
+			for _, x := range reviews.Entries {
+				verdicts = append(verdicts, strings.Join([]string{deref(x.Actor), string(x.Section), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
+			}
+			if want := []string{"Cl " + code + "/2" + whom + " | system | " + titled + " | review passed | ok | ", "Cx " + code + " for InvPM | system | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
+				t.Errorf("the review verdicts in History: %q, want %q", verdicts, want)
+			}
+			// A host's update that did not succeed is an entry with its reason; one under way or done is none.
+			lifecycleSQL(t, e, "INSERT INTO host(id,host_id,state) VALUES('host:invented-host','invented-host','active')")
+			defer lifecycleSQL(t, e, "DELETE FROM host WHERE id='host:invented-host'")
+			write(func(q *Request) (err error) {
+				for _, r := range []contract.UpdateResult{{Version: "1.2", State: contract.UpdateStateError, Error: ptr("No space")}, {Version: "1.3", State: contract.UpdateStatePending},
+					{Version: "1.3", State: contract.UpdateStateFailed}, {Version: "1.3", State: contract.UpdateStateOk}} {
+					err = errors.Join(err, hostUpdateRecord(q, "invented-host", testOwnerEmail, "", nil, nil, r))
+				}
+				return err
+			})
+			var updates contract.HistoryViewReply
+			_, updated := e.callJSON(t, "POST", "/api/ops/history_view", doc{"hostId": "invented-host", "kinds": []string{"release"}, "outcome": "failed"}, e.ownerHeaders())
+			if err := json.Unmarshal(jsonBytes(updated), &updates); err != nil || len(updates.Entries) != 2 || updates.Entries[0].Verb != "rolled back" || updates.Entries[1].Verb != "failed" ||
+				updates.Entries[1].Title != "Update to 1.2" || jsonPathString(jsonBytes(updates.Entries[1].Detail), "reason") != "No space" {
+				t.Errorf("the updates of a host that did not succeed, in History: %v %s", err, jsonBytes(updated))
+			}
+			// A merge outside Fleet names its author, and the agent only when the request's own text does.
+			write(func(q *Request) (err error) {
+				for n, body := range []string{"By hand, about claude", "Words\n\nGenerated with [Claude Code](https://invented.example)\n"} {
+					p := dhPull{ghPull: ghPull{Number: int64(n + 1), Title: "Invented change", Body: body}}
+					p.User.Login = "dev"
+					err = errors.Join(err, outsideMerge(q, project, "invented/repo", p))
+				}
+				return err
+			})
+			// It names the person who has the login in their settings, and nobody once a second person has it.
+			for _, c := range []struct {
+				set    doc
+				status int
+				whom   string
+			}{{doc{"githubLogin": "not a login"}, 400, "dev"}, {doc{"githubLogin": "Dev"}, 200, "Owner"}, {doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 200, "dev"},
+				{doc{"githubLogin": "", "email": "outsider@trial.test"}, 200, "Owner"}, {doc{"githubLogin": ""}, 200, "dev"}} {
+				if status, out := e.callJSON(t, "POST", "/api/ops/person_settings_set", c.set, e.ownerHeaders()); status != c.status {
+					t.Errorf("a GitHub login in the settings, %v: %d %s", c.set, status, jsonBytes(out))
+				}
+				var merges contract.HistoryViewReply
+				_, merged := e.callJSON(t, "POST", "/api/ops/history_view", doc{"actor": "github:dev", "kinds": []string{"delivery"}}, e.ownerHeaders())
+				if err := json.Unmarshal(jsonBytes(merged), &merges); err != nil || len(merges.Entries) != 2 || deref(merges.Entries[0].Actor) != "Cl Session for "+c.whom || deref(merges.Entries[1].Actor) != c.whom ||
+					merges.Entries[0].Verb+" "+merges.Entries[0].Title != "merged Invented change · invented/repo#2" {
+					t.Errorf("merges outside Fleet in History after %v: %v %s", c.set, err, jsonBytes(merged))
+				}
+			}
+			// A changed setting or access, a release and a delivery step read as a sentence with the name of the thing, never its id.
+			const uuid = "0a1b2c3d-0000-4000-8000-000000000001"
+			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('"+uuid+"','Readers')")
+			lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,state) VALUES ('long-words','agent_question',$1,repeat('q',400),'withdrawn')", project)
+			changes := []struct {
+				target, field string
+				prev, next    any
+				want          string
+			}{
+				{"bot:signed-bot", "paused", false, true, "Bot Renamed paused"}, {"bot:signed-bot", "paused", true, false, "Bot Renamed resumed"},
+				{"definition:project/fin", "revision", 8, 9, "Project fin saved as revision 9"}, {"trigger:" + uuid, "revision", 1, 2, "Trigger saved as revision 2"},
+				{"host:invented-host", "release", "1.2", "1.3", "Host invented-host updated from 1.2 to 1.3"}, {"host:invented-host", "maxConcurrent", 3, nil, "Host invented-host run limit removed"},
+				{"account:" + uuid, "intake", "all", "paused", "Account intake changed from all to paused"}, {"access-grant:grant:" + uuid, "state", "asked", "provisioning", "Access grant being set up"},
+				{"person-group:" + uuid, "member:" + testOwnerEmail, false, true, "Group Readers member Owner added"}, {"person-group:" + uuid, "project:fin", true, false, "Group Readers no longer has project fin"},
+				{"publishing:invented/repo", "mark_ready", nil, doc{"number": 7, "title": "Draft: Invented", "body": strings.Repeat("x", 3000)}, "Invented · invented/repo#7 marked ready"},
+				{"publishing:Invented/My_Repo", "request_merge", nil, nil, "A change in Invented/My_Repo merge requested"},
+			}
+			write(func(q *Request) (err error) {
+				for _, c := range changes {
+					err = errors.Join(err, audit(q, c.target, c.field, c.prev, c.next, auditExtra{ProjectID: ptr(project)}))
+				}
+				return err
+			})
+			var said contract.HistoryViewReply
+			_, words := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"settings", "access", "release", "delivery", "question"}, "projectIds": []string{project}, "limit": 50}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(words), &said)
+			var lines []string
+			for _, x := range said.Entries {
+				lines = append(lines, x.Title+" "+x.Verb)
+			}
+			for _, c := range append(changes, struct {
+				target, field string
+				prev, next    any
+				want          string
+			}{want: strings.Repeat("q", 300) + "… asked"}) {
+				if !slices.Contains(lines, c.want) {
+					t.Errorf("History has no %q for %s %s:\n%s", c.want, c.target, c.field, strings.Join(lines, "\n"))
+				}
+			}
+			// Equal calls of one session side by side are one row with ×N, only when the reader folds; a failed one stays a row.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data)
+				SELECT 'alike-'||n,'tool_run',c.state::execution_state,$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
+				FROM (VALUES (1,'one','thread_entries','succeeded'),(2,'one','thread_entries','succeeded'),(3,'one','sql_query','succeeded'),(4,'two','sql_query','succeeded'),(5,'two','sql_query','failed'),(6,'two','sql_query','failed')) c(n,session,tool,state) ORDER BY n`, project, testOwnerEmail)
+			for _, c := range []struct {
+				fold, calls bool
+				want        []int64
+			}{{false, false, []int64{1, 1, 1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1, 1, 1}}, {true, true, []int64{1, 1, 1, 1, 2}}} {
+				var calls contract.HistoryViewReply
+				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want)}, e.ownerHeaders())
+				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {
+					t.Errorf("equal calls with fold %v and foldCalls %v: %v %s", c.fold, c.calls, err, jsonBytes(alike))
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'alike-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'alike-%'")
+			lifecycleSQL(t, e, "DELETE FROM question WHERE id='long-words'")
+			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id='"+uuid+"'")
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
+		}()
+		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
+		// projects or of a question to them elsewhere, and no request for a secret.
+		func() {
+			const reader = "two-projects@example.test"
+			caller := *auth
+			caller.person = &Person{Email: reader, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}, {Kind: "project", ID: "desiign"}}}
+			lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, reader)
+			lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2),($1,'project','desiign')`, reader, project)
+			people := map[string]*Person{reader: caller.person}
+			for _, p := range e.app.peopleSnapshot().list() {
+				people[p.Email] = p
+			}
+			e.app.publishPeople(people)
+			for _, place := range []string{project, "desiign", "private"} {
+				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,title) VALUES ('hubrow-'||$1,nullif($1,'private'),$2,'heliotrope '||$1)`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,directed_by,data) VALUES ('hubrow-'||$1,'agent_run','succeeded',nullif($1,'private'),'hubrow-'||$1,$2,'{}')`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,project_id,text,payload) SELECT 'hubrow-'||$1||n,'hubrow-'||$1,'hubrow-'||$1,nullif($1,'private'),'heliotrope '||$1||repeat('.',(n-1)*40000),'{}' FROM generate_series(1,3) n`, place)
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,session_id,text,state,addressed_to) VALUES ('hubrow-'||$1,'agent_question',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope '||$1,'open',$2),
+					('hubrow-away-'||$1,'agent_question',NULL,'hubrow-'||$1,'hubrow-'||$1,'heliotrope private','open',$2),
+					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
+				lifecycleSQL(t, e, `UPDATE question SET holds_work=false, addressed_to=$2 WHERE id='hubrow-away-'||$1`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state) VALUES ('hubrow-'||$1,nullif($1,'private'),'prod','h',1,'text/plain','heliotrope '||$1,'hubrow-'||$1,'stored')`, place)
+			}
+			read := func(tool string, body doc) (string, error) {
+				out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, tool, jsonBytes(body))
+				return string(jsonBytes(out.result)), err
+			}
+			for own, other := range map[string]string{project: "desiign", "desiign": project} {
+				key := doc{"session": "hubrow-" + own}
+				for tool, c := range map[string]struct {
+					body doc
+					hits int
+				}{
+					"search":         {doc{"query": "heliotrope", "limit": 1000}, 3},
+					"artifact_list":  {doc{"q": "heliotrope"}, 1},
+					"thread_search":  {doc{"key": key, "q": "heliotrope"}, 4},
+					"thread_entries": {doc{"key": key, "limit": 1}, 1},
+					"session_get":    {doc{"sessionId": "hubrow-" + own}, 5},
+				} {
+					c.body["projectId"] = own
+					got, err := read(tool, c.body)
+					if err != nil || strings.Count(got, "heliotrope "+own) < c.hits || strings.Contains(got, "heliotrope "+other) || strings.Contains(got, "heliotrope private") || strings.Contains(got, "heliotrope secret") {
+						t.Errorf("%s of %s on the hub: %v, %.2000s", tool, own, err, got)
+					}
+					for _, foreign := range []string{other, "private"} {
+						if c.body["key"] == nil {
+							continue
+						}
+						c.body["key"] = doc{"session": "hubrow-" + foreign}
+						if got, err := read(tool, c.body); err == nil {
+							t.Errorf("%s of %s answers a conversation of %s: %.500s", tool, own, foreign, got)
+						}
+					}
+				}
+				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"access"}}); err != nil || strings.Contains(got, "being set up") != (own == project) || strings.Contains(got, "person-group") {
+					t.Errorf("access changes of %s for a reader who is not the owner: %v %.2000s", own, err, got)
+				}
+				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
+					t.Errorf("a page over the reply cap: %v", err)
+				}
+			}
+			delete(people, reader) // later cases count people, runs and results
+			e.app.publishPeople(people)
+			for _, table := range []string{"question", "artifact", "message"} {
+				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")
+			}
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM session WHERE id LIKE 'hubrow-%'")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", reader)
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", reader)
 		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be
 		// fractions. The daily check names the gap once per service and closes its Problem when the gap is gone.
@@ -7608,8 +9263,12 @@ func TestSQLRules(t *testing.T) {
 			t.Helper()
 			for _, h := range hours {
 				usage = fmt.Sprintf(`{"at":%d,"keys":[{"key":"usedkey",%s},{"key":"leftkey",%s,"cycle":%s}]}`, day.Add(time.Duration(h)*time.Hour).UnixMilli(), used, left, cycle)
-				if err := connReconcile(e.ctx, e.app); (err != nil) != strings.Contains(used, "unknown") {
-					t.Fatalf("%s: %v", what, err)
+				failure := "<nil>"
+				if strings.Contains(used, "HTTP 401") {
+					failure = "usage unavailable: used: usage HTTP 401"
+				}
+				if err := connReconcile(e.ctx, e.app); fmt.Sprint(err) != failure {
+					t.Fatalf("%s: %v, want %s", what, err, failure)
 				}
 			}
 			var got string
@@ -7631,6 +9290,7 @@ func TestSQLRules(t *testing.T) {
 		const outside = "3 credits used outside Fleet or not counted (provider 4, Fleet 1,|7 credits used outside Fleet, expired or not counted (provider 7, Fleet 0,"
 		readings("use outside Fleet", `"usage":19`, `"usage":73`, "1", outside, 49, 50)
 		readings("a silent provider", `"unknown":"usage HTTP 500"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
+		readings("a refused key", `"unknown":"usage HTTP 401"`, `"unknown":"usage HTTP 500"`, "null", outside, 51)
 		readings("a reset and added money", `"usage":2`, `"usage":180`, "1", outside, 52, 53)
 		spendAt(54, "used", "web_extract", "", 1)
 		spendAt(54, "left", "image_to_3d", "", 20)
@@ -8046,6 +9706,18 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s')`
 	repairs := fmt.Sprintf(turns, author, first, written)
 	decided("archived author", "UPDATE session SET archived_at=now() WHERE id=$1", []any{author}, repairs, "1 write f")
+	// The new conversation keeps the site target of the old one, except an operator target in a read-only one.
+	sites := fmt.Sprintf(`SELECT concat_ws(' ',count(*),max(s.payload->>'access'),max(s.payload->>'siteTargetId')) FROM execution e JOIN session s ON s.id=e.session_id
+		WHERE e.task_id=$1 AND e.id NOT IN ('%s','%s')`, first, written)
+	for _, c := range []struct{ access, scope, want string }{
+		{"read", "operator", "1 read"}, {"write", "operator", "1 write invented-site"}, {"read", "verify_read_only", "1 read invented-site"},
+	} {
+		decided(c.access+" conversation with "+c.scope+" site", `WITH archived AS (UPDATE session SET archived_at=now(),payload=payload||jsonb_build_object('access',$2::text,'branch',false,'siteTargetId','invented-site') WHERE id=$1)
+			UPDATE definition_revision r SET content=jsonb_set(r.content::jsonb,'{settings,agentSiteAccess}',$3::jsonb)::text FROM definition d
+			WHERE d.kind='project' AND d.id=$4 AND r.kind=d.kind AND r.id=d.id AND r.revision=d.head`,
+			[]any{author, c.access, string(jsonBytes(doc{"mode": "web", "targets": []doc{{"id": "invented-site", "origin": "https://site.example.invalid", "scope": c.scope,
+				"authKind": "none", "roles": []string{"worker"}, "probe": doc{"path": "/", "method": "GET", "expectedStatus": 200}}}})), project}, sites, c.want)
+	}
 	decided("archived author whose end is unproven", `WITH archived AS (UPDATE session SET archived_at=now() WHERE id=$1)
 		UPDATE execution SET observation='unconfirmed' WHERE id=$2`, []any{author, written}, repairs, "0")
 	decided("repair turn withdrawn before its start", "UPDATE execution SET state='cancelled',ended_at=now() WHERE task_id=$1 AND state='preparing'", []any{task}, repairs, "1 write t")
@@ -8124,7 +9796,7 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 		if err := q.db().ProblemQuietWake(q.ctx(), []string{read.Problem.Id}); err != nil {
 			return err
 		}
-		return cancelTask(q, cancelled)
+		return cancelTask(q, cancelled, "")
 	})
 	wake("blocker:"+cancelled, completion.Add(-time.Minute))
 	wake("task:"+task, completion.Add(-time.Minute))

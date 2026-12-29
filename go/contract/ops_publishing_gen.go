@@ -225,13 +225,13 @@ func (v *PublishingCIObservation) Validate() error {
 	return nil
 }
 
-// PublishingCIRerunPolicy: Approval for one exact GitHub workflow file revision in one repository.
+// PublishingCIRerunPolicy: Approval to rerun the required jobs of one GitHub workflow in one repository.
 type PublishingCIRerunPolicy struct {
 	Profiles        []string `json:"profiles,omitempty"`
 	RepoId          string   `json:"repoId"`
 	RequiredJobs    []string `json:"requiredJobs"`
 	Workflow        string   `json:"workflow"`
-	WorkflowBlobSha string   `json:"workflowBlobSha"`
+	WorkflowBlobSha *string  `json:"workflowBlobSha,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

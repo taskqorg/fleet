@@ -78,15 +78,17 @@ func firstTime(ts ...*time.Time) *time.Time {
 	return nil
 }
 
+// botRows: each bot's active and latest run come in index order (planner.go).
+func botRows(q *Request, p db.BotListParams) ([]db.BotListRow, error) {
+	return walkingIndex(q, func() ([]db.BotListRow, error) { return q.db().BotList(q.ctx(), p) })
+}
+
 func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, error) {
 	out := contract.BotListReply{Bots: []contract.BotListItem{}}
 	if r.ProjectId != nil && projectSettingsOf(q, *r.ProjectId) == nil {
 		return out, errNotFound
 	}
-	// Each bot's active and latest run is the first row of its runs in index order (planner.go).
-	rows, err := walkingIndex(q, func() ([]db.BotListRow, error) {
-		return q.db().BotList(q.ctx(), db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
-	})
+	rows, err := botRows(q, db.BotListParams{ProjectID: r.ProjectId, ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds})
 	for _, row := range rows {
 		var active []contract.BotActiveRun
 		if err := json.Unmarshal(row.ActiveRuns, &active); err != nil {
@@ -100,7 +102,7 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 			Purpose:        row.Purpose,
 			Revision:       int64(row.Revision),
 			Paused:         row.Paused,
-			ConversationId: row.ConversationID,
+			ConversationId: nonEmptyPtr(row.ConversationID),
 			ActiveRunId:    optStr(row.ActiveRunID),
 			ActiveRuns:     active,
 			LastRunState:   botListRunState(row.LastRunState),
@@ -115,6 +117,30 @@ func botList(q *Request, r *contract.BotListRequest) (contract.BotListReply, err
 	return out, err
 }
 
+// botPauser: the signature of who paused the bot, nil when it runs. An outside session pauses with the login of its person,
+// which rights read; its own record of the act names the session.
+func botPauser(q *Request, row db.BotGetRow) (*string, error) {
+	by := deref(row.PausedBy)
+	if !row.Paused || by == "" || row.PausedAt == nil { // paused_by keeps the last pauser after a resume
+		return nil, nil
+	}
+	if by == "fleet:burst" {
+		return ptr("Fleet after repeated failures"), nil
+	}
+	if strings.Contains(by, "@") {
+		act, err := q.db().BotPauseActor(q.ctx(), "bot:"+row.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		by = firstString(act, by)
+	}
+	s, err := signedAs(q, by, float64(row.PausedAt.UnixMilli()))
+	if err != nil {
+		return nil, err
+	}
+	return &s.Text, nil
+}
+
 func readBotFull(q *Request, id string) (botFull, error) {
 	row, err := q.db().BotGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -123,9 +149,9 @@ func readBotFull(q *Request, id string) (botFull, error) {
 	if err != nil {
 		return botFull{}, err
 	}
-	var pausedBy *string
-	if row.Paused { // paused_by keeps the last pauser after a resume
-		pausedBy = row.PausedBy
+	pausedBy, err := botPauser(q, row)
+	if err != nil {
+		return botFull{}, err
 	}
 	var active []contract.BotActiveRun
 	if err := json.Unmarshal(row.ActiveRuns, &active); err != nil {
@@ -227,7 +253,7 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 		if err != nil {
 			return out, err
 		}
-		out.SettingsRevision = &contract.BotSettingsRevision{Revision: int64(row.Revision), Provenance: revisionProvenanceOf(row.Provenance),
+		out.SettingsRevision = &contract.BotSettingsRevision{Revision: int64(row.Revision), Provenance: revisionProvenanceOf(q, row.Provenance),
 			Settings: contract.BotSettings{Name: row.Name, Purpose: row.Purpose, ProfileId: row.ProfileID, Instructions: row.Instructions,
 				Soul: row.Soul, Duty: botDutyOf(row.Duty), HomeHost: nonEmptyPtr(row.HomeHost), SpareHost: nonEmptyPtr(row.SpareHost)}}
 	}
@@ -239,7 +265,7 @@ func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error)
 		if err != nil {
 			return out, err
 		}
-		out.MemoryRevision = &contract.BotMemoryRevision{Revision: int64(row.Revision), Memory: row.Memory, Provenance: revisionProvenanceOf(row.Provenance)}
+		out.MemoryRevision = &contract.BotMemoryRevision{Revision: int64(row.Revision), Memory: row.Memory, Provenance: revisionProvenanceOf(q, row.Provenance)}
 	}
 	if r.StandingInstructions != nil && *r.StandingInstructions {
 		out.StandingInstructions, err = botStandingInstructions(q, bot.Settings.ProfileId)
@@ -271,16 +297,8 @@ func botStandingInstructions(q *Request, profileID string) (*contract.BotStandin
 	if err != nil || profile.Id != profileID {
 		return nil, nil
 	}
-	actor := head.revisionView(q).Actor
-	author := ""
-	if actor.Person != nil && actor.Person.Name != "" {
-		author = actor.Person.Name
-	} else if actor.Kind == contract.ActorKindSystem {
-		author = "Fleet"
-	} else if actor.Kind == contract.ActorKindAgent {
-		author = "Fleet agent"
-	}
-	return &contract.BotStandingInstructions{Text: profile.Instructions, Revision: head.Revision, Author: nonEmptyPtr(author)}, nil
+	author := head.savedBy()
+	return &contract.BotStandingInstructions{Text: profile.Instructions, Revision: head.Revision, Author: author}, signText(q, author)
 }
 
 func pausedBotRequests(q *Request, botID *string, resuming bool) ([]contract.PausedBotRequests, error) {
@@ -341,15 +359,26 @@ func revisionProvenance(q *Request) ([]byte, error) {
 		p.Actor = "agent"
 	} else if personRequests(q) {
 		p.Actor = "human"
-		p.AuthorName = nonEmptyPtr(q.person.Name)
 	}
-	return jsonBytes(p), nil
+	p.AuthorName = ptr(actingNow(q, "fleet"))
+	err := signText(q, p.AuthorName)
+	return jsonBytes(p), err
 }
 
-func revisionProvenanceOf(raw []byte) *contract.RevisionProvenance {
+// revisionProvenanceOf: a revision from before the name was stored for every author is named by its run or its actor.
+func revisionProvenanceOf(q *Request, raw []byte) *contract.RevisionProvenance {
 	var p *contract.RevisionProvenance
 	if json.Unmarshal(raw, &p) != nil || p == nil || p.Actor == "" {
 		return nil
+	}
+	if p.AuthorName == nil {
+		by := p.Actor
+		if p.ExecutionId != nil {
+			by = "execution:" + *p.ExecutionId
+		}
+		if signText(q, &by) == nil {
+			p.AuthorName = &by
+		}
 	}
 	return p
 }

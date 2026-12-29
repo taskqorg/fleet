@@ -717,7 +717,7 @@ function HistoryTab(props: { kind: Kind; id: string }) {
           <KvRow
             icon={r.source === 'agent' ? 'bot' : r.source === 'repo' ? 'git-merge' : 'file-plus-2'}
             label={`r${r.revision} · ${r.message}`}
-            meta={`${r.actor.person?.name ?? (r.actor.executionId ? 'agent' : 'Fleet')}${r.actor.kind === 'agent' && r.actor.directedBy ? ` for ${r.actor.directedBy.name}` : ''}`}
+            meta={r.by}
             value={<span class="acts"><CopyButton label={`sha256: ${r.contentSha}`} value={r.contentSha} iconOnly /><AgeChip t={Date.parse(r.at)} /></span>}
           />
         )}</For>

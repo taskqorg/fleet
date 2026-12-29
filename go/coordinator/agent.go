@@ -389,6 +389,7 @@ type agentExecution struct {
 	Dispatch             *agentDispatch  `json:"dispatch,omitempty"`
 	Traceparent          string          `json:"traceparent,omitempty"`
 	TraceActor           string          `json:"traceActor,omitempty"`
+	ActingSession        string          `json:"actingSession,omitempty"`
 	MessageSender        string          `json:"messageSender,omitempty"`
 	MessageSenderProject string          `json:"messageSenderProject,omitempty"`
 	LaunchTriggerID      string          `json:"launchTriggerId,omitempty"`
@@ -513,6 +514,7 @@ type agentQueued struct {
 	Source            string          `json:"source,omitempty"`
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
+	ActingSession     string          `json:"actingSession,omitempty"`
 	StartedBy         starter         `json:"startedBy,omitempty"` // kept for the turn it starts (startedFrom)
 	TriggerID         string          `json:"triggerId,omitempty"`
 	AuthoritySender   string          `json:"authoritySender,omitempty"`
@@ -675,6 +677,7 @@ type queuedMessagePayload struct {
 	TurnProfileID     string          `json:"turnProfileId,omitempty"`
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
+	ActingSession     string          `json:"actingSession,omitempty"`
 	StartedBy         starter         `json:"startedBy,omitempty"`
 	TriggerID         string          `json:"triggerId,omitempty"`
 	AuthoritySender   string          `json:"authoritySender,omitempty"`
@@ -794,12 +797,13 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		return fmt.Errorf("queued-message record without an id")
 	}
 	if !validTraceparent(m.Traceparent) {
-		m.Traceparent, m.TraceActor = originTrace(q), actor(q, "fleet")
+		m.Traceparent, m.TraceActor, m.ActingSession = originTrace(q), actor(q, "fleet"), actingSession(q)
 	}
 	p := queuedMessagePayload{
 		TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID,
 		Traceparent:       m.Traceparent,
 		TraceActor:        m.TraceActor,
+		ActingSession:     m.ActingSession,
 		StartedBy:         m.StartedBy,
 		TriggerID:         m.TriggerID,
 		AuthoritySender:   m.AuthoritySender,
@@ -1145,11 +1149,25 @@ func agentQuestionMaps(q *Request, p db.AgentQuestionsParams) ([]map[string]json
 	if err != nil {
 		return nil, err
 	}
+	subjects, stored := make([]string, len(rs)), make([]*string, len(rs))
+	for i, r := range rs {
+		subjects[i], stored[i] = "question:"+r.ID, r.AnsweredBy
+	}
+	acts, err := outsideActs(q, nil, subjects, stored...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]map[string]json.RawMessage, 0, len(rs))
-	for _, r := range rs {
+	for i, r := range rs {
 		m, err := agentQuestionRawOf(r)
 		if err != nil {
 			return nil, err
+		}
+		if by := deref(r.AnsweredBy); by != "" { // named as on the conversation page (questionBlock), the rights beside it
+			m["answeredBy"] = jsonBytes(personOr(r.AnsweredBy, acts, subjects[i]+" answered"))
+			if rights := rightsOf(by); rights != nil {
+				m["rightsOf"] = jsonBytes(rights)
+			}
 		}
 		out = append(out, m)
 	}
@@ -1219,6 +1237,9 @@ func agentQuestionPut(q *Request, qu *agentQuestion) error {
 	return q.db().QuestionRestPut(q.ctx(), db.QuestionRestPutParams{ID: qu.ID, Data: dataBytes, ProjectID: strPtr(deref(qu.ProjectID))})
 }
 
+// itself: a waiting message knows who wrote it (signSenders).
+func itself(m map[string]json.RawMessage) map[string]json.RawMessage { return m }
+
 // sessionView: a session's queue, questions, handoffs, transitions and forks (session_get, sessions.go).
 func sessionView(q *Request, sid string) (sessionQueues, error) {
 	var out sessionQueues
@@ -1242,6 +1263,9 @@ func sessionView(q *Request, sid string) (sessionQueues, error) {
 			v["position"] = jsonBytes(pos)
 		}
 		out.Queued = append(out.Queued, v)
+	}
+	if err = signSenders(q, out.Queued, itself); err != nil {
+		return out, err
 	}
 	if out.Questions, err = agentQuestionMaps(q, db.AgentQuestionsParams{SessionID: &sid}); err != nil {
 		return out, err
@@ -1321,14 +1345,10 @@ func init() {
 	op("queue_withdraw", queueWithdraw)
 	op("queue_list", func(q *Request, b *contract.QueueListRequest) (contract.QueueListReply, error) {
 		ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: agentOpt(deref(b.SessionId))})
-		out := []map[string]json.RawMessage{}
-		for _, m := range ms {
-			v, err := queueView(q, m)
-			if err != nil {
-				return contract.QueueListReply{}, err
-			}
-			out = append(out, v)
+		if err != nil {
+			return contract.QueueListReply{}, err
 		}
+		out, err := queueViews(q, ms)
 		return contract.QueueListReply{Queued: out}, err
 	})
 	op("ask", agentAsk)

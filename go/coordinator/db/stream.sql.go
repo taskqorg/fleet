@@ -298,6 +298,39 @@ func (q *Queries) StreamPruneChanges(ctx context.Context) error {
 	return err
 }
 
+const streamRunKinds = `-- name: StreamRunKinds :many
+SELECT c.seq, ((SELECT s.bot_id FROM session s WHERE s.id = c.session_id) IS NOT NULL)::boolean AS bot,
+ (c.work_state IS NOT NULL OR c.op = 'D' OR coalesce((SELECT e.state IN ('preparing', 'waiting') FROM execution e WHERE e.id = c.id), false))::boolean AS state
+FROM change c WHERE c.seq = ANY($1::bigint[]) AND c.kind = 'execution'
+`
+
+type StreamRunKindsRow struct {
+	Seq   int64
+	Bot   bool
+	State bool
+}
+
+// The narrower kinds of these changes of runs (contracts/README.md): execution.bot and execution.state.
+func (q *Queries) StreamRunKinds(ctx context.Context, seqs []int64) ([]StreamRunKindsRow, error) {
+	rows, err := q.db.Query(ctx, streamRunKinds, seqs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StreamRunKindsRow
+	for rows.Next() {
+		var i StreamRunKindsRow
+		if err := rows.Scan(&i.Seq, &i.Bot, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const streamVisibleSeqs = `-- name: StreamVisibleSeqs :many
 SELECT seq FROM change WHERE seq = ANY($1::bigint[])
 `

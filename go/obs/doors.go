@@ -147,7 +147,11 @@ func Child(ctx context.Context, path string) (end func(error)) {
 	s.Set("fleet.program", program)
 	return func(err error) {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() >= 0 && ctx.Err() == nil {
+		switch {
+		case !errors.As(err, &exit):
+		case ctx.Err() != nil:
+			err = ctx.Err() // CommandContext ended it: a timeout or a cancel, not a failure of the program
+		case exit.ExitCode() >= 0:
 			s.Set("fleet.exit_code", strconv.Itoa(exit.ExitCode()))
 			err = nil
 		}

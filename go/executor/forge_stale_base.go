@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,7 +112,19 @@ func gitCommitTimestamp(dir, sha string) (int64, error) {
 }
 
 func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
-	refspec := "refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch
+	ctx, done, err := ctx.gitApart()
+	if err != nil {
+		return err
+	}
+	defer done()
+	fetch := func(c *exec.Cmd) error {
+		limitGit(c)
+		if _, err := boundedOutput(c, probeWait); err != nil {
+			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
+		}
+		return nil
+	}
+	refspec := "+refs/heads/" + baseBranch + ":refs/remotes/origin/" + baseBranch
 	remote := strings.TrimSpace(ctx.Remote)
 	if remote == "" {
 		if ref, ok := ctx.resolvedRef(); ok && ref.Host != "" && ref.Slug != "" {
@@ -120,7 +133,11 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 			remote = "origin"
 		}
 	}
-	if ctx.Connection != "" {
+	if ctx.Connection == contract.FleetGitConnection {
+		// The publishing tools hold no Fleet read token: they read with the login they push with, never with the host's SSH.
+		ref, _ := ctx.resolvedRef()
+		remote = "https://" + ref.Host + "/" + ref.Slug + ".git"
+	} else if ctx.Connection != "" {
 		repo := &contract.ProjectRepo{Connection: &ctx.Connection}
 		env, err := gitEnv(contract.ProjectContext{}, repo, ctx.ConnectionsDir)
 		if err != nil {
@@ -129,10 +146,7 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 		c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", ctx.Workdir, "fetch", "--quiet", "--no-tags", remote, refspec)
 		c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		c.Env = append(c.Env, env...)
-		if _, err := boundedOutput(c.Cmd, probeWait); err != nil {
-			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
-		}
-		return nil
+		return fetch(c.Cmd)
 	}
 	provider := strings.ToLower(strings.TrimSpace(ctx.Provider))
 	if provider == "" {
@@ -140,17 +154,11 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 	}
 	if ctx.Store != "" && provider == "github" && strings.HasPrefix(remote, "https://") {
 		c := forgeCommand(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch", "--quiet", "--no-tags", remote, refspec)
-		if _, err := boundedOutput(c, probeWait); err != nil {
-			return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
-		}
-		return nil
+		return fetch(c)
 	}
 	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", ctx.Workdir, "fetch", "--quiet", "--no-tags", remote, refspec)
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	if _, err := boundedOutput(c.Cmd, probeWait); err != nil {
-		return fmt.Errorf("fetch %s from remote failed: %w", baseBranch, err)
-	}
-	return nil
+	return fetch(c.Cmd)
 }
 
 func staleBaseGitIdentityEnv(ctx forgeContext) []string {

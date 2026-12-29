@@ -775,11 +775,18 @@ func sessionGet(q *Request, sid string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
-	s["messages"] = jsonBytes(messages)
 	executions, err := executionsRawBySession(q, sid)
 	if err != nil {
 		return nil, err
 	}
+	runs := map[string]rawObject{}
+	for _, e := range executions {
+		runs[rawText(e["id"])] = e
+	}
+	if err := signSenders(q, messages, func(m rawObject) rawObject { return runs[rawText(m["executionId"])] }); err != nil {
+		return nil, err
+	}
+	s["messages"] = jsonBytes(messages)
 	if scopeOf(q.person) != nil {
 		for _, e := range executions {
 			if detail := rawText(e["waitDetail"]); detail != "" {
@@ -1056,20 +1063,13 @@ func legacyTeardownWorkspace(q *Request, last agentExecution, payload *teardownP
 func teardownCommandWith(q *Request, s agentSession, last agentExecution, f teardownFlags) (any, error) {
 	deleteBranch := f.deleteBranch
 	sid, host := s.ID, deref(last.HostID)
-	inventoryHold, checksStarted := inventoryCommandHold(q), time.Now() // timing only (host_inventory_timing.go)
 	// A removed host never fetches it: its worktrees went with it, and a pending command would keep purge waiting.
 	live, err := knownHost(q, host)
-	if (err != nil || !live || !f.release) && inventoryHold != nil {
-		inventoryHold.row.hostChecks.record(time.Since(checksStarted))
-	}
 	if err != nil || !live {
 		return teardownSkipped{SessionID: sid, Cleanup: "skipped", Reason: "host-gone"}, err
 	}
 	if f.release {
 		ready, err := capable(q, host, string(contract.CapabilityWorkspaceReleaseV1))
-		if inventoryHold != nil {
-			inventoryHold.row.hostChecks.record(time.Since(checksStarted))
-		}
 		if err != nil || !ready {
 			return teardownSkipped{SessionID: sid, Cleanup: "deferred", Reason: "host-release-capability-unavailable"}, err
 		}
@@ -1144,11 +1144,7 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 			return kept, nil
 		}
 	}
-	outputsStarted := time.Now()
 	rows, err := q.db().SessionTeardownOutputs(q.ctx(), &sid)
-	if inventoryHold != nil {
-		inventoryHold.row.outputs.record(time.Since(outputsStarted))
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1215,7 +1211,7 @@ func releaseSettledSessions(q *Request, sids []string) error {
 		return err
 	}
 	for _, r := range rows {
-		if _, err := inventoryTeardownOf(q, "", r, nil, false, nil, nil); err != nil {
+		if _, err := inventoryTeardownOf(q, "", r, nil, false, nil, 0, nil); err != nil {
 			return err
 		}
 	}

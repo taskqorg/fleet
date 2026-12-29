@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/harnessrelease"
 )
 
 // Requirement: an automatic update of an agent CLI or tool merges only as one changed pin file, after a passed trial on
@@ -27,6 +30,21 @@ func TestPinProposal(t *testing.T) {
 	} {
 		if findings := pinsReview(c.files, "cli"); (len(findings) == 0) != c.ok {
 			t.Errorf("%s: findings %v, want ok %v", c.name, findings, c.ok)
+		}
+	}
+
+	// Another managed pnpm downloads the pinned one first, which an executor's check of its pnpm store may not do.
+	manifest, err := os.ReadFile("../../package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"linux-amd64", "darwin-arm64"} {
+		tools, err := harnessrelease.Tools.Read("../..", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `"packageManager": "pnpm@` + tools["pnpm"].Version + `"`; !strings.Contains(string(manifest), want) {
+			t.Errorf("%s: package.json lacks %s: move pnpm in config/tool-pins.json with it", target, want)
 		}
 	}
 
@@ -68,6 +86,57 @@ func TestPinProposal(t *testing.T) {
 		} else if len(c.runs) > 0 && c.runs[0] == notAllowed && (st.Trials != 1 || !strings.Contains(st.Skipped, notAllowed.NotAllowed)) {
 			t.Errorf("%s: %+v does not name the host left out", c.name, st)
 		}
+	}
+
+	// Where the CLI's write probe has had no result for a while, a trial goes on read-only, and only after a trial with
+	// write access on another host of its platform.
+	now := time.Now()
+	for name, c := range map[string]struct {
+		state  contract.ReadinessProbeState
+		detail string
+		ago    time.Duration
+		caps   []string
+		reads  bool
+	}{
+		"no result, still measuring":     {contract.ReadinessProbeStateNotMeasured, "no answer", time.Hour, nil, true},
+		"no result after half an hour":   {contract.ReadinessProbeStateUnknown, "no answer", time.Hour, nil, true},
+		"a probe that a restart began":   {contract.ReadinessProbeStateNotMeasured, "", time.Minute, nil, false},
+		"a failed probe":                 {contract.ReadinessProbeStateFailed, "no write", time.Hour, nil, false},
+		"a used-up quota":                {contract.ReadinessProbeStateUnknown, contract.AntigravityQuotaStop, time.Hour, nil, false},
+		"a host where writing runs work": {contract.ReadinessProbeStatePassed, "", time.Hour, []string{string(contract.CapabilityAntigravitySandboxWriteV1)}, false},
+	} {
+		o := hostSeen{Capabilities: c.caps, AntigravitySandboxProbeCurrent: true,
+			AntigravitySandboxProbe: &contract.AntigravitySandboxProbe{State: &c.state, Detail: &c.detail, Since: ptr(now.Add(-c.ago).UnixMilli())}}
+		if got := pinsOnlyReads(o, "antigravity", now); got != c.reads || pinsOnlyReads(o, "codex", now) {
+			t.Errorf("%s: read-only %v, want %v, and never for codex", name, got, c.reads)
+		}
+	}
+	of := func(id, state, asset, access string) *labRun {
+		r := run(id, state)
+		r.run = &runRecord{Overrides: pipelineOverrides{Candidate: json.RawMessage(asset), Model: json.RawMessage(`"m"`), Access: access}}
+		return r
+	}
+	waits := of("h1", "failed", "linux", "")
+	for _, c := range []struct {
+		other  *labRun
+		proven bool
+	}{
+		{of("h2", "succeeded", "linux", ""), true},
+		{of("h2", "running", "linux", ""), false},
+		{of("h2", "succeeded", "darwin", ""), false},
+		{of("h2", "succeeded", "linux", "read"), false},
+	} {
+		if got := pinsWriteProven(waits, map[string]*labRun{"h1": waits, "h2": c.other}); got != c.proven {
+			t.Errorf("beside %s %+v: writing proven %v, want %v", c.other.State, c.other.run.Overrides, got, c.proven)
+		}
+	}
+	reads := of("h1", "succeeded", "linux", "read")
+	if st := pinsTrialOutcome([]string{"h1"}, []*labRun{reads}, []labScore{score("h1", "true")}); !st.Passed || len(st.ReadOnly) != 1 {
+		t.Errorf("a read-only trial is not named: %+v", st)
+	}
+	var o pipelineOverrides
+	if err := json.Unmarshal(jsonBytes(pinsReadOnly(&labVariant{Overrides: map[string]string{"host": "h1"}}).Overrides), &o); err != nil || o.Access != "read" || o.host() != "h1" || o.Prompt == nil {
+		t.Errorf("a read-only variant: %+v, %v", o, err)
 	}
 
 	// Only what a trial proves refuses its CLI; an unknown text never does (#2627, first review).
@@ -138,6 +207,20 @@ func TestPinProposal(t *testing.T) {
 		proposal.Body = body
 		if got := pinsProblems([]ghPull{proposal}, nil); (len(got) == 1) != (want != "") || want != "" && !strings.Contains(got[0].Text, want) {
 			t.Errorf("body %q: %+v, want a line with %q", body, got, want)
+		}
+	}
+	tool := pr(githubPublicRepo, "automation/tool-pins", "main")
+	tool.Body = pinsPassed
+	for hours, want := range map[time.Duration]int{23: 0, 25: 1} {
+		tool.CreatedAt = time.Now().Add(-hours * time.Hour).Format(time.RFC3339)
+		if got := pinsProblems([]ghPull{tool}, nil); len(got) != want {
+			t.Errorf("a tool proposal that passed offline, open for %d hours: %+v, want %d lines", hours, got, want)
+		}
+	}
+	for body, stays := range map[string]bool{pinsPassed: false, "Offline qualification is running": true} {
+		tool.Body = body
+		if _, unverified := pinsHostPass(t.Context(), nil, []ghPull{tool}); unverified[pinsProblemCause("tool", tool.Number)] != stays {
+			t.Errorf("tool body %q: %v, want an open line to stay: %v", body, unverified, stays)
 		}
 	}
 	if err := pinsPublish(t.Context(), nil, proposal, "failure", "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {

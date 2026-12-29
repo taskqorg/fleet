@@ -2,9 +2,9 @@
 -- the scope of a radical action.
 
 -- name: ApprovalByRequest :one
--- A session's newest card for one requestId of approval_ask.
+-- A session's newest card for one requestId of approval_ask; a merge card is the task's, whichever session asked.
 SELECT id, state::text AS state, coalesce(answer, '')::text AS answer, coalesce(answered_by, '')::text AS answered_by, (data->'approval')::jsonb AS approval
-FROM question WHERE session_id = @session_id AND data->'approval'->>'requestId' = @request_id::text
+FROM question WHERE (session_id = @session_id OR task_id = @task_id AND data->'approval'->>'action' = 'merge') AND data->'approval'->>'requestId' = @request_id::text
 ORDER BY asked_at DESC LIMIT 1;
 
 -- name: ApprovalOf :one

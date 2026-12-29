@@ -13,6 +13,8 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
   /** The request fields that ask for the page after a cursor. */
   after: (cursor: C) => Partial<Req<K>>;
   key: (row: R) => string;
+  /** createPages: the entry numbers a row covers, for a list that only grows at the top. */
+  range?: (row: R) => readonly [newest: number, oldest: number];
   opts?: OpOptions;
 }): { pages: Pages<R>; first: OpRead<Rep<K>> } {
   const first = useOp(name, request, o.opts);
@@ -30,6 +32,7 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
       }
     },
     key: o.key,
+    range: o.range,
     canFetch: name === 'bot_runs' ? () => !first.stale && !first.error && first.state === 'current' : undefined,
     reset: () => {
       const r = request();

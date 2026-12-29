@@ -703,10 +703,17 @@ func definitionHistory(q *Request, r *contract.DefinitionHistoryRequest) (contra
 		before = min(*r.Before, head.Head+1)
 	}
 	xs, err := q.db().DefHistory(q.ctx(), db.DefHistoryParams{Kind: string(r.Kind), ID: r.Id, Before: int32(before), Lim: int32(limit)})
-	for _, x := range xs {
-		out.Revisions = append(out.Revisions, definitionRowOf(db.DefRowsRow(x)).revisionView(q))
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	var savers []*string
+	for _, x := range xs {
+		row := definitionRowOf(db.DefRowsRow(x))
+		revision := row.revisionView(q)
+		revision.By = row.savedBy()
+		out.Revisions, savers = append(out.Revisions, revision), append(savers, revision.By)
+	}
+	return out, signText(q, savers...)
 }
 
 // definitionExport: one patch against the running release's config/ for every ahead or store-only definition (or the

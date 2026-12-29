@@ -161,6 +161,7 @@ export function EntityCode(p: {
   code?: string | null; id?: string | null; kind?: EntityKind; cls?: string; label?: boolean; form?: EntityForm;
   /** The title the parent already has (`full`), shown until the live state names it. */ title?: string | null;
   /** The state the parent already has, shown until the live state arrives. */ state?: string | null;
+  /** The state the parent's own rule gives the entity, shown in place of the live one (a readiness check that reported a gap succeeded). */ shownState?: string;
 }) {
   let el: HTMLButtonElement | undefined;
   const source = useContext(EntityCards);
@@ -187,7 +188,7 @@ export function EntityCode(p: {
   onSettled(() => () => { if (el && untrack(shown)?.anchor === el) showCard(null); });
   const live = createMemo(() => holder()?.read());
   const form = () => p.form ?? 'chip';
-  const st = createMemo(() => stateOf(k()!, live() === null ? null : live()?.state ?? p.state));
+  const st = createMemo(() => stateOf(k()!, live() === null ? null : p.shownState ?? live()?.state ?? p.state));
   const code = () => live()?.code ?? p.code ?? undefined;
   // A host's chip shows its name; Copy gives the id that commands take.
   const copied = () => (k() === 'host' && p.id) || code()!;

@@ -302,7 +302,7 @@ const liveReads = [
       { name: 'fixture-runner-2', status: 'online', busy: false, labels: ['linux'] }], problems: [] }, true),
   response('work_stalls_view', {}, { stalls: [{ taskId: questionTask.id, code: questionTask.code!, title: questionTask.title,
     reason: 'Waits for an answer', since: midnight - 2 * hour, kind: 'question', cause: 'question' }] }, true),
-  response('history_view', { section: 'work', limit: 5 }, { entries: liveEvents, nextCursor: null, scopeTitle: null }, true),
+  response('history_view', { section: 'work', fold: true, excludeVerbs: ['started'], limit: 5 }, { entries: liveEvents, nextCursor: null, scopeTitle: null }, true),
   response('analytics_live_indices', { triad: true }, liveIndices, true),
   response('route_health_list', {}, { serverNow: clock, routes: hostIds.map(host => ({ host, agentKind: 'claude', account: 'fixture-claude',
     project: '', state: 'healthy' as const, lastCause: '', detail: '', failures: 0, since: iso(liveFrom), provenBy: 'run' as const, note: 'working' })) }, true),

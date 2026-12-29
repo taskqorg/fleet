@@ -131,7 +131,7 @@ func (q *Queries) ProblemWaitsFor(ctx context.Context, id string) (string, error
 }
 
 const problemWorkRuns = `-- name: ProblemWorkRuns :many
-SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_runs(p) e WHERE e.id = lower(m[1]) AND NOT run_over(e) AND e.id <> $1::text)::bool AS waits
+SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind = 'run' AND w.ref = lower(m[1]) AND w.ref <> $1::text)::bool AS waits
 FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = $2::text
 `
 
@@ -145,7 +145,8 @@ type ProblemWorkRunsRow struct {
 	Waits bool
 }
 
-// The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
+// The runs, by id, that a Problem's work names, and whether it can wait for them, by the one definition of a wait: a run that its bot
+// started and that is not over, or the live run of the task that it recovers.
 func (q *Queries) ProblemWorkRuns(ctx context.Context, arg ProblemWorkRunsParams) ([]ProblemWorkRunsRow, error) {
 	rows, err := q.db.Query(ctx, problemWorkRuns, arg.Caller, arg.ID)
 	if err != nil {
@@ -304,6 +305,50 @@ func (q *Queries) ProblemsRunEnded(ctx context.Context, executionID string) ([]s
 			return nil, err
 		}
 		items = append(items, bot)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const problemsUntaken = `-- name: ProblemsUntaken :many
+UPDATE problem p SET wake_reason = 'untaken'
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at <= now() - interval '30 minutes' AND p.phase NOT IN ('snoozed', 'watching')
+ AND p.held_by = 'bot:' || p.owner_bot_id AND p.wake_reason IS DISTINCT FROM 'untaken'
+ AND EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id = p.data->>'taskId' AND t.state = 'paused')
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL
+  AND (q.id = p.question_id OR q.data->>'problemId' = p.id OR q.task_id = p.data->>'taskId'))
+ AND NOT EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind IN ('question', 'owner_question', 'run'))
+ AND problem_holder(p) IS DISTINCT FROM 'run'
+ AND NOT EXISTS (SELECT 1 FROM audit_log w WHERE w.target = 'problem:P-' || p.seq AND w.field = 'returned' AND w.value = '"untaken"'
+  AND w.at > coalesce((SELECT max(h.at) FROM audit_log h WHERE h.target = w.target AND h.field = 'holder' AND h.value = '"coordinator"'
+   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = h.target AND o.field = 'open' AND o.at = h.at)), '-infinity'))
+RETURNING p.id, p.seq, p.project_id
+`
+
+type ProblemsUntakenRow struct {
+	ID        string
+	Seq       int64
+	ProjectID *string
+}
+
+// A hand-up that nobody took for 30 minutes wakes the bot that made it, once: a reopening that puts the holder back is no new
+// hand-up. Not while the bot is paused, nor while a paused task, an open question or a live run holds it.
+func (q *Queries) ProblemsUntaken(ctx context.Context) ([]ProblemsUntakenRow, error) {
+	rows, err := q.db.Query(ctx, problemsUntaken)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsUntakenRow
+	for rows.Next() {
+		var i ProblemsUntakenRow
+		if err := rows.Scan(&i.ID, &i.Seq, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

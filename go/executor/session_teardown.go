@@ -47,6 +47,11 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	}()
 	release := p.ReleaseWorkspace != nil && *p.ReleaseWorkspace
 	discard := release && p.DiscardSource != nil && *p.DiscardSource
+	defer func() { // a worktree of another workspace keeps the session directory, and with it this native session
+		if release && str0(result.Reason) == "no-worktree" && exists(dir) {
+			result.Detail = new("directory-kept")
+		}
+	}()
 	if p.BotConversation != nil && *p.BotConversation {
 		if !e.insideDirs(dir) {
 			return refusedTeardown("no-worktree")
@@ -132,8 +137,12 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 		proof = p.OutputProof
 	}
 	if dehydrate {
-		if !inventorySessionID.MatchString(session) || !hasGit || !e.ownsWorkspaceDirectory(dir) || exists(filepath.Join(w, "output")) {
+		if !inventorySessionID.MatchString(session) || !hasGit || !e.ownsWorkspaceDirectory(dir) {
 			return refusedTeardown("dehydrate-workspace-unverified")
+		}
+		// Every launch makes output/. Empty folders go; any file in it outside Git keeps the worktree.
+		if removeRetainedOutput(w, nil) != nil {
+			return refusedTeardown("dehydrate-output-kept")
 		}
 		return dehydrateWorkspace(dir, w, top, workspaceSession(session, key), project, detached, func(mark dehydratedWorktree) error {
 			_, err := e.db.ExecContext(e.baseCtx(), `INSERT INTO dehydrated_workspaces(session,workspace,repo,snapshot) VALUES(?,?,?,?)

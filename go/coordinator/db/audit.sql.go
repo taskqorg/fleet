@@ -48,8 +48,9 @@ func (q *Queries) AuditActionReceipt(ctx context.Context, arg AuditActionReceipt
 
 const auditAnyMergeAdmission = `-- name: AuditAnyMergeAdmission :one
 SELECT EXISTS(
-  SELECT 1 FROM audit_log WHERE target = ANY($1::text[]) AND project_id = $2::text
-    AND field IN ('merge_admitted', 'merge_refused')
+  SELECT 1 FROM audit_log a WHERE a.target = ANY($1::text[]) AND a.project_id = $2::text AND a.field = 'merge_admitted'
+    AND NOT EXISTS (SELECT 1 FROM audit_log r WHERE r.target = a.target AND r.project_id = a.project_id
+      AND r.field = 'merge_refused' AND r.seq > a.seq)
 )::boolean
 `
 
@@ -733,14 +734,15 @@ SELECT seq, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target',
  || jsonb_build_object('previous', previous, 'value', value))::jsonb AS data
 FROM audit_log
 WHERE ($1::text = '' OR target = $1::text)
- AND ($2::boolean OR (target <> 'people' AND split_part(target, ':', 1) <> 'person-group'))
- AND ($3::bigint IS NULL OR seq < $3::bigint)
-ORDER BY seq DESC LIMIT $4::int
+ AND ($2::boolean OR target <> 'people' AND (split_part(target, ':', 1) <> 'person-group' OR target = ANY($3::text[])))
+ AND ($4::bigint IS NULL OR seq < $4::bigint)
+ORDER BY seq DESC LIMIT $5::int
 `
 
 type AuditRecordsParams struct {
 	Target string
 	Owner  bool
+	Groups []string
 	Before *int64
 	Lim    int32
 }
@@ -750,11 +752,13 @@ type AuditRecordsRow struct {
 	Data []byte
 }
 
-// setting_changes: newest first, optionally of one target; the people list's own audit only for the owner.
+// setting_changes: newest first, optionally of one target; the people list's own audit only for the owner, a person
+// group's for the owner and for whoever person_groups gives the group.
 func (q *Queries) AuditRecords(ctx context.Context, arg AuditRecordsParams) ([]AuditRecordsRow, error) {
 	rows, err := q.db.Query(ctx, auditRecords,
 		arg.Target,
 		arg.Owner,
+		arg.Groups,
 		arg.Before,
 		arg.Lim,
 	)
@@ -880,10 +884,10 @@ func (q *Queries) AuditTriggerSaver(ctx context.Context, triggerID string) (stri
 const changeMergeStop = `-- name: ChangeMergeStop :one
 WITH reason AS (
  SELECT greatest(
-  (SELECT max(seq) FROM audit_log WHERE target = $4::text AND field = 'merge_stop_requested'),
+  (SELECT max(seq) FROM audit_log WHERE target = $4::text AND field = 'merge_stop_requested' AND NOT $5::boolean),
   (SELECT max(seq) FROM audit_log WHERE project_id = $1::text AND publishing_target = lower($2::text)
     AND publishing_number = $3::text AND field IN ('request_merge', 'request_merge_superseded')
-    AND coalesce(value->>'error', '') = ''), 0) AS seq
+    AND coalesce(value->>'error', '') = '' AND (NOT $5::boolean OR coalesce(value->>'sourceExecutionId', '') <> '')), 0) AS seq
 )
 SELECT reason.seq::bigint AS requested, count(a.seq)::bigint AS attempts,
  coalesce((array_agg(a.value->>'commandId' ORDER BY a.seq DESC))[1], '')::text AS command_id
@@ -897,6 +901,7 @@ type ChangeMergeStopParams struct {
 	Target     string
 	Number     string
 	TaskTarget string
+	ByRuns     bool
 }
 
 type ChangeMergeStopRow struct {
@@ -906,13 +911,15 @@ type ChangeMergeStopRow struct {
 }
 
 // The newest reason to switch a change's merge off (its task stopped, or Fleet requested a merge) and the commands
-// queued for it since.
+// queued for it since. by_runs (an ended task): only the merge requests of runs
+// count, not the end itself or a person's own request.
 func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams) (ChangeMergeStopRow, error) {
 	row := q.db.QueryRow(ctx, changeMergeStop,
 		arg.ProjectID,
 		arg.Target,
 		arg.Number,
 		arg.TaskTarget,
+		arg.ByRuns,
 	)
 	var i ChangeMergeStopRow
 	err := row.Scan(&i.Requested, &i.Attempts, &i.CommandID)

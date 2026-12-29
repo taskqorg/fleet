@@ -51,6 +51,12 @@ SELECT cursors.seq::bigint AS seq FROM unnest(@cursors::bigint[]) AS cursors(seq
 LEFT JOIN change c ON c.seq = cursors.seq
 ORDER BY c.xid NULLS FIRST, cursors.seq LIMIT 1;
 
+-- name: StreamRunKinds :many
+-- The narrower kinds of these changes of runs (contracts/README.md): execution.bot and execution.state.
+SELECT c.seq, ((SELECT s.bot_id FROM session s WHERE s.id = c.session_id) IS NOT NULL)::boolean AS bot,
+ (c.work_state IS NOT NULL OR c.op = 'D' OR coalesce((SELECT e.state IN ('preparing', 'waiting') FROM execution e WHERE e.id = c.id), false))::boolean AS state
+FROM change c WHERE c.seq = ANY(@seqs::bigint[]) AND c.kind = 'execution';
+
 -- name: StreamVisibleSeqs :many
 -- Which of these changes the viewer's scope (RLS) shows.
 SELECT seq FROM change WHERE seq = ANY(@seqs::bigint[]);

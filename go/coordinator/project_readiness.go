@@ -65,10 +65,11 @@ func (in *readinessInputs) profile(q *Request, id string) rawObject {
 
 // readinessStored: what is stored about one project.
 type readinessStored struct {
-	head         []byte // the saved bundle
-	latest, done []db.ProjectHostPreparationLatestRow
-	gate, since  []byte // system_setting values; nil when none
-	connections  []readinessConnection
+	head        []byte // the saved bundle
+	latest      []db.ProjectHostPreparationLatestRow
+	done        []db.ProjectHostPreparationLatestRow // the last finished check of a host whose latest one is not finished
+	gate, since []byte                               // system_setting values; nil when none
+	connections []readinessConnection
 }
 
 // readinessConnection: the answer about one repository's named connection.
@@ -81,6 +82,14 @@ type readinessProject struct {
 	id    string
 	head  []byte // the saved bundle
 	repos []projectRepo
+}
+
+// readinessFinished: row is a check that ProjectHostReadinessDone would return: it ended and did not time out as a whole.
+func readinessFinished(row db.ProjectHostPreparationLatestRow) bool {
+	return (row.ExecutionState == db.ExecutionStateSucceeded || row.ExecutionState == db.ExecutionStateFailed) &&
+		!slices.ContainsFunc(agentView[contract.Readiness](row.ReadinessData).Checks, func(c contract.ReadinessCheck) bool {
+			return c.Check == "project-readiness" && c.Status == contract.CheckStatusFailed
+		})
 }
 
 // readReadinessStored reads the stored state of all projects in one all-rows block and one statement per kind: a
@@ -99,20 +108,22 @@ func readReadinessStored(q *Request, projects []readinessProject) (map[string]*r
 		if err != nil {
 			return none, err
 		}
-		checked := db.ProjectHostReadinessDoneParams{} // only these can have a finished check
+		open := db.ProjectHostReadinessDoneParams{} // only here can an older check be the last finished one
 		for _, row := range latest {
 			out[row.ProjectID].latest = append(out[row.ProjectID].latest, row)
-			if row.Kind == "readiness" {
-				checked.ProjectIds = append(checked.ProjectIds, row.ProjectID)
-				checked.HostIds = append(checked.HostIds, deref(row.HostID))
+			if row.Kind == "readiness" && !readinessFinished(row) {
+				open.ProjectIds = append(open.ProjectIds, row.ProjectID)
+				open.HostIds = append(open.HostIds, deref(row.HostID))
 			}
 		}
-		done, err := q.db().ProjectHostReadinessDone(q.ctx(), checked)
-		if err != nil {
-			return none, err
-		}
-		for _, row := range done {
-			out[row.ProjectID].done = append(out[row.ProjectID].done, db.ProjectHostPreparationLatestRow(row))
+		if len(open.ProjectIds) > 0 {
+			done, err := q.db().ProjectHostReadinessDone(q.ctx(), open)
+			if err != nil {
+				return none, err
+			}
+			for _, row := range done {
+				out[row.ProjectID].done = append(out[row.ProjectID].done, db.ProjectHostPreparationLatestRow(row))
+			}
 		}
 		settings, err := q.db().SystemSettingsByKeys(q.ctx(), keys)
 		if err != nil {
@@ -359,13 +370,12 @@ func readinessAnswers(raw []byte) contract.Readiness {
 
 // readinessHostJobs: each host's latest preparation and latest finished readiness check of the current repositories,
 // connections and checkouts. A check that timed out as a whole is no check (the query keeps the one before it), and a
-// restart voids none: keepProof ends a proof by its age.
-func readinessHostJobs(in *readinessInputs, stored *readinessStored, settings rawObject, cfg preparationSettings) (map[string]*readinessJobs, bool) {
+// restart voids none: keepProof ends a proof by its age. rows hold the checks of the current settings only.
+func readinessHostJobs(in *readinessInputs, rows []db.ProjectHostPreparationLatestRow, cfg preparationSettings) (map[string]*readinessJobs, bool) {
 	out, wave := map[string]*readinessJobs{}, false
-	for _, row := range slices.Concat(stored.latest, stored.done) {
+	for _, row := range rows {
 		host := deref(row.HostID)
-		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) ||
-			row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings) {
+		if row.Kind != "readiness" && !commandMatchesProject(row.Kind, row.CommandPayload, cfg, host) {
 			continue
 		}
 		online := slices.ContainsFunc(in.online, func(h projectSetupHost) bool { return h.id == host })
@@ -504,8 +514,9 @@ func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep p
 		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
 			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
 		}), read, at, "Host administrator", func(c contract.ReadinessCheck) string {
-			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
-			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
+			reason, _, _ := strings.Cut(deref(c.Reason), ": ") // the code
+			step, actionable := missingRemoteText(reason, slug, repo.Connection)
+			step = firstString(safeStep(step, reason), "Fix the repository read on the host")
 			owed(step, actionable)
 			return step
 		})
@@ -572,8 +583,13 @@ func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep p
 			if ok := slices.IndexFunc(got, func(c contract.ReadinessCheck) bool { return c.Status == contract.CheckStatusOk }); ok >= 0 {
 				got = got[ok : ok+1]
 			}
-			readinessCheckItem(&i, got, "tool start check", at, "Host administrator",
-				func(contract.ReadinessCheck) string { return "Install " + tool + " on the host" })
+			actor, step := "Host administrator", "Install "+tool+" on the host"
+			if slices.ContainsFunc(got, func(c contract.ReadinessCheck) bool {
+				return strings.Contains(deref(c.Reason), contract.BrowserNotGranted)
+			}) {
+				actor, step = "Fleet owner", "Add the project's browser grant for the host"
+			}
+			readinessCheckItem(&i, got, "tool start check", at, actor, func(contract.ReadinessCheck) string { return step })
 			if at > 0 && len(got) == 0 { // a finished check said nothing of it: no account there runs the roles' tools
 				readinessUntestable(&i)
 			}
@@ -677,7 +693,7 @@ func readinessPublishing(i *readinessItem, all []contract.ReadinessCheck, ref co
 		case c.Check == "forge-merge" && c.Target == target:
 			if c.Status == contract.CheckStatusUnknown {
 				// Any other unknown has its own cause (no credential store, no answer): it says nothing of branch rules.
-				if !strings.HasSuffix(deref(c.Reason), ", repository visible to publishing API") {
+				if !c.RulesUnread() {
 					undetermined = true
 					continue
 				}
@@ -1020,6 +1036,13 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		}
 		saved = got[pid]
 	}
+	// A check queued with other settings answers nothing below: compared once here, not by each reader.
+	current := func(rows []db.ProjectHostPreparationLatestRow) []db.ProjectHostPreparationLatestRow {
+		return slices.DeleteFunc(slices.Clone(rows), func(row db.ProjectHostPreparationLatestRow) bool {
+			return row.Kind == "readiness" && projectReadinessInputsChanged(recOf(readinessCommandProject(row)), settings)
+		})
+	}
+	latest := current(saved.latest)
 	var stored readinessGate
 	if saved.gate != nil {
 		if err := json.Unmarshal(saved.gate, &stored); err != nil {
@@ -1059,8 +1082,8 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	jobs := map[string]*readinessJobs{}
-	if prep.primaryRepo() != nil {
-		jobs, report.wave = readinessHostJobs(in, saved, settings, prep)
+	if repo := prep.primaryRepo(); repo != nil && deref(repo.Remote) != "" {
+		jobs, report.wave = readinessHostJobs(in, slices.Concat(latest, current(saved.done)), prep)
 	}
 	only := balanceOnly(settings)
 	site := agentView[siteAccessProject](settings)
@@ -1148,7 +1171,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	report.access = projectSiteSetup(q, pid, site, in.online, in.now)
-	if site.Config != nil && site.Config.Mode == contract.AgentSiteAccessModeWeb && len(site.Config.Targets) == 0 {
+	if config := ambientSiteAccess(pid, site.Config); config != nil && config.Mode == contract.AgentSiteAccessModeWeb && len(config.Targets) == 0 {
 		i := readinessNew(contract.ProjectReadinessItemKindSite, "Site", "")
 		readinessMissing(&i, "Fleet owner", "Declare the site target")
 		global(i, "")
@@ -1180,7 +1203,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 		items = append(items, hosts[best].Items...)
 	}
 
-	policies, held := readinessPipelinePolicies(in, cfg, settings, saved.latest)
+	policies, held := readinessPipelinePolicies(in, cfg, settings, latest)
 	items = append(items, policies...)
 	report.pipelineHeld = held
 

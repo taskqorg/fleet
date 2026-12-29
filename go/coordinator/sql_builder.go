@@ -965,13 +965,15 @@ const sqlScheduledWait = `CASE WHEN task_scheduled(t.state, t.not_before, now())
 
 // sqlTaskListCols: the columns of taskListDBRow (tasks.go), then its group key g and sort key sk. last_started_at: the
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.
+// run_work: of an unfinished task only (no page shows it after the end). The latest run is picked before its data is
+// opened: in one step, a plan that sorts opens the data (about 40 KB) of every run of the task.
 var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason," + sqlScheduledWait + " AS wait_reason,t.priority," +
 	sqlJSONTime("t.created_at") + " AS created_at," + sqlJSONTime("t.updated_at") + " AS updated_at,d.agent,d.host," +
 	sqlJSONTime("d.started_at") + " AS started_at,(SELECT count(*) FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::bigint AS open_questions," +
 	"EXISTS (SELECT 1 FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_asks_person(oq) AND NOT (oq.data ? 'taskFailureTriage') AND question_subject_live(oq.id, oq.task_id, oq.data)) AS asks_you," + sqlJSONTime("t.state_at") +
 	" AS state_at,coalesce(d.executions,0)::bigint AS executions,d.last_agent," +
 	"(SELECT " + sqlJSONTime("le.started_at") + " FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' AND le.started_at IS NOT NULL ORDER BY le.seq DESC LIMIT 1) AS last_started_at," +
-	"(SELECT le.data#>'{runHealth,work}' FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' ORDER BY le.seq DESC LIMIT 1) AS run_work," +
+	"CASE WHEN t.state NOT IN ('completed','cancelled') THEN (SELECT le.data#>'{runHealth,work}' FROM (SELECT data FROM execution WHERE task_id=t.id AND kind='agent_run' ORDER BY seq DESC LIMIT 1) le) END AS run_work," +
 	"ae.active_state,ae.active_started_at,ae.active_observation,ae.active_last_seen_at,coalesce(ae.active_stalled,false) AS active_stalled," + sqlRunBudgetRuns
 
 // sqlTaskPage: one task_page page of at most limit rows after the sort key after (nil: the first page).
@@ -1384,7 +1386,9 @@ func sqlSessionOrigins(f rowFilter) (string, []any, error) {
 	if f.Search == nil && !f.FoldQuiet {
 		base = sqlSessionCountBase
 	}
-	// One pass over every conversation the base gives: the shown ones by origin, then the hidden count.
+	// Two reads of the base. PostgreSQL would otherwise work out the origin of every conversation, archived ones too, and
+	// open each stored payload for it.
+	base = strings.Replace(base, "WITH x AS (", "WITH x AS NOT MATERIALIZED (", 1)
 	return base + " SELECT x.origin AS origin, count(*) AS n FROM x" + where(c) + " GROUP BY x.origin" +
 		" UNION ALL SELECT '' AS origin, count(*) AS n FROM x" + where(hc), p, nil
 }
@@ -1509,13 +1513,32 @@ func has(q *Request, sql string, args ...any) (bool, error) {
 	return ok, err
 }
 
+// historyCall: a stored run entry that is an outside agent's call. History answers it as a kind of its own, call, which no
+// row stores; the entry's detail decides, so entries of any age read the same.
+const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
+
 // sqlHistoryPage: a page of activity (history_view) under the request's scope, newest first, below seq before (0: from
 // the newest). Every condition is a plain comparison of a column the indexes of migration 122 lead with, so under RLS a
 // scoped page starts from its index.
-func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (string, []any) {
+func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster bool, groups []string) (string, []any) {
 	var c []string
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }
+	if !roster { // the people list's changes hold roles and grants: whoever may read the roster (people_list) reads them
+		c = append(c, "subject <> 'people'")
+	}
+	if !owner { // a person group has no row security: only the groups that person_groups gives, as in setting_changes
+		c = append(c, "(subject NOT LIKE 'person-group:%' OR subject = ANY("+arg(groups)+"::text[]))")
+	}
+	kind := func(k contract.HistoryKind) string {
+		switch k {
+		case contract.HistoryKindCall:
+			return "kind = 'run' AND " + historyCall
+		case contract.HistoryKindRun:
+			return "kind = 'run' AND NOT " + historyCall
+		}
+		return "kind = " + arg(string(k))
+	}
 	eq := map[string]*string{"task_id": r.TaskId, "session_id": r.SessionId, "host_id": r.HostId, "bot_id": r.BotId, "experiment_id": r.ExperimentId, "actor": r.Actor}
 	for _, col := range []string{"task_id", "session_id", "host_id", "bot_id", "experiment_id", "actor"} {
 		if v := eq[col]; v != nil {
@@ -1530,10 +1553,16 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 	}
 	if len(r.Kinds) > 0 {
 		ks := make([]string, len(r.Kinds))
-		for i, k := range r.Kinds {
-			ks[i] = string(k)
+		for i, k := range r.Kinds { // an equality reads its newest rows from the end of (kind, seq); an array reads them all and sorts
+			ks[i] = kind(k)
 		}
-		c = append(c, "kind = ANY("+arg(ks)+"::text[])")
+		c = append(c, "("+strings.Join(ks, " OR ")+")")
+	}
+	for _, k := range r.ExcludeKinds {
+		c = append(c, "NOT ("+kind(k)+")")
+	}
+	for _, v := range r.ExcludeVerbs {
+		c = append(c, "verb <> "+arg(v))
 	}
 	if len(r.ProjectIds) > 0 {
 		ids, none := projectSplit(r.ProjectIds)
@@ -1555,10 +1584,16 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int) (st
 			c = append(c, "project_id IS NOT NULL")
 		}
 	}
+	if r.Since != nil {
+		c = append(c, "at >= "+arg(time.UnixMilli(*r.Since)))
+	}
+	if r.Until != nil {
+		c = append(c, "at < "+arg(time.UnixMilli(*r.Until)))
+	}
 	if before > 0 {
 		c = append(c, "seq < "+arg(before))
 	}
-	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, kind, verb, outcome, section, subject, title, actor, project_id, task_id,
+	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END, verb, outcome, section, subject, title, actor, project_id, task_id,
 	 session_id, host_id, bot_id, experiment_id, group_key, detail FROM activity` + where(c) + " ORDER BY seq DESC LIMIT " + arg(limit), p
 }
 

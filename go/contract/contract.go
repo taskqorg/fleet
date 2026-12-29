@@ -81,12 +81,14 @@ var touchIndex = sync.OnceValue(func() map[string][][2]string {
 	return out
 })
 
-// Touches: the operations whose declared Changes match a change of this kind and id, sorted.
-func Touches(kind, id string) []string {
+// Touches: the operations whose declared Changes match a change of this id and one of these kinds, sorted.
+func Touches(id string, kinds ...string) []string {
 	out := []string{}
-	for _, p := range touchIndex()[kind] {
-		if strings.HasPrefix(id, p[0]) && !slices.Contains(out, p[1]) {
-			out = append(out, p[1])
+	for _, kind := range kinds {
+		for _, p := range touchIndex()[kind] {
+			if strings.HasPrefix(id, p[0]) && !slices.Contains(out, p[1]) {
+				out = append(out, p[1])
+			}
 		}
 	}
 	sort.Strings(out)
@@ -279,6 +281,10 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	}
 	return "", false
 }
+
+// FleetGitConnection: the `connection` of a repository the executor reads with a token Fleet issues
+// (CapabilityGitReadV1), not with a key on the host.
+const FleetGitConnection = "github"
 
 // ReviewHarnessCapabilitiesV1 marks polls whose codex and claude capabilities represent executable availability.
 const ReviewHarnessCapabilitiesV1 = "review-harness-capabilities-v1"

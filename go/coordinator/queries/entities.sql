@@ -54,20 +54,22 @@ SELECT d.id, d.code, (SELECT state FROM fleet_conversation_state(d.id))::text AS
  coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')::text AS first_message
  FROM session d WHERE d.id=ANY(@ids::text[]);
 
--- name: EntCardExecution :one
+-- name: EntCardExecution :many
 SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.project_id, e.task_id, e.session_id, e.experiment_id, e.host_id, e.harness, e.model, e.problem,
- e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code
+ e.started_at, e.ended_at, e.updated_at, t.code AS task_code, t.title AS task_title, s.code AS session_code, l.code AS experiment_code,
+ -- who acted, as an act stores it: the outside session of a call, else the agent run itself
+ (CASE WHEN e.data->>'agentConnectionId'<>'' THEN 'agent-connection:'||(e.data->>'agentConnectionId')||coalesce('/'||nullif(split_part(e.data->>'mcpSessionId','.',1),''),'')
+   WHEN e.kind='agent_run' THEN 'execution:'||e.id ELSE '' END)::text AS actor
  FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
- LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=$1;
+ LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=ANY(@ids::text[]);
 
--- name: EntCardResult :one
--- A result by its id or the id of the legacy record it replaced; preview_id is its newest stored preview (its thumbnail,
+-- name: EntCardResult :many
+-- Results by their ids; preview_id is its newest stored preview (its thumbnail,
 -- else a video's poster), the picture its card shows, as ThreadStoredArtifacts picks it.
 SELECT a.id, a.code, a.name, a.state, a.project_id, a.media_type, a.size, a.content_hash, a.created_at, t.code AS task_code,
  coalesce((SELECT p.id FROM artifact p WHERE p.execution_id=a.execution_id AND p.derived_from_artifact_id=a.id AND p.state='stored' AND p.role IN ('thumbnail','poster')
   ORDER BY p.role='thumbnail' DESC, p.seq DESC LIMIT 1),'')::text AS preview_id
- FROM artifact a LEFT JOIN task t ON t.id=coalesce(a.task_id,(SELECT e.task_id FROM execution e WHERE e.id=a.execution_id)) WHERE a.id= @id OR a.legacy_id= @id
- LIMIT 1;
+ FROM artifact a LEFT JOIN task t ON t.id=coalesce(a.task_id,(SELECT e.task_id FROM execution e WHERE e.id=a.execution_id)) WHERE a.id=ANY(@ids::text[]);
 
 -- name: EntCardExperiment :one
 SELECT x.id, x.code, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x.created_at, coalesce(x.launched_at,x.created_at)::timestamptz AS at,
@@ -123,6 +125,7 @@ SELECT count(*) FROM task t LEFT JOIN task_derived d ON d.task_id=t.id
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE (sqlc.narg(ids)::text[] IS NULL OR x.id=ANY(sqlc.narg(ids)::text[]))
  AND (NOT @exclude_problem_decisions::boolean OR NOT (x.data ? 'problemDecision'))
+ AND (sqlc.narg(outside_project)::text IS NULL OR question_wire_visible(x, false, sqlc.narg(outside_project)::text)) -- a call for each row, so the hub only
  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
  AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE sqlc.narg(project)::text)
  AND (sqlc.narg(state)::text IS NULL OR x.state::text=sqlc.narg(state)::text)

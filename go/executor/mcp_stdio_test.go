@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 			os.Chmod(self, st.Mode().Perm()&^0022)
 		}
 	}
+	gitProtocols += ":file"    // the fixtures' remotes are folders
 	journalSynchronous = "OFF" // the test binary and its worker children: no fsync, see journalSynchronous
 	if mcpDependencyInvocation() || goToolexecInvocation() {
 		main()
@@ -37,6 +38,14 @@ func TestMain(m *testing.M) {
 			}
 			main()
 			os.Exit(0)
+		case "git-apart": // <checkout> <journal>: the first step of a push in a publishing server
+			_, done, err := forgeContext{Workdir: os.Args[2], Journal: os.Args[3]}.gitApart()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			done()
+			os.Exit(0)
 		case "mcp-fixture":
 			mcpFixture()
 			os.Exit(0)
@@ -48,7 +57,14 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(m.Run())
+	data, err := os.MkdirTemp("", "fleet-test-data-") // never the data folder of an executor on this host
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("FLEET_DATA_DIR", data)
+	code := m.Run()
+	os.RemoveAll(data)
+	os.Exit(code)
 }
 
 func mcpFixture() {

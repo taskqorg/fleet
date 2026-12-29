@@ -431,27 +431,30 @@ type dispatchContext struct {
 	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
 	runningAgents          map[string]int64
 	updating               map[string]string // pending executor release by host
+	justUpdated            map[string]bool   // hosts whose executor was updated within browserCheckAfterUpdate
 	appRouteMissingSince   int64             // the App publisher host's gap (hostPollObservationPayload), 0 while it has its route
 	accounts               []dispatchAccountRec
 	readings               map[string][]Reading
 	localReadings          map[string][]Reading
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
-	answeredProbes         []string                           // limits probes that had settled before the readings were read, which hold their answers
-	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
-	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
+	answeredProbes         []string                                            // limits probes that had settled before the readings were read, which hold their answers
+	settings               map[string]contract.PersonSettings                  // directors’ placement settings, read once per pass
+	mergeReadiness         map[string]map[string]map[string]observedForgeCheck // per project, read once per pass
+	shares                 *sharesExpiry                                       // the installation shares' end time, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
 
+// browserCheckAfterUpdate: an updated executor reports its browser only after its first browser check. Normally that is
+// under 40 seconds after its start; the latest move it caused came 166 seconds after one (23 to 29 December 2026).
+const browserCheckAfterUpdate = 3 * time.Minute
+
 // hostUpdatingTarget: the version a host is being drained or updated to, "" when it is not; placement refuses it
 // (RefusalHostUpdating) and the Hosts publishing route row reads the same answer.
 func hostUpdatingTarget(version *string, drain *contract.DrainReport, update mergedUpdate) string {
-	upd := &update.UpdateResult
-	if len(update.Parts) > 0 {
-		upd = update.Parts["executor"]
-	}
+	upd := update.executor()
 	if drain != nil && drain.Fenced && olderVersion(deref(version), drain.Target) {
 		return drain.Target
 	}
@@ -584,7 +587,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 	if err != nil {
 		return nil, err
 	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, settings: map[string]contract.PersonSettings{}}
+	k := &dispatchContext{hosts: map[string]dispatchHost{}, caps: map[string][]string{}, reviewHarnesses: map[string][]string{}, persistedSeen: map[string]float64{}, roots: map[string][]string{}, conns: map[string][]string{}, loads: map[string]*hostLoadObservation{}, running: map[string]int64{}, runningAgents: map[string]int64{}, updating: map[string]string{}, justUpdated: map[string]bool{}, settings: map[string]contract.PersonSettings{}}
 	k.diskInventory = make(map[string]*inventorySummary)
 	intermittent := map[string]bool{}
 	for _, h := range hs {
@@ -634,12 +637,7 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 				k.sandboxWait = map[string]string{}
 			}
 			k.sandboxWait[r.ID] = sandboxProbeWait(r.ID, o.AntigravitySandboxProbe)
-			detail := ""
-			if o.AntigravitySandboxProbe != nil {
-				detail = strings.TrimPrefix(deref(o.AntigravitySandboxProbe.Detail), contract.AntigravityLegacySandboxPrefix)
-			}
-			quotaStop := detail == contract.AntigravityQuotaStop || detail == "provider rejected the turn because quota was reached"
-			if !quotaStop {
+			if !sandboxQuotaStop(o.AntigravitySandboxProbe) {
 				if o.AntigravitySandboxProbe.Unknown() {
 					if k.sandboxProbeUnknown == nil {
 						k.sandboxProbeUnknown = map[string]bool{}
@@ -671,6 +669,10 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			k.updating[r.ID] = v
 		} else if intermittent[r.ID] && olderVersion(deref(o.Version), floor) {
 			k.updating[r.ID] = floor
+		}
+		if u := o.Update.executor(); u != nil && u.State == contract.UpdateStateOk {
+			at, err := time.Parse(time.RFC3339, u.At)
+			k.justUpdated[r.ID] = err == nil && time.Since(at) < browserCheckAfterUpdate
 		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)
@@ -954,6 +956,26 @@ func jsonTextOf(v any) []byte {
 		return b
 	}
 	return jsonBytes(v)
+}
+
+// sandboxQuotaStop: the probe has no result because the login's quota is used up.
+func sandboxQuotaStop(p *contract.AntigravitySandboxProbe) bool {
+	if p == nil {
+		return false
+	}
+	detail := strings.TrimPrefix(deref(p.Detail), contract.AntigravityLegacySandboxPrefix)
+	return detail == contract.AntigravityQuotaStop || detail == "provider rejected the turn because quota was reached"
+}
+
+// writesUnproven: since when (ms) the write probe of harness's own sandbox has had no result on the host, so that
+// placement starts only its read-only runs there. 0 when writing runs start, when the probe failed and in a quota stop.
+func (o hostSeen) writesUnproven(harness string) int64 {
+	p := o.AntigravitySandboxProbe
+	if harness != "antigravity" || contract.HasCapability(o.Capabilities, string(contract.CapabilityAntigravitySandboxWriteV1)) ||
+		!o.AntigravitySandboxProbeCurrent || !p.Measuring() && !p.Unknown() || sandboxQuotaStop(p) {
+		return 0
+	}
+	return p.SinceMs()
 }
 
 func antigravityNeedsSandboxWrite(agentConfig json.RawMessage) bool {
@@ -1472,9 +1494,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if err != nil {
 			return nil, err
 		}
-		mergeReadiness, err = projectMergeReadiness(q, *projectID)
-		if err != nil {
-			return nil, err
+		var read bool
+		if mergeReadiness, read = k.mergeReadiness[*projectID]; !read {
+			if mergeReadiness, err = projectMergeReadiness(q, *projectID); err != nil {
+				return nil, err
+			}
+			if k.mergeReadiness == nil {
+				k.mergeReadiness = map[string]map[string]map[string]observedForgeCheck{}
+			}
+			k.mergeReadiness[*projectID] = mergeReadiness
 		}
 	}
 	needsBrowserGrant := !design && requirements != nil && projectNeedsBrowserGrant(deref(projectID), settings)
@@ -1808,7 +1836,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			tools = slices.Concat(tools, e.hostTools)
 			missingTool := ""
 			for _, tool := range tools {
-				if tool == "browser" && browserToolAdvisory(design, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil, deref(projectID), siteTargetID) {
+				// Agent site access is advisory: a run that needs the browser is checked below (browserPlacementMissing).
+				if tool == "browser" && !design && ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil {
 					continue
 				}
 				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
@@ -1822,6 +1851,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				(!needsProductionCapture || contract.HasCapability(k.caps[id], string(contract.CapabilityFleetProductionCaptureV1)))
 			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID, hostHasBrowser) {
 				missingTool = "browser"
+			}
+			if missingTool == "browser" && k.justUpdated[id] && !contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) &&
+				!siteBrowserProfileDenied(needsBrowser, settings.Execution, prof.ID) {
+				skip(RefusalHostUpdating, id+" was just updated; its browser is not checked yet", "host:"+id+":updating")
+				continue
 			}
 			if missingTool != "" {
 				reason := "coding tool unavailable: " + missingTool + " on " + id
@@ -2017,7 +2051,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design && !noCheckout {
-				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
+				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) &&
+					!(need == contract.FleetGitConnection && contract.HasCapability(k.caps[id], string(contract.CapabilityGitReadV1))) {
 					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
 				}
@@ -2263,7 +2298,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig))
+	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig), !publishes(e))
 	skipAvoidedBotHost(out, e.avoidBotHost)
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
@@ -2370,7 +2405,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		queued.End(err)
 		ids = rows
 		if err == nil && polling == "" {
-			placed, err = q.db().DispPlacedUnhandedIDs(q.ctx())
+			placed, err = walkingIndex(q, func() ([]string, error) { return q.db().DispPlacedUnhandedIDs(q.ctx()) })
 		}
 		if err != nil || len(ids)+len(placed) == 0 {
 			return err
@@ -3349,8 +3384,12 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	return reconcileProblemSet(q, "", held, stalls, !st.skipped, nil)
 }
 
+func runningByHost(q *Request) ([]db.DispRunningByHostRow, error) {
+	return walkingIndex(q, func() ([]db.DispRunningByHostRow, error) { return q.db().DispRunningByHost(q.ctx()) })
+}
+
 func (k *dispatchContext) loadRunning(q *Request) error {
-	rows, err := q.db().DispRunningByHost(q.ctx())
+	rows, err := runningByHost(q)
 	if err != nil {
 		return err
 	}
@@ -4012,7 +4051,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		} else if check := deliveryCheckOf(liveSession.rest); check != nil {
 			// Read again at the start: the role or the director may have lost a right since the admission.
-			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, check.Reads)
+			reads := check.Reads
+			if hasAgreement { // its start text sends it to the plan, and no gap report names this read
+				reads = append(slices.Clone(reads), "fplan_get")
+			}
+			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, reads)
 			p.FleetOperations = rawList(ops)
 			if refusal != "" {
 				p.Instructions = ptr(refusal)
@@ -4032,6 +4075,15 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			var names []string
 			if task != "" {
 				names = taskWorkerOperationNames(q, task, toolPerson)
+				if publishes(e) && deref(liveSession.Access) != "read" {
+					asks, err := ownerMergeProject(q, *d.ProjectID)
+					if err != nil {
+						return none, err
+					}
+					if asks {
+						names = append(names, "approval_ask")
+					}
+				}
 			}
 			if hasAgreement {
 				names = append(names, "fplan_get", "fplan_apply")
@@ -4482,7 +4534,7 @@ func stopped(cs []*candidate) bool {
 type budgetStop struct{ id, reason string }
 
 // applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go).
-func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout bool) {
+func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout, noLogin bool) {
 	for _, c := range out {
 		if c.Skipped != "" {
 			continue
@@ -4491,7 +4543,7 @@ func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harn
 		if c.binding != nil {
 			k.account = c.binding.AccountID
 		}
-		if noCheckout && checkoutCause(routes[k].LastCause) {
+		if causeNotMet(routes[k].LastCause, noCheckout, noLogin) {
 			continue
 		}
 		if code, reason, cause := routeSkip(routes[k], k); code != "" {
@@ -4526,18 +4578,6 @@ func skipAvoidedBotHost(out []*candidate, host string) {
 			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
 		}
 	}
-}
-
-// browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.
-// A dev-next capture session names its target, so it is placed only where the browser tool exists:
-// a host whose browser cannot start (owner-mac) is skipped with "coding tool unavailable: browser".
-func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string) bool {
-	return !design && siteAccess && !captureSessionTarget(projectID, siteTargetID)
-}
-
-func captureSessionTarget(projectID, siteTargetID string) bool {
-	policy := contract.SiteScreenshotSettings(projectID)
-	return policy.Capture == "legacy" && siteTargetID == policy.Target
 }
 
 // browserProfileMissing: the project's execution settings do not give profileID the project-browser tool

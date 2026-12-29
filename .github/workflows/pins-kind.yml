@@ -4,7 +4,8 @@
 # status qualify-offline on the proposal's head and the proposal's body. Step 4 (hosts, through the Lab) and the merge
 # belong to the coordinator, which reads the open proposal; a failure in the body becomes its one owner question.
 #
-# Every write uses this run's GITHUB_TOKEN. Events it causes start no workflow, so the run dispatches ci on the head.
+# Every write uses this run's GITHUB_TOKEN. Events it causes start no workflow, so the run dispatches ci on the head, and
+# for host tools managed-browser too. A tool head without a managed-browser status was not checked with that browser.
 name: Managed component pins (one kind)
 on:
   workflow_call:
@@ -23,6 +24,8 @@ env:
   BRANCH: automation/${{ inputs.kind }}-pins
   KIND: ${{ inputs.kind }}
   PINS: config/${{ inputs.kind == 'cli' && 'harness' || 'tool' }}-pins.json
+  # What a proposal commits: a new Node also moves the line of the design capture unit that names its folder.
+  FILES: ${{ inputs.kind == 'cli' && 'config/harness-pins.json' || 'config/tool-pins.json deploy/design-verifier/fleet-design-host-capture.service' }}
   REFRESH: deploy/refresh-${{ inputs.kind == 'cli' && 'harness' || 'tool' }}-pins.mjs
   TITLE: Update managed ${{ inputs.kind == 'cli' && 'agent CLI' || 'host tool' }} pins
 jobs:
@@ -64,8 +67,8 @@ jobs:
           same=false
           if [ -n "$pr" ] && [ -n "$remote" ]; then
             git fetch origin "$remote"
-            # The dispatched ci runs the head's own ci.yml, so a head whose ci.yml lags main is rebuilt too.
-            git diff --quiet "$remote" -- "$PINS" && git diff --quiet "$remote" origin/main -- .github/workflows/ci.yml && git merge-base --is-ancestor "$remote^" origin/main && same=true
+            # A dispatched run uses the head's own workflow file, so a head whose file lags main is rebuilt too.
+            git diff --quiet "$remote" -- $FILES && git diff --quiet "$remote" origin/main -- .github/workflows/ci.yml $([ "$KIND" != tool ] || echo .github/workflows/managed-browser.yml) && git merge-base --is-ancestor "$remote^" origin/main && same=true
           fi
           if [ "$same" = true ]; then
             sha=$remote
@@ -76,7 +79,7 @@ jobs:
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git switch -c "$BRANCH"
-            git add "$PINS"
+            git add $FILES
             git commit -m "chore(deploy): update managed $KIND pins"
             git push --force-with-lease="refs/heads/$BRANCH:$remote" origin "$BRANCH"
             sha=$(git rev-parse HEAD)
@@ -196,7 +199,7 @@ jobs:
           } else if (waiting.length) {
             lines.push(`**Offline qualification is not checked: no ${waiting.join(' and ')} runner.** GitHub gave the job no machine. The next daily run checks this proposal again.`, '');
           } else {
-            lines.push('**Offline qualification passed** against the current pins on linux-amd64 and darwin-arm64. Next: qualification on the hosts with real accounts (step 4); the coordinator merges the proposal when that passes.', '');
+            lines.push('**Offline qualification passed** against the current pins on linux-amd64 and darwin-arm64. Next: ' + (process.env.KIND === 'cli' ? 'qualification on the hosts with real accounts (step 4); the coordinator merges the proposal when that passes.' : 'the coordinator reviews and merges it by hand.'), '');
           }
           lines.push(`Run: ${process.env.RUN}`);
           console.log(lines.join('\n'));
@@ -205,6 +208,7 @@ jobs:
           if grep -q 'fleet-pins-qualification:offline-passed' body.md; then
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=qualify-offline -f target_url="$RUN" -f description='Qualified against the current pins'
             gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
+            [ "$KIND" != tool ] || gh workflow run managed-browser.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
           elif grep -q 'fleet-pins-qualification:no-runner' body.md; then
             # pending: the next daily run qualifies this head again (job propose).
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=qualify-offline -f target_url="$RUN" -f description="$(sed -n 's/^\*\*Offline qualification is \(not checked: [^.]*\)\..*/\1/p' body.md)"

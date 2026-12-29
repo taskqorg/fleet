@@ -1,16 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -93,11 +99,12 @@ func (p *readOnlyProbe) QueryContext(context.Context, string, []driver.NamedValu
 type wrongColumn struct {
 	readOnlyProbe
 	asked, reply string
-	refusal      *pgconn.PgError
+	opening      error
+	refusal      error
 	rows         int
 }
 
-func (p *wrongColumn) Connect(context.Context) (driver.Conn, error) { return p, nil }
+func (p *wrongColumn) Connect(context.Context) (driver.Conn, error) { return p, p.opening }
 func (p *wrongColumn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if !strings.Contains(query, "information_schema") {
 		return nil, p.refusal
@@ -172,6 +179,21 @@ func unknownColumn(t *testing.T) {
 			t.Errorf("%s on %s: %s, want %q", c.code, c.database, got.body, c.want)
 		}
 	}
+
+	// MySQL gives SQLSTATE 42000 to a missing right on the grant's database and to a used-up limit too.
+	for _, c := range []struct {
+		number  uint16
+		opening bool
+		want    string
+	}{{1044, true, "access-db-unavailable"}, {1044, false, "query-refused"}, {1203, true, "access-db-unavailable"}, {1226, false, "access-db-unavailable"}, {1064, false, "query-refused"}} {
+		probe := &wrongColumn{refusal: &mysql.MySQLError{Number: c.number, SQLState: [5]byte([]byte("42000"))}}
+		if c.opening {
+			probe.opening = probe.refusal
+		}
+		if _, err := g.runQuery(t.Context(), sql.OpenDB(probe), false, "SHOW TABLES FROM shop", 1, 1<<10); accessQueryError(err) != c.want || accessSQLState(err) != "42000" {
+			t.Errorf("MySQL %d, while opening %t: %v is %s, want %s", c.number, c.opening, err, accessQueryError(err), c.want)
+		}
+	}
 }
 
 // The write guard reads literals, quoted identifiers, dollar quotes and comments as the database does.
@@ -205,5 +227,146 @@ func commitOutcome(t *testing.T) {
 	}
 	if err := writeCommitError(pgx.ErrTxCommitRollback); !errors.Is(err, pgx.ErrTxCommitRollback) || errors.Is(err, errWriteCommitUnknown) {
 		t.Fatalf("explicit rollback must stay known: %v", err)
+	}
+}
+
+// serveOneFile answers SFTP reads of one file: its size by path and by open handle, and the bytes it holds now.
+func serveOneFile(in io.Reader, out io.WriteCloser, byPath, opened int64, openedMode uint32, content []byte, sent *int) {
+	defer out.Close()
+	u32, u64 := binary.BigEndian.AppendUint32, binary.BigEndian.AppendUint64
+	for {
+		var head [4]byte
+		if _, err := io.ReadFull(in, head[:]); err != nil {
+			return
+		}
+		b := make([]byte, binary.BigEndian.Uint32(head[:]))
+		if _, err := io.ReadFull(in, b); err != nil {
+			return
+		}
+		kind, reply := b[0], []byte{fxpVersion, 0, 0, 0, 3}
+		if kind != fxpInit {
+			answer := func(kind byte, body []byte) { reply = append(append([]byte{kind}, b[1:5]...), body...) }
+			attrs := func(size int64, mode uint32) {
+				answer(fxpAttrs, u32(u64(u32(nil, attrSize|attrPerms), uint64(size)), mode))
+			}
+			status := func(code uint32) { answer(fxpStatus, append(u32(nil, code), sftpString("")...)) }
+			switch kind {
+			case fxpStat:
+				attrs(byPath, 0o100644)
+			case fxpFstat:
+				attrs(opened, openedMode)
+			case fxpOpen:
+				answer(fxpHandle, sftpString("h"))
+			case fxpRead:
+				r := reader{b: b[5:]}
+				r.str()
+				at := r.u64()
+				if at >= uint64(len(content)) {
+					status(fxEOF)
+					break
+				}
+				data := content[at:min(uint64(len(content)), at+uint64(r.u32()))]
+				*sent += len(data)
+				answer(fxpData, sftpString(string(data)))
+			default:
+				status(0)
+			}
+		}
+		if _, err := out.Write(append(u32(nil, uint32(len(reply))), reply...)); err != nil {
+			return
+		}
+	}
+}
+
+// files_get: tailBytes moves only the end of a file, a log that grows is still read whole, a file cut shorter is never
+// saved as a short one, and a file above the limit is refused before a byte is read.
+func fileReads(t *testing.T) {
+	content := bytes.Repeat([]byte("0123456789abcdef-"), 6000) // 102000 bytes, no multiple of a read
+	size := int64(len(content))
+	grown := append(bytes.Clone(content), bytes.Repeat([]byte("new line\n"), 9000)...)
+	huge := int64(1_561_779_330)
+	for _, c := range []struct {
+		name, args     string
+		byPath, opened int64
+		held           []byte
+		want           []byte
+		file, code     string
+	}{
+		{"whole", `{}`, size, size, content, content, "run.log", ""},
+		{"whole, growing", `{}`, size, size, grown, content, "run.log", ""},
+		{"tail", `{"tailBytes":40000}`, size, size, content, content[size-40000:], "tail-run.log", ""},
+		{"tail, growing", `{"tailBytes":40000}`, size, size, grown, content[size-40000:], "tail-run.log", ""},
+		{"tail of a smaller file", `{"tailBytes":16777216}`, size, size, content, content, "tail-run.log", ""},
+		{"tail, rotated before the open", `{"tailBytes":40000}`, huge, size, content, content[size-40000:], "tail-run.log", ""},
+		{"tail, cut shorter", `{"tailBytes":40000}`, size, size, content[:size-10], nil, "", "download-cut"},
+		{"huge", `{}`, huge, huge, content, nil, "", "reply-too-large"},
+		{"another kind once opened", `{"tailBytes":40000}`, size, size, content, nil, "", "file-refused"},
+		{"zero", `{"tailBytes":0}`, size, size, content, nil, "", "bad-request"},
+		{"negative", `{"tailBytes":-1}`, size, size, content, nil, "", "bad-request"},
+		{"above the top", `{"tailBytes":9223372036854775807}`, size, size, content, nil, "", "bad-request"},
+	} {
+		spool, err := openSpool(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, sent := &gateway{config: &config{}, spool: spool}, 0
+		served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var in accessArgs
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Error(err)
+			}
+			inR, inW := io.Pipe()
+			outR, outW := io.Pipe()
+			mode := uint32(0o100644)
+			if c.code == "file-refused" {
+				mode = 0o010644 // a pipe took the path between the look and the open
+			}
+			go serveOneFile(inR, outW, c.byPath, c.opened, mode, c.held, &sent)
+			f, err := newSFTP(inW, outR)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer f.close()
+			q := &request{id: "call", connection: "files", tool: "files_get", begun: time.Now()}
+			if a := g.streamSFTP(r.Context(), w, q, f, "/log/run.log", in.TailBytes); a != nil {
+				replyCall(w, q, a)
+			}
+		}))
+		line := contract.GatewayDownload(t.Context(), contract.GatewayTarget{URL: served.URL, Token: "invented"}, "files", "files_get",
+			[]byte(c.args), contract.Download{Root: t.TempDir()})
+		served.Close()
+		code := ""
+		if line.ErrorCode != nil {
+			code = *line.ErrorCode
+		}
+		var out struct {
+			Path, Name string
+			Bytes      int64
+			WholeBytes *int64
+			Partial    *bool
+		}
+		_ = json.Unmarshal(line.Output, &out)
+		if code != c.code {
+			t.Errorf("%s: %s %q %s, want %q", c.name, line.Outcome, code, line.Output, c.code)
+			continue
+		}
+		if c.want == nil {
+			if code != "download-cut" && sent != 0 {
+				t.Errorf("%s: %d bytes left the server", c.name, sent)
+			}
+			if code == "reply-too-large" && (!strings.Contains(string(line.Output), "1561779330") || !strings.Contains(string(line.Output), "tailBytes")) {
+				t.Errorf("%s: the refusal names no size or way: %s", c.name, line.Output)
+			}
+			continue
+		}
+		got, err := os.ReadFile(out.Path)
+		if err != nil || !bytes.Equal(got, c.want) || sent != len(c.want) || out.Name != c.file || out.Bytes != int64(len(c.want)) {
+			t.Errorf("%s: %v, %d bytes saved, %d sent, answer %s", c.name, err, len(got), sent, line.Output)
+		}
+		if c.args == `{}` && (out.WholeBytes != nil || out.Partial != nil) ||
+			c.args != `{}` && (out.WholeBytes == nil || *out.WholeBytes != size || out.Partial == nil || *out.Partial != (int64(len(c.want)) < size)) {
+			t.Errorf("%s: answer %s", c.name, line.Output)
+		}
 	}
 }

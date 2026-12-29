@@ -133,7 +133,7 @@ func diagnoseHost(q *Request, host string, wait time.Duration, ask bool) (contra
 		json.Unmarshal(w.Candidates, &cands)
 		for _, c := range cands {
 			if c.Host == b.Host && c.Skipped != "" { // an unskipped candidate here waits its turn: no reason to show
-				reason := c.Skipped
+				reason := viewerWait(q, c.Skipped, db.WorkStallsViewRow{Reason: deref(w.WaitReason)}, db.ExecutionUnhandedStartsRow{})
 				x.SkippedHere = &reason
 				break
 			}

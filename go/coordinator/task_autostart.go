@@ -118,7 +118,7 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	if role == "designer" {
 		text += "\n\nPrepare a private design proposal for the owner's selection and post its draft pictures as a decision card (question_ask with choice.unsealedArtifacts). Follow the project rules."
 	} else if t.FullDesign {
-		text += "\n\nImplement the owner's current design selection using the retained inputs supplied with this turn."
+		text += "\n\nImplement the current design selection using the retained inputs supplied with this turn."
 	} else {
 		text += firstStartInstruction
 	}
