@@ -37,6 +37,7 @@ type Store struct {
 	workStallQueue   transactionQueue
 	balanceQueue     transactionQueue // balance_view: one read slot at a time, see heavyReadQueue
 	runnersQueue     transactionQueue // executions_runners: likewise
+	listSpendQueue   transactionQueue // list_spend: likewise
 	runnerSpendMu    sync.Mutex
 	runnerSpendReads map[string]runnerSpendRead
 	authMu           sync.Mutex

@@ -10,6 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// listSpendStatementTimeout: a list's cost column is secondary, so a slow plan leaves it empty and frees the connection
+// instead of holding it for the pool's two minutes. Its longest query took 1.8 s on 28 and 29 December 2026.
+const listSpendStatementTimeout = "5s"
+
 func init() {
 	op("list_spend", listSpend)
 }
@@ -18,6 +22,9 @@ func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendRepl
 	out := contract.ListSpendReply{Rows: map[string][]contract.CostFigure{}}
 	if len(r.RowIds) == 0 {
 		return out, nil
+	}
+	if err := q.db().LiveStatementTimeout(q.ctx(), listSpendStatementTimeout); err != nil {
+		return out, err
 	}
 	return resourceLineageQuery(q, func() (contract.ListSpendReply, error) {
 		var p db.ListSpendCachedParams

@@ -256,7 +256,7 @@ An open task records one current stall with its reason and onset. Fleet observes
 
 Work-stall view requests queue before database checkout and use one shared read slot per coordinator. A cancelled request leaves the queue. After its own authorization, a request can reuse the last successful result for the same caller, authority, and filters if it joined the queue before that read settled. A later poll reads live stalls and recovery controls in the same scoped snapshot.
 
-`balance_view` and `executions_runners` run many sequential queries on one connection, so each waits in its own line before checkout, on the operation route and on host-bound MCP, and holds at most one shared read slot per coordinator. A cancelled request leaves the line; replies and access scoping are unchanged.
+`balance_view` and `executions_runners` run many sequential queries on one connection, so each waits in its own line before checkout, on the operation route and on host-bound MCP, and holds at most one shared read slot per coordinator. A cancelled request leaves the line; replies and access scoping are unchanged. `list_spend`, the cost column of a list, waits in a line of its own too, and each of its statements ends after 5 seconds: a slow plan leaves the column without fresh figures and does not take the read connections from the other pages.
 
 **State limits.** Every limit in this section is one constant in `go/coordinator/state_limits.go`, and the minute loop that enforces it reads that constant.
 
