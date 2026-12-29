@@ -435,8 +435,8 @@ CREATE POLICY visible ON lab_trial FOR SELECT TO public USING ((EXISTS ( SELECT 
 ALTER TABLE limit_reading_hour ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON limit_reading_hour;
 CREATE POLICY project_scope ON limit_reading_hour FOR ALL TO public USING ((EXISTS ( SELECT 1
-   FROM event e
-  WHERE (e.id = limit_reading_hour.event_id))));
+   FROM execution e
+  WHERE (e.id = limit_reading_hour.execution_id))));
 
 -- limit_reading_latest
 ALTER TABLE limit_reading_latest ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
