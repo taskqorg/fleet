@@ -1944,9 +1944,14 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 	return a.URL == b.URL && a.Repo == b.Repo && a.Number == b.Number && a.HeadSHA == b.HeadSHA && a.MergeSHA == b.MergeSHA && a.Release == b.Release && a.Stage == b.Stage
 }
 
+// visualByPerson: the project keeps the acceptance of its visible results to a person (integration.visualAcceptance).
+func visualByPerson(q *Request, t db.Task) bool {
+	return designImpactOf(t.CompletionRequirements) == "visual" && deliveryPolicyForProject(q, deref(t.ProjectID)).visualByPerson
+}
+
 func checkHumanAcceptance(q *Request, t db.Task, by string, requireIndependent bool) error {
 	view := acceptancePolicyView(t)
-	if view.human && (by == deliveryActor || !answersInPerson(q)) {
+	if (view.human || visualByPerson(q, t)) && (by == deliveryActor || !answersInPerson(q)) {
 		return fail(403, "This result requires human acceptance")
 	}
 	if (requireIndependent || view.visual) && (by == deliveryActor || !mayDecideTask(q, t.ID)) {
@@ -4543,6 +4548,8 @@ type deliveryProjectPolicy struct {
 	repos                map[string]bool
 	autoAccept           bool
 	autoAcceptConfigured bool
+	visualByPerson       bool // only a person accepts a visible result
+	visualConditions     string
 }
 
 type taskCompletionReq struct {
@@ -4646,9 +4653,11 @@ func deliveryPolicyForProject(q *Request, projectID string) deliveryProjectPolic
 			Host   string `json:"host"`
 		} `json:"repos"`
 		Integration struct {
-			Mode       string `json:"mode"`
-			AutoMerge  bool   `json:"autoMerge"`
-			AutoAccept *bool  `json:"autoAccept"`
+			Mode             string `json:"mode"`
+			AutoMerge        bool   `json:"autoMerge"`
+			AutoAccept       *bool  `json:"autoAccept"`
+			VisualAcceptance string `json:"visualAcceptance"`
+			VisualConditions string `json:"visualConditions"`
 		} `json:"integration"`
 	}
 	jsonRoundTrip(raw, &settings)
@@ -4659,6 +4668,7 @@ func deliveryPolicyForProject(q *Request, projectID string) deliveryProjectPolic
 			out.repos[strings.ToLower("github.com/"+m[1]+"/"+m[2])] = true
 		}
 	}
+	out.visualByPerson, out.visualConditions = settings.Integration.VisualAcceptance == "person", settings.Integration.VisualConditions
 	out.autoAccept = settings.Integration.Mode == "pr" && settings.Integration.AutoMerge
 	if settings.Integration.AutoAccept != nil {
 		out.autoAccept = *settings.Integration.AutoAccept

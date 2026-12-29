@@ -56,9 +56,9 @@ This design adds those operations. Saved definitions live in the coordinator's d
 
 ### CUJ 1: Change an agent and test it
 
-*   **Given**: the owner (architect) opens `claude-worker` on Agents; head is revision 3, synced with the repository.
+*   **Given**: the owner (architect) opens `coding-worker` on Agents; head is revision 3, synced with the repository.
 *   **When**: they change the model; the app calls `definition_draft_put` on each edit; they press Test, which calls `agent_test` with a prompt; then Diff (`definition_diff` draft against 3) and Save with a message (`definition_save` base 3).
-*   **Then**: revision 4 exists, by the owner, with the message; the next execution resolving `claude-worker` uses revision 4 and records `{kind: agent, id: claude-worker, revision: 4, contentSha}`; the row shows "ahead of repository"; the draft is gone.
+*   **Then**: revision 4 exists, by the owner, with the message; the next execution resolving `coding-worker` uses revision 4 and records `{kind: agent, id: coding-worker, revision: 4, contentSha}`; the row shows "ahead of repository"; the draft is gone.
 
 ### CUJ 2: Concurrent save
 
@@ -241,6 +241,8 @@ A draft is per person: `definition_draft_put` replaces it, with its `baseRevisio
 Profile resolution (the code behind `profiles_list` and agent session start), `loadPipeline` and `catalogue` read the head revision's content from the store instead of the file. Each creates a **definition reference** `{kind, id, revision, contentSha}` and the execution stores the list in a new `execution.definitions` column (JSON array, typed by the `DefinitionRef` contract). A pipeline run resolves the pipeline and every agent step's profile once at start and records them in `execution.definitions`; each step entry in the run's `data.steps` also records the `DefinitionRef` of its profile. The run keeps `definitionSha256` (the sha of the parsed pipeline, as today); `contentSha` of the pipeline ref is the canonical sha and is used for comparison from now on.
 
 A run or test from a draft records `{kind, id, revision: <base>, contentSha, draft: true}` and keeps the content it ran with the execution (a pipeline run's `data.definition`, as built; a draft profile's `agentConfig`), so no separate `draft_content` column is needed. The diff from the base is computed on read from the base revision and that content. A draft with `problems` cannot run: 400.
+
+**Replaced profiles.** `claude-worker` and `antigravity-worker` gave way to `coding-worker`. `readTrustedProfile` reads `coding-worker` for both names (`replacedProfiles`), because a retired profile is refused and open conversations and project settings still name them. A new start under an old name gets `coding-worker`. An open conversation keeps its stored copy: model, instructions, tools, skills and native session; it takes no later edit of `coding-worker` unless a person changes its profile, account or effort. An entry leaves the map once no open conversation and no project names it.
 
 Lab variants keep `config_ref` (the hash of pipeline and overrides, `lab.go`) and the existing `execution.config_ref` column, unchanged in meaning. Their trial executions get `definitions` like any run, so an assessment points at exact revisions.
 

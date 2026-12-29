@@ -387,6 +387,9 @@ func dailySummaryHTML(s contract.DailySummaryViewReply) string {
 			if r.Unproven != nil && *r.Unproven {
 				line += " · Live check unproven"
 			}
+			if r.NotChecked != nil && *r.NotChecked {
+				line += " · No live check configured"
+			}
 			lines = append(lines, line)
 		}
 		blocks = append(blocks, strings.Join(lines, "\n"))
@@ -451,6 +454,9 @@ func dailySummaryPlain(s contract.DailySummaryViewReply) string {
 			line := r.Title
 			if r.Unproven != nil && *r.Unproven {
 				line += " · Live check unproven"
+			}
+			if r.NotChecked != nil && *r.NotChecked {
+				line += " · No live check configured"
 			}
 			lines = append(lines, line)
 		}
