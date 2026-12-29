@@ -133,7 +133,7 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 			if review.Experiment != nil {
 				scope = "lab"
 			}
-			if _, err := recordReviewVerdict(q, &s, e.ID, reviewReportText(final)); err != nil {
+			if _, err := recordReviewVerdict(q, &s, &e, reviewReportText(final)); err != nil {
 				return err
 			}
 			id := work.ArtifactID
@@ -175,21 +175,41 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 		if err != nil {
 			return err
 		}
-		if verdict, err = recordReviewVerdict(q, &s, e.ID, final); err != nil {
+		if verdict, err = recordReviewVerdict(q, &s, &e, final); err != nil {
 			return err
 		}
 	}
 	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, verdict, missingReason)
 }
 
-func recordReviewVerdict(q *Request, s *agentSession, execution, report string) (string, error) {
+func recordReviewVerdict(q *Request, s *agentSession, e *agentExecution, report string) (string, error) {
 	head, verdict, summary := reviewVerdictDetail(report)
 	if head == "" && verdict != reviewPass {
 		head = s.ReviewHead
 	}
+	task, err := reviewResultTask(q, s, e.ProjectID, optStr(firstString(e.TaskID, s.ReviewTaskID)))
+	if err == nil {
+		err = reviewVerdictHistory(q, e.ID, optStr(e.ProjectID), deref(task), verdict, summary)
+	}
+	if err != nil {
+		return "", err
+	}
 	return verdict, q.db().ReviewResultSetVerdict(q.ctx(), db.ReviewResultSetVerdictParams{
-		ExecutionID: execution, ReviewHead: head, Verdict: verdict, VerdictSummary: summary, EarlierFindings: reviewEarlierFindings(report),
+		ExecutionID: e.ID, ReviewHead: head, Verdict: verdict, VerdictSummary: summary, EarlierFindings: reviewEarlierFindings(report),
 	})
+}
+
+// reviewVerdictHistory: the entry of a review's verdict in History, written before the verdict itself in the same
+// transaction. A retry that reads the same verdict again, or a review without a readable one, adds nothing.
+func reviewVerdictHistory(q *Request, execution string, project *string, task, verdict, summary string) error {
+	stored, err := q.db().ReviewResultGet(q.ctx(), execution)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if verdict == "" || verdict == deref(stored.Verdict) {
+		return nil
+	}
+	return audit(q, "review-verdict:"+execution, "verdict", stored.Verdict, verdict, auditExtra{ProjectID: project, TaskID: task, Reason: summary})
 }
 
 func confirmedReviewStopReason(e *agentExecution) string {

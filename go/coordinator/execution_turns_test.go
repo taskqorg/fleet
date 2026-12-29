@@ -8772,6 +8772,24 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// A review's verdict is one entry of its task, signed by the reviewer; the same verdict read again and an unreadable one add none.
+			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,delivered_at) SELECT id,'completed',now() FROM execution WHERE id IN ('signed-1','signed-2','signed-3')")
+			for _, x := range [][2]string{{"signed-1", "Fail. One place is missed"}, {"signed-2", "Pass"}, {"signed-2", "Pass"}, {"signed-3", "Unclear"}} {
+				write(func(q *Request) error {
+					_, err := recordReviewVerdict(q, &agentSession{ReviewTaskID: "signed-task"}, &agentExecution{ID: x[0], ProjectID: project}, "## Verdict\n\n"+x[1]+"\n")
+					return err
+				})
+			}
+			var reviews contract.HistoryViewReply
+			_, reviewed := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": "signed-task", "kinds": []string{"delivery"}, "excludeVerbs": []string{"merge admitted"}}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(reviewed), &reviews)
+			var verdicts []string
+			for _, x := range reviews.Entries {
+				verdicts = append(verdicts, strings.Join([]string{deref(x.Actor), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
+			}
+			if want := []string{"Cl " + code + "/2" + whom + " | " + titled + " | review passed | ok | ", "Cx " + code + " for InvPM | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
+				t.Errorf("the review verdicts in History: %q, want %q", verdicts, want)
+			}
 			// A host's update that did not succeed is an entry with its reason; one under way or done is none.
 			lifecycleSQL(t, e, "INSERT INTO host(id,host_id,state) VALUES('host:invented-host','invented-host','active')")
 			defer lifecycleSQL(t, e, "DELETE FROM host WHERE id='host:invented-host'")

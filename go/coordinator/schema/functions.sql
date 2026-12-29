@@ -458,7 +458,7 @@ BEGIN
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    -- An admission is stored twice; the row of its command is the entry.
    WHEN namespace = 'publishing-merge' AND r.field IN ('merge_admitted', 'merge_refused') THEN 'delivery'
-   WHEN namespace = 'outside-merge' THEN 'delivery'
+   WHEN namespace IN ('outside-merge', 'review-verdict') THEN 'delivery'
    WHEN r.target ~ '^problem:P-[0-9]+$' AND r.field IN ('open', 'close') THEN 'problem'
    WHEN namespace = 'session' AND r.field = 'archivedAt' THEN 'conversation'
    WHEN r.target LIKE 'host:%' AND r.field IN ('release', 'update') THEN 'release'
@@ -507,6 +507,12 @@ BEGIN
   ELSIF namespace = 'publishing-merge' THEN
    v := CASE WHEN r.field = 'merge_refused' THEN 'merge refused' ELSE 'merge admitted' END;
    o := CASE WHEN r.field = 'merge_refused' THEN 'failed' ELSE 'info' END; tid := r.payload->>'taskId';
+  ELSIF namespace = 'review-verdict' THEN
+   -- The reviewer's judgement of the work. A Fail is no fault of Fleet or of the run, so it is not a failed entry.
+   v := CASE WHEN r.value = '"pass"' THEN 'review passed' ELSE 'review failed' END;
+   o := CASE WHEN r.value = '"pass"' THEN 'ok' ELSE 'stopped' END;
+   act := 'execution:' || substr(r.target, length('review-verdict:') + 1); tid := r.payload->>'taskId'; sec := 'work';
+   det := jsonb_strip_nulls(jsonb_build_object('reason', r.payload->>'reason'));
   END IF;
  ELSE RETURN NULL; END IF;
  -- What an outside session does in its person's name is that session's act; the row itself keeps the person. A call's own
@@ -553,6 +559,11 @@ BEGIN
   ELSIF namespace = 'publishing-merge' THEN
    SELECT t.id, coalesce(t.code || ' ', '') || t.title INTO tid, ttl FROM task t WHERE t.id = tid AND t.project_id IS NOT DISTINCT FROM r.project_id;
    ttl := coalesce(nullif(concat_ws(' · ', ttl, r.payload->>'change'), ''), 'Merge');
+  ELSIF namespace = 'review-verdict' THEN
+   SELECT t.id, x.session_id, x.experiment_id, CASE WHEN x.experiment_id IS NULL THEN sec ELSE 'lab' END,
+     coalesce(coalesce(t.code || ' ', '') || t.title, nullif(nullif(s.title, ''), 'Conversation'), s.code, 'A change') INTO tid, sid, xid, sec, ttl
+   FROM execution x LEFT JOIN session s ON s.id = x.session_id LEFT JOIN task t ON t.id = tid AND t.project_id IS NOT DISTINCT FROM r.project_id
+   WHERE x.id = substr(r.target, length('review-verdict:') + 1);
   ELSIF namespace = 'outside-merge' THEN ttl := concat_ws(' · ', nullif(r.value->>'title', ''), r.payload->>'change');
   ELSIF k = 'release' AND r.field = 'update' THEN ttl := 'Update to ' || coalesce(r.value->>'version', '');
   ELSE ttl := r.target || ' ' || r.field; END IF;
