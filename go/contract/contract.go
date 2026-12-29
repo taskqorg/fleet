@@ -298,6 +298,9 @@ func ToolCapability(name string) string { return "tool:" + name }
 
 const PostgreSQLFixtureTool = "postgresql-fixture"
 
+// HostTools: the programs an executor looks up on its PATH and reports as tool:<name>.
+var HostTools = []string{"node", "pnpm", "podman"}
+
 // ForgeCapability: the capability of a forge connection to owner/repo (forge:<owner>/<repo>).
 func ForgeCapability(repo string) string { return "forge:" + repo }
 

@@ -405,6 +405,47 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStatePassed, "node", "browser")
 	step("the host reports the grant", 1, "", "")
 
+	// A task names what its live check needs. A missing item is said at creation, holds the first start with a Problem
+	// that says who repairs it, and the repair alone lets the task start. A name nothing can answer is refused.
+	declare := func(want int, names ...string) (string, string) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/task_create", doc{"title": "Invented check of " + strings.Join(names, " "), "projectId": project,
+			"completionRequirements": doc{"visualImpact": "nonvisual", "liveCheck": "Run the invented check.", "requiredCapabilities": names}}, e.ownerHeaders())
+		if code != want {
+			t.Fatalf("task_create with %v: %d %v, want %d", names, code, reply, want)
+		}
+		id, _ := reply["id"].(string)
+		said, _ := reply["waitReason"].(string)
+		return id, said
+	}
+	declare(400, "tool:git")        // no executor reports it, so installing it would change nothing
+	declare(400, "delivery_status") // no check run can get it
+	if _, said := declare(200, "problem_get"); strings.Contains(said, "Missing capability") {
+		t.Errorf("a role can run the check, yet the task says %q", said)
+	}
+	probed, said := declare(200, "tool:podman")
+	const lacksProbe = "Missing capability tool:podman: no host has this tool. Problems duty installs it"
+	if !strings.Contains(said, lacksProbe) {
+		t.Errorf("at creation the task says %q, want %q", said, lacksProbe)
+	}
+	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher", "taskId": probed,
+		"requestId": "probed", "text": "Run the invented check."}, e.ownerHeaders(), &session)
+	run, _ = jsonText(session.ExecutionId)
+	gapProblem := func(want int) {
+		t.Helper()
+		var open int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1 AND text LIKE '%'||$2||'%'`,
+			"placement:task:"+probed+taskCapabilityCause, lacksProbe).Scan(&open); err != nil || open != want {
+			t.Fatalf("%d open Problems name the missing tool, want %d; err %v", open, want, err)
+		}
+	}
+	step("no host has the declared tool", 0, lacksProbe, "")
+	gapProblem(1)
+	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
+	step("a host has the declared tool", 1, "", "")
+	gapProblem(0)
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, run) // frees the slot
+
 	// P-4742: a project without a checkout on the host stays one open Problem while other work starts there; only
 	// that project's checkout closes it.
 	const bare = "bare-project"

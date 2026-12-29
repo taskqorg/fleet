@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -276,6 +277,11 @@ func deliveryVerifierAhead(q *Request, t db.Task, author *agentExecution) (deliv
 	// A criterion Fleet cannot read names no operation; the installed check says what is wrong with it.
 	requirement, _ := taskLiveCheck(t)
 	reads := deliveryNamedRead.FindAllString(requirement, -1)
+	for _, name := range taskRequiredCapabilities(t) {
+		if slices.Contains(deliveryReads, name) {
+			reads = append(reads, name)
+		}
+	}
 	if len(reads) == 0 {
 		return none, nil
 	}
@@ -315,4 +321,88 @@ func deliveryVerifierNotice(q *Request, taskID, sessionID string) (string, error
 		return "", err
 	}
 	return "Live check verifier, before publication: " + ahead.message, nil
+}
+
+func taskRequiredCapabilities(t db.Task) []string {
+	var req taskCompletionReq
+	if cr, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &req)
+	}
+	return req.RequiredCapabilities
+}
+
+const taskCapabilityCause = ":capability" // ends the wait cause placement:task:<task>:capability
+
+// taskHostTools: the declared tools that placement looks for on a host.
+func taskHostTools(t db.Task) []string {
+	names := taskRequiredCapabilities(t)
+	return slices.DeleteFunc(slices.Clone(contract.HostTools), func(tool string) bool {
+		return !slices.Contains(names, contract.ToolCapability(tool))
+	})
+}
+
+// checkRequiredCapabilities refuses a name that no repair can ever supply: it would hold the task for good.
+func checkRequiredCapabilities(t db.Task) error {
+	valid := []string{"browser", contract.PostgreSQLFixtureTool}
+	for _, tool := range contract.HostTools {
+		valid = append(valid, contract.ToolCapability(tool))
+	}
+	if designImpactOf(t.CompletionRequirements) == "nonvisual" {
+		valid = append(valid, deliveryReads...)
+	}
+	for _, name := range taskRequiredCapabilities(t) {
+		if !slices.Contains(valid, name) {
+			return fail(400, "Unknown required capability "+name+". Valid for this task: "+strings.Join(valid, ", "))
+		}
+	}
+	return nil
+}
+
+// taskCapabilityGap: the first declared host tool or Fleet read that nobody can supply, and who repairs it; "" when
+// none or once a run has started. Nothing is stored, so a repair releases the task by itself.
+func taskCapabilityGap(q *Request, t db.Task) (string, error) {
+	tools := taskHostTools(t)
+	var reads []string
+	if designImpactOf(t.CompletionRequirements) == "nonvisual" {
+		reads = slices.DeleteFunc(taskRequiredCapabilities(t), func(name string) bool { return !slices.Contains(deliveryReads, name) })
+	}
+	if len(tools)+len(reads) == 0 || !openTask[string(t.State)] {
+		return "", nil
+	}
+	if started, err := q.db().DispTaskStarted(q.ctx(), &t.ID); err != nil || started {
+		return "", err
+	}
+	if len(tools) > 0 {
+		hosts, err := q.db().HostObservations(q.ctx())
+		if err != nil {
+			return "", err
+		}
+		for _, tool := range tools {
+			if !slices.ContainsFunc(hosts, func(h db.HostObservationsRow) bool {
+				var seen hostSeen
+				return lenientDecode(h.Payload, &seen) == nil && contract.HasCapability(seen.Capabilities, contract.ToolCapability(tool))
+			}) {
+				return "Missing capability " + contract.ToolCapability(tool) + ": no host has this tool. Problems duty installs it on a host.", nil
+			}
+		}
+	}
+	if len(reads) == 0 {
+		return "", nil
+	}
+	project := deref(t.ProjectID)
+	profile := jsonBytes(roleProfile(q, presetSettingsOf(projectSettingsOf(q, project)).Roles["worker"]))
+	person, err := resolvePersonLive(q, deref(t.DirectedBy))
+	if err != nil {
+		return "", err
+	}
+	if person != nil && mayAccessProjectID(person, project) {
+		if _, refusal := deliveryCheckOperations(profile, person, reads); refusal == "" {
+			return "", nil
+		}
+	}
+	_, refusal, err := deliveryCheckVerifier(q, t, &agentExecution{AgentConfig: profile}, reads)
+	if err != nil || refusal == "" {
+		return "", err
+	}
+	return "Missing capability " + strings.Join(reads, ", ") + ": " + refusal, nil
 }
