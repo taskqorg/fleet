@@ -9835,6 +9835,75 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES ('operator@invented.test','operator@invented.test','{operator}')")
 			lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ('operator@invented.test','project',$1)", project)
+			checkHistorySearch := func(who *Person, filter doc, want int64) {
+				t.Helper()
+				read := func(op string, request doc, reply any) {
+					t.Helper()
+					out, err := e.app.runOp(&Request{app: e.app, person: who}, op, jsonBytes(request), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := json.Unmarshal(jsonBytes(out), reply); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var rows contract.HistoryViewReply
+				var summary contract.HistorySummaryReply
+				var suggestions contract.HistorySuggestionsReply
+				read("history_view", filter, &rows)
+				if rows.Period == nil || rows.Period.Since == nil || rows.Period.Until == nil {
+					t.Fatalf("History did not report its effective search period: %+v", rows.Period)
+				}
+				filter["since"], filter["until"] = *rows.Period.Since, *rows.Period.Until
+				read("history_summary", doc{"filter": filter}, &summary)
+				read("history_suggestions", doc{"filter": filter, "field": "kind"}, &suggestions)
+				var intervals, suggested int64
+				for _, interval := range summary.Intervals {
+					intervals += interval.Events
+				}
+				for _, v := range suggestions.Suggestions {
+					suggested += v.Count
+				}
+				if int64(len(rows.Entries)) != want || summary.Events != want || len(summary.Intervals) != 60 || intervals != want || suggested != want {
+					t.Errorf("History search %q for %s: rows %d, events %d, interval events %d, suggestion events %d, want %d",
+						filter["query"], who.Email, len(rows.Entries), summary.Events, intervals, suggested, want)
+				}
+			}
+			lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES ('history-search@example.test','Viewer','{viewer}')")
+			lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ('history-search@example.test','project',$1)", project)
+			for _, who := range []*Person{person, {Email: "operator@invented.test"}, {Email: "history-search@example.test"}} {
+				var reasonMatches int64
+				if who == person {
+					reasonMatches = 1
+				}
+				checkHistorySearch(who, doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "query": "OTHER HOST down"}, reasonMatches)
+				checkHistorySearch(who, doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "query": "not placed Fleet"}, 2)
+				checkHistorySearch(who, doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "query": "not placed Fleet",
+					"conditions": []doc{{"field": "operation", "value": "not placed", "exclude": true}}}, 0)
+				checkHistorySearch(who, doc{"sessionId": "signed-talk", "verbs": []string{"wrote"}, "query": "Message InvPM Codex"}, 1)
+			}
+			// Ingest order and event time can differ. The cursor follows the
+			// exact event time used by search instead of dropping lower seqs.
+			lifecycleSQL(t, e, "UPDATE activity SET at=at-interval '1 day' WHERE seq=(SELECT max(seq) FROM activity WHERE group_key LIKE 'route_decision:%')")
+			filter := doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "query": "Fleet placed", "limit": 1}
+			var last *contract.HistoryEntry
+			for i := range 4 {
+				reply, err := e.app.runOp(&Request{app: e.app, person: person}, "history_view", jsonBytes(filter), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				page := reply.(contract.HistoryViewReply)
+				if len(page.Entries) != 1 || (page.NextCursor == nil) != (i == 3) {
+					t.Fatalf("History search page %d: %+v", i, page)
+				}
+				row := page.Entries[0]
+				if last != nil && (row.At > last.At || row.At == last.At && row.Seq >= last.Seq) {
+					t.Errorf("History search cursor returned %d at %v after %d at %v", row.Seq, row.At, last.Seq, last.At)
+				}
+				last, filter["before"] = &row, page.NextCursor
+			}
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email='history-search@example.test'")
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email='history-search@example.test'")
 			for who, c := range map[*Person][]string{
 				person: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: other-host is down", "not placed on , : invented-host is down", "not placed on , : invented-host is full (1 of 2)"},
 				{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: ", "not placed on , : ", "not placed on , : "},
@@ -10151,6 +10220,9 @@ func TestSQLRules(t *testing.T) {
 				// Another person's call names them as their signature does, never by their login, and the filter takes that name.
 				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"call"}, "actor": owner}); err != nil || !strings.Contains(got, `"subject":"execution:hubrow-call-`+own+`"`) || !strings.Contains(got, `"actorId":"`+owner+`"`) || strings.Contains(got, testOwnerEmail) {
 					t.Errorf("calls of %s in %s: %v %.2000s", owner, own, err, got)
+				}
+				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"call"}, "query": "external agent " + owner}); err != nil || !strings.Contains(got, `"subject":"execution:hubrow-call-`+own+`"`) || strings.Contains(got, `"subject":"execution:hubrow-call-`+other+`"`) {
+					t.Errorf("search for an external signature of %s in %s: %v %.1000s", owner, own, err, got)
 				}
 				// A name of two people gives the entries of both.
 				lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,actor,project_id,group_key) VALUES ('settings','changed','info','system','bot:hubrow-1',$1,$2,'hubrow'),('settings','changed','info','system','bot:hubrow-2','two-projects@namesake.test',$2,'hubrow')`, reader, own)
