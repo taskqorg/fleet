@@ -25,6 +25,31 @@ func (q *Queries) StreamActivityCopy(ctx context.Context) error {
 	return err
 }
 
+const streamBotSessions = `-- name: StreamBotSessions :many
+SELECT id FROM session WHERE id = ANY($1::text[]) AND bot_id IS NOT NULL
+`
+
+// Which of these conversations are a bot's.
+func (q *Queries) StreamBotSessions(ctx context.Context, sessions []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, streamBotSessions, sessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const streamChangeXid = `-- name: StreamChangeXid :one
 SELECT xid::text FROM change WHERE seq=$1
 `

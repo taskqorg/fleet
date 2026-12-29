@@ -8520,7 +8520,7 @@ func TestSQLRules(t *testing.T) {
 			// The references of a screen take one read for all runs and one for all results.
 			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state)
 				SELECT 'signed-result-'||n,$1,'prod','h'||n,1,'text/plain','invented.md','signed-1','stored' FROM generate_series(1,2) n`, project)
-			refs := func(want int, ids ...string) (calls uint32) {
+			refs := func(as *Request, want int, ids ...string) (calls uint32) {
 				ctx, span := obs.Start(e.ctx, "refs", obs.KindInternal)
 				var r contract.EntityRefsRequest
 				for _, id := range ids {
@@ -8530,7 +8530,7 @@ func TestSQLRules(t *testing.T) {
 					}
 					r.Refs = append(r.Refs, contract.EntityCardRequest{Kind: &kind, Id: &id})
 				}
-				if err := e.app.store.Read(ctx, nil, func(q *Request) error {
+				if err := e.app.store.Read(ctx, as, func(q *Request) error {
 					got, err := entityRefs(q, &r)
 					if err == nil && len(got.Items) != want {
 						t.Errorf("references to %v: %s", ids, jsonBytes(got))
@@ -8544,8 +8544,43 @@ func TestSQLRules(t *testing.T) {
 				}
 				return *span.PgCalls
 			}
-			if few, many := refs(2, "signed-1", "signed-result-1"), refs(5, "signed-1", "signed-2", "signed-3", "signed-none", "signed-result-1", "signed-result-2"); many != few {
+			if few, many := refs(nil, 2, "signed-1", "signed-result-1"), refs(nil, 5, "signed-1", "signed-2", "signed-3", "signed-none", "signed-result-1", "signed-result-2"); many != few {
 				t.Errorf("two references took %d database calls, six took %d", few, many)
+			}
+			// The batch keeps the rights: nothing of another project, and a Lab run only for an architect.
+			lifecycleSQL(t, e, "INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')", project)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,experiment_id) VALUES ('signed-trial','pipeline_run','succeeded',$1,'signed-lab')", project)
+			for _, c := range []struct {
+				role, project string
+				want          int
+			}{{"architect", project, 3}, {"operator", project, 2}, {"architect", "desiign", 0}} {
+				refs(&Request{app: e.app, person: &Person{Email: "reader@trial.test", Roles: []string{c.role}, Grants: []personGrant{{Kind: "project", ID: c.project}}}}, c.want, "signed-1", "signed-result-1", "signed-trial")
+			}
+			// A run outside a bot's conversation leaves the bot list of open pages alone.
+			var cursor int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by,bot_id) VALUES ('signed-bot-talk',$1,$2,'signed-bot')", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id) VALUES ('signed-own','agent_run','succeeded',$1,'signed-bot-talk'),
+				('signed-other','agent_run','succeeded',$1,'signed-talk'),('signed-job','host_job','succeeded',$1,NULL)`, project)
+			reread := map[string]bool{}
+			for held := true; held; { // a running transaction of the app holds the feed back for a moment
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					cs, _, _, waits, err := since(q.ctx(), q.tx, cursor, 500)
+					held = waits
+					for _, c := range cs {
+						if c.Kind == "execution" && strings.HasPrefix(c.Id, "signed-") {
+							reread[c.Id] = slices.Contains(c.Touches, "bot_list")
+						}
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !maps.Equal(reread, map[string]bool{"signed-own": true, "signed-other": false, "signed-job": false}) {
+				t.Errorf("runs that make a page read the bot list again: %v", reread)
 			}
 			for actor, want := range map[string]string{"execution:signed-1": "Cx " + code + " for InvPM", testOwnerEmail: strings.TrimPrefix(whom, " for "), deliveryActor: "Fleet", "operator": "unnamed", "": "Author unavailable"} {
 				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
