@@ -216,6 +216,10 @@
   .history-results .history-errors { color: var(--danger-fg); }
   .history-time { margin-inline-start: auto; }
   .history-head:has(.history-calendar) { position: relative; }
+  @media (max-height: 360px) {
+    .history-head { display: contents; }
+    .history-search { position: sticky; inset-block-start: 0; z-index: 2; background: var(--bg); }
+  }
   .history-plot {
     display: grid;
     grid-template-columns: repeat(60, minmax(0, 1fr));
