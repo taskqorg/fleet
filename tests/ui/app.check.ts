@@ -146,7 +146,7 @@ try {
           covered: [...row.querySelectorAll('.row-facts > *')].map(box).filter(a => a.left < box(row).left || a.right > box(row).right || a.left < strip.right - 1 && strip.left < a.right - 1 && a.top < strip.bottom - 1 && strip.top < a.bottom - 1).length };
       });
       console.log(`Runners at ${width} px: ${JSON.stringify(seen)}`);
-      if (width === 390) assert.ok(!seen.cut && !seen.codes && !seen.covered, `Runners at ${width} px: ${JSON.stringify(seen)}`);
+      assert.ok(!seen.cut && !seen.codes && !seen.covered, `Runners at ${width} px: ${JSON.stringify(seen)}`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
