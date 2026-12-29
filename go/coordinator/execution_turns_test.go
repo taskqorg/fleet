@@ -8997,17 +8997,21 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("merges outside Fleet in History after %v: %v %s", c.set, err, jsonBytes(merged))
 				}
 			}
-			// An outside agent reads and sets that login of its own person and nothing else of the settings; History names the session.
+			// The owner's outside agent reads and sets the owner's login and nothing else of the settings; History names the session.
+			// Another person's agent has neither operation.
+			other := &hubAuthContext{person: &Person{Email: "outsider@trial.test", Roles: []string{"architect"}, Grants: []personGrant{{Kind: "*"}}}, connID: conn}
 			for _, c := range []struct {
+				by     *hubAuthContext
 				op     string
 				body   doc
 				status int
 				want   string
-			}{{"person_settings_set", doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 403, ""}, {"person_settings_get", doc{"email": "outsider@trial.test"}, 403, ""},
-				{"person_settings_set", doc{"githubLogin": "dev", "timezone": "Europe/Nicosia"}, 403, ""}, {"person_settings_set", doc{"githubLogin": "not a login"}, 400, ""},
-				{"person_settings_set", doc{"githubLogin": "Dev"}, 200, `{"githubLogin":"Dev"}`}, {"person_settings_get", doc{}, 200, `{"githubLogin":"Dev"}`},
-				{"person_settings_set", doc{"githubLogin": ""}, 200, `{"githubLogin":""}`}} {
-				out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &hubFleetCall{auth: auth, sessionID: "ms_login.signature", started: time.Now()}, c.op, jsonBytes(c.body))
+			}{{other, "person_settings_set", doc{"githubLogin": "dev"}, 403, ""}, {other, "person_settings_get", doc{}, 403, ""},
+				{auth, "person_settings_set", doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 403, ""}, {auth, "person_settings_get", doc{"email": "outsider@trial.test"}, 403, ""},
+				{auth, "person_settings_set", doc{"githubLogin": "dev", "timezone": "Europe/Nicosia"}, 403, ""}, {auth, "person_settings_set", doc{"githubLogin": "not a login"}, 400, ""},
+				{auth, "person_settings_set", doc{"githubLogin": "Dev"}, 200, `{"githubLogin":"Dev"}`}, {auth, "person_settings_get", doc{}, 200, `{"githubLogin":"Dev"}`},
+				{auth, "person_settings_set", doc{"githubLogin": ""}, 200, `{"githubLogin":""}`}} {
+				out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &hubFleetCall{auth: c.by, sessionID: "ms_login.signature", started: time.Now()}, c.op, jsonBytes(c.body))
 				status := 200
 				if err != nil {
 					status, _, _ = errorAnswer(err)
