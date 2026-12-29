@@ -28,7 +28,7 @@ var triggerOps = map[string]string{
 	"fleet_job":    "Fleet's own work",
 }
 
-// fleetJobs: the jobs of fleet_job, with their Schedule lines. Fleet itself, as the saver of an entry, calls these and
+// fleetJobs: the jobs of fleet_job, with their Schedule lines; a new job is a row here and a case in fleetJob. Fleet itself, as the saver of an entry, calls these and
 // nothing else.
 var fleetJobs = map[string]string{
 	"price-refresh": "Reads the providers' prices; a changed price waits in a Problem",
@@ -62,7 +62,9 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 		err := q.app.store.Write(q.ctx(), nil, []string{telegramWatchLock}, func(w *Request) (err error) {
 			var note string
 			note, err = telegramDailySummary(w, now, q.entrySlot)
-			out.Note = optStr(note)
+			if out.Note = optStr(note); note != "" { // nothing was owed
+				out.Nothing = ptr(true)
+			}
 			return err
 		})
 		return out, err
@@ -263,6 +265,10 @@ func triggerCall(ctx context.Context, a *App, id string, now time.Time, manual b
 		}
 		st := state(fresh)
 		var wait *opWait
+		// A call that found nothing to do leaves no trace: no audit line, no count, no change record.
+		if reply, ok := out.(contract.FleetJobReply); ok && callErr == nil && reply.Nothing != nil && *reply.Nothing && deref(fresh.LastError) == "" {
+			return nil
+		}
 		switch {
 		case callErr == nil:
 			st.Fires, st.LastFireAt = fresh.Fires+1, &now

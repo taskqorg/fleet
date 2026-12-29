@@ -594,7 +594,8 @@ func (v *ExecutionsPage) Validate() error {
 }
 
 type FleetJobReply struct {
-	Note *string `json:"note,omitempty"`
+	Note    *string `json:"note,omitempty"`
+	Nothing *bool   `json:"nothing,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
