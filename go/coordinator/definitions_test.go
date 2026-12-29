@@ -92,6 +92,16 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 			t.Errorf("%q is the gap %q, want %q", text, class, want)
 		}
 	}
+	// Only an edit that can change a class makes the agent-gaps pass classify again.
+	for edited, again := range map[string]bool{
+		strings.Replace(string(raw), `"noFinding": ["42703", `, `"noFinding": [`, 1):              false,
+		strings.Replace(string(raw), `"class": "sandbox-write"`, `"class": "sandbox-network"`, 1): true,
+	} {
+		rules, err := parseGapRules([]byte(edited))
+		if err != nil || edited == string(raw) || (rules.digest != gaps.digest) != again {
+			t.Errorf("an edit classifies again: %v, want %v (%v)", !again, again, err)
+		}
+	}
 	// One task-value text reaches the three roles: the pm and fleet-ops payloads, and the hub for outside agents.
 	guides, err := hubGuides()
 	if err != nil {

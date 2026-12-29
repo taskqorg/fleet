@@ -127,6 +127,32 @@ var (
 	frequencyFindings []contract.Finding
 )
 
+// diskBudgetFinding: Fleet's bytes still reach the host's configured budget after a sweep. Idle bytes alone request a sweep
+// (overDiskWatermark) and are no Problem.
+func diskBudgetFinding(h string, s inventorySummary, budget *int64) (contract.Finding, bool) {
+	if budget == nil || *s.AllocatedBytes < *budget {
+		return contract.Finding{}, false
+	}
+	f := contract.Finding{Rule: "disk-budget", Subject: h, Value: float64(*s.AllocatedBytes),
+		Cause: "problem:host:" + h + ":disk-budget", HostId: &h, Exemplars: []string{}}
+	text(&f, fmt.Sprintf("Fleet disk use on %s still reaches its budget of %.3g GB after a guarded sweep (%.3g GB allocated, %.3g GB eligible for cleanup).",
+		h, float64(*budget)/1e9, f.Value/1e9, float64(s.IdleBytes)/1e9))
+	return f, true
+}
+
+// leftoversFinding: two recorded inventories name the same cleanup candidates, and these hold at least the bytes that
+// count as growth (disk-growth): teardown keeps failing or the coordinator does not know the directories. A worktree kept
+// by cleanup.keepWhen is not a fault.
+func leftoversFinding(h string, s inventorySummary) (contract.Finding, bool) {
+	if s.Repeated == 0 || s.RepeatedBytes < ruleDiskGrowthBytes {
+		return contract.Finding{}, false
+	}
+	f := contract.Finding{Rule: "leftovers", Subject: h, Value: float64(s.Repeated), Cause: "problem:host:" + h + ":leftovers", HostId: ptr(h), Exemplars: []string{}}
+	text(&f, fmt.Sprintf("Recurring worktree cleanup candidates on %s (%d, %s GB). The coordinator classified each candidate as teardown or unknown in both of the host's last two recorded inventories. Host receipt and removal require separate evidence.",
+		h, s.Repeated, gb(s.RepeatedBytes)))
+	return f, true
+}
+
 // cleanupStateRules: leftovers, personal-output, cleanup-failing and run-frequency over Postgres.
 func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) {
 	var out []contract.Finding
@@ -154,25 +180,13 @@ func cleanupStateRules(ctx context.Context, a *App) ([]contract.Finding, error) 
 				if err != nil {
 					return err
 				}
-				if host != nil && s.overDiskWatermark(host.FleetMaxBytes) {
-					f := contract.Finding{Rule: "disk-budget", Subject: h, Value: float64(*s.AllocatedBytes),
-						Cause: "problem:host:" + h + ":disk-budget", HostId: &h, Exemplars: []string{}}
-					text(&f, fmt.Sprintf("Fleet disk use on %s still exceeds a cleanup watermark after a guarded sweep (%.3g GB allocated, %.3g GB eligible for cleanup).", h, f.Value/1e9, float64(s.IdleBytes)/1e9))
-					out = append(out, f)
+				if host != nil {
+					if f, ok := diskBudgetFinding(h, s, host.FleetMaxBytes); ok {
+						out = append(out, f)
+					}
 				}
 			}
-			// Two recorded inventories name the same cleanup candidate: its teardown keeps failing or the coordinator does not
-			// know the directory. A worktree kept by cleanup.keepWhen is not a fault.
-			if s.Repeated > 0 {
-				f := contract.Finding{Rule: "leftovers", Subject: h, Value: float64(s.Repeated), Cause: "problem:host:" + h + ":leftovers", HostId: ptr(h), Exemplars: []string{}}
-				sentences := []string{
-					fmt.Sprintf("Recurring worktree cleanup candidates on %s (%d).", h, s.Repeated),
-					"The coordinator classified each candidate as teardown or unknown in both of the host's last two recorded inventories. Host receipt and removal require separate evidence.",
-				}
-				if s.LeftoverBytes != nil {
-					sentences = append(sentences, fmt.Sprintf("The latest inventory recorded %s GB across all cleanup candidates.", gb(*s.LeftoverBytes)))
-				}
-				text(&f, strings.Join(sentences, " "))
+			if f, ok := leftoversFinding(h, s); ok {
 				out = append(out, f)
 			}
 			for project, n := range s.Personal {

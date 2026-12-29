@@ -102,19 +102,6 @@ WHERE state = 'open' AND addressed_to = 'bot:' || @bot::text AND data->>'batchRu
 -- Counts the bot's failed wakes in a row; a run that looked at its Problems ends the row.
 UPDATE bot SET failed_wakes = CASE WHEN @failed::bool THEN failed_wakes + 1 ELSE 0 END WHERE id = @id::text;
 
--- name: ProblemsHeldByBrokenRuns :many
--- The Problems that the outcome rule handed to the coordinator although one of the two runs it counted had no Fleet
--- operations. Runs recorded so before Fleet failed them ended as succeeded. Counted are the runs that looked at it
--- (runLookedAtProblems): content holds the failures that count. The newest two are the ones the hold counted, as a held
--- Problem is given to no run.
-SELECT p.id, p.seq, p.project_id FROM problem p
-WHERE p.owner_bot_id = @bot::text AND p.state = 'open' AND p.held_by = 'bot:' || @bot::text AND p.held_need LIKE 'Two runs left no outcome.%'
- AND EXISTS (SELECT 1 FROM (SELECT e.id FROM execution e WHERE e.bot_id = @bot::text AND e.kind = 'agent_run'
-   AND (e.state = 'succeeded' OR e.state = 'failed' AND e.problem LIKE ANY(@content::text[]))
-   AND e.data->'settledProblems' ? p.id ORDER BY e.seq DESC LIMIT 2) counted
-  WHERE NOT run_had_operations(counted.id))
-ORDER BY p.seq FOR UPDATE OF p;
-
 -- name: BotHostWithoutOperations :one
 -- The host of the bot's last ended run, when that run had no Fleet operations; else ''.
 SELECT coalesce((SELECT CASE WHEN NOT run_had_operations(last.id) THEN last.host_id END FROM (SELECT e.id, e.host_id FROM execution e

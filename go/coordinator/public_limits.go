@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -44,13 +45,57 @@ type publicLimitsMonth struct {
 	Partial         bool     `json:"partial"`
 }
 
+// publicLimitsHistory is the pass's last full read. Closed readings do not change, so for an hour the pass reads again
+// only the readings since cut, which lies before that read for readings that were still being written.
+type publicLimitsHistory struct {
+	cut     int64
+	links   quotaLinks
+	samples map[string]map[string][]limitObs
+}
+
+func (h *publicLimitsHistory) read(ctx context.Context, a *App, now time.Time, since int64, links quotaLinks) (map[string]map[string][]limitObs, error) {
+	if h.samples == nil || now.UnixMilli()-h.cut > hourMs || !maps.Equal(h.links.aliases, links.aliases) || !maps.Equal(h.links.members, links.members) {
+		samples, err := limitHistory(ctx, a, since, links)
+		if err == nil {
+			*h = publicLimitsHistory{cut: now.Add(-10 * time.Minute).UnixMilli(), links: links, samples: samples}
+		}
+		return samples, err
+	}
+	recent, err := limitHistory(ctx, a, h.cut, links)
+	if err != nil {
+		return nil, err
+	}
+	return joinLimitHistory(h.samples, recent, h.cut), nil
+}
+
+// joinLimitHistory: the samples of past before cut, then those of recent.
+func joinLimitHistory(past, recent map[string]map[string][]limitObs, cut int64) map[string]map[string][]limitObs {
+	out := map[string]map[string][]limitObs{}
+	for i, history := range []map[string]map[string][]limitObs{past, recent} {
+		for account, periods := range history {
+			if out[account] == nil {
+				out[account] = map[string][]limitObs{}
+			}
+			for period, samples := range periods {
+				for _, x := range samples {
+					if i == 1 || x.at < cut {
+						out[account][period] = append(out[account][period], x)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 func init() {
 	onStart(func(ctx context.Context, a *App) {
 		if dir := os.Getenv("FLEET_PUBLIC_LIMITS_DIR"); dir != "" {
+			var past publicLimitsHistory
 			every(ctx, "public-limits", time.Minute, func(ctx context.Context) error {
 				var snapshot publicLimitsSnapshot
 				if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-					snapshot, err = collectPublicLimits(q, time.Now().UTC())
+					snapshot, err = collectPublicLimits(q, time.Now().UTC(), &past)
 					return err
 				}); err != nil {
 					return err
@@ -80,7 +125,7 @@ func writePublicLimits(dir string, snapshot publicLimitsSnapshot) error {
 	return os.Rename(f.Name(), filepath.Join(dir, "limits.json"))
 }
 
-func collectPublicLimits(q *Request, now time.Time) (publicLimitsSnapshot, error) {
+func collectPublicLimits(q *Request, now time.Time, past *publicLimitsHistory) (publicLimitsSnapshot, error) {
 	snapshot := publicLimitsSnapshot{Version: 1, GeneratedMs: now.UnixMilli(), Accounts: []publicLimitsSubscription{}}
 	links, err := activeQuotaLinks(q)
 	if err != nil {
@@ -112,7 +157,7 @@ func collectPublicLimits(q *Request, now time.Time) (publicLimitsSnapshot, error
 	current := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	previous := current.AddDate(0, -1, 0)
 	ctx := withTx(q)
-	history, err := limitHistory(ctx, q.app, previous.AddDate(0, 0, -7).UnixMilli(), links)
+	history, err := past.read(ctx, q.app, now, previous.AddDate(0, 0, -7).UnixMilli(), links)
 	if err != nil {
 		return snapshot, err
 	}

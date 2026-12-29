@@ -2711,11 +2711,20 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 		return recoveryBlocked, time.Time{}, nil
 	}
+	if e != nil && e.terminal() && e.Report != nil && e.Report.Outcome == "failed" &&
+		slices.ContainsFunc(attempts, func(a db.TaskDeliveryVerification) bool { return a.ExecutionID == e.ID }) {
+		run, err := returnFailedDeliveryCheck(q, t, e, pr, requirement, key)
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return recover("The delivery check failed and no conversation can take the repair: "+refusal.Msg, "latest_turn_failed")
+		}
+		if err == nil && run != nil {
+			span.Set("fleet.delivery_verify.decision", "admitted")
+		}
+		return "", now.Add(5 * time.Second), err
+	}
 	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.", deliveryCheckBudgetSpent)
-	}
-	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" {
-		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.", "latest_turn_failed")
 	}
 	deadline := windowEnd
 	if installed {

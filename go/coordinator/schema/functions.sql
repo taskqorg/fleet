@@ -467,8 +467,9 @@ BEGIN
    'value', CASE WHEN r.field = 'review-replan' THEN jsonb_build_object('Change', left(r.value->>'Change', 500), 'Dropped', r.value->'Dropped', 'DroppedTotal', r.value->'DroppedTotal', 'FollowUps', r.value->'FollowUps')
      WHEN length(r.value::text) <= 2000 THEN r.value END));
  ELSE RETURN NULL; END IF;
- -- What an outside session does in its person's name is that session's act; the row itself keeps the person.
- IF act LIKE '%@%' AND current_setting('fleet.actor', true) LIKE 'agent-connection:%' THEN act := current_setting('fleet.actor', true); END IF;
+ -- What an outside session does in its person's name is that session's act; the row itself keeps the person. A call's own
+ -- entry names the session in its detail and keeps the person as its actor.
+ IF TG_TABLE_NAME <> 'execution' AND act LIKE '%@%' AND current_setting('fleet.actor', true) LIKE 'agent-connection:%' THEN act := current_setting('fleet.actor', true); END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN
   IF TG_TABLE_NAME = 'execution' THEN

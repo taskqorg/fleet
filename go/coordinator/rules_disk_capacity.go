@@ -18,9 +18,6 @@ const (
 )
 
 var (
-	ruleDiskWarnHours     = envFloat("FLEET_RULE_DISK_CAPACITY_WARN_HOURS", 24)
-	ruleDiskCriticalHours = envFloat("FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS", 1)
-
 	// Protected by rulesMu and immutable after publication. Replay the last reading as stale on collection failure.
 	diskCapacityReadings map[string]contract.HostDiskCapacity
 	diskCapacityReadOK   bool
@@ -155,7 +152,7 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 			if reading.RefusalFloorBytes != nil && current.Free <= *reading.RefusalFloorBytes {
 				reading.HoursToRefusal = ptr(0.0)
 			}
-			if f, ok := diskCapacityFinding(&reading, current, baseline); ok {
+			if f, ok := diskCapacityFinding(&reading, current); ok {
 				findings = append(findings, f)
 			}
 		}
@@ -165,28 +162,17 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 }
 
 // diskCapacityFinding sets the reading's level and returns the finding that opens a Problem. The Problem waits for the
-// evidence that the urgent sweep finished and the level still holds; a recovered volume opens none.
-func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHeartbeat) (contract.Finding, bool) {
+// evidence that the urgent sweep finished and the level still holds; a recovered volume opens none. Only the free space
+// counts: one hour's change is a reading on the host's page, not a forecast that raises a level.
+func diskCapacityFinding(r *contract.HostDiskCapacity, current diskHeartbeat) (contract.Finding, bool) {
 	title := "Disk space running low"
 	level := diskLevel(current.HostID, current.Free, r.TotalBytes)
-	if h := r.HoursToRefusal; h != nil && (level == nil || *level != contract.HostDiskCapacityLevelFailure) {
-		switch {
-		case *h <= ruleDiskCriticalHours:
-			level = ptr(contract.HostDiskCapacityLevelFailure)
-		case *h <= ruleDiskWarnHours:
-			level = ptr(contract.HostDiskCapacityLevelWarning)
-		}
-	}
 	if level == nil {
 		return contract.Finding{}, false
 	}
 	r.Warning = level
-	refused := r.RefusalFloorBytes != nil && current.Free <= *r.RefusalFloorBytes
-	switch {
-	case refused:
+	if *level == contract.HostDiskCapacityLevelFailure {
 		title = "Placement refused for disk"
-	case *level == contract.HostDiskCapacityLevelFailure:
-		title = "Disk space critical"
 	}
 	if current.Swept == 0 || !contract.HostDiskReclaim(&current.Free, r.TotalBytes) {
 		// Until the executor's urgent sweep has finished (it starts below the reserve), self-healing may still free space; a
@@ -199,21 +185,11 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 	if r.RefusalFloorBytes != nil {
 		message += fmt.Sprintf("; placement refuses a host below %.3g GB%s", *r.RefusalFloorBytes/1e9, floorNight(current.HostID, *r.RefusalFloorBytes))
 	}
-	message += "."
-	if r.HoursToRefusal != nil && !refused {
-		message += fmt.Sprintf(" Estimated time to placement refusal is %.2g hours at %.3g GB/h.", *r.HoursToRefusal, *r.BurnBytesPerHour/1e9)
-	} else if r.BurnBytesPerHour == nil && !refused {
-		message += " Forecast unavailable."
-	}
-	if baseline.At != 0 {
-		f.Baseline = ptr(baseline.Free)
-		f.Exemplars = append(f.Exemplars, baseline.TraceID)
-	}
-	text(&f, message)
+	text(&f, message+".")
 	return f, true
 }
 
-// An absent finding is a clean pass only when the host's current bytes and depletion rate were both observed.
+// An absent finding is a clean pass only when the host's current bytes were observed.
 func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[string]contract.HostDiskCapacity) *Problem {
 	host, ok := strings.CutPrefix(cause, "problem:host:")
 	if !ok {
@@ -224,17 +200,10 @@ func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[
 		return nil
 	}
 	r, found := readings[host]
-	if found && !r.Stale && r.BurnBytesPerHour != nil {
+	if found && !r.Stale {
 		return nil
 	}
-	data := ruleProblemData{HostID: &host}
-	text := fmt.Sprintf("Disk capacity on %s. Current free space and forecast are unavailable.", host)
-	if found && !r.Stale {
-		text = fmt.Sprintf("Disk capacity on %s. The Fleet data volume has %.3g GB available. Forecast unavailable.", host, r.FreeBytes/1e9)
-		data.Value = &r.FreeBytes
-		data.Exemplars = []string{deref(r.TraceId)}
-	}
-	return &Problem{Cause: cause, Text: text, Rule: diskCapacityRule, Data: data}
+	return &Problem{Cause: cause, Text: fmt.Sprintf("Disk capacity on %s. Current free space is unavailable.", host), Rule: diskCapacityRule, Data: ruleProblemData{HostID: &host}}
 }
 
 func addHostDiskCapacity(reply *contract.HostsListReply) {
@@ -255,7 +224,7 @@ func addHostDiskCapacity(reply *contract.HostsListReply) {
 	}
 }
 
-// diskBudgetWait uses the placement floor directly while the ClickHouse forecast catches up.
+// diskBudgetWait uses the placement floor directly while the ClickHouse reading catches up.
 func (k *dispatchContext) diskBudgetWait(host string, now int64) string {
 	if load := k.loads[host]; usableHostLoad(load, now) && (load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs) {
 		if reason := placementDiskRefusal(host, load.DiskFree, load.DiskTotal); reason != "" {

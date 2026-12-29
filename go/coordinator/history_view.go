@@ -314,8 +314,9 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 	for i := range entries {
 		e := &entries[i]
 		if session, ok := outsideSessionOf(*e); ok {
-			known := outside[session.connection]
-			session.claim, session.email = firstString(session.claim, known.ClientClaim), firstString(session.email, known.PersonEmail)
+			if known := outside[session.connection]; session.email == "" { // a call states its own
+				session.claim, session.email = known.ClientClaim, known.PersonEmail
+			}
 			e.Actor = ptr(session.name(q, titles[session.titleTarget()]))
 		} else if id, ok := strings.CutPrefix(deref(e.Actor), "execution:"); ok {
 			name := executionNames[id]
