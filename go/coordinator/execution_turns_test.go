@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1596,7 +1597,7 @@ func TestSQLRules(t *testing.T) {
 		e.opInto(t, "schedule_view", doc{}, e.ownerHeaders(), &schedule)
 		e.opInto(t, "schedule_view", doc{"projectId": "invented-elsewhere"}, e.ownerHeaders(), &elsewhere)
 		listed := func(r contract.ScheduleRow) bool { return deref(r.TriggerId) == trigger }
-		if i := slices.IndexFunc(schedule.Rows, listed); i < 0 || schedule.Rows[i].When != "On demand" || schedule.Rows[i].Group != contract.ScheduleGroupRepeating || deref(schedule.Rows[i].Open) != "/library/bots/"+own || slices.ContainsFunc(elsewhere.Rows, listed) {
+		if i := slices.IndexFunc(schedule.Rows, listed); i < 0 || schedule.Rows[i].When != "On demand" || schedule.Rows[i].Group != contract.ScheduleGroupRepeating || deref(schedule.Rows[i].Open) != "/library/bots/"+own || strings.Contains(deref(schedule.Rows[i].SetBy), "@") || slices.ContainsFunc(elsewhere.Rows, listed) {
 			t.Fatalf("schedule_view lists the saved trigger once, and not under another project: %+v / %+v", schedule.Rows, elsewhere.Rows)
 		}
 		// A trigger with one time: it stands under Next, fires once from its time on, also after a stop of Fleet, and says so.
@@ -1634,17 +1635,18 @@ func TestSQLRules(t *testing.T) {
 		}
 		e.opInto(t, "trigger_save", caller("task_create", doc{"projectId": "specq", "title": "Invented task from an entry", "expectedOutcome": "Invented outcome"}), e.ownerHeaders(), &doc{})
 		lifecycleSQL(t, e, `UPDATE execution SET directed_by=$2 WHERE id=$1`, otherRun, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT 'site-agents','site-agents',roles FROM person WHERE email=$1`, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ('site-agents','*','')`)
 		for _, c := range []struct {
 			change, saver string
 			tasks         int
 			failure       string
 		}{
 			{"", "", 1, ""},
-			{`{"projectId":"specq"}`, "", 1, "title"},
-			{`{"projectId":"specq","title":"Invented task from an entry"}`, "fleet", 1, "Fleet itself calls only its own jobs"},
-			{`{"job":"daily-summary"}`, "invented-machine", 1, "cannot call an operation"},
-			{`{"job":"price-refresh"}`, "execution:" + otherRun, 1, "Closed to every agent: it cannot change money"},
-			{`{"job":"price-refresh"}`, "fleet", 1, "production coordinator only"}, // Fleet's own entry passes the gate
+			{"", "site-agents", 2, ""}, // a login without an address, as the entries of TGT-27 were saved: the task is made
+			{`{"projectId":"specq"}`, "", 2, "title"},
+			{`{"projectId":"specq","title":"Invented task from an entry"}`, "fleet", 2, "Fleet itself calls only its own jobs"},
+			{`{"job":"daily-summary"}`, "invented-machine", 2, "cannot call an operation"},
 		} {
 			if c.change != "" {
 				lifecycleSQL(t, e, `UPDATE trigger SET op_input=$2::jsonb, op=CASE WHEN $2::jsonb ? 'job' THEN 'fleet_job' ELSE 'task_create' END WHERE id=$1`, entry, c.change)
@@ -1661,12 +1663,35 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a call of the entry with %q saved by %q: %d tasks, failure %q, %d audit lines, %v, %v; want %d and %q", c.change, c.saver, made, failed, lines, err, read, c.tasks, c.failure)
 			}
 		}
-		// What only a person may do stays so: an agent saves, changes or pauses no entry with the price refresh.
-		byRun := &Request{app: e.app, r: httptest.NewRequest("POST", "/", nil).WithContext(e.ctx), person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + otherRun}
-		for job, refused := range map[string]bool{"price-refresh": true, "paid-check": false} {
-			err := triggerTarget{projectID: ptr("fleet"), op: "fleet_job", opInput: jsonBytes(doc{"job": job})}.mayCall(byRun)
-			if got := err != nil && strings.Contains(err.Error(), "Closed to every agent: it cannot change money"); got != refused {
-				t.Errorf("an agent's entry with job %s: %v, refused by the money gate %v", job, err, refused)
+		lifecycleSQL(t, e, `DELETE FROM person_grant WHERE email='site-agents'`)
+		lifecycleSQL(t, e, `DELETE FROM person WHERE email='site-agents'`)
+		// Each time of an entry is its own request, whatever requestId was saved: the second firing sends a second
+		// message, and one time repeated sends nothing twice.
+		var talk string
+		readErr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT session_id FROM execution WHERE id=$1`, otherRun).Scan(&talk)
+		sender := newID()
+		e.opInto(t, "trigger_save", doc{"id": sender, "baseRevision": 0, "settings": doc{"name": "Invented sender", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true,
+			"op": "message_send", "opInput": doc{"sessionId": talk, "text": "Invented entry message", "requestId": "invented-saved"}}}, e.ownerHeaders(), &doc{})
+		for range 2 {
+			readErr = cmp.Or(readErr, triggerCall(e.ctx, e.app, sender, time.Now(), true))
+		}
+		var sent int
+		readErr = cmp.Or(readErr, e.ownerStore.pool.QueryRow(e.ctx, `SELECT fires FROM trigger WHERE id=$1 AND last_error IS NULL`, sender).Scan(&sent))
+		first, again, next := withRequestID("message_send", []byte(`{"requestId":"invented-saved"}`), "entry:x:1"), withRequestID("message_send", nil, "entry:x:1"), withRequestID("message_send", nil, "entry:x:2")
+		if readErr != nil || sent != 2 || string(first) != string(again) || string(first) == string(next) || strings.Contains(string(first), "invented-saved") {
+			t.Errorf("two firings of a message entry: %v, %d calls; request of one time %s / %s, of the next %s", readErr, sent, first, again, next)
+		}
+		// Through an entry a run reaches what it reaches by calling the operation itself: not another agent's conversation.
+		foreign := newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,subject,project_id) VALUES ($1,$2,$1,'specq')`, foreign, testOwnerEmail)
+		for to, refused := range map[string]bool{foreign: true, talk: false} {
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				q.person, q.agent = e.app.peopleSnapshot().person(testOwnerEmail), "execution:"+otherRun
+				_, err := boundAsAgent(q, "message_send", jsonBytes(doc{"sessionId": to, "text": "Invented"}))
+				return err
+			})
+			if got := err != nil && strings.Contains(err.Error(), "Session belongs to another agent"); got != refused {
+				t.Errorf("a run's message entry to %s: %v, refused %v", to, err, refused)
 			}
 		}
 		// A daily time missed while Fleet stood still is served once, late, also after midnight: only the last missed one,

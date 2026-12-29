@@ -2352,6 +2352,7 @@ CREATE TABLE trigger (
   "delivery_watch" jsonb NOT NULL,
   "shadow" boolean NOT NULL,
   "enabled_by" text NOT NULL,
+  "task_project_id" text,
   "op" text NOT NULL,
   "op_input" jsonb
 );

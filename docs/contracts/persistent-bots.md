@@ -108,7 +108,7 @@ A saved bot has a director, allowed projects, Fleet profile, versioned instructi
 An agent may do what the person it works for may do, except one list that is closed to every agent: every run and every outside agent, a bot's or not (owner decision 2026-12-25). Fleet refuses these with 403 at the gate of every operation and does not offer them in a tool list. A run is also not offered `project_forge_hygiene_apply`, which [no managed run may call](execution-and-dispatch.md). A new operation is open unless it gets a line there. The list is `closedToAgents` in [`go/coordinator/closed_ops.go`](../../go/coordinator/closed_ops.go):
 
 - key values;
-- money and budgets, subscriptions, prices and general balancing included (two exceptions: the [installation agent-type preference](#owner-delegated-agent-type-preference) and the [capacity numbers of placement](#capacity-numbers-of-placement));
+- money and budgets, subscriptions, prices set by hand (`price_add`) and general balancing included; the refresh of the providers' published prices (`price_refresh`) is not on the list, it spends nothing and the old price stays in the history (two exceptions: the [installation agent-type preference](#owner-delegated-agent-type-preference) and the [capacity numbers of placement](#capacity-numbers-of-placement));
 - the access of people: people, groups, grants, service grants, project apps;
 - removing anything for good, triggers and closing a pull request included (it deletes its branch), and archiving a project. The [one-time Tight cleanup](../designs/fleet-people-access.md#limit-history-pool-and-projection) has its own fixed scope and installation-owner check;
 - messages to live users: no Fleet operation sends one today;

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,9 +58,6 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 	if _, ok := fleetJobs[r.Job]; !ok {
 		return out, fail(400, "Unknown job "+r.Job)
 	}
-	if err := fleetJobMayRun(q, r.Job); err != nil {
-		return out, err
-	}
 	if r.Job == "daily-summary" {
 		now := time.Now()
 		err := q.app.store.Write(q.ctx(), nil, []string{telegramWatchLock}, func(w *Request) (err error) {
@@ -81,13 +79,43 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 	return out, pricePass(q.ctx(), q.app, fetchProviderPrice, time.Now)
 }
 
-// fleetJobMayRun: a job passes the gate of the operation that does the same work, so fleet_job is no way round the
-// list of what only a person may do. price-refresh changes prices, as price_refresh does (closedToAgents).
-func fleetJobMayRun(q *Request, job string) error {
-	if job == "price-refresh" {
-		return agentMayCall(q, "price_refresh")
+// withRequestID gives a call its own requestId where the operation takes one: one per time of the entry, so a repeat of
+// the same time after a stop does nothing twice, and the next time acts again. A saved requestId never counts.
+func withRequestID(name string, body json.RawMessage, id string) json.RawMessage {
+	t, ok := requestTypes[name]
+	args := map[string]json.RawMessage{}
+	if len(body) > 0 && json.Unmarshal(body, &args) != nil || !ok {
+		return body
 	}
-	return nil
+	for i := range t.NumField() {
+		if strings.HasPrefix(t.Field(i).Tag.Get("json"), "requestId") {
+			args["requestId"] = jsonBytes(id)
+		}
+	}
+	return jsonBytes(args)
+}
+
+// boundAsAgent: through an entry an agent reaches exactly what it reaches by calling the operation itself. A run's
+// message_send passes the binding of its own tool call (agentBoundArguments); an agent without a run saves no such entry.
+func boundAsAgent(q *Request, name string, body json.RawMessage) (json.RawMessage, error) {
+	if name != "message_send" || !byAgent(q) {
+		return body, nil
+	}
+	run, ok := strings.CutPrefix(q.agent, "execution:")
+	if !ok {
+		return nil, fail(403, "An entry that sends a message is saved by a person or by a run")
+	}
+	args := map[string]json.RawMessage{}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &args); err != nil {
+			return nil, fail(400, "The input of message_send is not an object")
+		}
+	}
+	bound, err := agentBoundArguments(q, name, args, run)
+	if err != nil {
+		return nil, err
+	}
+	return jsonBytes(bound), nil
 }
 
 // checkOpInput decodes a saved input as the operation itself would: an input that a later release no longer accepts
@@ -97,9 +125,7 @@ func checkOpInput(name string, body json.RawMessage) error {
 	if _, listed := triggerOps[name]; !ok || !listed {
 		return fail(400, "A Schedule entry cannot call "+name)
 	}
-	if len(body) == 0 {
-		body = json.RawMessage("{}")
-	}
+	body = withRequestID(name, body, "check")
 	if err := exactKeys(body, t); err != nil {
 		return err
 	}
@@ -143,12 +169,8 @@ func (t triggerTarget) mayCall(q *Request) error {
 		if agentDenied(t.op) {
 			return closed("call " + t.op)
 		}
-		if t.op == "fleet_job" {
-			var in contract.FleetJobRequest
-			_ = json.Unmarshal(t.opInput, &in)
-			if err := fleetJobMayRun(q, in.Job); err != nil {
-				return err
-			}
+		if _, err := boundAsAgent(q, t.op, t.opInput); err != nil {
+			return err
 		}
 		if _, err := revisionWriteRun(q, project); err != nil {
 			return err
@@ -329,7 +351,7 @@ func triggerCall(ctx context.Context, a *App, id string, now time.Time, manual b
 // agent mark, so what is closed to agents is refused), and Fleet itself, for the entries it made, only its own jobs.
 func triggerCallAs(ctx context.Context, a *App, t db.Trigger, saver, slot string) (any, error) {
 	var who *Person
-	agent := ""
+	agent, input := "", json.RawMessage(t.OpInput)
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		email := saver
 		switch {
@@ -344,10 +366,15 @@ func triggerCallAs(ctx context.Context, a *App, t db.Trigger, saver, slot string
 				return fmt.Errorf("the run that saved this entry: %w", err)
 			}
 			email, agent = deref(run.DirectedBy), saver
-		case !strings.Contains(saver, "@"):
-			return fail(403, "This entry was saved by "+saver+", which cannot call an operation: save it again as a person")
 		}
-		who, err = resolvePersonLive(q, email)
+		// A login without an address (site-agents) is a person of the list too; a name nobody knows calls nothing.
+		if who, err = resolvePersonLive(q, email); err != nil || who == nil {
+			return cmp.Or(err, error(fail(403, "This entry was saved by "+saver+", which cannot call an operation: save it again as a person")))
+		}
+		if agent != "" {
+			q.person, q.agent = who, agent
+			input, err = boundAsAgent(q, t.Op, input)
+		}
 		return err
 	}); err != nil {
 		return nil, err
@@ -360,11 +387,7 @@ func triggerCallAs(ctx context.Context, a *App, t db.Trigger, saver, slot string
 	if t.WhenKind == "daily" {
 		q.entrySlot = slot
 	}
-	input := json.RawMessage(t.OpInput)
-	if len(input) == 0 {
-		input = json.RawMessage("{}")
-	}
-	return a.runOp(q, t.Op, input, nil)
+	return a.runOp(q, t.Op, withRequestID(t.Op, input, "entry:"+t.ID+":"+cmp.Or(slot, "now:"+newID())), nil)
 }
 
 // ownEntries: Fleet's own three jobs as entries, made once (production only). Afterwards they are steered in Schedule

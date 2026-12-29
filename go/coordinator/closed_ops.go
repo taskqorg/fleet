@@ -26,7 +26,7 @@ var closedToAgents = func() map[string]string {
 			hosts_rotate_secret project_app_key_take project_app_rotate service_grant_enroll service_grant_maintain service_grant_take
 			telegram_link_code`,
 		"change money or a budget": `account_create account_quotas_link account_update balance_set balance_undo budget_delete
-			budget_set price_add price_refresh`,
+			budget_set price_add`,
 		"change the access of people": `access_grant_people access_grant_revoke agent_connection_disconnect agent_connections_revoke_person
 			local_agent_disconnect people_access_sync people_set people_update person_group_change project_app_revoke
 			project_app_set project_initial_access_revoke project_person_groups_change service_grant_revoke telegram_person_set`,

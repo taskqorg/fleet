@@ -126,6 +126,12 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		}
 		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
 	}
+	err = signText(q, setters...)
+	for i := range out.Rows { // nobody is recorded for an old entry: the row says nothing instead of "unnamed"
+		if deref(out.Rows[i].SetBy) == "unnamed" {
+			out.Rows[i].SetBy = nil
+		}
+	}
 	return out, err
 }
 
