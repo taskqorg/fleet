@@ -49,6 +49,19 @@ SELECT card.issue_id, t.id, t.code, t.state, coalesce(card.linked_at, t.created_
 WHERE t.state NOT IN ('completed', 'cancelled')
 ORDER BY t.created_at, t.id;
 
+-- name: YoutrackCardPlans :many
+-- The current agreed plans behind an issue: its summary is there, or its anchor task is linked. A cancelled anchor ends its plan.
+SELECT t.id, t.code, (SELECT r.snapshot FROM fplan_revision r WHERE r.task_id = t.id ORDER BY r.revision DESC LIMIT 1)::jsonb AS snapshot
+FROM task t
+WHERE t.id IN (
+  SELECT p.task_id FROM fplan_tracker p WHERE p.binding_id = @binding_id::text AND p.issue_id = @issue_id::text
+  UNION ALL
+  SELECT l.task_id FROM youtrack_task l WHERE l.binding_id = @binding_id::text AND l.issue_id = @issue_id::text
+  UNION ALL
+  SELECT f.task_id FROM youtrack_follow_up f WHERE f.binding_id = @binding_id::text AND f.issue_id = @issue_id::text
+) AND t.state <> 'cancelled' AND t.tombstoned_at IS NULL AND EXISTS (SELECT 1 FROM fplan_revision r WHERE r.task_id = t.id)
+ORDER BY t.created_at, t.id;
+
 -- name: YoutrackEarlyProblems :many
 SELECT id, cause FROM problem
 WHERE source = @source AND state = 'open' AND tombstoned_at IS NULL AND starts_with(cause, @prefix::text);

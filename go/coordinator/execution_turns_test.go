@@ -6009,7 +6009,7 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	t.Run("youtrack cards", func(t *testing.T) {
-		const project, issues = "cards", 15
+		const project, issues = "cards", 16
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
@@ -6155,6 +6155,56 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("another task failed", 13, false, 1, code+" is not finished")
+
+		// The plan whose summary is on the card keeps it open until its goal is confirmed, though its anchor has no card.
+		anchor := call("task_create", doc{"title": "Invented", "projectId": project}, 200)["id"].(string)
+		work := link(16, nil)
+		record := func(revision int, evidence any) {
+			t.Helper()
+			lifecycleSQL(t, e, "INSERT INTO fplan_revision(task_id,project_id,revision,request_id,request,snapshot,recorded_by) VALUES($1,$2,$3::int,$3::text,'{}',$4::text::jsonb,'x')",
+				anchor, project, revision, string(jsonBytes(doc{"taskId": anchor, "goalVersion": 1, "goalEvidence": evidence, "requestSummary": true,
+					"items": []doc{{"id": "WORK", "version": 1, "taskIds": []string{work}, "evidence": evidence}}})))
+		}
+		record(1, nil)
+		lifecycleSQL(t, e, "INSERT INTO fplan_tracker(task_id,project_id,binding_id,issue_id,next_attempt_at) VALUES($1,$2,'cards-pm','2-16','9999-12-31')", anchor, project)
+		accept(work, person, acceptanceBasis{})
+		settle()
+		check("the plan is not verified", 16, false, 1, "not confirmed: WORK, goal")
+
+		// Quick successive changes of a plan join into one summary, sent after the last of them.
+		write(func(q *Request) error {
+			task, err := taskLoad(q, anchor)
+			if err != nil {
+				return err
+			}
+			for _, change := range []func() error{
+				func() error { return wakeFplanTaskChange(q, task) },
+				func() error { return queueFplanTracker(q, task, fplanSnapshot{RequestSummary: true}) },
+				func() error { return wakeFplanTaskChange(q, task) },
+			} {
+				if err := change(); err != nil {
+					return err
+				}
+				for wait, want := range map[time.Duration]int{time.Minute: 0, 3 * time.Minute: 1} {
+					if due, err := fplanTrackerDue(q, time.Now().Add(wait), 16); err != nil || len(due) != want {
+						t.Errorf("%d summaries due %s after a plan change, want %d (%v)", len(due), wait, want, err)
+					}
+				}
+			}
+			// The confirmed goal is told at once, before the issue is closed.
+			if err := queueFplanTracker(q, task, fplanSnapshot{RequestSummary: true, Confirmed: true}); err != nil {
+				return err
+			}
+			if due, err := fplanTrackerDue(q, time.Now(), 16); err != nil || len(due) != 1 {
+				t.Errorf("%d summaries due once the goal is confirmed, want 1 (%v)", len(due), err)
+			}
+			return nil
+		})
+
+		record(2, doc{"outcome": "passed", "agreementVersion": 1, "checkedAt": time.Now()})
+		accept(link(16, doc{"youtrackFollowUp": true}), person, acceptanceBasis{})
+		settle()
+		check("the plan is confirmed", 16, true, 2, clean)
 
 		// Another task appears between the notice and State Done.
 		late, added := link(2, nil), false

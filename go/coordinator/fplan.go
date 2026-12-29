@@ -537,7 +537,7 @@ func wakeFplanTaskChange(q *Request, task db.Task) error {
 		return err
 	}
 	for _, id := range anchors {
-		if err := kitWake(q, fplanTrackerQueue, id, time.Now()); err != nil {
+		if err := kitWake(q, fplanTrackerQueue, id, time.Now().Add(fplanSummaryQuiet)); err != nil {
 			return err
 		}
 	}
