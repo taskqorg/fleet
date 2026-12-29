@@ -2640,6 +2640,9 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string, t
 		if value := telemetry[0].GapRefusalReason; value != "" {
 			root["gapRefusalReason"] = value
 		}
+		if b := telemetry[0].Blocked; b != nil {
+			root["missingItem"], root["refusedRun"], root["remover"], root["resumes"] = b.Missing, b.Run, b.Remover, b.Resumes
+		}
 	}
 	maps.Copy(data, root)
 	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, kind, data)

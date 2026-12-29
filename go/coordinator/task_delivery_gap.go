@@ -22,7 +22,12 @@ import (
 type deliveryRecoveryTelemetry struct {
 	ReasonCode       string `json:"reasonCode,omitempty"`
 	GapRefusalReason string `json:"gapRefusalReason,omitempty"`
+	Blocked          *blockedCheck
 }
+
+// blockedCheck: why the live check could not run (one stable key, so that tasks with the same item share one repair), the
+// run that was refused, who removes the item and what resumes the task. The task's delivery Problem stores all four.
+type blockedCheck struct{ Missing, Run, Remover, Resumes string }
 
 func deliveryRefusal(reason, message string) error {
 	return &HTTPError{Code: 409, Msg: message, deliveryReason: reason}
@@ -329,6 +334,15 @@ func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMerged
 		return err
 	}
 	if report.Outcome == "failed" && !slices.Contains(checkRuns, report.ID) && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
+		// A later passing check of the delivered change clears an earlier failure.
+		if requirement, err := taskLiveCheck(t); err != nil {
+			return err
+		} else if requirement != "" && report.EndedAt != nil {
+			milestone, err := taskDeliveryMilestoneRecord(q, t, requirement, pr)
+			if err != nil || milestone.VerifiedAt != nil && milestone.VerifiedAt.After(*report.EndedAt) {
+				return err
+			}
+		}
 		return deliveryRefusal("latest_turn_failed", "The worker reported incomplete work at or after merge")
 	}
 	return nil

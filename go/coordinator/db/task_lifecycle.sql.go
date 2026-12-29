@@ -663,9 +663,10 @@ const taskDeliveryCheckBreakerOpen = `-- name: TaskDeliveryCheckBreakerOpen :exe
 INSERT INTO task_delivery_check_breaker (task_id,project_id,signature,verification_key,execution_id)
 VALUES ($1,$2,$3,$4,$5)
 ON CONFLICT (task_id,signature) DO UPDATE
-SET verification_key=excluded.verification_key, execution_id=excluded.execution_id
-WHERE task_delivery_check_breaker.resumed_by IS NULL
- AND task_delivery_check_breaker.verification_key<>excluded.verification_key
+SET verification_key=excluded.verification_key, execution_id=excluded.execution_id, resumed_by=NULL
+WHERE CASE WHEN task_delivery_check_breaker.resumed_by IS NULL
+  THEN task_delivery_check_breaker.verification_key<>excluded.verification_key
+  ELSE task_delivery_check_breaker.execution_id<>excluded.execution_id END
 `
 
 type TaskDeliveryCheckBreakerOpenParams struct {
@@ -864,6 +865,32 @@ type TaskDeliveryCheckRepairUnlinkParams struct {
 func (q *Queries) TaskDeliveryCheckRepairUnlink(ctx context.Context, arg TaskDeliveryCheckRepairUnlinkParams) error {
 	_, err := q.db.Exec(ctx, taskDeliveryCheckRepairUnlink, arg.TaskID, arg.RepairTaskID)
 	return err
+}
+
+const taskDeliveryCheckSharedRepair = `-- name: TaskDeliveryCheckSharedRepair :one
+SELECT b.id, coalesce(b.code,b.title)::text AS code FROM task_delivery_check_breaker c JOIN task b ON b.id=c.repair_task_id
+WHERE c.project_id=$1 AND c.signature=$2 AND c.task_id<>$3
+ AND b.id<>$3 AND b.tombstoned_at IS NULL AND b.state NOT IN ('completed','failed','cancelled')
+ORDER BY b.seq LIMIT 1
+`
+
+type TaskDeliveryCheckSharedRepairParams struct {
+	ProjectID *string
+	Signature string
+	TaskID    string
+}
+
+type TaskDeliveryCheckSharedRepairRow struct {
+	ID   string
+	Code string
+}
+
+// The open repair of the same missing item that another task of the project already waits for.
+func (q *Queries) TaskDeliveryCheckSharedRepair(ctx context.Context, arg TaskDeliveryCheckSharedRepairParams) (TaskDeliveryCheckSharedRepairRow, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryCheckSharedRepair, arg.ProjectID, arg.Signature, arg.TaskID)
+	var i TaskDeliveryCheckSharedRepairRow
+	err := row.Scan(&i.ID, &i.Code)
+	return i, err
 }
 
 const taskDeliveryCheckTakeovers = `-- name: TaskDeliveryCheckTakeovers :many
@@ -1246,11 +1273,11 @@ func (q *Queries) TaskDeliveryReviewPublisher(ctx context.Context, arg TaskDeliv
 }
 
 const taskDeliveryStallRootRefresh = `-- name: TaskDeliveryStallRootRefresh :execrows
-UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb,
+UPDATE problem SET data = (data - 'reasonCode' - 'gapRefusalReason' - '{missingItem,refusedRun,remover,resumes}'::text[]) || $1::jsonb,
  wake_reason = CASE WHEN $2::boolean AND phase<>'snoozed' AND question_id IS NULL
                     THEN 'changed' ELSE wake_reason END
 WHERE id=$3 AND state='open' AND stall_since IS NOT NULL
- AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason') || $1::jsonb)
+ AND data IS DISTINCT FROM ((data - 'reasonCode' - 'gapRefusalReason' - '{missingItem,refusedRun,remover,resumes}'::text[]) || $1::jsonb)
 `
 
 type TaskDeliveryStallRootRefreshParams struct {
@@ -1754,11 +1781,11 @@ WITH checked AS (
    x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
    OR x.state IN ('succeeded','failed','cancelled') AND x.started_at>=$4::timestamptz
     AND coalesce(x.data->'report'->>'liveCheck',c.verification_key)=c.verification_key
-    AND EXISTS (
+    AND (x.data->'report'->>'liveCheckGap' IS NOT NULL AND x.data->'report'->>'liveCheck'=c.verification_key OR EXISTS (
      SELECT 1 FROM task_delivery_verification prior
      WHERE prior.execution_id=x.id AND prior.task_id=c.task_id AND prior.project_id=c.project_id
       AND prior.verification_key=c.verification_key AND prior.attempt<c.attempt
-    )
+    ))
   )) AS related
  FROM checked c JOIN execution x ON x.task_id=c.task_id AND x.seq>c.publisher_seq AND x.seq<c.verifier_seq
  WHERE x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
@@ -1787,7 +1814,7 @@ type TaskInstalledCheckContinuesPublisherRow struct {
 }
 
 // The latest primary result is an admitted check, with only reportless turns
-// or earlier admissions for that key in the publisher's conversation.
+// or earlier admissions or gap reports for that key in the publisher's conversation.
 func (q *Queries) TaskInstalledCheckContinuesPublisher(ctx context.Context, arg TaskInstalledCheckContinuesPublisherParams) (TaskInstalledCheckContinuesPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskInstalledCheckContinuesPublisher,
 		arg.VerifierID,
