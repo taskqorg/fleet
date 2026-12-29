@@ -6,7 +6,8 @@
 -- One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
 -- no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
 -- which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
--- The reply groups them.
+-- The reply groups them. Session and task are read by key under row security: LIMIT 1 keeps the step apart, since the planner
+-- cannot estimate the visible rows, and CASE lets the task's key serve, which COALESCE does not (it is not leakproof).
 SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id, coalesce(e.spend_bot_id, '')::text AS spend_bot_id,
   coalesce(nullif(t.model, ''), nullif(e.model, ''), '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
@@ -22,8 +23,10 @@ SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS start
 FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
-LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
+LEFT JOIN LATERAL (SELECT x.task_id, x.code, x.title FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
+LEFT JOIN LATERAL (SELECT x.id, x.code, x.title, x.state, x.wait_reason FROM task x
+  WHERE x.id = CASE WHEN e.review_task_id IS NOT NULL THEN e.review_task_id WHEN s.task_id IS NOT NULL THEN s.task_id ELSE e.task_id END
+    AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
   AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
@@ -33,7 +36,7 @@ ORDER BY e.started_at, e.id;
 -- name: WorkReportPaidCalls :many
 -- The tool calls started in [win_from, win_to) that cost money or whose cost is not fully known, with the current state of
 -- their task. own: Fleet's own calls (system activity). The connection predicate is that of execution_spend_connection_spend.
--- The materialized step finishes the window's calls first: joined at once, the read took 2.4 s under row security (S2a).
+-- The materialized step finishes the window's calls first (S2a); session and task are read by key, as in WorkReportRuns.
 WITH calls AS MATERIALIZED (
   SELECT s.execution_id, s.started_at, s.system_actor, s.project_id, s.cost_value, s.cost_currency, s.cost_basis, s.cost_unpriced,
     (s.stale OR s.payload IS NOT NULL) AS repricing
@@ -51,8 +54,10 @@ SELECT c.started_at::pg_catalog.timestamptz AS started_at, (c.system_actor IS NO
   c.repricing::bool AS cost_repricing, (c.cost_unpriced > 0)::bool AS cost_partial
 FROM calls c
 JOIN execution e ON e.id = c.execution_id
-LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
+LEFT JOIN LATERAL (SELECT x.task_id FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
+LEFT JOIN LATERAL (SELECT x.id, x.state, x.wait_reason FROM task x
+  WHERE x.id = CASE WHEN e.review_task_id IS NOT NULL THEN e.review_task_id WHEN s.task_id IS NOT NULL THEN s.task_id ELSE e.task_id END
+    AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
 ORDER BY c.started_at, e.id;
 
 -- name: WorkReportNotStarted :many
