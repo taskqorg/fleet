@@ -5684,7 +5684,34 @@ func TestSQLRules(t *testing.T) {
 		if after != before {
 			t.Errorf("a new number was announced: change %d after %d", after, before)
 		}
-		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": id, "close": "nothing-to-do", "note": "False"}, e.ownerHeaders()); code != 200 {
+		// While the rule still measures it, "nothing to do" is saved and the Problem stays open, with no new holder and no wake.
+		// Not after a watch that ended with new events. Once it is clearing, the same call closes it.
+		nothing := func(change string) (int, map[string]any) {
+			t.Helper()
+			lifecycleSQL(t, e, "UPDATE problem SET "+change+" WHERE id=$1", id)
+			return e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": id, "close": "nothing-to-do", "note": "False"}, e.ownerHeaders())
+		}
+		if code, reply := nothing("watch_noisy_at=now()"); code != 409 {
+			t.Errorf("after a noisy watch: %d %v", code, reply)
+		}
+		nothing("watch_noisy_at=NULL,wake_reason=NULL")
+		code, reply := nothing("misses=0") // a second finding has its own history row
+		said, _ := reply["stillOpen"].(string)
+		var saved bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state='open' AND p.phase='watching' AND p.note='False' AND p.held_at IS NULL AND p.wake_reason IS NULL AND 2=(
+			SELECT count(*) FROM audit_log a WHERE a.target='problem:P-' || p.seq AND a.field='phase' AND a.value='"watching"' AND a.payload->>'reason'='False') FROM problem p WHERE p.id=$1`, id).Scan(&saved); err != nil || code != 200 || !saved || !strings.HasPrefix(said, "The rule still measures this, last at ") {
+			t.Errorf("closed too early: %d %v, saved=%t, %v", code, reply, saved, err)
+		}
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { // it gets worse while it is watched
+			return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: id, Severity: ptr("critical")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var worse string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',severity,phase,wake_reason) FROM problem WHERE id=$1", id).Scan(&worse); err != nil || worse != "critical new severity-regressed" {
+			t.Errorf("a watched Problem that became critical: %q, %v", worse, err)
+		}
+		if code, reply := nothing("severity='normal',misses=2"); code != 200 || reply["stillOpen"] != nil {
 			t.Fatal(code, reply)
 		}
 		var note, reason string
