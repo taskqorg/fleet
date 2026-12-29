@@ -177,9 +177,7 @@ type hubInitParams struct {
 type hubToolCallParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
-	Meta      struct {
-		Subagent string `json:"fleet/subagent"`
-	} `json:"_meta"`
+	Meta      json.RawMessage `json:"_meta"`
 }
 
 type hubRPCReply struct {
@@ -359,7 +357,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		auth.subagent = cp.Meta.Subagent
+		auth.subagent = jsonPathString(cp.Meta, "fleet/subagent")
 		res, rpcErr := a.agentHubToolCall(r.Context(), r, auth, sessionID, cp.Name, cp.Arguments)
 		if rpcErr != nil {
 			writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Error: rpcErr})
