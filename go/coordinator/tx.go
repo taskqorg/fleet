@@ -196,7 +196,7 @@ func (s *Store) appOf() *App {
 	return runningApp
 }
 
-// backgroundTxKey marks the context that opens the transaction of a background call (q is nil).
+// backgroundTxKey marks the context that opens the transaction of a background call (q is nil, or a queue's due read).
 type backgroundTxKey struct{}
 
 func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string, retry bool, fn func(q *Request) error) error {

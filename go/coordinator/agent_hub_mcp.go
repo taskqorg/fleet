@@ -815,6 +815,7 @@ type hubToolOutcome struct {
 	status         int64
 	outcome        contract.CallOutcome
 	errorCode      *string
+	refusal        string // with the code tool-error: why Fleet refused (refusalReason)
 	result         any
 	noTruncate     bool
 	detail         *string // the audit text of a write (sql_execute)
@@ -834,7 +835,7 @@ func (out *hubToolOutcome) settle(callErr error) {
 			out.status = int64(code)
 		}
 		if out.errorCode == nil {
-			out.errorCode = new("tool-error")
+			out.errorCode, out.refusal = new("tool-error"), refusalReason(callErr)
 		}
 	} else if out.outcome == "" {
 		out.outcome = contract.CallOutcomeOk
@@ -1093,6 +1094,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Connection:         out.connection,
 		Outcome:            out.outcome,
 		ErrorCode:          out.errorCode,
+		Refusal:            out.refusal,
 		CallFailureClasses: out.failureClasses,
 		SQLState:           out.sqlState,
 		TokenRef:           out.tokenRef,

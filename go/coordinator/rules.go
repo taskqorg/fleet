@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -51,6 +52,7 @@ var (
 	ruleStoreAbsent     = 10 * time.Minute // the longest recovering miss of P-4378 lasted about 6 min at most
 	rulePassMisses      = 3
 	ruleStuck           = 30 * time.Minute
+	ruleProgramSilent   = 30 * time.Minute // the longest run of fleet-update in the week to 2026-12-29 took 11 min
 	ruleSpikeRatio      = 0.5
 	ruleSpikeCalls      = 10
 	ruleSpikeWindow     = 5 * time.Minute
@@ -518,7 +520,7 @@ func (p Problem) sinceOpening(stored []byte) Problem {
 // ruleValueText is a finding's value in the unit of its rule, or "" when the rule alone does not tell the unit.
 func ruleValueText(rule string, v float64) string {
 	switch rule {
-	case "absence-host", "absence-pass", "stuck", "host-outbox":
+	case "absence-host", "absence-pass", programSilentRule, "stuck", "host-outbox":
 		return ruleDuration(v)
 	case "latency", inboxReadBudgetRule:
 		return fmt.Sprintf("%.0f ms", v)
@@ -540,7 +542,7 @@ func ruleDuration(seconds float64) string {
 	return fmt.Sprintf("%d minutes", int(seconds/60))
 }
 
-var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
+var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, programSilentRule: true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
 
 // spanCause: the causes of the rules in spanRule, with the host and the two rules of cleanupSpanRules apart.
 var spanCause = regexp.MustCompile(`^problem:(?:host:([^:]+):(?:silent|saturated|cpu-hog|swap-thrash|(disk-growth))|execution:[^:]+:(orphans)|absence:.+|error-spike:.+)$`)
@@ -552,7 +554,50 @@ func spanProblemHeld(cause string, evaluated bool, active map[string]bool) bool 
 	return m != nil && (!evaluated || m[2]+m[3] != "") && (m[1] == "" || active[m[1]])
 }
 
-// spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
+const programSilentRule = "absence-program"
+
+// expectedPrograms are the programs beside the coordinator and its executors that report all the time on the machine where
+// fleet-update runs as root: each writes a telemetry.drops reading, also when it has nothing else to tell.
+var expectedPrograms = []string{"fleet-update", "gateway", "publisher"}
+
+// silentPrograms: an expected program without a reading, also one that has none in the table. An empty answer about it says
+// nothing about its health.
+func silentPrograms(ctx context.Context, lag time.Duration) ([]contract.Finding, error) {
+	if _, err := os.Stat(updateSpanDir); err != nil {
+		return nil, nil // not that machine
+	}
+	const days = 7
+	var rows []struct {
+		Service string
+		Age     float64
+	}
+	if err := spanStore.Query(ctx, `SELECT service AS Service, dateDiff('second', max(start), now64()) AS Age FROM span
+	WHERE service IN {programs:Array(String)} AND name = 'telemetry.drops' AND start >= now64() - toIntervalDay({days:UInt32}) GROUP BY service`,
+		map[string]string{"programs": clickhouseStrings(expectedPrograms), "days": strconv.Itoa(days)}, &rows); err != nil {
+		return nil, err
+	}
+	age := map[string]float64{}
+	for _, r := range rows {
+		age[r.Service] = r.Age
+	}
+	var out []contract.Finding
+	for _, program := range expectedPrograms {
+		seconds, found := age[program]
+		silence := ruleDuration(seconds)
+		if !found {
+			seconds, silence = days*24*3600, fmt.Sprintf("at least %d days", days)
+		}
+		if seconds-lag.Seconds() < ruleProgramSilent.Seconds() {
+			continue
+		}
+		f := contract.Finding{Rule: programSilentRule, Subject: program, Value: seconds, Cause: "problem:absence:program." + program, Exemplars: []string{}}
+		text(&f, fmt.Sprintf("Program %s has sent no telemetry for %s. Until it reports again, no recorded errors does not mean that it works.", program, silence))
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// spanRules: absence-host, absence-pass, absence-program, error-spike and host pressure rules over the span table.
 // Silence of a host is measured up to the moment the table is complete to (spanLag). history is what
 // the absence-pass Problems tell of earlier runs.
 func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, error) {
@@ -578,6 +623,11 @@ func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, e
 			out = append(out, f)
 		}
 	}
+	programs, err := silentPrograms(ctx, lag)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, programs...)
 	// The span table knows the passes and how long their runs take, the scheduler (passRuns) what each does now.
 	var passes []struct {
 		Name, TraceID     string

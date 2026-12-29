@@ -8771,6 +8771,10 @@ func TestSQLRules(t *testing.T) {
 					t.Fatal(asked, rpcErr, res.Content)
 				}
 			}
+			var refusal string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(data->>'refusal','') FROM execution WHERE data->>'asked'=$1 ORDER BY seq DESC LIMIT 1", here).Scan(&refusal); err != nil || refusal != "not-found" {
+				t.Errorf("the stored code of a refused call: %q %v", refusal, err)
+			}
 			_, site := e.callJSON(t, "POST", "/api/ops/history_view", doc{"projectIds": []string{project}, "limit": 3}, e.ownerHeaders())
 			narrow, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, "history_view", jsonBytes(doc{"projectId": project, "limit": 3}))
 			for name, c := range map[string]struct {

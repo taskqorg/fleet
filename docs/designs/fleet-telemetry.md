@@ -193,6 +193,14 @@ The executor samples two Linux kernel files once per `host.heartbeat`. The pagin
 | `/proc/pressure/memory` `some total` | `fleet.memory_stall_some_us` | `memoryStallSomeUs` | microseconds with at least one task stalled on memory |
 | `/proc/pressure/memory` `full total` | `fleet.memory_stall_full_us` | `memoryStallFullUs` | microseconds with all non-idle tasks stalled on memory |
 
+On a host with worker scopes the same heartbeat reads the cgroup of all runs together, `fleetwork.slice`. Read these attributes with `telemetry_query {name: "host.heartbeat"}`.
+
+| File in the slice | Span attribute | Meaning |
+|---|---|---|
+| `memory.current`, `memory.max` | `fleet.slice_memory_current`, `fleet.slice_memory_max` | bytes charged now, and the limit (`max` when there is none) |
+| `memory.events.local` `high`, `max` | `fleet.slice_memory_high_events`, `fleet.slice_memory_max_events` | times since the preceding heartbeat that the runs together went over the slice's soft limit, and that they reached its hard limit |
+| `memory.events` `oom_kill` | `fleet.slice_oom_kills` | processes of any run killed for memory since the preceding heartbeat |
+
 Each counter is tracked independently. The first valid sample and a decreased counter establish a baseline without emitting a delta. An unreadable file or absent or invalid counter clears that counter's baseline, so the first valid sample after a gap also emits no delta. The span records the reason under `missing.` with the same suffix. Equal consecutive valid values emit zero. Non-Linux executors omit these attributes and their missing markers.
 
 The summary exposes the fields from the latest heartbeat at the reported time and version under its existing system telemetry permission. An absent field is unknown for that heartbeat. The summary does not substitute values from earlier heartbeats. See [host readings](fleet-host-cleanup.md#5-readings) for swap occupancy and other pressure readings.
@@ -570,6 +578,7 @@ Existing telemetry access, trace linkage and Bugsink alert fields apply.
 |---|---|---|---|---|
 | `absence-host` | 1 | no `host.heartbeat` for 3 minutes from a host not `removed` and with `intake` not `paused` | host | `problem:host:<id>:silent` |
 | `absence-pass` | 1 | by the scheduler's own clock, a waiting pass completed over 3 of its intervals ago, or a running pass has run longer than its longest run of the last 7 days (a run cut short by a release does not count, nor does a run during which the pass had an `absence-pass` Problem, by the history of that Problem). Without such a run, or when the separate read of the longest runs fails, 3 intervals apply to a running pass too; that failure stops no other rule. An open Problem keeps the longest run it was opened against. The clock starts anew with the coordinator process (a release restart is not a stuck pass) | pass name | `problem:absence:pass.<name>` |
+| `absence-program` | 1 | on the machine where fleet-update runs as root, no `telemetry.drops` reading for 30 minutes from `gateway`, `publisher` or `fleet-update`, or none at all in 7 days. The nightly backup has its own Problem (`problem:backup:missing`); fleet-watch is the known gap of [programs and doors](#programs-and-doors) | program | `problem:absence:program.<service>` |
 | `absence-store` | 1 | the store registry has observed a store, its persisted state is unreachable, and it has had no reachable report for 10 minutes; a store holding sole verified copies of stored artifacts fires at once. A shorter miss shows only in store views. Its Problem shows the count of stored artifacts with their only verified copy there, even when the host has a separate absence Problem | store | `problem:store:<id>:offline` |
 | `store-fill` | 1 | latest `store_free` or `disk_free` below the store's `free_space_warning` | store or host disk | `problem:store:<id>:fill` |
 | `stuck` | 1 | a running execution its host still confirms, with no stop requested and no activity for 30 minutes (`fleet_run_activity` for `agent_run`, non-delta events other than `resource.observation` for other kinds, or fresh pipeline handoff). A pipeline step whose own pipeline run is stuck is the same signal and gets no Problem of its own; any other child run does. A pipeline run or step with a reserved child already reporting a placement wait is excluded. Span activity and CPU progress from `execution.alive` are target inputs. | execution | `problem:execution:<id>:stuck` |

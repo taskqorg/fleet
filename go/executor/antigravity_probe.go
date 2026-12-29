@@ -94,8 +94,17 @@ type antigravityWriteCache struct {
 	checked        time.Time
 	measuringSince time.Time
 	unavailable    *string
+	repeats        int // attempts in a row that ended with the same unavailable detail
 	proof          *contract.AntigravitySandboxProbe
 	quotaUntil     map[string]int64
+}
+
+func (c *antigravityWriteCache) setUnavailable(detail string) {
+	if c.unavailable == nil || *c.unavailable != detail {
+		c.repeats = 0
+	}
+	c.repeats++
+	c.unavailable = &detail
 }
 
 func (c *antigravityWriteCache) setStorePath(path string) {
@@ -310,7 +319,12 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	if c.proof == nil && c.measuringSince.IsZero() {
 		c.measuringSince = now
 	}
-	if !c.busy && now.UnixMilli() >= c.quotaUntil[key.account] && ((c.proof == nil && (c.checked.IsZero() || now.Sub(c.checked) >= antigravityTimeoutRetry)) || (c.proof != nil && now.Sub(c.checked) >= antigravityWriteRecheck)) {
+	// Each attempt can cost a prompt: after three equal results in a row the next one waits as long as a recheck.
+	wait := antigravityWriteRecheck
+	if c.proof == nil && c.repeats < 3 {
+		wait = antigravityTimeoutRetry
+	}
+	if !c.busy && now.UnixMilli() >= c.quotaUntil[key.account] && (c.checked.IsZero() || now.Sub(c.checked) >= wait) {
 		c.busy = true
 		epoch := c.epoch
 		storePath := c.storePath
@@ -332,7 +346,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 				err = antigravityProbeUnavailable(quota.Error())
 			}
 			c.checked = time.Now()
-			// A timeout keeps the previous proof and retries on the existing schedule.
+			// A timeout keeps the previous proof.
 			if isAntigravityProbeTimeout(err) {
 				detail := "Antigravity did not answer the sandbox probe before its deadline"
 				var diagnostic antigravityProbeUnavailable
@@ -340,7 +354,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 					detail = diagnostic.Error()
 				}
 				if c.proof == nil {
-					c.unavailable = &detail
+					c.setUnavailable(detail)
 				} else {
 					fmt.Fprintln(os.Stderr, detail)
 				}
@@ -355,8 +369,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 				if c.measuringSince.IsZero() {
 					c.measuringSince = c.checked
 				}
-				detail := unavailable.Error()
-				c.unavailable = &detail
+				c.setUnavailable(unavailable.Error())
 				return
 			}
 			c.unavailable = nil
