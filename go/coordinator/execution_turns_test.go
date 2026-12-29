@@ -243,8 +243,10 @@ func TestSQLRules(t *testing.T) {
 		ask("git-elsewhere", "git@github.com:invented/read.git", 403)
 		refuse.Store(ptr("not-granted"))
 		ask("git-live", "git@github.com:invented/read.git", 403)
-		refuse.Store(ptr("provider-unreachable"))
-		ask("git-live", "git@github.com:invented/read.git", 503)
+		for _, passing := range []string{"intake-paused", "provider-unreachable"} {
+			refuse.Store(&passing)
+			ask("git-live", "git@github.com:invented/read.git", 503)
+		}
 		var issued, leaked int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='gitRead' AND value @> '{"executionId":"git-live","repository":"invented/read"}'),
 			count(*) FILTER (WHERE a::text LIKE '%'||$2||'%') FROM audit_log a WHERE project_id=$1`, project, token).Scan(&issued, &leaked); err != nil || issued != 1 || leaked != 0 {

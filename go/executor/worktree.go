@@ -590,6 +590,18 @@ func fetchApart(run func(*exec.Cmd) error, top string, repo *contract.ProjectRep
 	return nil
 }
 
+// fetchTempDir is a new folder beside the temporary folders of the runs: the executor's start clears what a crash left.
+func fetchTempDir() (string, error) {
+	dir := os.Getenv("FLEET_DATA_DIR")
+	if dir != "" {
+		dir = filepath.Join(dir, "run-tmp")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+	}
+	return os.MkdirTemp(dir, "fetch-")
+}
+
 // gitFolderApart makes a temporary bare Git folder with links to the objects and the refs of the Git folder of a
 // checkout, and nothing else of it: no configuration, hooks or attributes. Git's own locks and checks of a ref hold.
 func gitFolderApart(folder string) (string, error) {
@@ -598,7 +610,7 @@ func gitFolderApart(folder string) (string, error) {
 			return "", errors.New(contract.CheckoutLayout + ": " + contract.CheckoutSettingStep(contract.CheckoutLayout))
 		}
 	}
-	apart, err := os.MkdirTemp("", "fleet-fetch-")
+	apart, err := fetchTempDir()
 	if err != nil {
 		return "", err
 	}
@@ -620,7 +632,7 @@ func fetchIsolated(run func(*exec.Cmd) error, top, origin string, access []strin
 	if err != nil {
 		return "", false
 	}
-	tmp, err := os.MkdirTemp("", "fleet-fetch-")
+	tmp, err := fetchTempDir()
 	if err != nil {
 		return "", false
 	}

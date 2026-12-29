@@ -73,7 +73,8 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	setFetchPause(t, func() {})
 	top, ahead, restore := unreachableOrigin(t)
 	restore()
-	t.Setenv("TMPDIR", t.TempDir())
+	data := t.TempDir()
+	t.Setenv("FLEET_DATA_DIR", data)
 	ran := filepath.Join(t.TempDir(), "ran")
 	for _, setting := range [][2]string{{"hook.invented.command", "touch " + ran}, {"hook.invented.event", "reference-transaction"}, {"core.sshCommand", "touch " + ran},
 		{"core.alternateRefsCommand", "touch " + ran}, {"credential.helper", "!touch " + ran}, {"url.ext::touch " + ran + " .insteadOf", "/"}} {
@@ -119,8 +120,8 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	if err := fetch(); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutLayout+": ") {
 		t.Errorf("a checkout that borrows objects: %v", err)
 	}
-	left, _ := filepath.Glob(filepath.Join(os.TempDir(), "fleet-fetch-*"))
-	if len(left) > 0 {
+	left, _ := filepath.Glob(filepath.Join(data, "run-tmp", "*"))
+	if len(left) > 0 || !exists(filepath.Join(data, "run-tmp")) {
 		t.Errorf("temporary repositories left: %v", left)
 	}
 }
