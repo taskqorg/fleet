@@ -1064,8 +1064,15 @@ export function History() {
           if (more) { pages.more(); return; }
           setEventFocus(undefined);
           const list = head?.parentElement?.querySelector('.history-feed-body:not([hidden]) [data-ui=history-list]');
-          const row = list?.querySelector<HTMLElement>(`[data-live-return="history:${target.seq}"]`);
-          (row ?? list?.querySelector<HTMLElement>('.lr-in'))?.focus({ focusVisible: true });
+          const row = list?.querySelector<HTMLElement>(`[data-live-return="history:${target.seq}"]`)
+            ?? list?.querySelector<HTMLElement>('.lr-in');
+          if (!row) return;
+          row.focus({ focusVisible: true, preventScroll: true });
+          const paneBounds = pane.getBoundingClientRect();
+          const top = Math.max(paneBounds.top, head?.getBoundingClientRect().bottom ?? 0,
+            head?.querySelector('.history-search')?.getBoundingClientRect().bottom ?? 0);
+          const bounds = row.getBoundingClientRect();
+          pane.scrollTop += bounds.top - top - Math.max(0, (paneBounds.bottom - top - bounds.height) / 2);
         });
         return () => cancelAnimationFrame(frame);
       });
