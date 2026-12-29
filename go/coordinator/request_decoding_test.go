@@ -287,8 +287,9 @@ func TestRequestDecoding(t *testing.T) {
 				t.Errorf("first wait of %s after a start: %v, %v; want %v", pass, got, err, want)
 			}
 		}
-		// Checks per hour: an hour counts when it is over, was listed without a gap and all its runs ended. A cancelled
-		// run is no result, a run counts by its last conclusion, and an hour behind a gap stays unknown, not zero.
+		// Checks per hour: an hour counts when it is over, was listed without a gap and all its runs ended. A pull
+		// request's cancelled run is no result, a cancelled run on main is a failure (GitHub ends a job past its time
+		// limit so), a run counts by its last conclusion, and an hour behind a gap stays unknown, not zero.
 		ciHours, ciSeen, ciCoveredFrom, ciListedAt = map[time.Time]ciHourCount{}, map[int64]ciSeenRun{}, time.Time{}, time.Time{}
 		day := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
 		checkRun := func(id float64, at time.Duration, conclusion string) ciRun {
@@ -299,7 +300,9 @@ func TestRequestDecoding(t *testing.T) {
 			return r
 		}
 		at := func(h, m int) time.Duration { return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute }
-		first := ciNoteRuns([]ciRun{checkRun(4, at(11, 10), ""), checkRun(3, at(10, 30), "cancelled"), checkRun(2, at(10, 20), "failure"), checkRun(1, at(10, 5), "success")}, day, day.Add(at(12, 10)))
+		replaced, timedOut := checkRun(3, at(10, 30), "cancelled"), checkRun(5, at(10, 40), "cancelled")
+		replaced.Event, timedOut.Event = "pull_request", "push"
+		first := ciNoteRuns([]ciRun{checkRun(4, at(11, 10), ""), timedOut, replaced, checkRun(2, at(10, 20), "failure"), checkRun(1, at(10, 5), "success")}, day, day.Add(at(12, 10)))
 		_, open := first[day.Add(at(11, 0))]
 		later := ciNoteRuns([]ciRun{checkRun(4, at(11, 10), "success")}, day, day.Add(at(12, 20)))
 		page := make([]ciRun, ciListPage)
@@ -308,7 +311,7 @@ func TestRequestDecoding(t *testing.T) {
 		}
 		behind := ciNoteRuns(page, day, day.Add(at(17, 10)))
 		_, partial := behind[day.Add(at(15, 0))]
-		if first[day.Add(at(10, 0))] != (ciHourCount{Passed: 1, Failed: 1}) || open || len(first) != 11 || later[day.Add(at(11, 0))] != (ciHourCount{Passed: 1}) ||
+		if first[day.Add(at(10, 0))] != (ciHourCount{Passed: 1, Failed: 2}) || !replaced.stopped("cancelled") || timedOut.stopped("cancelled") || open || len(first) != 11 || later[day.Add(at(11, 0))] != (ciHourCount{Passed: 1}) ||
 			partial || behind[day.Add(at(16, 0))] != (ciHourCount{}) || len(behind) != 1 {
 			t.Errorf("checks per hour: first %v, after the run ended %v, behind a gap %v", first, later, behind)
 		}

@@ -118,10 +118,17 @@ func (r ciRun) source() *string {
 	return nil
 }
 
+// stopped: a cancelled run or job that is no result. Only a pull request's run is cancelled by a newer push (ci.yml),
+// and a run started by hand is stopped by hand. On main and in the merge queue "cancelled" is how GitHub ends a job
+// that passed its time limit, so there it is a failure.
+func (r ciRun) stopped(conclusion string) bool {
+	return conclusion == "cancelled" && (r.Event == "pull_request" || r.Event == "workflow_dispatch")
+}
+
 // ciSummaryJob only repeats the result of go-build, go-test and ui-stability (ci.yml).
 const ciSummaryJob = "go"
 
-// ciFailedShown: the failed jobs worth a row. A run that a newer push cancelled is no failure, though its summary job
+// ciFailedShown: the failed jobs worth a row. A stopped run (ciRun.stopped) is no failure, though its summary job
 // says "failure"; and the summary job is left out when one of its parts tells the cause, so no failure counts twice.
 func ciFailedShown(failed []contract.CiJob, cancelled map[int64]bool) []contract.CiJob {
 	parts := map[int64]bool{}
@@ -136,7 +143,7 @@ func ciFailedShown(failed []contract.CiJob, cancelled map[int64]bool) []contract
 // Finished checks per hour, for the Delivery chart (owner, 29 December 2026: more errors than usual must show).
 // The pass already lists the 100 newest runs; each run of the checks workflow is kept here by the hour it started,
 // with its last conclusion. An hour is written once, as one delivery_sample row {"checks": {...}}, when it is over,
-// the listings covered it without a gap and all its runs have ended; a cancelled run is no result and is not counted.
+// the listings covered it without a gap and all its runs have ended; a stopped run (ciRun.stopped) is not counted.
 // An hour that was not seen completely gets no row and is drawn empty, never as zero. Rows leave with the samples
 // (7 days). ciHours is what is stored, read once at a start.
 type ciSeenRun struct {
@@ -173,7 +180,7 @@ func ciNoteRuns(runs []ciRun, dayStart, now time.Time) map[time.Time]ciHourCount
 		}
 		if strings.HasSuffix(r.Path, "/"+deliveryWorkflow) {
 			conclusion := deref(r.Conclusion)
-			failed := failedRequiredCI(conclusion)
+			failed := failedRequiredCI(conclusion) || conclusion == "cancelled" && !r.stopped(conclusion)
 			ciSeen[int64(*r.ID)] = ciSeenRun{created.UTC(), r.Status == "completed", failed, failed || conclusion == "success"}
 		}
 	}
@@ -199,9 +206,14 @@ func ciNoteRuns(runs []ciRun, dayStart, now time.Time) map[time.Time]ciHourCount
 		}
 		counts[hour] = c
 	}
-	out := map[time.Time]ciHourCount{}
-	for hour := ciCoveredFrom.Truncate(time.Hour); !hour.Add(time.Hour).After(now); hour = hour.Add(time.Hour) {
-		if _, stored := ciHours[hour]; !stored && !hour.Before(ciCoveredFrom) && !open[hour] {
+	// Runs older than 48 hours are forgotten above, so an hour older than 47 is no longer judged. An hour is judged
+	// five minutes after its end: GitHub may list a run some seconds late.
+	covered, out := ciCoveredFrom, map[time.Time]ciHourCount{}
+	if oldest := now.Add(-47 * time.Hour); covered.Before(oldest) {
+		covered = oldest
+	}
+	for hour := covered.Truncate(time.Hour); !hour.Add(time.Hour + 5*time.Minute).After(now); hour = hour.Add(time.Hour) {
+		if _, stored := ciHours[hour]; !stored && !hour.Before(covered) && !open[hour] {
 			out[hour] = counts[hour]
 		}
 	}
@@ -283,6 +295,10 @@ func ciChecksIn(from time.Time, bucket time.Duration, buckets int) []contract.Li
 // of a day are seen to their end.
 func ciListDay(now time.Time) time.Time { return now.Add(-2 * time.Hour).Truncate(24 * time.Hour) }
 
+// ciChecksEvery: how often the runs are listed when nobody looks at Live. A busy hour has over 150 runs of all
+// workflows and one listing holds 100, so three listings an hour keep it without a gap (72 reads a day).
+const ciChecksEvery = 20 * time.Minute
+
 // ciChecksOnly lists the runs once for the hourly counts, when nobody looks at Live and the full pass sleeps.
 func ciChecksOnly(ctx context.Context, a *App) error {
 	now := time.Now().UTC()
@@ -336,9 +352,9 @@ func ciPass(ctx context.Context, a *App, first bool) error {
 	idle := !first && time.Since(ciViewedAt) > 10*time.Minute
 	ciLastMu.Unlock()
 	if idle {
-		// Without a viewer only the hourly counts go on: one listing an hour, which about 100 runs cover.
+		// Without a viewer only the hourly counts go on.
 		ciMu.Lock()
-		due := time.Since(ciListedAt) >= time.Hour
+		due := time.Since(ciListedAt) >= ciChecksEvery
 		ciMu.Unlock()
 		if !due {
 			return nil
@@ -453,10 +469,10 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	runOf, cancelled := map[int64]ciRun{}, map[int64]bool{}
 	for _, run := range recent {
 		runOf[runID(run)] = run
-		cancelled[runID(run)] = deref(run.Conclusion) == "cancelled"
+		cancelled[runID(run)] = run.stopped(deref(run.Conclusion))
 	}
 	record := func(j ciJob) {
-		if deref(j.Conclusion) == "cancelled" {
+		if runOf[j.RunID].stopped(deref(j.Conclusion)) {
 			cancelled[j.RunID] = true
 		}
 		name, hosted := ciRunner(j)
