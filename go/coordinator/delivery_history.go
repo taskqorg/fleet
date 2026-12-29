@@ -274,7 +274,18 @@ type dhPull struct {
 	UpdatedAt string `json:"updated_at"`
 	User      struct {
 		Login string `json:"login"`
+		Type  string `json:"type"`
 	} `json:"user"`
+}
+
+var generatedWith = regexp.MustCompile(`(?i)generated with[^\n]*`)
+
+// outsideMerge journals a merged pull request that a person, or an agent of theirs outside Fleet, made. The agent is the one
+// that the request's own text names.
+func outsideMerge(q *Request, project, repo string, p dhPull) error {
+	change := repo + "#" + strconv.FormatInt(p.Number, 10)
+	return audit(q, "outside-merge:"+change, "merged", nil, map[string]string{"author": p.User.Login, "title": p.Title,
+		"agent": productOf(generatedWith.FindString(p.Body))}, auditExtra{ProjectID: &project, Change: change})
 }
 
 // dhRetry: a run whose jobs read failed, with the failures so far; it is dropped after dhRetries.
@@ -481,6 +492,24 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		before["delivery-release:"+r.Tag] = string(jsonBytes(r))
 	}
 	changed := func(id string, v any) bool { return before[id] != string(jsonBytes(v)) }
+	outside := map[int64]dhPull{} // merges of this pass that no run of Fleet published
+	putPulls := func(q *Request) error {
+		for _, p := range prs {
+			id := "delivery-pr:" + strconv.FormatInt(p.Number, 10)
+			if !changed(id, p) {
+				continue
+			}
+			if err := dhPut(q, "delivery-pr", id, p); err != nil {
+				return err
+			}
+			if merged, ok := outside[p.Number]; ok && before[id] == "" { // with the record, so it is written once
+				if err := outsideMerge(q, ciProject, ciOwner+"/"+ciRepo, merged); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	var changedRuns []contract.DeliveryRun
 	// flush stores what was read so far: a deploy restarts the coordinator every few minutes, and the backfill's
 	// hundreds of reads must survive it (stored runs and PR CI times are not read again).
@@ -491,12 +520,8 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 					return err
 				}
 			}
-			for _, p := range prs {
-				if id := "delivery-pr:" + strconv.FormatInt(p.Number, 10); changed(id, p) {
-					if err := dhPut(q, "delivery-pr", id, p); err != nil {
-						return err
-					}
-				}
+			if err := putPulls(q); err != nil {
+				return err
 			}
 			return dhSave(q, st)
 		})
@@ -603,6 +628,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 		r := byNum[p.Number]
 		if r == nil {
+			if !backfill && p.User.Type != "Bot" {
+				outside[p.Number] = p
+			}
 			r = &contract.DeliveryPr{Number: p.Number, Installed: map[string]string{}, Durations: map[string]int64{}}
 			prs = append(prs, *r)
 			r = &prs[len(prs)-1]
@@ -784,12 +812,8 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	}
 	check := newest != st.CheckedRelease || st.CheckedAt < now.Add(-24*time.Hour).Format(time.RFC3339)
 	err := save(func(q *Request) error {
-		for _, p := range prs {
-			if id := "delivery-pr:" + strconv.FormatInt(p.Number, 10); changed(id, p) {
-				if err := dhPut(q, "delivery-pr", id, p); err != nil {
-					return err
-				}
-			}
+		if err := putPulls(q); err != nil {
+			return err
 		}
 		for _, r := range changedRuns {
 			if err := dhPut(q, "delivery-run", "delivery-run:"+strconv.FormatInt(r.Id, 10), r); err != nil {
