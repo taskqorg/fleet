@@ -20,7 +20,12 @@ import (
 func init() { op("schedule_view", scheduleView) }
 
 func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.ScheduleViewReply, error) {
-	out := contract.ScheduleViewReply{Rows: []contract.ScheduleRow{}, CanCreate: ptr(mayWriteProject(q.person) && (deref(r.ProjectId) == "" || mayAccessProjectID(q.person, *r.ProjectId)))}
+	project := deref(r.ProjectId)
+	canCreate := mayWriteProject(q.person)
+	if project != "" {
+		canCreate = mayWriteIn(q.person, project)
+	}
+	out := contract.ScheduleViewReply{Rows: []contract.ScheduleRow{}, CanCreate: ptr(canCreate)}
 	passIntervals.Range(func(_, _ any) bool { out.Passes++; return true })
 	triggers, err := q.db().TriggerOverview(q.ctx())
 	if err == nil {
