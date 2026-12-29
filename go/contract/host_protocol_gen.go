@@ -2229,6 +2229,7 @@ func (v *HostInventoryReply) Validate() error {
 
 type HostInventoryRequest struct {
 	AllocatedBytes     *int64                           `json:"allocatedBytes,omitempty"`
+	AllocationGap      *string                          `json:"allocationGap,omitempty"`
 	BudgetSwept        *bool                            `json:"budgetSwept,omitempty"`
 	DehydratedSessions []string                         `json:"dehydratedSessions,omitempty"`
 	Disk               *HostDisk                        `json:"disk,omitempty"`

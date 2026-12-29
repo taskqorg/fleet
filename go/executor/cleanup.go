@@ -225,7 +225,7 @@ func treeSize(d string) int64 {
 func measureTree(d string) (int64, bool) { return measureTreeFiles(d, nil) }
 
 func measureTreeFiles(d string, observe func(string, int64, bool)) (int64, bool) {
-	return make(diskFileScan).measure(d, observe)
+	return newDiskFileScan().measure(d, observe)
 }
 
 type diskFileKey struct {
@@ -234,22 +234,50 @@ type diskFileKey struct {
 }
 
 // diskFileScan shares the hard-link census across the roots of one inventory.
-type diskFileScan map[diskFileKey]struct{}
-
-func (seen diskFileScan) measure(d string, observe func(string, int64, bool)) (int64, bool) {
-	return seen.measureFiles(d, observe, false)
+// gap names the first root it could not measure and why.
+type diskFileScan struct {
+	seen map[diskFileKey]struct{}
+	err  error // the last walk's first error
+	gap  string
 }
 
-func (seen diskFileScan) measureFiles(d string, observe func(string, int64, bool), lastLinkOnly bool) (int64, bool) {
-	return seen.measureLinked(d, observe, lastLinkOnly, nil)
+var errNotRepository = errors.New("not a usable Git checkout")
+
+func newDiskFileScan() *diskFileScan { return &diskFileScan{seen: map[diskFileKey]struct{}{}} }
+
+// missed records why the total is unknown; the first cause stays. It names the measured root, never a file in it.
+func (s *diskFileScan) missed(root string, err error) {
+	if s.gap != "" {
+		return
+	}
+	cause := "unreadable"
+	if no, ok := errors.AsType[syscall.Errno](err); ok {
+		cause = no.Error()
+	} else if err == errNotRepository {
+		cause = err.Error()
+	}
+	s.gap = root + ": " + cause
 }
 
-func (seen diskFileScan) measureLinked(d string, observe func(string, int64, bool), lastLinkOnly bool, link func(string, diskFileKey, int64, bool)) (int64, bool) {
+func (s *diskFileScan) measure(d string, observe func(string, int64, bool)) (int64, bool) {
+	return s.measureFiles(d, observe, false)
+}
+
+func (s *diskFileScan) measureFiles(d string, observe func(string, int64, bool), lastLinkOnly bool) (int64, bool) {
+	return s.measureLinked(d, observe, lastLinkOnly, nil)
+}
+
+func (s *diskFileScan) measureLinked(d string, observe func(string, int64, bool), lastLinkOnly bool, link func(string, diskFileKey, int64, bool)) (int64, bool) {
 	var n int64
-	complete := true
+	s.err = nil
+	unread := func(err error) {
+		if s.err == nil {
+			s.err = err
+		}
+	}
 	_ = filepath.WalkDir(d, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
-			complete = false
+			unread(err)
 		} else if e.IsDir() {
 			if observe != nil && path != d {
 				observe(strings.TrimPrefix(path, d+string(filepath.Separator)), 0, true)
@@ -257,12 +285,12 @@ func (seen diskFileScan) measureLinked(d string, observe func(string, int64, boo
 		} else {
 			info, err := e.Info()
 			if err != nil {
-				complete = false
+				unread(err)
 				return nil
 			}
 			stat, ok := info.Sys().(*syscall.Stat_t)
 			if !ok || stat.Blocks < 0 {
-				complete = false
+				unread(fs.ErrInvalid)
 				return nil
 			}
 			// A remaining link can retain every block after this unit is removed.
@@ -270,7 +298,7 @@ func (seen diskFileScan) measureLinked(d string, observe func(string, int64, boo
 				return nil
 			}
 			key := diskFileKey{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}
-			_, counted := seen[key]
+			_, counted := s.seen[key]
 			size := stat.Blocks * 512
 			if link != nil && stat.Nlink > 1 {
 				link(strings.TrimPrefix(path, d+string(filepath.Separator)), key, size, !counted)
@@ -278,7 +306,7 @@ func (seen diskFileScan) measureLinked(d string, observe func(string, int64, boo
 			if counted {
 				return nil
 			}
-			seen[key] = struct{}{}
+			s.seen[key] = struct{}{}
 			n += size
 			if observe != nil {
 				observe(strings.TrimPrefix(path, d+string(filepath.Separator)), size, false)
@@ -286,7 +314,7 @@ func (seen diskFileScan) measureLinked(d string, observe func(string, int64, boo
 		}
 		return nil
 	})
-	return n, complete
+	return n, s.err == nil
 }
 
 // cleanupRun: after a run's owned tree is killed, its marked processes that escaped it (double fork, setsid) are

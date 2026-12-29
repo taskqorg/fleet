@@ -32,6 +32,7 @@ type inventorySummary struct {
 	contract.HostDiskReading
 	AllocationReported   bool                `json:"allocationReported,omitempty"`
 	AllocatedBytes       *int64              `json:"allocatedBytes,omitempty"`
+	AllocationGap        string              `json:"allocationGap,omitempty"` // why AllocatedBytes is absent
 	BudgetSwept          bool                `json:"budgetSwept,omitempty"`
 	IdleBytes            int64               `json:"idleBytes,omitempty"`
 	Footprint            *diskFootprint      `json:"footprint,omitempty"`
@@ -127,6 +128,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		timing := beginHostInventoryHold(q, len(bytes))
 		scans = nil
 		summary.AllocatedBytes = b.AllocatedBytes
+		summary.AllocationGap = deref(b.AllocationGap)
 		summary.AllocationReported = b.BudgetSwept != nil
 		summary.BudgetSwept = b.BudgetSwept != nil && *b.BudgetSwept
 		out.BudgetSweepBytes = nil
@@ -704,6 +706,9 @@ func recordDiskAllocation(host string, at int64, summary inventorySummary, proje
 	span.Set("fleet.disk.idle", strconv.FormatInt(summary.IdleBytes, 10))
 	if summary.AllocatedBytes == nil {
 		span.Set("fleet.disk.coverage", "partial")
+		if summary.AllocationGap != "" {
+			span.Set("fleet.disk.coverage_gap", summary.AllocationGap)
+		}
 	} else {
 		span.Set("fleet.disk.coverage", "complete")
 		span.Set("fleet.disk.allocated", strconv.FormatInt(*summary.AllocatedBytes, 10))

@@ -23,6 +23,7 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("session folders", sweepKeepsSessionsInUse)
 	t.Run("worktrees made outside Fleet", foreignWorktreesGoWhenMerged)
 	t.Run("busy session", preparingSessionIsBusy)
+	t.Run("removed checkout", removedCheckoutKeepsDiskTotal)
 	t.Run("results without proof", sweepKeepsUnstoredResults)
 	t.Run("temporary folders", sweepTmpKeepsFreshFiles)
 	t.Run("retention", teardownSavesSource)
@@ -164,6 +165,37 @@ func sweepKeepsSessionsInUse(t *testing.T) {
 	for d, want := range map[string]bool{"done": false, "fresh": true, "busy": true, "wt": true, "aside": true, "ws": true} {
 		if exists(filepath.Join(root, d)) != want {
 			t.Errorf("session %s kept = %t", d, !want)
+		}
+	}
+}
+
+// A checkout only old commands name does not hide the host total; one a current definition names still does.
+func removedCheckoutKeepsDiskTotal(t *testing.T) {
+	root, err := canon(t.TempDir())
+	noErr(t, err)
+	live, old := filepath.Join(root, "live"), filepath.Join(root, "old")
+	noErr(t, os.MkdirAll(old, 0o700))
+	noErr(t, exec.Command("git", "init", "-q", live).Run())
+	e := &executor{db: journal(t), root: t.TempDir(), sessions: t.TempDir(), host: "h"}
+	e.cleanupDB = e.db
+	for _, path := range []string{live, old} {
+		_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES(?1,json_object('payload',json_object('projectId',?1,'project',
+			json_object('environments',json_array(json_object('hostId','h','checkoutPath',?1))))),1)`, path)
+		noErr(t, err)
+	}
+	for _, c := range []struct {
+		targets []string
+		gap     string
+	}{{nil, old + ": not a usable Git checkout"}, {[]string{live}, ""}, {[]string{live, old}, old + ": not a usable Git checkout"}} {
+		var targets []contract.HostReadinessTarget
+		for _, path := range c.targets {
+			targets = append(targets, contract.HostReadinessTarget{Project: path, CheckoutPath: &path})
+		}
+		e.readinessCache.setTargets(targets)
+		scan := newDiskFileScan()
+		_, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
+		if n == 0 || complete != (c.gap == "") || scan.gap != c.gap {
+			t.Errorf("targets %v: %d bytes, complete %t, gap %q", c.targets, n, complete, scan.gap)
 		}
 	}
 }
