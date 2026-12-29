@@ -104,6 +104,47 @@ func TestContinuationPlace(t *testing.T) {
 		}
 	})
 
+	// The owner's goal of 13 December 2026: work goes on when a subscription is paused, used up or ended.
+	t.Run("the bound harness has no subscription left", func(t *testing.T) {
+		paused, limit := "subscription:a:paused", "subscription:a:limit"
+		for _, c := range []struct {
+			name   string
+			causes []string
+			resets int64 // from now
+			waited int64 // the wait on the pause so far
+			change func(*dispatchExecution)
+			leaves bool
+		}{
+			{name: "paused for long", causes: []string{paused}, waited: continuationHostWait, leaves: true},
+			{name: "paused just now", causes: []string{paused}},
+			{name: "a distant reset", causes: []string{limit}, resets: continuationHostWait + 1, leaves: true},
+			{name: "a near reset", causes: []string{limit}, resets: continuationHostWait},
+			{name: "an unknown reset", causes: []string{limit}, resets: -now},
+			{name: "one paused just now, one used up", causes: []string{paused, limit}, resets: 2 * continuationHostWait},
+			{name: "one paused for long, one on a full host", causes: []string{paused, cause("concurrency")}, waited: continuationHostWait},
+			{name: "a bot", causes: []string{paused, limit}, resets: 2 * continuationHostWait, waited: continuationHostWait,
+				change: func(e *dispatchExecution) { e.BotContext = &botExecutionContext{} }},
+			{name: "a reviewer", causes: []string{limit}, resets: 2 * continuationHostWait,
+				change: func(e *dispatchExecution) { e.Dispatch.Reviewer = reviewCodex }},
+		} {
+			run := &dispatchExecution{SessionID: "s", Dispatch: &dispatchSpec{}}
+			if c.waited > 0 {
+				run.PauseWaitSince = ptr(now - c.waited)
+			}
+			if c.change != nil {
+				c.change(run)
+			}
+			// A refused route of the other harness, ranked in an earlier step, does not restart the wait.
+			routes := []*candidate{{Cause: cause("overloaded"), Skipped: "full", continuationSwitch: true}}
+			for _, text := range c.causes {
+				routes = append(routes, &candidate{Cause: text, Skipped: "not now", quotaResetAt: now + c.resets})
+			}
+			if leaves, _ := harnessOut(run, &dispatchContext{}, routes, now); leaves != c.leaves {
+				t.Errorf("%s: leaves its harness %v, want %v", c.name, leaves, c.leaves)
+			}
+		}
+	})
+
 	t.Run("native session", func(t *testing.T) {
 		native := ptr("native-session")
 		if nativeFor(native, ptr(host), host) != native || nativeFor(native, nil, host) != native {
