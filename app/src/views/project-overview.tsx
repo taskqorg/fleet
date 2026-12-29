@@ -14,7 +14,7 @@ import { useAnswers } from '../answers.ts';
 import { useView } from '../store.ts';
 import { formatView } from '../../../packages/view-url/view-url.ts';
 import { CHIP_STAGE, idOf } from './delivery-model.tsx';
-import { HistoryFeed } from './history.tsx';
+import { HistoryFeed, KindChips, kindsAsked, type KindTab } from './history.tsx';
 import { PipelineRun } from './pipeline-run.tsx';
 import { usageLine } from '../project-apps-model.ts';
 
@@ -26,7 +26,6 @@ type Question = ProjectView['waiting'][number];
 type Decision = ProjectView['decisions'][number];
 type Experiment = Ops['project_pipeline_view']['reply']['experiments'][number];
 type Use = Ops['project_pipeline_view']['reply']['use'][number];
-type HistoryKind = NonNullable<Ops['history_view']['request']['kinds']>[number];
 
 /** The project's one Overview read; the head (Talk to PM) and the Pipelines facet ask with the same request and share it. */
 export const useProjectView = (projectId: () => string) => useView('project_view', () => ({ projectId: projectId() }), { quiet: 5000, afterCurrent: true });
@@ -497,21 +496,15 @@ function Experiments(props: { rows: Experiment[] }) {
 
 /* ---------- History facet ---------- */
 
-const KINDS: { id: 'all' | HistoryKind; label: string }[] = [
-  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
-  { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
-];
-
 /** History: what happened in the project, newest first, filtered by kind; older entries load on scroll (OR-65). */
 export function ProjectHistory(props: { projectId: string }) {
-  const [kind, setKind] = createSignal<'all' | HistoryKind>('all');
+  const [kind, setKind] = createSignal<KindTab>('all');
+  const [hidden, setHidden] = createSignal(false);
   return (
     <article class="detail" data-ui="detail" tabindex={-1} aria-label="History">
-      <div class="presets" role="group" aria-label="Kinds">
-        <For each={KINDS}>{k => <Button label={k.label} kind="quiet" pressed={kind() === k.id} onClick={() => setKind(k.id)} />}</For>
-      </div>
+      <div class="fbar-line"><KindChips kind={kind()} onKind={k => setKind(k)} hideProblems={hidden()} onHideProblems={on => setHidden(on)} /></div>
       <section class="panel">
-        <HistoryFeed request={() => ({ projectIds: [props.projectId], limit: 60, ...(kind() === 'all' ? {} : { kinds: [kind() as HistoryKind] }) })} label="Project history" />
+        <HistoryFeed request={() => ({ projectIds: [props.projectId], limit: 60, ...kindsAsked(kind(), hidden()) })} label="Project history" />
       </section>
     </article>
   );

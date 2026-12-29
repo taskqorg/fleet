@@ -215,7 +215,7 @@ func (s outsideSession) titleTarget() string {
 func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error {
 	var seqs []int64
 	for _, e := range entries {
-		if e.Kind == "run" && (e.ExperimentId == nil && e.SessionId != nil ||
+		if e.Kind == "run" && string(e.Detail["executionKind"]) != `"pipeline_step"` && (e.ExperimentId == nil && e.SessionId != nil ||
 			e.ExperimentId != nil && (e.Title == "" || e.Title == "Conversation")) {
 			seqs = append(seqs, e.Seq)
 		}
@@ -440,13 +440,16 @@ func historyBotActorID(e contract.HistoryEntry) string {
 }
 
 func historyRunScope(e contract.HistoryEntry) (scope, id string) {
-	if e.Kind != "run" || jsonGiven(e.Detail["agentConnectionId"]) {
+	if e.Kind != "run" {
 		return "", ""
 	}
 	if e.ExperimentId != nil {
 		return "experiment", *e.ExperimentId
 	}
-	if string(e.Detail["executionKind"]) == `"host_job"` {
+	if e.Verb == "started" { // a turn under way is no completed turn
+		return "", ""
+	}
+	if kind := string(e.Detail["executionKind"]); kind == `"host_job"` || kind == `"pipeline_step"` {
 		return "", ""
 	}
 	if e.TaskId != nil {
@@ -463,6 +466,7 @@ type historyRuns struct {
 	trials                    bool
 	seen                      map[string]bool
 	finished, failed, stopped int64
+	running                   int64 // started, and no end seen after it
 }
 
 func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry) {
@@ -486,6 +490,8 @@ func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry)
 		g.stopped++
 	case "ok":
 		g.finished++
+	case "running":
+		g.running++
 	}
 }
 
@@ -500,6 +506,6 @@ func (g *historyRuns) finish(e *contract.HistoryEntry) {
 	if g.trials {
 		e.Verb = "trials"
 		e.Detail = map[string]json.RawMessage{"trials": jsonBytes(e.N), "finished": jsonBytes(g.finished),
-			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped), "running": jsonBytes(0)}
+			"failed": jsonBytes(g.failed), "stopped": jsonBytes(g.stopped), "running": jsonBytes(g.running)}
 	}
 }

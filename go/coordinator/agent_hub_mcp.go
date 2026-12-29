@@ -503,6 +503,10 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 		}
 	}
 	minOne := 1
+	historyKinds := hubSchemaProp{Type: "string"}
+	for _, k := range contract.HistoryKindValues {
+		historyKinds.Enum = append(historyKinds.Enum, string(k))
+	}
 	maxRows := 500
 	maxPage := 100
 
@@ -627,14 +631,25 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			},
 			mcpserve.Tool{
 				Name:        "history_view",
-				Description: "Read recent activity history of a granted project.",
+				Description: "Read the history of a granted project, newest first, with the filters of the History page. Page older entries with before set to the reply's nextCursor.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId"},
 					Properties: map[string]hubSchemaProp{
-						"projectId": hubProjectProp(allIDs),
-						"taskId":    {Type: "string", Description: "Optional task ID for task History"},
-						"limit":     {Type: "integer", Description: "Entries to return (1-100)", Minimum: &minOne, Maximum: &maxPage},
+						"projectId":    hubProjectProp(allIDs),
+						"taskId":       {Type: "string", Description: "Optional task ID for task History"},
+						"sessionId":    {Type: "string", Description: "Optional conversation"},
+						"hostId":       {Type: "string", Description: "Optional host"},
+						"kinds":        {Type: "array", Description: "Only these kinds", Items: &historyKinds},
+						"excludeKinds": {Type: "array", Description: "Leave these kinds out, for example problem", Items: &historyKinds},
+						"excludeVerbs": {Type: "array", Description: "Leave entries with these verbs out: started leaves runs under way out", Items: &hubSchemaProp{Type: "string"}},
+						"actor":        {Type: "string", Description: "Only entries by this stored actor: a person's email, a bot id, a harness, or fleet"},
+						"outcome":      {Type: "string", Description: "Only this outcome", Enum: []string{"ok", "failed", "stopped", "waiting", "running", "info"}},
+						"since":        {Type: "integer", Description: "Only entries at or after this time, in ms"},
+						"until":        {Type: "integer", Description: "Only entries before this time, in ms"},
+						"fold":         {Type: "boolean", Description: "Fold repeats into one entry with n; off, every event is its own entry"},
+						"before":       {Type: "integer", Description: "nextCursor of the previous page"},
+						"limit":        {Type: "integer", Description: "Entries to return (1-100)", Minimum: &minOne, Maximum: &maxPage},
 					},
 				}),
 			},
@@ -1465,11 +1480,15 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		opBody = jsonBytes(req)
 	case "history_view":
 		opName = "history_view"
-		opBody = jsonBytes(struct {
-			ProjectIDs []string `json:"projectIds"`
-			TaskID     string   `json:"taskId,omitempty"`
-			Limit      int      `json:"limit"`
-		}{ProjectIDs: []string{pid}, TaskID: base.TaskID, Limit: limit})
+		var h contract.HistoryViewRequest // the page's own filters, kept inside this project
+		if err := json.Unmarshal(rawArgs, &h); err != nil {
+			return hubToolOutcome{projectID: &pid}, fail(400, "Invalid arguments")
+		}
+		h.ProjectIds, h.ExcludeProjectIds, h.Limit = []string{pid}, nil, ptr(int64(limit))
+		if deref(h.TaskId) == "" {
+			h.TaskId = nil
+		}
+		opBody = jsonBytes(h)
 	case "access_grants":
 		opName = "access_grants"
 		opBody = jsonBytes(contract.AccessGrantsRequest{ProjectId: &pid})

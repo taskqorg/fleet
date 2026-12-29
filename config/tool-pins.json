@@ -109,5 +109,10 @@
         "entry": "chrome-headless-shell-mac-arm64/chrome-headless-shell"
       }
     }
+  },
+  "skip": {
+    "playwright": [
+      "1.66.1"
+    ]
   }
 }

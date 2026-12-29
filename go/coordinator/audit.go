@@ -23,6 +23,8 @@ type auditExtra struct {
 	AskedBy    *string // a budget raise: who asked and who answered
 	AnsweredBy *string
 	Transition string // a typed transition supplementing a retained field change
+	TaskID     string // the task and the change (repo#number) of a target that names neither
+	Change     string
 }
 
 // actingNow: who makes this request, as the audit names it: the run, the outside session, else the login or fallback.
@@ -31,6 +33,15 @@ func actingNow(q *Request, fallback string) string {
 		return q.hubFleet.session()
 	}
 	return actor(q, fallback)
+}
+
+// actingSession: the outside session that acts, "" for anybody else. It is kept beside traceActor for the signature
+// (senderOf); rights read traceActor, which stays the person.
+func actingSession(q *Request) string {
+	if by := actingNow(q, ""); strings.HasPrefix(by, outsideSessionPrefix) {
+		return by
+	}
+	return ""
 }
 
 // audit records that target's field changed from prev to next.
@@ -53,7 +64,9 @@ func auditChange(q *Request, target, field string, prev, next any, extra auditEx
 		AskedBy    *string         `json:"askedBy,omitempty"`
 		AnsweredBy *string         `json:"answeredBy,omitempty"`
 		Transition string          `json:"transition,omitempty"`
-	}{extra.Reason, extra.Until, extra.Fallback, extra.Note, extra.AskedBy, extra.AnsweredBy, extra.Transition})
+		TaskID     string          `json:"taskId,omitempty"`
+		Change     string          `json:"change,omitempty"`
+	}{extra.Reason, extra.Until, extra.Fallback, extra.Note, extra.AskedBy, extra.AnsweredBy, extra.Transition, extra.TaskID, extra.Change})
 	id := newID()
 	err := q.db().AuditInsert(q.ctx(), db.AuditInsertParams{ID: id, Target: target, Field: field, Previous: auditValue(prev), Value: auditValue(next),
 		Actor: by, OnBehalfOf: onBehalfOf, Holder: optStr(extra.Holder), ProjectID: extra.ProjectID, Payload: payload})

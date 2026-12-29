@@ -6,13 +6,14 @@
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, day, dayStart, hostLabel, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
+import { problemPath } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -23,7 +24,7 @@ const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', complet
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release' };
+const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: 'conversation', call: 'outside call' };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {
@@ -72,17 +73,35 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
     const clip = (x: string) => (x.length > 60 ? `${x.slice(0, 59)}…` : x);
     return `${what}: replan applied by Fleet. ${total ? `Dropped ${total}.` : 'Nothing dropped.'}${follow.length ? ` Follow-up: ${follow.join(', ')}.` : ''}${total ? ` ${dropped.map(clip).join('; ')}${more ? `; and ${more} more` : ''}.` : ''} ${String(v.Change ?? '')}`;
   }
+  if (e.kind === 'task' && e.verb === 'edited') {
+    const fields = Array.isArray(e.detail?.value) ? (e.detail.value as string[]).map(f => f.replace(/[A-Z]/g, x => ' ' + x.toLowerCase())) : [];
+    return `${what} edited${fields.length ? `: ${fields.join(', ')}` : ''}`;
+  }
+  if (e.kind === 'task' && e.verb === 'dependency changed') {
+    const { from, to, reason } = e.detail ?? {};
+    const change = from && to ? `waits for ${to} instead of ${from}` : to ? `waits for ${to}` : `no longer waits for ${from ?? 'another task'}`;
+    return `${what} ${change}${reason ? `: ${reason}` : ''}`;
+  }
   if (e.kind === 'task') {
     const why = stopReason(e), word = e.verb === 'created' ? e.detail?.held ? 'created, held' : 'created' : taskWord(e);
     return `${what} ${word}${why && `: ${why}`}`;
   }
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
+  if (e.kind === 'problem') {
+    const how = e.detail?.value;
+    return `Problem ${e.verb}${e.verb === 'closed' && typeof how === 'string' ? `, ${how.replaceAll('-', ' ')}` : ''}: ${what}`;
+  }
+  if (e.kind === 'conversation') return `Conversation ${e.verb}: ${what}`;
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;
   if (e.kind === 'run' && e.verb === 'trials') {
     // An experiment's trials in one entry (history_view folds them): how many, and how they stand.
     const d = e.detail ?? {}, c = (k: string) => (typeof d[k] === 'number' ? d[k] as number : 0);
     const parts = [`${e.n} ${e.n === 1 ? 'trial' : 'trials'}`, ...(['running', 'finished', 'failed', 'stopped'] as const).filter(k => c(k) > 0).map(k => `${c(k)} ${k}`)];
     return `${e.title.replace(/ trial$/, '')}: ${parts.join(', ')}`;
+  }
+  if (e.kind === 'call') {
+    const reason = e.outcome === 'failed' ? failedReason(e) : '';
+    return `${what} ${e.verb}${reason && ` · ${reason}`}`;
   }
   if (e.kind === 'run') {
     // A host job names its host; an untitled run (written before fleet_activity named it) its harness.
@@ -91,8 +110,7 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
-    const reason = e.detail?.agentConnectionId && e.outcome === 'failed' ? failedReason(e) : '';
-    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}${reason && ` · ${reason}`}`;
+    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}`;
   }
   return `${what} ${e.verb}`;
 }
@@ -103,6 +121,8 @@ export function historyPath(e: Entry, inside?: 'task'): string | null {
   if (e.kind === 'question' && e.subject.startsWith('question:') && e.section !== 'system') {
     return '/questions/' + encodeURIComponent(e.subject.slice('question:'.length));
   }
+  if (e.kind === 'conversation' && e.sessionId) return `/conversations/${encodeURIComponent(e.sessionId)}`;
+  if (e.kind === 'problem') return problemPath(e.subject.slice('problem:'.length));
   if (e.taskId && inside !== 'task') return `/tasks/${encodeURIComponent(e.taskId)}`;
   if (e.experimentId) return `/lab/${encodeURIComponent(e.experimentId)}`;
   if (e.sessionId) return `/conversations/${encodeURIComponent(e.sessionId)}`;
@@ -185,11 +205,28 @@ export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: s
 }
 
 // The History page's filters, kept in the address so a scope is a link (Lab's History heading opens ?section=lab).
-const KINDS = [
-  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
+export const HISTORY_KINDS = [
+  { id: 'all', label: 'All' }, { id: 'run', label: 'Runs' }, { id: 'call', label: 'Outside calls' }, { id: 'task', label: 'Tasks' }, { id: 'question', label: 'Questions' },
   { id: 'lab', label: 'Lab' }, { id: 'settings', label: 'Settings' }, { id: 'access', label: 'Access' },
+  { id: 'delivery', label: 'Delivery' }, { id: 'release', label: 'Releases' }, { id: 'problem', label: 'Problems' },
+  { id: 'conversation', label: 'Conversations' },
 ] as const;
-type KindTab = (typeof KINDS)[number]['id'];
+export type KindTab = (typeof HISTORY_KINDS)[number]['id'];
+/** The kinds a list asks for: one of them, or all, with or without Problems. */
+export const kindsAsked = (kind: KindTab, hideProblems: boolean): Pick<Req, 'kinds' | 'excludeKinds'> =>
+  kind !== 'all' ? { kinds: [kind] } : hideProblems ? { excludeKinds: ['problem'] } : {};
+/** The kind chips, and a switch that leaves Problems, which come by the hundred a day, out of All. */
+export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hideProblems: boolean; onHideProblems: (on: boolean) => void }) {
+  return <>
+    <div class="presets" role="group" aria-label="Kinds">
+      <For each={HISTORY_KINDS}>{k => <Button label={k.label} kind="quiet" pressed={p.kind === k.id} onClick={() => p.onKind(k.id)} />}</For>
+    </div>
+    <Show when={p.kind === 'all'}>
+      <Button label="Hide Problems" icon="circle-alert" pressed={p.hideProblems} onClick={() => p.onHideProblems(!p.hideProblems)} />
+    </Show>
+  </>;
+}
+const PERIODS = [['', 'Any time'], ['1', 'Last hour'], ['24', 'Last 24 hours'], ['168', 'Last 7 days']] as const;
 const SCOPES = [
   { key: 'section', label: (v: string) => ({ work: 'Work', lab: 'Lab', system: 'System' } as Record<string, string>)[v] ?? v },
   { key: 'taskId', label: (v: string) => `Task ${v}` }, { key: 'sessionId', label: (v: string) => `Conversation ${v}` },
@@ -207,7 +244,7 @@ export function History() {
     const s = n.toString();
     go('/history' + (s ? '?' + s : ''), { replace: true });
   };
-  const kind = createMemo<KindTab>(() => (KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
+  const kind = createMemo<KindTab>(() => (HISTORY_KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
   const failed = createMemo(() => q().get('outcome') === 'failed');
   const folded = createMemo(() => q().get('fold') === '1');
   const request = createMemo<Req>(() => {
@@ -216,11 +253,24 @@ export function History() {
     const object = SCOPES.some(s => s.key !== 'section' && q().get(s.key));
     const r: Req = object ? {} : { ...scopeIds() };
     for (const s of SCOPES) { const v = q().get(s.key); if (v) (r as Record<string, string>)[s.key] = v; }
-    if (kind() !== 'all') r.kinds = [kind() as Exclude<KindTab, 'all'>];
+    Object.assign(r, kindsAsked(kind(), q().get('problems') === '0'));
+    const actor = q().get('actor'), hours = Number(q().get('hours'));
+    if (actor) r.actor = actor;
+    if (hours > 0) r.since = Math.floor(Date.now() / 60_000 - hours * 60) * 60_000;
     if (failed()) r.outcome = 'failed';
     if (folded()) r.fold = true;
     return r;
   });
+  const hosts = useOp('hosts_list', {}, { quiet: 30_000 });
+  const people = useOp('people_list', {});
+  const bots = useOp('bot_list', () => scopeIds(false), { quiet: 30_000 });
+  const byName = (a: readonly [string, string], b: readonly [string, string]) => a[1].localeCompare(b[1]);
+  const hostOptions = createMemo(() => [['', 'All hosts'] as const, ...(hosts.data?.hosts ?? []).map(h => [h.id, hostLabel(h)] as const).toSorted(byName)]);
+  // A run is stored under its bot, one without a bot under its agent; the rest under the person or Fleet.
+  const actorOptions = createMemo(() => [['', 'Anyone'] as const, ['fleet', 'Fleet'] as const,
+    ['claude', 'Claude'] as const, ['codex', 'Codex'] as const, ['antigravity', 'Antigravity'] as const,
+    ...(bots.data?.bots ?? []).map(b => [b.id, b.name] as const).toSorted(byName),
+    ...(people.data?.people ?? []).map(p => [String(p.email), String(p.name || p.email)] as const).toSorted(byName)]);
   // The object's readable name comes with the first page (scopeTitle); this read shares the feed's (one cache key).
   const first = useOp('history_view', () => request());
   const scope = createMemo(() => SCOPES.flatMap(s => {
@@ -244,9 +294,11 @@ export function History() {
           <Button label="Time" icon="clock" kind="quiet" returnKey="history-time" onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
         <div class="fbar-line">
-          <div class="presets" role="group" aria-label="Kinds">
-            <For each={KINDS}>{k => <Button label={k.label} kind="quiet" pressed={kind() === k.id} onClick={() => set('kind', k.id === 'all' ? null : k.id)} />}</For>
-          </div>
+          <KindChips kind={kind()} onKind={k => set('kind', k === 'all' ? null : k)}
+            hideProblems={q().get('problems') === '0'} onHideProblems={on => set('problems', on ? '0' : null)} />
+          <PickMenu label="Who" icon="bot" value={q().get('actor') ?? ''} options={actorOptions()} onChange={v => set('actor', v || null)} />
+          <PickMenu label="Host" icon="panels-top-left" value={q().get('hostId') ?? ''} options={hostOptions()} onChange={v => set('hostId', v || null)} />
+          <PickMenu label="Period" icon="clock" value={q().get('hours') ?? ''} options={PERIODS} onChange={v => set('hours', v || null)} />
           <Button label="Failed" icon="octagon-x" pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
           <Button label="Fold repeats" icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
         </div>

@@ -35,7 +35,19 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
 	t.Run("urgent sweep", urgentSweepWaitsForAChange)
+	t.Run("refused transcript", refusedTranscriptNamesItsReason)
 	t.Run("web build store", webBuildStoreIsKeptAndFilled)
+}
+
+// A transcript codex does not delete stays, and the error the log prints has what codex said, without credentials.
+func refusedTranscriptNamesItsReason(t *testing.T) {
+	home := t.TempDir()
+	codex := filepath.Join(home, "codex")
+	noErr(t, os.WriteFile(codex, []byte("#!/bin/sh\necho \"Error: failed to $1 session; Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456\" >&2\nexit 1\n"), 0o700))
+	err := codexDelete(registryEntry{Harness: "codex", Home: home, NativeHome: home, Executable: codex}, "019b0000-0000-7000-8000-000000000001")
+	if got := fmt.Sprint(err); !strings.Contains(got, "exit status 1: Error: failed to delete session") || strings.Contains(got, "abcdefghij") {
+		t.Errorf("error %q, want the exit status and codex's own words without the credential", got)
+	}
 }
 
 // A store that lacks the lockfile of origin/main gets one download a day; its failure is named, a check that waited for

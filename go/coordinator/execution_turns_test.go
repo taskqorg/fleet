@@ -1781,7 +1781,11 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a steer to %s: %d commands, %+v, %v", harness, count, reply.queued, err)
 			}
 		}
-		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
+		// The person's conversation ran a web search itself: that pipeline has ended, the conversation has not.
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,session_id,parent_execution_id,started_at,ended_at,data) VALUES
+			('own-search','pipeline_run','succeeded','confirmed','desiign',$1,$2,NULL,now(),now(),'{}'),
+			('own-search:step:0','pipeline_step','succeeded','confirmed','desiign',$1,$2,'own-search',now(),now(),'{}')`, testOwnerEmail, there)
+		ended := func(child, queued string, lostReport ...string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
 			return turn(there, queued, as(""), in(there, func(q *Request) error {
 				s, err := sessionByID(q, sessionOf(child))
@@ -1789,6 +1793,9 @@ func TestSQLRules(t *testing.T) {
 					return err
 				}
 				run, err := getExecution(q, child)
+				if err == nil && len(lostReport) > 0 {
+					return finishMissingReviewReport(q, &run, &s, lostReport[0], "completed")
+				}
 				if err == nil {
 					err = wakeRequester(q, &s, &run, "succeeded", "Invented", true)
 				}
@@ -2069,7 +2076,8 @@ func TestSQLRules(t *testing.T) {
 			{"woken by its board post out of the queue", posted(kept, botRun), true}, {"a person's post out of the queue", posted(kept, testOwnerEmail), false}, {"its post queued by an older release", posted(older, botRun), true},
 			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), true}, {"a recovery by Fleet", recovered("", "", ""), false},
 			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), true}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), false},
-			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), true}, {"the end of a review it opened, whose report was never stored", ended(started(doc{}, lastly, bot(lastly)), "", "invented"), true},
+			{"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), false},
 			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), true}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), false},
 			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), true}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), false},
 			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), true},
@@ -8268,10 +8276,17 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
 			person, unnamed := e.app.peopleSnapshot().person(testOwnerEmail), "Session"+whom
-			for _, kind := range []string{"task", "run"} { // the task's own entry, and that of the call that made it
+			for _, kind := range []string{"task", "call"} { // the task's own entry, and that of the call that made it
 				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}}, e.ownerHeaders())
 				if want := `"actor":"` + unnamed + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
 					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
+				}
+			}
+			// The calls can be left out: runs are without them, and so is everything else.
+			for kinds, body := range map[string]doc{"run": {"kinds": []string{"run"}}, "run and task": {"kinds": []string{"run", "task"}}, "all but calls": {"excludeKinds": []string{"call"}}} {
+				body["taskId"] = task
+				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); strings.Contains(string(jsonBytes(reply)), "agentConnectionId") || strings.Contains(string(jsonBytes(reply)), `"verb":"created"`) != (kinds != "run") {
+					t.Errorf("History of %s for a task that a call made: %s", kinds, jsonBytes(reply))
 				}
 			}
 			if _, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"createdBy":"`+unnamed+`"`) {
@@ -8308,7 +8323,7 @@ func TestSQLRules(t *testing.T) {
 					t.Fatal(title, rpcErr, res.Content)
 				}
 				var reply contract.HistoryViewReply
-				if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"run"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil || len(reply.Entries) != 1 {
+				if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil || len(reply.Entries) != 1 {
 					t.Fatalf("the newest call in History: %s", jsonBytes(body))
 				}
 				return reply.Entries[0]
@@ -8351,7 +8366,7 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			var reply contract.HistoryViewReply
-			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"run"}, "limit": 50}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil {
+			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "limit": 50}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &reply) != nil {
 				t.Fatalf("History: %s", jsonBytes(body))
 			}
 			for _, entry := range reply.Entries {
@@ -8439,6 +8454,11 @@ func TestSQLRules(t *testing.T) {
 			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
 				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
 			}
+			// The first start of a task is Fleet's own, in the name of the person whose rights the run has.
+			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('traceActor',$1::text,'startedBy',jsonb_build_array('fleet:task')) WHERE id='signed-2'`, testOwnerEmail)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Fleet"`) {
+				t.Errorf("the first start of a task: %s", jsonBytes(thread))
+			}
 			// A bot renamed after the run started changes no signature of that run.
 			lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='signed-1'")
 			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty,created_at)
@@ -8494,6 +8514,69 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("History of the signed task for %v: %s", c.body, jsonBytes(body))
 				}
 			}
+			// A run under way, a Problem of the task and one admitted merge are entries too, each of a kind the reader can leave out.
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,started_at) VALUES ('signed-4','agent_run','running',$1,'codex',$2,'signed-task',now())", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('shown','problem:invented:shown','direct',$1,'Invented wait: secret host','{"taskId":"signed-task","stallKind":"handoff","reason":"secret host"}')`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,parent_execution_id,pipeline_id,started_at,ended_at,data) VALUES ('signed-5','pipeline_step','succeeded',$1,'signed-task','signed-4','invented',now(),now(),'{"id":"preview"}')`, project)
+			lifecycleSQL(t, e, "UPDATE session SET title='Invented talk' WHERE id='signed-talk'")
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), "shown")
+				talk, serr := sessionByID(q, "signed-talk")
+				if err = errors.Join(err, serr); err != nil {
+					return err
+				}
+				for _, x := range []struct {
+					field      string
+					prev, next any
+					reason     string
+				}{{"edited", nil, []string{"title"}, ""}, {"holdReason", "Invented", "Later words", ""}, {"dependency", task, "", "Done elsewhere"}, {"acceptance_refused", nil, doc{}, "No proof"}} {
+					if err := audit(q, "task:signed-task", x.field, x.prev, x.next, auditExtra{ProjectID: ptr(project), Reason: x.reason}); err != nil {
+						return err
+					}
+				}
+				b := &contract.PublishingHostRecord{Repo: "invented", Number: 7}
+				entry, merr := mergeEntry(q, project, "signed-task", b)
+				return errors.Join(merr, markSessionArchived(q, &talk), problemHistory(q, p.Seq, p.ProjectID, "open", nil, "new", p.Text), problemHistory(q, p.Seq, p.ProjectID, "close", nil, "nothing-to-do", ""),
+					problemHistory(q, p.Seq, p.ProjectID, "open", "cleared", "back", p.Text), audit(q, mergeRequestBinding(project, b), "merge_admitted", nil, nil, entry),
+					audit(q, mergeReceiptBinding(project, "invented", b), "merge_admitted", nil, nil, entry))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			wait := codeOf("shown") + " Invented wait: the hand-over waits."
+			titled, step := code+" Invented signed task", "finished invented step preview"
+			for want, body := range map[string]doc{
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, step, "started " + titled}, "\n"):                                         {"excludeKinds": hold, "limit": 6},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", step, "finished " + titled}, "\n"):                                                                                                {"excludeKinds": []string{"task", "problem"}, "excludeVerbs": []string{"started"}, "limit": 3},
+				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                                                                  {"kinds": []string{"problem"}},
+				strings.Join([]string{"acceptance refused " + titled + " · No proof", "dependency changed " + titled + " · Done elsewhere", "reason changed " + titled + " · Later words", "edited " + titled}, "\n"): {"kinds": hold, "limit": 4},
+				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk"},
+				"started " + titled:      {"kinds": run, "actor": "codex", "since": time.Now().Add(-time.Hour).UnixMilli(), "limit": 1},
+				"":                       {"until": 1},
+			} {
+				if body["sessionId"] == nil {
+					body["taskId"] = "signed-task"
+				}
+				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders())
+				body["projectId"] = project
+				hub, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, "history_view", jsonBytes(body))
+				for reader, reply := range map[string]any{"the page": reply, "an outside agent": hub.result} {
+					var got contract.HistoryViewReply
+					_ = json.Unmarshal(jsonBytes(reply), &got)
+					var words []string
+					for _, x := range got.Entries {
+						why := jsonPathString(jsonBytes(x.Detail), "reason")
+						if why != "" {
+							why = " · " + why
+						}
+						words = append(words, x.Verb+" "+x.Title+why)
+					}
+					if err != nil || strings.Join(words, "\n") != want {
+						t.Errorf("History of %s for %v: %v\n%s\nwant:\n%s", reader, body, err, strings.Join(words, "\n"), want)
+					}
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE id='shown'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id IN ('signed-4','signed-5')")
 		}()
 		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
 		// projects or of a question to them elsewhere, and no request for a secret.

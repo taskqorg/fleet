@@ -703,7 +703,8 @@ WITH RECURSIVE
       UNION
       SELECT e.id, e.kind, e.state, e.parent_execution_id, NULLIF(e.data->>'pipelineRunId', ''), NULLIF(e.data->>'pipelineStepId', '')
       FROM execution e
-      WHERE e.session_id IN (SELECT c.id FROM chain c)
+      -- Its agent turns only: a pipeline that the session started itself (a web search) ends without ending the session.
+      WHERE e.session_id IN (SELECT c.id FROM chain c) AND e.kind = 'agent_run'
     ) b
     -- Convergent links can reach the same execution many times. Keep depth in the row so the walk and
     -- final parent lookup still see every reachable execution at each allowed depth.

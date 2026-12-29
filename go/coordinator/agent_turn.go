@@ -55,6 +55,7 @@ type agentProvenance struct {
 	Source                    string `json:"source,omitempty"`
 	Traceparent               string `json:"traceparent,omitempty"`
 	TraceActor                string `json:"traceActor,omitempty"`
+	ActingSession             string `json:"actingSession,omitempty"`
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
 	TriggerID string `json:"triggerId,omitempty"`
 	QueuedAt  int64
@@ -407,7 +408,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		e.Definitions = jsonBytes(refs)
 	}
 	if prov != nil && validTraceparent(prov.Traceparent) {
-		e.Traceparent, e.TraceActor = prov.Traceparent, prov.TraceActor
+		e.Traceparent, e.TraceActor, e.ActingSession = prov.Traceparent, prov.TraceActor, prov.ActingSession
 	}
 	if prov != nil {
 		e.LaunchTriggerID = prov.TriggerID
@@ -1465,7 +1466,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
 			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
-			e, err := enqueueConfiguredMessage(q, &s, text, requestID, payload, extra, host, m.SentBy, &agentProvenance{TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID, Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
+			e, err := enqueueConfiguredMessage(q, &s, text, requestID, payload, extra, host, m.SentBy, &agentProvenance{TurnEffort: m.TurnEffort, TurnProfileID: m.TurnProfileID, Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, ActingSession: m.ActingSession, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
 			endPromoteSpan(call, err)
 			return e, err
 		}()
