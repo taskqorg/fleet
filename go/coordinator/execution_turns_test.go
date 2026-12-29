@@ -8847,6 +8847,7 @@ func TestSQLRules(t *testing.T) {
 				{"account:" + uuid, "intake", "all", "paused", "Account intake changed from all to paused"}, {"access-grant:grant:" + uuid, "state", "asked", "provisioning", "Access grant being set up"},
 				{"person-group:" + uuid, "member:" + testOwnerEmail, false, true, "Group Readers member Owner added"}, {"person-group:" + uuid, "project:fin", true, false, "Group Readers no longer has project fin"},
 				{"publishing:invented/repo", "mark_ready", nil, doc{"number": 7, "title": "Draft: Invented", "body": strings.Repeat("x", 3000)}, "Invented · invented/repo#7 marked ready"},
+				{"publishing:Invented/My_Repo", "request_merge", nil, nil, "A change in Invented/My_Repo merge requested"},
 			}
 			write(func(q *Request) (err error) {
 				for _, c := range changes {
@@ -8870,14 +8871,14 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("History has no %q for %s %s:\n%s", c.want, c.target, c.field, strings.Join(lines, "\n"))
 				}
 			}
-			// Equal calls of one session side by side are one row with ×N, only when the reader folds.
+			// Equal calls of one session side by side are one row with ×N, only when the reader folds; a failed one stays a row.
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data)
-				SELECT 'alike-'||n,'tool_run','succeeded',$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
-				FROM (VALUES (1,'one','thread_entries'),(2,'one','thread_entries'),(3,'one','sql_query'),(4,'two','sql_query')) c(n,session,tool) ORDER BY n`, project, testOwnerEmail)
+				SELECT 'alike-'||n,'tool_run',c.state::execution_state,$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
+				FROM (VALUES (1,'one','thread_entries','succeeded'),(2,'one','thread_entries','succeeded'),(3,'one','sql_query','succeeded'),(4,'two','sql_query','succeeded'),(5,'two','sql_query','failed'),(6,'two','sql_query','failed')) c(n,session,tool,state) ORDER BY n`, project, testOwnerEmail)
 			for _, c := range []struct {
 				fold, calls bool
 				want        []int64
-			}{{false, false, []int64{1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1}}, {true, true, []int64{1, 1, 2}}} {
+			}{{false, false, []int64{1, 1, 1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1, 1, 1}}, {true, true, []int64{1, 1, 1, 1, 2}}} {
 				var calls contract.HistoryViewReply
 				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want)}, e.ownerHeaders())
 				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {
