@@ -234,7 +234,7 @@ func signalRunCause(raw string) (string, contract.SignalChannelName) {
 	case "unplaceable":
 		channel = contract.SignalChannelNameLaunch
 	case "bad-request", "provider-rejected", "key", "budget", "secret", "reference", "bot-no-operations",
-		"connection-caller", "connection-key":
+		"push-unconfirmed", "authority-denied", "connection-caller", "connection-key":
 		channel = contract.SignalChannelNameTools
 	case "nothing_delivered", "stopped", "agent-turn", "script-failed", "step":
 		channel = contract.SignalChannelNameResults
@@ -254,6 +254,8 @@ func signalProblemCause(o signalObserved) string {
 		if kind := o.Cause[strings.LastIndex(o.Cause, ":")+1:]; signalWord.MatchString(kind) {
 			return o.Source + ":" + kind
 		}
+		return o.Source
+	case o.Source == deliveryGapSource: // its cause names the task
 		return o.Source
 	case o.Source != "agent" && impactName.MatchString(o.Cause): // an agent's own cause is its free text
 		return impactSafeClass(o.Cause)
