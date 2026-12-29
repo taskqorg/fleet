@@ -710,6 +710,18 @@ A single refused tool call is not in the feed: the agent has its reply, and `ana
 
 **Control scenarios.** Read and acknowledge, disconnect, cause a failure and a recovery, read again: both rows arrive in order, and a second read without acknowledgement repeats the same IDs. Three failed tasks with one cause make one duty group. A worker sees only its own task. A grant removed between reads ends delivery. A position older than the kept history answers `gap` and a snapshot.
 
+#### Shadow reconciliation
+
+Addressed reactions to signals are [triggers](fleet-triggers.md#data-model). A new one starts with `shadow: true` and is switched on only after its record matches the feed.
+
+**Record.** Each shadow pass writes one `trigger_log` row with reason `shadow`. Its `cause` lists two kinds of entry. An entry with `text` is a message the trigger would send. An entry with `episode` is a feed event of the trigger's project: its channel, consequence and cause code, `woke` when this pass would send for that row, and `own` when it is the target's own run. `progress` events and conversations without a task are left out. The row's time minus the entry's `at` is the delay. One record therefore holds, for one interval, what the duty rule would do and what the `master` view shows. An external master has no wake: its side is its own `signals_read` over the same interval.
+
+**Comparison.** Take a full 24 hours of rows. Report the failed and blocked episodes without `woke` and why, episodes sent more than once, any `woke` on an `own` entry, gap entries, the delay, the number of distinct threads per pass, and the tokens of the runs on the affected tasks. `woke` is the condition's match. It does not model pause, debounce or a busy target. Problem events never match a shadow rule: a duty's Problem wakes come from its pending list. A single refused tool call is in no entry; count project-selection and permission refusals apart with `analytics_impact`, and a `409` means the decision is read again.
+
+**Switching on and back.** After every condition matches, save the trigger with `shadow: false`. It starts from the current head, kept in a `live:<revision>` row. Events between the last shadow pass and that position are in the feed and wake nobody. With any mismatch, leave it in shadow. To roll back, save `shadow: true`: the cursor stays. Do not roll back by disabling, because enabling starts from the head again.
+
+**Collector failure.** A shadow pass that cannot read a work fact fails alone: the trigger keeps its cursor and shows `lastError`, other triggers and task execution go on, and the next readable pass records the missed rows. A live trigger does not read these facts.
+
 ### 8. System screen: read half
 
 One System screen (owner decision), built from `packages/ui`. Telemetry supplies the read panels; [system management](fleet-system-management.md#system-screen) supplies the actions and the layout.

@@ -180,6 +180,85 @@ func (q *Queries) StreamChangesHeld(ctx context.Context) (bool, error) {
 	return held, err
 }
 
+const streamChangesWatched = `-- name: StreamChangesWatched :many
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
+ WHERE (xid, seq) > (CAST($1::text AS xid8), $2::bigint) AND (xid, seq) <= (CAST($3::text AS xid8), $4::bigint)
+ AND kind = ANY($5::text[]) AND (kind <> 'execution' OR execution_watch_signal IS DISTINCT FROM '')
+ ORDER BY xid, seq LIMIT $6::int
+`
+
+type StreamChangesWatchedParams struct {
+	Xid   string
+	Seq   int64
+	ToXid string
+	ToSeq int64
+	Kinds []string
+	Lim   int32
+}
+
+type StreamChangesWatchedRow struct {
+	Seq                  int64
+	Kind                 string
+	ID                   string
+	TaskID               *string
+	SessionID            *string
+	HostID               *string
+	Op                   string
+	ProjectID            *string
+	Actor                *string
+	SettingTarget        *string
+	ExecutionWatchSignal *string
+	DeliveryWatchStage   *string
+	TaskWatchState       *string
+	XidText              string
+	At                   time.Time
+}
+
+// The rows of StreamChangesAfter up to (to_xid, to_seq) that a trigger condition of these kinds can match: the others
+// never wake, and reading them left a trigger hours behind the log. An execution row with an empty signal is not one.
+func (q *Queries) StreamChangesWatched(ctx context.Context, arg StreamChangesWatchedParams) ([]StreamChangesWatchedRow, error) {
+	rows, err := q.db.Query(ctx, streamChangesWatched,
+		arg.Xid,
+		arg.Seq,
+		arg.ToXid,
+		arg.ToSeq,
+		arg.Kinds,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StreamChangesWatchedRow
+	for rows.Next() {
+		var i StreamChangesWatchedRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.Kind,
+			&i.ID,
+			&i.TaskID,
+			&i.SessionID,
+			&i.HostID,
+			&i.Op,
+			&i.ProjectID,
+			&i.Actor,
+			&i.SettingTarget,
+			&i.ExecutionWatchSignal,
+			&i.DeliveryWatchStage,
+			&i.TaskWatchState,
+			&i.XidText,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const streamHead = `-- name: StreamHead :one
 SELECT coalesce((SELECT seq FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x

@@ -196,14 +196,7 @@ func since(ctx context.Context, tx pgx.Tx, cursor int64, limit int) (out []chang
 	}
 	out = make([]change, 0, len(rows))
 	for _, r := range rows {
-		c := change{Change: contract.Change{Seq: r.Seq, Kind: contract.ChangeKind(r.Kind), Id: r.ID, TaskId: r.TaskID,
-			SessionId: r.SessionID, HostId: r.HostID, Op: r.Op, SettingTarget: r.SettingTarget}, ProjectID: r.ProjectID,
-			Actor: r.Actor, ExecutionWatchSignal: r.ExecutionWatchSignal, DeliveryWatchStage: r.DeliveryWatchStage, Xid: r.XidText, At: r.At}
-		if r.Kind == "task" && r.TaskWatchState != nil && *r.TaskWatchState != "" {
-			c.TaskState = r.TaskWatchState // a state move: the open Questions list hides or shows its questions (T-FLT-1223)
-		}
-		c.Touches = contract.Touches(r.Kind, c.Id) // the operations the contract says this change can alter
-		out = append(out, c)
+		out = append(out, changeOf(r))
 	}
 	if len(out) > 0 {
 		next = out[len(out)-1].Seq
@@ -212,6 +205,18 @@ func since(ctx context.Context, tx pgx.Tx, cursor int64, limit int) (out []chang
 		held, err = d.StreamChangesHeld(ctx)
 	}
 	return
+}
+
+// changeOf is the change of one row of the log.
+func changeOf(r db.StreamChangesFirstRow) change {
+	c := change{Change: contract.Change{Seq: r.Seq, Kind: contract.ChangeKind(r.Kind), Id: r.ID, TaskId: r.TaskID,
+		SessionId: r.SessionID, HostId: r.HostID, Op: r.Op, SettingTarget: r.SettingTarget}, ProjectID: r.ProjectID,
+		Actor: r.Actor, ExecutionWatchSignal: r.ExecutionWatchSignal, DeliveryWatchStage: r.DeliveryWatchStage, Xid: r.XidText, At: r.At}
+	if r.Kind == "task" && r.TaskWatchState != nil && *r.TaskWatchState != "" {
+		c.TaskState = r.TaskWatchState // a state move: the open Questions list hides or shows its questions (T-FLT-1223)
+	}
+	c.Touches = contract.Touches(r.Kind, c.Id) // the operations the contract says this change can alter
+	return c
 }
 
 func head(ctx context.Context, tx pgx.Tx) (int64, error) { return db.New(tx).StreamHead(ctx) }
