@@ -98,18 +98,21 @@ func TestRouteState(t *testing.T) {
 			return contract.ReadinessCheck{Check: check, Status: contract.CheckStatusOk}
 		}
 		bad := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed}
+		login := contract.ReadinessCheck{Check: "forge", Status: contract.CheckStatusFailed, Reason: new("forge-actor-auth-unready")}
 		refused := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed, Reason: new(contract.GitReadRefused + ": HTTP 403")}
 		for name, c := range map[string]struct {
-			checks []contract.ReadinessCheck
-			want   string
+			checks      []contract.ReadinessCheck
+			want, cause string
 		}{
-			"pass":            {[]contract.ReadinessCheck{ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestPassed},
-			"an old executor": {[]contract.ReadinessCheck{ok("remote")}, routeTestUnknown},
-			"a refused read":  {[]contract.ReadinessCheck{refused, ok(contract.RouteCheckWorktree)}, routeTestUnknown},
-			"the fetch fails": {[]contract.ReadinessCheck{bad, ok(contract.RouteCheckWorktree)}, routeTestFailed},
+			"pass":                            {[]contract.ReadinessCheck{ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestPassed, ""},
+			"an old executor":                 {[]contract.ReadinessCheck{ok("remote")}, routeTestUnknown, ""},
+			"a refused read":                  {[]contract.ReadinessCheck{refused, ok(contract.RouteCheckWorktree)}, routeTestUnknown, ""},
+			"the fetch fails":                 {[]contract.ReadinessCheck{bad, ok(contract.RouteCheckWorktree)}, routeTestFailed, "host-remote"},
+			"no forge login":                  {[]contract.ReadinessCheck{login, ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestFailed, "host-forge-login"},
+			"no forge login, the fetch fails": {[]contract.ReadinessCheck{login, bad, ok(contract.RouteCheckWorktree)}, routeTestFailed, "host-remote"},
 		} {
-			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})).Test; got != c.want {
-				t.Errorf("%s: %q, want %q", name, got, c.want)
+			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})); got.Test != c.want || got.Cause != c.cause {
+				t.Errorf("%s: %q for %q, want %q for %q", name, got.Test, got.Cause, c.want, c.cause)
 			}
 		}
 	})
