@@ -297,6 +297,14 @@ func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	check(old+": permission denied", false)
 	declare(inner)
 	check(inner+": permission denied", false) // its parent cannot be read
+	e.readinessCache.setTargets(nil)
+	check(old+": permission denied", false) // only a finished command names inner
+	e.readinessCache.setTargets([]contract.HostReadinessTarget{{Project: "p", CheckoutPath: &inner}})
+	check(inner+": permission denied", false) // a project has its checkout there
+	e.readinessCache.setTargets(nil)
+	_, err = e.db.Exec("UPDATE commands SET terminal=0 WHERE id=?", inner)
+	noErr(t, err)
+	check(inner+": permission denied", false) // a running command names it
 }
 
 func preparingSessionIsBusy(t *testing.T) {
