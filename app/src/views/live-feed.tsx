@@ -5,7 +5,7 @@ import {
   AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { failedReason, historyPath, historyText, shownTaskCode } from './history.tsx';
+import { failedReason, historyPath, historyText, shownTaskCode, taskWord } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -16,7 +16,7 @@ const LIFE: Record<Entry['outcome'], Life> = {
 };
 
 function failedText(e: Entry): string {
-  const reason = failedReason(e) || (e.verb !== 'failed' ? e.verb : '');
+  const reason = failedReason(e) || e.verb.replace(/^failed ?/, '');
   return reason ? `Failed · ${reason}` : 'Failed';
 }
 
@@ -36,12 +36,12 @@ function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName;
     return { row: 2, tone: 'change', icon: 'terminal', statusText: e.detail?.reads === false ? `Changed · ${e.verb}` : e.verb };
   }
   if (e.kind === 'task' && (e.verb === 'completed' || e.outcome === 'ok')) {
-    return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${e.verb}` };
+    return { row: 3, tone: 'done', icon: 'circle-check', statusText: e.verb === 'completed' ? 'Task done' : `Task ${taskWord(e)}` };
   }
   if (e.kind === 'run') {
     return { row: 3, tone: 'run', icon: 'activity', statusText: e.verb === 'finished' ? 'Run finished' : `Run ${e.verb}` };
   }
-  return { row: 2, tone: 'change', icon: 'activity', statusText: e.verb };
+  return { row: 2, tone: 'change', icon: 'activity', statusText: e.kind === 'task' && e.verb !== 'created' ? taskWord(e) : e.verb };
 }
 
 export function LiveFeedSection(p: {
