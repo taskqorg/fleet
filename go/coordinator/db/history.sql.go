@@ -252,8 +252,6 @@ END, 300)::text AS title
 FROM activity a
 LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
--- The ids are read into an array first: under row security substr() is not leakproof, so a join on it alone read every
--- execution.
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
   AND e.id = ANY(ARRAY(SELECT substr(r.subject, length('execution:') + 1) FROM activity r WHERE r.seq = ANY($1::bigint[])))
 LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
@@ -274,6 +272,8 @@ type HistoryRunTitlesRow struct {
 }
 
 // Refresh only fallback titles, with the usual session and task visibility rules.
+// The ids are read into an array first: under row security substr() is not leakproof, so a join on it alone read every
+// execution.
 func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]HistoryRunTitlesRow, error) {
 	rows, err := q.db.Query(ctx, historyRunTitles, seqs)
 	if err != nil {
