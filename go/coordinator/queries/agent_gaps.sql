@@ -43,12 +43,9 @@ INSERT INTO agent_gap_pass(rules, days) VALUES (@rules::text, @days::int)
 ON CONFLICT (rules) DO UPDATE SET days = greatest(agent_gap_pass.days, EXCLUDED.days), at = now();
 
 -- name: AgentGapRuns :many
--- Agent runs active since since, in id order after after (a reclassification's page); with stale_rules only those that
--- hold a gap classified with other rules.
+-- Agent runs active since since, in id order after after (a reclassification's page).
 SELECT id, project_id, host_id, kind::text AS kind FROM execution
 WHERE kind = 'agent_run' AND coalesce(ended_at, updated_at) >= @since::timestamptz AND id > @after::text
- AND (sqlc.narg(stale_rules)::text IS NULL OR EXISTS (SELECT 1 FROM agent_gap g
-  WHERE g.execution_id = execution.id AND g.source = 'agent' AND g.rules <> sqlc.narg(stale_rules)::text))
 ORDER BY id LIMIT @lim::int;
 
 -- name: AgentGapFailedEvents :many

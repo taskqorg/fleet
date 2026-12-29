@@ -587,16 +587,13 @@ func (q *Queries) AgentGapRunRepetition(ctx context.Context, arg AgentGapRunRepe
 const agentGapRuns = `-- name: AgentGapRuns :many
 SELECT id, project_id, host_id, kind::text AS kind FROM execution
 WHERE kind = 'agent_run' AND coalesce(ended_at, updated_at) >= $1::timestamptz AND id > $2::text
- AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM agent_gap g
-  WHERE g.execution_id = execution.id AND g.source = 'agent' AND g.rules <> $3::text))
-ORDER BY id LIMIT $4::int
+ORDER BY id LIMIT $3::int
 `
 
 type AgentGapRunsParams struct {
-	Since      pgtype.Timestamptz
-	After      string
-	StaleRules *string
-	Lim        int32
+	Since pgtype.Timestamptz
+	After string
+	Lim   int32
 }
 
 type AgentGapRunsRow struct {
@@ -606,15 +603,9 @@ type AgentGapRunsRow struct {
 	Kind      string
 }
 
-// Agent runs active since since, in id order after after (a reclassification's page); with stale_rules only those that
-// hold a gap classified with other rules.
+// Agent runs active since since, in id order after after (a reclassification's page).
 func (q *Queries) AgentGapRuns(ctx context.Context, arg AgentGapRunsParams) ([]AgentGapRunsRow, error) {
-	rows, err := q.db.Query(ctx, agentGapRuns,
-		arg.Since,
-		arg.After,
-		arg.StaleRules,
-		arg.Lim,
-	)
+	rows, err := q.db.Query(ctx, agentGapRuns, arg.Since, arg.After, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
