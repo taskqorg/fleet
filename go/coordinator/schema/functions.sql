@@ -2046,10 +2046,11 @@ WITH RECURSIVE
   WHERE e.review_task_id = $1
   UNION
   -- A pipeline that an outside agent started for the task. The call's record names the task, the run does not; the record's
-  -- History entry has the index from the task to it.
+  -- History entry has the index from the task to it. The id is cut out in its own step: under row security a condition with
+  -- substr() reaches no index, so each call would read the whole execution table.
   SELECT e.id, e.session_id, false
-  FROM (SELECT subject FROM activity WHERE task_id = $1 AND subject LIKE 'execution:call:hub:%' OFFSET 0) a
-  CROSS JOIN LATERAL (SELECT id, session_id, kind FROM execution WHERE parent_execution_id = substr(a.subject, 11) OFFSET 0) e
+  FROM (SELECT substr(subject, 11) AS call_id FROM activity WHERE task_id = $1 AND subject LIKE 'execution:call:hub:%' OFFSET 0) a
+  CROSS JOIN LATERAL (SELECT id, session_id, kind FROM execution WHERE parent_execution_id = a.call_id OFFSET 0) e
   WHERE e.kind = 'pipeline_run'
  ),
  del_tree AS (
