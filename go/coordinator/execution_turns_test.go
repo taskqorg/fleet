@@ -9436,6 +9436,42 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("a page over the reply cap: %v", err)
 				}
 			}
+			// A Problem or task sought in the wrong project names its own project to a reader of both. A record that they may
+			// not read is answered as one that does not exist.
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) SELECT 'hubrow-'||p,'problem:invented:hubrow-'||p,'direct',nullif(p,'none'),'Invented','{}' FROM unnest(ARRAY['desiign','elsewhere','none']) p`)
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ('hubrow-desiign','desiign','Invented','in_progress')`)
+			var code string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id='hubrow-desiign'").Scan(&code); err != nil {
+				t.Fatal(err)
+			}
+			if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "ms_sought.signature", "task_get", jsonBytes(doc{"projectId": "desiign", "taskId": code})); rpcErr != nil || res.IsError {
+				t.Errorf("a task by its code %s: %v %+v", code, rpcErr, res.Content)
+			}
+			sought := func(when string, wants map[string]string) {
+				t.Helper()
+				for asked, want := range wants {
+					tool, id, _ := strings.Cut(asked, " ")
+					body := doc{"projectId": project, "id": id}
+					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT 'P-' || seq FROM problem WHERE id=$1", id).Scan(&id); err == nil {
+						body["id"] = id
+					}
+					if tool == "problem_update" {
+						body["note"] = "Invented"
+					} else if !strings.HasPrefix(tool, "problem_") {
+						body = doc{"projectId": project, "taskId": id}
+					}
+					res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "ms_sought.signature", tool, jsonBytes(body))
+					if rpcErr != nil || !res.IsError || res.Content[0].Text != want {
+						t.Errorf("%s %s: %v %+v, want %q", asked, when, rpcErr, res.Content, want)
+					}
+				}
+			}
+			const elsewhere = " in this project. It belongs to project desiign: ask again with projectId desiign"
+			sought("for a reader of both projects", map[string]string{
+				"problem_get hubrow-desiign": "Not found" + elsewhere, "problem_update hubrow-desiign": "Not found" + elsewhere,
+				"task_get hubrow-desiign": "Not found" + elsewhere, "fplan_get hubrow-desiign": "Not found" + elsewhere,
+				"task_get " + code: "Not found" + elsewhere, "problem_get hubrow-elsewhere": "Not found", "problem_get hubrow-none": "Not found", "problem_get P-999999999": "Not found",
+			})
 			// The right to read a message is asked at each read: with a project taken from the person, or the message deleted, its
 			// entries are gone from the page and from the hub.
 			page := func() string {
@@ -9452,6 +9488,7 @@ func TestSQLRules(t *testing.T) {
 			if got := page(); !strings.Contains(got, "heliotrope "+project) || strings.Contains(got, "heliotrope desiign") {
 				t.Errorf("messages in History without the right to a project: %.2000s", got)
 			}
+			sought("without the right to its project", map[string]string{"problem_get hubrow-desiign": "Not found", "fplan_get hubrow-desiign": "Not found"})
 			if got, err := read("history_view", doc{"projectId": "desiign", "verbs": []string{"wrote"}}); err == nil {
 				t.Errorf("messages on the hub without the right to the project: %.2000s", got)
 			}
@@ -9468,7 +9505,9 @@ func TestSQLRules(t *testing.T) {
 			delete(people, reader) // later cases count people, runs and results
 			delete(people, "two-projects@namesake.test")
 			e.app.publishPeople(people)
-			for _, table := range []string{"question", "artifact"} { // the messages go with their conversations
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id IN (SELECT id FROM execution WHERE data->>'mcpSessionId'='ms_sought.signature')")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'mcpSessionId'='ms_sought.signature'")
+			for _, table := range []string{"question", "artifact", "problem", "task"} { // the messages go with their conversations
 				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")
 			}
 			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'hubrow-%'")

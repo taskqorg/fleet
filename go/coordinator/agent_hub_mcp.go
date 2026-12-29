@@ -872,10 +872,68 @@ func hubGatewayOutcome(line contract.CallLine, token string, project *string) hu
 	return out
 }
 
+// hubTask: the task that a call names in taskId by its id or its code.
+func hubTask(q *Request, args json.RawMessage) (db.Task, error) {
+	id := jsonPathString(args, "taskId")
+	if taskCodeRef.MatchString(id) {
+		id, _ = taskIDByCode(q, id) // no id finds no task
+	}
+	return q.db().TaskGet(q.ctx(), id)
+}
+
+// hubElsewhere names the project of a Problem or task that the call sought in another project, when the person may read
+// that project on the Hub. For any other record the refusal stays as it is, so it tells nobody that the record exists.
+func (a *App) hubElsewhere(ctx context.Context, p *Person, tool string, args json.RawMessage, refusal error) error {
+	if code, _, _ := errorAnswer(refusal); code != http.StatusNotFound {
+		return refusal
+	}
+	home := ""
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		person, err := resolveAccessTx(q.ctx(), q.tx, p.Email)
+		if err != nil {
+			return err
+		}
+		var problem db.Problem
+		var task db.Task
+		if strings.HasPrefix(tool, "problem_") {
+			problem, err = problemFind(q, jsonPathString(args, "id"), "")
+		} else {
+			task, err = hubTask(q, args)
+		}
+		if err != nil {
+			return err
+		}
+		own := deref(problem.ProjectID) + deref(task.ProjectID)
+		if own == "" && problem.ID != "" && fullAccess(person) && hubReadsFleetOwn(tool, contract.ProductionBrowserProject) {
+			own = contract.ProductionBrowserProject
+		}
+		allowed, err := agentHubAllowedProjects(q, p)
+		if mayAccessProjectID(person, own) && slices.ContainsFunc(allowed, func(x agentHubProject) bool { return x.ID == own }) {
+			home = own
+		}
+		return err
+	})
+	if err != nil || home == "" || home == jsonPathString(args, "projectId") {
+		return refusal // also when the lookup itself fails: the first answer is still true
+	}
+	return fail(http.StatusNotFound, refusal.Error()+" in this project. It belongs to project "+home+": ask again with projectId "+home)
+}
+
 func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
 	started := time.Now()
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
+	}
+	asked := rawArgs
+	if taskCodeRef.MatchString(jsonPathString(asked, "taskId")) { // the operations take the task's id, agents also name its code
+		_ = a.store.Read(ctx, nil, func(q *Request) error { // an unknown code stays, and the operation refuses it
+			t, err := hubTask(q, asked)
+			if args := recOf(asked); err == nil && deref(t.ProjectID) == jsonPathString(asked, "projectId") {
+				args["taskId"] = jsonBytes(t.ID)
+				rawArgs = jsonBytes(args)
+			}
+			return err
+		})
 	}
 	op, fleet := hubFleetOperation(tool)
 	var out hubToolOutcome
@@ -901,12 +959,13 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	} else {
 		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
+	callErr = a.hubElsewhere(dispatchCtx, auth.person, tool, rawArgs, callErr)
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
 		out.connection = "agent-hub"
 	}
 	if out.settle(callErr); callErr != nil {
-		out.asked = hubAskedCode(rawArgs)
+		out.asked = hubAskedCode(asked)
 	}
 	if out.decision.Version == 0 || (callErr != nil && out.decision.Outcome == obs.DecisionOK) {
 		if callErr == nil {
