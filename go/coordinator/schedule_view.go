@@ -48,6 +48,9 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			When: scheduleWhen(t), State: contract.ScheduleStateOk, Evidence: optStr(evidence), ProjectId: t.ProjectID,
 			LastAt: formatTimeOpt(t.LastFireAt), SetBy: optStr(t.EnabledBy), TriggerId: &t.ID, Revision: ptr(int64(t.Revision)), Enabled: &t.Enabled,
 		}
+		if t.TaskProjectID != nil { // it creates a task and wakes nobody; the row stands under the task's project
+			row.Does, row.ProjectId = "Creates a task in "+*t.TaskProjectID, t.TaskProjectID
+		}
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
 		}

@@ -199,6 +199,7 @@ func triggerSettingsOf(t db.Trigger) contract.TriggerSettings {
 	if t.WhenKind == "at" {
 		s.At = formatTimeOpt(t.NextAt)
 	}
+	s.TaskProject = t.TaskProjectID
 	return s
 }
 
@@ -394,6 +395,9 @@ func applyTriggerInput(s *contract.TriggerSettings, in *contract.TriggerSettings
 	if in.Shadow != nil {
 		s.Shadow = in.Shadow
 	}
+	if in.TaskProject != nil { // "" clears it
+		s.TaskProject = optStr(*in.TaskProject)
+	}
 	if in.Enabled != nil {
 		s.Enabled = *in.Enabled
 	}
@@ -586,6 +590,17 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 			}
 		}
 	}
+	// A trigger that creates a task: only someone who may create a task in that project sets or changes the project.
+	if p := deref(s.TaskProject); p != "" && (!exists || deref(current.TaskProjectID) != p) {
+		if q.person == nil || !mayWriteIn(q.person, p) {
+			return none, fail(403, "Only someone who may create a task in project "+p+" sets it as taskProject")
+		}
+		if live, err := q.db().AgentProjectLive(q.ctx(), p); err != nil {
+			return none, err
+		} else if !live {
+			return none, fail(400, "Unknown project "+p)
+		}
+	}
 	sessionID, botID := in.target.ref()
 	if exists && current.Enabled == s.Enabled {
 		setter = current.EnabledBy
@@ -608,6 +623,11 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	}
 	if changed != 1 {
 		return none, fail(409, "Trigger changed. Reload before saving")
+	}
+	if !exists && s.TaskProject != nil || exists && deref(current.TaskProjectID) != deref(s.TaskProject) {
+		if err := q.db().TriggerSetTaskProject(q.ctx(), db.TriggerSetTaskProjectParams{ID: in.id, TaskProjectID: s.TaskProject}); err != nil {
+			return none, err
+		}
 	}
 	if exists {
 		// Keep the last pre-history revision before its settings leave the live row.
@@ -657,6 +677,7 @@ func triggerSettingsEqual(a, b contract.TriggerSettings) bool {
 	return a.Name == b.Name && a.Text == b.Text && a.When == b.When && ms(a.EveryMs) == ms(b.EveryMs) &&
 		deref(a.DailyTime) == deref(b.DailyTime) && deref(a.DailyZone) == deref(b.DailyZone) && deref(a.At) == deref(b.At) &&
 		slices.Equal(a.IfChanged, b.IfChanged) && a.Enabled == b.Enabled && deref(a.PresetId) == deref(b.PresetId) &&
+		deref(a.TaskProject) == deref(b.TaskProject) &&
 		(a.Shadow != nil && *a.Shadow) == (b.Shadow != nil && *b.Shadow) && bytes.Equal(jsonBytes(a.DeliveryWatch), jsonBytes(b.DeliveryWatch))
 }
 
@@ -1009,13 +1030,14 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	if err != nil {
 		return false, err
 	}
-	if !mayWriteProject(dir) || (target.projectID != nil && !mayAccessProjectID(dir, *target.projectID)) || focusDenied || !authorized {
+	taskDenied := t.TaskProjectID != nil && !mayAccessProjectID(dir, *t.TaskProjectID) // the director lost the project since the save
+	if !mayWriteProject(dir) || (target.projectID != nil && !mayAccessProjectID(dir, *target.projectID)) || focusDenied || !authorized || taskDenied {
 		if deref(t.LastError) == triggerPermissionWait {
 			return false, nil
 		}
 		return false, q.db().TriggerSetError(q.ctx(), db.TriggerSetErrorParams{ID: t.ID, Error: triggerPermissionWait})
 	}
-	if !manual && !t.Shadow {
+	if !manual && !t.Shadow && t.TaskProjectID == nil { // a task is created whatever the target does
 		if busy, err := triggerBusy(q, t); err != nil || busy {
 			return false, err
 		}
@@ -1086,7 +1108,11 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	sent := false
 	if manual || len(t.IfChanged) == 0 || len(parts) > 0 {
 		var err error
-		sent, err = triggerSend(q, t, target, slot, parts, now, manual, sender)
+		if t.TaskProjectID != nil {
+			sent, err = true, triggerTask(q, t, dir)
+		} else {
+			sent, err = triggerSend(q, t, target, slot, parts, now, manual, sender)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -1109,6 +1135,9 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 			st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = t.Fires+1, &now, 0, nil
 		}
 		changed, err := q.db().TriggerState(q.ctx(), st)
+		if err == nil && changed == 0 && sent && t.TaskProjectID != nil {
+			return fail(409, "Trigger changed while it fired") // the task made in this transaction goes with it
+		}
 		if err != nil || changed == 0 {
 			return err
 		}
@@ -1134,6 +1163,27 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		return sent, nil
 	}
 	return sent, commit(q, sent)
+}
+
+// triggerTask: a due trigger with a task project creates one task there and wakes nobody. The task carries the name
+// of the target's director, whose right to the project triggerCheck has just checked; it is created in the
+// transaction that marks the trigger as served, so one firing makes one task. When a run saved the trigger last,
+// the task is that run's, as with task_create: it is held for a person's release and stays work of the run's bot.
+func triggerTask(q *Request, t db.Trigger, dir *Person) error {
+	saver, err := triggerSaver(q, t.ID)
+	if err != nil {
+		return err
+	}
+	by, held := "fleet", false
+	if len(saver) > 0 && strings.HasPrefix(saver[0], "execution:") {
+		by, held = saver[0], true
+	}
+	original := q.person
+	q.person = dir
+	defer func() { q.person = original }()
+	_, err = createTask(q, newTask{ProjectID: t.TaskProjectID, Title: t.Name, ExpectedOutcome: &t.Text,
+		CompletionRequirements: json.RawMessage(`{"visualImpact":"unknown"}`), CreatedBy: by, DirectedBy: dir.Email, Held: held})
+	return err
 }
 
 // triggerTargetChanges shares the earliest cursor across enabled watches of the same target and scope.

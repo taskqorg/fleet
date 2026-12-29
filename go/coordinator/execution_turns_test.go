@@ -1620,6 +1620,25 @@ func TestSQLRules(t *testing.T) {
 		if daily.Trigger.NextAt == nil {
 			t.Errorf("a served one-time trigger saved as daily has a next time: %+v", daily.Trigger)
 		}
+		// A trigger with a task project creates one task there when it fires, and a project that does not exist is refused.
+		tasker := doc{"id": newID(), "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented task from a trigger", "text": "Invented outcome", "when": "manual", "ifChanged": []string{}, "enabled": true, "taskProject": "invented-nowhere"}}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/trigger_save", tasker, e.ownerHeaders()); code != 400 {
+			t.Errorf("a task project that does not exist is refused: %d %v", code, reply)
+		}
+		tasker["settings"].(doc)["taskProject"] = "specq"
+		e.opInto(t, "trigger_save", tasker, e.ownerHeaders(), &doc{})
+		var taskRun contract.TriggerRunReply
+		e.opInto(t, "trigger_run", doc{"id": tasker["id"]}, e.ownerHeaders(), &taskRun)
+		var made int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE project_id='specq' AND title='Invented task from a trigger' AND expected_outcome='Invented outcome'`).Scan(&made); err != nil || made != 1 || !taskRun.Sent || deref(taskRun.Trigger.Settings.TaskProject) != "specq" {
+			t.Errorf("a trigger with a task project makes one task: %d tasks, sent %v, %+v, %v", made, taskRun.Sent, taskRun.Trigger.Settings, err)
+		}
+		// Saved last by a run, it makes that run's task: held, with the run as its creator.
+		lifecycleSQL(t, e, `UPDATE audit_log SET actor='execution:invented-saver' WHERE target='trigger:'||$1 AND field='revision'`, tasker["id"])
+		e.opInto(t, "trigger_run", doc{"id": tasker["id"]}, e.ownerHeaders(), &taskRun)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE title='Invented task from a trigger' AND pause_reason='held' AND created_by_execution_id='invented-saver'`).Scan(&made); err != nil || made != 1 {
+			t.Errorf("a trigger a run saved makes a held task of that run: %d, %v", made, err)
+		}
 		armed := db.Trigger{Enabled: true, WhenKind: "at", NextAt: &onceAt}
 		slot, early := triggerDue(armed, onceAt.Add(-time.Second))
 		_, late := triggerDue(armed, onceAt.Add(6*time.Hour)) // Fleet stood still over the time

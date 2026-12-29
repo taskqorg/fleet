@@ -42,7 +42,7 @@ export function Schedule(props: { project?: string }) {
   const [openRow, setOpenRow] = createSignal(''), [busy, setBusy] = createSignal(''), [asked, setAsked] = createSignal(''), [failure, setFailure] = createSignal('');
   // What the triggers used: the last 7 days with the page, on its own (it also names paused bots with requests
   // waiting); today and yesterday when a row is opened.
-  const week = useView('trigger_overview', () => ({ period: '7d' }), USE_QUIET);
+  const week = useView('trigger_overview', () => ({ period: '7d' }), { quiet: 300_000 }); // the costly one (about 3 s): once in 5 minutes
   const today = useView('trigger_overview', () => openRow() ? { period: utcDay(0) } : null, USE_QUIET);
   const yesterday = useView('trigger_overview', () => openRow() ? { period: utcDay(1) } : null, USE_QUIET);
   const usage = (read: typeof week, id: string) => read.data?.rows.find(t => t.id === id)?.usage;
