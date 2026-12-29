@@ -903,4 +903,13 @@ func antigravitySeesGoHelper(t *testing.T) {
 			t.Errorf("%s: helper folder named %v: %v", tc.name, got, cmd.Args)
 		}
 	}
+	noErr(t, os.Remove(wrapper))
+	noErr(t, os.Mkdir(wrapper, 0o700))
+	noErr(t, os.WriteFile(filepath.Join(wrapper, "keep"), []byte("x"), 0o600))
+	if _, _, err := prepareWorkerGoTool(root, tool); err == nil {
+		t.Fatal("prepareWorkerGoTool succeeded over a non-empty folder")
+	}
+	if left, err := filepath.Glob(filepath.Join(filepath.Dir(wrapper), ".*")); err != nil || len(left) != 0 {
+		t.Errorf("failed prepare left temporary files: %v %v", left, err)
+	}
 }
