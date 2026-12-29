@@ -131,6 +131,12 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutLayout+": ") {
 		t.Errorf("a checkout of another repository: %v", err)
 	}
+	notice := ""
+	other := proj(M{"repos": []M{{"remote": "https://github.com/invented/other.git"}}, "worktree": M{"startFromOrigin": true}})
+	_, _, _, _, err := worktreeWithCheckoutOrigin(t.TempDir(), "reader", top, true, []string{filepath.Dir(top)}, nil, other, "", false, false, false, nil, &notice)
+	if err == nil || !strings.HasPrefix(err.Error(), contract.CheckoutLayout+": ") || notice != "" {
+		t.Errorf("a run that only reads goes on in a checkout of another repository: %v, %q", err, notice)
+	}
 	left, _ := filepath.Glob(filepath.Join(data, "shell-guard", "captures", "*"))
 	if len(left) > 0 || !exists(filepath.Join(data, "shell-guard", "captures")) {
 		t.Errorf("temporary repositories left: %v", left)

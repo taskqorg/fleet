@@ -1005,7 +1005,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 				base = "origin/" + from
 			} else {
 				refused := remoteFailure(e.Error())
-				if localCopy == nil {
+				if localCopy == nil || !strings.HasPrefix(refused.Error(), remoteReadinessFailure) {
 					err = refused
 					return
 				}
