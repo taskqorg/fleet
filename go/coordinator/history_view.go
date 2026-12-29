@@ -149,7 +149,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			string(all[i-1].e.Detail["reason"]) == string(e.Detail["reason"]) {
 			index = previous
 			out.Entries[index].N++
-			out.Entries[index].FirstAt = e.At
+			out.Entries[index].FirstAt, out.Entries[index].FirstSeq = e.At, &e.Seq
 		} else {
 			if len(out.Entries) == limit {
 				break
@@ -470,7 +470,9 @@ func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry)
 		return
 	}
 	g.seen[e.Subject] = true
-	entry.FirstAt = e.At
+	if entry.FirstAt = e.At; e.Seq != entry.Seq {
+		entry.FirstSeq = &e.Seq
+	}
 	switch e.Outcome {
 	case "failed":
 		if g.failed == 0 { // the row says how the worst run ended: the newest such run signs it

@@ -8425,7 +8425,7 @@ func TestSQLRules(t *testing.T) {
 				c.body["taskId"] = "signed-task"
 				var got contract.HistoryViewReply
 				_, body := e.callJSON(t, "POST", "/api/ops/history_view", c.body, e.ownerHeaders())
-				if json.Unmarshal(jsonBytes(body), &got) != nil || !slices.EqualFunc(got.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) || (got.NextCursor != nil) != (c.body["limit"] != nil) {
+				if json.Unmarshal(jsonBytes(body), &got) != nil || !slices.EqualFunc(got.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n && (x.FirstSeq != nil) == (n > 1) }) || (got.NextCursor != nil) != (c.body["limit"] != nil) {
 					t.Errorf("History of the signed task for %v: %s", c.body, jsonBytes(body))
 				}
 			}

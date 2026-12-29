@@ -156,6 +156,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
 export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task' }) {
   const paged = useOpPages('history_view', () => p.request(), {
     page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: before => ({ before }), key: e => String(e.seq),
+    range: e => [e.seq, e.firstSeq ?? e.seq],
   });
   const rows = createMemo(() => paged.pages.rows);
   return <Show when={paged.first.data || paged.first.error} fallback={<Skeleton rows={8} />}>
