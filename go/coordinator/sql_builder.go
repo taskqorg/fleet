@@ -198,7 +198,7 @@ func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *
 )`)
 	}
 	ctes = append(ctes,
-		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, needWorkRole, wantCalls, system != nil && (*system == contract.SystemActivityInclude || *system == contract.SystemActivityOnly)), strings.Join(baseConds, " AND ")),
+		fmt.Sprintf(`base_leaves AS (%s WHERE %s)`, analyticsBaseLeavesSelect(needCategory, needWorkRole, wantCalls, system != nil && (*system == contract.SystemActivityInclude || *system == contract.SystemActivityOnly), cost), strings.Join(baseConds, " AND ")),
 		fmt.Sprintf(`leaves AS (
  SELECT l.*, %s%s
  FROM base_leaves l%s
@@ -362,7 +362,19 @@ var analyticsDimExpr = map[contract.AnalyticsDimension]string{
 // each connection found by a subquery in its own column: a question that asks for neither cost nor provider then drops
 // every column it does not read (`leaves` is not MATERIALIZED), and never unpacks `data`, tens of KB a run,
 // skipping agent definition JSONB parsing and tool_calls jsonb_each unless requested.
-func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCalls bool) string {
+func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCalls, dataOnce bool) string {
+	// A question with cost reads `leaves` twice, so PostgreSQL computes every column of every run, and each
+	// `e.data->>` unpacks the stored value again. dataOnce unpacks it once per run. Without cost the columns
+	// that nobody reads are dropped as before, and an unpacking of its own would be the loss.
+	val := func(key string) string { return "e.data->>'" + key + "'" }
+	botContext, freeData, dataJoin := "e.data->'botContext'", "e.data", ""
+	if dataOnce {
+		val = func(key string) string { return `x."` + key + `"` }
+		botContext, freeData = `x."botContext"`, `jsonb_build_object('billed', x."billed", 'outcome', x."outcome")`
+		dataJoin = `
+ CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(e.data) = 'object' THEN e.data END) AS x("launchTriggerId" text, "automationSource" text, "automationQuiet" text, "botContext" jsonb,
+  "connection" text, "provider" text, "tool" text, "outcome" text, "startedAt" text, "billed" text)`
+	}
 	source := "execution"
 	wall, wallBasis, active, activeBasis := "t.wall_ms", "coalesce(t.wall_ms_basis, 'unavailable')", "t.active_ms", "coalesce(t.active_ms_basis, 'unavailable')"
 	hasTotals := "t.execution_id IS NOT NULL"
@@ -411,9 +423,9 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   e.task_id,
   e.session_id,
   e.bot_id,
-  coalesce(nullif(e.data->>'launchTriggerId', ''), nullif(e.data->>'automationSource', ''),
-           'builtin:' || nullif(e.data->'botContext'->>'cause', '')) AS trigger,
-  coalesce(e.data->>'automationQuiet', e.data->'botContext'->>'quiet') AS quiet,
+  coalesce(nullif(` + val("launchTriggerId") + `, ''), nullif(` + val("automationSource") + `, ''),
+           'builtin:' || nullif(` + botContext + `->>'cause', '')) AS trigger,
+  coalesce(` + val("automationQuiet") + `, ` + botContext + `->>'quiet') AS quiet,
   e.app_id,
   e.parent_execution_id,
   e.pipeline_id,
@@ -431,20 +443,20 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   ` + catExpr + workRole + `
   e.harness,
   coalesce(t.model, e.model) AS model,
-  coalesce((SELECT c.provider FROM conn_meta c WHERE c.id = (SELECT 'connection:' || nullif(e.data->>'connection', ''))),
-   (SELECT c.provider FROM conn_meta c WHERE c.id = e.account_id), nullif(e.data->>'provider', ''), CASE e.harness WHEN 'codex' THEN 'openai' WHEN 'claude' THEN 'anthropic' WHEN 'antigravity' THEN 'google' END) AS provider,
+  coalesce((SELECT c.provider FROM conn_meta c WHERE c.id = (SELECT 'connection:' || nullif(` + val("connection") + `, ''))),
+   (SELECT c.provider FROM conn_meta c WHERE c.id = e.account_id), nullif(` + val("provider") + `, ''), CASE e.harness WHEN 'codex' THEN 'openai' WHEN 'claude' THEN 'anthropic' WHEN 'antigravity' THEN 'google' END) AS provider,
   e.account_id,
   e.host_id,
-  nullif(e.data->>'connection', '') AS connection,
-  nullif(e.data->>'tool', '') AS tool_name,
+  nullif(` + val("connection") + `, '') AS connection,
+  nullif(` + val("tool") + `, '') AS tool_name,
   e.experiment_id,
   e.variant,
   e.system_actor,
-  coalesce(nullif(e.data->>'outcome', ''), CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.state::text END) AS outcome,
+  coalesce(nullif(` + val("outcome") + `, ''), CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.state::text END) AS outcome,
   coalesce(e.directed_by, t.directed_by) AS person,
   e.started_at,
   e.ended_at,
-  coalesce(e.started_at, CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
+  coalesce(e.started_at, CASE WHEN ` + val("startedAt") + ` ~ '^[0-9]{1,15}$' THEN to_timestamp((` + val("startedAt") + `)::bigint / 1000.0) END, e.ended_at, e.last_seen_at) AS leaf_at,
   (` + hasTotals + `) AS has_totals,
   (coalesce(t.billing_basis, '') = 'subscription') AS is_sub,
   t.tokens_input,
@@ -474,9 +486,9 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   t.connection_cost,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
-  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
+  fleet_free_call(e.kind::text, ` + freeData + `, t.connection_cost) AS free_call,
   coalesce(t.connection_cost_basis, 'unavailable') AS connection_cost_basis,
-  coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
+  coalesce(` + val("connection") + `, '') || '/' || coalesce(` + val("tool") + `, '') AS conn_subject,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
   CASE
    WHEN t.connection_cost IS NOT NULL AND coalesce(t.connection_cost->>'credits', CASE WHEN t.connection_cost->>'unit' = 'credits' THEN t.connection_cost->>'amount' END) ~ '` + analyticsNumericRegex + `'
@@ -508,7 +520,7 @@ func analyticsBaseLeavesSelect(needCategory, needWorkRole, needCalls, systemCall
   END AS conn_amount,
   ` + callsExpr + `
  FROM ` + source + ` e
- LEFT JOIN execution_totals t ON t.execution_id = e.id` + catJoin
+ LEFT JOIN execution_totals t ON t.execution_id = e.id` + catJoin + dataJoin
 }
 
 // analyticsLeafCostCTEs assumes a `leaves` CTE is in scope and prices every leaf (fleet_spend_items) BEFORE any outer
