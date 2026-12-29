@@ -398,6 +398,7 @@
   .detail-h { display: flex; align-items: center; gap: var(--space-2); }
   .detail-h .mono { font-size: var(--font-size-sm); }
   .detail-h:has(> .split) { flex-wrap: wrap; }
+  .detail-h > .split { margin-inline-start: auto; }
   .detail-title { display: flex; align-items: center; gap: var(--space-3); min-inline-size: 0; margin: 0; font-size: var(--font-size-2xl); font-weight: var(--font-weight-bold); letter-spacing: -.01em; overflow-wrap: anywhere; text-wrap: balance; }
   .state-line { display: flex; align-items: center; gap: var(--space-3); }
   .detail-tabs { border-bottom: 1px solid var(--line); padding-bottom: var(--space-1); }

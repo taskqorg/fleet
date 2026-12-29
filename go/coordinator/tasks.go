@@ -298,17 +298,21 @@ func waitReasonIgnoring(q *Request, id, ignoreQuestionID string) (string, error)
 }
 
 // taskSetHoldReason writes why a paused or held task waits. Its state and holder stay; an fplan hold keeps its gate, and a
-// stop on the forge keeps the sentence that says who stopped the change.
+// stop on the forge keeps the sentence that says who stopped the change, with the text as its one note.
 func taskSetHoldReason(q *Request, t db.Task, why string) error {
 	why = strings.TrimSpace(why)
 	if t.State != db.TaskStatePaused || deref(t.HoldReason) == holdReasonFplan || why == holdReasonFplan {
 		return fail(409, "holdReason without an action needs a paused task, and neither replaces nor sets fplan")
 	}
-	if heldFromForge(t) {
-		why = strings.TrimSpace(deref(t.HoldReason) + " " + why)
-	}
 	if err := taskTextLimit("holdReason", why); err != nil {
 		return err
+	}
+	if heldFromForge(t) {
+		stop, _, _ := strings.Cut(deref(t.HoldReason), forgeStopNote)
+		if why != "" {
+			stop += forgeStopNote + why
+		}
+		why = stop
 	}
 	changed, err := q.db().TaskSetState(q.ctx(), db.TaskSetStateParams{ID: t.ID, State: t.State, FromState: t.State,
 		WaitReason: t.WaitReason, StateBeforePause: t.StateBeforePause, PauseReason: t.PauseReason,
@@ -421,7 +425,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		if reason = strings.TrimSpace(reason); trigger == "pause" && reason == holdReasonFplan {
 			return "", fail(400, "fplan is a hold: use task_hold")
 		}
-		if err := taskTextLimit("reason", reason); err != nil {
+		if err := taskTextLimit("holdReason", reason); err != nil {
 			return "", err
 		}
 	}
@@ -3217,10 +3221,17 @@ var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
 // taskTextMaxLength is the task_update limit of each text field, in Unicode code points.
 const taskTextMaxLength = 4000
 
-// taskTextLimit refuses (400) a task_update text field longer than taskTextMaxLength code points.
+// holdReasonMaxLength: why a task waits and what ends that stands in one line of the task page.
+const holdReasonMaxLength = 500
+
+// taskTextLimit refuses (400) a task_update text field longer than taskTextMaxLength (holdReason: holdReasonMaxLength) code points.
 func taskTextLimit(name, v string) error {
-	if length := utf8.RuneCountInString(v); length > taskTextMaxLength {
-		return fail(400, fmt.Sprintf("%s has %d Unicode code points (maximum %d)", name, length, taskTextMaxLength))
+	limit := taskTextMaxLength
+	if name == "holdReason" {
+		limit = holdReasonMaxLength
+	}
+	if length := utf8.RuneCountInString(v); length > limit {
+		return fail(400, fmt.Sprintf("%s has %d Unicode code points (maximum %d)", name, length, limit))
 	}
 	return nil
 }
