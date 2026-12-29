@@ -3591,6 +3591,23 @@ func TestSQLRules(t *testing.T) {
 				if status, err := executionStatus(q, &contract.ExecutionStatusRequest{ExecutionId: run}); err != nil || strings.Contains(string(jsonBytes(status)), "invented-account") == (reader != nil) {
 					t.Errorf("execution_status of the same run for a scoped reader (%t): %s, %v", reader != nil, jsonBytes(status), err)
 				}
+				view, err := workStallsView(q, &contract.WorkStallsViewRequest{})
+				if err != nil {
+					return err
+				}
+				detail, err := taskDetail(q, task)
+				if err != nil {
+					return err
+				}
+				listed := slices.IndexFunc(view.Stalls, func(s contract.WorkStallRow) bool { return s.TaskId == task })
+				if listed < 0 || detail.Stall == nil {
+					return fmt.Errorf("the invented stall is not shown: %+v, %+v", view.Stalls, detail.Stall)
+				}
+				for place, reason := range map[string]string{"work_stalls_view": view.Stalls[listed].Reason, "task_get": detail.Stall.Reason} {
+					if strings.Contains(reason, "invented-account") == (reader != nil) || strings.HasSuffix(reason, "Waiting for the account row lock.") != (reader != nil) {
+						t.Errorf("%s of a hand-out stall for a scoped reader (%t): %q", place, reader != nil, reason)
+					}
+				}
 			}
 			return takenBack
 		}); !errors.Is(err, takenBack) {
