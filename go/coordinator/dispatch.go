@@ -2193,18 +2193,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostOverloaded, id+" cannot provide a larger free-memory budget after the OOM", "host:"+id+":overloaded")
 				continue
 			}
-			if !diskExempt {
-				if reason := k.diskBudgetWait(id, limitNow); reason != "" {
-					skip(RefusalHostDiskBudget, reason, "host:"+id+":disk_budget")
-					continue
-				}
-			}
-			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots); reason != "" {
-				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
-				continue
-			}
-			if slotsFull(k.running[id], slots, hv.RescueTaskID, e.TaskID) {
-				skip(RefusalHostConcurrency, fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
+			if r := k.hostRoom(id, limitNow, 0, diskExempt, e.TaskID); r != nil {
+				skip(r.code, r.text, r.cause)
 				continue
 			}
 			if weightHeadroom {

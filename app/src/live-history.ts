@@ -53,7 +53,7 @@ export function hostDiskLow(free?: number, total?: number, floor = 30_000_000_00
   return free != null && total != null && free >= 0 && total > 0 && free <= total && free < floor;
 }
 
-/** The Live intake state of a host. A host placement refuses for low disk (host_poll.go hostOverloadReason, the poll
+/** The Live intake state of a host. A host placement refuses for low disk (rules_disk_capacity.go diskBudgetWait, the poll
  * sample at server-adjusted `now`) shows the refusal, not Available or Reserve; a paused host stays Paused. */
 export function liveIntake(host: HostRow | undefined, online: boolean, now: number): {text: string; tone: string} {
   if (!host || !host.lastSeenAt) return { text: 'No data', tone: 'neutral' };
@@ -61,7 +61,7 @@ export function liveIntake(host: HostRow | undefined, online: boolean, now: numb
   if (host.pollError) return { text: 'Polls failing', tone: 'danger' };
   if (host.problems.some(p => p.kind === 'updating')) return { text: 'Updating', tone: 'attention' };
   if (!host.intake || !host.executes) return { text: 'Intake unavailable', tone: 'neutral' };
-  // The poll sample placement refuses on (host_poll.go hostOverloadReason), read at server-adjusted time.
+  // The poll sample placement refuses on (rules_disk_capacity.go diskBudgetWait), read at server-adjusted time.
   const load = host.load;
   const disk = currentLiveDisk(now, load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal});
   if (host.intake !== 'out' && hostDiskLow(disk.free, disk.total, host.diskCapacity?.refusalFloorBytes)) return { text: 'Refused: low disk', tone: 'danger' };

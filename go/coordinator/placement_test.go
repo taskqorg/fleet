@@ -163,13 +163,15 @@ func TestPlacement(t *testing.T) {
 	beforePressure := paging(6252867584, 17.79, 0, 51122, 13505)
 	databaseHostDisk.Store(nil)
 	t.Cleanup(func() { databaseHostDisk.Store(nil) })
-	// What placement asks of a host's resources, in its order: disk first, then the rest. The first reason is the text.
+	// What placement asks of a host, in its order: disk first, then the rest. The first reason is the text. The task is the
+	// one approved for recovery: it may take one slot over the limit, but not on an old reading.
 	refusal := func(host string, load *hostLoadObservation, active int64) string {
-		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}}
-		if reason := k.diskBudgetWait(host, now); reason != "" {
-			return reason
+		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}, running: map[string]int64{host: active},
+			hosts: map[string]dispatchHost{host: {ID: host, MaxConcurrent: ptr(int64(24)), RescueTaskID: ptr("rescue")}}}
+		if r := k.hostRoom(host, now, 0, false, ptr("rescue")); r != nil {
+			return r.text
 		}
-		return k.memory.wait(host, load, now, active, 24)
+		return ""
 	}
 	for _, c := range []struct {
 		name   string
@@ -184,6 +186,8 @@ func TestPlacement(t *testing.T) {
 		{"old reading with room", load(15*gb, 0), hostLoadStaleMs, 1, ""},
 		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, "h observation is stale and its concurrency limit is reached (24/24 active)"},
 		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, "h cannot admit a new start using the stale observation (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"reading without memory", &contract.HostLoad{Cpus: ptr(int64(24))}, 0, 1, "h cannot check memory reservations (free memory is unknown)"},
+		{"old reading that never had memory", &contract.HostLoad{Cpus: ptr(int64(24))}, hostLoadStaleMs, 1, "h observation is stale and free memory is unknown"},
 		{"paging without pressure", paging(9.31*gb, 17.54, 0.07, 16504, 52532), 0, 1, ""},
 		{"the load of 06:21", paging(6.7*gb, 31.55, 0.21, 166772, 178908), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
 		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, "h cannot admit a new start (free memory 4.60 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 2.60 GiB, below the 4.00 GiB free-memory floor, 1 GiB higher while the host swaps memory (376528 pages in, 576739 out))"},
@@ -191,12 +195,20 @@ func TestPlacement(t *testing.T) {
 		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, "h is overloaded (memory PSI some avg10 26.00%)"},
 		{"load and memory pressure", paging(15*gb, 31.55, 26, 0, 0), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
 		{"too little memory, load and pressure", paging(0, 31.55, 26, 0, 0), 0, 1, "h cannot admit a new start (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"every slot taken, for the task approved for recovery", load(15*gb, 500*gb), 0, 24, ""},
+		{"one slot over the limit", load(15*gb, 500*gb), 0, 25, "h is at concurrency limit (25/24 active)"},
 		{"full disk and too little memory", load(0, 0), 0, 24, "free disk 0.0 GB, below the 50.0 GB floor for new work"},
 	} {
 		if got := refusal("h", hostLoadFromContract(c.load, now-c.age), c.active); got != c.want {
 			t.Errorf("host with %s: %q, want %q", c.name, got, c.want)
 		}
 	}
+	// The flag at a host's poll: the host itself is full, before any reservation.
+	check("a host with a full disk is overloaded", hostOverloaded("h", hostLoadFromContract(load(15*gb, 0), now), now), true)
+	check("a host below its free memory is overloaded", hostOverloaded("h", hostLoadFromContract(load(3*gb, 500*gb), now), now), true)
+	check("a host with room for less than one run is overloaded", hostOverloaded("h", hostLoadFromContract(load(4*gb, 500*gb), now), now), false)
+	check("a host under pressure is overloaded", hostOverloaded("h", hostLoadFromContract(paging(15*gb, 11.73, 26, 0, 0), now), now), true)
+	check("a host with an old reading is overloaded", hostOverloaded("h", hostLoadFromContract(load(0, 0), now-hostLoadStaleMs), now), false)
 	// After running out of memory the run needs a fresh reading above the one at the failure; the failed host only when a
 	// person asked for it.
 	for _, c := range []struct {

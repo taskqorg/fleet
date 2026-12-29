@@ -84,6 +84,31 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 	return ""
 }
 
+type hostRefusal struct {
+	code        RefusalCode
+	cause, text string
+}
+
+// hostRoom says why the host has no room for one more: disk, then memory, load and pressure, then slots; nil when it has.
+// The caller counts queued scripts when it spreads work, leaves the disk out for a run that may start on a full one, and
+// names the task: the one approved for recovery may take one slot over the limit.
+func (k *dispatchContext) hostRoom(host string, now, queued int64, skipDisk bool, taskID *string) *hostRefusal {
+	h, load, active := k.hosts[host], k.loads[host], k.running[host]+queued
+	if !skipDisk {
+		if reason := k.diskBudgetWait(host, now); reason != "" {
+			return &hostRefusal{RefusalHostDiskBudget, "host:" + host + ":disk_budget", reason}
+		}
+	}
+	slots := hostConcurrencyLimit(h, load, now)
+	if reason := k.memory.wait(host, load, now, active, slots); reason != "" {
+		return &hostRefusal{RefusalHostOverloaded, "host:" + host + ":overloaded", reason}
+	}
+	if slotsFull(active, slots, h.RescueTaskID, taskID) {
+		return &hostRefusal{RefusalHostConcurrency, "host:" + host + ":concurrency", fmt.Sprintf("%s is at concurrency limit (%d/%d active)", host, active, slots)}
+	}
+	return nil
+}
+
 func (load *hostLoadObservation) placementObservationStale(now int64) bool {
 	if !load.hasPlacementObservation() || !usableHostLoad(load, now) || load.MemTimeUncertain {
 		return true
