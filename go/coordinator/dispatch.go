@@ -2017,7 +2017,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design && !noCheckout {
-				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
+				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) &&
+					!(need == contract.FleetGitConnection && contract.HasCapability(k.caps[id], string(contract.CapabilityGitReadV1))) {
 					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
 				}

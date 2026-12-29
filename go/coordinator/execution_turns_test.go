@@ -198,24 +198,23 @@ func TestSQLRules(t *testing.T) {
 		var done struct{}
 		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}},
 			"settings": doc{"id": project, "name": "Invented Git read", "contextFiles": []string{"rules.md"}, "repos": []doc{
-				{"id": "main", "remote": "git@github.com:invented/read.git", "connection": fleetGitConnection},
+				{"id": "main", "remote": "git@github.com:invented/read.git", "connection": contract.FleetGitConnection},
 				{"id": "own", "remote": "git@github.com:invented/own-login.git"}}}}}, e.ownerHeaders(), &done)
 		if code, reply := e.callJSON(t, "POST", "/api/ops/connections_create", doc{"name": "github", "provider": "github"}, e.ownerHeaders()); code != 200 {
 			t.Fatalf("connection: %d %v", code, reply)
 		}
-		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
 		for id, run := range map[string][2]string{"git-live": {"running", host}, "git-ended": {"succeeded", host}, "git-elsewhere": {"running", "other-host"}} {
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,host_id,data) VALUES ($1,'agent_run',$2::execution_state,$3,$4,'{}')", id, run[0], project, run[1])
 		}
-		var refuse atomic.Bool
+		var refuse atomic.Pointer[string]
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			if r.URL.Path != "/v1/call/github/"+repoReadTokenTool || string(body) != `{"owner":"invented","repo":"read"}` {
 				t.Errorf("gateway call %s %s", r.URL.Path, body)
 			}
-			if refuse.Load() {
+			if code := refuse.Load(); code != nil {
 				w.Header().Set("X-Fleet-Outcome", "error")
-				w.Header().Set("X-Fleet-Error", "not-granted")
+				w.Header().Set("X-Fleet-Error", *code)
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -231,14 +230,18 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s asks for %s: HTTP %d, want %d: %v", run, remote, code, want, reply["message"])
 			}
 		}
+		ask("git-live", "git@github.com:invented/read.git", 403) // the project has no access to the connection yet
+		e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &done)
 		ask("git-live", "https://github.com/invented/read.git", 200)
 		ask("git-live", "git@github.com:invented/own-login.git", 403)
 		ask("git-live", "git@github.com:invented/foreign.git", 403)
 		ask("git-live", "git@gitlab.com:invented/read.git", 400)
 		ask("git-ended", "git@github.com:invented/read.git", 403)
 		ask("git-elsewhere", "git@github.com:invented/read.git", 403)
-		refuse.Store(true)
-		ask("git-live", "git@github.com:invented/read.git", 502)
+		refuse.Store(ptr("not-granted"))
+		ask("git-live", "git@github.com:invented/read.git", 403)
+		refuse.Store(ptr("provider-unreachable"))
+		ask("git-live", "git@github.com:invented/read.git", 503)
 		var issued, leaked int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='gitRead' AND value @> '{"executionId":"git-live","repository":"invented/read"}'),
 			count(*) FILTER (WHERE a::text LIKE '%'||$2||'%') FROM audit_log a WHERE project_id=$1`, project, token).Scan(&issued, &leaked); err != nil || issued != 1 || leaked != 0 {

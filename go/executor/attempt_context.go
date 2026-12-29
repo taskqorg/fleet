@@ -210,7 +210,10 @@ func resolveAttemptContextWithContext(ctx context.Context, project contract.Proj
 			// The check above reads the configured URL; rewrites can send the fetch, with its connection, elsewhere.
 			if to, e := git("remote", "get-url", "origin"); e != nil || sourceRemoteIdentity(strings.TrimSpace(string(to))) != sourceRemoteIdentity(str0(repo.Remote)) {
 				fetchFailed = "; not fetched: git would contact another remote than the declared one"
-			} else if _, ok := gitFetchBaseWith(run, root, project, repo, true, ""); !ok {
+			} else if why, ok := gitFetchBaseWith(run, root, project, repo, true, ""); !ok {
+				if why != "" {
+					reason = why
+				}
 				fetchFailed = "; git fetch origin failed: " + reason
 			}
 			kind, err = git("cat-file", "-t", source.Revision)
