@@ -65,7 +65,7 @@ func TestZZLost(t *testing.T) {
 			return len(rows), err
 		},
 	}
-	for _, name := range []string{"lost", "stalled", "stranded", "unhanded"} {
+	for _, name := range []string{"stalled", "unhanded", "stranded"} {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
 			sub := *q
@@ -83,7 +83,7 @@ func TestZZLost(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			t.Log("CUSTOM", name, "\n"+p)
+			t.Log("CUSTOM", name, "\n"+zzShort(p))
 			var list []string
 			for _, a := range s.args {
 				list = append(list, literal(a))
@@ -100,7 +100,7 @@ func TestZZLost(t *testing.T) {
 			if p, err = explainOne(q, call, nil); err != nil {
 				return err
 			}
-			t.Log("GENERIC", name, "\n"+p)
+			t.Log("GENERIC", name, "\n"+zzShort(p))
 			for _, sql := range []string{"SET LOCAL plan_cache_mode = 'auto'", "SET LOCAL enable_sort = off"} {
 				if _, err := q.tx.Exec(q.ctx(), sql); err != nil {
 					return err
@@ -109,11 +109,22 @@ func TestZZLost(t *testing.T) {
 			if p, err = explainOne(q, s.sql, s.args); err != nil {
 				return err
 			}
-			t.Log("CUSTOM WITHOUT SORT", name, "\n"+p)
+			t.Log("CUSTOM WITHOUT SORT", name, "\n"+zzShort(p))
 			return nil
 		}); err != nil {
 			t.Error(name, err)
 		}
 	}
 	t.Error("the plans above are the result")
+}
+
+// zzShort keeps the plan's nodes and times and drops the long filters.
+func zzShort(p string) string {
+	var out []string
+	for _, l := range strings.Split(p, "\n") {
+		if strings.Contains(l, "actual") || strings.Contains(l, "never executed") || strings.Contains(l, "Time:") || strings.Contains(l, "Removed") {
+			out = append(out, l[:min(200, len(l))])
+		}
+	}
+	return strings.Join(out, "\n")
 }
