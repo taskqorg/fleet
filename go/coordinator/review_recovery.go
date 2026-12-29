@@ -82,7 +82,7 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 	}
 	// Review recovery keeps the publish_draft receipt proof; the status-read proof is rebase recovery only (T-FLT-1211).
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
-		TaskID: task, Branch: branch, Number: strconv.FormatInt(recovery.Number, 10), StatusProof: false,
+		ProjectID: project, Target: "publishing:" + projectpublisher.Repo, TaskID: task, Branch: branch, Number: strconv.FormatInt(recovery.Number, 10), StatusProof: false,
 	})
 	if err != nil {
 		return nil, err

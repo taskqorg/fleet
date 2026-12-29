@@ -254,7 +254,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-operation-invalid"))
 			return
 		}
-		op.Repo = cmp.Or(op.Repo, Repo)
+		op.Repo = op.Repository()
 		r = r.WithContext(namePull(nameOnSpan(r.Context(), "fleet.operation", op.Action), op.Number))
 		if op.Action == FenceTaskPushes {
 			writeReply(w, Reply{Result: json.RawMessage(`{"fenced":true}`)}, p.fenceTaskPushes(op.TaskID))
