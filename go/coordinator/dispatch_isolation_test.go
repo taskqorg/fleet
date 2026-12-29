@@ -749,6 +749,12 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if err != nil || len(done) != 1 || deref(done[0].ExecutionID) != finished {
 		t.Fatalf("last finished check of the host: %+v, want %s, err %v", done, finished, err)
 	}
+	last := db.ProjectHostPreparationLatestRow(done[0])
+	timedOut := last
+	timedOut.ReadinessData = []byte(`{"checks":[{"check":"project-readiness","target":"","status":"failed"}]}`)
+	if !readinessFinished(last) || readinessFinished(jobs[0]) || readinessFinished(timedOut) {
+		t.Fatal("only the finished check spares the read of an older one")
+	}
 	// A held host is checked daily while nothing waits, whatever another host could do; a waiting start finds its
 	// 31 minutes old check due at once. The gate calls the other host free, yet no start gets there.
 	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
