@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -150,15 +151,16 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "host-project-drains", time.Minute, a.reconcileHostProjectDrains)
 		every(ctx, readinessProblemSource, time.Minute, func(ctx context.Context) error {
+			retryErr := a.retryUnknownForgeReadiness(ctx) // reported with the pass, holds up nothing below
 			if err := a.recheckDailyReadiness(ctx); err != nil {
-				return err
+				return errors.Join(retryErr, err)
 			}
-			return a.store.Write(ctx, nil, nil, func(q *Request) error {
+			return errors.Join(retryErr, a.store.Write(ctx, nil, nil, func(q *Request) error {
 				if err := syncReadinessProblems(q, nowMs()); err != nil {
 					return err
 				}
 				return reconcilePendingProjectPreparations(q)
-			})
+			}))
 		})
 	})
 }
