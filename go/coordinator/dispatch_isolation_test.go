@@ -1320,6 +1320,25 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if herr := (&runRecord{}).checkScriptHost(q, host); herr == nil || !strings.Contains(herr.Error(), "6/6 active") {
 				return fmt.Errorf("script handoff check at 6/6: err=%v, want concurrency wait (6/6 active)", herr)
 			}
+			// A script without a host counts the preparing one as well: it skips the host at 5 running, for the default host.
+			// A review waits when its caller holds the only slot.
+			k := &dispatchContext{hostIDs: []string{host}, caps: map[string][]string{host: {"script"}},
+				hosts:         map[string]dispatchHost{host: {ID: host, Holder: ptr(testOwnerEmail)}},
+				persistedSeen: map[string]float64{host: float64(nowMs())},
+				loads:         map[string]*hostLoadObservation{host: {UpdatedAt: nowMs(), MemFree: ptr(48e9), MemTotal: ptr(64e9)}}}
+			for running, want := range map[int64]string{4: host, 5: q.app.hostID} {
+				k.running = map[string]int64{host: running}
+				if got, err := scriptHost(q, k, "", testOwnerEmail); err != nil || got != want {
+					return fmt.Errorf("script without a host beside %d running and 1 preparing: %q, %v; want %q", running, got, err, want)
+				}
+			}
+			k.hosts[host] = dispatchHost{ID: host, MaxConcurrent: ptr(int64(1))}
+			for running, want := range map[int64]bool{0: false, 1: true} {
+				k.running = map[string]int64{host: running}
+				if got, err := reviewSlotsBlocked(q, k, "caller", host, []string{host}, nowMs()); err != nil || got != want {
+					return fmt.Errorf("review whose caller runs on its only host, %d of 1 slots taken: blocked %t, %v; want %t", running, got, err, want)
+				}
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)

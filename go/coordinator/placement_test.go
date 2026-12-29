@@ -161,50 +161,77 @@ func TestPlacement(t *testing.T) {
 		return l
 	}
 	beforePressure := paging(6252867584, 17.79, 0, 51122, 13505)
+	databaseHostDisk.Store(nil)
+	t.Cleanup(func() { databaseHostDisk.Store(nil) })
+	// What placement asks of a host's resources, in its order: disk first, then the rest. The first reason is the text.
+	refusal := func(host string, load *hostLoadObservation, active int64) string {
+		k := &dispatchContext{loads: map[string]*hostLoadObservation{host: load}}
+		if reason := k.diskBudgetWait(host, now); reason != "" {
+			return reason
+		}
+		return k.memory.wait(host, load, now, active, 24)
+	}
 	for _, c := range []struct {
 		name   string
 		load   *contract.HostLoad
 		age    int64
 		active int64
-		waits  bool
+		want   string
 	}{
-		{"room", load(15*gb, 500*gb), 0, 1, false},
-		{"full disk", load(15*gb, 0), 0, 1, true},
-		{"never seen", nil, 0, 0, true},
-		{"old reading with room", load(15*gb, 0), hostLoadStaleMs, 1, false},
-		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, true},
-		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, true},
-		{"paging without pressure", paging(9.31*gb, 17.54, 0.07, 16504, 52532), 0, 1, false},
-		{"the load of 06:21", paging(6.7*gb, 31.55, 0.21, 166772, 178908), 0, 1, true},
-		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, true},
-		{"paging at 07:26, a minute before the pressure", beforePressure, 0, 1, true},
-		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, true},
+		{"room", load(15*gb, 500*gb), 0, 1, ""},
+		{"full disk", load(15*gb, 0), 0, 1, "free disk 0.0 GB, below the 50.0 GB floor for new work"},
+		{"never seen", nil, 0, 0, "h is waiting for its first load observation"},
+		{"old reading with room", load(15*gb, 0), hostLoadStaleMs, 1, ""},
+		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, "h observation is stale and its concurrency limit is reached (24/24 active)"},
+		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, "h cannot admit a new start using the stale observation (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"paging without pressure", paging(9.31*gb, 17.54, 0.07, 16504, 52532), 0, 1, ""},
+		{"the load of 06:21", paging(6.7*gb, 31.55, 0.21, 166772, 178908), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
+		{"the free memory of 06:47", paging(4.94*gb, 24.47, 3.85, 376528, 576739), 0, 1, "h cannot admit a new start (free memory 4.60 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 2.60 GiB, below the 4.00 GiB free-memory floor, 1 GiB higher while the host swaps memory (376528 pages in, 576739 out))"},
+		{"paging at 07:26, a minute before the pressure", beforePressure, 0, 1, "h cannot admit a new start (free memory 5.82 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 3.82 GiB, below the 4.00 GiB free-memory floor, 1 GiB higher while the host swaps memory (51122 pages in, 13505 out))"},
+		{"the memory pressure of 06:28", paging(15*gb, 11.73, 26, 279563, 178730), 0, 1, "h is overloaded (memory PSI some avg10 26.00%)"},
+		{"load and memory pressure", paging(15*gb, 31.55, 26, 0, 0), 0, 1, "h is overloaded (one-minute load 31.55 exceeds 1.25 × 24 CPUs)"},
+		{"too little memory, load and pressure", paging(0, 31.55, 26, 0, 0), 0, 1, "h cannot admit a new start (free memory 0.00 GiB minus 0.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves -2.00 GiB, below the 3.00 GiB free-memory floor)"},
+		{"full disk and too little memory", load(0, 0), 0, 24, "free disk 0.0 GB, below the 50.0 GB floor for new work"},
 	} {
-		check("host with "+c.name+" waits", (&placementMemory{}).wait("h", hostLoadFromContract(c.load, now-c.age), now, c.active, 24, true) != "", c.waits)
+		if got := refusal("h", hostLoadFromContract(c.load, now-c.age), c.active); got != c.want {
+			t.Errorf("host with %s: %q, want %q", c.name, got, c.want)
+		}
 	}
-	pagingWait := (&placementMemory{}).wait("h", hostLoadFromContract(beforePressure, now), now, 1, 24, true)
-	if want := "leaves 3.82 GiB, below the 4.00 GiB free-memory floor, 1 GiB higher while the host swaps memory (51122 pages in, 13505 out)"; !strings.Contains(pagingWait, want) {
-		t.Errorf("host paging with little free memory: %q, want %q", pagingWait, want)
+	// After running out of memory the run needs a fresh reading above the one at the failure; the failed host only when a
+	// person asked for it.
+	for _, c := range []struct {
+		name  string
+		retry oomRetry
+		free  float64
+		age   int64
+		want  bool
+	}{
+		{"more free memory elsewhere", oomRetry{Host: "failed", Free: 9 * gb}, 9*gb + 1, 0, true},
+		{"the same free memory elsewhere", oomRetry{Host: "failed", Free: 9 * gb}, 9 * gb, 0, false},
+		{"more free memory in an old reading", oomRetry{Host: "failed", Free: 9 * gb}, 15 * gb, hostLoadStaleMs, false},
+		{"more free memory on the failed host", oomRetry{Host: "h", Free: 9 * gb}, 15 * gb, 0, false},
+		{"more free memory on the failed host, asked by a person", oomRetry{Host: "h", Free: 9 * gb, SameHost: true}, 15 * gb, 0, true},
+	} {
+		check("after out of memory, "+c.name, c.retry.allows("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age), now), c.want)
 	}
 	// Free disk below which new work is refused: 30 GB, and on the database host what its nightly jobs took. As long as
 	// that is not known, the floor of the cleanup (here 50 GB). The cleanup itself starts below 100 GB everywhere.
-	t.Cleanup(func() { databaseHostDisk.Store(nil) })
 	for _, c := range []struct {
 		name, host string
 		night      *nightlyDisk
 		free       float64
 		reason     string
 	}{
-		{"28 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 28 * gb, "h is overloaded (free disk 28.0 GB, below the 30.0 GB floor for new work)"},
+		{"28 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 28 * gb, "free disk 28.0 GB, below the 30.0 GB floor for new work"},
 		{"31 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 31 * gb, ""},
-		{"57 GB on the database host", "db", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 57 * gb, "db is overloaded (free disk 57.0 GB, below the 57.4 GB floor for new work, which the backup of 2026-12-14 took)"},
-		{"a small nightly dip", "db", &nightlyDisk{"db", 8 * gb, "2026-12-23"}, 29 * gb, "db is overloaded (free disk 29.0 GB, below the 30.0 GB floor for new work)"},
-		{"no recorded nightly dip", "db", &nightlyDisk{"db", 0, ""}, 49 * gb, "db is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
-		{"the database host not known yet", "h", nil, 49 * gb, "h is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
+		{"57 GB on the database host", "db", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 57 * gb, "free disk 57.0 GB, below the 57.4 GB floor for new work, which the backup of 2026-12-14 took"},
+		{"a small nightly dip", "db", &nightlyDisk{"db", 8 * gb, "2026-12-23"}, 29 * gb, "free disk 29.0 GB, below the 30.0 GB floor for new work"},
+		{"no recorded nightly dip", "db", &nightlyDisk{"db", 0, ""}, 49 * gb, "free disk 49.0 GB, below the 50.0 GB floor for new work"},
+		{"the database host not known yet", "h", nil, 49 * gb, "free disk 49.0 GB, below the 50.0 GB floor for new work"},
 	} {
 		databaseHostDisk.Store(c.night)
 		host := hostLoadFromContract(load(15*gb, c.free), now)
-		if got := (&placementMemory{}).wait(c.host, host, now, 1, 24, true); got != c.reason {
+		if got := refusal(c.host, host, 1); got != c.reason {
 			t.Errorf("host with %s: %q, want %q", c.name, got, c.reason)
 		}
 		level := diskLevel(c.host, c.free, host.DiskTotal)
@@ -375,13 +402,13 @@ func TestPlacement(t *testing.T) {
 		// Resource guards and stale-metric guards still hold under the default cap of 6.
 		eight := int64(8)
 		highLoad := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(12.0), MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
-		check("overloaded 8-CPU host refuses even below default cap", (&placementMemory{}).wait("h", highLoad, now, 2, 6, false) != "", true)
+		check("overloaded 8-CPU host refuses even below default cap", (&placementMemory{}).wait("h", highLoad, now, 2, 6) != "", true)
 		lowMem := &hostLoadObservation{UpdatedAt: now, Cpus: &eight, Load1: ptr(1.0), MemFree: ptr(2 * gb), MemTotal: ptr(30 * gb)}
-		check("low-memory host refuses even below default cap", (&placementMemory{}).wait("h", lowMem, now, 2, 6, false) != "", true)
-		check("host without first load observation still waits", (&placementMemory{}).wait("h", nil, now, 0, 0, false) != "", true)
+		check("low-memory host refuses even below default cap", (&placementMemory{}).wait("h", lowMem, now, 2, 6) != "", true)
+		check("host without first load observation still waits", (&placementMemory{}).wait("h", nil, now, 0, 0) != "", true)
 		staleUncapped := &hostLoadObservation{UpdatedAt: now - hostLoadStaleMs, Cpus: &eight, MemFree: ptr(20 * gb), MemTotal: ptr(30 * gb)}
 		staleSlots := hostConcurrencyLimit(dispatchHost{ID: "h"}, staleUncapped, now)
-		check("stale uncapped host refuses even below 6 active", (&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots, false) != "", true)
+		check("stale uncapped host refuses even below 6 active", (&placementMemory{}).wait("h", staleUncapped, now, 2, staleSlots) != "", true)
 	})
 
 	// A poll waits for the dispatch pass that it asked for, not for the requests that came later.

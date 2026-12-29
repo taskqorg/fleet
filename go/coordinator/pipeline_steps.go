@@ -124,13 +124,13 @@ func scriptHost(q *Request, k *dispatchContext, projectID, director string) (str
 				}
 				continue
 			}
-			if reason := k.memory.wait(id, load, now, active, slots, false); reason != "" {
+			if reason := k.memory.wait(id, load, now, active, slots); reason != "" {
 				if memoryWait == "" {
 					memoryWait = scriptPlacementWait(reason)
 				}
 				continue
 			}
-			if slots > 0 && active >= slots {
+			if slotsFull(active, slots, nil, nil) {
 				continue
 			}
 			if load.busy(now) {
@@ -180,7 +180,7 @@ func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, er
 	}
 	load := k.loads[hostID]
 	slots := hostConcurrencyLimit(k.hosts[hostID], load, now)
-	if reason := k.memory.wait(hostID, load, now, k.running[hostID], slots, false); reason != "" {
+	if reason := k.memory.wait(hostID, load, now, k.running[hostID], slots); reason != "" {
 		return "", scriptPlacementWait(reason)
 	}
 	return hostID, nil
@@ -226,7 +226,7 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 			return err
 		}
 		for _, r := range runningRows {
-			if r.HostID == hostID && int64(r.N) >= slots {
+			if r.HostID == hostID && slotsFull(int64(r.N), slots, nil, nil) {
 				return scriptPlacementWait(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", hostID, r.N, slots))
 			}
 		}

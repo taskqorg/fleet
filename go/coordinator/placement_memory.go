@@ -43,9 +43,9 @@ func (m *placementMemory) reserved(host string, observedAt int64) (assigned, can
 	return assigned, placementStartBytes
 }
 
-// wait applies memory reservations and active pressure to every placement route.
-// Pinned and default scripts retain their existing disk policy.
-func (m *placementMemory) wait(host string, load *hostLoadObservation, now, active, slots int64, checkDisk bool) string {
+// wait applies memory reservations and active pressure to every placement route. The disk is asked before it
+// (diskBudgetWait). A host that is full in an old reading refuses even the task approved for recovery.
+func (m *placementMemory) wait(host string, load *hostLoadObservation, now, active, slots int64) string {
 	if !load.hasPlacementObservation() {
 		return host + " is waiting for its first load observation"
 	}
@@ -54,7 +54,7 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 		switch {
 		case slots <= 0:
 			return host + " observation is stale and its concurrency limit is unknown"
-		case active >= slots:
+		case slotsFull(active, slots, nil, nil):
 			return fmt.Sprintf("%s observation is stale and its concurrency limit is reached (%d/%d active)", host, active, slots)
 		}
 	}
@@ -67,11 +67,6 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 		if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
 			return host + " cannot admit a new start using the stale observation (" + reason + ")"
 		}
-		if checkDisk {
-			if reason := hostOverloadReason(host, load, now); reason != "" {
-				return host + " observation is stale; " + reason
-			}
-		}
 		if reason := load.activePressure(now); reason != "" {
 			return host + " is overloaded (" + reason + ")"
 		}
@@ -79,9 +74,6 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now, acti
 	}
 	if !hasMemory {
 		return host + " cannot check memory reservations (free memory is unknown)"
-	}
-	if checkDisk {
-		return hostOverloadWithMemory(host, load, now, assigned, candidate)
 	}
 	if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
 		return host + " cannot admit a new start (" + reason + ")"

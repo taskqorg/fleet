@@ -2199,7 +2199,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots, false); reason != "" {
+			if reason := k.memory.wait(id, k.loads[id], limitNow, k.running[id], slots); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
