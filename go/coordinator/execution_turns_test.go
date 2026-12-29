@@ -9366,6 +9366,39 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			// Where Fleet put a run, or why it found no place, are entries of their own, also folded. A wait for the same causes adds
+			// none, and a reader limited to the project gets the route without the reason.
+			for _, x := range []struct{ said, cause, winner string }{{"invented-host is full (1 of 2)", "full", ""}, {"invented-host is full (2 of 2)", "full", ""}, {"invented-host is down", "down", ""},
+				{"", "", `{"host":"invented-host","harness":"codex","model":"invented-model","move":{"reason":"other-host is down"}}`}, {"", "", `{"host":"invented-host","harness":"codex","model":"invented-model"}`}} {
+				lifecycleSQL(t, e, "UPDATE execution SET data=jsonb_build_object('waitDetail',$1::text) WHERE id='signed-4'", x.said)
+				lifecycleSQL(t, e, "INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner) VALUES ('signed-4',$1,'asking-host',jsonb_build_array(jsonb_build_object('cause',$2::text)),nullif($3::text,'')::jsonb)", project, x.cause, x.winner)
+			}
+			lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES ('operator@invented.test','operator@invented.test','{operator}')")
+			lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ('operator@invented.test','project',$1)", project)
+			for who, c := range map[*Person][]string{
+				person: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: other-host is down", "not placed on , : invented-host is down", "not placed on , : invented-host is full (1 of 2)"},
+				{Email: "operator@invented.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}: {"placed on invented-host, codex invented-model: ", "placed on invented-host, codex invented-model: ", "not placed on , : ", "not placed on , : "},
+			} {
+				for _, fold := range []bool{false, true} {
+					reply, err := e.app.runOp(&Request{app: e.app, person: who}, "history_view", jsonBytes(doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "fold": fold}), nil)
+					var got contract.HistoryViewReply
+					_ = json.Unmarshal(jsonBytes(reply), &got)
+					var said []string
+					for _, x := range got.Entries {
+						d := jsonBytes(x.Detail)
+						said = append(said, x.Verb+" on "+deref(x.HostId)+", "+strings.TrimSpace(jsonPathString(d, "harness")+" "+jsonPathString(d, "model"))+": "+jsonPathString(d, "reason"))
+						if deref(x.Actor) != "Fleet" || x.Title != titled || x.N != 1 {
+							t.Errorf("a placement in History: %s", jsonBytes(x))
+						}
+					}
+					if err != nil || !slices.Equal(said, c) || strings.Contains(string(jsonBytes(reply)), "asking-host") {
+						t.Errorf("placements for %s, fold %v: %v %q, want %q", who.Email, fold, err, said, c)
+					}
+				}
+			}
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE group_key LIKE 'route_decision:%'")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email='operator@invented.test'")
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email='operator@invented.test'")
 			// An entry whose run is gone takes its title from the entry's own task, else from its conversation. A message that is
 			// gone is no entry.
 			lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,project_id,task_id,session_id,group_key) VALUES
