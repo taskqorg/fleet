@@ -55,9 +55,6 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if err := historyObjects(q, r); err != nil {
 		return out, err
 	}
-	if err := historyActorAsked(q, r); err != nil {
-		return out, err
-	}
 	// The scope chip's name: the one object the request narrows to, read once on the first page.
 	object := before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil)
 	if object {
@@ -88,7 +85,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	// A host's release belongs to no project: the hub reads it under project fleet, for a person with full access. The wider
 	// row scope holds for this one query.
 	releases := q.hubProject == contract.ProductionBrowserProject && q.hubReader != nil && fullAccess(q.hubReader)
-	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), releases, groups)
+	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), releases, groups, historyActorsAsked(q, r.Actor))
 	type stored struct {
 		e     contract.HistoryEntry
 		group string
@@ -100,9 +97,13 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		}
 		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s stored, err error) {
 			var detail []byte
+			var text *string
 			if err = row.Scan(&s.e.Seq, &s.e.At, &s.e.Kind, &s.e.Verb, &s.e.Outcome, &s.e.Section, &s.e.Subject, &s.e.Title, &s.e.Actor,
-				&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail); err == nil && len(detail) > 0 {
+				&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail, &text); err == nil && len(detail) > 0 {
 				err = json.Unmarshal(detail, &s.e.Detail)
+			}
+			if text != nil {
+				s.e.Detail = map[string]json.RawMessage{"text": jsonBytes(messageLine(*text))}
 			}
 			return s, err
 		})
@@ -233,30 +234,40 @@ func historyActorID(q *Request, stored *string) *string {
 	return nil
 }
 
-// historyActorAsked puts the login in the place of a person's name (historyActorID). A name of two people is refused.
-func historyActorAsked(q *Request, r *contract.HistoryViewRequest) error {
-	name := deref(r.Actor)
-	if fleetActor(name) || strings.ContainsAny(name, "@:") || slices.Contains(localAgentHarnesses, name) {
+// historyActorsAsked: the stored actors that the actor filter's value means: the logins of the people with that name
+// (historyActorID), else the value itself.
+func historyActorsAsked(q *Request, actor *string) []string {
+	if actor == nil {
 		return nil
+	}
+	if fleetActor(*actor) || strings.ContainsAny(*actor, "@:") || slices.Contains(localAgentHarnesses, *actor) {
+		return []string{*actor}
 	}
 	var logins []string
 	for _, p := range q.peopleSnapshot().list() {
-		if !p.machine() && strings.EqualFold(whomOf(q, p.Email, ""), name) {
+		if !p.machine() && strings.EqualFold(whomOf(q, p.Email, ""), *actor) {
 			logins = append(logins, p.Email)
 		}
 	}
-	if len(logins) > 1 {
-		return fail(400, "More than one person has the name "+name)
+	if len(logins) == 0 {
+		return []string{*actor}
 	}
-	if len(logins) == 1 {
-		r.Actor = &logins[0]
-	}
-	return nil
+	return logins
+}
+
+// messageLine: the first line of a message that says something, without the credential shapes that Fleet knows. A
+// password in plain words is not one. A row shows its whole sentence, so the line is short.
+func messageLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(contract.RedactSecrets(text)), "\n")
+	return truncateRunes(strings.TrimSpace(line), 160)
 }
 
 // historyObjects puts the id in the place of a code: a task, conversation, bot or experiment can be asked for by either.
 // An empty value asks for nothing.
 func historyObjects(q *Request, r *contract.HistoryViewRequest) error {
+	if deref(r.HostId) == "" {
+		r.HostId = nil
+	}
 	for kind, id := range map[string]**string{"T": &r.TaskId, "C": &r.SessionId, "B": &r.BotId, "E": &r.ExperimentId} {
 		code := strings.ToUpper(strings.TrimSpace(deref(*id)))
 		if code == "" {
@@ -576,6 +587,9 @@ func historyRunScope(e contract.HistoryEntry) (scope, id string) {
 	if e.Kind != "run" {
 		return "", ""
 	}
+	if e.Outcome == "info" { // a start that failed on one host, whose run moved on: no turn, no trial and no end of either
+		return "", ""
+	}
 	if e.ExperimentId != nil {
 		return "experiment", *e.ExperimentId
 	}
@@ -631,6 +645,7 @@ func (g *historyRuns) add(entry *contract.HistoryEntry, e contract.HistoryEntry)
 func (g *historyRuns) finish(e *contract.HistoryEntry) {
 	e.N = int64(len(g.seen))
 	switch {
+	case e.N == 1: // the one run keeps its own words
 	case g.failed > 0:
 		e.Outcome, e.Verb = "failed", "failed"
 	case g.stopped > 0:

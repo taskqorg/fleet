@@ -1520,8 +1520,11 @@ const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
 // sqlHistoryPage: a page of activity (history_view) under the request's scope, newest first, below seq before (0: from
 // the newest). Every condition is a plain comparison of a column the indexes of migration 122 lead with, so under RLS a
 // scoped page starts from its index.
-func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster, releases bool, groups []string) (string, []any) {
-	var c []string
+func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster, releases bool, groups, actors []string) (string, []any) {
+	// A message is an entry only for a reader who can read the message itself now. A subquery and no EXISTS: the planner may
+	// answer an EXISTS by reading every message.
+	const message = "FROM message m WHERE m.id = substr(activity.subject, length('message:') + 1)"
+	c := []string{"(subject NOT LIKE 'message:%' OR (SELECT true " + message + "))"}
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }
 	if !roster { // the people list's changes hold roles and grants: whoever may read the roster (people_list) reads them
@@ -1539,11 +1542,18 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 		}
 		return "kind = " + arg(string(k))
 	}
-	eq := map[string]*string{"task_id": r.TaskId, "session_id": r.SessionId, "host_id": r.HostId, "bot_id": r.BotId, "experiment_id": r.ExperimentId, "actor": r.Actor}
-	for _, col := range []string{"task_id", "session_id", "host_id", "bot_id", "experiment_id", "actor"} {
+	eq := map[string]*string{"task_id": r.TaskId, "session_id": r.SessionId, "host_id": r.HostId, "bot_id": r.BotId, "experiment_id": r.ExperimentId}
+	for _, col := range []string{"task_id", "session_id", "host_id", "bot_id", "experiment_id"} {
 		if v := eq[col]; v != nil {
 			c = append(c, col+" = "+arg(*v))
 		}
+	}
+	if len(actors) > 0 {
+		by := make([]string, len(actors))
+		for i, actor := range actors { // equalities, as for the kinds below
+			by[i] = "actor = " + arg(actor)
+		}
+		c = append(c, "("+strings.Join(by, " OR ")+")")
 	}
 	if r.Section != nil {
 		c = append(c, "section = "+arg(string(*r.Section)))
@@ -1600,7 +1610,8 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 		c = append(c, "seq < "+arg(before))
 	}
 	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END, verb, outcome, section, subject, title, actor, project_id, task_id,
-	 session_id, host_id, bot_id, experiment_id, group_key, detail FROM activity` + where(c) + " ORDER BY seq DESC LIMIT " + arg(limit), p
+	 session_id, host_id, bot_id, experiment_id, group_key, detail,
+	 CASE WHEN subject LIKE 'message:%' THEN (SELECT left(m.text, 1000) ` + message + `) END FROM activity` + where(c) + " ORDER BY seq DESC LIMIT " + arg(limit), p
 }
 
 type purgedEventArchive struct {

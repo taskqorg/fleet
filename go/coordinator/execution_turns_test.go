@@ -8753,6 +8753,9 @@ func TestSQLRules(t *testing.T) {
 			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
 				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
 			}
+			if _, wrote := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "signed-talk", "verbs": []string{"wrote"}}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(wrote)), `"actor":"Cx `+code+` for InvPM"`) || !strings.Contains(string(jsonBytes(wrote)), `"text":"Invented"`) {
+				t.Errorf("a message that a run wrote, in History: %s", jsonBytes(wrote))
+			}
 			// The first start of a task is Fleet's own, in the name of the person whose rights the run has.
 			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('traceActor',$1::text,'startedBy',jsonb_build_array('fleet:task')) WHERE id='signed-2'`, testOwnerEmail)
 			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Fleet"`) {
@@ -8925,7 +8928,7 @@ func TestSQLRules(t *testing.T) {
 				strings.Join([]string{"merge admitted " + titled + " · invented#7", step, "finished " + titled}, "\n"):                                                                                                {"excludeKinds": []string{"task", "problem"}, "excludeVerbs": []string{"started"}, "limit": 3},
 				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                                                                  {"kinds": []string{"problem"}},
 				strings.Join([]string{"acceptance refused " + titled + " · No proof", "dependency changed " + titled + " · Done elsewhere", "reason changed " + titled + " · Later words", "edited " + titled}, "\n"): {"kinds": hold, "limit": 4},
-				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk"},
+				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk", "excludeVerbs": []string{"wrote"}},
 				"edited " + titled:       {"verbs": []string{"edited", "opened"}, "kinds": hold},
 				"started " + titled:      {"kinds": run, "actor": "codex", "since": time.Now().Add(-time.Hour).UnixMilli(), "limit": 1},
 				"":                       {"until": 1},
@@ -8991,6 +8994,39 @@ func TestSQLRules(t *testing.T) {
 				updates.Entries[1].Title != "Update to 1.2" || jsonPathString(jsonBytes(updates.Entries[1].Detail), "reason") != "No space" {
 				t.Errorf("the updates of a host that did not succeed, in History: %v %s", err, jsonBytes(updated))
 			}
+			// The bad end of a run that never started and of a host job is an entry, once; a readiness check and a good job are none.
+			for _, x := range [][3]string{{"early", "agent_run", "failed"}, {"queued", "agent_run", "cancelled"}, {"publishing", "host_job", "failed"}, {"readiness", "host_job", "failed"}, {"artifact-verify", "host_job", "succeeded"}} {
+				lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,harness,host_id,data) VALUES ('unstarted-'||$1,$2::text::execution_kind,'preparing',$3,CASE WHEN $2='agent_run' THEN 'codex' END,'invented-host','{}')", x[0], x[1], project)
+				lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,host_id,kind) VALUES ('unstarted-'||$1,'unstarted-'||$1,'invented-host',$1)", x[0])
+				lifecycleSQL(t, e, "UPDATE execution SET state=$2::text::execution_state, ended_at=now() WHERE id='unstarted-'||$1", x[0], x[2])
+				if x[2] != "succeeded" {
+					lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='unstarted-'||$1", x[0])
+				}
+			}
+			var unstarted contract.HistoryViewReply
+			_, ended := e.callJSON(t, "POST", "/api/ops/history_view", doc{"hostId": "invented-host", "kinds": []string{"run"}}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(ended), &unstarted)
+			var ends []string
+			for _, x := range unstarted.Entries {
+				ends = append(ends, x.Title+" "+x.Verb+" "+string(x.Outcome))
+			}
+			if want := []string{"Publishing failed failed", "codex run stopped before its start stopped", "codex run failed before its start failed"}; !slices.Equal(ends, want) {
+				t.Errorf("runs that never started and failed host jobs in History: %q, want %q", ends, want)
+			}
+			// A start that failed on one host is a failed copy of the run that went on: a neutral row beside it, no failure.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('unstarted-talk',$1,$2)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,harness,host_id,started_at,ended_at,data) VALUES ('unstarted-went-on','agent_run','succeeded',$1,'unstarted-talk','codex','invented-host',now(),now(),'{}')`, project)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,harness,host_id,ended_at,data) VALUES ('unstarted-moved','agent_run','failed',$1,'unstarted-talk','codex','invented-host',now(),'{"hostFaultOf":"unstarted-went-on"}')`, project)
+			var moved contract.HistoryViewReply
+			_, folded := e.callJSON(t, "POST", "/api/ops/history_view", doc{"sessionId": "unstarted-talk", "kinds": []string{"run"}, "fold": true}, e.ownerHeaders())
+			_ = json.Unmarshal(jsonBytes(folded), &moved)
+			if x := moved.Entries; len(x) != 2 || x[0].Verb != "start failed, moved on" || x[0].Outcome != "info" || deref(x[0].HostId) != "invented-host" || x[1].Verb != "finished" || x[1].Outcome != "ok" || x[1].N != 1 {
+				t.Errorf("a start that failed on one host and moved on, in History: %s", jsonBytes(folded))
+			}
+			lifecycleSQL(t, e, "DELETE FROM command WHERE id LIKE 'unstarted-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'unstarted-%'")
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'unstarted-%'")
+			lifecycleSQL(t, e, "DELETE FROM session WHERE id='unstarted-talk'")
 			// A merge outside Fleet names its author, and the agent only when the request's own text does.
 			write(func(q *Request) (err error) {
 				for n, body := range []string{"By hand, about claude", "Words\n\nGenerated with [Claude Code](https://invented.example)\n"} {
@@ -9093,7 +9129,7 @@ func TestSQLRules(t *testing.T) {
 			for _, place := range []string{project, "desiign", "private"} {
 				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,title) VALUES ('hubrow-'||$1,nullif($1,'private'),$2,'heliotrope '||$1)`, place, reader)
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,directed_by,data) VALUES ('hubrow-'||$1,'agent_run','succeeded',nullif($1,'private'),'hubrow-'||$1,$2,'{}')`, place, reader)
-				lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,project_id,text,payload) SELECT 'hubrow-'||$1||n,'hubrow-'||$1,'hubrow-'||$1,nullif($1,'private'),'heliotrope '||$1||repeat('.',(n-1)*40000),'{}' FROM generate_series(1,3) n`, place)
+				lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,project_id,text,payload) SELECT 'hubrow-'||$1||n,'hubrow-'||$1,'hubrow-'||$1,nullif($1,'private'),'heliotrope '||$1||repeat(' password=inventedvalue',(n=1)::int)||repeat('.',(n-1)*40000),'{}' FROM generate_series(1,3) n`, place)
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,session_id,text,state,addressed_to) VALUES ('hubrow-'||$1,'agent_question',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope '||$1,'open',$2),
 					('hubrow-away-'||$1,'agent_question',NULL,'hubrow-'||$1,'hubrow-'||$1,'heliotrope private','open',$2),
 					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
@@ -9117,6 +9153,7 @@ func TestSQLRules(t *testing.T) {
 					"thread_search":  {doc{"key": key, "q": "heliotrope"}, 4},
 					"thread_entries": {doc{"key": key, "limit": 1}, 1},
 					"session_get":    {doc{"sessionId": "hubrow-" + own}, 5},
+					"history_view":   {doc{"verbs": []string{"wrote"}}, 6},
 				} {
 					c.body["projectId"] = own
 					got, err := read(tool, c.body)
@@ -9150,17 +9187,51 @@ func TestSQLRules(t *testing.T) {
 				if got, err := read("history_view", doc{"projectId": own, "kinds": []string{"call"}, "actor": owner}); err != nil || !strings.Contains(got, `"subject":"execution:hubrow-call-`+own+`"`) || !strings.Contains(got, `"actorId":"`+owner+`"`) || strings.Contains(got, testOwnerEmail) {
 					t.Errorf("calls of %s in %s: %v %.2000s", owner, own, err, got)
 				}
-				if _, err := read("history_view", doc{"projectId": own, "actor": whomOf(&Request{app: e.app}, reader, "")}); err == nil || !strings.Contains(err.Error(), "More than one person") {
-					t.Errorf("a name of two people: %v", err)
+				// A name of two people gives the entries of both.
+				lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,actor,project_id,group_key) VALUES ('settings','changed','info','system','bot:hubrow-1',$1,$2,'hubrow'),('settings','changed','info','system','bot:hubrow-2','two-projects@namesake.test',$2,'hubrow')`, reader, own)
+				if got, err := read("history_view", doc{"projectId": own, "hostId": "", "kinds": []string{"settings"}, "actor": whomOf(&Request{app: e.app}, reader, "")}); err != nil || strings.Count(got, `"subject":"bot:hubrow-`) != 2 {
+					t.Errorf("a name of two people: %v %.2000s", err, got)
+				}
+				if got, err := read("history_view", doc{"projectId": own, "sessionId": "hubrow-" + own, "verbs": []string{"wrote"}}); err != nil || !strings.Contains(got, "password=[redacted]") || strings.Contains(got, "inventedvalue") || len(got) > 10_000 {
+					t.Errorf("the first lines of the messages in %s: %v %.2000s", own, err, got)
 				}
 				if _, err := read("thread_entries", doc{"projectId": own, "key": key}); err == nil || !strings.Contains(err.Error(), "smaller limit") {
 					t.Errorf("a page over the reply cap: %v", err)
 				}
 			}
+			// The right to read a message is asked at each read: with a project taken from the person, or the message deleted, its
+			// entries are gone from the page and from the hub.
+			page := func() string {
+				out, err := e.app.runOp(&Request{app: e.app, person: caller.person}, "history_view", jsonBytes(doc{"verbs": []string{"wrote"}, "limit": 200}), nil)
+				if err != nil {
+					t.Error(err)
+				}
+				return string(jsonBytes(out))
+			}
+			if got := page(); !strings.Contains(got, "heliotrope "+project) || !strings.Contains(got, "heliotrope desiign") || !strings.Contains(got, "heliotrope private") {
+				t.Errorf("messages in History before a right is taken away: %.2000s", got)
+			}
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1 AND object_id='desiign'", reader)
+			if got := page(); !strings.Contains(got, "heliotrope "+project) || strings.Contains(got, "heliotrope desiign") {
+				t.Errorf("messages in History without the right to a project: %.2000s", got)
+			}
+			if got, err := read("history_view", doc{"projectId": "desiign", "verbs": []string{"wrote"}}); err == nil {
+				t.Errorf("messages on the hub without the right to the project: %.2000s", got)
+			}
+			if err := pgx.BeginFunc(e.ctx, e.ownerStore.pool, func(tx pgx.Tx) error {
+				_, set := tx.Exec(e.ctx, "SELECT set_config('fleet.deleted','on',true)")
+				_, err := tx.Exec(e.ctx, "UPDATE message SET tombstoned_at=now() WHERE id LIKE 'hubrow-%'")
+				return errors.Join(set, err)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := read("history_view", doc{"projectId": project, "verbs": []string{"wrote"}}); err != nil || strings.Contains(got+page(), "heliotrope") {
+				t.Errorf("deleted messages in History: %v %.2000s", err, got)
+			}
 			delete(people, reader) // later cases count people, runs and results
 			delete(people, "two-projects@namesake.test")
 			e.app.publishPeople(people)
-			for _, table := range []string{"question", "artifact", "message"} {
+			for _, table := range []string{"question", "artifact"} { // the messages go with their conversations
 				lifecycleSQL(t, e, "DELETE FROM "+table+" WHERE id LIKE 'hubrow-%'")
 			}
 			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'hubrow-%'")

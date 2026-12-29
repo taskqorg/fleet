@@ -132,6 +132,7 @@ CREATE OR REPLACE TRIGGER managed_account_capture_metadata AFTER INSERT OR DELET
 CREATE OR REPLACE TRIGGER managed_account_change AFTER INSERT OR DELETE OR UPDATE ON managed_account FOR EACH ROW EXECUTE FUNCTION fleet_change();
 
 -- message
+CREATE OR REPLACE TRIGGER message_activity AFTER INSERT ON message FOR EACH ROW EXECUTE FUNCTION fleet_activity();
 CREATE OR REPLACE TRIGGER message_change AFTER INSERT OR DELETE OR UPDATE ON message FOR EACH ROW EXECUTE FUNCTION fleet_change();
 CREATE OR REPLACE TRIGGER message_tombstone BEFORE INSERT ON message FOR EACH ROW EXECUTE FUNCTION fleet_inherit_tombstone('execution_id', 'session_id');
 CREATE OR REPLACE TRIGGER session_summary_message_ins AFTER INSERT ON message REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION fleet_session_summary_message();
