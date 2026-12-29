@@ -259,9 +259,10 @@ func hubFailureAdvice(d callData) hubAdvice {
 	case contract.CallService:
 		return hubAdvice{"The service failed the call.", "Fleet", "Check Fleet problems, then repeat a read in this chat."}
 	}
-	// A call without a project, and one from before the decision was kept, has only Fleet's own status.
-	if advice, ok := hubReasonAdvice(obs.HTTPDecision(int(d.Status), nil).Reason); ok {
-		return advice
+	if reason == "" { // a call without a project, and one from before the decision was kept, has only the status
+		if advice, ok := hubReasonAdvice(obs.HTTPDecision(int(d.Status), nil).Reason); ok {
+			return advice
+		}
 	}
 	if d.Status == http.StatusNotFound { // one text for both cases: it tells nobody that a record exists
 		return hubAdvice{"The record was not found, or you may not see it.", "Calling agent", "Check the id and your access, then repeat the call in this chat."}

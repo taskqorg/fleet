@@ -78,6 +78,7 @@ func TestAuthority(t *testing.T) {
 		{500, "", "recorded no reason", "Not classified"},
 		{0, "", "recorded no reason", "Not classified"},
 		{400, obs.ReasonPermission, "no permission", "Project owner"},
+		{400, obs.ReasonUnknown, "recorded no reason", "Not classified"}, // Fleet's own failure is not the caller's input
 	} {
 		d := callData{Outcome: contract.CallOutcomeError, ErrorCode: ptr("tool-error"), Status: c.status}
 		if c.reason != "" {
