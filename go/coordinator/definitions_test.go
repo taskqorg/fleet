@@ -40,6 +40,14 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 			t.Errorf("a catalogue with %s in place of %s is accepted", to, from)
 		}
 	}
+	if gone := droppedMethod(shipped, strings.Replace(shipped, `"id": "image-detailed",`, `"id": "image-fine",`, 1)); gone != "image-detailed" || droppedMethod(shipped, shipped) != "" {
+		t.Errorf("a renamed method is dropped as %q", gone)
+	}
+	for _, raw := range agentView[labCatalogueView](json.RawMessage(shipped)).Methods {
+		if m := agentView[labMethod](raw); m.Pipeline != "" && byID["pipeline/"+strings.TrimSuffix(m.Pipeline, ".json")].raw == nil {
+			t.Errorf("method %s names the pipeline %q, which is not shipped", m.ID, m.Pipeline)
+		}
+	}
 	marked := rawObject{}
 	if err := json.Unmarshal([]byte(strings.Replace(shipped, `"id": "image-detailed",`, `"id": "image-detailed", "marks": ["realistic"],`, 1)), &marked); err != nil {
 		t.Fatal(err)

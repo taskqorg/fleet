@@ -2025,6 +2025,38 @@ func TestSQLRules(t *testing.T) {
 			if restored.Trigger.Revision != 3 || restored.Trigger.Settings.Text != "" {
 				t.Fatalf("trigger rollback failed: %+v", restored)
 			}
+			// A catalogue method that names something missing is refused; a call also where the project's placement excludes the host.
+			undo := errors.New("undo")
+			if err := e.ownerStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				q.app = e.app
+				for _, c := range []struct{ change, project, pipeline, want string }{
+					{"", "", "invented.json", "Unknown pipeline invented"},
+					{"", "", "search-basic.json", "no connection tavily (step search)"},
+					{"", "", "meshy-prop.json", "no host owner-mac (step encode)"},
+					{"INSERT INTO host(id,host_id,state) VALUES('host:owner-mac','owner-mac','active')", "", "meshy-prop.json", "no connection meshy (step gen)"},
+					{`UPDATE definition_revision SET content=jsonb_set(content::jsonb,'{settings,placement}','{"only":{"hosts":["windows"]}}')::text WHERE kind='project' AND id='desiign'`,
+						"desiign", "meshy-prop.json", "step encode runs only on owner-mac, which this project's placement excludes"},
+				} {
+					if c.change != "" {
+						if _, err := q.tx.Exec(q.ctx(), c.change); err != nil {
+							return err
+						}
+					}
+					if gap, err := methodGap(q, c.project, labMethod{Pipeline: c.pipeline}); err != nil || gap != c.want {
+						t.Errorf("%s in %q: %q, %v, wanted %q", c.pipeline, c.project, gap, err, c.want)
+					}
+				}
+				shipped, _, err := headText(q, "catalogue", "catalogue")
+				if err != nil {
+					return err
+				}
+				if err := refuseMissingParts(q, "catalogue", string(shipped)); err == nil || !strings.HasPrefix(err.Error(), "Method search-basic: no connection tavily") {
+					t.Errorf("a catalogue with a missing connection: %v", err)
+				}
+				return undo
+			}); !errors.Is(err, undo) {
+				t.Fatal(err)
+			}
 
 			for _, queueOutcome := range []string{"started", "cancelled"} {
 				watcher := seed("", "", "", "")
