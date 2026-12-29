@@ -326,6 +326,8 @@ type labMethod struct {
 	Overrides        json.RawMessage `json:"overrides"`
 	ConfigRef        string          `json:"configRef,omitempty"`
 	SourceExperiment string          `json:"sourceExperiment,omitempty"`
+	Marks            []string        `json:"marks,omitempty"`
+	ReplacedBy       string          `json:"replacedBy,omitempty"`
 }
 
 // overridesValue: the method's overrides decoded ({} when it has none), as its config digest reads them.

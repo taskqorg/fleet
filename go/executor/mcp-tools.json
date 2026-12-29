@@ -46,7 +46,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "List the methods available in this project and the current recommendation. Pass capability to read the recommendation for that purpose only.",
+    "description": "List the methods available in this project and the current recommendation. Pass capability to read the recommendation for that purpose only; wouldRun names the method a run would take and why.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -55,6 +55,15 @@
           "type": "string",
           "minLength": 1,
           "description": "Purpose to scope the catalogue and recommendation to, for example design. Omit for the default."
+        },
+        "mark": {
+          "type": "string",
+          "enum": [
+            "cheap",
+            "fast",
+            "realistic"
+          ],
+          "description": "Ask which method carries this mark, with capability. wouldRun names the method that pipeline_run would run and why."
         }
       }
     }
@@ -90,6 +99,15 @@
           "type": "string",
           "minLength": 1,
           "description": "Purpose of the run; the method must belong to it. Use the same value as catalogue. Omit for the default."
+        },
+        "mark": {
+          "type": "string",
+          "enum": [
+            "cheap",
+            "fast",
+            "realistic"
+          ],
+          "description": "Run the method of the capability that carries this mark, not the default. Not together with methodId."
         },
         "methodId": {
           "type": "string",
