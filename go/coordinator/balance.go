@@ -309,11 +309,11 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if r.Window != nil {
 		window = *r.Window
 	}
-	o := balanceWindowOptions(window, nowMs())
 	k, err := loadDispatchContext(q, context.Background())
 	if err != nil {
 		return out, err
 	}
+	o := balanceWindowOptions(window, nowMs()) // after the loads: a poll that lands in between is not a reading from the future
 	var hist map[string]map[string][]limitObs
 	if o.windowHours > 0 {
 		hist, err = limitHistory(withTx(q), q.app, o.now-int64(o.windowHours*hourMs), quotaLinks{aliases: k.quotaAliases, members: k.quotaMembers})
