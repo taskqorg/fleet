@@ -99,6 +99,7 @@ type deliveryMergedPR struct {
 	gitLabPatchFrom   string
 	gitLabPatchSame   bool
 	gitLabPatchReason string
+	checks            string // the state of the pipeline of HeadSHA, from one read of a GitLab change (forgeChangeState)
 }
 
 var (

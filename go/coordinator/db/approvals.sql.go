@@ -12,12 +12,13 @@ import (
 const approvalByRequest = `-- name: ApprovalByRequest :one
 
 SELECT id, state::text AS state, coalesce(answer, '')::text AS answer, coalesce(answered_by, '')::text AS answered_by, (data->'approval')::jsonb AS approval
-FROM question WHERE session_id = $1 AND data->'approval'->>'requestId' = $2::text
+FROM question WHERE (session_id = $1 OR task_id = $2 AND data->'approval'->>'action' = 'merge') AND data->'approval'->>'requestId' = $3::text
 ORDER BY asked_at DESC LIMIT 1
 `
 
 type ApprovalByRequestParams struct {
 	SessionID *string
+	TaskID    *string
 	RequestID string
 }
 
@@ -31,9 +32,9 @@ type ApprovalByRequestRow struct {
 
 // Approval cards (approvals.go; docs/designs/fleet-telegram.md, Approvals): agent questions whose data.approval holds
 // the scope of a radical action.
-// A session's newest card for one requestId of approval_ask.
+// A session's newest card for one requestId of approval_ask; a merge card is the task's, whichever session asked.
 func (q *Queries) ApprovalByRequest(ctx context.Context, arg ApprovalByRequestParams) (ApprovalByRequestRow, error) {
-	row := q.db.QueryRow(ctx, approvalByRequest, arg.SessionID, arg.RequestID)
+	row := q.db.QueryRow(ctx, approvalByRequest, arg.SessionID, arg.TaskID, arg.RequestID)
 	var i ApprovalByRequestRow
 	err := row.Scan(
 		&i.ID,

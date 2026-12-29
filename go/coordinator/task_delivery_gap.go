@@ -548,12 +548,17 @@ func forgeChangeState(ctx context.Context, c forgeChange, read gitLabDeliveryRea
 		Source    string     `json:"source_branch"`
 		SHA       string     `json:"sha"`
 		Head      ghPullHead `json:"head"`
+
+		Pipeline *glMRPipeline `json:"head_pipeline"`
 	}
 	if err := readGitLabDelivery(ctx, read, tool, map[string]string{arg: number}, &m); err != nil {
 		return deliveryMergedPR{}, err
 	}
 	pr := deliveryMergedPR{Repo: c.ref.Slug, Number: c.number, URL: firstString(m.HTMLURL, m.WebURL), Branch: firstString(m.Head.Ref, m.Source),
 		HeadSHA: firstString(m.Head.SHA, m.SHA), OpenedAt: deliveryTimestamp(m.CreatedAt), ClosedAt: deliveryTimestamp(m.ClosedAt)}
+	if m.Pipeline != nil && m.Pipeline.SHA == pr.HeadSHA {
+		pr.checks = m.Pipeline.Status
+	}
 	switch {
 	case !strings.EqualFold(pr.URL, "https://"+c.ref.Host+"/"+c.ref.Slug+path+number):
 		return pr, errors.New("the forge answered for another change")

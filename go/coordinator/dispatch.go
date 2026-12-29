@@ -2272,7 +2272,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig))
+	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig), !publishes(e))
 	skipAvoidedBotHost(out, e.avoidBotHost)
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
@@ -4495,7 +4495,7 @@ func stopped(cs []*candidate) bool {
 type budgetStop struct{ id, reason string }
 
 // applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go).
-func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout bool) {
+func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout, noLogin bool) {
 	for _, c := range out {
 		if c.Skipped != "" {
 			continue
@@ -4504,7 +4504,7 @@ func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harn
 		if c.binding != nil {
 			k.account = c.binding.AccountID
 		}
-		if noCheckout && checkoutCause(routes[k].LastCause) {
+		if causeNotMet(routes[k].LastCause, noCheckout, noLogin) {
 			continue
 		}
 		if code, reason, cause := routeSkip(routes[k], k); code != "" {

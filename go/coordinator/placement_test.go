@@ -229,6 +229,10 @@ func TestPlacement(t *testing.T) {
 			t.Errorf("%.0f GB free after a fast hour: %q, want %q", free/gb, got, want)
 		}
 	}
+	// The Problem also says what holds the space.
+	held := diskHolders(contract.HostDisk{Total: ptr(2000 * gb), Other: ptr(1830 * gb), Journal: ptr(8.6 * gb), Harnesses: ptr(1.2 * gb),
+		SessionsWorktree: ptr(2.5 * gb), ProjectGoCache: ptr(2.3 * gb), RunTmp: ptr(3.1 * gb)})
+	check("disk holders: "+held, held == "By the last inventory Fleet's largest folders are journal 8.6 GB, run temp files 3.1 GB, session worktrees 2.5 GB; 1830 of 2000 GB are outside the folders that Fleet measures.", true)
 	// What a sweep left behind: a Problem only at the configured budget (P-5725) or from 5 GB of the same leftovers (P-109).
 	for _, c := range []struct {
 		name              string

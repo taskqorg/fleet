@@ -8,7 +8,7 @@ package main
 // not count against the task. The execution itself returns to the dispatch queue with no host.
 //
 // The failed start is an input of route health (routehealth.go), not a mark of its own: one failure makes the route
-// suspect (half its share of work), two with one cause in a row make it down.
+// suspect (it takes work while its test runs), two with one cause in a row make it down.
 //
 // Lost runs (abandoned on their host) are a failure input of route health too (executions.go).
 

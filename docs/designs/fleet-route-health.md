@@ -63,7 +63,7 @@ A route that fails again within 30 minutes of a passing test goes `down` and get
 
 ## Placement
 
-Placement skips a `down` route and nothing else; there are no shares. A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout`, `host-setting`, `host-remote` or `host-forge-login` fault: such a route does not skip it, and its success does not prove the route. A run that only reads may start on the local copy ([above](#no-start-without-origin)) and needs no forge login, so its success does not prove such a route either. When no route is eligible the run waits with cause `route:<host>:down`. The ordinary dispatch stall Problem is not opened for that cause: the route's Problem owns it.
+Placement skips a `down` route and nothing else; there are no shares. A run without a checkout ([rule](../contracts/execution-and-dispatch.md)) meets no `host-checkout`, `host-setting`, `host-remote` or `host-forge-login` fault: such a route does not skip it, and its success does not prove the route. A run that only reads may start on the local copy ([above](#no-start-without-origin)) and needs no forge login, so its success does not prove such a route either. A run that does not publish (a review, a Lab trial, a step without publishing) meets no `host-forge-login` fault: it runs on such a route, and its success does not prove the login. When no route is eligible the run waits with cause `route:<host>:down`. The ordinary dispatch stall Problem is not opened for that cause: the route's Problem owns it.
 
 ## The page
 
