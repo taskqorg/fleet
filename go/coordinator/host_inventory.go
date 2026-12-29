@@ -86,6 +86,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 	outputOnly := map[string]*bool{}
 	workspaces := map[string][]string{}
 	branchScans := map[string]*contract.InventoryBranchScan{}
+	changed := map[string]float64{}
 	measuredAll := b.RetentionTeardown != nil && *b.RetentionTeardown && b.Disk != nil && b.Disk.SessionGoCacheCount != nil
 	for _, s := range b.Sessions {
 		if s.Id == "" || len(ids) >= maxInventorySessions {
@@ -107,6 +108,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		outputOnly[s.Id] = s.OutputOnly
 		workspaces[s.Id] = s.Workspaces
 		branchScans[s.Id] = s.Branches
+		changed[s.Id] = max(changed[s.Id], s.ChangedAt)
 	}
 	summary := inventorySummary{HostDiskReading: contract.HostDiskReading{Projects: []contract.HostDiskProject{}}}
 	if b.Disk != nil {
@@ -202,7 +204,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		if verdict == inventoryTeardown || inventoryMayDehydrate(r, verdict, host, workspaces[r.ID]) {
 			if err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) (err error) {
 				queued = map[string]bool{}
-				verdict, err = inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID], queued)
+				verdict, err = inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID], changed[r.ID], queued)
 				return err
 			}); err != nil {
 				return out, err
@@ -464,9 +466,20 @@ func inventoryMayDehydrate(r db.InventorySessionsRow, verdict inventoryVerdict, 
 		len(workspaceDirs) > 0
 }
 
+// dehydrateDue: nearly every session that continues does so within a day, and a restored worktree must rebuild its
+// dependencies, so a worktree goes a day after its last run. A refusal stands until a file in the worktree changes or
+// another run is the last one; a busy workspace is asked again.
+func dehydrateDue(finishedAt json.RawMessage, last db.KeptTeardownWorkspacesRow, changedAt float64, now time.Time) bool {
+	var finished int64
+	if json.Unmarshal(finishedAt, &finished) != nil || finished == 0 || now.Sub(time.UnixMilli(finished)) < 24*time.Hour {
+		return false
+	}
+	return last.Reason == "" || strings.HasPrefix(last.Reason, "busy-") || last.At != nil && changedAt > float64(last.At.UnixMilli())
+}
+
 // inventoryTeardownOf uses the most recent launch for each workspace the
 // reporting host still holds. The delivery path visits the same launch set.
-func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan, queuedWorkspaces map[string]bool) (inventoryVerdict, error) {
+func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan, changedAt float64, queuedWorkspaces map[string]bool) (inventoryVerdict, error) {
 	verdict := classifyInventory(r)
 	dehydrate := inventoryMayDehydrate(r, verdict, host, workspaceDirs)
 	if dehydrate {
@@ -541,6 +554,9 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	}
 	for _, last := range candidates {
 		result := previous[last.ID]
+		if dehydrate && !dehydrateDue(last.FinishedAt, result, changedAt, time.Now()) {
+			continue
+		}
 		if keepBot && (result.Reason == "teardown-failed" || result.Reason == "bot-retained") {
 			continue
 		}

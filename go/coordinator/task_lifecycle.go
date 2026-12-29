@@ -395,7 +395,7 @@ func auditClosedConversations(ctx context.Context, a *App) (err error) {
 				return err
 			}
 			if r := rows[0]; r.TaskTerminal && !r.Archived {
-				_, err = inventoryTeardownOf(q, "", r, nil, false, nil, nil)
+				_, err = inventoryTeardownOf(q, "", r, nil, false, nil, 0, nil)
 			}
 			return err
 		})

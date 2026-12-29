@@ -530,6 +530,36 @@ func teardownSavesSource(t *testing.T) {
 			}
 		}
 	}
+	// An idle worktree of an open task goes only with empty output folders and no open launch; the next launch restores it.
+	const idle = "0a1b2c3d-1234-4234-a234-0123456789ab"
+	dir := e.commandDir(idle, "")
+	w := filepath.Join(dir, "worktree")
+	runGit(t, top, "worktree", "add", "-q", "-b", "fleet/"+idle, w)
+	mustWriteCleanup(t, filepath.Join(w, "tracked"), "staged")
+	runGit(t, w, "add", "tracked")
+	mustWriteCleanup(t, filepath.Join(w, "new"), "untracked")
+	result := mustWriteCleanup(t, filepath.Join(w, "output/sub/result.json"), "{}")
+	for _, tc := range []struct{ name, change, reason string }{
+		{"file in output", "", "dehydrate-output-kept"},
+		{"open launch", "INSERT INTO launches(execution,command,session) VALUES('idle','c-idle','" + idle + "')", string(contract.InventoryOutcomeBusyLaunch)},
+		{"empty output", "DELETE FROM launches WHERE session='" + idle + "'", ""},
+	} {
+		if tc.change != "" {
+			_ = os.Remove(result)
+			_, err := e.db.Exec(tc.change)
+			noErr(t, err)
+		}
+		got := e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": idle, "hostId": "local",
+			"payload": M{"retentionTeardown": true, "preserveSource": true, "dehydrate": true, "project": M{}, "workingDirectory": top}}), "c", idle)
+		if str0(got.Reason) != tc.reason || got.Removed != (tc.reason == "") || exists(w) != (tc.reason != "") {
+			t.Fatalf("%s: teardown = %+v, reason %q, want %q", tc.name, got, str0(got.Reason), tc.reason)
+		}
+	}
+	_, _, _, _, err = worktree(dir, idle, top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false, false)
+	noErr(t, err)
+	if got := runGit(t, w, "status", "--porcelain"); got != "M  tracked\n?? new" {
+		t.Errorf("restored worktree status %q", got)
+	}
 	// A workspace without a worktree goes with its session directory, unless another workspace of it still has one.
 	for session, detail := range map[string]string{"no-worktree": "", "source-not-saved": "directory-kept"} {
 		dir := e.commandDir(session, "other")
