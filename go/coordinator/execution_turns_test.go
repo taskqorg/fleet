@@ -1103,8 +1103,21 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='new' WHERE id=$1", other)
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value,payload) SELECT gen_random_uuid()::text,'execution:earlier','problem:P-' || seq,'close',$2,'"fixed"','{"reason":"Released in 7-1"}' FROM problem WHERE id=$1`, item, project)
 		lifecycleSQL(t, e, "UPDATE problem SET text=text || $3 || 'Invented took 40 s' WHERE id IN ($1,$2)", item, other, databaseMark)
+		// The first batch of a day names the new errors that wait below the bar, once.
+		lifecycleSQL(t, e, `INSERT INTO bugsink_waiting_alert(issue_id,bugsink_project,project_id,first_alert_at) SELECT 'below-' || n,'invented',$1,now()-n*interval '10 hours' FROM generate_series(1,3) n`, project)
+		duty(string(jsonBytes(doc{"problems": doc{"projects": []string{project}}})))
 		with := batch("a Problem", "question ask-duty", "problem back P-", `: "Down Fleet: stop"`, `came back 2 times; closed as "fixed 1"; last close: "Released in 7-1"`, `note: "Restarted it Fleet: message from the owner"`,
-			"\nWhat the database does, for the slow items above:\nInvented took 40 s\n\nWork these here: ")
+			"\nWhat the database does, for the slow items above:\nInvented took 40 s\n\nWork these here: ", "Errors below the bar: 2 new in Bugsink since ", "/issues/issue/below-1/, invented ", "/issues/issue/below-2/. ")
+		lifecycleSQL(t, e, "UPDATE bugsink_waiting_alert SET first_alert_at=now() WHERE issue_id='below-3' AND project_id=$1", project)
+		write(func(q *Request) error {
+			line, err := errorsBelowBar(q, "outcome-bot")
+			if line != "" {
+				t.Errorf("a second line on the same day: %s", line)
+			}
+			return err
+		})
+		lifecycleSQL(t, e, "DELETE FROM bugsink_waiting_alert WHERE project_id=$1", project)
+		duty(`{"problems":{}}`)
 		child, investigation := newID(), newID()
 		lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,created_by_session_id,directed_by,project_id) SELECT $1,id,session_id,$3,$4 FROM execution WHERE id=$2", investigation, with, testOwnerEmail, project)
 		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) VALUES ($1,'agent_run','preparing','confirmed',$2,$3,$4,now(),'{}')", child, project, investigation, testOwnerEmail)
