@@ -474,12 +474,15 @@ export function History() {
     JSON.stringify([item.field, item.value, item.label, exclude]);
   const select = (item: Suggestion, negative: boolean) => {
     const old = editing(), selected = chosenTerm(item);
+    const isFailed = item.field === 'outcome' && item.value === 'failed';
     changeAddress(n => {
       if (old) removeFrom(n, old);
       if (selected) removeFrom(n, selected);
       n.delete('q');
-      if (item.field === 'outcome' && item.value === 'failed' && !negative) {
-        if (failed()) n.delete('outcome'); else n.set('outcome', 'failed');
+      if (isFailed) {
+        n.delete('outcome');
+        if (!negative && !failed()) n.set('outcome', 'failed');
+        if (negative && !selected?.exclude) n.append('condition', tokenFor(item, true));
       } else if (!selected || !!selected.exclude !== negative) {
         const existingKind = n.get('kind');
         const typedKind = conditions().some(c => c.field === 'kind' && !c.exclude);
@@ -517,6 +520,12 @@ export function History() {
         if (item.field === 'section' || item.field === 'actor') {
           if (term.exclude) n.set(item.field, item.value);
           else n.append('condition', tokenFor(item, true));
+        } else if (item.field === 'outcome' && item.value === 'failed') {
+          if (term.exclude) n.set('outcome', 'failed');
+          else {
+            n.delete('outcome');
+            n.append('condition', tokenFor(item, true));
+          }
         } else n.append('condition', tokenFor(item, !term.exclude));
       });
       close();
