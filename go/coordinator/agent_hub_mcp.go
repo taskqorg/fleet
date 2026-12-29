@@ -419,10 +419,10 @@ var hubRowReads = []string{"search", "thread_search", "thread_entries", "artifac
 
 const hubRowLimit, hubRowMaxLimit = 10, 50
 
-// hubReadsFleetOwn: a Problem without a project is Fleet's own. The hub reads it under project fleet, for a person with
-// full access (refreshRequestAccess). These reads only: the wider row scope holds for the whole operation.
+// hubReadsFleetOwn: a Problem without a project and a host's release are Fleet's own. The hub reads them under project
+// fleet, for a person with full access (refreshRequestAccess). These reads only: the wider row scope holds for the whole operation.
 func hubReadsFleetOwn(name, project string) bool {
-	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history"}, name)
+	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history", "history_view"}, name)
 }
 
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
@@ -631,19 +631,22 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			},
 			mcpserve.Tool{
 				Name:        "history_view",
-				Description: "Read the history of a granted project, newest first, with the filters of the History page. Page older entries with before set to the reply's nextCursor.",
+				Description: "Read the history of a granted project, newest first, with the filters of the History page. Page older entries with before set to the reply's nextCursor. A task's pause is kind task with verb paused: its reason is detail.reason, and detail.held says whether it is a hold; the resume is the move with detail.from paused. Kind release is read under project fleet, by a person with full access.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId"},
 					Properties: map[string]hubSchemaProp{
 						"projectId":    hubProjectProp(allIDs),
-						"taskId":       {Type: "string", Description: "Optional task ID for task History"},
-						"sessionId":    {Type: "string", Description: "Optional conversation"},
+						"taskId":       {Type: "string", Description: "Optional task, by id or code (T-FLT-42)"},
+						"sessionId":    {Type: "string", Description: "Optional conversation, by id or code"},
+						"experimentId": {Type: "string", Description: "Optional experiment, by id or code"},
+						"botId":        {Type: "string", Description: "Optional bot, by id or code"},
 						"hostId":       {Type: "string", Description: "Optional host"},
 						"kinds":        {Type: "array", Description: "Only these kinds", Items: &historyKinds},
 						"excludeKinds": {Type: "array", Description: "Leave these kinds out, for example problem", Items: &historyKinds},
 						"excludeVerbs": {Type: "array", Description: "Leave entries with these verbs out: started leaves runs under way out", Items: &hubSchemaProp{Type: "string"}},
-						"actor":        {Type: "string", Description: "Only entries by this stored actor: a person's email, a bot id, a harness, or fleet"},
+						"verbs":        {Type: "array", Description: "Only entries with these stored verbs. A task's moves are created, queued, in_progress, waiting, paused, completed, failed and cancelled; a changed setting or access is stored as changed, whatever words it is shown with.", Items: &hubSchemaProp{Type: "string"}},
+						"actor":        {Type: "string", Description: "Only entries by this actor, as an entry's actorId gives it: a person's email, a bot id, an agent (claude, codex, antigravity) for a run without a bot, an outside session (agent-connection:...) or fleet. An outside agent's call is stored under its person."},
 						"outcome":      {Type: "string", Description: "Only this outcome", Enum: []string{"ok", "failed", "stopped", "waiting", "running", "info"}},
 						"since":        {Type: "integer", Description: "Only entries at or after this time, in ms"},
 						"until":        {Type: "integer", Description: "Only entries before this time, in ms"},
@@ -1494,10 +1497,11 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		opBody = jsonBytes(contract.AccessGrantsRequest{ProjectId: &pid})
 	}
 	q := &Request{
-		app:        a,
-		r:          r.WithContext(ctx),
-		person:     scopedPerson(auth.person, pid),
-		hubProject: pid,
+		app:         a,
+		r:           r.WithContext(ctx),
+		person:      scopedPerson(auth.person, pid),
+		hubProject:  pid,
+		hubFleetOwn: hubReadsFleetOwn(opName, pid),
 	}
 	res, err := a.runOp(q, opName, opBody, nil)
 	if err != nil {

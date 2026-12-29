@@ -3731,6 +3731,7 @@ func TestSQLRules(t *testing.T) {
 		limitedPerson.Grants = append(limitedPerson.Grants, personGrant{Kind: "project", ID: "fleet"})
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('hub-own','problem:signal:hub-own','direct',NULL,'Harmless','{}'),('hub-fleet','problem:signal:hub-fleet','direct','fleet','Harmless','{}'),
 			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
+		lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,group_key) VALUES ('release','changed','info','system','host:hub-own','hub-own'),('settings','changed','info','system','host:hub-setting','hub-setting')`)
 		for _, c := range []struct {
 			reader  *Person
 			project string
@@ -3757,6 +3758,10 @@ func TestSQLRules(t *testing.T) {
 					!sees && (err == nil || unknown == nil || err.Error() != unknown.Error()) {
 					t.Errorf("%s of Fleet's own Problem by %s under %s: %v (unknown: %v) %s", op, c.reader.Email, c.project, err, unknown, got)
 				}
+			}
+			// A host's release is Fleet's own too; no other entry without a project is.
+			if got, err := call("history_view", ""); err != nil || strings.Contains(got, "host:hub-own") != c.sees || strings.Contains(got, "host:hub-setting") {
+				t.Errorf("History of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
@@ -8823,11 +8828,12 @@ func TestSQLRules(t *testing.T) {
 				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                                                                  {"kinds": []string{"problem"}},
 				strings.Join([]string{"acceptance refused " + titled + " · No proof", "dependency changed " + titled + " · Done elsewhere", "reason changed " + titled + " · Later words", "edited " + titled}, "\n"): {"kinds": hold, "limit": 4},
 				"archived Invented talk": {"kinds": []string{"conversation"}, "sessionId": "signed-talk"},
+				"edited " + titled:       {"verbs": []string{"edited", "opened"}, "kinds": hold},
 				"started " + titled:      {"kinds": run, "actor": "codex", "since": time.Now().Add(-time.Hour).UnixMilli(), "limit": 1},
 				"":                       {"until": 1},
 			} {
 				if body["sessionId"] == nil {
-					body["taskId"] = "signed-task"
+					body["taskId"] = strings.ToLower(code) // a code asks for the same task as its id
 				}
 				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders())
 				body["projectId"] = project
@@ -8848,6 +8854,11 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
+			for _, body := range []doc{{"taskId": "T-ZZ-1"}, {"taskId": "no-such-task"}, {"sessionId": code}} {
+				if status, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); status != 400 {
+					t.Errorf("History of %v, which nobody can read: %d %s", body, status, jsonBytes(reply))
+				}
+			}
 			// A review's verdict is one entry of its task, signed by the reviewer; the same verdict read again and an unreadable one add none.
 			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,delivered_at) SELECT id,'completed',now() FROM execution WHERE id IN ('signed-1','signed-2','signed-3')")
 			for _, x := range [][2]string{{"signed-1", "Fail. One place is missed"}, {"signed-2", "Pass"}, {"signed-2", "Pass"}, {"signed-3", "Unclear"}} {
@@ -8861,9 +8872,9 @@ func TestSQLRules(t *testing.T) {
 			_ = json.Unmarshal(jsonBytes(reviewed), &reviews)
 			var verdicts []string
 			for _, x := range reviews.Entries {
-				verdicts = append(verdicts, strings.Join([]string{deref(x.Actor), string(x.Section), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
+				verdicts = append(verdicts, strings.Join([]string{deref(x.ActorId), deref(x.Actor), string(x.Section), x.Title, x.Verb, string(x.Outcome), jsonPathString(jsonBytes(x.Detail), "reason")}, " | "))
 			}
-			if want := []string{"Cl " + code + "/2" + whom + " | system | " + titled + " | review passed | ok | ", "Cx " + code + " for InvPM | system | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
+			if want := []string{"execution:signed-2 | Cl " + code + "/2" + whom + " | system | " + titled + " | review passed | ok | ", "execution:signed-1 | Cx " + code + " for InvPM | system | " + titled + " | review failed | stopped | One place is missed"}; !slices.Equal(verdicts, want) {
 				t.Errorf("the review verdicts in History: %q, want %q", verdicts, want)
 			}
 			// A host's update that did not succeed is an entry with its reason; one under way or done is none.

@@ -52,8 +52,12 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if r.Before != nil {
 		before = *r.Before
 	}
+	if err := historyObjects(q, r); err != nil {
+		return out, err
+	}
 	// The scope chip's name: the one object the request narrows to, read once on the first page.
-	if before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil) {
+	object := before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil)
+	if object {
 		done := historyStage(q, "scope_title")
 		t, err := q.db().HistoryObjectTitle(q.ctx(), db.HistoryObjectTitleParams{TaskID: r.TaskId, SessionID: r.SessionId,
 			ExperimentID: r.ExperimentId, BotID: r.BotId, HostID: r.HostId})
@@ -78,7 +82,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			return out, err
 		}
 	}
-	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), groups)
+	sql, args := sqlHistoryPage(r, before, raw, owner, fullAccess(q.person), q.hubFleetOwn, groups)
 	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
 	if err != nil {
@@ -133,6 +137,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	donePage(scanErr)
 	if scanErr != nil {
 		return out, scanErr
+	}
+	if object && len(all) == 0 && out.ScopeTitle == nil {
+		return out, fail(400, "Nothing that you can read has this id. Give the code, such as T-FLT-42, or the exact id")
 	}
 	read := make([]*contract.HistoryEntry, len(all))
 	for i := range all {
@@ -195,6 +202,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		out.NextCursor = &cursor
 	}
 	doneFold()
+	for i := range out.Entries {
+		out.Entries[i].ActorId = out.Entries[i].Actor // the signature takes the actor's place below
+	}
 	if err := resolveHistoryActors(q, out.Entries); err != nil {
 		return out, err
 	}
@@ -205,6 +215,25 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		return out, err
 	}
 	return out, nil
+}
+
+// historyObjects puts the id in the place of a code: a task, conversation, bot or experiment can be asked for by either.
+func historyObjects(q *Request, r *contract.HistoryViewRequest) error {
+	for kind, id := range map[string]**string{"T": &r.TaskId, "C": &r.SessionId, "B": &r.BotId, "E": &r.ExperimentId} {
+		code := strings.ToUpper(strings.TrimSpace(deref(*id)))
+		if code == "" || codePattern.FindString(code) != code {
+			continue
+		}
+		found, err := resolveCodes(q, []string{code})
+		if err != nil {
+			return err
+		}
+		if found[code].Type != kind {
+			return fail(400, "Nothing that you can read has the code "+code+" here")
+		}
+		*id = ptr(found[code].Id)
+	}
+	return nil
 }
 
 // callReads: whether an outside agent's call of tool only read, as the table that declares the tool says: the operations'

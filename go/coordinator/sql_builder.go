@@ -1520,7 +1520,7 @@ const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
 // sqlHistoryPage: a page of activity (history_view) under the request's scope, newest first, below seq before (0: from
 // the newest). Every condition is a plain comparison of a column the indexes of migration 122 lead with, so under RLS a
 // scoped page starts from its index.
-func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster bool, groups []string) (string, []any) {
+func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster, releases bool, groups []string) (string, []any) {
 	var c []string
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }
@@ -1561,6 +1561,9 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 	for _, k := range r.ExcludeKinds {
 		c = append(c, "NOT ("+kind(k)+")")
 	}
+	if len(r.Verbs) > 0 {
+		c = append(c, "verb = ANY("+arg(r.Verbs)+"::text[])")
+	}
 	for _, v := range r.ExcludeVerbs {
 		c = append(c, "verb <> "+arg(v))
 	}
@@ -1572,6 +1575,9 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 		}
 		if none {
 			or = append(or, "project_id IS NULL")
+		}
+		if releases { // a host belongs to no project; the hub reads its releases under project fleet (hubReadsFleetOwn)
+			or = append(or, "project_id IS NULL AND kind = 'release'")
 		}
 		c = append(c, "("+strings.Join(or, " OR ")+")")
 	}
