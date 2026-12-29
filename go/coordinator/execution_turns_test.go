@@ -7605,8 +7605,10 @@ func TestSQLRules(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,title) VALUES ('hubrow-'||$1,nullif($1,'private'),$2,'heliotrope '||$1)`, place, reader)
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,directed_by,data) VALUES ('hubrow-'||$1,'agent_run','succeeded',nullif($1,'private'),'hubrow-'||$1,$2,'{}')`, place, reader)
 				lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,project_id,text,payload) SELECT 'hubrow-'||$1||n,'hubrow-'||$1,'hubrow-'||$1,nullif($1,'private'),'heliotrope '||$1||repeat('.',(n-1)*40000),'{}' FROM generate_series(1,3) n`, place)
-				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,text,state,addressed_to) VALUES ('hubrow-'||$1,'operator_decision',nullif($1,'private'),'hubrow-'||$1,'heliotrope '||$1,'open',$2),
-					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,session_id,text,state,addressed_to) VALUES ('hubrow-'||$1,'agent_question',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope '||$1,'open',$2),
+					('hubrow-away-'||$1,'agent_question',NULL,'hubrow-'||$1,'hubrow-'||$1,'heliotrope private','open',$2),
+					('hubrow-secret-'||$1,'secret',nullif($1,'private'),'hubrow-'||$1,'hubrow-'||$1,'heliotrope secret','open',$2)`, place, reader)
+				lifecycleSQL(t, e, `UPDATE question SET holds_work=false, addressed_to=$2 WHERE id='hubrow-away-'||$1`, place, reader)
 				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,state) VALUES ('hubrow-'||$1,nullif($1,'private'),'prod','h',1,'text/plain','heliotrope '||$1,'hubrow-'||$1,'stored')`, place)
 			}
 			read := func(tool string, body doc) (string, error) {
@@ -7623,6 +7625,7 @@ func TestSQLRules(t *testing.T) {
 					"artifact_list":  {doc{"q": "heliotrope"}, 1},
 					"thread_search":  {doc{"key": key, "q": "heliotrope"}, 4},
 					"thread_entries": {doc{"key": key, "limit": 1}, 1},
+					"session_get":    {doc{"sessionId": "hubrow-" + own}, 5},
 				} {
 					c.body["projectId"] = own
 					got, err := read(tool, c.body)

@@ -667,7 +667,8 @@ func (q *Queries) EntSearchHosts(ctx context.Context) ([]EntSearchHostsRow, erro
 const entSearchQuestions = `-- name: EntSearchQuestions :many
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE ($1::text[] IS NULL OR x.id=ANY($1::text[]))
- AND question_wire_visible(x, $2::boolean, $3::text)
+ AND (NOT $2::boolean OR NOT (x.data ? 'problemDecision'))
+ AND ($3::text IS NULL OR question_wire_visible(x, false, $3::text)) -- a call for each row, so the hub only
  AND NOT EXISTS (SELECT 1 FROM unnest($4::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
  AND ($5::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $5::text)
  AND ($6::text IS NULL OR x.state::text=$6::text)
