@@ -1876,7 +1876,9 @@ func (q *Queries) DispWaitReason(ctx context.Context, arg DispWaitReasonParams) 
 const dispWorktreeRemoved = `-- name: DispWorktreeRemoved :one
 SELECT EXISTS(SELECT 1 FROM (SELECT ev.execution_id FROM event ev
   WHERE ev.session_id=$1::text
-   AND NOT ev.delta AND ev.type='teardown' AND ev.payload->'data'->>'removed'='true'
+   AND NOT ev.delta AND ev.type='teardown' AND (ev.payload->'data'->>'removed'='true'
+    OR ev.payload->'data'->>'reason'='no-worktree' AND EXISTS(SELECT 1 FROM command c WHERE c.execution_id=ev.execution_id
+     AND c.kind='teardown' AND c.payload->'payload'->>'releaseWorkspace'='true'))
    AND ev.payload->'data'->>'dehydrated' IS DISTINCT FROM 'true'
    AND ev.updated_at > (SELECT coalesce(x.started_at, x.ended_at) FROM execution x WHERE x.id=$2::text)
   OFFSET 0) t JOIN execution e ON e.id=t.execution_id
@@ -1895,6 +1897,7 @@ type DispWorktreeRemovedParams struct {
 // session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
 // binding marker, so it refuses to resume that native session. Both times are taken on the coordinator's side (the
 // event's arrival and the run's start or end receipt), not on the host.
+// A session without a worktree answers "no-worktree"; when that teardown released the workspace, its directory went too.
 // It runs under the global write queue, so it starts from the session's events since that time (event_activity),
 // never from every run of the session: a run's data is read only for a run with such a teardown (OFFSET 0 keeps that
 // order). An event's session_id is its execution's (host_events.go ingestIn writes it from the execution).

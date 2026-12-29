@@ -1276,6 +1276,13 @@ func TestSQLRules(t *testing.T) {
 			s.NativeSessions = map[string]agentNative{s.continuationKey(): {NativeSessionID: "overfull", ExecutionID: with}}
 			must(sessionPut(q, &s))
 			startNext("start after a refused first turn", "Fleet context handoff (native_reset)")
+			// The host released the directory of a session without a worktree, and with it the native session's account marker.
+			must(exec(q, "UPDATE execution SET state='succeeded',problem=NULL,host_id='outcome-host',started_at=now()-interval '1 hour' WHERE id=$1", with))
+			must(exec(q, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
+				VALUES ('release-teardown',$1,$2,'outcome-host','teardown','completed','{"payload":{"releaseWorkspace":true}}')`, with, sid))
+			must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
+				VALUES ('release-teardown',false,$1,$2,1000000,'teardown',now(),'{"data":{"removed":false,"reason":"no-worktree"}}')`, with, sid))
+			startNext("start after the session's directory was released", "Fleet context handoff (native_reset)")
 			return errors.New("rolled back")
 		})
 		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
