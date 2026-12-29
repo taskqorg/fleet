@@ -1359,7 +1359,7 @@ func (v *SessionLastMessage) Validate() error {
 	return nil
 }
 
-// SessionMessage: A message record of the session as stored.
+// SessionMessage: A message record of the session. sentBy names who wrote the text (docs/contracts/signature.md); rightsOf is the person whose rights it has.
 type SessionMessage struct {
 	Attachments []json.RawMessage `json:"attachments,omitempty"`
 	Text        *string           `json:"text,omitempty"`
@@ -1557,7 +1557,7 @@ func (v *SessionProfileRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*SessionProfileRequest) Closed() bool { return true }
 
-// SessionQuestion: A question record of the session as stored.
+// SessionQuestion: A question record of the session. answeredBy names who answered (docs/contracts/signature.md); rightsOf is the person whose rights the answer has.
 type SessionQuestion struct {
 	AskedAt  json.RawMessage `json:"askedAt,omitempty"`
 	Id       string          `json:"id"`

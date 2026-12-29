@@ -479,7 +479,7 @@ func queueView(q *Request, m agentQueued) (map[string]json.RawMessage, error) {
 			v["position"] = jsonBytes(i + 1)
 		}
 	}
-	return v, nil
+	return v, signSenders(q, []map[string]json.RawMessage{v}, itself)
 }
 
 // agentSubmitted: what a message became: the execution it started (or that a repeated request started), or its queue
