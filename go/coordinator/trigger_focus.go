@@ -27,6 +27,9 @@ type watchSession struct {
 
 // watchSessionOf: the session sid, nil when it is not visible.
 func watchSessionOf(q *Request, sid string) (*watchSession, error) {
+	if q.sessions != nil { // a list read asked for all of them at once (watchSessionsRead); absent: not visible
+		return q.sessions[sid], nil
+	}
 	r, err := q.db().WatchSession(q.ctx(), sid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -34,12 +37,39 @@ func watchSessionOf(q *Request, sid string) (*watchSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	return watchSessionFrom(db.WatchSessionsRow{ProjectID: r.ProjectID, TaskID: r.TaskID, DirectedBy: r.DirectedBy, BotID: r.BotID, Payload: r.Payload})
+}
+
+func watchSessionFrom(r db.WatchSessionsRow) (*watchSession, error) {
 	s := &watchSession{}
 	if err := json.Unmarshal(r.Payload, s); err != nil {
 		return nil, err
 	}
 	s.ProjectID, s.TaskID, s.DirectedBy, s.BotID = r.ProjectID, r.TaskID, r.DirectedBy, r.BotID
 	return s, nil
+}
+
+// watchSessionsRead reads the conversations of a list of triggers in one query and keeps them for this request, with the
+// bots (q.bots), so each row's permission check asks the database nothing more for them. Only the two list reads call it.
+func watchSessionsRead(q *Request, triggers []db.TriggerOverviewRow) error {
+	ids := []string{}
+	for _, t := range triggers {
+		if id := deref(t.Trigger.SessionID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	rows, err := q.db().WatchSessions(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	sessions := map[string]*watchSession{}
+	for _, r := range rows {
+		if sessions[r.ID], err = watchSessionFrom(r); err != nil {
+			return err
+		}
+	}
+	q.bots, q.sessions = map[string]botFull{}, sessions
+	return nil
 }
 
 // task: the task the session works on (its delivery, else its task), "" for none.

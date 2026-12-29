@@ -94,6 +94,10 @@ SELECT EXISTS (
 -- The session fields a watch reads: its project, task, director, bot and payload (deliveryId, focus).
 SELECT project_id, task_id, directed_by, bot_id, payload FROM session WHERE id=$1;
 
+-- name: WatchSessions :many
+-- The same fields of many sessions in one read: a list of triggers asks for one conversation per row.
+SELECT id, project_id, task_id, directed_by, bot_id, payload FROM session WHERE id = ANY (@ids::text[]);
+
 -- name: LatestPMChangeWake :one
 -- Queue admission time survives promotion. Use the message receipt for direct admissions.
 -- Pick the same destination as BotConversationBySubject when older conversations share a subject.

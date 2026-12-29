@@ -16,9 +16,11 @@ func init() { op("schedule_view", scheduleView) }
 
 func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.ScheduleViewReply, error) {
 	out := contract.ScheduleViewReply{Rows: []contract.ScheduleRow{}}
-	q.bots = map[string]botFull{}
 	passIntervals.Range(func(_, _ any) bool { out.Passes++; return true })
 	triggers, err := q.db().TriggerOverview(q.ctx())
+	if err == nil {
+		err = watchSessionsRead(q, triggers)
+	}
 	if err != nil {
 		return out, err
 	}
