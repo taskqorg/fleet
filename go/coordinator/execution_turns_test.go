@@ -689,6 +689,8 @@ func TestSQLRules(t *testing.T) {
 			('step-agent','agent_run','succeeded','confirmed','specq',$2,NULL,'step-step',now(),'{"pipelineRunId":"step-run"}')`, piped, testOwnerEmail)
 		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
 		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
+		// The migrations analyzed execution while it was empty; autovacuum would have counted these rows by now.
+		lifecycleSQL(t, e, "ANALYZE execution")
 		write(func(q *Request) error {
 			const scans = "SELECT sum(seq_scan) FROM pg_stat_xact_user_tables WHERE relname IN ('task','execution')"
 			var before, after int
