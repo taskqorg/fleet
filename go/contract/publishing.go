@@ -220,8 +220,7 @@ func ForgeRepoGranted(repositoriesEnv string, ref RepoRef) bool {
 
 // ValidCIRerunPolicy checks the shape of the owner grant before either side can use it.
 func ValidCIRerunPolicy(p *PublishingCIRerunPolicy) bool {
-	if p == nil || p.RepoId == "" || len(p.RequiredJobs) == 0 ||
-		!ValidPublishingSHA(p.WorkflowBlobSha) {
+	if p == nil || p.RepoId == "" || len(p.RequiredJobs) == 0 {
 		return false
 	}
 	file, ok := strings.CutPrefix(p.Workflow, ".github/workflows/")
