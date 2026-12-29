@@ -13,7 +13,7 @@ import (
 )
 
 // Site access authors intent. The private grant independently approves the target and its role bindings.
-func parseAgentSiteAccess(raw json.RawMessage, roles rawObject) (*contract.AgentSiteAccess, error) {
+func parseAgentSiteAccess(projectID string, raw json.RawMessage, roles rawObject) (*contract.AgentSiteAccess, error) {
 	bad := func(field string) error { return fail(400, "Invalid agentSiteAccess "+field) }
 	if jsonKind(raw) != '{' || hasNullSiteFields(raw) {
 		return nil, bad("setting")
@@ -56,7 +56,7 @@ func parseAgentSiteAccess(raw json.RawMessage, roles rawObject) (*contract.Agent
 		return nil, bad("default target")
 	}
 	if policy := config.Screenshots; policy != nil {
-		if !ids[policy.TargetId] || !slices.Contains([]string{"off", "project", "task"}, policy.Storage) ||
+		if !ids[policy.TargetId] && !contract.FleetBuiltinSiteKept(projectID, config) || !slices.Contains([]string{"off", "project", "task"}, policy.Storage) ||
 			!slices.Contains([]string{"off", "project", "full-access"}, policy.Read) {
 			return nil, bad("screenshot target")
 		}
@@ -78,6 +78,9 @@ func screenshotPolicy(project string, config *contract.AgentSiteAccess) contract
 	p := contract.SiteScreenshotPolicy{Configured: true, Target: s.TargetId, Storage: s.Storage, Read: s.Read}
 	if s.Capture {
 		p.Capture = "managed-task"
+	}
+	if contract.FleetBuiltinSiteKept(project, config) {
+		p.Origin = contract.ProductionBrowserOrigin
 	}
 	for _, t := range config.Targets {
 		if t.Id == s.TargetId {

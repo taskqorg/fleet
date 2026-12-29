@@ -296,7 +296,8 @@ func (a *App) reconcileProjectSiteProblems(ctx context.Context) error {
 		now := nowMs()
 		for _, head := range heads {
 			project := agentView[siteAccessProject](withResolvedRoles(q, projectHeadSettings(head.id, head.text)))
-			if project.Config == nil || project.Config.Mode != contract.AgentSiteAccessModeWeb {
+			if project.Config == nil || project.Config.Mode != contract.AgentSiteAccessModeWeb ||
+				len(project.Config.Targets) == 0 && ambientSiteAccess(head.id, project.Config) == nil {
 				continue
 			}
 			if !loadedHosts {
