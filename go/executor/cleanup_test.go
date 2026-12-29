@@ -35,6 +35,80 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
 	t.Run("urgent sweep", urgentSweepWaitsForAChange)
+	t.Run("web build store", webBuildStoreIsKeptAndFilled)
+}
+
+// A host whose pnpm store lacks the lockfile of origin/main fills it with one download a day and says why it could not;
+// the sweep keeps the store.
+func webBuildStoreIsKeptAndFilled(t *testing.T) {
+	checkout, bin := fixtureRepo(t), t.TempDir()
+	root, err := canon(t.TempDir())
+	noErr(t, err)
+	t.Setenv("TMPDIR", t.TempDir())
+	mustWriteCleanup(t, filepath.Join(checkout, "package.json"), "{}")
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "new")
+	runGit(t, checkout, "add", ".")
+	runGit(t, checkout, "commit", "-qm", "lock")
+	runGit(t, checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+	mustWriteCleanup(t, filepath.Join(checkout, "pnpm-lock.yaml"), "old") // the checkout itself is behind
+	// The store holds the lockfile it was filled for; a download works once the file "registry" exists.
+	calls := filepath.Join(bin, "calls")
+	noErr(t, os.WriteFile(filepath.Join(bin, "pnpm"), []byte(`#!/bin/sh
+for a; do store=$a; done
+case "$*" in *--offline*) exec cmp -s pnpm-lock.yaml "$store/v10/files/lock";; esac
+echo "$*" >> '`+calls+`'
+[ -e '`+bin+`/registry' ] || { echo "ERR_PNPM_FETCH_503"; exit 1; }
+mkdir -p "$store/v10/files" "$store/v10/index" && cp pnpm-lock.yaml "$store/v10/files/lock" && cp pnpm-lock.yaml "$store/v10/index/lock"
+`), 0o700))
+	cache := &hostReadinessCache{}
+	observe := func() (state contract.ReadinessProbeState, detail string) {
+		t.Helper()
+		for range 500 {
+			entries := cache.observeWebBuildEntries(time.Now(), "", root, "linux", bin+":"+os.Getenv("PATH"), "", nil,
+				[]contract.HostReadinessTarget{{Project: webBuildProject, CheckoutPath: &checkout}})
+			if len(entries) != 3 {
+				t.Fatalf("%d entries, want one per harness", len(entries))
+			}
+			if !slices.ContainsFunc(entries, func(e contract.HostReadinessEntry) bool {
+				return e.State != entries[0].State || e.State == contract.ReadinessProbeStateNotMeasured
+			}) {
+				if entries[0].Detail != nil {
+					detail = *entries[0].Detail
+				}
+				return entries[0].State, detail
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("the check did not end")
+		return
+	}
+	downloads := func(want int) {
+		t.Helper()
+		b, _ := os.ReadFile(calls)
+		if got := strings.Count(string(b), "--frozen-lockfile --ignore-scripts"); got != want {
+			t.Errorf("%d downloads, want %d: %s", got, want, b)
+		}
+	}
+	if state, detail := observe(); state != contract.ReadinessProbeStateFailed || !strings.Contains(detail, "ERR_PNPM_FETCH_503") {
+		t.Errorf("a failed download reads %s %q", state, detail)
+	}
+	downloads(1)                  // not one per harness
+	cache = &hostReadinessCache{} // the executor restarted
+	mustWriteCleanup(t, filepath.Join(bin, "registry"), "")
+	if state, _ := observe(); state != contract.ReadinessProbeStateFailed {
+		t.Errorf("the second try did not wait a day: %s", state)
+	}
+	downloads(1)
+	yesterday := time.Now().Add(-webBuildFillPause)
+	noErr(t, os.Chtimes(filepath.Join(root, "web-build-fill", sha([]byte("new"))), yesterday, yesterday))
+	cache = &hostReadinessCache{}
+	if state, detail := observe(); state != contract.ReadinessProbeStatePassed {
+		t.Errorf("a filled store reads %s %q", state, detail)
+	}
+	downloads(2)
+	for _, unit := range boundedUnits(root, maxEvictionTier) {
+		t.Errorf("the sweep may remove %s", unit.path)
+	}
 }
 
 // Below the reserve a sweep that did not restore it repeats after an hour or after a further loss, not on every pass.
