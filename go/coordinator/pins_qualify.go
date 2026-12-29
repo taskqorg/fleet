@@ -255,6 +255,7 @@ type pinsQualifyState struct {
 	Unchecked []string
 	Trials    int
 	Ok        int      // trials that succeeded and passed their check
+	ReadOnly  []string // of Ok: trials that ran read-only (pinsReadsInstead)
 	Unscored  []string // of Failures: trials that succeeded with no pass_fail score yet (pending while the experiment runs)
 	Waiting   string   // the trial that has waited too long to start, and why
 	Skipped   string   // hosts left out and why: from the experiment's goal (pinsLiveVariants), and those that stopped allowing a CLI
@@ -333,6 +334,9 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 			}
 		default:
 			st.Ok++
+			if pinsReads(r) {
+				st.ReadOnly = append(st.ReadOnly, v)
+			}
 		}
 	}
 	st.Skipped = strings.Join(pinsDropNames(dropped), ", ")
@@ -626,6 +630,9 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) (waits map[string]
 				state = "failure"
 			}
 			waits[pr.Head.SHA] = pinsVerdictText(st)
+		}
+		if len(st.ReadOnly) > 0 {
+			desc += "; read-only: " + strings.Join(st.ReadOnly, ", ")
 		}
 		if st.Skipped != "" {
 			desc += "; skipped " + st.Skipped

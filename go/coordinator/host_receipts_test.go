@@ -322,6 +322,12 @@ func checkInventoryReleasesOneSessionPerTransaction(t *testing.T, e *testCoordEn
 	if released != "settled-a settled-c" || transactions != 2 {
 		t.Fatalf("released %q in %d transactions, want settled-a and settled-c in one each", released, transactions)
 	}
+	// "unknown" is an executor's word after its restart: that teardown runs no more, and the next turn may start.
+	lifecycleSQL(t, e, `UPDATE command SET status='unknown', payload='{"payload":{"dehydrate":true}}' WHERE session_id='settled-a'`)
+	settled := "settled-a"
+	if held, err := db.New(e.ownerStore.pool).SessionReleasePending(e.ctx, &settled); err != nil || held {
+		t.Fatalf("an interrupted teardown holds the session: %v, %v", held, err)
+	}
 }
 
 // Host routes share one database: each check seeds executions, commands and projects of its own ids.

@@ -824,7 +824,7 @@
         "bytes": { "type": "number", "minimum": 0 },
         "worktreeBytes": { "type": "integer", "minimum": 0 },
         "workspaceBytes": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
-        "changedAt": { "$comment": "ms since epoch of the newest change within two levels", "type": "number" },
+        "changedAt": { "$comment": "ms since epoch of the newest change within two levels of its worktrees", "type": "number" },
         "output": { "$comment": "a worktree of it holds output/", "type": "boolean" },
         "outputOnly": { "$comment": "a worktree's only Git status entry is untracked output/", "type": "boolean" },
         "workspaces": { "$comment": "owned workspace directory digests, empty string means direct worktree", "type": "array", "items": { "type": "string" } },

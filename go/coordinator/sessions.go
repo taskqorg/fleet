@@ -1211,7 +1211,7 @@ func releaseSettledSessions(q *Request, sids []string) error {
 		return err
 	}
 	for _, r := range rows {
-		if _, err := inventoryTeardownOf(q, "", r, nil, false, nil, nil); err != nil {
+		if _, err := inventoryTeardownOf(q, "", r, nil, false, nil, 0, nil); err != nil {
 			return err
 		}
 	}

@@ -34,6 +34,28 @@ func TestCleanUpKeepsUnmergedWork(t *testing.T) {
 		}
 	})
 
+	// An idle worktree goes a day after its last run, and an unchanged one is not asked again after a refusal.
+	t.Run("idle worktree", func(t *testing.T) {
+		now := time.Now()
+		refused := now.Add(-time.Hour)
+		for _, c := range []struct {
+			name, reason  string
+			ended, change time.Duration // before now
+			want          bool
+		}{
+			{"day over", "", 25 * time.Hour, 25 * time.Hour, true},
+			{"ran today", "", 23 * time.Hour, 23 * time.Hour, false},
+			{"refused, unchanged", "dehydrate-output-kept", 25 * time.Hour, 25 * time.Hour, false},
+			{"refused, output emptied since", "dehydrate-output-kept", 25 * time.Hour, time.Minute, true},
+			{"was busy", "busy-launch", 25 * time.Hour, 25 * time.Hour, true},
+		} {
+			last := db.KeptTeardownWorkspacesRow{Reason: c.reason, At: &refused}
+			if got := dehydrateDue(jsonBytes(now.Add(-c.ended).UnixMilli()), last, float64(now.Add(-c.change).UnixMilli()), now); got != c.want {
+				t.Errorf("%s: %v, want %v", c.name, got, c.want)
+			}
+		}
+	})
+
 	// Only a confirmed merge of the session's own branch is evidence for its teardown.
 	t.Run("merge evidence", func(t *testing.T) {
 		const sid, at = "08a24aa8-535b-4aa3-acaf-f7f0433132bf", "2026-11-27T12:00:00Z"

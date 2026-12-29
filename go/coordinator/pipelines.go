@@ -180,7 +180,9 @@ type pipelineOverrides struct {
 	// Candidate: a proposed CLI pin {name, asset} the agent step runs instead of its release's (fleet-host-updates.md
 	// step 4); the executor stages it with the release's own checks.
 	Candidate json.RawMessage `json:"candidate,omitempty"`
-	rest      recordRest
+	// Access "read" starts the agent step read-only. Only a host qualification sets it (pinsReadOnly); it is no Lab key.
+	Access string `json:"access,omitempty"`
+	rest   recordRest
 }
 
 func (o *pipelineOverrides) UnmarshalJSON(b []byte) error {
