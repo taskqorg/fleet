@@ -454,6 +454,10 @@ BEGIN
   ELSE v := r.state::text; o := CASE r.state WHEN 'done' THEN CASE WHEN r.decision = 'pending' THEN 'waiting' ELSE 'ok' END WHEN 'running' THEN 'running' ELSE 'stopped' END;
   END IF;
   det := jsonb_strip_nulls(jsonb_build_object('labGroup', r.lab_group, 'decision', r.decision));
+ ELSIF TG_TABLE_NAME = 'route_decision' THEN
+  -- Where placement put a run, or that it found no place. host_id of the row is the host that asked, not the chosen one.
+  k := 'run'; o := 'info'; act := 'fleet'; subj := 'execution:' || r.execution_id; gk := 'route_decision:' || r.id;
+  v := CASE WHEN r.winner IS NULL THEN 'not placed' ELSE 'placed' END; hid := r.winner->>'host';
  ELSIF TG_TABLE_NAME = 'message' THEN
   -- Who wrote in which conversation. The text stays in message: history_view reads its first line in the reader's own scope.
   k := 'conversation'; v := 'wrote'; o := 'info'; subj := 'message:' || r.id; gk := subj; sid := r.session_id;
@@ -561,6 +565,24 @@ BEGIN
      'from', (SELECT t.code FROM task t WHERE t.id = r.previous #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id),
      'to', (SELECT t.code FROM task t WHERE t.id = r.value #>> '{}' AND t.project_id IS NOT DISTINCT FROM r.project_id)));
    END IF;
+  ELSIF TG_TABLE_NAME = 'route_decision' THEN
+   -- A wait for the same causes as the run's decision before it says nothing new.
+   IF r.winner IS NULL AND (SELECT p.winner IS NULL AND ARRAY(SELECT DISTINCT c FROM jsonb_path_query(p.candidates, '$[*].cause') c ORDER BY 1)
+     = ARRAY(SELECT DISTINCT c FROM jsonb_path_query(r.candidates, '$[*].cause') c ORDER BY 1)
+     FROM route_decision p WHERE p.execution_id = r.execution_id AND p.id < r.id ORDER BY p.id DESC LIMIT 1) THEN
+    PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RETURN NULL;
+   END IF;
+   -- The sentence is the one the run has at this moment; a reader limited to projects gets none (historyView). A placed run
+   -- has a reason only where placement stored one.
+   SELECT x.session_id, x.experiment_id, t.id, CASE WHEN x.experiment_id IS NULL THEN 'work' ELSE 'lab' END,
+     coalesce(coalesce(t.code || ' ', '') || t.title, coalesce(e.title, e.lab_group, e.goal, e.kind::text) || ' trial', nullif(nullif(s.title, ''), 'Conversation'), s.code, coalesce(x.harness, 'Agent') || ' run'),
+     jsonb_strip_nulls(jsonb_build_object('harness', r.winner->>'harness', 'model', r.winner->>'model', 'reason', left(CASE
+      WHEN r.winner IS NOT NULL THEN coalesce(r.winner->'move'->>'reason', r.winner->'review'->>'reason', CASE WHEN r.winner->>'reason' = 'observed-cpu-headroom' THEN 'more free processor capacity there' END)
+      WHEN x.state IN ('failed', 'cancelled') THEN coalesce(x.data->>'stopDetail', x.problem) ELSE x.data->>'waitDetail' END, 2000)))
+   INTO sid, xid, tid, sec, ttl, det
+   FROM execution x LEFT JOIN session s ON s.id = x.session_id LEFT JOIN experiment e ON e.id = x.experiment_id
+   LEFT JOIN task t ON t.id = CASE WHEN x.task_id IS NOT NULL THEN x.task_id ELSE s.task_id END AND t.project_id IS NOT DISTINCT FROM r.project_id
+   WHERE x.id = r.execution_id;
   ELSIF TG_TABLE_NAME = 'message' THEN
    -- The run or the session that wrote it is named, as in the conversation (senderOf, signature.go). A message that a running
    -- turn took names its writer itself.

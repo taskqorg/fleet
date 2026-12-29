@@ -6,7 +6,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, day, dayStart, hostLabel, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, agentLabel, day, dayStart, harnesses, hostLabel, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
@@ -55,10 +55,10 @@ export function failedReason(e: Entry): string {
   return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
 }
 
-/** Why a task was held, paused or cancelled, or a host's update did not succeed, as given then, or a review's own summary
- *  of its verdict; an entry written before reasons were kept has none. */
+/** Why a task was held, paused or cancelled, or a host's update did not succeed, as given then, a review's own summary
+ *  of its verdict, or why a run was placed there or found no place; an entry written before reasons were kept has none. */
 function stopReason(e: Entry): string {
-  const why = e.kind === 'task' || e.kind === 'release' || e.kind === 'delivery' ? e.detail?.reason : undefined;
+  const why = e.kind === 'task' || e.kind === 'release' || e.kind === 'delivery' || e.kind === 'run' ? e.detail?.reason : undefined;
   return why === 'fplan' ? "waits for the owner's agreement round (fplan)" : typeof why === 'string' ? why : '';
 }
 export const taskWord = (e: Entry) => (e.detail?.held ? 'held' : TASK_WORDS[e.verb] ?? e.verb);
@@ -130,6 +130,10 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
+    if (e.verb === 'placed' || e.verb === 'not placed') {
+      const why = stopReason(e), agent = [harnesses[harness ?? '']?.label ?? harness, agentLabel(typeof e.detail?.model === 'string' ? e.detail.model : undefined)].filter(Boolean).join(' ');
+      return `${what} ${e.verb}${e.hostId ? ` on ${hostName(e.hostId)}` : ''}${agent && ` with ${agent}`}${why && `: ${why}`}`;
+    }
     return `${e.title || (harness ? `${harness} run` : 'Run')} ${runVerb(e, hostName)}`;
   }
   return `${what} ${e.verb}`;

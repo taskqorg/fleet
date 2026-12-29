@@ -969,8 +969,8 @@ export function Live(props: { wall: boolean }) {
       color={typeof project.color === 'string' ? project.color : typeof project.autoColor === 'string' ? project.autoColor : undefined}
       pattern={typeof project.pattern === 'string' ? project.pattern : undefined} /> : undefined;
   };
-  // Runs under way have their own rows above, so their starts are not read, nor the messages that start them.
-  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', fold: true, excludeVerbs: ['started', 'wrote'], limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
+  // Runs under way have their own rows above, so their starts and placements are not read, nor the messages that start them.
+  const recent = useOp('history_view', () => { if (!prefsRead.value) return null; const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', fold: true, excludeVerbs: ['started', 'wrote', 'placed', 'not placed'], limit: props.wall ? FEED : 20, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; }, { revalidate: true });
   const events = createMemo(() => recent.data?.entries ?? []);
   const finishedEvents = () => events().length > 1 && events().every(e => e.kind === 'run' && e.verb === 'finished' &&
     e.outcome === 'ok' && !!e.title && e.detail?.executionKind !== 'host_job');

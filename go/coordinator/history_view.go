@@ -122,6 +122,9 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	for i := range all {
 		s := &all[i]
+		if (s.e.Verb == "placed" || s.e.Verb == "not placed") && scopeOf(q.person) != nil {
+			delete(s.e.Detail, "reason") // it names hosts, accounts and limits of others: the route alone, as in route_decisions
+		}
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
 			var tool string
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
