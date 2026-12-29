@@ -169,6 +169,14 @@ func fleetBrowserCaptureGrant(t *testing.T, e *testCoordEnv) {
 		host, string(contract.CapabilityProjectScreenshotPolicyV1))
 	policy := &contract.AgentSiteScreenshotSettings{TargetId: "web", Storage: "off", Read: "full-access"}
 	settings["agentSiteAccess"] = contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Screenshots: policy}
+	// An agent on the machine login with full access is not a person, and only a person decides what may be captured.
+	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT 'site-agents','site-agents',roles FROM person WHERE email=$1`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ('site-agents','*','')`)
+	if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": "fleet-browser-machine-policy",
+		"baseRevision": created.Revision, "content": content}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": "site-agents"}); code != 403 ||
+		!strings.Contains(js(reply), "acting in person") {
+		t.Fatalf("the machine login changed the screenshot policy: %d %v", code, reply)
+	}
 	for _, on := range []bool{false, true} {
 		if policy.Capture = on; on {
 			policy.Storage = "task"

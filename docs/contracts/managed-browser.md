@@ -233,8 +233,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   in project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
   The owner's opt-in of 2026-12-27 (T-FLT-1586) also covers exactly project `fleet`, target
   `web` and origin `https://fleet.ufobe.com` as `site-agents`.
-  A Fleet administrator acting in person can change `agentSiteAccess.screenshots` with
-  `project_update`. Set `targetId` to a declared target, or in project `fleet` to the built-in `web`, `capture` to true or false,
+  Only a Fleet administrator who is signed in as a person can change `agentSiteAccess.screenshots` with
+  `project_update`; an agent and a machine login such as `site-agents` cannot. Set `targetId` to a declared target, or in project `fleet` to the built-in `web`, `capture` to true or false,
   `storage` to `off`, `project` or `task`, and `read` to `off`, `project` or `full-access`.
   An enabled managed capture uses an explicit read-only verification target. The declared
   target supplies the exact origin. Changing the capture setting invalidates bindings for that
