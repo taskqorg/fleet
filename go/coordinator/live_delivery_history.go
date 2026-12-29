@@ -15,6 +15,10 @@ import (
 const liveDeliveryBucket = 6 * time.Hour
 const liveDeliveryBuckets = 26 * 4
 const liveDeliveryBaselineN = 12
+
+// liveDeliveryRead: how far before its end an hourly window reads. Both ranges read the same records, so a common hour has
+// the same baseline in both; 7 days before the longer range hold the 12 earlier measurements (at most 2.6 days so far).
+const liveDeliveryRead = 14 * 24 * time.Hour
 const liveDeliveryBaselineVersion = "prior-12-v1"
 
 func init() { op("live_delivery_history", liveDeliveryHistory) }
@@ -54,6 +58,7 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	now := time.Now().UTC()
 	bucket, buckets := liveDeliveryBucket, liveDeliveryBuckets
 	from := now.Truncate(bucket).Add(-time.Duration(buckets-1) * bucket)
+	since := from.Add(-24 * time.Hour) // a pull request's CI can end after its merge
 	if req.Hours != nil || req.ToMs != nil {
 		hours, to := valueOr(req.Hours), time.UnixMilli(valueOr(req.ToMs)).UTC()
 		if (hours != 24 && hours != 168) || req.ToMs == nil || !to.Equal(to.Truncate(time.Hour)) || to.After(now) || to.Year() < 1 {
@@ -61,6 +66,7 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 		}
 		bucket, buckets = time.Hour, int(hours)
 		from, now = to.Add(-time.Duration(buckets)*bucket), to
+		since = to.Add(-liveDeliveryRead)
 	}
 	if !inScope {
 		out = liveDeliveryWindowReply(from, bucket, buckets)
@@ -71,15 +77,15 @@ func liveDeliveryHistory(q *Request, req *contract.LiveDeliveryHistoryRequest) (
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
-	prs, err := dhLoad[contract.DeliveryPr](q, "delivery-pr")
+	prs, err := q.db().LiveDeliveryPrPayloads(q.ctx(), db.LiveDeliveryPrPayloadsParams{ProjectID: ciProject, Since: since.Format(time.RFC3339)})
 	if err != nil {
 		return out, err
 	}
-	runs, err := dhLoad[contract.DeliveryRun](q, "delivery-run")
+	runs, err := q.db().LiveDeliveryRunPayloads(q.ctx(), db.LiveDeliveryRunPayloadsParams{ProjectID: ciProject, Since: since.Format(time.RFC3339)})
 	if err != nil {
 		return out, err
 	}
-	out = aggregateLiveDelivery(prs, runs, from, now, bucket, buckets, priorBaseline)
+	out = aggregateLiveDelivery(decodeDeliveryRecords[contract.DeliveryPr](prs), decodeDeliveryRecords[contract.DeliveryRun](runs), from, now, bucket, buckets, priorBaseline)
 	out.Repo = ciOwner + "/" + ciRepo
 	if priorBaseline {
 		out.Coverage = &contract.LiveDeliveryCoverage{ProjectIds: []string{ciProject}}

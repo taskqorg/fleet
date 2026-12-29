@@ -28,6 +28,15 @@ SELECT payload FROM delivery_pr WHERE project_id = @project_id ORDER BY id;
 -- name: DeliveryRunPayloads :many
 SELECT payload FROM delivery_run WHERE project_id = @project_id ORDER BY id;
 
+-- name: LiveDeliveryPrPayloads :many
+SELECT payload FROM delivery_pr
+WHERE project_id = @project_id AND greatest(payload->>'merged', payload->>'released',
+  payload->'installed'->>'coordinator', payload->>'uiOnSite') >= @since::text
+ORDER BY id;
+
+-- name: LiveDeliveryRunPayloads :many
+SELECT payload FROM delivery_run WHERE project_id = @project_id AND payload->>'completed' >= @since::text ORDER BY id;
+
 -- name: DeliveryReleasePayloads :many
 SELECT payload FROM delivery_release ORDER BY id;
 
