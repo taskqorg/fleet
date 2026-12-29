@@ -26,8 +26,8 @@ jobs:
   gate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # Allow merge queue pacing and the full 30-minute CI qualification, plus setup.
-    timeout-minutes: 60
+    # Five minutes of merge queue pacing, plus setup.
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -41,9 +41,7 @@ jobs:
       recent: ${{ steps.check.outputs.recent }}
       digests: ${{ steps.check.outputs.digests }}
       ui: ${{ steps.check.outputs.ui }}
-      ui_run: ${{ steps.qualify.outputs.ui_run }}
       urgency: ${{ steps.check.outputs.urgency }}
-      failed_stage: ${{ steps.qualify.outcome == 'failure' && 'Wait for exact-candidate qualification' || 'gate' }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -146,16 +144,29 @@ jobs:
           eval "$window"
           { echo release=true; echo "version=$version"; echo "previous=${latest#v}"; echo "recent=$recent"; echo "digests=$digests"; } >> "$GITHUB_OUTPUT"
           echo "release $version from $sha, checked with: ${recent:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+  # The green CI of exactly the commit that build builds. It runs beside build, and publish needs both.
+  qualify:
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    # The step's 30 minutes, plus setup.
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      ui_run: ${{ steps.qualify.outputs.ui_run }}
+    steps:
+      # Keep the step name for delivery_history, which reads its interval from GitHub.
       - name: Wait for exact-candidate qualification
         id: qualify
-        if: steps.check.outputs.release == 'true'
         timeout-minutes: 30
         env:
-          SHA: ${{ steps.check.outputs.sha }}
-          UI: ${{ steps.check.outputs.ui }}
-          VERSION: ${{ steps.check.outputs.version }}
-          RECENT: ${{ steps.check.outputs.recent }}
-          DIGESTS: ${{ steps.check.outputs.digests }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          UI: ${{ needs.gate.outputs.ui }}
         run: |
           # The merge queue run tested this exact commit; the push run covers an admin bypass.
           id=$(gh run list --workflow ci --commit "$SHA" --event merge_group --json databaseId -q '.[0].databaseId')
@@ -295,7 +306,7 @@ jobs:
   # 2026-11-12: main had moved on to a merge that changed workflows). The next train considers that newer head.
   # Automatic runs only: a dispatched commit keeps its chosen source.
   supersede:
-    needs: [gate, build]
+    needs: [gate, qualify, build]
     if: always() && github.event_name != 'workflow_dispatch' && needs.gate.result == 'success' && needs.gate.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -320,9 +331,9 @@ jobs:
             echo skip=true >> "$GITHUB_OUTPUT"
           fi
   publish:
-    needs: [gate, build, supersede]
+    needs: [gate, qualify, build, supersede]
     if: >-
-      always() && needs.gate.result == 'success' && needs.supersede.outputs.skip != 'true' && needs.gate.outputs.release == 'true' && (needs.gate.outputs.ui == 'true'
+      always() && needs.gate.result == 'success' && needs.qualify.result == 'success' && needs.supersede.outputs.skip != 'true' && needs.gate.outputs.release == 'true' && (needs.gate.outputs.ui == 'true'
       || needs.build.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -340,7 +351,7 @@ jobs:
       RECENT: ${{ needs.gate.outputs.recent }}
       UI: ${{ needs.gate.outputs.ui }}
       BACKEND: ${{ needs.gate.outputs.previous }}
-      UI_RUN: ${{ needs.gate.outputs.ui_run }}
+      UI_RUN: ${{ needs.qualify.outputs.ui_run }}
     steps:
       # deploy/ of this workflow's commit: publish-release.sh and the supersede check.
       - uses: actions/checkout@v4
@@ -352,7 +363,7 @@ jobs:
         if: env.UI != 'true'
         with:
           name: release
-      # The tree the qualifying ci run's app job built (gate); release.json binds it to version, backend and source.
+      # The tree the qualifying ci run's app job built (qualify); release.json binds it to version, backend and source.
       - name: UI archive
         if: env.UI == 'true'
         run: |
@@ -407,10 +418,10 @@ jobs:
           # Idempotent and retried on GitHub API errors; it handles the superseded 403 like the supersede job.
           .release/deploy/publish-release.sh "$@"
   report-failure:
-    needs: [gate, build, supersede, publish]
+    needs: [gate, qualify, build, supersede, publish]
     if: >-
       !cancelled() && needs.gate.outputs.ui != 'true'
-      && (needs.gate.result == 'failure' || needs.build.result == 'failure'
+      && (needs.gate.result == 'failure' || needs.qualify.result == 'failure' || needs.build.result == 'failure'
           || needs.supersede.result == 'failure' || needs.publish.result == 'failure')
     runs-on: ubuntu-24.04
     # This job writes only to the workflow's own annotations and summary.
@@ -419,14 +430,15 @@ jobs:
       - name: Record release recovery evidence
         env:
           CANDIDATE: ${{ needs.gate.outputs.sha }}
-          GATE_FAILURE: ${{ needs.gate.result == 'failure' && (needs.gate.outputs.failed_stage || 'gate') || '' }}
+          GATE_FAILURE: ${{ needs.gate.result == 'failure' && 'gate' || '' }}
+          QUALIFY_FAILURE: ${{ needs.qualify.result == 'failure' && 'Wait for exact-candidate qualification' || '' }}
           BUILD_FAILURE: ${{ needs.build.result == 'failure' && (needs.build.outputs.failed_stage || 'build job') || '' }}
           SUPERSEDE_FAILURE: ${{ needs.supersede.result == 'failure' && 'supersede' || '' }}
           PUBLISH_FAILURE: ${{ needs.publish.result == 'failure' && 'publish' || '' }}
         run: |
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] || CANDIDATE=unknown
           target="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          for stage in "$GATE_FAILURE" "$BUILD_FAILURE" "$SUPERSEDE_FAILURE" "$PUBLISH_FAILURE"; do
+          for stage in "$GATE_FAILURE" "$QUALIFY_FAILURE" "$BUILD_FAILURE" "$SUPERSEDE_FAILURE" "$PUBLISH_FAILURE"; do
             [ -n "$stage" ] || continue
             next='Inspect this attempt’s failed step before recovering through the release train.'
             if [ -n "$PUBLISH_FAILURE" ] || [ "$CANDIDATE" = unknown ]; then

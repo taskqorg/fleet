@@ -292,11 +292,19 @@ func matchReleaseWorkflow(published string, runs []dhRun, readJobs func(dhRun) (
 		if matched != nil {
 			return nil, false, nil
 		}
-		gate := releaseWorkflowJobNamed(r, jobs, "gate")
-		if !releaseIntervalContains(r.StartedAt, gate.StartedAt, publish.StartedAt) {
-			gate = releaseWorkflowJob{}
-		} else if msBetween(gate.CompletedAt, &publish.StartedAt) == nil {
-			gate.Steps = nil
+		beforePublish := func(name string) releaseWorkflowJob {
+			job := releaseWorkflowJobNamed(r, jobs, name)
+			if !releaseIntervalContains(r.StartedAt, job.StartedAt, publish.StartedAt) {
+				return releaseWorkflowJob{}
+			}
+			if msBetween(job.CompletedAt, &publish.StartedAt) == nil {
+				job.Steps = nil
+			}
+			return job
+		}
+		gate, qualify := beforePublish("gate"), beforePublish("qualify")
+		if qualify.Name == "" {
+			qualify = gate // before 2026-12-29 the gate waited for the candidate's checks
 		}
 		matched = &contract.DeliveryReleaseWorkflow{
 			Status: "observed", RunId: ptr(r.ID), Attempt: ptr(r.Attempt),
@@ -305,7 +313,7 @@ func matchReleaseWorkflow(published string, runs []dhRun, readJobs func(dhRun) (
 			PublishJob:     releaseInterval(publish.StartedAt, deref(publish.CompletedAt)),
 			CreationToGate: releaseInterval(r.CreatedAt, gate.StartedAt),
 			SlotWait:       releaseStepInterval(gate, releaseSlotStep),
-			Qualification:  releaseStepInterval(gate, releaseQualificationStep),
+			Qualification:  releaseStepInterval(qualify, releaseQualificationStep),
 		}
 	}
 	return matched, matched == nil && pending, nil
