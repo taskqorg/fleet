@@ -166,7 +166,8 @@ WITH hours AS (
       AND ($4::text[] IS NULL OR NOT (coalesce(e.project_id, '-') = ANY($4::text[])))
 ), task_runs AS (
     SELECT r.task_id, r.started_at, r.ended_at, r.last_seen_at, r.state, r.observation, r.updated_at, r.wait_reason, r.seq FROM window_runs r JOIN tasks t ON t.id = r.task_id
-), runs AS (
+), runs AS MATERIALIZED (
+    -- Once: inlined, it was summed again for every task under RLS.
     SELECT task_id, range_agg(tstzrange(started_at, observed_end, '[)')) AS during
     FROM task_runs
     CROSS JOIN LATERAL (
@@ -202,12 +203,12 @@ WITH hours AS (
       AND ($3::text[] IS NULL OR coalesce(tr.project_id, '-') = ANY($3::text[]))
       AND ($4::text[] IS NULL OR NOT (coalesce(tr.project_id, '-') = ANY($4::text[])))
     UNION ALL
-    SELECT t.id, 'blocked_problem', p.opened_at, CASE WHEN p.state <> 'open' THEN p.closed_at END
+    -- No join to tasks here: it compared every problem with every task, and observations takes only the tasks' waits.
+    SELECT coalesce(p.data->>'taskId', q.task_id,
+        CASE WHEN p.source='task-recovery' THEN split_part(p.cause,':',3) END), 'blocked_problem', p.opened_at, CASE WHEN p.state <> 'open' THEN p.closed_at END
     FROM problem p LEFT JOIN question q ON q.id=p.question_id
       AND ($3::text[] IS NULL OR coalesce(q.project_id, '-') = ANY($3::text[]))
       AND ($4::text[] IS NULL OR NOT (coalesce(q.project_id, '-') = ANY($4::text[])))
-    JOIN tasks t ON t.id=coalesce(p.data->>'taskId', q.task_id,
-        CASE WHEN p.source='task-recovery' THEN split_part(p.cause,':',3) END)
     WHERE p.tombstoned_at IS NULL AND (p.state='open' OR p.closed_at IS NOT NULL)
       AND p.source <> 'task-run-budget' -- a signal: the task goes on
       AND ($3::text[] IS NULL OR coalesce(p.project_id, '-') = ANY($3::text[]))
