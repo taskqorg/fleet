@@ -1,7 +1,8 @@
 // History (docs/designs/fleet-history.md, docs/design-system/pages/history.md): what happened in Fleet, newest first. One
 // list for every scope: the History page reads everything, a section its own (Lab: section lab), an object its own
 // (taskId, sessionId, hostId, botId, experimentId). Data: history_view; its first page rereads on activity changes and
-// older pages load on scroll (OR-65). Repeats come folded from the server with ×N (OR-58); the time is rightmost (OR-64).
+// older pages load on scroll (OR-65). Every event is its own row; Fold repeats asks
+// the server to fold them with ×N. The time is rightmost (OR-64).
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
@@ -197,6 +198,7 @@ export function History() {
   };
   const kind = createMemo<KindTab>(() => (KINDS.find(k => k.id === q().get('kind'))?.id ?? 'all'));
   const failed = createMemo(() => q().get('outcome') === 'failed');
+  const folded = createMemo(() => q().get('fold') === '1');
   const request = createMemo<Req>(() => {
     // The header focus, as Live and every cross-project screen apply it (prefs scopeIds); one object's history is that
     // object's, whatever the focus.
@@ -205,6 +207,7 @@ export function History() {
     for (const s of SCOPES) { const v = q().get(s.key); if (v) (r as Record<string, string>)[s.key] = v; }
     if (kind() !== 'all') r.kinds = [kind() as Exclude<KindTab, 'all'>];
     if (failed()) r.outcome = 'failed';
+    if (folded()) r.fold = true;
     return r;
   });
   // The object's readable name comes with the first page (scopeTitle); this read shares the feed's (one cache key).
@@ -234,6 +237,7 @@ export function History() {
             <For each={KINDS}>{k => <Button label={k.label} kind="quiet" pressed={kind() === k.id} onClick={() => set('kind', k.id === 'all' ? null : k.id)} />}</For>
           </div>
           <Button label="Failed" icon="octagon-x" pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
+          <Button label="Fold repeats" icon="layers-2" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
         </div>
       </div>
       <section class="panel">

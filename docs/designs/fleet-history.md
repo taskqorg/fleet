@@ -64,10 +64,13 @@ The initial migration backfills from what the source tables still hold. The sema
 - Narrow with `section`, `projectIds` (`-`: outside projects) or one object (`taskId`, `sessionId`, `hostId`, `botId`, `experimentId`).
 - Filter with `kinds`, `actor` and `outcome`.
 - Page older entries with `before` set to the reply's `nextCursor`.
+- Every stored entry is one entry of the reply. Fold repeats with `fold: true`; the default is off (owner, 2026-12-29).
 
-Scope filters use the activity indexes ([data layer](fleet-data-layer.md)). Consecutive entries of one kind and group with the same verb and outcome fold together (OR-58). Completed turns of the same task, or the same session for taskless work, fold within a page even when other entries intervene. The newest turn determines the row position and identity, the oldest determines `firstAt`, and `n` counts distinct runs. A failure takes precedence over a stop, then a successful finish. Filters apply to stored entries before folding. Lab trials still fold by experiment and count outcomes in `detail`.
+Scope filters use the activity indexes ([data layer](fleet-data-layer.md)).
 
-The page consumes a contiguous prefix of matching rows. When full, it can absorb repeats of groups already shown until it reaches the next new group or the raw read boundary. The cursor is the last consumed sequence so intervening entries remain reachable. A group can appear again on a later page.
+**Folding, only with `fold`.** The History page has it as a switch; Live's Just now and Lab's empty pane always ask for it (OR-58). Consecutive entries of one kind and group with the same verb and outcome fold together. Completed turns of the same task, or the same session for taskless work, fold within a page even when other entries intervene. The newest turn determines the row position and identity, the oldest determines `firstAt`, and `n` counts distinct runs. A failure takes precedence over a stop, then a successful finish. Filters apply to stored entries before folding. Lab trials still fold by experiment and count outcomes in `detail`.
+
+A folded page consumes a contiguous prefix of matching rows. When full, it can absorb repeats of groups already shown until it reaches the next new group or the raw read boundary. The cursor is the last consumed sequence so intervening entries remain reachable. A group can appear again on a later page.
 
 **Live tail.** Each entry is a change of kind `activity`. A mounted history rereads its first page when one arrives. The first page is small, and entries are far fewer than execution changes.
 

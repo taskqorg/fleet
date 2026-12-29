@@ -2,7 +2,7 @@ package main
 
 // History (history_view, docs/designs/fleet-history.md): the activity entries fleet_activity() writes, read as one list
 // for every scope. The global feed, a section's history and an object's history differ only in the request's filters.
-// Repeated turns fold across the page. Other repeats fold when consecutive (OR-58).
+// Every stored entry is a row. With fold, repeated turns fold across the page and other repeats when consecutive.
 
 import (
 	"encoding/json"
@@ -61,7 +61,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			out.ScopeTitle = &t
 		}
 	}
-	raw := limit*historyRaw + 1
+	fold, raw := r.Fold != nil && *r.Fold, limit+1
+	if fold {
+		raw = limit*historyRaw + 1
+	}
 	sql, args := sqlHistoryPage(r, before, raw)
 	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
@@ -123,6 +126,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	consumed, previous := 0, -1
 	for i, s := range all {
 		e := s.e
+		if !fold {
+			out.Entries, consumed = append(out.Entries, e), i+1
+			continue
+		}
 		index := -1
 		if scope, id := historyRunScope(e); scope != "" {
 			key := runGroup{deref(e.ProjectId), scope, id}

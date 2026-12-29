@@ -8338,6 +8338,21 @@ func TestSQLRules(t *testing.T) {
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
 				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
+			// Two runs of one task that end one after the other are two entries, and one with ×2 only when the reader folds.
+			for _, run := range []string{"signed-1", "signed-3"} {
+				lifecycleSQL(t, e, "UPDATE execution SET started_at=now(),ended_at=now() WHERE id=$1", run)
+			}
+			for _, c := range []struct {
+				body doc
+				want []int64 // n of each entry
+			}{{doc{}, []int64{1, 1}}, {doc{"fold": true}, []int64{2}}, {doc{"limit": 1}, []int64{1}}} {
+				c.body["taskId"], c.body["kinds"] = "signed-task", []string{"run"}
+				var got contract.HistoryViewReply
+				_, body := e.callJSON(t, "POST", "/api/ops/history_view", c.body, e.ownerHeaders())
+				if json.Unmarshal(jsonBytes(body), &got) != nil || len(got.Entries) != len(c.want) || got.Entries[0].N != c.want[0] || (got.NextCursor != nil) != (c.body["limit"] != nil) {
+					t.Errorf("History of two runs for %v: %s", c.body, jsonBytes(body))
+				}
+			}
 		}()
 		// A person of two projects reads one of them at a time: no row of the other one, of their own conversation outside
 		// projects or of a question to them elsewhere, and no request for a secret.
