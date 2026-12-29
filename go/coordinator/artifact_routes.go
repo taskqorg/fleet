@@ -147,7 +147,7 @@ func init() {
 			}
 		}
 		for _, p := range lastPlacementProblems() {
-			if pid := p.projectID; q.person == nil || fullAccess(q.person) || pid != nil && mayAccessProject(q.person, pid) {
+			if pid := p.projectID; q.person == nil || fullAccess(q.person) || pid != nil && mayAccessProjectID(q.person, *pid) {
 				problems = append(problems, recOf(p.fields))
 			}
 		}
@@ -276,20 +276,6 @@ func decodeValid[T any, P interface {
 	return t, nil
 }
 
-// mayAccessProject: the owner sees everything; anyone else a granted project, and architects the null project.
-func mayAccessProject(p *Person, projectID *string) bool {
-	if p == nil {
-		return false
-	}
-	if fullAccess(p) {
-		return true
-	}
-	if projectID == nil {
-		return contains(p.Roles, "architect")
-	}
-	return mayAccessProjectID(p, *projectID)
-}
-
 // hostMayRead: a host reads an artifact for its own open command that names it (delivery files, copies, verify), or for
 // its own execution in the artifact's project, or a start/script input of that execution. Lab examples never.
 func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, error) {
@@ -307,7 +293,7 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 	}
 	hostID := q.hostID()
 	if x.ProjectID != nil {
-		if !mayAccessProject(q.peopleSnapshot().person(q.host.Holder), x.ProjectID) {
+		if !mayAccessProjectID(q.peopleSnapshot().person(q.host.Holder), *x.ProjectID) {
 			return nil, fail(403, "Artifact not readable by this host")
 		}
 	}
