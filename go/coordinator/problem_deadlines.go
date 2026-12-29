@@ -308,11 +308,15 @@ func problemHold(q *Request, p db.Problem, owners map[string]db.ProblemOwnerInfo
 		}
 	} else if by != "fleet" {
 		act, err := q.db().ProblemHoldAct(q.ctx(), "problem:"+problemCode(p.Seq))
-		if err == nil && deref(p.HeldNeed) != "" { // held_at is then the time of the hand-up or of a reopening
-			since = act.At
+		at := 0.0
+		if err == nil {
+			at = float64(act.At.UnixMilli())
+			if deref(p.HeldNeed) != "" { // held_at is then the time of the hand-up or of a reopening
+				since = act.At
+			}
 		}
 		own := by == actor(q, "") || err == nil && q.person != nil && q.agent == "" && act.Person == q.person.Email
-		if s, err := signedAs(q, firstString(act.Actor, by), 0); err != nil || s == nil || by == "" || !privileged && !own && !problemHubFullReader(q) {
+		if s, err := signedAs(q, firstString(act.Actor, by), at); err != nil || s == nil || by == "" || !privileged && !own && !problemHubFullReader(q) {
 			by = ""
 		} else {
 			by = s.Text

@@ -1235,6 +1235,7 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 			continue
 		}
 		run := botRunRowToContract(row, linkedByRun[row.ID])
+		run.SentBy = optStr(senderOf(row.SentBy, row.TraceActor))
 		out.Runs, senders = append(out.Runs, run), append(senders, run.SentBy)
 	}
 	if err := signText(q, senders...); err != nil {

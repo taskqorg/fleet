@@ -2305,8 +2305,10 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var checks contract.BotRunsReply
+		// The run that asked for it is its sender, not the login whose rights it has; this one names no run that is known.
+		lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"traceActor":"execution:invented"}' WHERE id=$1`, *routine.Run.ExecutionId)
 		e.opInto(t, "bot_runs", doc{"botId": bot, "quiet": true}, headers, &checks)
-		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id {
+		if len(checks.Runs) != 1 || checks.Runs[0].Id != routine.Run.Id || deref(checks.Runs[0].SentBy) != "Agent" {
 			t.Fatalf("quiet history did not include the completed run: %+v", checks.Runs)
 		}
 		e.opInto(t, "sessions_list", doc{"filter": doc{"botId": []string{bot}}, "group": "attention", "limit": 1}, headers, &listed)
@@ -3485,7 +3487,7 @@ func TestSQLRules(t *testing.T) {
 		// The outside agent of a person with full access takes it through the hub, and reads there that it is the holder.
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('taker-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('taker',$1,'Invented agent','taker-client','fixture','')`, testOwnerEmail)
-		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, started: time.Now()}
+		taker := &hubFleetCall{auth: &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "taker", label: "Invented agent"}, sessionID: "ms_taker.signature", started: time.Now()}
 		request, name := httptest.NewRequest("POST", "/mcp", nil), "Session for "+signatureWord(taker.auth.person.Name, signatureLetters)
 		if _, err := e.app.dispatchHubFleetOp(e.ctx, request, taker, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it"})); err != nil {
 			t.Errorf("take a hand-up: %v", err)
@@ -3496,6 +3498,8 @@ func TestSQLRules(t *testing.T) {
 		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
 			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
 		}
+		// A title the session states later changes no signature of the act.
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,value) VALUES (gen_random_uuid()::text,'invented','agent-session:taker/ms_taker','title','"Later"')`)
 		// Since: the time of the holder's own act. held_at has the hand-up, and after a reopening the reopening.
 		lifecycleSQL(t, e, "UPDATE problem SET held_at=now()-interval '6 days' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '2 days' WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem)
@@ -7413,6 +7417,24 @@ func TestSQLRules(t *testing.T) {
 		ask(doc{"youtrackProjects": []string{"AAA"}}, nil, 400)
 		grant := ask(doc{"youtrackProjects": []string{"bbb", "AAA"}}, owner, 200)
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: "listed", session: outsideSessionPrefix + "listed/1"}
+		// A request of an outside session names that session on the grant and on its card, not the person it works for.
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('asks-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('asks',$1,'Invented agent','asks-client','fixture','')`, testOwnerEmail)
+		session := &hubFleetCall{auth: &hubAuthContext{person: auth.person, connID: "asks"}, sessionID: "ms_asks.signature", started: time.Now()}
+		if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), session, "access_grant_ask", jsonBytes(doc{"projectId": project, "requestId": newID(), "kind": "youtrack", "level": "read",
+			"scope": doc{"youtrackProjects": []string{"CCC"}}, "people": owner, "reason": "Invented"})); err != nil {
+			t.Error(err)
+		} else {
+			card := jsonPathString(jsonBytes(out.result), "questionId")
+			for op, body := range map[string]doc{"access_grants": {"projectId": project}, "questions_list": {"questionId": card}, "entity_card": {"kind": "question", "id": card}} {
+				if _, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"Session for `+signatureWord(auth.person.Name, signatureLetters)+`"`) {
+					t.Errorf("the request of an outside session in %s: %s", op, jsonBytes(reply))
+				}
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": card, "answer": approvalNo}, e.ownerHeaders()); code != 200 {
+				t.Error(code, reply)
+			}
+		}
 		call := func(tool string, args doc) (string, error) {
 			args["projectId"] = project
 			site, hub := browserOrigin, e.app.agentHubOrigin // the record opens on the site: the Hub's address has no pages
@@ -7851,6 +7873,13 @@ func TestSQLRules(t *testing.T) {
 				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
 					t.Errorf("run %s reads %q, want %q", x.ID, got.Text, want)
 				}
+			}
+			// A message that a run wrote is that run's, though the row keeps the person whose rights it has.
+			lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES ('signed-talk',$1,$2)", project, testOwnerEmail)
+			lifecycleSQL(t, e, `UPDATE execution SET session_id='signed-talk', data='{"traceActor":"execution:signed-1"}' WHERE id='signed-2'`)
+			lifecycleSQL(t, e, "INSERT INTO message(id,session_id,execution_id,project_id,text,sent_by,payload) VALUES ('signed-message','signed-talk','signed-2',$1,'Invented','"+testOwnerEmail+"','{}')", project)
+			if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"session": "signed-talk"}, "limit": 5}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Cx `+code+` for InvPM"`) {
+				t.Errorf("a message that a run wrote: %s", jsonBytes(thread))
 			}
 			// A bot renamed after the run started changes no signature of that run.
 			lifecycleSQL(t, e, "UPDATE execution SET started_at=now() WHERE id='signed-1'")
