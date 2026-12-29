@@ -429,8 +429,9 @@ func (e *executor) sweepLocal(roots []string, tmp bool, tier int) cleanupLedger 
 	c.add(trimSharedGoCaches(e.root, trimAge, now))
 	c.add(trimUserGoCache(trimAge, now))
 	c.add(e.evictForReserve(e.root, tier))
+	c.add(sweepTmp(filepath.Join(e.root, "spool"), publishingTemp, age, now))
 	if tmp {
-		c.add(sweepTmp("/tmp", age, now))
+		c.add(sweepTmp("/tmp", "", age, now))
 	}
 	c.trimVolume(e.root)
 	return c
@@ -657,9 +658,9 @@ func (c *cleanupLedger) add(o cleanupLedger) {
 	}
 }
 
-// sweepTmp: an entry is removed when the executor user owns it, its newest change within two levels is older than age,
+// sweepTmp: an entry whose name starts with prefix is removed when the executor user owns it, its newest change within two levels is older than age,
 // and it holds no socket within those levels (a live program's endpoint).
-func sweepTmp(dir string, age time.Duration, now time.Time) cleanupLedger {
+func sweepTmp(dir, prefix string, age time.Duration, now time.Time) cleanupLedger {
 	var c cleanupLedger
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -668,7 +669,7 @@ func sweepTmp(dir string, age time.Duration, now time.Time) cleanupLedger {
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
 		st, err := os.Lstat(p)
-		if err != nil || owner(st) != os.Geteuid() {
+		if err != nil || owner(st) != os.Geteuid() || !strings.HasPrefix(e.Name(), prefix) {
 			continue
 		}
 		newest, keep := recent(p, st, 2)
