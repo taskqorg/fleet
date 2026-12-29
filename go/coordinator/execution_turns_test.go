@@ -7286,6 +7286,26 @@ func TestSQLRules(t *testing.T) {
 						t.Errorf("%s: the stop of a run without a host is %s, %v", c.name, status, err)
 					}
 				}
+				// The pass finds the open start commands by their own index, also under row security.
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					if _, err := q.tx.Exec(q.ctx(), "SET LOCAL enable_seqscan=off"); err != nil {
+						return err
+					}
+					rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+					sub := *q
+					sub.tx = rec
+					if _, err := sub.db().CommandsStranded(q.ctx(), nil); err != nil {
+						return err
+					}
+					read := rec.by[rec.order[0]]
+					plan, err := explainOne(q, read.sql, read.args)
+					if err == nil && !strings.Contains(plan, "command_open_start") {
+						t.Errorf("%s: the stranded commands are read without their index:\n%s", c.name, plan)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
 				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled' WHERE id=$1", *turn)
 				// The cancelled replacement is not billable work of the task.
 				lifecycleSQL(t, e, "UPDATE execution SET project_id='specq' WHERE task_id=$1", task)
