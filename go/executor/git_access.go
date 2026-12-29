@@ -179,20 +179,6 @@ func gitApply(c *exec.Cmd, vars []string) {
 	if len(c.Args) == 0 || c.Args[0] != "git" {
 		return // a run's process, not the executor's own Git
 	}
-	var at []string // the repository c works in
-	for i, arg := range c.Args {
-		if arg == "-C" && i+1 < len(c.Args) {
-			at = append(at, arg, c.Args[i+1])
-		} else if strings.HasPrefix(arg, "--git-dir=") {
-			at = append(at, arg)
-		}
-	}
-	settings := hardenedGit(append(at, gitTransportSettings...)...).Cmd
-	settings.Dir = c.Dir
-	if err := checkGitTransport(settings); err != nil {
-		c.Err = err // c does not start
-		return
-	}
 	for _, v := range vars {
 		if key, ok := strings.CutPrefix(v, gitReadMark); ok {
 			useGitRead(c, key)
@@ -202,27 +188,14 @@ func gitApply(c *exec.Cmd, vars []string) {
 	limitGit(c)
 }
 
-// gitTransportSettings: the arguments that list the settings of a checkout which change how Git reaches a remote.
-var gitTransportSettings = []string{"config", "--name-only", "--get-regexp",
-	`^(url\.|https?\.|core\.(gitproxy|sshcommand|alternaterefscommand|askpass)$|gc\.recentobjectshook$|remote\.(https://|ssh://|git@|.*\.(proxy|vcs|uploadpack|receivepack)$))`}
-
-// checkGitTransport runs c, a gitTransportSettings listing, and refuses a checkout that has any.
-func checkGitTransport(c *exec.Cmd) error {
-	_, err := boundedOutput(c, probeWait)
-	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 { // 1: none is set
-		return errors.New("checkout-transport-settings: the checkout's Git configuration must not set url, http, proxy or command settings of a remote")
-	}
-	return nil
-}
-
 // gitProtocols: how the executor's own Git reaches a remote; the tests add file.
 var gitProtocols = "https:ssh"
 
-// limitGit: c, a Git process of the executor at a remote, uses gitProtocols, no submodules and the credential helpers
-// among args only.
+// limitGit: c, a Git process of the executor at a remote, uses gitProtocols and no submodules, and asks no other remote for a
+// missing object; args are more Git options.
 func limitGit(c *exec.Cmd, args ...string) {
-	setEnvKV(c, "GIT_ALLOW_PROTOCOL="+gitProtocols)
-	c.Args = slices.Insert(c.Args, 1, append([]string{"-c", "fetch.recurseSubmodules=false", "-c", "push.gpgSign=false", "-c", "credential.helper="}, args...)...)
+	setEnvKV(c, "GIT_ALLOW_PROTOCOL="+gitProtocols, "GIT_NO_LAZY_FETCH=1")
+	c.Args = slices.Insert(c.Args, 1, append([]string{"-c", "fetch.recurseSubmodules=false", "-c", "push.gpgSign=false"}, args...)...)
 }
 
 // removeConnection deletes <dir>/<name> (deploy key and its files) after the last project using it was archived. The

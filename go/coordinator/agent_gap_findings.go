@@ -104,7 +104,7 @@ func agentGapFindingOf(q *Request, class string) (*gapFinding, error) {
 	return nil, nil
 }
 
-// gapNoFinding: the SQLSTATEs of database refusals that open no finding (noFinding of the family). Never nil:
+// gapNoFinding: the SQLSTATE classes of database refusals that open no finding (noFinding of the family). Never nil:
 // ANY(NULL) would drop every database refusal from the count.
 func gapNoFinding(rules *gapRules) []string {
 	return append([]string{}, rules.Families["database-error"].NoFinding...)
@@ -174,7 +174,7 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	noFinding := gapNoFinding(rules)
 	// A database refusal's line is its SQLSTATE; the agent_gaps read still counts these rows.
 	rows = slices.DeleteFunc(rows, func(x db.AgentGapRowsRow) bool {
-		return x.Family == "database-error" && slices.Contains(noFinding, x.Line)
+		return x.Family == "database-error" && len(x.Line) == 5 && slices.Contains(noFinding, x.Line[:2])
 	})
 	reply := agentGapsReplyOf(rules, rows, &contract.AgentGapsRequest{}, nil, from, now, fr.Days)
 	classes := map[string]contract.AgentGapClass{}

@@ -236,7 +236,7 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if data.Escalation != "work-stall" && kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
+		if data.Escalation != "work-stall" && !data.ownerMerge() && kind != "act" && (kind != "choice" || len(tgChoices(row.Options)) > 0) && (tp.Language == "ru" && data.InboxPresentation == nil && !data.InboxRussianRequested ||
 			tp.Language != "ru" && data.RecommendationBot == "" && data.DeliveryAuthority == nil && decisionRecommendation(data) == nil) {
 			deferred, err := askDecisionRecommendation(q, row, tp.Language, false)
 			if err != nil {
@@ -602,6 +602,8 @@ func telegramDecisionEffect(choice, kind, lang string) string {
 		return say(lang, "effect"+choice, "")
 	case approvalYes:
 		return say(lang, "effectApprove", "")
+	case ownerMergeYes:
+		return say(lang, "effectMerge", "")
 	case approvalNo:
 		return say(lang, "effectDecline", "")
 	default:
@@ -612,8 +614,13 @@ func telegramDecisionEffect(choice, kind, lang string) string {
 	}
 }
 
+// ownerMerge: the card shows Fleet's own words only, and no bot is asked for others.
+func (d telegramDecisionData) ownerMerge() bool {
+	return d.Approval != nil && d.Approval.Action == ownerMergeApproval
+}
+
 func (d telegramDecisionData) presentation(lang string) *contract.TelegramDecisionPresentation {
-	if d.InboxPresentation != nil && d.InboxPresentation.Language == lang {
+	if d.InboxPresentation != nil && d.InboxPresentation.Language == lang && !d.ownerMerge() {
 		return d.InboxPresentation
 	}
 	return nil
@@ -633,6 +640,8 @@ func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDe
 		switch choice {
 		case "accepted", "rejected", designRework:
 			label = say(lang, "decision"+choice, "")
+		case ownerMergeYes:
+			label = say(lang, "btnMerge", "")
 		case approvalYes, approvalNo:
 			label = say(lang, "btn"+strings.ReplaceAll(choice, " ", ""), "")
 		default:
@@ -963,8 +972,6 @@ func init() {
 		"decisionCurrentTaskWaiting": {"The task is waiting for this decision.", "Задача ждёт этого решения."},
 		"decisionNoOutcome":          {"The result has no summary in Fleet.", "Краткое описание результата отсутствует в Fleet."},
 		"decisionChoose":             {"Choose one option", "Выберите один вариант"},
-		"decisionPersonActor":        {"Fleet user", "Пользователь Fleet"},
-		"decisionAgentActor":         {"Fleet agent", "Агент Fleet"},
 		"decisionWaiting":            {"Waiting: %s", "Ожидают: %s"},
 		"decisionWait":               {"Without an answer, this decision stays open.", "Без ответа решение останется открытым."},
 		"decisionWaitAct":            {"The request stays open until the action is completed in Fleet.", "Запрос останется открытым до выполнения действия в Fleet."},
@@ -981,6 +988,9 @@ func init() {
 		"effectrejected":             {"Leave the task without an accepted result.", "Задача останется без принятого результата."},
 		"effect" + designRework:      {"Return the proposal for changes.", "Предложение вернётся на доработку."},
 		"effectApprove":              {"The requested action can proceed.", "Запрошенное действие можно будет выполнить."},
+		"approvalStop":               {"This ends an earlier stop: %s", "Это снимет прежнюю остановку: %s"},
+		"btnMerge":                   {"Merge and deploy", "Влить и выложить"},
+		"effectMerge":                {"Merges this commit into the default branch. This deploys to production.", "Вольёт этот коммит в основную ветку. Это выложит изменения в продакшен."},
 		"effectDecline":              {"Authorization for the action is declined.", "Действие останется без разрешения."},
 		"effectAuthority":            {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
 		"decisionUnsealed":           {"Pictures taken by the designer", "Картинки снял дизайнер"},

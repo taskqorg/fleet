@@ -63,6 +63,21 @@ func TestPipelineStep(t *testing.T) {
 		}
 	}
 
+	// An input that no later read can bring fails the run at once, in the gateway's words and without a hint it cannot use.
+	for _, c := range []struct {
+		code, output, want string
+		status             int
+	}{
+		{"file-not-found", `{"error":"file-not-found","reason":"no such file"}`, "input:a: file-not-found: no such file", 400},
+		{"reply-too-large", `{"error":"reply-too-large","reason":"the file has 9 bytes","hint":"read its end with tailBytes"}`, "input:a: reply-too-large: the file has 9 bytes", 400},
+		{"access-unreachable", `{"text":"no route"}`, "input:a: access-unreachable: no route", 503},
+	} {
+		var refused *HTTPError
+		if !errors.As(refInputUnread("a", contract.CallLine{ErrorCode: &c.code, Output: json.RawMessage(c.output)}), &refused) || refused.Code != c.status || refused.Msg != c.want {
+			t.Errorf("%s: %+v, want %d %q", c.code, refused, c.status, c.want)
+		}
+	}
+
 	// An interrupted script is repeated only when its host proved that this very launch left nothing running.
 	for _, c := range []struct {
 		name   string

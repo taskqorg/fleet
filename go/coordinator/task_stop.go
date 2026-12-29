@@ -33,10 +33,16 @@ var (
 	errOutsideTaskTurn = fail(409, "The task is finishing outside Fleet. Use task_release to give it back to Fleet")
 	errPausedTaskMerge = fail(409, "The task is paused or held: Fleet neither marks its change ready nor merges it. Resume or release the task first")
 	errOutsideMerge    = fail(409, "The task is finishing outside Fleet: Fleet does not merge its change. Use task_release to give the task back to Fleet")
+	errEndedTaskMerge  = fail(409, "The task has ended (cancelled or failed): Fleet does not merge its change for a run. A failed task comes back with task_retry. A cancelled task does not come back: create a new task if the change is still wanted")
 )
 
 func taskStopped(t db.Task) bool {
 	return t.State == db.TaskStatePaused || t.HeldBy != nil || openTask[string(t.State)] && finishingOutside(t)
+}
+
+// taskEnded: cancelled or failed. Nobody wants its change any more, so Fleet switches its merge off like a stopped task's.
+func taskEnded(t db.Task) bool {
+	return t.State == db.TaskStateCancelled || t.State == db.TaskStateFailed
 }
 
 // taskTurnStopped: the turn waits for the task to return to Fleet's hands; its message stays queued.
@@ -46,7 +52,8 @@ func taskTurnStopped(err error) bool {
 
 // checkTaskMerge refuses request_merge of a stopped task's change, and mark_ready while the task is paused or held.
 // sourceTask is the task of the calling execution; the
-// change's own receipts name its task when the caller has none or another one. The task lock serializes the merge
+// change's own receipts name its task when the caller has none or another one. Last, it refuses the request_merge of a
+// run whose own task has ended; a request that names no run stays that person's decision. The task lock serializes the merge
 // with a pause, a hold or an answer that stops the task.
 func checkTaskMerge(q *Request, action, project, repo string, number int64, branch, sourceTask string) error {
 	tasks := []string{sourceTask}
@@ -64,6 +71,7 @@ func checkTaskMerge(q *Request, action, project, repo string, number int64, bran
 			tasks = append(tasks, owner)
 		}
 	}
+	ended := false
 	for _, id := range tasks {
 		if id == "" {
 			continue
@@ -87,12 +95,16 @@ func checkTaskMerge(q *Request, action, project, repo string, number int64, bran
 			}
 			return errPausedTaskMerge
 		}
+		ended = ended || id == sourceTask && action == "request_merge" && taskEnded(t)
+	}
+	if ended {
+		return errEndedTaskMerge
 	}
 	return nil
 }
 
-// wakeStoppedTaskMerge: a merge request that reached the forge while its task was being stopped is switched off by the
-// task's next wake.
+// wakeStoppedTaskMerge: a merge request that reached the forge while its task was being stopped or ended is switched off
+// by the task's next wake.
 func wakeStoppedTaskMerge(q *Request, project, repo string, number int64) error {
 	id, err := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{
 		ProjectID: project, Target: "publishing:" + repo, Number: strconv.FormatInt(number, 10)})
@@ -103,7 +115,7 @@ func wakeStoppedTaskMerge(q *Request, project, repo string, number int64) error 
 		return err
 	}
 	t, err := taskLoad(q, id)
-	if errors.Is(err, errNotFound) || err == nil && !taskStopped(t) {
+	if errors.Is(err, errNotFound) || err == nil && !taskStopped(t) && !taskEnded(t) {
 		return nil
 	}
 	if err != nil {
@@ -131,12 +143,14 @@ func mergeStopStep(requested, attempts int64, status string) (queue bool, next t
 	return true, mergeStopSlowRepeat
 }
 
-// stopTaskMerges switches off auto-merge and leaves the merge queue for a stopped task's open changes, once per stop
-// and once per merge request Fleet makes after it. A merge a person starts on the forge later stays theirs.
+// stopTaskMerges switches off auto-merge and leaves the merge queue for a stopped task's open changes, once per stop and
+// once per merge request Fleet makes after it, and for an ended task's, once per merge request of a run. A merge a person
+// starts on the forge after the stop stays theirs; so does one a person requests through Fleet for an ended task (for a
+// stopped task that request is refused).
 func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 	var due time.Time
 	project := deref(t.ProjectID)
-	if project == "" || !taskStopped(t) {
+	if project == "" || !taskStopped(t) && !taskEnded(t) {
 		return due, nil
 	}
 	rows, err := q.db().TaskReviewPublishedChanges(q.ctx(), t.ID)
@@ -158,7 +172,7 @@ func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 			continue // another task delivers this change now
 		}
 		stop, err := q.db().ChangeMergeStop(q.ctx(), db.ChangeMergeStopParams{
-			TaskTarget: "task:" + t.ID, ProjectID: project, Target: "publishing:" + r.Repo, Number: strconv.FormatInt(r.Number, 10)})
+			TaskTarget: "task:" + t.ID, ProjectID: project, Target: "publishing:" + r.Repo, Number: strconv.FormatInt(r.Number, 10), ByRuns: taskEnded(t)})
 		if err != nil {
 			return due, err
 		}

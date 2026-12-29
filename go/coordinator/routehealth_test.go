@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 )
 
 // Requirement: docs/designs/fleet-route-health.md: a route that fails before the agent starts is tested, closes when a
-// test or a second run fails, and opens again only on a passing test or a started run. Risk: a broken route takes and
+// test or a second run fails, and opens again only on a passing test or a run that succeeded. Risk: a broken route takes and
 // fails every run, a flapping route opens and closes without end, or a route stays closed and its queue stops.
 func TestRouteState(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -22,15 +23,34 @@ func TestRouteState(t *testing.T) {
 			"preparation failed: working directory unavailable":                             "host-checkout",
 			"preparation failed: readiness-check-failed: remote unreachable":                "host-remote",
 			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
+			"preparation failed: " + contract.GitReadRefused + ": HTTP 403":                 "",
+			"preparation failed: " + contract.CheckoutLayout + ": Replace it":               "host-setting",
 			"preparation failed: git worktree add: no space left on device":                 "host-files",
 			"preparation failed: project-forge-unready":                                     "host-not-ready",
 			browserGrantRefusal: "host-not-ready", // requeued, no route failure
-			"preparation failed: native account/session binding mismatch":      "",
-			"preparation failed: " + contract.ForgePermissionDenied + ": push": "",
-			"harness exited with status 1":                                     "",
+			"preparation failed: native account/session binding mismatch":                                       "",
+			"preparation failed: " + contract.ForgePermissionDenied + ": push":                                  "",
+			"preparation failed: forge-actor-auth-unready: no working gitlab login for gitlab.example.com on a": "host-forge-login",
+			"harness exited with status 1":                                                                      "",
 		} {
 			if got := hostFaultKind(problem); got != want {
 				t.Errorf("%s: host fault %q, want %q", problem, got, want)
+			}
+		}
+		empty, login := nothingDelivered, "preparation failed: forge-actor-auth-unready"
+		for name, c := range map[string]struct {
+			run            db.Execution
+			proof, failure bool
+		}{
+			"started":                      {run: db.Execution{State: db.ExecutionStateRunning, StartedAt: &now}},
+			"started, then lost":           {run: db.Execution{State: db.ExecutionStateFailed, Observation: db.ObservationUnconfirmed, StartedAt: &now}},
+			"ended with nothing delivered": {run: db.Execution{State: db.ExecutionStateFailed, StartedAt: &now, Problem: &empty}},
+			"succeeded":                    {run: db.Execution{State: db.ExecutionStateSucceeded, StartedAt: &now}, proof: true},
+			"no forge login for the start": {run: db.Execution{State: db.ExecutionStateFailed, Problem: &login}, failure: true},
+		} {
+			c.run.Observation = db.Observation(firstString(string(c.run.Observation), string(db.ObservationConfirmed)))
+			if ev := routeRunEvent(c.run); ev.Proof != c.proof || ev.Failure != c.failure {
+				t.Errorf("a run %s: proof %t, failure %t", name, ev.Proof, ev.Failure)
 			}
 		}
 	})
@@ -41,6 +61,7 @@ func TestRouteState(t *testing.T) {
 		pass, failed := routeEvent{Test: routeTestPassed}, routeEvent{Test: routeTestFailed, Cause: "host-files"}
 		suspect := db.RouteHealth{State: RouteSuspect, LastCause: "host-remote", Failures: 1, Since: ago}
 		down := db.RouteHealth{State: RouteDown, LastCause: "host-remote", Since: ago, TestFailures: 1}
+		login := db.RouteHealth{State: RouteDown, LastCause: "host-forge-login", Since: ago}
 		held := db.RouteHealth{State: RouteDown, Since: ago, HeldUntil: &soon}
 		for _, c := range []struct {
 			name  string
@@ -51,8 +72,10 @@ func TestRouteState(t *testing.T) {
 			{"first failure", db.RouteHealth{}, fail, RouteSuspect},
 			{"the same cause again", suspect, fail, RouteDown},
 			{"soon after a passing test", db.RouteHealth{State: RouteHealthy, PassedAt: &ago}, fail, RouteDown},
-			{"suspect, a run started", suspect, routeEvent{Proof: true, Began: now}, RouteHealthy},
+			{"suspect, a run succeeded", suspect, routeEvent{Proof: true, Began: now}, RouteHealthy},
 			{"suspect, a run from before the fall", suspect, routeEvent{Proof: true, Began: now.Add(-time.Hour)}, RouteSuspect},
+			{"no forge login, a run that did not publish", login, routeEvent{Proof: true, Began: now, NoLogin: true}, RouteDown},
+			{"no forge login, a run that published", login, routeEvent{Proof: true, Began: now}, RouteHealthy},
 			{"suspect, the test passes", suspect, pass, RouteHealthy},
 			{"suspect, the test fails", suspect, failed, RouteDown},
 			{"down, the test passes", down, pass, RouteHealthy},
@@ -75,27 +98,46 @@ func TestRouteState(t *testing.T) {
 			return contract.ReadinessCheck{Check: check, Status: contract.CheckStatusOk}
 		}
 		bad := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed}
+		login := contract.ReadinessCheck{Check: "forge", Status: contract.CheckStatusFailed, Reason: new("forge-actor-auth-unready")}
+		refused := contract.ReadinessCheck{Check: contract.RouteCheckFetch, Status: contract.CheckStatusFailed, Reason: new(contract.GitReadRefused + ": HTTP 403")}
 		for name, c := range map[string]struct {
-			checks []contract.ReadinessCheck
-			want   string
+			checks      []contract.ReadinessCheck
+			want, cause string
 		}{
-			"pass":            {[]contract.ReadinessCheck{ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestPassed},
-			"an old executor": {[]contract.ReadinessCheck{ok("remote")}, routeTestUnknown},
-			"the fetch fails": {[]contract.ReadinessCheck{bad, ok(contract.RouteCheckWorktree)}, routeTestFailed},
+			"pass":                            {[]contract.ReadinessCheck{ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestPassed, ""},
+			"an old executor":                 {[]contract.ReadinessCheck{ok("remote")}, routeTestUnknown, ""},
+			"a refused read":                  {[]contract.ReadinessCheck{refused, ok(contract.RouteCheckWorktree)}, routeTestUnknown, ""},
+			"the fetch fails":                 {[]contract.ReadinessCheck{bad, ok(contract.RouteCheckWorktree)}, routeTestFailed, "host-remote"},
+			"no forge login":                  {[]contract.ReadinessCheck{login, ok(contract.RouteCheckFetch), ok(contract.RouteCheckWorktree)}, routeTestFailed, "host-forge-login"},
+			"no forge login, the fetch fails": {[]contract.ReadinessCheck{login, bad, ok(contract.RouteCheckWorktree)}, routeTestFailed, "host-remote"},
 		} {
-			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})).Test; got != c.want {
-				t.Errorf("%s: %q, want %q", name, got, c.want)
+			if got := routeVerdict(jsonBytes(contract.Readiness{Checks: c.checks})); got.Test != c.want || got.Cause != c.cause {
+				t.Errorf("%s: %q for %q, want %q for %q", name, got.Test, got.Cause, c.want, c.cause)
 			}
+		}
+		blocked := contract.RouteFetchFailed + ": " + contract.GitReadBlocked + ": invented"
+		if got := routeCheckLine(contract.ReadinessCheck{Check: contract.RouteCheckFetch, Reason: &blocked}); !strings.Contains(got, "before Fleet") {
+			t.Errorf("a blocked read: %q", got)
 		}
 	})
 
 	t.Run("placement", func(t *testing.T) {
 		k := routeKey{host: "a", kind: "claude", project: "app"}
-		for state, want := range map[string]string{RouteSuspect: "a", RouteDown: "b"} {
+		for _, c := range []struct {
+			state, cause string
+			noLogin      bool
+			want         string
+		}{
+			{RouteSuspect, "", false, "a"},
+			{RouteDown, "", false, "b"},
+			{RouteDown, "host-forge-login", false, "b"},
+			{RouteDown, "host-forge-login", true, "a"}, // a review needs no forge login
+			{RouteDown, "host-remote", true, "b"},
+		} {
 			out := []*candidate{{Host: "a", Harness: "claude"}, {Host: "b", Harness: "claude"}}
-			applyRouteHealth(out, map[routeKey]db.RouteHealth{k: {State: state}}, "claude", "app", false)
-			if best, _, _ := dispatchChoice(out); best == nil || best.Host != want {
-				t.Errorf("%s: runs on %v, want %q", state, best, want)
+			applyRouteHealth(out, map[routeKey]db.RouteHealth{k: {State: c.state, LastCause: c.cause}}, "claude", "app", false, c.noLogin)
+			if best, _, _ := dispatchChoice(out); best == nil || best.Host != c.want {
+				t.Errorf("%+v: runs on %v", c, best)
 			}
 		}
 	})

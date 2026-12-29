@@ -544,16 +544,7 @@ func init() {
 					}
 					bindToolCallerSpan(q, deref(row.TaskID), s.Role)
 					if s.BotID != "" {
-						bot, err := unscoped(q, func() (botFull, error) {
-							return readBotFull(q, s.BotID)
-						})
-						if errors.Is(err, errNotFound) {
-							return fail(403, "Bot no longer exists")
-						}
-						if err != nil {
-							return err
-						}
-						if err := botAuthorityCheck(q, &bot); err != nil {
+						if _, err := storedBotAuthority(q, s.BotID); err != nil {
 							return err
 						}
 					}
@@ -911,7 +902,7 @@ func focusProjectOf(q *Request, f *agentFocus, p string, settings bool) (string,
 	ids, all := focusIDsOf(f), f != nil && string(f.ProjectIDs) == `"*"`
 	if p == "" {
 		if all || len(ids) != 1 {
-			return "", fail(400, "Expected projectId: the session focus holds several projects")
+			return "", fail(400, `The session focus does not name one project. Pass projectId if this tool takes it, as project_detail does. Otherwise call focus_set {projectIds: ["<project id>"]} and repeat the call.`)
 		}
 		p = ids[0]
 	}
@@ -1099,11 +1090,12 @@ func agentMay(p *Person, name string) bool {
 	return true
 }
 
-// agentTools: the agent table plus every operation the director may call, as published by tools/list.
+// agentTools: the agent table plus every operation the director may call, as published by tools/list. What Fleet refuses to
+// every run is not offered; a call of it still gets the refusal that names the way.
 func agentTools(p *Person, designer bool) []string {
 	out := []string{}
 	for n := range operations {
-		if designer && !contract.FleetDesignerAgentTool(n) {
+		if designer && !contract.FleetDesignerAgentTool(n) || closedToAgents[n] != "" || n == forgeHygieneOp {
 			continue
 		}
 		if agentTable(n) || agentMay(p, n) {
@@ -1243,6 +1235,12 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 			return nil, err
 		}
 		if s == nil && sessionArg != "" {
+			// The id of a run is often passed as the conversation. Its conversation is named only to a caller who may see the run.
+			if x, err := executionMaybe(q, sessionArg); err != nil {
+				return nil, err
+			} else if x != nil && x.SessionID != "" && x.ProjectID != "" && mayAccessProjectID(q.person, x.ProjectID) {
+				return nil, fail(404, "Session not found. "+sessionArg+" is the id of a run, not of a conversation. The run belongs to conversation "+x.SessionID+": pass that as sessionId.")
+			}
 			return nil, fail(404, "Session not found. Use a conversation ID for sessionId. For a readiness host job started from this session, pass executionId instead.")
 		}
 		if s != nil && s.ProjectID != "" && (s.ProjectID == e.ProjectID || q.botReads) && mayAccessProjectID(q.person, s.ProjectID) {

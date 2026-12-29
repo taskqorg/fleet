@@ -123,6 +123,7 @@
     .lrow[data-kind=event] .lr-in > .lr-main { flex: 1 1 calc(100% - 6rem); }
     .lrow[data-kind=event] .lr-in > .lr-age { order: 1; margin-inline-start: auto; }
     .lrow[data-kind=event] .lr-in > :is(.row-facts, .lr-fact) { order: 2; margin-inline-start: auto; }
+    .lrow[data-kind=event] .lr-in > .lr-main ~ .row-facts:has(> *) { flex-basis: 100%; justify-content: flex-end; }
     .lrow[data-kind=event] .lr-in > .lr-fact + .row-facts { margin-inline-start: var(--space-3); }
   }
   .lr-two { display: flex; flex-direction: column; }
@@ -1046,7 +1047,7 @@
 .dt-report small { display: block; color: var(--fg-muted); }
 .dt-report .dt-failure { color: var(--danger-fg); }
 .dt-phase, .dt-grid, .dt-ranks > li {
-  --dt-tracks: minmax(0, 1fr) minmax(0, 11.25rem);
+  --dt-tracks: minmax(0, 1fr) minmax(0, calc(11.25rem + var(--space-4)));
   display: grid;
   grid-template-columns: var(--dt-tracks);
   align-items: start;
@@ -1070,7 +1071,7 @@
 .dt-measures, .dt-measure-head {
   display: grid;
   grid-template-columns: repeat(3, minmax(max-content, 1fr));
-  gap: var(--space-1);
+  gap: var(--space-1) var(--space-3);
   margin: 0;
   text-align: end;
   font-variant-numeric: tabular-nums;
@@ -2184,7 +2185,7 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .feedgd .vertical .evrail .sdot { position: absolute; z-index: 2; right: 0; top: 0; transform: scale(.8); }
 .live .feedgd .vertical[data-tone=read] .sdot { visibility: hidden; }
 .live .feedgd .vertical .lr-main { grid-column: 2; grid-row: 1; min-width: 0; }
-.live .feedgd .compact .who { margin-inline-end: var(--space-2); color: var(--fg-muted); font-size: var(--live-caption); }
+.live .feedgd .compact .signature { font-size: var(--live-caption); }
 .live .feedgd .compact[data-tone=read] .lr-text { font-weight: var(--font-weight-regular); }
 .live .feedgd .compact[data-tone=run] .lr-work-status { color: var(--running-fg); }
 .live .feedgd .compact[data-tone=done] .lr-work-status { color: var(--success-fg); }

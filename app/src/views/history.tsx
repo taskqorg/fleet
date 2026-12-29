@@ -5,7 +5,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, harnesses, peerFence, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, day, dayStart, peerFence, type Life,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useOpPages } from '../op-pages.ts';
@@ -20,10 +20,6 @@ type Entry = Ops['history_view']['reply']['entries'][number];
 const LIFE: Record<Entry['outcome'], Life> = { ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep' };
 const TASK_WORDS: Record<string, string> = { in_progress: 'in progress', completed: 'done', cancelled: 'cancelled', waiting: 'waiting', paused: 'paused', failed: 'failed', queued: 'queued' };
 
-/** An actor as a row shows it: a person by the name part of their email, an agent execution as "agent", never a raw UUID (OR-38). */
-const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
-
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
 const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release' };
@@ -32,6 +28,25 @@ const KIND_WORDS: Record<Entry['kind'], string> = { run: 'run', task: 'task', qu
 function untitled(e: Entry): string {
   const k = e.detail?.executionKind;
   return e.kind === 'run' && typeof k === 'string' && k in RUN_WORDS ? RUN_WORDS[k] : KIND_WORDS[e.kind] ?? '';
+}
+
+/** A failure's stored code, or its HTTP status, in a few words. A value outside these tables adds nothing. */
+const FAILED_WORDS: Record<string, string> = {
+  nothing_delivered: 'nothing delivered', 'query-refused': 'query refused', 'bad-query': 'query refused',
+};
+const SQL_WORDS: Record<string, string> = {
+  '42703': 'unknown column', '42P01': 'unknown table', '42883': 'unknown function', '42501': 'no permission',
+  '42601': 'syntax error', '22P02': 'invalid value',
+};
+const STATUS_WORDS: Record<string, string> = {
+  400: 'wrong input', 401: 'no access', 403: 'no access', 404: 'not found', 409: 'conflict', 413: 'too large', 429: 'too many calls',
+  500: 'internal error', 502: 'service failed', 503: 'service unavailable', 504: 'timed out',
+};
+/** What an outside agent's failed call asked for, by code, and why it failed. */
+export function failedReason(e: Entry): string {
+  const d = e.detail ?? {}, sql = SQL_WORDS[String(d.sqlState)];
+  const why = FAILED_WORDS[String(d.errorCode ?? d.problem)] ?? STATUS_WORDS[String(d.status)];
+  return [d.asked, why && sql ? `${why}: ${sql}` : why].filter(Boolean).join(' · ');
 }
 
 /** The row's sentence: the subject's title and what happened to it. */
@@ -65,7 +80,8 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
       return e.title && e.title !== 'Host job' ? `${e.title} · host job ${e.verb}${on}` : `Host job ${e.verb}${on}`;
     }
     const harness = typeof e.detail?.harness === 'string' ? e.detail.harness : null;
-    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}`;
+    const reason = e.detail?.agentConnectionId && e.outcome === 'failed' ? failedReason(e) : '';
+    return `${e.title || (harness ? `${harness} run` : 'Run')} ${e.verb}${reason && ` · ${reason}`}`;
   }
   return `${what} ${e.verb}`;
 }
@@ -103,7 +119,6 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
     const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
     const attempts = e.verb === 'trials' ? 1 : e.n;
     if (p.compactLive) {
-      const actor = e.actor && !(e.actor in harnesses) ? shortActor(e.actor) : undefined;
       const sentence = p.groupedFinished ? e.title : historyText(e, hostName);
       const verb = e.kind === 'task' ? TASK_WORDS[e.verb] ?? e.verb : e.verb;
       const simple = e.title && sentence === e.title + ' ' + verb;
@@ -112,20 +127,16 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
       const action = simple ? verb.replaceAll('_', ' ') : undefined;
       return <LiveRow kind="event" layout="work" related={!!p.relatedTaskId && e.taskId === p.relatedTaskId} state={LIFE[e.outcome]}
         code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
-        workStatus={[action && action[0].toUpperCase() + action.slice(1), actor].filter(Boolean).join(' · ')}
+        workStatus={action && action[0].toUpperCase() + action.slice(1)}
         returnKey={returnKey} onOpen={open}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} time={<AgeChip t={e.at} />} />} />;
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={code} time={<AgeChip t={e.at} />} />} />;
     }
     const prev = i() > 0 ? p.entries[i() - 1] : null;
     const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
     return <>
       <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
       <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? e.title : historyText(e, hostName)} returnKey={returnKey} onOpen={open}
-        facts={<>
-          {/* A harness shows as its mark in the work facts; a person, bot or system actor as a quiet name. */}
-          <Show when={e.actor && !(e.actor in harnesses)}><span class="lr-fact muted">{shortActor(e.actor!)}</span></Show>
-          <WorkFacts attempts={attempts} attemptsFence={fence()} agent={e.actor} />
-        </>} />
+        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={e.title.match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0]} />} />
     </>;
   }}</For>;
 }

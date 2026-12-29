@@ -339,6 +339,14 @@ func cardExecution(q *Request, id string) (*contract.EntityCardReply, error) {
 	case deref(r.ExperimentCode) != "":
 		path = itemPath("lab", *r.ExperimentCode)
 	}
+	var acted float64
+	if r.StartedAt != nil {
+		acted = float64(r.StartedAt.UnixMilli())
+	}
+	by, err := signedAs(q, r.Actor, acted)
+	if err != nil {
+		return nil, err
+	}
 	secs := ""
 	if r.StartedAt != nil && r.EndedAt != nil {
 		secs = strconv.FormatFloat(r.EndedAt.Sub(*r.StartedAt).Seconds(), 'f', 0, 64)
@@ -350,7 +358,7 @@ func cardExecution(q *Request, id string) (*contract.EntityCardReply, error) {
 		label = "started"
 	}
 	return &contract.EntityCardReply{Id: id, Uuid: ptr(id), Title: firstString(deref(r.TaskTitle), executionKindLabel[r.Kind], "Run"), State: optStr(r.State),
-		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(deref(r.Harness)), At: optStr(at), AtLabel: ptr(label), Path: path,
+		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(deref(r.Harness)), At: optStr(at), AtLabel: ptr(label), Path: path, Signature: by,
 		Facts: facts(fact("Problem", contract.EntityFactTypeText, deref(r.Problem)), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
 			fact("Duration", contract.EntityFactTypeDuration, secs), fact("Host", contract.EntityFactTypeCode, deref(r.HostID)),
 			fact("Model", contract.EntityFactTypeCode, deref(r.Model)), fact("Conversation", contract.EntityFactTypeCode, deref(r.SessionCode)))}, nil

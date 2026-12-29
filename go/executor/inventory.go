@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -620,21 +622,6 @@ func derefInt64(n *int64) int64 {
 	return *n
 }
 
-// currentCheckouts: the checkouts the current project definitions name for this host, as the coordinator last sent
-// them; nil before it did.
-func (e *executor) currentCheckouts() map[string]bool {
-	var out map[string]bool
-	for _, t := range e.readinessCache.getTargets() {
-		if out == nil {
-			out = map[string]bool{}
-		}
-		if path, err := canon(str0(t.CheckoutPath)); err == nil && str0(t.CheckoutPath) != "" {
-			out[path] = true
-		}
-	}
-	return out
-}
-
 func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *diskFileScan) (map[string]contract.DiskProjectAllocation, map[string]int64, int64, bool) {
 	projects := map[string]contract.DiskProjectAllocation{}
 	if e.cleanupDB == nil || repos == nil {
@@ -643,7 +630,6 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 	if e.cleanupDB == nil {
 		return projects, nil, 0, false
 	}
-	current := e.currentCheckouts()
 	rows, err := e.cleanupDB.QueryContext(e.baseCtx(), `SELECT DISTINCT json_extract(body, '$.payload.projectId'),
 		coalesce(json_extract(env.value, '$.checkoutPath'), ''),
 		coalesce(json_extract(body, '$.payload.workingDirectory'), '')
@@ -678,13 +664,25 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 			}
 			absolute, err := canon(path)
 			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					complete = false
+					scan.missed(path, err)
+				}
 				continue
 			}
 			base, knownCheckout := checkoutBases[absolute]
+			if base == "" && !knownCheckout && path == declared && !slices.ContainsFunc(e.forbidden(), func(own string) bool {
+				own, err := canon(own)
+				return err == nil && under(own, absolute)
+			}) {
+				base = absolute // not a repository Fleet works in: its files count as they are
+				if link, err := os.Lstat(filepath.Join(base, ".git")); err == nil && !link.IsDir() {
+					complete = false // a linked worktree: Git did not name its main repository
+					scan.missed(base, errNotRepository)
+				}
+			}
 			if base == "" {
-				// An old command can still name a checkout its project no longer has.
-				removed := path == declared && current != nil && !current[absolute]
-				if !removed && (knownCheckout || path == declared) {
+				if knownCheckout || path == declared {
 					complete = false
 					scan.missed(absolute, errNotRepository)
 				}

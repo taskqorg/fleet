@@ -18,6 +18,8 @@ export type LiveBarSample = {
   partial?: boolean;
   reason?: string;
   related?: boolean;
+  /** Pressure of the reading: a coloured tip on its column, named in the readout. */
+  level?: 'attention' | 'danger';
 };
 
 type Scale = readonly [linear: number, max: number];
@@ -67,7 +69,8 @@ export function LiveHourlyBars(p: {
     const measured = s?.value != null ? (s.partial ? 'At least ' : '') + p.format(s.value) : s?.unplotted ?? 'Unavailable';
     const qualifier = s?.value == null ? undefined : s.value > scale()[1] ? 'Above the chart scale'
       : (p.markResourcePeaks || p.describeScale) && scale()[0] < scale()[1] && s.value > scale()[0] ? 'Logarithmic extension' : undefined;
-    return [utcClock(dateAt(i)), measured, s?.reason, qualifier, s?.related ? 'Related to the selected task' : undefined].filter(Boolean).join(' · ');
+    const level = s?.level && (s.level === 'danger' ? 'Critical' : 'Warning');
+    return [utcClock(dateAt(i)), measured, level, s?.reason, qualifier, s?.related ? 'Related to the selected task' : undefined].filter(Boolean).join(' · ');
   };
   const missing = createMemo(() => {
     const points = samples(), ranges: { start: number; length: number }[] = [];
@@ -101,7 +104,7 @@ export function LiveHourlyBars(p: {
       const faint = color('--fg-faint');
       const linked = color('--running-fg');
       const surface = color('--surface');
-      const attention = color('--attention-fg');
+      const tips = { attention: color('--attention-fg'), danger: color('--danger-fg') };
       probe.remove();
       const cell = w / points.length;
       const gap = points.length === 24 && cell >= 2 ? Math.min(1, cell / 4) : 0;
@@ -114,15 +117,24 @@ export function LiveHourlyBars(p: {
         const width = points.length === 168 && v > 0 ? Math.min(.55, cell) : cell - gap;
         const x = (i + .5) * cell - width / 2;
         ctx.fillRect(x, h - size, width, size);
+        if (markResourcePeaks && point.level) {
+          const critical = point.level === 'danger';
+          const tip = Math.min(size, critical ? 6 : 3);
+          ctx.fillStyle = tips[point.level];
+          ctx.fillRect(x, h - size, width, tip);
+          // Critical also differs without colour: a thin gap splits its tip.
+          if (critical && tip > 3) {
+            ctx.fillStyle = surface;
+            ctx.fillRect(x, h - size + 2, width, 1);
+          }
+        }
         if (!point.related && domain[0] < domain[1] && v > domain[0]) {
           if (markResourcePeaks) {
-            ctx.fillStyle = attention;
-            ctx.fillRect(x, h - size, width, .30 * h - (h - size));
             ctx.strokeStyle = surface;
             ctx.lineWidth = 1 / dpr;
             ctx.beginPath();
-            ctx.moveTo(x, .35 * h);
-            ctx.lineTo(x + .84 * width, .23 * h);
+            ctx.moveTo(x, .34 * h);
+            ctx.lineTo(x + width, .24 * h);
             ctx.stroke();
           } else {
             ctx.fillStyle = surface;

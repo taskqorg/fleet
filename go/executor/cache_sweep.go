@@ -111,7 +111,7 @@ func (u evictUnit) inUse() bool {
 }
 
 // evictForReserve restores the free-space reserve: when the work volume is below it, it evicts units in eviction order
-// until the bytes freed bring it back (a WSL volume reports no gain before fstrim, so the count is bytes freed, not a
+// until the bytes freed bring it back (a WSL volume may report only a part of the gain, so the count is bytes freed, not a
 // second read) or no unit may go. An unknown reading evicts nothing.
 func (e *executor) evictForReserve(root string, tier int) cleanupLedger {
 	free, total := readHostVolume(root)

@@ -571,7 +571,7 @@ type Request struct {
 	toolKey          string    // the host agent call's journaled identity: a resent call carries the same one
 	agentRunProject  string    // set only after proving the project execution and its conversation match
 	agentRunTask     string    // the task of that proven execution, set with agentRunProject
-	checkProject     string    // a delivery check run reads Problems of this project only
+	checkProject     string    // a delivery check run reads Problems and plans of this project only
 	seriesProjects   []string  // optional agent boundary for analytics Focus reads
 	taskWakeEvidence *kitClaim // external evidence for the current task wake
 	oomRetry         *oomRetry // placement constraint for one automatically recovered OOM run
@@ -583,6 +583,7 @@ type Request struct {
 	hubFleet         *hubFleetCall
 	hubProject       string   // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	hubRows          bool     // an outside agent's read of the project's rows only (refreshRequestAccess)
+	hubFleetOwn      bool     // an outside agent's read of Fleet's own Problems, for a person with full access only (refreshRequestAccess)
 	hubSpanProjects  []string // an outside agent's span reads: the projects the hub allows it (spanFilter)
 	botHome          string   // a general bot's write: the one project whose rows it reaches (requestDatabaseScope)
 	botReads         bool     // a general bot's read, or one past the focus (readsPastFocus): any project of its director, whatever project the run is in

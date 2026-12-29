@@ -1548,11 +1548,13 @@ CROSS JOIN LATERAL (VALUES (CASE
     AND EXISTS (SELECT 1 FROM waiting_history w
       WHERE w.base_id=base_history.id AND w.chat_id=o.chat_id AND w.telegram_message_id=o.telegram_message_id)
     -- OFFSET 0 keeps the message lookup first, by its sessions: joined freely, every run was read per answered card.
+    -- The request id comes from an array: under row security '||' in the condition keeps message_request from serving it,
+    -- and every message of the session was read for each waiting card.
     AND EXISTS (SELECT 1 FROM (
         SELECT m.execution_id FROM message m
         WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
             UNION ALL SELECT s.id FROM session s WHERE q.session_id IS NULL AND s.task_id=q.task_id))
-          AND m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL OFFSET 0
+          AND m.request_id=ANY(ARRAY(SELECT 'reply:'||q.id)) AND m.source='wake' AND m.tombstoned_at IS NULL OFFSET 0
       ) reply JOIN execution x ON x.id=reply.execution_id
       WHERE x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
   THEN base_history.id || ':delivered'

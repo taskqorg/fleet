@@ -93,6 +93,7 @@ type hubAuthContext struct {
 	clientClaim string
 	runTokenID  string
 	subagent    string // the subagent that the program says it calls for, as stated
+	session     string // the calling session, as its acts store it (hubFleetCall.session)
 	run         string // a Fleet run's own site_call (run_site_call.go): its execution, and no agent connection
 }
 
@@ -418,6 +419,12 @@ var hubRowReads = []string{"search", "thread_search", "thread_entries", "artifac
 
 const hubRowLimit, hubRowMaxLimit = 10, 50
 
+// hubReadsFleetOwn: a Problem without a project is Fleet's own. The hub reads it under project fleet, for a person with
+// full access (refreshRequestAccess). These reads only: the wider row scope holds for the whole operation.
+func hubReadsFleetOwn(name, project string) bool {
+	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history"}, name)
+}
+
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
 var hubSpanReads = []string{"telemetry_query", "telemetry_trace"}
 
@@ -509,7 +516,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database, Bugsink and server grants, and the route (Fleet Hub or a local connector) with its reason.",
 			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{
 				"sessionTitle": {Type: "string", Description: "Optional short title of your session, for example MASTER. Fleet shows it, as you state it, beside what the session does. Only the main session states it: a subagent shares the session and would rename it."},
-				"machine":      {Type: "string", Description: "Optional name of the machine you run on. System, Access shows it for this connection, as you state it."},
+				"machine":      {Type: "string", Description: "Optional id of the Fleet host you run on, as Fleet lists its hosts. Another name matches no host. System, Access shows it for this connection, as you state it."},
 			}, AdditionalProperties: false}),
 		},
 	}
@@ -779,12 +786,14 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 type hubToolOutcome struct {
 	decision       obs.Decision
 	callID         string
+	recordID       string // the execution that records the call, when its id left Fleet before the record was written
 	failureClasses *int64
 	sqlState       *string
 	tokenRef       string
 	connection     string
 	projectID      *string
 	taskID         *string
+	asked          string // a failed call: the code it asked for (hubAskedCode)
 	status         int64
 	outcome        contract.CallOutcome
 	errorCode      *string
@@ -815,6 +824,16 @@ func (out *hubToolOutcome) settle(callErr error) {
 			out.status = 200
 		}
 	}
+}
+
+// hubAskedCode: the Fleet code a call named, such as P-12 or T-FLT-42; any other argument is never recorded.
+func hubAskedCode(args json.RawMessage) string {
+	for _, key := range []string{"id", "taskId", "sessionId"} {
+		if v := strings.ToUpper(jsonPathString(args, key)); v != "" && (codePattern.FindString(v) == v || problemCodePattern.MatchString(v)) {
+			return v
+		}
+	}
+	return ""
 }
 
 func (out *hubToolOutcome) observeGateway(line contract.CallLine) {
@@ -849,23 +868,28 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if class != "unknown" { // a registered name only; the caller chooses the string
 		dispatchSpan.Set("fleet.mcp.tool", tool)
 	}
-	if tool == hubDoctorTool || tool == hubRepairTool {
+	call := &hubFleetCall{auth: auth, sessionID: sessionID, started: started}
+	auth.session = call.session()
+	if tool == "my_access" {
+		callErr = a.stateSession(dispatchCtx, r, call, rawArgs)
+	}
+	a.nameSession(dispatchCtx, r, call, tool == "my_access" && jsonPathString(rawArgs, "sessionTitle") != "")
+	if callErr != nil {
+		// refused before the tool ran
+	} else if tool == hubDoctorTool || tool == hubRepairTool {
 		out, callErr = a.dispatchHubDoctor(dispatchCtx, auth, sessionID, tool, rawArgs)
 	} else if fleet {
-		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
+		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, call, tool, rawArgs)
 	} else {
-		if tool == "my_access" {
-			callErr = a.stateSession(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID}, rawArgs)
-		}
-		if callErr == nil {
-			out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
-		}
+		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
 		out.connection = "agent-hub"
 	}
-	out.settle(callErr)
+	if out.settle(callErr); callErr != nil {
+		out.asked = hubAskedCode(rawArgs)
+	}
 	if out.decision.Version == 0 || (callErr != nil && out.decision.Outcome == obs.DecisionOK) {
 		if callErr == nil {
 			out.decision = obs.HTTPDecision(http.StatusOK, nil)
@@ -966,8 +990,10 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 	})
 }
 
+func newHubRecordID() string { return "call:hub:" + randomToken()[:20] }
+
 func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
-	id := "call:hub:" + randomToken()[:20]
+	id := firstString(out.recordID, newHubRecordID())
 	shared := out.callID != "" && (tool == siteCallTool || out.sharedRow)
 	if shared {
 		id = "call:" + out.callID // the gateway's spool line names the same execution (connRecord)
@@ -1003,6 +1029,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Subagent:           optStr(statedName(auth.subagent)),
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
+		Asked:              out.asked,
 	}
 	if deref(out.projectID) != "" {
 		decision := out.decision
@@ -1264,11 +1291,12 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 		}
 	}
 	q := &Request{
-		app:        a,
-		r:          r.WithContext(ctx),
-		person:     scopedPerson(auth.person, pid),
-		hubProject: pid,
-		hubRows:    rows,
+		app:         a,
+		r:           r.WithContext(ctx),
+		person:      scopedPerson(auth.person, pid),
+		hubProject:  pid,
+		hubRows:     rows,
+		hubFleetOwn: hubReadsFleetOwn(name, pid),
 	}
 	res, err := a.runOp(q, name, jsonBytes(args), nil)
 	if err == nil && rows && limit > 1 && len(jsonBytes(res)) > agentHubMaxReplyBytes { // a cut page would lose its cursor

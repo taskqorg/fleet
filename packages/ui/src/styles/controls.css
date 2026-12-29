@@ -319,6 +319,7 @@
 
   /* Harness marks, outcome, settings, problems, status states */
   .harness { display: inline-flex; color: var(--fg-muted); }
+  .signature { display: inline-flex; align-items: center; gap: var(--space-2); font-family: var(--font-sans); white-space: nowrap; }
   .harness-counts { display: inline-flex; gap: var(--space-2); align-items: center; }
   .hc { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-sm); color: var(--fg-muted); }
   .hc .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }

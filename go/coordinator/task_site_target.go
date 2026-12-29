@@ -33,11 +33,11 @@ func checkTaskSiteTarget(q *Request, projectID, id string) error {
 		return err
 	}
 	p := agentView[siteAccessProject](settings)
-	target, reason := selectRequestedSiteTarget(p.Config, p.Roles, projectID, "worker", rawText(p.Roles["worker"]), "write", id)
+	target, reason := selectRequestedSiteTarget(p.Config, p.Roles, "worker", rawText(p.Roles["worker"]), "write", id)
 	if target == nil {
 		return fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
 	}
-	if explicitSessionSiteTarget(p.Config, projectID, *target) {
+	if explicitSessionSiteTarget(projectID, *target) {
 		return fail(409, "Site target unavailable: start a session that explicitly names this target")
 	}
 	return nil
@@ -51,7 +51,7 @@ func setTaskSiteTarget(q *Request, t db.Task, id string) error {
 
 // runSiteTarget: the target a new run of the session is bound to. The task's target wins for a role it lists, so
 // first start, recovery and continuation (also of a restored session) follow the task; otherwise the session's
-// own request. fromTask marks the task as the source, which never reaches the capture target (decision 1B).
+// own request. fromTask marks the task as the source, which never reaches a target kept for explicit sessions.
 func runSiteTarget(q *Request, s agentSession) (id string, fromTask bool) {
 	if s.ReviewChoice == "" && !s.ReviewPending {
 		if id := taskSiteTargetFor(q, s.TaskID, s.ProjectID, s.Role); id != "" {
@@ -87,7 +87,7 @@ func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
 		return ""
 	}
 	if p := agentView[siteAccessProject](settings); p.target(id) == nil || !contains(p.target(id).Roles, role) ||
-		explicitSessionSiteTarget(p.Config, projectID, *p.target(id)) {
+		explicitSessionSiteTarget(projectID, *p.target(id)) {
 		return ""
 	}
 	return id
@@ -115,7 +115,7 @@ func freezeRunSiteBinding(q *Request, e *agentExecution, s agentSession) {
 	if target != nil {
 		e.SiteBinding.Generation = project.runGrant(q, s.ProjectID, *target, nowMs()).generation
 		policy := screenshotPolicy(s.ProjectID, project.Config)
-		selectedCapture := policy.Capture == "managed-task" && policy.Target == target.Id && policy.Origin == target.Origin
+		selectedCapture := policy.Capture && policy.Target == target.Id && policy.Origin == target.Origin
 		e.SiteBinding.Capture = s.SiteTargetID == target.Id && (fleetCaptureSite(s.ProjectID, *target) || selectedCapture) &&
 			s.Branch != nil && fleetCaptureSession(s.TaskID, s.Access, *s.Branch, q.peopleSnapshot().person(s.DirectedBy))
 	}

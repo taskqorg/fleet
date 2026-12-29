@@ -147,9 +147,6 @@ func (load *hostLoadObservation) activePressure(now int64) string {
 	if v := load.MemorySomeAvg10; v != nil && *v >= defaultHostHealth.MemoryPSI && *v <= 100 {
 		return fmt.Sprintf("memory PSI some avg10 %.2f%%", *v)
 	}
-	if swapThrashing(load.SwapInPages, load.SwapOutPages) {
-		return fmt.Sprintf("active swap paging (%d pages in, %d out)", *load.SwapInPages, *load.SwapOutPages)
-	}
 	return ""
 }
 
@@ -159,12 +156,16 @@ func usableHostLoad(load *hostLoadObservation, now int64) bool {
 
 func hostMemoryReservation(load *hostLoadObservation, assigned, candidate float64) string {
 	free, total := *load.MemFree, *load.MemTotal
-	floor := max(0.10*total, 3<<30)
+	floor, paging := max(0.10*total, 3<<30), ""
+	if swapThrashing(load.SwapInPages, load.SwapOutPages) {
+		floor += 1 << 30
+		paging = fmt.Sprintf(", 1 GiB higher while the host swaps memory (%d pages in, %d out)", *load.SwapInPages, *load.SwapOutPages)
+	}
 	remaining := free - assigned - candidate
 	if remaining < floor {
 		const gib = 1 << 30
-		return fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor",
-			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib)
+		return fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor%s",
+			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib, paging)
 	}
 	return ""
 }

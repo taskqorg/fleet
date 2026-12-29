@@ -11,6 +11,7 @@ type VocabularyData struct {
 	}
 	Harnesses []struct {
 		ID, Model, Label, Icon, Login string
+		BalanceToken                  string
 		LoginArgv                     []string
 		Assets                        bool
 		Steer                         bool

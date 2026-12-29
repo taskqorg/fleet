@@ -219,13 +219,14 @@ ORDER BY a.seq DESC LIMIT 1;
 
 -- name: ChangeMergeStop :one
 -- The newest reason to switch a change's merge off (its task stopped, or Fleet requested a merge) and the commands
--- queued for it since.
+-- queued for it since. by_runs (an ended task): only the merge requests of runs
+-- count, not the end itself or a person's own request.
 WITH reason AS (
  SELECT greatest(
-  (SELECT max(seq) FROM audit_log WHERE target = @task_target::text AND field = 'merge_stop_requested'),
+  (SELECT max(seq) FROM audit_log WHERE target = @task_target::text AND field = 'merge_stop_requested' AND NOT @by_runs::boolean),
   (SELECT max(seq) FROM audit_log WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
     AND publishing_number = @number::text AND field IN ('request_merge', 'request_merge_superseded')
-    AND coalesce(value->>'error', '') = ''), 0) AS seq
+    AND coalesce(value->>'error', '') = '' AND (NOT @by_runs::boolean OR coalesce(value->>'sourceExecutionId', '') <> '')), 0) AS seq
 )
 SELECT reason.seq::bigint AS requested, count(a.seq)::bigint AS attempts,
  coalesce((array_agg(a.value->>'commandId' ORDER BY a.seq DESC))[1], '')::text AS command_id
@@ -252,8 +253,9 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: AuditAnyMergeAdmission :one
 SELECT EXISTS(
-  SELECT 1 FROM audit_log WHERE target = ANY(@targets::text[]) AND project_id = @project_id::text
-    AND field IN ('merge_admitted', 'merge_refused')
+  SELECT 1 FROM audit_log a WHERE a.target = ANY(@targets::text[]) AND a.project_id = @project_id::text AND a.field = 'merge_admitted'
+    AND NOT EXISTS (SELECT 1 FROM audit_log r WHERE r.target = a.target AND r.project_id = a.project_id
+      AND r.field = 'merge_refused' AND r.seq > a.seq)
 )::boolean;
 
 -- name: AuditTriggerAuthor :one

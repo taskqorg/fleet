@@ -114,7 +114,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			fs = append(fs, c...)
 		}
 	}
-	cleanup, err := cleanupStateRules(ctx, a)
+	cleanup, holders, err := cleanupStateRules(ctx, a)
 	if err != nil {
 		return err
 	}
@@ -166,6 +166,11 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		if err == nil {
 			var diskFindings []contract.Finding
 			diskReadings, diskFindings = diskCapacityByHost(rows, now)
+			for i := range diskFindings {
+				if held := holders[diskFindings[i].Subject]; held != "" {
+					text(&diskFindings[i], *diskFindings[i].Text+" "+held)
+				}
+			}
 			fs = append(fs, diskFindings...)
 		}
 	}

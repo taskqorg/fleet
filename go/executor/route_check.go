@@ -4,6 +4,7 @@ package main
 // AI call or a push. A real fetch and a worktree added and removed in this host's checkout of the project.
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -53,23 +54,11 @@ func (e *executor) routeCheckout(project contract.ProjectContext, top string, re
 	def := startBranch(project, repo)
 	ctx, cancel := context.WithTimeout(e.baseCtx(), routeFetchWait)
 	defer cancel()
-	reason := ""
-	run := func(c *exec.Cmd) error {
-		var stderr tailBuf
-		c.Stderr = &stderr
-		err := boundedRunContext(ctx, c, routeFetchWait)
-		if err != nil && reason == "" {
-			reason = gitFailureReason(err, stderr.String())
-		}
-		return err
-	}
+	run := func(c *exec.Cmd) error { return boundedRunContext(ctx, c, routeFetchWait) }
 	// The worktree is added at what was fetched, as a run's is.
 	ref, fetch := routeFetch(run, top, project, repo, def)
 	if fetch != "" {
-		if reason != "" {
-			fetch = reason
-		}
-		fetch = contract.RouteFetchFailed + ": " + fetch
+		fetch = cmp.Or(readCause(fetch), contract.RouteFetchFailed+": "+fetch)
 	}
 	tree := routeWorktree(e.baseCtx(), top, e.sessions, ref, routeWorktreeWait)
 	out := routeReport(top, fetch, tree)
@@ -84,18 +73,10 @@ func routeFetch(run func(*exec.Cmd) error, top string, project contract.ProjectC
 	if repo == nil {
 		return "HEAD", "checkout repository binding is missing"
 	}
-	if want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); ok {
-		if err := verifyCheckoutOriginWith(run, top, want); err != nil {
-			return "HEAD", err.Error()
-		}
+	if err := gitFetchBaseWith(run, top, project, repo, false, branch); err != nil {
+		return "HEAD", err.Error()
 	}
-	base, ok := gitFetchBaseWith(run, top, project, repo, false, branch)
-	if ok {
-		return base, ""
-	} else if base != "" {
-		return "HEAD", base
-	}
-	return "HEAD", "no repository access for this checkout"
+	return "origin/" + branch, ""
 }
 
 // routeWorktree adds a detached worktree of the checkout where runs get theirs and removes it; "" when both worked.

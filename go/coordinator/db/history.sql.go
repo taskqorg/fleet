@@ -7,7 +7,34 @@ package db
 
 import (
 	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const botNames = `-- name: BotNames :many
+SELECT r.name FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision WHERE b.tombstoned_at IS NULL
+`
+
+func (q *Queries) BotNames(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, botNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const historyBotNames = `-- name: HistoryBotNames :many
 SELECT b.id::text AS id, r.name::text AS name
@@ -43,21 +70,31 @@ func (q *Queries) HistoryBotNames(ctx context.Context, ids []string) ([]HistoryB
 }
 
 const historyExecutionActors = `-- name: HistoryExecutionActors :many
-SELECT e.id, coalesce(r.name, '')::text AS bot_name, coalesce(e.directed_by, s.directed_by, '')::text AS directed_by
+SELECT e.id, coalesce(e.harness, '')::text AS harness, coalesce(r.name, '')::text AS bot_name, (coalesce(e.bot_id, s.bot_id) IS NOT NULL)::bool AS bot_talk,
+ coalesce(e.directed_by, s.directed_by, '')::text AS directed_by, coalesce(t.code, '')::text AS task_code,
+ (SELECT count(*) FROM execution n
+  WHERE (n.task_id = t.id OR n.review_task_id = t.id) AND n.kind = 'agent_run' AND n.seq <= e.seq)::bigint AS number
 FROM execution e
 LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN bot b ON b.id = coalesce(e.bot_id, s.bot_id)
+LEFT JOIN task t ON t.id = coalesce(e.task_id, e.review_task_id)
+LEFT JOIN bot b ON b.id = coalesce(e.works_for_bot_id, e.bot_id, e.spend_bot_id, s.bot_id)
 LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE e.id = ANY($1::text[])
 `
 
 type HistoryExecutionActorsRow struct {
 	ID         string
+	Harness    string
 	BotName    string
+	BotTalk    bool
 	DirectedBy string
+	TaskCode   string
+	Number     int64
 }
 
-// Both execution and bot lookup use the caller's visibility.
+// Both execution and bot lookup use the caller's visibility. bot_name: the bot the run works for, as ExecutionBot reads it
+// (an empty works_for_bot_id is nobody). bot_talk: the run is the bot's own conversation. number: which run of its task it is,
+// reviews included.
 func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]HistoryExecutionActorsRow, error) {
 	rows, err := q.db.Query(ctx, historyExecutionActors, ids)
 	if err != nil {
@@ -67,7 +104,51 @@ func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]H
 	var items []HistoryExecutionActorsRow
 	for rows.Next() {
 		var i HistoryExecutionActorsRow
-		if err := rows.Scan(&i.ID, &i.BotName, &i.DirectedBy); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Harness,
+			&i.BotName,
+			&i.BotTalk,
+			&i.DirectedBy,
+			&i.TaskCode,
+			&i.Number,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const historyFailedCalls = `-- name: HistoryFailedCalls :many
+SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
+  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
+FROM execution e WHERE e.id = ANY($1::text[])
+`
+
+type HistoryFailedCallsRow struct {
+	ID     string
+	Status string
+	Asked  string
+}
+
+// Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
+// nothing visible is told only to a caller who sees every project.
+func (q *Queries) HistoryFailedCalls(ctx context.Context, ids []string) ([]HistoryFailedCallsRow, error) {
+	rows, err := q.db.Query(ctx, historyFailedCalls, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryFailedCallsRow
+	for rows.Next() {
+		var i HistoryFailedCallsRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.Asked); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -118,10 +199,10 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 }
 
 const historyOutsideActs = `-- name: HistoryOutsideActs :many
-SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor FROM (
- SELECT subject, verb, actor, seq FROM activity WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question')
+SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor, at::timestamptz AS at FROM (
+ SELECT subject, verb, actor, at, seq FROM activity WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question')
  UNION ALL
- SELECT target, 'answered', actor, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value = '"answered"'
+ SELECT target, 'answered', actor, at, seq FROM audit_log WHERE target = ANY($2::text[]) AND field = 'state' AND value = '"answered"'
 ) act WHERE actor LIKE 'agent-connection:%'
 ORDER BY subject, verb, seq DESC
 `
@@ -135,6 +216,7 @@ type HistoryOutsideActsRow struct {
 	Subject string
 	Verb    string
 	Actor   string
+	At      pgtype.Timestamptz
 }
 
 // The newest act of each kind that an outside session did to these tasks and their questions, and who answered these
@@ -149,7 +231,12 @@ func (q *Queries) HistoryOutsideActs(ctx context.Context, arg HistoryOutsideActs
 	var items []HistoryOutsideActsRow
 	for rows.Next() {
 		var i HistoryOutsideActsRow
-		if err := rows.Scan(&i.Subject, &i.Verb, &i.Actor); err != nil {
+		if err := rows.Scan(
+			&i.Subject,
+			&i.Verb,
+			&i.Actor,
+			&i.At,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -202,6 +289,7 @@ FROM activity a
 LEFT JOIN session s ON s.id = a.session_id
 LEFT JOIN experiment x ON x.id = a.experiment_id
 LEFT JOIN execution e ON e.id = substr(a.subject, length('execution:') + 1)
+  AND e.id = ANY(ARRAY(SELECT substr(r.subject, length('execution:') + 1) FROM activity r WHERE r.seq = ANY($1::bigint[])))
 LEFT JOIN task t ON t.id = coalesce(e.task_id, a.task_id, s.task_id)
 LEFT JOIN bot b ON b.id = coalesce(e.bot_id, a.bot_id, s.bot_id)
 LEFT JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
@@ -220,6 +308,8 @@ type HistoryRunTitlesRow struct {
 }
 
 // Refresh only fallback titles, with the usual session and task visibility rules.
+// The ids are read into an array first: under row security substr() is not leakproof, so a join on it alone read every
+// execution.
 func (q *Queries) HistoryRunTitles(ctx context.Context, seqs []int64) ([]HistoryRunTitlesRow, error) {
 	rows, err := q.db.Query(ctx, historyRunTitles, seqs)
 	if err != nil {
@@ -265,6 +355,78 @@ func (q *Queries) HistorySessionStated(ctx context.Context, arg HistorySessionSt
 	for rows.Next() {
 		var i HistorySessionStatedRow
 		if err := rows.Scan(&i.Target, &i.Stated); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const liveSignatures = `-- name: LiveSignatures :many
+SELECT c.session::text AS session, (s.value->>'text')::text AS text, c.last::timestamptz AS last
+FROM (SELECT (e.data->>'agentConnectionId') || '/' || split_part(e.data->>'mcpSessionId', '.', 1) AS session, max(e.ended_at) AS last FROM execution e
+ WHERE e.ended_at > now() - interval '1 hour' AND e.kind = 'tool_run' AND e.data ? 'agentConnectionId' GROUP BY 1) c
+JOIN LATERAL (SELECT a.value FROM audit_log a WHERE a.target = 'agent-session:' || c.session AND a.field = 'signature' ORDER BY a.seq DESC LIMIT 1) s ON true
+`
+
+type LiveSignaturesRow struct {
+	Session string
+	Text    string
+	Last    pgtype.Timestamptz
+}
+
+// The sessions that called in the last hour, with the signature each has now: what a started coordinator does not know yet.
+func (q *Queries) LiveSignatures(ctx context.Context) ([]LiveSignaturesRow, error) {
+	rows, err := q.db.Query(ctx, liveSignatures)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveSignaturesRow
+	for rows.Next() {
+		var i LiveSignaturesRow
+		if err := rows.Scan(&i.Session, &i.Text, &i.Last); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sessionStated = `-- name: SessionStated :many
+SELECT target, field, at, value FROM audit_log
+WHERE target = ANY($1::text[]) AND field IN ('title', 'machine', 'signature') ORDER BY seq
+`
+
+type SessionStatedRow struct {
+	Target string
+	Field  string
+	At     time.Time
+	Value  []byte
+}
+
+// What outside sessions stated and the signatures they had, oldest first (signature.go).
+func (q *Queries) SessionStated(ctx context.Context, targets []string) ([]SessionStatedRow, error) {
+	rows, err := q.db.Query(ctx, sessionStated, targets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionStatedRow
+	for rows.Next() {
+		var i SessionStatedRow
+		if err := rows.Scan(
+			&i.Target,
+			&i.Field,
+			&i.At,
+			&i.Value,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

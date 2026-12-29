@@ -2186,8 +2186,8 @@ const providersJSON = `
     "unit": "calls",
     "charge": "free", "idempotent": true,
     "file": "download",
-    "description": "Saves one file and answers {path, name, bytes, mimeType, sha256}: read it at path with your file tools.",
-    "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "the file's path (required)"}}}
+    "description": "Saves one file and answers {path, name, bytes, mimeType, sha256}: read it at path with your file tools. For a log or another large file give tailBytes: only its last bytes leave the server, saved as tail-<name>, and the answer adds wholeBytes (the size on the server) and partial. A file above the connection's limit (256 MiB when none is set) is refused before anything is read.",
+    "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "the file's path (required)"}, "tailBytes": {"type": "integer", "minimum": 1, "maximum": 16777216, "description": "optional; only the last this many bytes of the file, at most 16777216 (16 MiB); the first line can be cut"}}}
    }
   }
  },

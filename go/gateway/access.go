@@ -271,6 +271,8 @@ type accessArgs struct {
 	SQL     string `json:"sql"`
 	MaxRows int64  `json:"maxRows"`
 	Path    string `json:"path"`
+	// files_get: only the last bytes of the file.
+	TailBytes *int64 `json:"tailBytes"`
 }
 
 var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
@@ -708,7 +710,7 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 			if !strings.Contains(accept, "application/octet-stream") {
 				return refusal(400, "error", "file-expected", "a download tool answers file bytes; send Accept: application/octet-stream")
 			}
-			return g.streamSFTP(callerCtx, w, q, s, target, replyCap)
+			return g.streamSFTP(callerCtx, w, q, s, target, in.TailBytes)
 		}
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	}

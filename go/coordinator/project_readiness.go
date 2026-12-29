@@ -504,8 +504,9 @@ func readinessHostItems(in *readinessInputs, pid string, cfg runSettings, prep p
 		readinessCheckItem(&code, checks(func(c contract.ReadinessCheck) bool {
 			return c.Check == "remote" && c.Target == repo.ID || c.Check == "instruction-sources"
 		}), read, at, "Host administrator", func(c contract.ReadinessCheck) string {
-			step, actionable := missingRemoteText(deref(c.Reason), slug, repo.Connection)
-			step = firstString(safeStep(step, deref(c.Reason)), "Fix the repository read on the host")
+			reason, _, _ := strings.Cut(deref(c.Reason), ": ") // the code
+			step, actionable := missingRemoteText(reason, slug, repo.Connection)
+			step = firstString(safeStep(step, reason), "Fix the repository read on the host")
 			owed(step, actionable)
 			return step
 		})
@@ -1148,7 +1149,7 @@ func projectReadinessOf(q *Request, in *readinessInputs, pid string, raw rawObje
 	}
 
 	report.access = projectSiteSetup(q, pid, site, in.online, in.now)
-	if site.Config != nil && site.Config.Mode == contract.AgentSiteAccessModeWeb && len(site.Config.Targets) == 0 {
+	if config := ambientSiteAccess(pid, site.Config); config != nil && config.Mode == contract.AgentSiteAccessModeWeb && len(config.Targets) == 0 {
 		i := readinessNew(contract.ProjectReadinessItemKindSite, "Site", "")
 		readinessMissing(&i, "Fleet owner", "Declare the site target")
 		global(i, "")

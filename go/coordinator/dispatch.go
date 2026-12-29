@@ -437,9 +437,10 @@ type dispatchContext struct {
 	localReadings          map[string][]Reading
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
-	answeredProbes         []string                           // limits probes that had settled before the readings were read, which hold their answers
-	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
-	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
+	answeredProbes         []string                                            // limits probes that had settled before the readings were read, which hold their answers
+	settings               map[string]contract.PersonSettings                  // directors’ placement settings, read once per pass
+	mergeReadiness         map[string]map[string]map[string]observedForgeCheck // per project, read once per pass
+	shares                 *sharesExpiry                                       // the installation shares' end time, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -1472,9 +1473,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if err != nil {
 			return nil, err
 		}
-		mergeReadiness, err = projectMergeReadiness(q, *projectID)
-		if err != nil {
-			return nil, err
+		var read bool
+		if mergeReadiness, read = k.mergeReadiness[*projectID]; !read {
+			if mergeReadiness, err = projectMergeReadiness(q, *projectID); err != nil {
+				return nil, err
+			}
+			if k.mergeReadiness == nil {
+				k.mergeReadiness = map[string]map[string]map[string]observedForgeCheck{}
+			}
+			k.mergeReadiness[*projectID] = mergeReadiness
 		}
 	}
 	needsBrowserGrant := !design && requirements != nil && projectNeedsBrowserGrant(deref(projectID), settings)
@@ -1808,7 +1815,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			tools = slices.Concat(tools, e.hostTools)
 			missingTool := ""
 			for _, tool := range tools {
-				if tool == "browser" && browserToolAdvisory(design, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil, deref(projectID), siteTargetID) {
+				// Agent site access is advisory: a run that needs the browser is checked below (browserPlacementMissing).
+				if tool == "browser" && !design && ambientSiteAccess(deref(projectID), settings.AgentSiteAccess) != nil {
 					continue
 				}
 				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
@@ -2264,7 +2272,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig))
+	applyRouteHealth(out, routes, harness, deref(projectID), contract.RunsWithoutCheckout(harness, e.AgentConfig), !publishes(e))
 	skipAvoidedBotHost(out, e.avoidBotHost)
 	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
@@ -4013,7 +4021,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		} else if check := deliveryCheckOf(liveSession.rest); check != nil {
 			// Read again at the start: the role or the director may have lost a right since the admission.
-			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, check.Reads)
+			reads := check.Reads
+			if hasAgreement { // its start text sends it to the plan, and no gap report names this read
+				reads = append(slices.Clone(reads), "fplan_get")
+			}
+			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, reads)
 			p.FleetOperations = rawList(ops)
 			if refusal != "" {
 				p.Instructions = ptr(refusal)
@@ -4483,7 +4495,7 @@ func stopped(cs []*candidate) bool {
 type budgetStop struct{ id, reason string }
 
 // applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go).
-func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout bool) {
+func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harness, project string, noCheckout, noLogin bool) {
 	for _, c := range out {
 		if c.Skipped != "" {
 			continue
@@ -4492,7 +4504,7 @@ func applyRouteHealth(out []*candidate, routes map[routeKey]db.RouteHealth, harn
 		if c.binding != nil {
 			k.account = c.binding.AccountID
 		}
-		if noCheckout && checkoutCause(routes[k].LastCause) {
+		if causeNotMet(routes[k].LastCause, noCheckout, noLogin) {
 			continue
 		}
 		if code, reason, cause := routeSkip(routes[k], k); code != "" {
@@ -4527,18 +4539,6 @@ func skipAvoidedBotHost(out []*candidate, host string) {
 			skipCandidate(c, RefusalHostBotNoOperations, "host:"+host+":no-operations", "The bot's last wake on "+host+" had no Fleet operations")
 		}
 	}
-}
-
-// browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.
-// A dev-next capture session names its target, so it is placed only where the browser tool exists:
-// a host whose browser cannot start (owner-mac) is skipped with "coding tool unavailable: browser".
-func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string) bool {
-	return !design && siteAccess && !captureSessionTarget(projectID, siteTargetID)
-}
-
-func captureSessionTarget(projectID, siteTargetID string) bool {
-	policy := contract.SiteScreenshotSettings(projectID)
-	return policy.Capture == "legacy" && siteTargetID == policy.Target
 }
 
 // browserProfileMissing: the project's execution settings do not give profileID the project-browser tool

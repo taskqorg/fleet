@@ -423,6 +423,10 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&b); r.URL.Path != contract.RouteGitRead.Path || b.ExecutionId != "run-1" {
 			t.Errorf("asked %s for %s", r.URL.Path, b.ExecutionId)
 		}
+		if status.Load() == http.StatusFound { // a sign-in page before Fleet
+			http.Redirect(w, r, "/sign-in", http.StatusFound)
+			return
+		}
 		if n := asked.Add(1); n == 1 || status.Load() != 0 { // the first answer: a coordinator that restarts
 			w.WriteHeader(cmp.Or(int(status.Load()), http.StatusServiceUnavailable))
 			io.WriteString(w, `{"message":"invented reason"}`)
@@ -451,8 +455,6 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	vars := access(3)
 
 	top := fixtureRepo(t)
-	stored := filepath.Join(t.TempDir(), "stored")
-	runGit(t, top, "config", "credential.helper", "store --file="+stored)
 	runGit(t, top, "remote", "add", "origin", *repo.Remote)
 	git := func(input string, args ...string) (string, error) {
 		c := cleanCmd("git", append([]string{"-C", top}, args...)...).Cmd
@@ -470,30 +472,45 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	if out, err := git("protocol=https\nhost=example.invalid\n\n", "credential", "fill"); err == nil || strings.Contains(out, token) {
 		t.Error("another host got the login")
 	}
-	if _, err := git("protocol=https\nhost=github.com\nusername=x\npassword="+token+"\n\n", "credential", "approve"); err != nil || exists(stored) {
-		t.Errorf("the checkout's own helper stored the login: %v", err)
-	}
 	if out, _ := git("", "remote", "get-url", "origin"); out != "https://github.com/invented/read.git\n" {
 		t.Errorf("origin is read at %s", out)
 	}
 	if out, err := git("", "ls-remote", "ssh://git@example.invalid/x.git"); err == nil || !strings.Contains(out, "not allowed") {
 		t.Errorf("SSH was tried: %s", out)
 	}
-
-	runGit(t, top, "config", "http.proxy", "http://127.0.0.1:1")
-	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err == nil || !strings.Contains(err.Error(), "checkout-transport-settings") || out != "" {
-		t.Errorf("a checkout with a proxy got the login: %v", err)
-	}
-	runGit(t, top, "config", "--unset", "http.proxy")
 	if _, err := git("protocol=https\nhost=github.com\nusername=x-access-token\npassword="+token+"\n\n", "credential", "reject"); err != nil {
 		t.Error(err)
 	}
 	access(4) // GitHub refused the kept token
 
 	gitReads.kept = nil
+	status.Store(http.StatusFound)
+	if _, err := gitEnv(project, repo, ""); err == nil || !strings.HasPrefix(err.Error(), contract.GitReadBlocked+": ") || strings.Contains(remoteFailure(err.Error()).Error(), contract.GitReadRefused) {
+		t.Errorf("a sign-in page in Fleet's place: %v", err)
+	}
 	status.Store(http.StatusForbidden)
 	if _, err := gitEnv(project, repo, ""); err == nil || !strings.Contains(err.Error(), "invented reason") || asked.Load() != 5 {
 		t.Errorf("refusal: %v after %d requests", err, asked.Load())
+	}
+	project.Repos = []contract.ProjectRepo{*repo}
+	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.HasPrefix(err.Error(), contract.GitReadRefused+": ") {
+		t.Errorf("a run told of a refused read: %v", err)
+	}
+	refused := contract.Readiness{Checks: []contract.ReadinessCheck{check("remote", "main", contract.GitReadRefused+": HTTP 403")}}
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.GitReadRefused+": ") {
+		t.Errorf("a readiness check of a refused read: %s", got)
+	}
+	refused.Checks = append(refused.Checks[:0], check("push", "main", "push-check-failed"), check("remote", "main", contract.CheckoutLayout+": Replace it"))
+	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.CheckoutLayout+": ") {
+		t.Errorf("a readiness check of a checkout that cannot be used: %s", got)
+	}
+	for _, code := range []string{contract.CheckoutLayout, contract.GitReadRefused} {
+		if err := remoteFailure("git fetch failed for origin/my-" + code + ": no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+			t.Errorf("the name of a branch was taken for a cause: %v", err)
+		}
+		if got := readCause("readiness-check-failed: push failed, " + contract.RouteCheckFetch + " " + code + ": invented"); !strings.HasPrefix(got, code+": ") {
+			t.Errorf("a route test that names %s: %q", code, got)
+		}
 	}
 }
 

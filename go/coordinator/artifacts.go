@@ -1021,12 +1021,10 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (_ any, fai
 	}
 	if b.MediaType == contract.SiteScreenshotMediaType {
 		policy := currentScreenshotPolicy(ctx, a, deref(e.ProjectID))
-		if policy.Configured || policy.Storage == "task" {
-			binding := agentView[runSiteBinding](e.SiteBinding)
-			if !binding.Capture || binding.Target == nil ||
-				binding.Target.Id != policy.Target || binding.Target.Origin != policy.Origin {
-				return nil, fail(403, "Site screenshot needs a capture binding for its source target")
-			}
+		binding := agentView[runSiteBinding](e.SiteBinding)
+		if !binding.Capture || binding.Target == nil ||
+			binding.Target.Id != policy.Target || binding.Target.Origin != policy.Origin {
+			return nil, fail(403, "Site screenshot needs a capture binding for its source target")
 		}
 		switch policy.Storage {
 		case "project":

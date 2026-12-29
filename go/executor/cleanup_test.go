@@ -34,6 +34,34 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
+	t.Run("urgent sweep", urgentSweepWaitsForAChange)
+}
+
+// Below the reserve a sweep that did not restore it repeats after an hour or after a further loss, not on every pass.
+func urgentSweepWaitsForAChange(t *testing.T) {
+	const gb = 1e9
+	e, free, tiers := &executor{}, 150*gb, []int{}
+	for _, step := range []struct {
+		name   string
+		change func()
+		want   []int // tiers of all sweeps so far
+	}{
+		{"low", func() {}, []int{0}},
+		{"an hour later", func() { e.urgent.at = e.urgent.at.Add(-urgentEscalationEvery) }, []int{0, 1}},
+		{"29 GB less", func() { free -= 29 * gb }, []int{0, 1}},
+		{"30 GB less", func() { free -= gb }, []int{0, 1, 2}},
+		{"restored", func() { free = 250 * gb }, []int{0, 1, 2}},
+		{"low again", func() { free = 150 * gb }, []int{0, 1, 2, 0}},
+	} {
+		step.change()
+		for range 3 {
+			e.placementDisk(func() (*float64, *float64) { return new(free), new(2000 * gb) },
+				func(_ int64, tier int) { tiers = append(tiers, tier) })
+		}
+		if !slices.Equal(tiers, step.want) {
+			t.Errorf("%s: sweeps at tiers %v, want %v", step.name, tiers, step.want)
+		}
+	}
 }
 
 // fstrim runs where it is found and permitted; where it is missing or refused the ledger has the reason, and a call
@@ -169,7 +197,8 @@ func sweepKeepsSessionsInUse(t *testing.T) {
 	}
 }
 
-// A checkout only old commands name does not hide the host total; one a current definition names still does.
+// A declared folder that is not a Git checkout counts with its files and does not hide the host total; one that
+// cannot be read still does, by name.
 func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	root, err := canon(t.TempDir())
 	noErr(t, err)
@@ -178,26 +207,43 @@ func removedCheckoutKeepsDiskTotal(t *testing.T) {
 	noErr(t, exec.Command("git", "init", "-q", live).Run())
 	e := &executor{db: journal(t), root: t.TempDir(), sessions: t.TempDir(), host: "h"}
 	e.cleanupDB = e.db
-	for _, path := range []string{live, old} {
+	own := filepath.Join(e.root, "checkouts", "own") // an earlier checkout in the executor's own directory
+	noErr(t, exec.Command("git", "init", "-q", own).Run())
+	declare := func(path string) {
 		_, err := e.db.Exec(`INSERT INTO commands(id,body,terminal) VALUES(?1,json_object('payload',json_object('projectId',?1,'project',
 			json_object('environments',json_array(json_object('hostId','h','checkoutPath',?1))))),1)`, path)
 		noErr(t, err)
 	}
-	for _, c := range []struct {
-		targets []string
-		gap     string
-	}{{nil, old + ": not a usable Git checkout"}, {[]string{live}, ""}, {[]string{live, old}, old + ": not a usable Git checkout"}} {
-		var targets []contract.HostReadinessTarget
-		for _, path := range c.targets {
-			targets = append(targets, contract.HostReadinessTarget{Project: path, CheckoutPath: &path})
-		}
-		e.readinessCache.setTargets(targets)
+	for _, path := range []string{live, old, own} {
+		declare(path)
+	}
+	check := func(gap string, oldCounts bool) {
+		t.Helper()
 		scan := newDiskFileScan()
-		_, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
-		if n == 0 || complete != (c.gap == "") || scan.gap != c.gap {
-			t.Errorf("targets %v: %d bytes, complete %t, gap %q", c.targets, n, complete, scan.gap)
+		projects, _, n, complete := e.measureCheckoutAllocation(e.knownRepositories(t.Context()), scan)
+		if derefInt64(projects[live].BaseCheckouts) == 0 || derefInt64(projects[own].BaseCheckouts) == 0 || complete != (gap == "") || scan.gap != gap || (derefInt64(projects[old].BaseCheckouts) > 0) != oldCounts {
+			t.Errorf("%d bytes, complete %t, gap %q, projects %+v", n, complete, scan.gap, projects)
 		}
 	}
+	check("", false)
+	noErr(t, os.WriteFile(filepath.Join(old, "left"), []byte("left"), 0o600))
+	check("", true)
+	linked, inner := filepath.Join(root, "linked"), filepath.Join(old, "inner")
+	noErr(t, os.Mkdir(linked, 0o700))
+	noErr(t, os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: "+filepath.Join(root, "gone")), 0o600))
+	declare(linked)
+	check(linked+": not a usable Git checkout", true) // the main repository of a linked worktree is missing
+	noErr(t, os.RemoveAll(linked))
+	check("", true) // a folder that is gone holds nothing
+	if os.Geteuid() == 0 {
+		return // root reads every folder
+	}
+	noErr(t, os.Mkdir(inner, 0o700))
+	noErr(t, os.Chmod(old, 0))
+	t.Cleanup(func() { _ = os.Chmod(old, 0o700) })
+	check(old+": permission denied", false)
+	declare(inner)
+	check(inner+": permission denied", false) // its parent cannot be read
 }
 
 func preparingSessionIsBusy(t *testing.T) {

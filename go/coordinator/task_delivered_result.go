@@ -59,9 +59,22 @@ type acceptanceBasis struct {
 	reviewed    []string // the design, conditions and findings of an agent's acceptance
 }
 
-func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
-	decided := q != nil && q.person != nil && (by == q.person.Email && answersInPerson(q) || b.policy == "" && by == actor(q, q.person.Email))
-	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}, ResultId: strPtr(b.resultID)}
+// record is what the task keeps of its acceptance: who acted, as the signature of now, and what was checked. The row's
+// accepted_by and the audit keep the login by; an older record has the login as its actor.
+func (b acceptanceBasis) record(q *Request, by string) (contract.TaskAcceptanceEvidence, error) {
+	who := by
+	if q.hubFleet != nil && by == q.person.Email {
+		who = q.hubFleet.session()
+	}
+	signed, err := signedAs(q, who, 0)
+	if err != nil {
+		return contract.TaskAcceptanceEvidence{}, err
+	}
+	if signed != nil {
+		who = firstString(signed.Text, by) // never empty: youtrackOutcome reads that as a completion outside Fleet
+	}
+	decided := q.person != nil && (by == q.person.Email && answersInPerson(q) || b.policy == "" && by == actor(q, q.person.Email))
+	out := contract.TaskAcceptanceEvidence{Actor: who, Checked: []string{}, ResultId: strPtr(b.resultID)}
 	if b.delivery != nil {
 		p := b.delivery
 		fact := fmt.Sprintf("%s change #%d, %s", p.Repo, p.Number, p.Stage)
@@ -84,9 +97,9 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 		out.Checked = append(out.Checked, "nothing")
 	}
 	if !decided { // nobody, person or agent, asked for this acceptance
-		out.AutomaticBy = strPtr(firstString(b.policy, by))
+		out.AutomaticBy = strPtr(firstString(b.policy, who))
 	}
-	return out
+	return out, nil
 }
 
 func taskAcceptanceEvidenceFor(t db.Task) *contract.TaskAcceptanceEvidence {
@@ -166,8 +179,12 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 		return true, nil
 	}
 	missing, err := taskSiteProofMissing(q, t, executionID)
-	if err != nil || missing || offer.Delivery != nil {
+	if err != nil || missing {
 		return missing, err
+	}
+	// A pass that counts for the task can still leave a failure to whoever attached it.
+	if last, _, _, err := currentInstalledCheck(q, t); err != nil || last.verdict == "not_yet_proven" || offer.Delivery != nil {
+		return last.verdict == "not_yet_proven", err
 	}
 	check, err := taskLiveCheck(t)
 	if err != nil || check == "" {
@@ -182,6 +199,7 @@ type visualReviewSubject struct {
 	conditions string
 	change     string // the installed change that a departure belongs to
 	checked    bool   // the task's live check passed on this installation
+	attachedBy string // who attached that pass, "" when a run of the check recorded it
 }
 
 func (s visualReviewSubject) name() string { return firstString(deref(s.design.Code), s.design.ID) }
@@ -200,16 +218,8 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	if project.visualByPerson {
 		return none, nil
 	}
-	_, pr, installed, err := retainedTaskInstallation(q, t, nil)
-	if err != nil || !installed {
-		return none, err
-	}
-	at, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
-	if err != nil {
-		return none, nil
-	}
-	verdict, err := installedCheckVerdict(q, t, pr, at)
-	if err != nil || verdict == "not_yet_proven" {
+	check, pr, installed, err := currentInstalledCheck(q, t)
+	if err != nil || !installed || check.verdict == "not_yet_proven" {
 		return none, err
 	}
 	design, err := designSelection(q, t)
@@ -219,7 +229,8 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
 		return none, err
 	}
-	return visualReviewSubject{design: design, conditions: project.visualConditions, change: installedChangeRef(pr), checked: verdict == "proven"}, nil
+	return visualReviewSubject{design: design, conditions: project.visualConditions, change: installedChangeRef(pr),
+		checked: check.verdict == "proven", attachedBy: check.by}, nil
 }
 
 // checkVisualReview answers what an agent's acceptance of a visual result records: the design, the conditions it was made
@@ -233,7 +244,7 @@ func checkVisualReview(q *Request, t db.Task, offer deliveredTaskResult, r *cont
 		return s, nil, err
 	}
 	if s.design.ID == "" {
-		return s, nil, fail(403, "A person must decide this visual result: the project or the task asks for one, or it has no approved design or a failed check.")
+		return s, nil, fail(403, "A person must decide this visual result: the project or the task asks for one, or it has no approved design or a failed check that no independent pass lifted.")
 	}
 	if (gap || r != nil) && !mayEditProject(q) {
 		return s, nil, fail(403, "An independent project operator must review the visual result.")
@@ -250,6 +261,8 @@ func checkVisualReview(q *Request, t db.Task, offer deliveredTaskResult, r *cont
 	}
 	if !s.checked {
 		out = append(out, "live check: not checked")
+	} else if s.attachedBy != "" {
+		out = append(out, "live check: passed, attached by "+s.attachedBy)
 	}
 	return s, out, nil
 }

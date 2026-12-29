@@ -81,7 +81,8 @@
       "startsByHarness": {"type": "object", "additionalProperties": {"type": "integer"}},
       "outsideStartsByHarness": {"type": "object", "additionalProperties": {"type": "integer"}},
       "cpuLoadPct": {"$ref": "#/$defs/LiveHostExtremum"}, "ramUsedPct": {"$ref": "#/$defs/LiveHostExtremum"},
-      "diskFreeBytes": {"$ref": "#/$defs/LiveHostExtremum"}, "diskTotalBytes": {"type": "number"}, "diskSource": {"type": "string"}
+      "diskFreeBytes": {"$ref": "#/$defs/LiveHostExtremum"}, "diskTotalBytes": {"type": "number"}, "diskSource": {"type": "string"},
+      "diskSeverity": {"type": "string", "$comment": "attention or danger of the diskFreeBytes reading under the disk capacity policy; absent below a warning and without the reading's capacity"}
     }},
     "LiveHostExtremum": {"type": "object", "additionalProperties": false, "required": ["value", "atMs", "observedMinutes"], "properties": {
       "value": {"type": "number"}, "atMs": {"type": "integer"}, "observedMinutes": {"type": "integer"}

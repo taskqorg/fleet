@@ -61,7 +61,7 @@ Every setting is per project; absent key means the default below. The repository
 | `cleanup.keepWhen` | `["uncommitted","unpushed","teardown-failed"]` | Reasons to keep a worktree at teardown: `uncommitted` (dirty, Fleet links excluded), `unpushed` (commits on no remote branch; not checked on delivery, when the accepted work may sit on a deleted, squash-merged branch), `teardown-failed` (the teardown script failed). Otherwise it is removed and the branch deleted with `git branch -d`; after the task is accepted ([worktree on delivery](designs/fleet-system-management.md#worktree-on-delivery)) with `-D`, since a squash-merged branch is unmerged locally. |
 | `integration.mode` | `pr` | `pr`: branch, pull request, merge after checks. `direct`: push to the default branch. |
 | `integration.mergeMethod` | `squash` | `squash` \| `merge` \| `rebase`. |
-| `integration.autoMerge` | `true` | Fleet can request provider auto-merge through required checks and the merge queue when configured. With `false`, the PR or MR stays open for a reviewer or the owner. |
+| `integration.autoMerge` | `true` | Fleet can request provider auto-merge through required checks and the merge queue when configured. With `false`, the PR or MR stays open for a reviewer or the owner, and the owner can approve [the merge of one commit](contracts/project-publishing.md#the-owners-merge). |
 | `integration.autoAccept` | `null` | Auto-accept and complete a task once its linked PR merges and delivers (`null` follows `integration.mode == "pr" && integration.autoMerge`); `false` keeps an `acceptance` question open for a person. |
 | `integration.staleBaseDays` | `7` | Integer `0`–`3650`. Before review or CI (`publish_draft`, detached `reviewHeadSha` checkout, and managed `rerun_failed`), a branch whose merge base is more than this many days older than `origin/<defaultBranch>` is updated from the base branch (or refused for read-only review/rerun). `0` disables the check. |
 | `integration.branchUpdateMethod` | `"rebase"` | `rebase` \| `merge`. Repository policy used when updating a stale PR branch from its base branch (`taskqorg/fleet` requires `rebase`). Conflicts abort cleanly with `rerere` disabled and name the conflicting files without automatic resolution. |
@@ -211,7 +211,7 @@ The adapter creates a clean temporary browser context, closes service-worker tar
 
 `screenshot` captures an active granted loopback preview or an HTTPS site whose exact origin has the owner's capture opt-in. Pass a unique Playwright `selector` to capture an element. Capture waits for fonts and disables CSS and Web Animations. Loopback previews still require a fresh browser after a production request, including a request initiated by a preview.
 
-Decision 1B (T-FLT-1110, 2026-12-16) opts in only the `cs` grant for `https://dev-next.cyprus.bz`, which holds a copy of real data. See [site access grants](contracts/managed-browser.md#site-access-grants).
+The project setting `agentSiteAccess.screenshots` is that opt-in. See [site access grants](contracts/managed-browser.md#site-access-grants).
 
 The result contains `path`, `width` and `height` in PNG pixels. An opted-in site screenshot also returns `possiblePersonalData: true`. Pass the returned run-private path directly to `artifact_save` before the execution ends. Fleet marks the stored site screenshot as possibly containing personal data and limits artifact transfers to the source project. `close` cleans the browser profile. Execution cleanup removes the staged files.
 

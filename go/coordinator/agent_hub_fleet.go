@@ -48,15 +48,13 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 	var tools []mcpserve.Tool
 	if canManagePersonGroups(person) {
 		for _, name := range personGroupOperations {
-			if op, ok := hubFleetOperation(name); ok {
-				switch name {
-				case "project_person_groups", "project_person_groups_change":
-					if len(projects) > 0 {
-						tools = append(tools, hubSummaryTool(name, op, projects))
-					}
-				default:
-					tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
-				}
+			op, ok := hubFleetOperation(name)
+			switch {
+			case !ok || closedToAgents[name] != "": // an agent reads groups and changes none
+			case name != "project_person_groups":
+				tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+			case len(projects) > 0:
+				tools = append(tools, hubSummaryTool(name, op, projects))
 			}
 		}
 	}
@@ -239,7 +237,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	default:
 		delete(body, "projectId")
 	}
-	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call}
+	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubProject: project, hubFleet: call, hubFleetOwn: hubReadsFleetOwn(name, project)}
 	if name == tightCleanupOperation {
 		q.agent = "agent-connection:" + call.auth.connID
 	}

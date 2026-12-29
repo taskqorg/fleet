@@ -13,13 +13,13 @@
 | Delivery | disclosure, state dot, pull request [entity code](entity-card.md) and title | visible stage and its age |
 | Runner | state dot, runner name | jobs running and minutes today, in mono |
 | Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |
-| Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and the agent, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
+| Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and who acted, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
 
 ### Work and event rows
 
 The target for In work and Just now shares `LiveRow`, [`StateDot`](state-badge.md#dot-and-word), [`WorkFacts`](work-facts.md) and [`AgeChip`](number.md#rules-kept-here). Place state first (OR-22), followed by the quiet entity code when available and the subject title. Keep attempts or repeats and the harness mark before the trailing tabular time. Align the trailing time to the right across rows (OR-64). The task time is elapsed work or waiting time, while the event time is age since the event. Keep their distinct accessible names and the state, count and harness labels.
 
-Use the same left edge as the title for detail, action and actor beneath it. Create the second line only when it has content. Keep the action or event verb out of the title. A failed event reads `Failed` and, when its stored code is known, the reason in a few words (`Failed · query refused: unknown column`, `Failed · nothing delivered`); an unknown code reads only `Failed`. Wrap long titles within their own space so facts stay aligned. When the row as a whole reflows at narrow widths, keep the order and time alignment within its facts line (OR-66).
+Use the same left edge as the title for detail and action beneath it. Who acted is a work fact and stays on one line; a long title wraps beside it. Create the second line only when it has content. Keep the action or event verb out of the title. A failed event reads `Failed` and, when its stored code is known, the reason in a few words (`Failed · query refused: unknown column`, `Failed · nothing delivered`); an unknown code reads only `Failed`. A failed call of an outside agent also names the Fleet code it asked for, when the reader may see what that code names (`Failed · P-5742 · not found`); History adds the same words to its sentence. Wrap long titles within their own space so facts stay aligned. When the row as a whole reflows at narrow widths, keep the order and time alignment within its facts line (OR-66).
 
 Not built: consistent title, detail and fact alignment in both Live lists.
 
@@ -43,6 +43,6 @@ A task row's variant for grouped stalls: the existing list subheading (`live-h`)
 
 **Accessibility.** Rows are list items named by their full text; a sparkline is `role="img"` named by its range.
 
-**Do.** Keep a single line for a short title and its facts when the row carries no detail, action or actor. **Don't.** Add row buttons ([OR-37](../patterns/list-view.md#rules-kept-here)).
+**Do.** Keep a single line for a short title and its facts when the row carries no detail or action. **Don't.** Add row buttons ([OR-37](../patterns/list-view.md#rules-kept-here)).
 
 **Used in.** [Live](../pages/live.md) side column.

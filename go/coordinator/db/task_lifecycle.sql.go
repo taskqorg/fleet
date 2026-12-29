@@ -277,9 +277,9 @@ UNION ALL
 SELECT q.id,q.project_id,q.seq,''::text,''::text, 2
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.task_id IS NOT NULL
- AND q.kind='operator_decision' AND q.asked_by='fleet'
- AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
-      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb))
+ AND (q.data->'approval'->>'action'='merge' OR q.kind='operator_decision' AND q.asked_by='fleet'
+  AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
+      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb)))
  AND $2::text IS NULL AND $3::text[] IS NULL
  AND $4::boolean
 ) decision
@@ -3570,6 +3570,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    -- A settled wake that offered the delivered result left it to whoever accepts it.
+    AND NOT (wake.disposition IS NOT NULL AND t.delivered_result IS NOT NULL AND coalesce(t.wait_reason,'')='delivered')
     -- A task its owner finishes outside Fleet has nothing to reconcile (T-FLT-1141).
     AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
     AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
@@ -3712,6 +3714,7 @@ const taskWakeDirty = `-- name: TaskWakeDirty :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id)
 SELECT 'task:'||t.id,'task',t.id,t.id,t.project_id FROM task t
 WHERE t.id=$1 AND (t.state IN ('queued','in_progress','waiting','paused')
+ OR (t.state IN ('failed','cancelled') AND EXISTS (SELECT 1 FROM audit_log a WHERE a.target='task:'||t.id AND a.field='merge_stop_requested'))
  OR (t.state='failed' AND EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
   AND dr.project_id=t.project_id AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
   AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true')))

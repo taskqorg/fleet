@@ -799,7 +799,7 @@ WITH flagged AS (
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
-    AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
+    AND c.status IN ('pending','accepted','started') AND (c.payload->'payload'->>'action'='close_pr' OR c.payload->'payload'->>'requestId' LIKE 'owner-merge:%'))
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - make_interval(secs => $4::float8))) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $5::float8)

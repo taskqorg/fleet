@@ -26,7 +26,7 @@ Terminal task failure triage is visible on Home and the task. Existing sent card
 
 ## Answered and withdrawn cards
 
-Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice and frame buttons. On photo cards, edit the caption and keyboard in place. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. Use the recorded display name or role and the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.
+Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice and frame buttons. On photo cards, edit the caption and keyboard in place. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. `<actor>` is the [signature](signature.md). Use the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.
 
 ## Daily summary
 

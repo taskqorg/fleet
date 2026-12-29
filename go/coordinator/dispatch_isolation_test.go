@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -368,7 +369,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
 	refuses(true)
 	// A reader with a grant for this project only gets the text of the task page, not the hosts' own reasons.
-	for _, person := range []*Person{nil, {Email: "operator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
+	for _, person := range []*Person{nil, {Email: "agents@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			q.person = person
 			record, err := sessionGet(q, session.SessionId)
@@ -378,6 +379,21 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			s, err := sessionByID(q, session.SessionId)
 			if err != nil {
 				return err
+			}
+			routes, err := routeDecisions(q, &contract.RouteDecisionsRequest{ExecutionId: &run})
+			if err != nil {
+				return err
+			}
+			if named := strings.Contains(string(jsonBytes(routes)), host); len(routes.Decisions) == 0 || named == (person != nil) {
+				t.Errorf("route_decisions for a scoped reader (%t): %s", person != nil, jsonBytes(routes))
+			}
+			// The person holds the host, so host_diagnosis answers with the runs that skipped it.
+			diagnosis, err := diagnoseHost(q, host, 0, false)
+			if err != nil {
+				return err
+			}
+			if len(diagnosis.Waiting) != 1 || strings.Contains(deref(diagnosis.Waiting[0].SkippedHere), "node") == (person != nil) || deref(diagnosis.Waiting[0].SkippedHere) == "" {
+				t.Errorf("host_diagnosis for a scoped reader (%t): %s", person != nil, jsonBytes(diagnosis.Waiting))
 			}
 			composer, err := composerTarget(q, &s)
 			for name, reply := range map[string]string{"session_get": string(jsonBytes(record)), "thread": string(jsonBytes(composer))} {
@@ -444,6 +460,63 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("a host has the declared tool", 1, "", "")
 	gapProblem(0)
+	// A delivery check of the verifier role gets the reads its gap report named and, behind an accepted agreement, the
+	// plan that its start text sends it to.
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		_, err := q.tx.Exec(q.ctx(), "UPDATE session SET payload=payload || $2::text::jsonb WHERE id=$1", session.SessionId, string(jsonBytes(doc{
+			deliveryCheckField: deliveryCheckSession{Key: "invented", Source: session.SessionId, Reads: []string{"telemetry_trace"}}})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Why no role can run a check is said as the last role with Fleet operations gave it.
+		row, err := taskLoad(q, probed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := getExecution(q, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, why, err := deliveryCheckVerifier(q, row, &last, []string{"invented_read"}); err != nil || !strings.Contains(why, "The task director may not call invented_read.") {
+			t.Errorf("no role can run the check, and the reason is %q (%v)", why, err)
+		}
+		// A command for a host without site access keeps its other tools when its project declares a site.
+		start := contract.Command{Start: &contract.StartCommand{Payload: &contract.StartPayload{ProjectId: ptr(project), Project: recOf(jsonBytes(doc{
+			"execution": doc{"tools": []string{"node", "browser"}}, "agentSiteAccess": doc{"mode": "web", "targets": []doc{{"id": "invented", "origin": "https://site.example"}}}}))}}}
+		if sent, err := fenceLegacySiteCommand(q, start, project); err != nil || string(recOf(sent.Start.Payload.Project["execution"])["tools"]) != `["node"]` {
+			t.Errorf("the command of a project with a declared site: %s (%v)", jsonBytes(sent), err)
+		}
+		for _, want := range []string{"telemetry_trace", "fplan_get telemetry_trace"} {
+			x, err := executionGetAs[dispatchExecution](q, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.AgentConfig = jsonBytes(roleProfile(q, "pm"))
+			start, err := e.app.startCommand(q, &x, host, nil)
+			var p contract.StartPayload
+			if err := errors.Join(err, lenientDecode(start.Payload, &p)); err != nil {
+				t.Fatal(err)
+			}
+			var tools []string
+			for _, raw := range p.FleetOperations {
+				tools = append(tools, agentView[agentOperation](raw).Name)
+			}
+			slices.Sort(tools)
+			told := strings.Contains(deref(p.Text), "Call fplan_get with taskId "+probed)
+			if got := strings.Join(tools, " "); got != want || told != strings.Contains(want, "fplan_get") {
+				t.Errorf("a delivery check has the tools %q, want %q; told to read the plan: %t", got, want, told)
+			}
+			if _, err := q.tx.Exec(q.ctx(), `INSERT INTO fplan_revision(task_id,project_id,revision,request_id,request,snapshot,recorded_by)
+				VALUES($1,$2,1,'invented','{}','{"items":[]}','invented') ON CONFLICT DO NOTHING`, probed, project); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q.checkProject = "another project"
+		if _, err := fplanGet(q, &contract.FplanGetRequest{TaskId: probed}); !errors.Is(err, errNotFound) {
+			t.Errorf("a delivery check of another project reads the plan: %v", err)
+		}
+		return errors.New("rolled back")
+	})
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, run) // frees the slot
 
 	// P-4742: a project without a checkout on the host stays one open Problem while other work starts there; only
@@ -1049,7 +1122,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			capView, err := liveHostCapacity(q, "cap-4cpu", nowMs(), recs, obs)
+			capView, err := liveHostCapacity(q, "cap-4cpu", recs, obs)
 			if err != nil {
 				return err
 			}
