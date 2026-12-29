@@ -8922,8 +8922,13 @@ func TestSQLRules(t *testing.T) {
 			// Who paused it, on its page and in the changes of its settings: the session, not the person whose login the row keeps.
 			write(func(q *Request) error {
 				q.person, q.hubFleet = person, hub
+				// No agent stops another's work, so the operation refuses the session; the test stores the pause itself.
 				_, err := botPauseOp(q, &contract.BotPauseRequest{BotId: "signed-bot", Paused: true})
-				return err
+				if code, _, _ := errorAnswer(err); code != 403 {
+					t.Errorf("an outside session pauses a bot: %v, want 403", err)
+				}
+				return errors.Join(q.db().BotSetPaused(q.ctx(), db.BotSetPausedParams{ID: "signed-bot", Paused: true, PausedBy: ptr(actor(q, "fleet"))}),
+					audit(q, "bot:signed-bot", "paused", false, true, auditExtra{ProjectID: ptr(project)}))
 			})
 			for op, c := range map[string]struct {
 				body doc
