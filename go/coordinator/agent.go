@@ -1149,11 +1149,25 @@ func agentQuestionMaps(q *Request, p db.AgentQuestionsParams) ([]map[string]json
 	if err != nil {
 		return nil, err
 	}
+	subjects, stored := make([]string, len(rs)), make([]*string, len(rs))
+	for i, r := range rs {
+		subjects[i], stored[i] = "question:"+r.ID, r.AnsweredBy
+	}
+	acts, err := outsideActs(q, nil, subjects, stored...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]map[string]json.RawMessage, 0, len(rs))
-	for _, r := range rs {
+	for i, r := range rs {
 		m, err := agentQuestionRawOf(r)
 		if err != nil {
 			return nil, err
+		}
+		if by := deref(r.AnsweredBy); by != "" { // named as on the conversation page (questionBlock), the rights beside it
+			m["answeredBy"] = jsonBytes(personOr(r.AnsweredBy, acts, subjects[i]+" answered"))
+			if strings.Contains(by, "@") {
+				m["rightsOf"] = jsonBytes(by)
+			}
 		}
 		out = append(out, m)
 	}
@@ -1223,6 +1237,9 @@ func agentQuestionPut(q *Request, qu *agentQuestion) error {
 	return q.db().QuestionRestPut(q.ctx(), db.QuestionRestPutParams{ID: qu.ID, Data: dataBytes, ProjectID: strPtr(deref(qu.ProjectID))})
 }
 
+// itself: a waiting message knows who wrote it (signSenders).
+func itself(m map[string]json.RawMessage) map[string]json.RawMessage { return m }
+
 // sessionView: a session's queue, questions, handoffs, transitions and forks (session_get, sessions.go).
 func sessionView(q *Request, sid string) (sessionQueues, error) {
 	var out sessionQueues
@@ -1246,6 +1263,9 @@ func sessionView(q *Request, sid string) (sessionQueues, error) {
 			v["position"] = jsonBytes(pos)
 		}
 		out.Queued = append(out.Queued, v)
+	}
+	if err = signSenders(q, out.Queued, itself); err != nil {
+		return out, err
 	}
 	if out.Questions, err = agentQuestionMaps(q, db.AgentQuestionsParams{SessionID: &sid}); err != nil {
 		return out, err

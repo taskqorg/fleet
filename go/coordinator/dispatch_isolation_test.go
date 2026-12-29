@@ -490,6 +490,41 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if _, thread := e.callJSON(t, "POST", "/api/ops/thread_entries", doc{"key": doc{"task": probed}, "limit": 20}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(thread)), `"by":"Session for Owner"`) {
 		t.Errorf("the message of an outside session: %s", jsonBytes(thread))
 	}
+	// The record that agents read names the same sender, and the person beside it as whose rights the message has. A first
+	// start by Fleet reads Fleet; an answer names the session that gave it.
+	senders := func(q *Request) (out []string) {
+		record, err := sessionGet(q, session.SessionId)
+		var got struct {
+			Messages, Questions []struct{ SentBy, AnsweredBy, RightsOf string }
+		}
+		if err := errors.Join(err, json.Unmarshal(jsonBytes(record), &got)); err != nil {
+			t.Error(err)
+		}
+		for _, m := range append(got.Messages, got.Questions...) {
+			out = append(out, m.SentBy+m.AnsweredBy+"/"+m.RightsOf)
+		}
+		return out
+	}
+	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+		signed := "Session for Owner/" + testOwnerEmail
+		if got := senders(q); !slices.Equal(got, []string{signed}) {
+			t.Errorf("session_get names the sender %q", got)
+		}
+		_, err := q.tx.Exec(q.ctx(), `UPDATE execution SET data=(data-'actingSession') || '{"startedBy":["fleet:task"]}'::jsonb WHERE id=$1`, run)
+		if err == nil {
+			_, err = q.tx.Exec(q.ctx(), `INSERT INTO question(id,kind,project_id,session_id,text,asked_by,state,answer,answered_by,answered_at)
+				VALUES ('session-answer','operator_decision',$1,$2,'Invented','fleet','answered','Yes',$3,now())`, project, session.SessionId, testOwnerEmail)
+		}
+		if err == nil {
+			q.person, q.hubFleet = owner, outside.hubFleet
+			err = audit(q, "question:session-answer", "state", nil, "answered", auditExtra{})
+			q.person, q.hubFleet = nil, nil
+		}
+		if got := senders(q); err != nil || !slices.Equal(got, []string{"Fleet/" + testOwnerEmail, signed}) {
+			t.Errorf("session_get names the sender of a first start and who answered %q, %v", got, err)
+		}
+		return errors.New("rolled back")
+	})
 	// A message of it that waits behind that run keeps the session for the run it starts later.
 	_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
 		q.person, q.hubFleet = owner, outside.hubFleet
@@ -498,6 +533,9 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		if sent.execution != nil {
 			t.Error("the message did not wait behind the run")
 		} else if err == nil {
+			if by := rawText(sent.view["sentBy"]) + "/" + rawText(sent.view["rightsOf"]); by != "Session for Owner/"+testOwnerEmail {
+				t.Errorf("the waiting message names the sender %q", by)
+			}
 			if _, err = q.tx.Exec(q.ctx(), "UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1", run); err == nil {
 				err = agentPromoteOnly(q, session.SessionId)
 			}
