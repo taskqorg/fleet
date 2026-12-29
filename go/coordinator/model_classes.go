@@ -379,6 +379,10 @@ func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k
 	if len(alt) == 0 {
 		return out, nil
 	}
+	// Shares end at the moment of use, as for a new start: read them again after ranking.
+	if installation, err = k.directorSettings(q, installationBalanceKey); err != nil {
+		return nil, err
+	}
 	alt = k.switchRoutes(e.SessionID, deref(e.Dispatch.Last), installation, out, alt)
 	if to := slices.IndexFunc(alt, func(c *candidate) bool { return c.Skipped == "" }); to >= 0 {
 		if fromHost := deref(e.Dispatch.Last); fromHost != "" {
