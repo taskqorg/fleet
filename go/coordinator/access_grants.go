@@ -1367,6 +1367,14 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	if err != nil {
 		return contract.AccessGrantCheckReply{}, err
 	}
+	if q.hubFleet != nil { // an outside agent tests a grant it may use; it gives no right
+		if !accessGrantUsable(q, g) {
+			return contract.AccessGrantCheckReply{}, fail(404, "Unknown grant")
+		}
+		if g.State != "ready" || valueOr(r.Provision) {
+			return contract.AccessGrantCheckReply{}, fail(403, "An outside agent only tests a ready grant; a person gives its rights again in Fleet")
+		}
+	}
 	if g.Kind == "youtrack" && g.State == "ready" {
 		return accessGrantView(g, via), verifyYoutrackGrantBinding(q, g)
 	}

@@ -8231,6 +8231,25 @@ func TestSQLRules(t *testing.T) {
 		if got, err := call("projects", doc{}); err != nil || got != `[{"project":"AAA","level":"write"},{"project":"BBB","level":"write"}]` {
 			t.Errorf("granted projects %s, %v", got, err)
 		}
+		// An outside agent tests a ready grant that it may use; it never gives the rights again.
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ('asks-unnamed','agents@trial.test','Invented agent','asks-client','fixture','')`)
+		unnamed := e.app.peopleSnapshot().person("agents@trial.test") // full access, but the grant does not name it
+		for _, c := range []struct {
+			by     *Person
+			conn   string
+			body   doc
+			status int
+		}{{auth.person, "asks", doc{}, 200}, {auth.person, "asks", doc{"provision": true}, 403}, {unnamed, "asks-unnamed", doc{}, 404}} {
+			c.body["projectId"], c.body["grant"] = project, grant["id"]
+			hub, status := &hubFleetCall{auth: &hubAuthContext{person: c.by, connID: c.conn}, sessionID: "ms_asks.signature", started: time.Now()}, 200
+			out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "access_grant_check", jsonBytes(c.body))
+			if err != nil {
+				status, _, _ = errorAnswer(err)
+			}
+			if status != c.status {
+				t.Errorf("access_grant_check %v by the agent of %s: %d %s (%v), want %d", c.body, c.by.Email, status, jsonBytes(out.result), err, c.status)
+			}
+		}
 		for _, c := range []struct {
 			name, tool string
 			args       doc
@@ -9144,6 +9163,7 @@ func TestSQLRules(t *testing.T) {
 				status int
 				want   string
 			}{{stranger, "person_settings_set", doc{"githubLogin": "dev"}, 403, ""}, {stranger, "person_settings_get", doc{}, 403, ""},
+				{stranger, "people_list", doc{}, 403, ""}, {auth, "people_list", doc{"manage": true}, 403, ""},
 				{auth, "person_settings_set", doc{"githubLogin": "dev", "email": "outsider@trial.test"}, 403, ""}, {auth, "person_settings_get", doc{"email": "outsider@trial.test"}, 403, ""},
 				{auth, "person_settings_set", doc{"githubLogin": "dev", "timezone": "Europe/Nicosia"}, 403, ""}, {auth, "person_settings_set", doc{"githubLogin": "not a login"}, 400, ""},
 				{auth, "person_settings_set", doc{"githubLogin": "Dev"}, 200, `{"githubLogin":"Dev"}`}, {auth, "person_settings_get", doc{}, 200, `{"githubLogin":"Dev"}`},
@@ -9156,6 +9176,10 @@ func TestSQLRules(t *testing.T) {
 				if status != c.status || err == nil && string(jsonBytes(out.result)) != c.want {
 					t.Errorf("%s %v by an outside agent: %d %s (%v), want %d %s", c.op, c.body, status, jsonBytes(out.result), err, c.status, c.want)
 				}
+			}
+			if out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &hubFleetCall{auth: auth, sessionID: "ms_login.signature", started: time.Now()}, "people_list", jsonBytes(doc{})); err != nil ||
+				!strings.Contains(string(jsonBytes(out.result)), "member@trial.test") {
+				t.Errorf("the people an outside agent of the owner reads: %s (%v)", jsonBytes(out.result), err)
 			}
 			var login contract.HistoryViewReply
 			if _, body := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"access"}, "limit": 1}, e.ownerHeaders()); json.Unmarshal(jsonBytes(body), &login) != nil || len(login.Entries) != 1 ||

@@ -13,8 +13,8 @@ import (
 // closedToAgents: the operations no agent may call, by what each would do. Accepting or reviewing own work and widening
 // rights through project settings depend on the target: mayDecideTask, publishing_record_code_review and
 // agentMaySaveProject. Stopping another's work: agentMayStop and agentMayStopBot.
-// Open to a run, but not offered on the Hub: access_grant_check, which can give rights again; host_diagnose, which asks the
-// host for a new report; host_diagnosis, whose report names the work of every project on that host; and
+// Open to a run, but not offered on the Hub: host_diagnose and host_diagnosis, whose report carries the host's log and names the
+// work of every project on that host, also of one closed to outside agents; and
 // task_live_check_attach, with which an outside session could attach its own evidence for its own work and so close the task.
 // Installation harness preference uses balance_agent_preference_set with an owner approval. Both general balance writes stay closed.
 var closedToAgents = func() map[string]string {

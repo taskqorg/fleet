@@ -201,7 +201,18 @@ func TestAuthority(t *testing.T) {
 	}
 	for _, p := range []*Person{owner, architect} {
 		check("person_settings_set offered on the hub to "+p.Email, slices.ContainsFunc(hubFleetTools(p, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == "person_settings_set" }), p.Owner)
+		// The whole served list against the closed one: a tool closed to every agent is never offered.
+		served := []string{}
+		for _, tool := range hubToolCatalog([]agentHubProject{{ID: project}}, p) {
+			served = append(served, tool.Name)
+			check(tool.Name+", closed to every agent, offered on the hub to "+p.Email, closedToAgents[tool.Name] != "" || contract.Operations[tool.Name].Agent == "no", false)
+		}
+		for name, want := range map[string]bool{"access_grant_check": true, hubPeopleOp: p.Owner, "host_diagnose": false, "host_diagnosis": false, "task_live_check_attach": false} {
+			check(name+" offered on the hub to "+p.Email, slices.Contains(served, name), want)
+		}
 	}
+	kept := hubPeopleGrants([]personGrant{{"project", project}, {"project", "closed"}, {"lab", "personal"}, {"project", "*"}, {"*", ""}}, []agentHubProject{{ID: project}})
+	check("a grant of a project closed to outside agents is left out of the people", slices.Equal(kept, []personGrant{{"project", project}, {"project", "*"}, {"*", ""}}), true)
 	// project_context takes no argument in a run, so the refusal names what the run can do.
 	_, several := focusProjectOf(&Request{person: owner}, &agentFocus{ProjectIDs: json.RawMessage(`["a","b"]`)}, "", false)
 	check("a focus of two projects names the way on", several != nil && strings.Contains(several.Error(), "focus_set"), true)
