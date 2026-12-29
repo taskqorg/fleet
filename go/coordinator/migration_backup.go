@@ -55,9 +55,6 @@ var harmlessFunctions = nameSet(`abs array_agg array_length btrim cardinality ce
 	sha256 split_part starts_with string_agg string_to_array strpos substr substring sum timezone to_char
 	to_jsonb to_timestamp trim_scale trunc unnest upper`)
 
-// analyzeFilledTable: the one body of a DO block the check knows. It changes planner statistics only.
-var analyzeFilledTable = regexp.MustCompile(`^ BEGIN IF EXISTS \(SELECT 1 FROM \w+\) THEN ANALYZE \w+ \(\w+\); END IF; END $`)
-
 // harmlessSettings: planner and memory settings a migration may SET LOCAL.
 var harmlessSettings = nameSet("enable_nestloop enable_seqscan jit maintenance_work_mem work_mem")
 
@@ -552,10 +549,6 @@ func (m *migrationData) checkStatement(node *pg.Node) {
 	case *pg.Node_VariableSetStmt:
 		if set := n.VariableSetStmt; !set.IsLocal || !harmlessSettings[set.Name] {
 			m.find("sets %s, and the check does not know its effect", set.Name)
-		}
-	case *pg.Node_DoStmt:
-		if args := n.DoStmt.Args; len(args) != 1 || !analyzeFilledTable.MatchString(args[0].GetDefElem().GetArg().GetString_().GetSval()) {
-			m.find("DO runs code the check does not read: only an ANALYZE that skips an empty table is known")
 		}
 	case *pg.Node_VacuumStmt:
 		if n.VacuumStmt.IsVacuumcmd {
