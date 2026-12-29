@@ -42,6 +42,7 @@ func init() {
 		}
 		return reply, err
 	})
+	op("account_month", accountMonth)
 	op("account_discover", func(q *Request, r *contract.AccountDiscoverRequest) (contract.AccountDiscoverReply, error) {
 		return replyAs[contract.AccountDiscoverReply](accountInspect(q, r.AccountId, deref(r.HostId), nil))
 	})
@@ -270,15 +271,16 @@ type accountPayload struct {
 	Kind       *string                            `json:"kind"`
 	Plan       *string                            `json:"plan"`
 	billingMark
-	Comment    *string           `json:"comment"`
-	Login      *string           `json:"login"`
-	Take       json.RawMessage   `json:"take"`
-	SwitchPct  json.RawMessage   `json:"switchPct"`
-	PlanWeight json.RawMessage   `json:"planWeight,omitempty"`
-	LowPct     json.RawMessage   `json:"lowPct,omitempty"`
-	CreatedAt  json.RawMessage   `json:"createdAt,omitempty"`
-	UpdatedAt  *int64            `json:"updatedAt,omitempty"`
-	Bindings   []json.RawMessage `json:"bindings"`
+	Comment       *string           `json:"comment"`
+	Login         *string           `json:"login"`
+	Take          json.RawMessage   `json:"take"`
+	SwitchPct     json.RawMessage   `json:"switchPct"`
+	PlanWeight    json.RawMessage   `json:"planWeight,omitempty"`
+	LowPct        json.RawMessage   `json:"lowPct,omitempty"`
+	MonthlyFeeUsd json.RawMessage   `json:"monthlyFeeUsd,omitempty"`
+	CreatedAt     json.RawMessage   `json:"createdAt,omitempty"`
+	UpdatedAt     *int64            `json:"updatedAt,omitempty"`
+	Bindings      []json.RawMessage `json:"bindings"`
 }
 
 // accountRec: a subscription (managed_account columns and payload fields). Bindings stay as stored; bindings() reads them.
@@ -633,6 +635,27 @@ func accountHostsOp(q *Request, r *contract.AccountHostsRequest) (any, error) {
 	return struct {
 		Hosts []accountHost `json:"hosts"`
 	}{hs}, err
+}
+
+// accountMonth: what one subscription did since the month began. The fee stands beside it and is never divided among runs.
+func accountMonth(q *Request, r *contract.AccountMonthRequest) (contract.AccountMonthReply, error) {
+	var out contract.AccountMonthReply
+	a, err := accountGet(q, r.AccountId)
+	if err != nil {
+		return out, err
+	}
+	if err := showDeleted(q); err != nil {
+		return out, err
+	}
+	ids, err := q.db().AccountRetired(q.ctx(), a.ID)
+	if err := errors.Join(err, hideDeleted(q)); err != nil {
+		return out, err
+	}
+	now := time.Now().UTC()
+	from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	m, err := q.db().AccountMonth(q.ctx(), db.AccountMonthParams{AccountIds: append(ids, a.ID), Since: from})
+	return contract.AccountMonthReply{From: from.UnixMilli(), Runs: m.Runs, SubscriptionUsd: m.SubscriptionUsd, Partial: m.Partial, TokensInput: m.TokensInput,
+		TokensOutput: m.TokensOutput, TokensCacheRead: m.TokensCacheRead, TokensCacheWrite: m.TokensCacheWrite}, err
 }
 
 func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
@@ -1406,9 +1429,10 @@ func validateTakeProjects(q *Request, email string, value json.RawMessage) (json
 
 func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 	var sent struct {
-		SwitchPct  json.RawMessage `json:"switchPct"`
-		PlanWeight json.RawMessage `json:"planWeight"`
-		LowPct     json.RawMessage `json:"lowPct"`
+		SwitchPct     json.RawMessage `json:"switchPct"`
+		PlanWeight    json.RawMessage `json:"planWeight"`
+		LowPct        json.RawMessage `json:"lowPct"`
+		MonthlyFeeUsd json.RawMessage `json:"monthlyFeeUsd"`
 	}
 	_ = json.Unmarshal(q.body, &sent)
 	a, err := accountGetForUpdate(q, r.AccountId)
@@ -1460,6 +1484,7 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 		{"switchPct", "switchPct: 1-100 or null", sent.SwitchPct, r.SwitchPct, 100, func(x *accountRec) *json.RawMessage { return &x.SwitchPct }},
 		{"planWeight", "planWeight: a positive number up to 1e12, or null (1)", sent.PlanWeight, r.PlanWeight, 1e12, func(x *accountRec) *json.RawMessage { return &x.PlanWeight }},
 		{"lowPct", "lowPct: 1-100 or null (off)", sent.LowPct, r.LowPct, 100, func(x *accountRec) *json.RawMessage { return &x.LowPct }},
+		{"monthlyFeeUsd", "monthlyFeeUsd: a positive number up to 1e6, or null (not known)", sent.MonthlyFeeUsd, r.MonthlyFeeUsd, 1e6, func(x *accountRec) *json.RawMessage { return &x.MonthlyFeeUsd }},
 	} {
 		if len(f.sent) == 0 {
 			continue

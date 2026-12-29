@@ -3,12 +3,14 @@
 // run, per host, from the account's own inspections, so an account no host can start shows before work is routed to it.
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import {
-  AgeChip, Button, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, FillBar, HarnessMark, KvRow, Skeleton, StateBadge,
-  countdown, exact, harnesses, type Harness,
+  AgeChip, Button, Choice, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, FillBar, HarnessMark, KvRow, SettingField, Skeleton, StateBadge,
+  count, countdown, exact, money, notBilledText, harnesses, type Harness,
   useTick,
 } from '../../../packages/ui/src/index.ts';
-import type { AccountHost, LimitPeriod, LimitSubscription } from '../../../contracts/generated/ops.ts';
+import type { AccountHost, Billing, LimitPeriod, LimitSubscription, Ops } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
+import { op } from '../api.ts';
+import { BILLING_OPTIONS } from './keys.tsx';
 import { useHostName } from '../host-names.ts';
 import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
 import { LoginFlow } from './access.tsx';
@@ -50,6 +52,7 @@ type AccountLogin = {
 
 type Check = { hostId: string; binding?: string | null; readiness: string; reason?: string | null; observedAt?: number };
 type Account = { id: string; name: string; harness?: string; holder?: string; intake?: string; plan?: string | null;
+  billing?: Billing; billingSince?: number; monthlyFeeUsd?: number | null; updatedAt?: number;
   bindings?: (ModelBinding & { observedAt?: number })[]; checks?: Check[] };
 
 /** A binding's probed models in words (J5): the list, or why it is unknown. */
@@ -87,6 +90,14 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
   const now = () => limits.data?.serverNow ?? Date.now();
   const hostLogins = useOp('account_hosts', () => ({ accountId: props.id }));
   const currentHostLogins = () => hostLogins.state === 'current' && !hostLogins.stale && !hostLogins.error;
+  const month = useOp('account_month', () => ({ accountId: props.id }));
+  const [paidError, setPaidError] = createSignal<string>();
+  const save = (change: Omit<Ops['account_update']['request'], 'accountId'>) => op('account_update', { accountId: props.id, ...change })
+    .then(() => { setPaidError(undefined); void accounts.reload(); }, e => setPaidError(e instanceof Error ? e.message : String(e)));
+  const saveFee = (text: string) => {
+    const fee = text.trim() === '' ? null : Number(text);
+    return fee !== null && !(fee > 0) ? setPaidError('The fee is a positive number of dollars, or empty') : void save({ monthlyFeeUsd: fee });
+  };
   const me = useOp('me', {});
   const canSignIn = () => !!(me.data?.owner || me.data?.email && me.data.email === (acct()?.holder ?? sub()?.holder));
   const [login, setLogin] = createSignal<AccountLogin>();
@@ -151,6 +162,18 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   </span>} />
               )}</For>
             </Show>
+          </DetailSection>
+          <DetailSection title="Paid">
+            <Show when={paidError()}>{e => <ErrorBanner text={e()} />}</Show>
+            <KvRow icon="activity" label="Paid" meta={acct()?.billingSince ? `Since ${new Date(acct()!.billingSince!).toISOString().slice(0, 10)}; earlier runs keep their own mark` : 'Runs keep the mark they had'}
+              value={<Choice label="How this account is paid" options={BILLING_OPTIONS} value={acct()?.billing ?? 'unknown'} onChange={id => void save({ billing: id as Billing })} />} />
+            <SettingField label="Plan" value={acct()?.plan ?? ''} help="As the service names it" now={now()} status={{ kind: 'applied', at: acct()?.updatedAt ?? 0 }} onSave={v => void save({ plan: v })} />
+            <SettingField label="Monthly fee, USD" value={acct()?.monthlyFeeUsd ? String(acct()!.monthlyFeeUsd) : ''} help="From the vendor's price list. It is in no spend figure and belongs to no run" now={now()} status={{ kind: 'applied', at: acct()?.updatedAt ?? 0 }} onSave={saveFee} />
+            <Show when={month.error}>{e => <ErrorBanner text={e()} onRetry={month.reload} />}</Show>
+            <Show when={month.data}>{m =>
+              <KvRow icon="gauge" label="This month's work" value={<span class="num" data-tip="What the same tokens would cost at list prices">{notBilledText(m().subscriptionUsd, m().partial)}</span>}
+                meta={`${count(m().runs).text} runs · tokens: ${count(m().tokensInput).text} input, ${count(m().tokensOutput).text} output, ${count(m().tokensCacheRead).text} cache read, ${count(m().tokensCacheWrite).text} cache write${acct()?.monthlyFeeUsd ? ` · the plan costs ${money(acct()!.monthlyFeeUsd!).text} a month` : ''}`} />
+            }</Show>
           </DetailSection>
           <DetailSection title="Runs on">
             <Show when={hostLogins.data} fallback={

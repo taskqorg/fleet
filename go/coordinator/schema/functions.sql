@@ -481,7 +481,7 @@ BEGIN
      OR (namespace = 'project-app' AND r.field = 'settings')
      OR (namespace = 'host' AND r.field IN ('intake', 'paused', 'autoUpdate', 'harnesses', 'maxConcurrent', 'state'))
      OR (namespace = 'bot' AND r.field IN ('settingsRevision', 'paused', 'identity', 'avatar'))
-     OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference', 'billing'))
+     OR (namespace = 'account' AND r.field IN ('intake', 'plan', 'comment', 'switchPct', 'planWeight', 'lowPct', 'take', 'preference', 'billing', 'monthlyFeeUsd'))
      OR (namespace = 'telegram-room' AND r.field = 'projectHint')
      OR r.target = 'installation:balancing' THEN 'settings'
   END;

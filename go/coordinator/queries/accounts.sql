@@ -405,3 +405,21 @@ AND jsonb_typeof(payload->'bindings') = 'array';
 
 -- name: TightCleanupRemoveProvenLatest :exec
 DELETE FROM quota_reading_latest WHERE account_id=ANY(@aliases::text[]);
+
+-- name: AccountRetired :many
+-- The hidden records of account ids that were joined into this account; read them with deleted rows shown.
+SELECT id FROM managed_account WHERE quota_account_id = @account_id::text AND tombstoned_at IS NOT NULL;
+
+-- name: AccountMonth :one
+-- The subscription runs of these account ids since @since. The materialized step finishes them before the join (S2a).
+WITH runs AS MATERIALIZED (
+  SELECT s.execution_id, s.cost_value, s.tokens_input, s.tokens_output, s.cost_currency = 'USD' AND s.cost_basis = 'subscription' AS priced,
+    s.stale OR s.payload IS NOT NULL OR s.cost_unpriced > 0 AS partial
+  FROM execution_spend s
+  WHERE s.account_id = ANY (@account_ids::text[]) AND s.is_sub AND s.started_at >= @since::pg_catalog.timestamptz
+)
+SELECT count(*)::bigint AS runs, coalesce(sum(r.cost_value) FILTER (WHERE r.priced), 0)::float8 AS subscription_usd,
+  coalesce(bool_or(r.partial OR r.priced IS NOT TRUE OR r.cost_value IS NULL), false)::bool AS partial,
+  coalesce(sum(r.tokens_input), 0)::bigint AS tokens_input, coalesce(sum(r.tokens_output), 0)::bigint AS tokens_output,
+  coalesce(sum(t.tokens_cache_read), 0)::bigint AS tokens_cache_read, coalesce(sum(t.tokens_cache_write), 0)::bigint AS tokens_cache_write
+FROM runs r LEFT JOIN execution_totals t ON t.execution_id = r.execution_id;

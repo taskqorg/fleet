@@ -1163,6 +1163,31 @@ func (v *AccountLoginHandoffRequest) Validate() error {
 	return nil
 }
 
+type AccountMonthReply struct {
+	From             int64   `json:"from"`
+	Partial          bool    `json:"partial"`
+	Runs             int64   `json:"runs"`
+	SubscriptionUsd  float64 `json:"subscriptionUsd"`
+	TokensCacheRead  int64   `json:"tokensCacheRead"`
+	TokensCacheWrite int64   `json:"tokensCacheWrite"`
+	TokensInput      int64   `json:"tokensInput"`
+	TokensOutput     int64   `json:"tokensOutput"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountMonthReply) Validate() error {
+	return nil
+}
+
+type AccountMonthRequest struct {
+	AccountId string `json:"accountId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountMonthRequest) Validate() error {
+	return nil
+}
+
 type AccountQuotaLink struct {
 	AccountId      string  `json:"accountId"`
 	QuotaAccountId *string `json:"quotaAccountId,omitempty"`
@@ -1213,16 +1238,17 @@ type AccountUpdateReply = map[string]json.RawMessage
 
 // AccountUpdateRequest: Holder or owner; switchPct null clears it; take {projects}; holder: owner only.
 type AccountUpdateRequest struct {
-	AccountId  string          `json:"accountId"`
-	Billing    *Billing        `json:"billing,omitempty"`
-	Comment    *string         `json:"comment,omitempty"`
-	Holder     *string         `json:"holder,omitempty"`
-	Intake     *Intake         `json:"intake,omitempty"`
-	LowPct     *float64        `json:"lowPct,omitempty"`
-	Plan       *string         `json:"plan,omitempty"`
-	PlanWeight *float64        `json:"planWeight,omitempty"`
-	SwitchPct  *float64        `json:"switchPct,omitempty"`
-	Take       json.RawMessage `json:"take,omitempty"`
+	AccountId     string          `json:"accountId"`
+	Billing       *Billing        `json:"billing,omitempty"`
+	Comment       *string         `json:"comment,omitempty"`
+	Holder        *string         `json:"holder,omitempty"`
+	Intake        *Intake         `json:"intake,omitempty"`
+	LowPct        *float64        `json:"lowPct,omitempty"`
+	MonthlyFeeUsd *float64        `json:"monthlyFeeUsd,omitempty"`
+	Plan          *string         `json:"plan,omitempty"`
+	PlanWeight    *float64        `json:"planWeight,omitempty"`
+	SwitchPct     *float64        `json:"switchPct,omitempty"`
+	Take          json.RawMessage `json:"take,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -3116,8 +3142,9 @@ func init() {
 		"account_hosts":               {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "With accountId, reads a visible account’s candidate hosts and their login state and any free protected slot. Harness-only discovery (default codex) requires full access or the architect role.", Changes: []string{"host", "managed-account", "execution"}, InputSchema: json.RawMessage("{\"$comment\":\"harness default codex; accountId takes the account's harness.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"account_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Managed subscription accounts with their inspections, checks and setting history, and each host's native account catalogue", Changes: []string{"host", "managed-account"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"account_login_handoff":       {Read: true, Long: false, Errors: []int{409}, Auth: "holder:account", Agent: "tool", Description: "What a person runs on a host to log a binding of an account in (accountId, hostId, binding); Fleet changes no authentication itself", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"hostId\"],\"type\":\"object\"}")},
+		"account_month":               {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "What one subscription did since the month began (UTC): its runs, their list-price value, which is not a bill, and their tokens by kind. Runs of records that were joined into the account count with it. Only runs the caller can read; the monthly fee is in account_list and belongs to no run.", Changes: []string{"managed-account"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
 		"account_quotas_link":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Apply an approved set of Codex quota links after native identity verification. Use unlink: true to explicitly unlink a routing record.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"links\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"quotaAccountId\":{\"type\":\"string\"},\"unlink\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"links\"],\"type\":\"object\"}")},
-		"account_update":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "holder:account", Agent: "tool", Description: "Holder or owner; switchPct null clears it; take {projects}; holder: owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner; switchPct null clears it; take {projects}; holder: owner only.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"billing\":{\"$comment\":\"How a subscription or API key is paid: a fixed fee, whatever is used; each use at its price; or nobody has said. A run or call takes it when its totals are first written and keeps it.\",\"enum\":[\"subscription\",\"per_use\",\"unknown\"],\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"},\"lowPct\":{\"$comment\":\"warn when left falls below this percent in any period; null is off (default)\",\"type\":[\"number\",\"null\"]},\"plan\":{\"type\":\"string\"},\"planWeight\":{\"$comment\":\"plan size relative to a base plan (default 1)\",\"type\":\"number\"},\"switchPct\":{\"type\":[\"number\",\"null\"]},\"take\":{}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
+		"account_update":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "holder:account", Agent: "tool", Description: "Holder or owner; switchPct null clears it; take {projects}; holder: owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner; switchPct null clears it; take {projects}; holder: owner only.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"billing\":{\"$comment\":\"How a subscription or API key is paid: a fixed fee, whatever is used; each use at its price; or nobody has said. A run or call takes it when its totals are first written and keeps it.\",\"enum\":[\"subscription\",\"per_use\",\"unknown\"],\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"},\"lowPct\":{\"$comment\":\"warn when left falls below this percent in any period; null is off (default)\",\"type\":[\"number\",\"null\"]},\"monthlyFeeUsd\":{\"$comment\":\"what the plan costs a month; null is not known. Never part of spend\",\"type\":[\"number\",\"null\"]},\"plan\":{\"type\":\"string\"},\"planWeight\":{\"$comment\":\"plan size relative to a base plan (default 1)\",\"type\":\"number\"},\"switchPct\":{\"type\":[\"number\",\"null\"]},\"take\":{}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
 		"budget_ask":                  {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks the owner to raise a budget above its current limit.", InputSchema: json.RawMessage("{\"$comment\":\"Asks the owner to raise a budget above its current limit.\",\"additionalProperties\":true,\"properties\":{\"budgetId\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"budgetId\",\"limit\"],\"type\":\"object\"}")},
 		"budget_delete":               {Read: false, Long: false, Errors: []int{403, 404}, Auth: "owner", Agent: "tool", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"budget_set":                  {Read: false, Long: false, Errors: []int{400, 403}, Auth: "owner", Agent: "tool", Description: "Owner only. No id: a new budget. action defaults to warn.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. No id: a new budget. action defaults to warn.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"},\"period\":{\"type\":[\"string\",\"null\"]},\"scope\":{\"type\":\"string\"},\"scopeId\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"scope\",\"scopeId\",\"unit\",\"limit\"],\"type\":\"object\"}")},
