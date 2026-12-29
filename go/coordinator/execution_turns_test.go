@@ -8514,6 +8514,10 @@ func TestSQLRules(t *testing.T) {
 				return errors.Join(auditPersonGroup(q, "near", "name", nil, "Invented near"), auditPersonGroup(q, "foreign", "name", nil, "Invented foreign"),
 					audit(q, "people", "invented", nil, true, auditExtra{}))
 			})
+			for email, role := range map[string]string{"architect@invented.test": "architect", "operator@invented.test": "operator"} {
+				lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{`+role+`}')`, email)
+				lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, email, project)
+			}
 			agents := &Person{Email: "site-agents", AccessCommonName: "invented.access", Roles: []string{"operator", "architect"}, Grants: []personGrant{{Kind: "*"}}}
 			for _, c := range []struct {
 				who  *Person
@@ -8542,6 +8546,8 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "DELETE FROM project_person_group WHERE group_id IN ('near','foreign')")
 			lifecycleSQL(t, e, "DELETE FROM person_group WHERE id IN ('near','foreign')")
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email LIKE '%@invented.test'")
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email LIKE '%@invented.test'")
 			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES ('signed-task',$1,'Invented signed task','queued')", project)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,harness,directed_by,task_id,review_task_id,works_for_bot_id,spend_bot_id) VALUES
 				('signed-1','agent_run','succeeded',$1,'codex',$2,'signed-task',NULL,'signed-bot',NULL),
