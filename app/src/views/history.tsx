@@ -4,11 +4,11 @@
 // older pages load on scroll (OR-65). Every event is its own row; Fold repeats asks
 // the server to fold them with ×N. The time is rightmost (OR-64).
 import type { JSX } from '@solidjs/web';
-import { createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
   glossary,
-  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, PickMenu, Skeleton, WorkFacts, agentLabel, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life,
+  AgeChip, Button, Empty, ErrorBanner, Icon, InfiniteList, LiveRow, Skeleton, WorkFacts, agentLabel, clock, day, dayStart, exact, harnesses, hostLabel, peerFence, plural, zone, type Life, type Pages,
 } from '../../../packages/ui/src/index.ts';
 import { readAccessLost, type Ops } from '../api.ts';
 import { access } from '../access.ts';
@@ -19,6 +19,8 @@ import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
 import { HistoryEventCard } from '../../../packages/ui/src/controls/history-event-card.tsx';
+import { HistoryScale } from '../../../packages/ui/src/controls/history-scale.tsx';
+import { historyBucketCount, historyDay, historyWidth, historyDefaultSpan, historySelectionRange, type HistoryRange, type HistorySelection } from '../../../packages/ui/src/controls/history-period.ts';
 import { problemPath, problemTitle } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
@@ -197,7 +199,7 @@ type EventFilter = NonNullable<Entry['filters']>[number];
 type CardActions = {
   selected: (facet: EventFilter) => boolean;
   toggle: (facet: EventFilter) => void;
-  around: (at: number) => void;
+  around: (at: number, seq: number) => void;
   preload?: () => void;
 };
 
@@ -207,14 +209,18 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
   const [opened, setOpened] = createSignal<{ seq: number; opener: HTMLButtonElement }>();
+  let anchorPending = false;
   const bySeq = createMemo(() => {
     const rows = p.entries;
     const opener = untrack(opened)?.opener;
-    if (opener?.isConnected) {
-      const pane = opener.closest<HTMLElement>('.work-route:not([inert])');
+    const pane = opener?.closest<HTMLElement>('.work-route:not([inert])');
+    if (!anchorPending && pane && opener?.isConnected) {
       const top = opener.getBoundingClientRect().top;
+      // The memo can run again before the DOM correction. Keep the pre-insert position.
+      anchorPending = true;
       queueMicrotask(() => {
-        if (pane && opener.isConnected && untrack(opened)?.opener === opener) {
+        anchorPending = false;
+        if (opener.isConnected && untrack(opened)?.opener === opener) {
           pane.scrollTop += opener.getBoundingClientRect().top - top;
         }
       });
@@ -314,7 +320,7 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
           filters={[facets([operation() ? 'operation' : 'kind', 'outcome', 'sqlState']),
             facets(['agent', 'work', entry().signature?.agent ? 'whom' : 'anyRole', 'host'])]}
           more={facets(operation() ? ['kind', 'section', 'session'] : ['section', 'session'])}
-          related={related()} around={() => { const at = entry().at; close(); actions().around(at); }} close={close} />
+          related={related()} around={() => { const at = entry().at; close(); actions().around(at, seq); }} close={close} />
         }</Show>} />
     </>;
   };
@@ -327,14 +333,18 @@ export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; 
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
-  const request = createMemo(() => ({ ...p.request(), inspect: true }));
+export function HistoryFeed(p: { request: () => Req | null; label: string; inside?: 'task'; trackReturns?: boolean; obscured?: boolean; busy?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null, failed: () => boolean, pages: Pages<Entry>) => JSX.Element; empty?: () => JSX.Element }) {
+  const request = createMemo(() => {
+    const scope = p.request();
+    return scope ? { ...scope, inspect: true } : null;
+  });
   const paged = useOpPages('history_view', request, {
     opts: { cancelUnused: p.trackReturns },
     page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: (before, first) => ({ before, ...first?.period }), key: e => String(e.seq),
     tail: (first, kept) => {
       const cursor = first.next!;
       const request = p.request();
+      if (!request) return null;
       if (!request.eventTime && !/[\p{L}\p{N}\p{M}]/u.test(request.query ?? '') && !request.conditions?.length) {
         return kept[0].seq < cursor ? null : kept.filter(e => (e.firstSeq ?? e.seq) < cursor);
       }
@@ -346,14 +356,19 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
       return before(kept[0].at, kept[0].seq) ? null : kept.filter(e => before(e.firstAt, e.firstSeq ?? e.seq));
     },
   });
-  const displayed = createMemo<{ generation: number; rows: readonly Entry[] }>(previous => {
+  const displayed = createMemo<{ generation: number; rows: readonly Entry[]; days: boolean }>(previous => {
     const { state, generation } = access.value;
-    const retained = p.trackReturns && previous?.generation === generation && !readAccessLost(paged.first.status) ? previous.rows : [];
-    return { generation, rows: state === 'open' && !readAccessLost(paged.first.status) ? paged.first.data ? paged.pages.rows : retained : [] };
+    const retained = p.trackReturns && previous?.generation === generation ? previous : undefined;
+    const data = paged.first.data, bounds = data?.period ?? request();
+    const days = bounds?.since == null || (bounds.until ?? Date.now()) - bounds.since > historyDay;
+    return {
+      generation, days: !data && retained ? retained.days : days,
+      rows: state === 'open' && !readAccessLost(paged.first.status) ? data ? paged.pages.rows : retained?.rows ?? [] : [],
+    };
   });
   const rows = () => displayed().rows;
   const scoped = scopedCard(() => {
-    const r = p.request();
+    const r = p.request() ?? {};
     const params = new URLSearchParams();
     for (const key of OBJECT_KEYS) if (r[key]) params.set(key, r[key]!);
     if (r.section) params.set('section', r.section);
@@ -362,24 +377,21 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
     if (r.projectIds?.length === 1) params.append('condition', tokenFor({ field: 'project', value: r.projectIds[0], label: r.projectIds[0] }));
     return params;
   });
-  const days = () => {
-    const bounds = paged.first.data?.period ?? request();
-    return bounds.since == null || (bounds.until ?? Date.now()) - bounds.since > 86_400_000;
-  };
+  const days = () => displayed().days;
   return <>
-    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data)}
-    <Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
+    {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data, () => !!paged.first.error, paged.pages)}
+    <div hidden={p.obscured} class="history-feed-body"><Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
       <Show when={!paged.first.error || paged.first.data && !readAccessLost(paged.first.status)} fallback={<ErrorBanner text={`History did not load: ${paged.first.error}`} onRetry={() => paged.first.reload()} />}>
         <Show when={rows().length > 0} fallback={p.empty?.() ?? <Empty text="Nothing has happened here yet." />}>
           <InfiniteList pages={paged.pages} label={p.label} endLabel="Older entries">
-            <ul class="live-list" data-ui="history-list" aria-busy={paged.first.data ? undefined : 'true'}>
+            <ul class="live-list" data-ui="history-list" aria-busy={p.busy || !paged.first.data ? 'true' : undefined}>
               <HistoryRows entries={rows()} inside={p.inside} days={days()} trackReturns={p.trackReturns}
                 card={{ ...(p.card ?? scoped), preload: paged.pages.more }} />
             </ul>
           </InfiniteList>
         </Show>
       </Show>
-    </Show>
+    </Show></div>
   </>;
 }
 
@@ -420,20 +432,18 @@ export function KindChips(p: { kind: KindTab; onKind: (k: KindTab) => void; hide
     </Show>
   </>;
 }
-const FIVE_MINUTES = String(5 / 60);
-const PERIODS = [[FIVE_MINUTES, 'Last 5 minutes'], ['1', 'Last hour'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'],
-  ['720', 'Last 30 days'], ['0', 'Any time']] as const;
+const FIVE_MINUTES = String(historyDefaultSpan / 3_600_000);
 const SECTIONS = [['work', 'Work'], ['lab', 'Lab'], ['system', 'System']] as const;
 const OBJECT_KEYS = ['taskId', 'sessionId', 'experimentId', 'hostId', 'botId'] as const;
 
 type Condition = NonNullable<Req['conditions']>[number];
 type Suggestion = Ops['history_suggestions']['reply']['suggestions'][number];
 type Term = { label: string; key: string; token: string; exclude?: boolean; editField?: Field };
-type Field = Condition['field'] | 'section' | 'actor' | 'period';
+type Field = Condition['field'] | 'section' | 'actor';
 const FIELDS: Record<Field, string> = {
   kind: glossary.kind.label, agent: glossary.agentApp.label, work: glossary.work.label, whom: glossary.forWhom.label,
   project: 'Project', host: glossary.eventHost.label, operation: glossary.operation.label, outcome: glossary.outcome.label, session: 'Session',
-  section: glossary.section.label, actor: 'Who', period: 'Period',
+  section: glossary.section.label, actor: 'Who',
   sqlState: 'SQL state', anyRole: glossary.anyRole.label, noAgent: glossary.noAgent.label,
 };
 const GROUPS: readonly (readonly [string, readonly Field[]])[] = [
@@ -441,7 +451,7 @@ const GROUPS: readonly (readonly [string, readonly Field[]])[] = [
   ['Who', ['actor', 'agent', 'work', 'whom', 'anyRole', 'noAgent']],
   ['Where & when', ['project', 'host', 'section', 'session']],
 ];
-const localField = (f: Field) => f === 'section' || f === 'actor' || f === 'period';
+const localField = (f: Field) => f === 'section' || f === 'actor';
 const fieldLabel = (field: Field) => FIELDS[field];
 const readConditions = (params: URLSearchParams) => [...new Set(params.getAll('condition'))].map(readCondition).filter(c => c !== undefined);
 const removeFrom = (params: URLSearchParams, term: Term) => params.delete(term.key, term.token);
@@ -451,7 +461,7 @@ function typedField(text: string): { field?: Field; prefix: string } {
   const typed = /^([\w &-]+):\s*(.*)$/.exec(text);
   if (!typed) return { prefix: text };
   const key = typed[1].trim().toLowerCase();
-  const field = (Object.keys(FIELDS) as Field[]).find(f => f !== 'period' && (f.toLowerCase() === key || FIELDS[f].toLowerCase() === key ||
+  const field = (Object.keys(FIELDS) as Field[]).find(f => (f.toLowerCase() === key || FIELDS[f].toLowerCase() === key ||
     (f === 'anyRole' || f === 'noAgent') && glossary[f].aliases.some(alias => alias.toLowerCase() === key)));
   return field ? { field, prefix: typed[2] } : { prefix: text };
 }
@@ -459,7 +469,7 @@ function typedField(text: string): { field?: Field; prefix: string } {
 function readCondition(token: string): (Condition & { label: string }) | undefined {
   try {
     const [field, value, label, exclude] = JSON.parse(token);
-    if (Object.hasOwn(FIELDS, field) && field !== 'period' && typeof value === 'string' && value && typeof label === 'string' && label) {
+    if (Object.hasOwn(FIELDS, field) && typeof value === 'string' && value && typeof label === 'string' && label) {
       return { field, value, label, exclude: exclude === true };
     }
   } catch { /* A malformed URL condition has no effect. */ }
@@ -469,6 +479,7 @@ const tokenFor = (item: EventFilter, exclude = false) => JSON.stringify([item.fi
 
 function aroundEvent(params: URLSearchParams, at: number) {
   params.delete('hours');
+  params.delete('buckets');
   params.set('since', String(Math.floor(at) - 300_000));
   params.set('until', String(Math.floor(at) + 300_000));
 }
@@ -516,23 +527,76 @@ export function History() {
   const folded = createMemo(() => q().get('fold') === '1');
   const hours = createMemo(() => {
     const token = q().get('hours');
-    if (token !== null) return Number.isFinite(Number(token)) && Number(token) > 0 ? token : '0';
+    if (token !== null) {
+      const span = Math.round(Number(token) * 3_600_000);
+      return span > 0 && span < 8.64e15 ? token : '0';
+    }
     return q().get('section') || OBJECT_KEYS.some(key => q().get(key)) ? '0' : FIVE_MINUTES;
   });
-  // A period starts when selected. Activity refreshes extend the list from that cutoff without resetting paging.
-  const [resetAt, setResetAt] = createSignal(Date.now());
-  const since = createMemo(() => Number(hours()) > 0 ? Math.max(resetAt(), Date.now()) - Math.round(Number(hours()) * 3_600_000) : undefined);
+  const absolute = createMemo<HistoryRange | undefined>(() => {
+    const from = q().get('since'), to = q().get('until');
+    if (from === null || to === null || !/^-?\d+$/.test(from) || !/^-?\d+$/.test(to)) return;
+    const since = Number(from), until = Number(to);
+    if (Number.isSafeInteger(since) && Number.isSafeInteger(until) && since < until
+      && Math.abs(since) <= 8.64e15 && Math.abs(until) <= 8.64e15) return { since, until };
+  });
+  const rollingSpan = () => Math.round(Number(hours()) * 3_600_000);
+  const [periodClock, setPeriodClock] = createSignal({ now: Date.now(), pinnedSince: undefined as number | undefined });
+  const [previewing, setPreviewing] = createSignal(false);
+  const [calendarDraft, setCalendarDraft] = createSignal<{ range?: HistoryRange }>();
+  const [settledDraft, setSettledDraft] = createSignal<{ range?: HistoryRange }>();
+  const [draftRowCount, setDraftRowCount] = createSignal<() => number | undefined>();
+  const [draftRowsReady, setDraftRowsReady] = createSignal(false);
+  createEffect(calendarDraft, draft => {
+    if (!draft) { setSettledDraft(undefined); return; }
+    const timer = setTimeout(() => setSettledDraft(draft), 120);
+    return () => clearTimeout(timer);
+  });
+  const calendarRead = () => settledDraft() === calendarDraft() ? settledDraft() : undefined;
+  const [timeReset, setTimeReset] = createSignal(0);
+  const [eventFocus, setEventFocus] = createSignal<{ at: number; seq: number; search: string; waiting: HTMLButtonElement }>();
+  let head: HTMLElement | undefined;
+  let calendarScroll: number | undefined;
+  const previewCalendar = (draft?: { range?: HistoryRange }) => {
+    const current = period();
+    if (draft && draft.range?.since === current?.since && draft.range?.until === current?.until) draft = undefined;
+    if (!draft && !calendarDraft()) return;
+    const pane = head?.closest<HTMLElement>('.work-route');
+    if (draft && calendarScroll === undefined) calendarScroll = pane?.scrollTop;
+    setCalendarDraft(draft);
+    if (!draft) {
+      const top = calendarScroll;
+      calendarScroll = undefined;
+      if (pane && top !== undefined) queueMicrotask(() => { pane.scrollTop = top; });
+    }
+  };
   const conditions = createMemo(() => readConditions(q()));
   const committedText = () => q().getAll('text').join(' ').trim();
+  const query = () => [committedText(), selectedField() ? '' : typed().prefix].filter(Boolean).join(' ').trim() || undefined;
+  const rolling = () => !absolute() && rollingSpan() > 0;
+  const period = createMemo<HistoryRange | undefined>(() => {
+    const fixed = absolute(), { now, pinnedSince } = periodClock();
+    if (fixed) return fixed;
+    if (rolling()) return { since: pinnedSince ?? now - rollingSpan(), until: now };
+    if (conditions().length || /[\p{L}\p{N}\p{M}]/u.test(query() ?? '')) {
+      return { since: pinnedSince ?? now - 30 * historyDay, until: now };
+    }
+  });
+  const selection = createMemo<HistorySelection | undefined>(() => {
+    const match = /^(\d{1,2})-(\d{1,2})$/.exec(q().get('buckets') ?? '');
+    const range = absolute();
+    if (!match || !range) return;
+    const first = Number(match[1]), last = Number(match[2]);
+    if (first > last || last >= historyBucketCount) return;
+    const bounds = historySelectionRange(range, { first, last });
+    if (bounds.since < bounds.until) return { first, last };
+  });
+  const selectedRange = () => selection() ? historySelectionRange(absolute()!, selection()!) : undefined;
   const filtersFor = (params: URLSearchParams): Req => {
     const object = OBJECT_KEYS.some(key => key !== 'hostId' && params.get(key));
     const conditions = readConditions(params);
     const explicitProject = conditions.some(c => c.field === 'project' && !c.exclude);
-    const from = params.get('since'), to = params.get('until');
-    const absolute = from !== null && to !== null && /^\d+$/.test(from) && /^\d+$/.test(to)
-      && Number.isSafeInteger(Number(from)) && Number.isSafeInteger(Number(to)) && Number(from) < Number(to);
-    const r: Req = { ...(object || explicitProject ? {} : scopeIds()), timezone,
-      ...(absolute ? { since: Number(from), until: Number(to) } : { since: since() }) };
+    const r: Req = { ...(object || explicitProject ? {} : scopeIds()), timezone };
     for (const key of OBJECT_KEYS) { const v = params.get(key); if (v) r[key] = v; }
     const section = params.get('section');
     if (section === 'work' || section === 'lab' || section === 'system') r.section = section;
@@ -543,11 +607,29 @@ export function History() {
     if (conditions.length) r.conditions = conditions.map(({ field, value, exclude }) => ({ field, value, exclude }));
     return r;
   };
-  const filter = createMemo<Req>(() => ({
-    ...filtersFor(q()), query: [committedText(), selectedField() ? '' : typed().prefix].filter(Boolean).join(' ').trim() || undefined,
+  const filter = createMemo<Req>(() => ({ ...filtersFor(q()), ...period(), query: query() }));
+  const request = createMemo<Req>(() => ({
+    ...filter(),
+    // Tail arrivals are immediate while the minute snapshot counts to its fixed end.
+    ...(rolling() ? { until: undefined } : {}),
+    ...selectedRange(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}),
   }));
-  const request = createMemo<Req>(() => ({ ...filter(), eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) }));
-  const summary = useOp('history_summary', () => ({ filter: filter() }), { every: 60_000, cancelUnused: true });
+  const draftFilter = createMemo<Req | null>(() => {
+    const reading = calendarRead();
+    if (!reading) return null;
+    const { since, until, ...rest } = filter();
+    return { ...rest, ...reading.range };
+  });
+  const committedSummary = useOp('history_summary', () => ({ filter: filter() }), { cancelUnused: true, revalidate: true });
+  const draftSummary = useOp('history_summary', () => {
+    const bounds = draftFilter();
+    return bounds ? { filter: bounds } : null;
+  }, { cancelUnused: true, revalidate: true });
+  const summary = () => calendarDraft() ? draftSummary : committedSummary;
+  const draftRequest = (): Req | null => {
+    const bounds = draftFilter();
+    return bounds ? { ...bounds, eventTime: true, ...(folded() ? { fold: true, foldCalls: true } : {}) } : null;
+  };
   const prefix = createMemo(() => typed().prefix.trim() || undefined);
   const suggestions = useOp('history_suggestions', () => {
     const chosen = selectedField();
@@ -564,8 +646,24 @@ export function History() {
       }
       if (chosen === 'kind') params.delete('kind');
     }
-    return { filter: { ...filtersFor(params), query: committedText() || undefined }, field: chosen as Condition['field'] | undefined, prefix: prefix() };
-  }, { every: 60_000, cancelUnused: true });
+    return { filter: { ...filtersFor(params), ...period(), ...selectedRange(), query: committedText() || undefined }, field: chosen as Condition['field'] | undefined, prefix: prefix() };
+  }, { cancelUnused: true });
+  const advance = () => {
+    const pane = head?.closest<HTMLElement>('.work-route');
+    if (document.hidden || pane?.inert || calendarDraft()) return;
+    const old = period(), now = Date.now();
+    const moving = !absolute() && !!old && old.until !== now;
+    const pin = pane && (pane.scrollTop > 0 || pane.querySelector('[data-ui=history-list] .history-event-card'));
+    setPeriodClock({ now, pinnedSince: !absolute() && pin ? old?.since : undefined });
+    if (!moving) {
+      committedSummary.reload();
+      suggestions.reload();
+    }
+  };
+  const timer = setInterval(advance, 60_000);
+  document.addEventListener('visibilitychange', advance);
+  onCleanup(() => { clearInterval(timer); document.removeEventListener('visibilitychange', advance); });
+
   const projects = useOp('project_list', {});
   const hosts = useOp('hosts_list', () => q().get('hostId') ? {} : null, { quiet: 30_000 });
   const people = useOp('people_list', () => selectedField() === 'actor' || q().get('actor') ? {} : null);
@@ -594,7 +692,6 @@ export function History() {
       if (key === 'problems' && token === '0') term = { label: 'Problems', editField: 'kind', exclude: true };
       if (key === 'section' && optionLabel(SECTIONS, token)) term = { label: `Section · ${optionLabel(SECTIONS, token)}`, editField: 'section' };
       if (key === 'actor' && token) term = { label: `Who · ${optionLabel(actors(), token) ?? (token.includes('@') ? 'Unnamed' : token)}`, editField: 'actor' };
-      if (key === 'hours') term = { label: optionLabel(PERIODS, hours()) ?? `Last ${hours()} hours`, editField: 'period' };
       if (key === 'hostId' && token) {
         const host = hosts.data?.hosts.find(h => h.id === token);
         term = { label: host ? hostLabel(host) : 'Event host', editField: 'host' };
@@ -604,6 +701,13 @@ export function History() {
         term = { label: first.data?.scopeTitle || label };
       }
       if (term && !out.some(t => t.key === key && t.token === token)) out.push({ ...term, key, token });
+    }
+    const chosen = selectedRange();
+    if (chosen && !calendarDraft()) {
+      const fullClock = historyWidth(absolute()!) < 3_600_000;
+      const stamp = (time: number) => fullClock ? clock(time) : clock(time).slice(0, 5);
+      const rightDay = dayStart(chosen.since) !== dayStart(chosen.until) ? `${day(chosen.until)} · ` : '';
+      out.push({ key: 'buckets', token: q().get('buckets')!, label: `${day(chosen.since)} · ${stamp(chosen.since)} – ${rightDay}${stamp(chosen.until)}` });
     }
     return out;
   });
@@ -634,22 +738,45 @@ export function History() {
     setEditing(undefined);
     setSessionsOpen(false);
   };
-  const setPeriod = (hours: string) => changeAddress(n => {
-    n.delete('since');
-    n.delete('until');
-    n.set('hours', hours);
-  });
-  const clear = (keepPeriod = false) => {
-    const selected = filter();
-    const period = new URLSearchParams(keepPeriod ? selected.until != null
-      ? { since: String(selected.since), until: String(selected.until) } : { hours: hours() } : {});
-    setResetAt(Date.now());
-    setText('');
-    setAddress(period);
-    close();
+  const toTop = () => {
+    const pane = head?.closest<HTMLElement>('.work-route');
+    if (pane) pane.scrollTop = 0;
   };
-  const localOptions = (f: Field) => f === 'section' ? SECTIONS : f === 'actor' ? actors() : PERIODS;
-  const localKey = (f: Field) => f === 'period' ? 'hours' : f;
+  const setPeriod = (value: HistoryRange | number, bins?: HistorySelection) => {
+    calendarScroll = undefined;
+    setPeriodClock({ now: Date.now(), pinnedSince: undefined });
+    changeAddress(n => {
+      for (const key of ['since', 'until', 'hours', 'buckets']) n.delete(key);
+      if (typeof value === 'number') n.set('hours', String(value / 3_600_000));
+      else {
+        n.set('since', String(value.since));
+        n.set('until', String(value.until));
+        if (bins) n.set('buckets', `${bins.first}-${bins.last}`);
+      }
+    });
+    close();
+    toTop();
+  };
+  const setSelection = (value: HistoryRange, bins?: HistorySelection) => {
+    if (!bins) {
+      if (selection()) { set('buckets', null); toTop(); }
+      return;
+    }
+    const selected = historySelectionRange(value, bins);
+    if (selected.since < selected.until) setPeriod(value, bins);
+  };
+  const clear = (keepPeriod = false) => {
+    const fixed = absolute();
+    const kept = new URLSearchParams(keepPeriod ? fixed
+      ? { since: String(fixed.since), until: String(fixed.until) } : { hours: hours() } : {});
+    setPeriodClock({ now: Date.now(), pinnedSince: undefined });
+    setTimeReset(n => n + 1);
+    setText('');
+    setAddress(kept);
+    close();
+    toTop();
+  };
+  const localOptions = (f: Field) => f === 'section' ? SECTIONS : actors();
   const chosenTerm = (item: EventFilter) => terms().find(t => {
     if (t.key === 'kind') return item.field === 'kind' && item.value === t.token;
     if (t.key === 'problems') return item.field === 'kind' && item.value === 'problem';
@@ -719,7 +846,7 @@ export function History() {
   const choices = createMemo<{ heading?: string; rows: SearchChoice[] }[]>(() => {
     const f = selectedField(), t = typedField(text().trim()).prefix;
     if (f && localField(f)) {
-      const key = localKey(f);
+      const key = f;
       const rows = localOptions(f).filter(([, label]) => label.toLowerCase().includes(t.toLowerCase())).map(([value, label]) => ({
         key: f + ':' + value, label, pressed: q().get(key) === value,
         select: () => {
@@ -793,18 +920,70 @@ export function History() {
       });
       close();
     },
-    around: at => changeAddress(params => aroundEvent(params, at)),
+    around: (at, seq) => {
+      const waiting = head?.querySelector<HTMLButtonElement>('button[data-return-key="history-time"]');
+      waiting?.focus({ preventScroll: true });
+      calendarScroll = undefined;
+      setTimeReset(n => n + 1);
+      changeAddress(params => {
+        aroundEvent(params, at);
+        if (waiting) setEventFocus({ at, seq, search: params.toString(), waiting });
+      });
+    },
   };
 
-  const counting = () => summary.error ? 'Event count unavailable' : summary.data ? plural(summary.data.events, 'event') : 'Counting events…';
+  const validSummary = () => {
+    const read = summary();
+    return access.value.state === 'open' && !read.error && !read.awaitingReply && !read.stale ? read.data : null;
+  };
+  const intervals = createMemo<{ generation: number; bins?: Ops['history_summary']['reply']['intervals'] }>(previous => {
+    const { state, generation } = access.value;
+    if (state !== 'open' || readAccessLost(summary().status)) return { generation };
+    const data = validSummary();
+    return { generation, bins: data ? data.intervals : previous?.generation === generation ? previous.bins : undefined };
+  });
+  const totals = createMemo(() => {
+    const data = validSummary(), bins = calendarDraft() ? undefined : selection();
+    if (!data || previewing()) return undefined;
+    if (!bins) return data;
+    if (data.intervals.length !== historyBucketCount) return undefined;
+    return data.intervals.slice(bins.first, bins.last + 1).reduce(
+      (sum, bin) => ({ events: sum.events + bin.events, errors: sum.errors + bin.errors }), { events: 0, errors: 0 });
+  });
+  const counting = () => totals() ? plural(totals()!.events, 'event') : summary().error ? 'Event count unavailable' : 'Counting events…';
+  const chartRange = () => calendarDraft() ? calendarDraft()!.range ?? (validSummary()?.period as HistoryRange | undefined) : absolute() ?? (!rolling() && validSummary()?.period?.since != null && validSummary()?.period?.until != null
+    ? { since: validSummary()!.period!.since!, until: validSummary()!.period!.until! } : period());
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" trackReturns card={card} leading={(rowCount, reply) => {
-      const period = () => reply()?.period;
+    <HistoryFeed request={request} label="History" trackReturns card={card} obscured={draftRowsReady()} busy={!!calendarDraft()} leading={(rowCount, first, failed, pages) => {
+      createEffect(() => {
+        const target = eventFocus();
+        if (!target) return;
+        const search = q().toString(), settled = !calendarDraft() && (first() || failed());
+        const rows = pages.rows, last = rows.at(-1);
+        const more = !!first() && !pages.done && !pages.error
+          && !rows.some(row => row.seq === target.seq) && (!last || last.at >= target.at);
+        return { target, search, settled, more, loading: pages.loading };
+      }, state => {
+        if (!state) return;
+        const { target, search, settled, more, loading } = state;
+        if (target.search !== search) { setEventFocus(undefined); return; }
+        if (!settled || more && loading) return;
+        const frame = requestAnimationFrame(() => {
+          if (document.activeElement !== target.waiting) { setEventFocus(undefined); return; }
+          if (more) { pages.more(); return; }
+          setEventFocus(undefined);
+          const list = head?.parentElement?.querySelector('.history-feed-body:not([hidden]) [data-ui=history-list]');
+          const row = list?.querySelector<HTMLElement>(`[data-live-return="history:${target.seq}"]`);
+          (row ?? list?.querySelector<HTMLElement>('.lr-in'))?.focus();
+        });
+        return () => cancelAnimationFrame(frame);
+      });
+      const visibleRows = () => calendarDraft() ? draftRowCount()?.() : rowCount();
       const editingActions = () => {
         const t = editing();
         return t ? { label: t.exclude ? 'Include' : 'Exclude', polarity: termPolarity(t), remove: () => remove(t) } : undefined;
       };
-      return <header class="history-head">
+      return <header class="history-head" ref={el => { head = el; }}>
         <HistorySearch text={text()} onInput={value => { setText(value); setSessionsOpen(false); showSuggestions(); }}
           open={open()} onOpen={showSuggestions} onClose={close} editing={editingActions()}
           field={selectedField() && fieldLabel(selectedField()!)} onFields={() => { setEditing(undefined); chooseField(); }}
@@ -814,30 +993,35 @@ export function History() {
             if (last) remove(last); else if (failed()) set('outcome', null);
           }}
           groups={choices()} error={suggestions.error} retry={suggestions.reload}
-          conditions={terms().map(t => ({ label: t.exclude ? `− ${t.label}` : t.label,
+          conditions={terms().map(t => ({ timeRange: t.key === 'buckets', label: t.exclude ? `− ${t.label}` : t.label,
             edit: t.editField ? () => editTerm(t) : undefined, remove: () => remove(t) }))} />
+        <HistoryScale range={chartRange()} intervals={intervals().bins} pending={!validSummary()} selection={calendarDraft() ? undefined : selection()} reset={timeReset()}
+          onPeriod={setPeriod} onSelection={setSelection} onPreview={setPreviewing} onCalendarDraft={previewCalendar} />
         <div class="history-results">
           <span role="status">{counting()}</span>
-          <Button cls={summary.data?.errors && !summary.error ? 'history-errors' : undefined} label={summary.data && !summary.error ? String(summary.data.errors) : '—'}
-            name={summary.data && !summary.error ? plural(summary.data.errors, 'failed event') : 'Failed events, count unavailable'}
+          <Button cls={totals()?.errors ? 'history-errors' : undefined} label={totals() ? String(totals()!.errors) : '—'}
+            name={totals() ? plural(totals()!.errors, 'failed event') : 'Failed events, count unavailable'}
             tip={failed() ? 'Show all results' : 'Show failed events'} icon="triangle-alert" kind="quiet"
             pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
           <Button label={glossary.fold.label} icon="layers-2" iconOnly kind="quiet" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
-          <Show when={folded() && rowCount() !== undefined}><span>{plural(rowCount()!, 'loaded row')}</span></Show>
-          <PickMenu label="Period" icon="clock" value={filter().until == null ? hours() : 'Custom period'} options={PERIODS} onChange={setPeriod} />
-          <Show when={filter().until != null}>
-            <span class="history-period">{exact(filter().since!)} – {exact(filter().until!)}</span>
-          </Show>
-          <Show when={filter().until == null && hours() === '0' && period()?.since != null && period()?.until != null}>
-            <span class="history-period">Searched {exact(period()!.since!)} – {exact(period()!.until!)}</span>
-          </Show>
+          <Show when={folded() && visibleRows() !== undefined}><span>{plural(visibleRows()!, 'loaded row')}</span></Show>
           <Button cls="history-time" label="Time" icon="clock" kind="quiet" returnKey="history-time"
             onClick={e => go('/history/time', { retainSource: true, opener: e.currentTarget as HTMLElement })} />
         </div>
       </header>;
     }} empty={() => <Empty text="No matching events" action={<>
-      <Button label="Search 30 days" kind="quiet" onClick={() => setPeriod('720')} />
-      <Button label="Clear filters" kind="quiet" onClick={() => clear(true)} />
+      <Button label="Search 30 days" onClick={() => setPeriod(30 * historyDay)} />
+      <Button label="Clear filters" onClick={() => clear(true)} />
     </>} />} />
+    <Show when={calendarDraft()}>
+      <HistoryFeed request={draftRequest} label="History preview" trackReturns card={card} obscured={!draftRowsReady()} busy={!calendarRead()}
+        leading={(count, first, failed) => {
+          setDraftRowCount(() => count);
+          createEffect(() => !!first() || failed(), ready => { if (ready) setDraftRowsReady(true); });
+          onCleanup(() => { setDraftRowCount(undefined); setDraftRowsReady(false); });
+          return undefined;
+        }}
+        empty={() => <Empty text="No matching events" />} />
+    </Show>
   </div>;
 }

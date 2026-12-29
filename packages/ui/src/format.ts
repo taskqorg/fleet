@@ -77,6 +77,13 @@ export function day(t: number, now = Date.now()): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === new Date(now).getFullYear() ? '' : ' ' + d.getFullYear()}`;
 }
 
+const calendarDate = new Intl.DateTimeFormat('en', { month: 'long', day: 'numeric', year: 'numeric' });
+const calendarMonth = new Intl.DateTimeFormat('en', { month: 'short', year: 'numeric' });
+const calendarDay = new Intl.DateTimeFormat('en', { day: 'numeric' });
+export const dateLabel = (time: number) => calendarDate.format(time);
+export const monthLabel = (time: number) => calendarMonth.format(time);
+export const dayOfMonthLabel = (time: number) => calendarDay.format(time);
+
 /** Start of the calendar day of `t` in the viewer's zone, `n` days later (negative: earlier). */
 export function dayStart(t: number, n = 0): number {
   // The date moves first: in a zone whose clocks skip midnight, the day then starts at its first real hour.

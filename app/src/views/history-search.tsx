@@ -28,7 +28,7 @@ export function HistorySearch(p: {
   onEnter: () => void;
   editing?: { label: string; polarity?: () => void; remove: () => void };
   groups: readonly { heading?: string; rows: SearchChoice[] }[];
-  conditions: readonly { label: string; edit?: () => void; remove: () => void }[];
+  conditions: readonly { label: string; timeRange?: boolean; edit?: () => void; remove: () => void }[];
   error: string | null;
   retry: () => void;
 }) {
@@ -91,7 +91,7 @@ export function HistorySearch(p: {
     <div class="history-search-line" role="search" aria-label="History">
       <Show when={p.conditions.length}>
         <div class="history-conditions" role="group" aria-label="History conditions">
-          <For each={p.conditions}>{term => <span class="history-term">
+          <For each={p.conditions}>{term => <span class={['history-term', { 'history-term-time': term.timeRange }]}>
             <Show when={term.edit} fallback={<span>{term.label}</span>}>{edit =>
               <Button label={term.label} kind="quiet" onClick={() => run(edit())} />
             }</Show>

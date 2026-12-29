@@ -11009,6 +11009,23 @@ func TestSQLRules(t *testing.T) {
 				summary(who, "hubrow-"+project, 3)
 				summary(who, "hubrow-desiign", 0)
 			}
+			// Move a trigger-written event to 1 microsecond past the fractional bucket edge.
+			since := now.Add(-30 * time.Minute).UnixMilli()
+			lifecycleSQL(t, e, `UPDATE activity SET at=$2 WHERE seq=(SELECT min(seq) FROM activity WHERE session_id=$1 AND verb='wrote')`,
+				"hubrow-"+project, time.UnixMilli(since+17000).Add(501*time.Microsecond))
+			filter := doc{"sessionId": "hubrow-" + project, "verbs": []string{"wrote"}, "since": since, "until": since + 1020030}
+			r := &Request{app: e.app, person: viewer}
+			out, err := e.app.runOp(r, "history_summary", jsonBytes(doc{"filter": filter}), nil)
+			var bins contract.HistorySummaryReply
+			if err != nil || json.Unmarshal(jsonBytes(out), &bins) != nil || len(bins.Intervals) != 60 || bins.Intervals[0].Events != 1 || bins.Intervals[1].Events != 0 {
+				t.Fatalf("History summary at a fractional boundary: %+v, %v", bins, err)
+			}
+			filter["until"] = since + 17001
+			out, err = e.app.runOp(&Request{app: e.app, person: viewer}, "history_view", jsonBytes(filter), nil)
+			var selection contract.HistoryViewReply
+			if err != nil || json.Unmarshal(jsonBytes(out), &selection) != nil || len(selection.Entries) != int(bins.Intervals[0].Events) {
+				t.Fatalf("History selection at the ceiled boundary: %d rows, %v", len(selection.Entries), err)
+			}
 			sought("without the right to its project", map[string]string{"problem_get hubrow-desiign": "Not found", "fplan_get hubrow-desiign": "Not found"})
 			if got, err := read("history_view", doc{"projectId": "desiign", "verbs": []string{"wrote"}}); err == nil {
 				t.Errorf("messages on the hub without the right to the project: %.2000s", got)
