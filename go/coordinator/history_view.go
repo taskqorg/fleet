@@ -141,7 +141,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	r = &filter
 	match := newHistoryMatch(r, false)
 	out.Period = match.period
-	if out.Period != nil && r.Since != nil && r.Until != nil && *r.Since >= *r.Until {
+	if r.Since != nil && r.Until != nil && *r.Since >= *r.Until {
 		return out, fail(400, "until must be after since")
 	}
 	access, err := historyReadAccess(q, r)
@@ -178,8 +178,20 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	// row scope holds for this one query.
 	releases := historyReadsHostReleases(q)
 	var all []historyStored
+	var sessions map[int64]string
+	if valueOr(r.Inspect) {
+		sessions = map[int64]string{}
+	}
 	if match.active() {
-		err = walkHistoryMatches(q, r, access, releases, match, before, func(row historyStored, _ []historyValue) bool {
+		err = walkHistoryMatches(q, r, access, releases, match, before, func(row historyStored, vals []historyValue) bool {
+			if sessions != nil {
+				for _, v := range vals {
+					if v.field == contract.HistoryFieldSession {
+						sessions[row.e.Seq] = v.value
+						break
+					}
+				}
+			}
 			all = append(all, row)
 			return len(all) < raw
 		})
@@ -254,10 +266,56 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	doneFold()
 	if !match.active() {
+		if sessions != nil {
+			// Presentation replaces the stored actor with the signature.
+			for _, e := range out.Entries {
+				sessions[e.Seq] = historySessionValue(e)
+			}
+		}
 		reads := newHistoryActorReads(access.savedScope)
 		err = reads.presentEntries(q, out.Entries)
 	}
+	if err == nil && sessions != nil {
+		err = inspectHistoryEntries(q, out.Entries, sessions)
+	}
 	return out, err
+}
+
+// The card uses the same filter identities as suggestions, with no legacy login or project facet.
+func inspectHistoryEntries(q *Request, entries []contract.HistoryEntry, sessions map[int64]string) error {
+	var hosts []string
+	for _, e := range entries {
+		if e.HostId != nil {
+			hosts = append(hosts, *e.HostId)
+		}
+	}
+	labels := map[string]string{}
+	if len(hosts) != 0 {
+		names, err := q.db().HistoryChangedNames(q.ctx(), hosts)
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			if id, ok := strings.CutPrefix(n.Target, "host:"); ok {
+				labels[id] = n.Name
+			}
+		}
+	}
+	for i := range entries {
+		e := &entries[i]
+		if e.Kind == "run" && e.Outcome == "failed" {
+			code, _ := jsonText(e.Detail["problem"])
+			if failure := contract.PlainCause(code, ""); failure != nil && failure.Cause != "unreported" {
+				e.Detail["failure"] = jsonBytes(failure.Text)
+			}
+		}
+		for _, v := range historyValues(*e, labels[deref(e.HostId)], sessions[e.Seq], "") {
+			if v.field != contract.HistoryFieldActor && v.field != contract.HistoryFieldProject {
+				e.Filters = append(e.Filters, contract.HistoryEventFilter{Field: v.field, Value: v.value, Label: v.label})
+			}
+		}
+	}
+	return resolveHistoryCallFacts(q, entries, true)
 }
 
 type historyStored struct {
@@ -339,7 +397,7 @@ func (r *historyActorReads) presentEntries(q *Request, entries []contract.Histor
 	if err := resolveHistoryRunTitles(q, entries); err != nil {
 		return err
 	}
-	return resolveHistoryFailedCalls(q, entries)
+	return resolveHistoryCallFacts(q, entries, false)
 }
 
 // historyActorID: the stored actor as a reader gets it and the actor filter takes it. A person is the name in their
@@ -492,22 +550,29 @@ func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error 
 	return nil
 }
 
-// resolveHistoryFailedCalls gives a failed call of an outside agent its status and the code it asked for.
-func resolveHistoryFailedCalls(q *Request, entries []contract.HistoryEntry) error {
-	failed := map[string]contract.HistoryEntry{}
+// resolveHistoryCallFacts gives a failed call of an outside agent its status and the code it asked for.
+func resolveHistoryCallFacts(q *Request, entries []contract.HistoryEntry, inspect bool) error {
+	calls := map[string]contract.HistoryEntry{}
 	for _, e := range entries {
-		if e.Outcome == "failed" && jsonGiven(e.Detail["agentConnectionId"]) {
-			failed[strings.TrimPrefix(e.Subject, "execution:")] = e
+		if (inspect || e.Outcome == "failed") && e.Kind == "call" && jsonGiven(e.Detail["agentConnectionId"]) {
+			calls[strings.TrimPrefix(e.Subject, "execution:")] = e
 		}
 	}
-	if len(failed) == 0 {
+	if len(calls) == 0 {
 		return nil
 	}
-	rows, err := q.db().HistoryFailedCalls(q.ctx(), slices.Collect(maps.Keys(failed)))
+	rows, err := q.db().HistoryCallFacts(q.ctx(), slices.Collect(maps.Keys(calls)))
 	for _, row := range rows {
-		for key, value := range map[string]string{"status": row.Status, "asked": row.Asked} {
-			if value != "" {
-				failed[row.ID].Detail[key] = jsonBytes(value)
+		e := calls[row.ID]
+		if status, err := strconv.Atoi(row.Status); err == nil && status >= 100 && status <= 599 {
+			e.Detail["status"] = jsonBytes(row.Status)
+		}
+		if e.Outcome == "failed" && row.Asked != "" {
+			e.Detail["asked"] = jsonBytes(row.Asked)
+		}
+		if inspect {
+			if ms, err := strconv.ParseInt(row.Ms, 10, 64); err == nil && ms >= 0 {
+				e.Detail["ms"] = jsonBytes(ms)
 			}
 		}
 	}

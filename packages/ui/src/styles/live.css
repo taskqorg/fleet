@@ -215,6 +215,27 @@
   .history-time { margin-inline-start: auto; }
   .history-period { color: var(--fg-muted); }
   [data-ui=history-list][aria-busy=true] { opacity: .7; }
+  .history-event-card { padding: var(--space-2) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); overflow-wrap: anywhere; }
+  .history-event-bar, .history-event-filters, .history-event-label, .history-event-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+  .history-event-bar, .history-event-filters { max-inline-size: 620px; }
+  .history-event-bar { margin-block-end: var(--space-2); }
+  .history-event-bar time { margin-inline-end: auto; }
+  .history-event-meta { flex: 1 1 auto; color: var(--fg-muted); }
+  .history-event-filters { align-items: baseline; column-gap: var(--space-4); }
+  .history-event-label, .history-event-failure { color: var(--fg-muted); font-size: var(--font-size-sm); }
+  .history-event-groups { display: grid; gap: var(--space-1); min-inline-size: 0; }
+  .history-event-actions[hidden], .history-event-actions:empty { display: none; }
+  .history-event-card .btn { max-inline-size: 100%; white-space: normal; text-align: start; }
+  .history-event-card .history-event-filter { background: var(--selected); }
+  .history-event-filter .icon { color: var(--running-fg); }
+  .history-event-filter[aria-pressed=true] { color: var(--running-fg); }
+  .history-event-card .history-event-link { margin-block-start: var(--space-1); text-decoration: none; }
+  .history-disclosure:has(> .lr-in[aria-expanded=true]) > .lr-in { background: var(--selected); }
+  @media (max-width: 690px) {
+    .history-event-meta { order: 1; flex-basis: 100%; }
+    .history-event-card .btn, .history-disclosure > .lr-in { min-block-size: var(--size-hit-phone); }
+    .history-event-card .btn { min-inline-size: var(--size-hit-phone); }
+  }
   .history-day { list-style: none; padding: var(--space-3) var(--space-4) var(--space-1); background: var(--bg); border-bottom: 1px solid var(--line-soft); }
   .history-day h3 { margin: 0; font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); letter-spacing: .04em; text-transform: uppercase; color: var(--fg-muted); }
   .live-list { display: flex; flex-direction: column; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }

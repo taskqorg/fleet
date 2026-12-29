@@ -4,7 +4,7 @@
 // older pages load on scroll (OR-65). Every event is its own row; Fold repeats asks
 // the server to fold them with ×N. The time is rightmost (OR-64).
 import type { JSX } from '@solidjs/web';
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js';
 import { useLocation, useSearch } from '../router.ts';
 import {
   glossary,
@@ -18,6 +18,7 @@ import { useSearchBox } from '../url.ts';
 import { scopeIds } from '../prefs.ts';
 import { useHostName } from '../host-names.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
+import { HistoryEventCard } from '../../../packages/ui/src/controls/history-event-card.tsx';
 import { problemPath, problemTitle } from './problem-signals.ts';
 
 type Req = Ops['history_view']['request'];
@@ -33,12 +34,12 @@ export const runVerb = (e: Entry, hostName: (id: string) => string) =>
 
 /** What a run is called when it has no title (execution kinds, as the entity card names them). */
 const RUN_WORDS: Record<string, string> = { agent_run: 'agent run', pipeline_run: 'pipeline run', pipeline_step: 'pipeline step', child_agent: 'child agent', tool_run: 'tool run', host_job: '' };
-const KIND_WORDS: Record<Entry['kind'], string> = { run: glossary.run.label.toLowerCase(), task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: glossary.conversation.label.toLowerCase(), call: glossary.externalAgent.label };
+const KIND_WORDS: Partial<Record<Entry['kind'], string>> = { run: glossary.run.label.toLowerCase(), task: 'task', question: 'question', lab: 'experiment', settings: 'settings', access: 'access grant', delivery: 'delivery', release: 'release', problem: 'problem', conversation: glossary.conversation.label.toLowerCase(), call: glossary.externalAgent.label };
 
 /** The subject's words when it has no title: its kind, never its id (OR-38). */
 function untitled(e: Entry): string {
   const k = e.detail?.executionKind;
-  return e.kind === 'run' && typeof k === 'string' && k in RUN_WORDS ? RUN_WORDS[k] : KIND_WORDS[e.kind] ?? '';
+  return e.kind === 'run' && typeof k === 'string' && k in RUN_WORDS ? RUN_WORDS[k] : KIND_WORDS[e.kind] ?? e.kind;
 }
 
 /** A failure's stored code, or its HTTP status, in a few words. A value outside these tables adds nothing. */
@@ -153,6 +154,25 @@ export function historyText(e: Entry, hostName: (id: string) => string = id => i
   return `${what} ${e.verb}`;
 }
 
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
+function historySentence(e: Entry, hostName: (id: string) => string): JSX.Element {
+  if (e.kind === 'call') {
+    const status = e.outcome === 'failed' ? ['Failed', failedReason(e) || SQL_WORDS[String(e.detail?.sqlState)]].filter(Boolean).join(' · ')
+      : e.outcome === 'ok' && e.detail?.reads === true ? ''
+      : e.outcome === 'ok' && e.detail?.reads === false ? 'Changed'
+      : capital(e.verb);
+    const operation = typeof e.detail?.tool === 'string' ? e.detail.tool : historyTitle(e, true);
+    return [operation, status].filter(Boolean).join(' · ');
+  }
+  const full = historyText(e, hostName);
+  if (e.kind !== 'task' && e.kind !== 'delivery' && e.kind !== 'run') return full;
+  if (e.kind === 'run' && ['placed', 'not placed', 'start failed, moved on'].includes(e.verb)) return full;
+  if (e.kind === 'delivery' && (e.verb.startsWith('review ') || e.verb.includes(':'))) return full;
+  const word = e.kind === 'task' ? taskWord(e) : e.verb;
+  return e.title && full === `${e.title} ${word}` ? `${e.title} · ${capital(word)}` : full;
+}
+
 /** Where a row opens: the object it belongs to, most specific first. Inside an object's own history (a task's tab) a
  *  row opens what it adds there, the conversation, rather than the object already open. */
 export function historyPath(e: Entry, inside?: 'task'): string | null {
@@ -173,20 +193,50 @@ const dayLabel = (t: number, now: number) => t >= dayStart(now) ? 'Today' : t >=
 
 /** The rows of a history list: state icon, sentence, actor and ×N, age rightmost; with days, a heading where the day
  *  changes; still (Live's wall) opens nothing. */
-export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; days?: boolean; compactLive?: boolean; relatedTaskId?: string; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
+type EventFilter = NonNullable<Entry['filters']>[number];
+type CardActions = {
+  selected: (facet: EventFilter) => boolean;
+  toggle: (facet: EventFilter) => void;
+  around: (at: number) => void;
+  preload?: () => void;
+};
+
+export function HistoryRows(p: { entries: readonly Entry[]; card?: CardActions; inside?: 'task'; days?: boolean; compactLive?: boolean; relatedTaskId?: string; still?: boolean; groupedFinished?: boolean; trackReturns?: boolean; experimentCode?: (id: string) => string | null | undefined }) {
   const hostName = useHostName();
   const [, go] = useLocation();
   const fence = createMemo(() => peerFence(p.entries.map(e => e.verb === 'trials' ? 1 : e.n)));
   const now = Date.now();
-  return <For each={p.entries}>{(e, i) => {
+  const [opened, setOpened] = createSignal<{ seq: number; opener: HTMLButtonElement }>();
+  const bySeq = createMemo(() => {
+    const rows = p.entries;
+    const opener = untrack(opened)?.opener;
+    if (opener?.isConnected) {
+      const pane = opener.closest<HTMLElement>('.work-route:not([inert])');
+      const top = opener.getBoundingClientRect().top;
+      queueMicrotask(() => {
+        if (pane && opener.isConnected && untrack(opened)?.opener === opener) {
+          pane.scrollTop += opener.getBoundingClientRect().top - top;
+        }
+      });
+    }
+    return new Map(rows.map(e => [e.seq, e]));
+  });
+  const close = () => {
+    const opener = opened()?.opener;
+    setOpened(undefined);
+    opener?.focus({ preventScroll: true });
+  };
+  const row = (entry: () => Entry, i: () => number, seq: number) => {
+    const e = entry();
     const to = () => {
+      const e = entry();
       if (!p.experimentCode || !e.experimentId) return historyPath(e, p.inside);
       const code = p.experimentCode(e.experimentId);
       return code ? `/lab/${encodeURIComponent(code)}` : null;
     };
     const open = to() && !p.still ? () => { const href = to(); if (href) go(href, { retainSource: p.trackReturns }); } : undefined;
     const returnKey = p.trackReturns ? `history:${e.seq}` : undefined;
-    const attempts = e.verb === 'trials' ? 1 : e.n;
+    const attempts = () => entry().verb === 'trials' ? 1 : entry().n;
     if (p.compactLive) {
       const sentence = p.groupedFinished ? historyTitle(e) : historyText(e, hostName);
       const verb = e.kind === 'task' && e.verb !== 'created' ? taskWord(e) : e.verb;
@@ -198,21 +248,88 @@ export function HistoryRows(p: { entries: readonly Entry[]; inside?: 'task'; day
         code={code} title={code ? subject.slice(code.length + 1) : subject} stateLabel={e.verb}
         workStatus={action && action[0].toUpperCase() + action.slice(1)}
         returnKey={returnKey} onOpen={open}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(subject)} time={<AgeChip t={e.at} />} />} />;
+        facts={<WorkFacts attempts={attempts()} attemptsFence={fence()} by={e.signature} code={shownTaskCode(subject)} time={<AgeChip t={e.at} />} />} />;
     }
-    const prev = i() > 0 ? p.entries[i() - 1] : null;
-    const head = p.days && (!prev || dayStart(prev.at) !== dayStart(e.at));
+    const prev = () => i() > 0 ? p.entries[i() - 1] : null;
+    const head = () => p.days && (!prev() || dayStart(prev()!.at) !== dayStart(entry().at));
+    const card = p.card;
+    const expanded = () => opened()?.seq === seq;
+    const id = createUniqueId();
+    const chosen = (button: HTMLButtonElement) => {
+      if (expanded()) close();
+      else {
+        setOpened({ seq, opener: button });
+        card?.preload?.();
+      }
+    };
+    const facets = (fields: readonly EventFilter['field'][]) => fields.flatMap(field => {
+      const value = entry().filters?.find(f => f.field === field);
+      if (!value || !card) return [];
+      const label = field === 'sqlState' ? `SQLSTATE ${value.label}`
+        : field === 'outcome' ? value.value === 'ok' ? 'Done' : capital(value.value)
+        : field === 'whom' ? `for ${value.label}`
+        : field === 'kind' ? HISTORY_KINDS.find(kind => kind.id === value.value)?.label ?? capital(value.label)
+        : field === 'section' ? capital(value.label)
+        : field === 'session' ? entry().kind === 'call' ? glossary.mcpSession.label : glossary.conversation.label
+        : value.label;
+      return [{ label, field: fieldLabel(field), selected: card.selected(value), toggle: () => {
+        close();
+        card.toggle(value);
+      } }];
+    });
+    const related = () => {
+      const href = to();
+      if (!href) return undefined;
+      const label = ({ tasks: 'Open task', conversations: 'Open conversation', problems: 'Open Problem',
+        questions: 'Open question', lab: 'Open experiment', hosts: 'Open host' } as Record<string, string>)[href.split('/')[1]] ?? 'Open related item';
+      return { href, label, open: () => go(href, { retainSource: true, opener: opened()?.opener }) };
+    };
+    const detailText = (key: string) => {
+      const value = entry().detail?.[key];
+      return typeof value === 'string' && value ? value : undefined;
+    };
+    const duration = () => {
+      const ms = entry().detail?.ms;
+      return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+    };
+    const operation = () => !!detailText('tool');
     return <>
-      <Show when={head}><li class="history-day" data-ui="history-day"><h3>{dayLabel(e.at, now)}</h3></li></Show>
-      <LiveRow kind="event" at={e.at} state={LIFE[e.outcome]} text={p.groupedFinished ? historyTitle(e) : historyText(e, hostName)} returnKey={returnKey} onOpen={open} cls={stopReason(e) ? 'lr-whole' : undefined}
-        facts={<WorkFacts attempts={attempts} attemptsFence={fence()} by={e.signature} code={shownTaskCode(e.title)} />} />
+      <Show when={head()}><li class="history-day" data-ui="history-day"><h3>{dayLabel(entry().at, now)}</h3></li></Show>
+      <LiveRow kind="event" at={entry().at} state={LIFE[entry().outcome]}
+        text={card ? historySentence(entry(), hostName) : p.groupedFinished ? historyTitle(entry()) : historyText(entry(), hostName)}
+        returnKey={card ? `history:${seq}` : returnKey} onOpen={card ? chosen : open}
+        cls={[card && 'history-disclosure', stopReason(entry()) && 'lr-whole'].filter(Boolean).join(' ')}
+        controls={card && expanded() ? id : undefined} expanded={card ? expanded() : undefined}
+        onKeyDown={card ? event => {
+          if (event.key === 'Escape' && expanded()) {
+            event.stopPropagation();
+            close();
+          }
+        } : undefined}
+        facts={<WorkFacts attempts={attempts()} attemptsFence={fence()} by={entry().signature} code={shownTaskCode(entry().title)} />}
+        details={<Show when={expanded() ? card : undefined}>{actions => <HistoryEventCard id={id} at={entry().at}
+          connection={detailText('connection')} status={detailText('status')} ms={duration()}
+          failure={entry().kind === 'run' && entry().outcome === 'failed'
+            ? detailText('failure') ?? (!stopReason(entry()) ? 'Failure reason unavailable' : undefined) : undefined}
+          filters={[facets([operation() ? 'operation' : 'kind', 'outcome', 'sqlState']),
+            facets(['agent', 'work', entry().signature?.agent ? 'whom' : 'anyRole', 'host'])]}
+          more={facets(operation() ? ['kind', 'section', 'session'] : ['section', 'session'])}
+          related={related()} around={() => { const at = entry().at; close(); actions().around(at); }} close={close} />
+        }</Show>} />
     </>;
-  }}</For>;
+  };
+  return p.card
+    ? <For each={[...bySeq().keys()]}>{(seq, i) => {
+      const entry = createMemo((previous: Entry | undefined) => bySeq().get(seq) ?? previous);
+      return row(() => entry()!, i, seq);
+    }}</For>
+    : <For each={p.entries}>{(e, i) => row(() => e, i, e.seq)}</For>;
 }
 
 /** A scoped history that loads on scroll: the History page and an object's History tab. */
-export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
-  const paged = useOpPages('history_view', () => p.request(), {
+export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'task'; trackReturns?: boolean; card?: CardActions; leading?: (count: () => number | undefined, first: () => Ops['history_view']['reply'] | null) => JSX.Element; empty?: () => JSX.Element }) {
+  const request = createMemo(() => ({ ...p.request(), inspect: true }));
+  const paged = useOpPages('history_view', request, {
     opts: { cancelUnused: p.trackReturns },
     page: r => ({ rows: r.entries, next: r.nextCursor ?? null }), after: (before, first) => ({ before, ...first?.period }), key: e => String(e.seq),
     tail: (first, kept) => {
@@ -235,6 +352,19 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
     return { generation, rows: state === 'open' && !readAccessLost(paged.first.status) ? paged.first.data ? paged.pages.rows : retained : [] };
   });
   const rows = () => displayed().rows;
+  const scoped = scopedCard(() => {
+    const r = p.request();
+    const params = new URLSearchParams();
+    for (const key of OBJECT_KEYS) if (r[key]) params.set(key, r[key]!);
+    if (r.section) params.set('section', r.section);
+    if (r.kinds?.length === 1) params.set('kind', r.kinds[0]);
+    if (r.projectIds?.length === 1) params.append('condition', tokenFor({ field: 'project', value: r.projectIds[0], label: r.projectIds[0] }));
+    return params;
+  });
+  const days = () => {
+    const bounds = paged.first.data?.period ?? request();
+    return bounds.since == null || (bounds.until ?? Date.now()) - bounds.since > 86_400_000;
+  };
   return <>
     {p.leading?.(() => paged.first.data ? rows().length : undefined, () => paged.first.data)}
     <Show when={paged.first.data || paged.first.error || rows().length} fallback={<Skeleton rows={8} />}>
@@ -242,7 +372,8 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
         <Show when={rows().length > 0} fallback={p.empty?.() ?? <Empty text="Nothing has happened here yet." />}>
           <InfiniteList pages={paged.pages} label={p.label} endLabel="Older entries">
             <ul class="live-list" data-ui="history-list" aria-busy={paged.first.data ? undefined : 'true'}>
-              <HistoryRows entries={rows()} inside={p.inside} days trackReturns={p.trackReturns} />
+              <HistoryRows entries={rows()} inside={p.inside} days={days()} trackReturns={p.trackReturns}
+                card={{ ...(p.card ?? scoped), preload: paged.pages.more }} />
             </ul>
           </InfiniteList>
         </Show>
@@ -255,12 +386,13 @@ export function HistoryFeed(p: { request: () => Req; label: string; inside?: 'ta
  *  opens the full scoped History. */
 export function HistoryPreview(p: { entries: readonly Entry[] | undefined; to: string; experimentCode?: (id: string) => string | null | undefined }) {
   const [, go] = useLocation();
+  const card = scopedCard(() => new URL(p.to, location.origin).searchParams);
   return <Show when={(p.entries?.length ?? 0) > 0}>
     <section class="panel" aria-label="History" data-ui="history-preview">
       <header class="panel-h"><Icon name="history" /><h2>
         <a class="dsec-open" href={p.to} onClick={e => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); go(p.to); } }}>History<Icon name="chevron-right" /></a>
       </h2></header>
-      <ul class="live-list"><HistoryRows entries={p.entries!} experimentCode={p.experimentCode} /></ul>
+      <ul class="live-list"><HistoryRows entries={p.entries!} experimentCode={p.experimentCode} card={card} /></ul>
     </section>
   </Show>;
 }
@@ -301,10 +433,11 @@ const FIELDS: Record<Field, string> = {
   kind: glossary.kind.label, agent: glossary.agentApp.label, work: glossary.work.label, whom: glossary.forWhom.label,
   project: 'Project', host: glossary.eventHost.label, operation: glossary.operation.label, outcome: glossary.outcome.label, session: 'Session',
   section: glossary.section.label, actor: 'Who', period: 'Period',
+  sqlState: 'SQL state', anyRole: glossary.anyRole.label, noAgent: glossary.noAgent.label,
 };
 const GROUPS: readonly (readonly [string, readonly Field[]])[] = [
-  ['What', ['kind', 'operation', 'outcome']],
-  ['Who', ['actor', 'agent', 'work', 'whom']],
+  ['What', ['kind', 'operation', 'outcome', 'sqlState']],
+  ['Who', ['actor', 'agent', 'work', 'whom', 'anyRole', 'noAgent']],
   ['Where & when', ['project', 'host', 'section', 'session']],
 ];
 const localField = (f: Field) => f === 'section' || f === 'actor' || f === 'period';
@@ -317,7 +450,8 @@ function typedField(text: string): { field?: Field; prefix: string } {
   const typed = /^([\w &-]+):\s*(.*)$/.exec(text);
   if (!typed) return { prefix: text };
   const key = typed[1].trim().toLowerCase();
-  const field = (Object.keys(FIELDS) as Field[]).find(f => f !== 'period' && (f === key || FIELDS[f].toLowerCase() === key));
+  const field = (Object.keys(FIELDS) as Field[]).find(f => f !== 'period' && (f.toLowerCase() === key || FIELDS[f].toLowerCase() === key ||
+    (f === 'anyRole' || f === 'noAgent') && glossary[f].aliases.some(alias => alias.toLowerCase() === key)));
   return field ? { field, prefix: typed[2] } : { prefix: text };
 }
 
@@ -328,6 +462,29 @@ function readCondition(token: string): (Condition & { label: string }) | undefin
       return { field, value, label, exclude: exclude === true };
     }
   } catch { /* A malformed URL condition has no effect. */ }
+}
+
+const tokenFor = (item: EventFilter, exclude = false) => JSON.stringify([item.field, item.value, item.label, exclude]);
+
+function aroundEvent(params: URLSearchParams, at: number) {
+  params.delete('hours');
+  params.set('since', String(Math.floor(at) - 300_000));
+  params.set('until', String(Math.floor(at) + 300_000));
+}
+
+function scopedCard(scope: () => URLSearchParams): CardActions {
+  const [, go] = useLocation();
+  const apply = (change: (params: URLSearchParams) => void) => {
+    const params = scope();
+    if (!params.has('section') && !params.has('hours') && !OBJECT_KEYS.some(k => params.has(k))) params.set('hours', '0');
+    change(params);
+    go('/history?' + params, { retainSource: true });
+  };
+  return {
+    selected: () => false,
+    toggle: facet => apply(params => params.append('condition', tokenFor(facet))),
+    around: at => apply(params => aroundEvent(params, at)),
+  };
 }
 
 export function History() {
@@ -368,7 +525,11 @@ export function History() {
   const committedText = () => q().getAll('text').join(' ').trim();
   const filtersFor = (params: URLSearchParams): Req => {
     const object = OBJECT_KEYS.some(key => key !== 'hostId' && params.get(key));
-    const r: Req = { ...(object ? {} : scopeIds()), timezone, since: since() };
+    const from = params.get('since'), to = params.get('until');
+    const absolute = from !== null && to !== null && /^\d+$/.test(from) && /^\d+$/.test(to)
+      && Number.isSafeInteger(Number(from)) && Number.isSafeInteger(Number(to)) && Number(from) < Number(to);
+    const r: Req = { ...(object ? {} : scopeIds()), timezone,
+      ...(absolute ? { since: Number(from), until: Number(to) } : { since: since() }) };
     for (const key of OBJECT_KEYS) { const v = params.get(key); if (v) r[key] = v; }
     const section = params.get('section');
     if (section === 'work' || section === 'lab' || section === 'system') r.section = section;
@@ -414,7 +575,7 @@ export function History() {
   ] as [string, string][]).sort((a, b) => a[1].localeCompare(b[1])));
   const projectLabel = (value: string) => value === '-' ? 'Outside projects' :
     projects.data?.projects.find(p => p.id === value)?.name || 'Unnamed project';
-  const first = useOp('history_view', request, { cancelUnused: true });
+  const first = useOp('history_view', () => ({ ...request(), inspect: true }), { cancelUnused: true });
   const terms = createMemo<Term[]>(() => {
     const out: Term[] = [];
     for (const [key, token] of q()) {
@@ -479,15 +640,13 @@ export function History() {
   };
   const localOptions = (f: Field) => f === 'section' ? SECTIONS : f === 'actor' ? actors() : PERIODS;
   const localKey = (f: Field) => f === 'period' ? 'hours' : f;
-  const chosenTerm = (item: Suggestion) => terms().find(t => {
+  const chosenTerm = (item: EventFilter) => terms().find(t => {
     if (t.key === 'kind') return item.field === 'kind' && item.value === t.token;
     if (t.key === 'problems') return item.field === 'kind' && item.value === 'problem';
     if (t.key === 'hostId') return item.field === 'host' && item.value === t.token;
     const c = t.key === 'condition' ? readCondition(t.token) : undefined;
     return c?.field === item.field && c.value === item.value;
   });
-  const tokenFor = (item: Pick<Suggestion, 'field' | 'value' | 'label'>, exclude: boolean) =>
-    JSON.stringify([item.field, item.value, item.label, exclude]);
   const select = (item: Suggestion, negative: boolean) => {
     const old = editing(), selected = chosenTerm(item);
     const isFailed = item.field === 'outcome' && item.value === 'failed';
@@ -593,9 +752,43 @@ export function History() {
     return [{ rows }];
   });
 
+  const card: CardActions = {
+    selected: item => {
+      if (item.field === 'outcome' && item.value === 'failed' && failed()) return true;
+      if (item.field === 'section' && q().get('section') === item.value) return true;
+      const term = chosenTerm(item);
+      return !!term && !term.exclude;
+    },
+    toggle: item => {
+      const selected = card.selected(item);
+      const term = chosenTerm(item);
+      changeAddress(n => {
+        if (item.field === 'section' && n.get('section') === item.value) n.delete('section');
+        if (item.field === 'outcome' && item.value === 'failed' && failed()) n.delete('outcome');
+        if (term) removeFrom(n, term);
+        if (!selected) {
+          const oldKind = item.field === 'kind' && n.get('kind');
+          if (oldKind && oldKind !== 'all') {
+            n.delete('kind');
+            n.append('condition', tokenFor({ field: 'kind', value: oldKind,
+              label: HISTORY_KINDS.find(k => k.id === oldKind)?.label ?? oldKind }));
+          }
+          const oldSection = item.field === 'section' && n.get('section');
+          if (oldSection) {
+            n.delete('section');
+            n.append('condition', tokenFor({ field: 'section', value: oldSection, label: optionLabel(SECTIONS, oldSection) ?? oldSection }));
+          }
+          n.append('condition', tokenFor(item));
+        }
+      });
+      close();
+    },
+    around: at => changeAddress(params => aroundEvent(params, at)),
+  };
+
   const counting = () => summary.error ? 'Event count unavailable' : summary.data ? plural(summary.data.events, 'event') : 'Counting events…';
   return <div class="live" data-ui="history">
-    <HistoryFeed request={request} label="History" trackReturns leading={(rowCount, reply) => {
+    <HistoryFeed request={request} label="History" trackReturns card={card} leading={(rowCount, reply) => {
       const period = () => reply()?.period;
       const editingActions = () => {
         const t = editing();
@@ -621,8 +814,15 @@ export function History() {
             pressed={failed()} onClick={() => set('outcome', failed() ? null : 'failed')} />
           <Button label={glossary.fold.label} icon="layers-2" iconOnly kind="quiet" pressed={folded()} onClick={() => set('fold', folded() ? null : '1')} />
           <Show when={folded() && rowCount() !== undefined}><span>{plural(rowCount()!, 'loaded row')}</span></Show>
-          <PickMenu label="Period" icon="clock" value={hours()} options={PERIODS} onChange={v => set('hours', v)} />
-          <Show when={hours() === '0' && period()?.since != null && period()?.until != null}>
+          <PickMenu label="Period" icon="clock" value={filter().until == null ? hours() : 'Custom period'} options={PERIODS} onChange={v => changeAddress(n => {
+            n.delete('since');
+            n.delete('until');
+            n.set('hours', v);
+          })} />
+          <Show when={filter().until != null}>
+            <span class="history-period">{exact(filter().since!)} – {exact(filter().until!)}</span>
+          </Show>
+          <Show when={filter().until == null && hours() === '0' && period()?.since != null && period()?.until != null}>
             <span class="history-period">Searched {exact(period()!.since!)} – {exact(period()!.until!)}</span>
           </Show>
           <Button cls="history-time" label="Time" icon="clock" kind="quiet" returnKey="history-time"

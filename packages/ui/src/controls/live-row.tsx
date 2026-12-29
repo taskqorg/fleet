@@ -23,7 +23,7 @@ export type LiveRowProps = (
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
   | { kind: 'route'; tone: Tone; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
-  | { kind: 'event'; layout?: 'sentence'; at: number; state: Life; text: string }
+  | { kind: 'event'; layout?: 'sentence'; at: number; state: Life; text: JSX.Element }
   | { kind: 'event'; layout: 'work'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: JSX.Element }
 ) & {
   /** The dot and the right-hand fact in the danger tone. */
@@ -37,6 +37,8 @@ export type LiveRowProps = (
   /** Stable return target in the same Live list. */
   returnKey?: string;
   expanded?: boolean;
+  controls?: string;
+  onKeyDown?: JSX.EventHandler<HTMLLIElement, KeyboardEvent>;
   details?: JSX.Element;
   stallReturnKey?: string;
   cls?: string;
@@ -88,9 +90,9 @@ export function LiveRow(p: LiveRowProps) {
     return <><StateDot state={r.trouble ? 'failed' : r.state} bare row /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
   return (
-    <li class={['lrow', `t-${tone()}`, p.cls ?? ''].filter(Boolean)} data-kind={p.kind} data-group={p.group} data-tone={p.toneAttr} data-cause-sep={p.causeSep ? '' : undefined} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
+    <li class={['lrow', `t-${tone()}`, p.cls ?? ''].filter(Boolean)} data-kind={p.kind} data-group={p.group} data-tone={p.toneAttr} data-cause-sep={p.causeSep ? '' : undefined} data-related={p.related ? '' : undefined} data-work-row={p.kind === 'task' || p.kind === 'event' && p.layout === 'work' ? '' : undefined} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row" onKeyDown={p.onKeyDown}>
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
-        <button type="button" class="lr-in" aria-expanded={p.expanded === undefined ? undefined : p.expanded ? "true" : "false"} data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
+        <button type="button" class="lr-in" aria-expanded={p.expanded === undefined ? undefined : p.expanded ? "true" : "false"} aria-controls={p.controls} data-live-return={p.returnKey} data-return-key={p.controls ? p.returnKey : undefined} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>
       <Show when={p.kind === 'task' && !p.stale ? p.action : undefined}>{action => <span class="lr-action">{action()}</span>}</Show>
       {p.details}
