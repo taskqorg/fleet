@@ -75,7 +75,7 @@ func agentMayAnswer(q *Request, data rawObject) error {
 
 // agentMayStopBot: a run stops or pauses only the bot it works for.
 func agentMayStopBot(q *Request, botID string) error {
-	if q.agent == "" {
+	if !byAgent(q) {
 		return nil
 	}
 	if caller, err := callingBot(q); err != nil || caller.Bot == botID {
