@@ -1518,15 +1518,29 @@ func has(q *Request, sql string, args ...any) (bool, error) {
 // row stores; the entry's detail decides, so entries of any age read the same.
 const historyCall = "coalesce(detail ? 'agentConnectionId', false)"
 
+const historyMessage = "FROM message m WHERE m.id = (SELECT substr(activity.subject, length('message:') + 1))"
+
 // sqlHistoryPage: a page of activity (history_view) under the request's scope, newest first, below seq before (0: from
 // the newest). Every condition is a plain comparison of a column the indexes of migration 122 lead with, so under RLS a
 // scoped page starts from its index.
 func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, owner, roster, releases bool, groups, actors []string) (string, []any) {
+	c, p := sqlHistoryFilters(r, owner, roster, releases, groups, actors)
+	if before > 0 {
+		p = append(p, before)
+		c = append(c, "seq < $"+strconv.Itoa(len(p)))
+	}
+	p = append(p, limit)
+	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END, verb, outcome, section, subject, title, actor, project_id, task_id,
+	 session_id, host_id, bot_id, experiment_id, group_key, detail,
+	 CASE WHEN subject LIKE 'message:%' THEN (SELECT left(m.text, 1000) ` + historyMessage + `) END FROM activity` + where(c) + " ORDER BY seq DESC LIMIT $" + strconv.Itoa(len(p)), p
+}
+
+// sqlHistoryFilters describes the accessible matching rows before page or aggregate processing.
+func sqlHistoryFilters(r *contract.HistoryViewRequest, owner, roster, releases bool, groups, actors []string) ([]string, []any) {
 	// A message is an entry only for a reader who can read the message itself now. A subquery and no EXISTS: the planner may
 	// answer an EXISTS by reading every message. The id is a finished value (SELECT substr): under row security substr() in
 	// the condition itself is not leakproof, and each message entry read every message.
-	const message = "FROM message m WHERE m.id = (SELECT substr(activity.subject, length('message:') + 1))"
-	c := []string{"(subject NOT LIKE 'message:%' OR (SELECT true " + message + "))"}
+	c := []string{"(subject NOT LIKE 'message:%' OR (SELECT true " + historyMessage + "))"}
 	var p []any
 	arg := func(v any) string { p = append(p, v); return "$" + strconv.Itoa(len(p)) }
 	if !roster { // the people list's changes hold roles and grants: whoever may read the roster (people_list) reads them
@@ -1608,12 +1622,20 @@ func sqlHistoryPage(r *contract.HistoryViewRequest, before int64, limit int, own
 	if r.Until != nil {
 		c = append(c, "at < "+arg(time.UnixMilli(*r.Until)))
 	}
-	if before > 0 {
-		c = append(c, "seq < "+arg(before))
+	return c, p
+}
+
+func sqlHistorySummary(r *contract.HistoryViewRequest, owner, roster bool, groups, actors []string) (string, []any) {
+	c, p := sqlHistoryFilters(r, owner, roster, false, groups, actors)
+	bucket := "-1::integer"
+	group := ""
+	if r.Since != nil && r.Until != nil {
+		bucket = fmt.Sprintf("width_bucket(extract(epoch FROM at) * 1000, $%d::numeric, $%d::numeric, %d) - 1",
+			len(p)+1, len(p)+2, historyIntervals)
+		p = append(p, *r.Since, *r.Until)
+		group = " GROUP BY 1"
 	}
-	return `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END, verb, outcome, section, subject, title, actor, project_id, task_id,
-	 session_id, host_id, bot_id, experiment_id, group_key, detail,
-	 CASE WHEN subject LIKE 'message:%' THEN (SELECT left(m.text, 1000) ` + message + `) END FROM activity` + where(c) + " ORDER BY seq DESC LIMIT " + arg(limit), p
+	return "SELECT " + bucket + ", count(*), count(*) FILTER (WHERE outcome = 'failed') FROM activity" + where(c) + group, p
 }
 
 type purgedEventArchive struct {

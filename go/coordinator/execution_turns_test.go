@@ -10198,6 +10198,37 @@ func TestSQLRules(t *testing.T) {
 			if got := page(); !strings.Contains(got, "heliotrope "+project) || strings.Contains(got, "heliotrope desiign") {
 				t.Errorf("messages in History without the right to a project: %.2000s", got)
 			}
+			const viewerEmail = "history-viewer@example.test"
+			viewer := &Person{Email: viewerEmail, Roles: []string{"viewer"}}
+			lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES ($1,$1,'{viewer}')", viewerEmail)
+			lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)", viewerEmail, project)
+			now := time.Now()
+			summary := func(who *Person, id string, want int64) {
+				t.Helper()
+				out, err := e.app.runOp(&Request{app: e.app, person: who}, "history_summary", jsonBytes(doc{"filter": doc{
+					"sessionId": id, "verbs": []string{"wrote"},
+					"since": now.Add(-time.Hour).UnixMilli(), "until": now.Add(time.Hour).UnixMilli(),
+					"limit": 1, "fold": true,
+				}}), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got contract.HistorySummaryReply
+				if err := json.Unmarshal(jsonBytes(out), &got); err != nil {
+					t.Fatal(err)
+				}
+				var sum int64
+				for _, interval := range got.Intervals {
+					sum += interval.Events
+				}
+				if len(got.Intervals) != historyIntervals || sum != want || got.Events != want || got.Errors != 0 {
+					t.Errorf("History summary of %s for %s: buckets %d, sum %d, events %d, errors %d, want %d events", id, who.Email, len(got.Intervals), sum, got.Events, got.Errors, want)
+				}
+			}
+			for _, who := range []*Person{caller.person, viewer} {
+				summary(who, "hubrow-"+project, 3)
+				summary(who, "hubrow-desiign", 0)
+			}
 			sought("without the right to its project", map[string]string{"problem_get hubrow-desiign": "Not found", "fplan_get hubrow-desiign": "Not found"})
 			if got, err := read("history_view", doc{"projectId": "desiign", "verbs": []string{"wrote"}}); err == nil {
 				t.Errorf("messages on the hub without the right to the project: %.2000s", got)
@@ -10212,6 +10243,11 @@ func TestSQLRules(t *testing.T) {
 			if got, err := read("history_view", doc{"projectId": project, "verbs": []string{"wrote"}}); err != nil || strings.Contains(got+page(), "heliotrope") {
 				t.Errorf("deleted messages in History: %v %.2000s", err, got)
 			}
+			for _, who := range []*Person{caller.person, viewer} {
+				summary(who, "hubrow-"+project, 0)
+			}
+			lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1", viewerEmail)
+			lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", viewerEmail)
 			delete(people, reader) // later cases count people, runs and results
 			delete(people, "two-projects@namesake.test")
 			e.app.publishPeople(people)
