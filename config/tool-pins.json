@@ -9,9 +9,9 @@
         "entry": "node-v26.13.1-linux-x64/bin/node"
       },
       "pnpm": {
-        "version": "10.34.9",
-        "url": "https://github.com/pnpm/pnpm/releases/download/v10.34.9/pnpm-linux-x64",
-        "sha256": "3ec79240658f0ee4e8977f21ee2c598c7a8b8d06b86dc564f2ec6cb099fd8ac2"
+        "version": "10.34.10",
+        "url": "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-linux-x64",
+        "sha256": "fceb713618a4251feabbdf397d0ff941a098096f04e4f83df244d8745d74b62c"
       },
       "gh": {
         "version": "2.106.0",
@@ -63,9 +63,9 @@
         "entry": "node-v26.13.1-darwin-arm64/bin/node"
       },
       "pnpm": {
-        "version": "10.34.9",
-        "url": "https://github.com/pnpm/pnpm/releases/download/v10.34.9/pnpm-macos-arm64",
-        "sha256": "984b2f4316de371dc314243649e5f9ea392195d541dedbfdb990dc24d6c6e1a2"
+        "version": "10.34.10",
+        "url": "https://github.com/pnpm/pnpm/releases/download/v10.34.10/pnpm-macos-arm64",
+        "sha256": "11534d174f4d5b5818ecebfd25b78018b8544388230d8acc367aa04bc083c737"
       },
       "gh": {
         "version": "2.106.0",
