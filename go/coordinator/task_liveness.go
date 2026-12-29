@@ -92,8 +92,8 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return "task paused or held", now.Add(time.Minute), nil
+	if taskStopped(t) {
+		return "task stopped", now.Add(time.Minute), nil
 	}
 	if scheduledAhead(t, now) {
 		return "scheduled", *t.NotBefore, nil

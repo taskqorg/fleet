@@ -102,25 +102,16 @@ func reviewRetryRequester(q *Request, p db.Problem) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !openTask[string(task.State)] || task.State == db.TaskStatePaused || task.HeldBy != nil {
-			return "", fail(409, "The requesting task is held, paused or terminal")
+		if !openTask[string(task.State)] || taskStopped(task) {
+			return "", fail(409, "The requesting task is closed, paused, held or being finished outside Fleet")
 		}
 		if err := taskDesignAllowsSessionTurn(q, requester, id); err != nil {
 			return "", err
 		}
-		blocked, err := q.db().TaskHasOpenDependency(q.ctx(), id)
-		if err != nil || blocked {
-			if err == nil {
-				err = fail(409, "The requesting task has an open dependency")
-			}
+		if reason, err := waitReason(q, id); err != nil {
 			return "", err
-		}
-		decision, err := q.db().TaskHasOpenBlockingQuestion(q.ctx(), &id)
-		if err != nil || decision {
-			if err == nil {
-				err = fail(409, "The requesting task has an open decision")
-			}
-			return "", err
+		} else if reason != "" {
+			return "", fail(409, "The requesting task has an open "+reason)
 		}
 	}
 	return requester.ID, nil

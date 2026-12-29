@@ -3243,6 +3243,39 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("required tasks %+v: %v", c, err)
 				}
 			}
+			// A review is asked for again only when its task may continue; a refusal leaves its Problem open.
+			reviewer, reviewed := newID(), newID()
+			do(`INSERT INTO session(id,project_id,directed_by,created_by_session_id,payload) VALUES($1,$2,$3,$4,'{"role":"reviewer","branch":false}')`, reviewer, project, testOwnerEmail, session)
+			do("INSERT INTO execution(id,kind,state,observation,session_id,project_id,directed_by,ended_at) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now())", reviewed, reviewer, project, testOwnerEmail)
+			do("INSERT INTO review_result_work(execution_id,status,delivered_at) VALUES($1,'completed',now())", reviewed)
+			missing := db.Problem{ID: "invented", Source: reviewResultQueue, Cause: reviewResultCause(reviewed), State: "open", ProjectID: ptr(project),
+				Data: jsonBytes(doc{"executionId": reviewed, "sessionId": reviewer, "requesterSessionId": session, "unstoredReportId": "invented"})}
+			for _, c := range []struct{ change, refusal string }{
+				{"UPDATE task SET title=title WHERE id=$1", "open dependency"},
+				{"DELETE FROM task_dependency WHERE task_id=$1", ""},
+				{"UPDATE question SET state='open',answered_at=NULL WHERE task_id=$1 AND kind='agent_question'", "open question"},
+				{"UPDATE question SET state='answered',answered_at=now() WHERE task_id=$1 AND kind='agent_question'", ""},
+				{"UPDATE task SET wait_reason='" + finishingOutsideFleet + "' WHERE id=$1", "finished outside Fleet"},
+			} {
+				do(c.change, task)
+				q.person = owner
+				_, err := reviewRetryRequester(q, missing)
+				q.person = nil
+				if (err == nil) != (c.refusal == "") || err != nil && !strings.Contains(err.Error(), c.refusal) {
+					t.Errorf("after %q the review retry says %v, want %q", c.change, err, c.refusal)
+				}
+			}
+			if said, _, err := deliverProblemWake(q, now, db.TaskWake{TaskID: &task}); err != nil || said != "task stopped" {
+				t.Errorf("a closed Problem of a task finished outside: %q, %v", said, err)
+			}
+			// A failed check of a paused task's change reaches its author after the task is resumed.
+			do("UPDATE task SET state='paused',wait_reason=NULL WHERE id=$1", task)
+			if err := ciRecoveryHandoff(q, db.PublishingCiRecovery{ID: "invented", ProjectID: project}, ciRecoveryPayload{Session: session, Task: task}); err != nil {
+				t.Fatal(err)
+			}
+			next("")
+			do("UPDATE task SET state='in_progress' WHERE id=$1", task)
+			next("ci-recovery:invented")
 			return undo
 		}); !errors.Is(err, undo) {
 			t.Error(err)

@@ -292,7 +292,7 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 	if t.AcceptedAt != nil || !openTask[string(t.State)] {
 		return blocked("The task is closed.", "None.")
 	}
-	if t.State == db.TaskStatePaused || t.HeldBy != nil || finishingOutside(t) || scheduledAhead(t, now) {
+	if taskStopped(t) || scheduledAhead(t, now) {
 		return blocked("The task is paused, held, scheduled for later or being finished outside Fleet.", resolve)
 	}
 	waits, err := waitReason(q, t.ID)

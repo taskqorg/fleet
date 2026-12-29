@@ -848,7 +848,8 @@ func ciRecoveryHandoff(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayl
 	}
 	if authorized && session.ProjectID == row.ProjectID &&
 		firstString(session.DeliveryID, session.TaskID) == p.Task &&
-		(task.State == db.TaskStateInProgress || task.State == db.TaskStateWaiting) {
+		// A paused task keeps the message in its queue until it is resumed.
+		(task.State == db.TaskStateInProgress || task.State == db.TaskStateWaiting || task.State == db.TaskStatePaused) {
 		if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &p.Session, RequestId: ptr("ci-recovery:" + row.ID),
 			Text: ptr(fmt.Sprintf("CI recovery needs your attention for %s#%d at %s (run %d). Inspect ci_recovery for the retained evidence, then investigate the current failure.\n\n%s",
 				row.Repo, row.Number, row.HeadSha, row.RunNumber, jsonBytes(p.Observation)))}, "wake", fleetFor(q, fleetDelivery)); err != nil {
