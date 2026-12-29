@@ -634,7 +634,7 @@ A task carries an optional `notBefore` (UTC, RFC 3339), set with `task_create` o
 - One predicate decides "scheduled": a `queued` or `waiting` task whose `notBefore` lies ahead (SQL function `task_scheduled`, Go `scheduledAhead`). Every path calls it: dispatch start and the dispatch sweep, the lifecycle wakes (recovery restart, Problem-resolution continuation, a wake whose retries are exhausted), every automatic continuation (`submitTaskContinuation`), the idle liveness audit, the stall signals, the work stall view and its recovery rows, the design pictures dead-end check, the system stall check and the list and detail wait reason. A wake before the time is deferred to `notBefore` with no turn and no Problem; a recovery `retry` (`problem_recover`) answers 409 `scheduled until <time> UTC`. A schedule does not stop a turn already running.
 - Changing or clearing `notBefore` wakes the task and brings its deferred Problem continuations forward, so an earlier time takes effect at once.
 - A `waiting` task can be held with `task_hold` (see [fleet-pm-agent.md §4](../designs/fleet-pm-agent.md)); release returns it to `waiting`.
-- A hold or a pause can say in a free text why the task waits and what ends the wait ("Hold reason" in the same section). `task_get` shows it in `nextAction.releaseCondition`, or "no reason given".
+- A hold or a pause can say in a free text why the task waits and what ends the wait ("Hold reason" in the same section). `task_update {holdReason}` writes it on a task that is already paused. `task_get` shows it in `nextAction.releaseCondition`, or "no reason given".
 
 ### Task retry
 

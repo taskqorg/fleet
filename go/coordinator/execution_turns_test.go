@@ -2635,6 +2635,21 @@ func TestSQLRules(t *testing.T) {
 			if code, _ := e.callJSON(t, "POST", "/api/ops/task_hold", doc{"taskId": made["id"], "reason": why}, e.ownerHeaders()); code != 409 {
 				t.Errorf("a second reason replaced the first: %d", code)
 			}
+			// The text of a task that already stands still is corrected without letting it go, but never the gate.
+			const later = "Waits for the owner; ends with his answer"
+			state, _, _ := strings.Cut(c.shown, ": ")
+			var logged int
+			if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": later}, e.ownerHeaders()); code != c.code {
+				t.Errorf("new text after %v: %d %v", c.body, code, reply)
+			} else if shown, _ := reply["outcome"].(map[string]any); code == 200 && (reply["state"] != "paused" || reply["heldBy"] != held["heldBy"] || shown["reason"] != state+": "+later) {
+				t.Errorf("new text after %v shows %v", c.body, reply)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM audit_log WHERE target='task:'||$1::text AND field='holdReason' AND value=to_jsonb($2::text)", made["id"], later).Scan(&logged); err != nil || (logged == 1) != (c.code == 200) {
+				t.Errorf("audit rows of the new text after %v: %d %v", c.body, logged, err)
+			}
+			if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": made["id"], "holdReason": "fplan"}, e.ownerHeaders()); code != 409 {
+				t.Errorf("a text became the gate: %d", code)
+			}
 			if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.release, doc{"taskId": made["id"], "action": "resume"}, e.ownerHeaders()); code != c.code {
 				t.Errorf("release after %v: %d %v, want %d", c.body, code, reply, c.code)
 			}
@@ -4059,6 +4074,10 @@ func TestSQLRules(t *testing.T) {
 			}
 			if got != "paused" || runs != 1 || by != "anna on GitHub" || !strings.Contains(reason, repo+"#7: anna set it to draft at ") {
 				t.Errorf("a draft of a person: task %s by %q (%s), %d runs", got, by, reason, runs)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "holdReason": "Ends when anna is done"}, e.ownerHeaders()); code != 200 ||
+				reply["holdReason"] != reason+" Ends when anna is done" || reply["heldBy"] != "github:anna" && reply["heldBy"] != "gitlab:anna" {
+				t.Errorf("a text added to the stop: %d %v", code, reply)
 			}
 			ready := func() error {
 				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {

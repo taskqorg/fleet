@@ -279,7 +279,7 @@
         "taskId": {"type": "string"},
         "action": {"type": "string"},
         "expectedPausedRuns": {"type": "integer", "minimum": 1, "description": "With action cancel, stop only if the task is still paused and this many active runs remain."},
-        "holdReason": {"type": "string", "maxLength": 4000, "description": "With action pause: say briefly why the task waits and what ends the wait. fplan is refused here; it is a hold (task_hold)."},
+        "holdReason": {"type": "string", "maxLength": 4000, "description": "With action pause: say briefly why the task waits and what ends the wait. Without an action: set or correct that text on a task that is already paused or held; it stays paused, and after a stop on the forge the text is added to the sentence that names it. fplan is refused here (task_hold sets it), and an fplan hold keeps its value."},
         "title": {"type": "string", "maxLength": 4000, "description": "Short name for the task. Maximum 4,000 Unicode code points."},
         "expectedOutcome": {"type": "string", "description": "State the required result and acceptance criteria. Maximum 4,000 Unicode code points, except when the stored text is longer already. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements."},
         "priority": {"type": "string", "enum": ["urgent", "normal", "background", "p0", "p1", "p2"], "description": "Set the task priority to urgent, normal or background. Accepted aliases: p0 = urgent, p1 = normal, p2 = background."},
