@@ -1472,7 +1472,8 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		return contract.ProblemUpdateReply{}, fail(400, "A bot closes a Problem with a note: what was done, or why there is nothing to do")
 	}
 	var stillOpen *string // the finding is usually right and only early: closed now, the rule would reopen it in its next pass
-	if r.Close != nil && *r.Close == contract.ProblemCloseNothingToDo && p.Source == "rules" && p.Lifecycle == string(problemCondition) && !problemClearing(p) {
+	if r.Close != nil && *r.Close == contract.ProblemCloseNothingToDo && p.Source == "rules" && p.Lifecycle == string(problemCondition) &&
+		p.Severity != string(contract.ProblemSeverityCritical) && !problemClearing(p) {
 		watched := *r
 		watched.Close, watched.Phase, r = nil, ptr(contract.ProblemSetPhaseWatching), &watched
 		stillOpen = ptr("The rule still measures this, last at " + p.SeenAt.UTC().Format("15:04") + " UTC. Your finding is saved; Fleet closes the Problem 30 minutes after the last reading over the limit.")
@@ -1614,7 +1615,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if stillOpen != nil {
 			extra.Reason = deref(r.Note)
 		}
-		if phase != nil && p.Phase != *phase {
+		if phase != nil && (p.Phase != *phase || stillOpen != nil) { // a second finding has its own row
 			if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
 				return contract.ProblemUpdateReply{}, err
 			}

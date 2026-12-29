@@ -5684,14 +5684,24 @@ func TestSQLRules(t *testing.T) {
 		if code, reply := nothing("watch_noisy_at=now()"); code != 409 {
 			t.Errorf("after a noisy watch: %d %v", code, reply)
 		}
-		code, reply := nothing("watch_noisy_at=NULL,wake_reason=NULL")
+		nothing("watch_noisy_at=NULL,wake_reason=NULL")
+		code, reply := nothing("misses=0") // a second finding has its own history row
 		said, _ := reply["stillOpen"].(string)
 		var saved bool
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state='open' AND p.phase='watching' AND p.note='False' AND p.held_at IS NULL AND p.wake_reason IS NULL AND EXISTS(
-			SELECT 1 FROM audit_log a WHERE a.target='problem:P-' || p.seq AND a.field='phase' AND a.value='"watching"' AND a.payload->>'reason'='False') FROM problem p WHERE p.id=$1`, id).Scan(&saved); err != nil || code != 200 || !saved || !strings.HasPrefix(said, "The rule still measures this, last at ") {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state='open' AND p.phase='watching' AND p.note='False' AND p.held_at IS NULL AND p.wake_reason IS NULL AND 2=(
+			SELECT count(*) FROM audit_log a WHERE a.target='problem:P-' || p.seq AND a.field='phase' AND a.value='"watching"' AND a.payload->>'reason'='False') FROM problem p WHERE p.id=$1`, id).Scan(&saved); err != nil || code != 200 || !saved || !strings.HasPrefix(said, "The rule still measures this, last at ") {
 			t.Errorf("closed too early: %d %v, saved=%t, %v", code, reply, saved, err)
 		}
-		if code, reply := nothing("misses=2"); code != 200 || reply["stillOpen"] != nil {
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { // it gets worse while it is watched
+			return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: id, Severity: ptr("critical")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var rise string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',severity,phase,wake_reason) FROM problem WHERE id=$1", id).Scan(&rise); err != nil || rise != "critical new severity-regressed" {
+			t.Errorf("a watched Problem that became critical: %q, %v", rise, err)
+		}
+		if code, reply := nothing("severity='normal',misses=2"); code != 200 || reply["stillOpen"] != nil {
 			t.Fatal(code, reply)
 		}
 		var note, reason string

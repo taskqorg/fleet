@@ -155,11 +155,11 @@ UPDATE problem SET
  question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
    THEN NULL ELSE question_id END,
- phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
- phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
+ phase = CASE WHEN phase IN ('snoozed', 'watching') AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
+ phase_at = CASE WHEN phase IN ('snoozed', 'watching') AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
  snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN NULL ELSE snoozed_until END,
- quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 0 ELSE quiet_wakes END,
- wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
+ quiet_wakes = CASE WHEN phase IN ('snoozed', 'watching') AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 0 ELSE quiet_wakes END,
+ wake_reason = CASE WHEN phase IN ('snoozed', 'watching') AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
 WHERE problem.id = @id AND problem.state = 'open';
 
 -- name: ProblemForgetWork :exec
