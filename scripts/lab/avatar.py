@@ -9,9 +9,9 @@ check    reads the image (the Gemini reply, or the subscription step's avatar.pn
 animate  writes avatar.svg: the still embedded as a data: image under CSS-animated glow layers on its brightest region
 result   the version 3 finalizer: result lineage over the selected avatar files
 
-Each step reads FLEET_INPUT_DIR and writes FLEET_OUTPUT_DIR (output.json is the step's output). sips (macOS) resizes.
+Each step reads FLEET_INPUT_DIR and writes FLEET_OUTPUT_DIR (output.json is the step's output). ffmpeg resizes.
 """
-import argparse, base64, hashlib, json, os, pathlib, struct, subprocess, sys
+import argparse, base64, hashlib, json, os, pathlib, subprocess, sys
 
 SIZE = 512
 IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
@@ -27,13 +27,19 @@ def out(): return pathlib.Path(os.environ['FLEET_OUTPUT_DIR'])
 def write_output(value): (out() / 'output.json').write_text(json.dumps(value, sort_keys=True) + '\n')
 
 
-def sips_size(path):
-    raw = subprocess.check_output(['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', str(path)], text=True)
-    meta = dict(line.strip().split(': ', 1) for line in raw.splitlines()[1:] if ': ' in line)
-    w, h = int(meta.get('pixelWidth', 0)), int(meta.get('pixelHeight', 0))
-    if w <= 0 or h <= 0:
-        sys.exit('the image does not decode: ' + path.name)
-    return w, h
+def size(data):
+    raw = subprocess.check_output(['ffprobe', '-v', 'error', '-protocol_whitelist', 'pipe', '-select_streams', 'v:0',
+                                   '-show_entries', 'stream=width,height', '-of', 'json', 'pipe:0'], input=data)
+    stream = json.loads(raw)['streams'][0]
+    if stream['width'] <= 0 or stream['height'] <= 0:
+        sys.exit('the image does not decode')
+    return stream['width'], stream['height']
+
+
+def scaled(data, filters, *output):
+    """The image through ffmpeg's filters: PNG bytes, or what the output options name."""
+    return subprocess.check_output(['ffmpeg', '-v', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-vf', filters,
+                                    '-frames:v', '1', *(output or ('-c:v', 'png', '-f', 'image2pipe')), 'pipe:1'], input=data)
 
 
 def request(args):
@@ -63,14 +69,11 @@ def request(args):
         media = IMAGE_TYPES.get(ref.suffix.lower())
         if media is None:
             sys.exit('example reference must be PNG, JPEG or WebP')
-        sips_size(ref)
         data = ref.read_bytes()
+        size(data)
         # The gateway takes at most 1 MiB per call: a large reference is scaled to 512 px on its long side.
         if len(data) > 600000:
-            small = out() / '.reference.png'
-            subprocess.run(['sips', '-s', 'format', 'png', '-Z', str(SIZE), str(ref), '--out', str(small)], check=True, stdout=subprocess.DEVNULL)
-            data, media = small.read_bytes(), 'image/png'
-            small.unlink()
+            data, media = scaled(data, f'scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease'), 'image/png'
         parts += [{'text': REFERENCE}, {'inlineData': {'mimeType': media, 'data': base64.b64encode(data).decode()}}]
     write_output({'animate': animate, 'reference': ref is not None, 'source': source, 'prompt': prompt,
                   'contents': [{'role': 'user', 'parts': parts}]})
@@ -98,22 +101,17 @@ def generated(args):
 
 def check(args):
     data, media = generated(args)
-    ext = {v: k for k, v in IMAGE_TYPES.items() if k != '.jpeg'}.get(media)
-    if ext is None:
+    if media not in IMAGE_TYPES.values():
         sys.exit('unsupported image media type')
-    raw = out() / ('.generated' + ext)
-    raw.write_bytes(data)
-    w, h = sips_size(raw)
+    w, h = size(data)
     if max(w, h) > 1.1 * min(w, h):
         sys.exit(f'the image is not square: {w}x{h}')
     still = out() / 'avatar-still.png'
     side = min(w, h)
     # Centre-crop the small excess to a square, then scale to 512 px and write PNG.
-    subprocess.run(['sips', '-s', 'format', 'png', '-c', str(side), str(side), str(raw), '--out', str(still)], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(['sips', '-z', str(SIZE), str(SIZE), str(still)], check=True, stdout=subprocess.DEVNULL)
-    raw.unlink()
-    data = still.read_bytes()
-    if data[:8] != b'\x89PNG\r\n\x1a\n' or sips_size(still) != (SIZE, SIZE):
+    data = scaled(data, f'crop={side}:{side},scale={SIZE}:{SIZE}')
+    still.write_bytes(data)
+    if data[:8] != b'\x89PNG\r\n\x1a\n' or size(data) != (SIZE, SIZE):
         sys.exit('the still avatar is not a 512 px square PNG')
     animate = json.loads((inp() / args.request / 'output.json').read_text()).get('animate')
     if not isinstance(animate, bool):
@@ -122,30 +120,14 @@ def check(args):
                   'sha256': hashlib.sha256(data).hexdigest(), 'source': {'width': w, 'height': h, 'media_type': media}})
 
 
-def bmp_pixels(path):
-    """Rows of (r, g, b) of an uncompressed 24 or 32 bit BMP, top row first."""
-    b = path.read_bytes()
-    if b[:2] != b'BM':
-        sys.exit('sips did not write a BMP')
-    offset, = struct.unpack_from('<I', b, 10)
-    w, h, _, bpp, compression = struct.unpack_from('<iiHHI', b, 18)
-    if bpp not in (24, 32) or compression not in (0, 3) or w <= 0 or h == 0:
-        sys.exit(f'unsupported BMP: {bpp} bpp, compression {compression}')
-    step, stride = bpp // 8, (w * bpp // 8 + 3) & ~3
-    rows = [[(b[offset + y * stride + x * step + 2], b[offset + y * stride + x * step + 1], b[offset + y * stride + x * step]) for x in range(w)] for y in range(abs(h))]
-    return rows[::-1] if h > 0 else rows
-
-
 def animate(args):
     still = inp() / args.source / 'avatar-still.png'
     data = still.read_bytes()
-    if data[:8] != b'\x89PNG\r\n\x1a\n' or sips_size(still) != (SIZE, SIZE):
+    if data[:8] != b'\x89PNG\r\n\x1a\n' or size(data) != (SIZE, SIZE):
         sys.exit('the still avatar is not a 512 px square PNG')
-    grid, small = 32, out() / '.peak.bmp'
-    subprocess.run(['sips', '-s', 'format', 'bmp', '-z', str(grid), str(grid), str(still), '--out', str(small)], check=True, stdout=subprocess.DEVNULL)
-    px = bmp_pixels(small)
-    small.unlink()
-    n = len(px)
+    n = 32
+    raw = scaled(data, f'scale={n}:{n}:flags=area', '-pix_fmt', 'rgb24', '-f', 'rawvideo')
+    px = [[tuple(raw[3 * (y * n + x):][:3]) for x in range(n)] for y in range(n)]
     # The light is where the picture is both bright and coloured: luma weighted by saturation, so a grey highlight
     # (a steel ring, a reflection) does not win over a glowing coloured core. Scored over 3x3 neighbourhoods, so one
     # bright pixel does not decide; ties keep the one nearest the centre.

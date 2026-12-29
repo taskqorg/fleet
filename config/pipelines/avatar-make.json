@@ -4,7 +4,6 @@
   "steps": [
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/avatar.py request --example ${example}",
-      "host": "owner-mac",
       "id": "request",
       "kind": "script"
     },
@@ -62,13 +61,11 @@
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/avatar.py check --alternate image-sub",
-      "host": "owner-mac",
       "id": "check",
       "kind": "script"
     },
     {
       "command": "python3 \"$FLEET_LAB_SCRIPTS\"/avatar.py animate",
-      "host": "owner-mac",
       "id": "animate",
       "kind": "script",
       "when": {

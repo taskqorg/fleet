@@ -26,7 +26,6 @@
     },
     {
       "command": "\"$FLEET_LAB_SCRIPTS\"/image-check.sh",
-      "host": "owner-mac",
       "id": "check",
       "kind": "script"
     }
