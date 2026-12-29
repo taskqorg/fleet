@@ -264,7 +264,7 @@ func TestMigrationZZ(t *testing.T) {
 SET session_replication_role=replica; SELECT setseed(0.42);
 CREATE FUNCTION pg_temp.near(i int, n int) RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT greatest(1, least(n, (i/60 + CASE WHEN random()<0.03 THEN 1 ELSE 0 END)*60 + (random()*59)::int)) $$;
 INSERT INTO task(id,title,state,priority,completion_requirements,created_at,updated_at,seq,state_at,project_id,created_by_execution_id,created_by_session_id)
- SELECT 't'||i,'t','active','normal','[]',now(),now(),i,now(),CASE WHEN random()<0.6 THEN 'p1' ELSE 'p2' END,
+ SELECT 't'||i,'t','queued','normal','[]',now(),now(),i,now(),CASE WHEN random()<0.6 THEN 'p1' ELSE 'p2' END,
   CASE WHEN random()<0.5 THEN 'e'||pg_temp.near(i*30,60000) END, CASE WHEN random()<0.3 THEN 's'||pg_temp.near(i*30,60000)/6 END FROM generate_series(1,2000) i;
 INSERT INTO session(id,title_attempts,payload,seq,updated_at,project_id,task_id,parent_execution_id,created_by_execution_id,created_by_session_id)
  SELECT 's'||i,0,'{}',i,now(),CASE WHEN random()<0.6 THEN 'p1' ELSE 'p2' END, CASE WHEN random()<0.5 THEN 't'||greatest(1,pg_temp.near(i*6,60000)/30) WHEN random()<0.3 THEN '' END,
