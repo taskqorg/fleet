@@ -113,23 +113,18 @@ func toolTarget(input json.RawMessage) string {
 	return t
 }
 
-// toolErrorLine: the first non-empty line of a failed call's output.
+// toolErrorLine: the first non-empty line of a failed call's reason, with credentials redacted.
 func toolErrorLine(output json.RawMessage) string {
-	var s string
-	if json.Unmarshal(output, &s) != nil {
-		var o struct {
-			Error   string `json:"error"`
-			Message string `json:"message"`
-			Stderr  string `json:"stderr"`
-			Text    string `json:"text"`
-		}
-		if json.Unmarshal(output, &o) != nil {
-			return ""
-		}
-		s = firstString(o.Error, o.Message, o.Stderr, o.Text)
+	s := outputText(output)
+	if s == string(output) {
+		return "" // JSON that names no error
+	}
+	// Codex first names the refused MCP call; the server's reason follows.
+	if _, cause, ok := strings.Cut(s, "\nCaused by:\n"); ok {
+		s = cause
 	}
 	for line := range strings.SplitSeq(s, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(contract.RedactSecrets(line)); line != "" {
 			if r := []rune(line); len(r) > 240 {
 				line = string(r[:240]) + "…"
 			}

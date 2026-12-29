@@ -261,6 +261,10 @@ func TestRunOutcome(t *testing.T) {
 			t.Errorf("%s: %v %v %t %v %s", name, out, ev, done, err, reply)
 		}
 	}
+	// A refused MCP call of Codex says why in error, beside "result": null.
+	if got := enc(new(blocks).Project("codex", j(`{"type":"item.completed","item":{"type":"mcpToolCall","id":"m","tool":"publish_draft","status":"failed","result":null,"error":{"message":"rebase first; GITHUB_TOKEN=x1y2z3"}}}`), 1)["blocks"]); !strings.Contains(got, `"output":"rebase first; `) || strings.Contains(got, "x1y2z3") {
+		t.Errorf("refused call: %s", got)
+	}
 	if (&acpSession{stage: 5, profile: M{"harness": "acp"}}).Steer("more", "c3") != nil {
 		t.Error("a generic ACP agent took a steer")
 	}

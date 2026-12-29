@@ -369,7 +369,17 @@ func (b *blocks) own(h string, v M, e harnessEvent, at uint64) []any {
 			if kind == "error" {
 				state = "failed"
 			}
-			block := toolBlock(name, firstRaw(i.Arguments, i.Command, i.Changes), firstRaw(i.Result, i.AggregatedOutput, i.AggregatedOutputSnake, i.Output, i.Error, i.Message), state, started, ended)
+			output := firstRaw(i.Result, i.AggregatedOutput, i.AggregatedOutputSnake, i.Output)
+			if output == nil { // a refused MCP call has "result": null and its reason in error
+				output = firstRaw(i.Error, i.Message)
+				if message := jAt(output, "message"); message != nil {
+					output = message
+				}
+				if reason, ok := str(output); ok {
+					output = contract.RedactSecrets(reason)
+				}
+			}
+			block := toolBlock(name, firstRaw(i.Arguments, i.Command, i.Changes), output, state, started, ended)
 			if kind == "command_execution" || kind == "commandExecution" {
 				block.ExitCode = msOf(firstRaw(i.ExitCode, i.ExitCodeSnake))
 				if block.ExitCode != nil && *block.ExitCode != 0 {

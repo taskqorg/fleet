@@ -95,6 +95,16 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 			t.Errorf("%q is the gap %q, want %q", text, class, want)
 		}
 	}
+	// A failed call shows its reason, not the frame around it.
+	for output, want := range map[string]string{
+		`"tool call failed for x\n\nCaused by:\n    Mcp error: rebase first"`: "Mcp error: rebase first",
+		`{"content":[{"type":"text","text":"not yours"}]}`:                    "not yours",
+		`{"exit":1}`: "",
+	} {
+		if got := toolErrorLine([]byte(output)); got != want {
+			t.Errorf("error line of %s: %q, want %q", output, got, want)
+		}
+	}
 	// Only an edit that can change a class makes the agent-gaps pass classify again.
 	for edited, again := range map[string]bool{
 		strings.Replace(string(raw), `"noFinding": ["42", `, `"noFinding": [`, 1):                 false,
