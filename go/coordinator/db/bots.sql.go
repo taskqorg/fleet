@@ -961,7 +961,7 @@ SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_
        e.observation::text AS observation,
        coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean) AS verdict,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
-       coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
+       coalesce(m.sent_by, '')::text AS sent_by, coalesce(e.data->>'traceActor', '')::text AS trace_actor, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
        coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
        coalesce(m.payload->'botWake'->>'name', '')::text AS trigger_name,
        coalesce((m.payload->'botWake'->>'revision')::int, 0)::int AS trigger_revision,
@@ -976,7 +976,7 @@ SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request
        coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
          WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
        CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
-         THEN 'confirmed' ELSE 'unconfirmed' END, NULL::boolean, l.reason, '', 'trigger', NULL::text, NULL::text,
+         THEN 'confirmed' ELSE 'unconfirmed' END, NULL::boolean, l.reason, '', '', 'trigger', NULL::text, NULL::text,
        l.trigger_id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz,
        (extract(epoch FROM l.at) * 1000000)::bigint
 FROM trigger_log l
@@ -985,10 +985,10 @@ JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
 WHERE l.project_id IS NOT NULL AND l.reason <> 'shadow'
   AND ($13::text IS NULL OR 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id = $13)
 ), ordered AS (
-  SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.verdict, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, wakes.seq FROM wakes
+  SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.verdict, wakes.reason, wakes.sent_by, wakes.trace_actor, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, wakes.seq FROM wakes
 )
 SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_revision, cause, state, observation,
-       coalesce(verdict, false)::boolean AS quiet, reason, sent_by, source, host_id, problem,
+       coalesce(verdict, false)::boolean AS quiet, reason, sent_by, trace_actor, source, host_id, problem,
        trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq
 FROM ordered
 WHERE ($1::text IS NULL OR bot_id = $1)
@@ -1035,6 +1035,7 @@ type BotRunsListRow struct {
 	Quiet           bool
 	Reason          string
 	SentBy          string
+	TraceActor      string
 	Source          string
 	HostID          *string
 	Problem         *string
@@ -1093,6 +1094,7 @@ func (q *Queries) BotRunsList(ctx context.Context, arg BotRunsListParams) ([]Bot
 			&i.Quiet,
 			&i.Reason,
 			&i.SentBy,
+			&i.TraceActor,
 			&i.Source,
 			&i.HostID,
 			&i.Problem,

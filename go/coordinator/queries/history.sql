@@ -97,12 +97,14 @@ FROM (SELECT (e.data->>'agentConnectionId') || '/' || split_part(e.data->>'mcpSe
 JOIN LATERAL (SELECT a.value FROM audit_log a WHERE a.target = 'agent-session:' || c.session AND a.field = 'signature' ORDER BY a.seq DESC LIMIT 1) s ON true;
 
 -- name: HistoryOutsideActs :many
--- The newest act of each kind that an outside session did to these tasks and their questions, and who answered these
--- questions, also those without a task. If a closed question or task can ever be opened again, the newest act of anyone
+-- The newest act of each kind that an outside session did to these tasks and their questions, and who asked and answered
+-- these subjects: questions, also those without a task, and access grants. If a closed question or task can ever be opened again, the newest act of anyone
 -- must come first.
 SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor, at::timestamptz AS at FROM (
  SELECT subject, verb, actor, at, seq FROM activity WHERE task_id = ANY(@task_ids::text[]) AND kind IN ('task', 'question')
  UNION ALL
- SELECT target, 'answered', actor, at, seq FROM audit_log WHERE target = ANY(@questions::text[]) AND field = 'state' AND value = '"answered"'
+ SELECT subject, verb, actor, at, seq FROM activity WHERE subject = ANY(@subjects::text[]) AND kind = 'question'
+ UNION ALL
+ SELECT target, value #>> '{}', actor, at, seq FROM audit_log WHERE target = ANY(@subjects::text[]) AND field = 'state' AND value IN ('"asked"', '"answered"')
 ) act WHERE actor LIKE 'agent-connection:%'
 ORDER BY subject, verb, seq DESC;
