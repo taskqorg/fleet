@@ -114,14 +114,19 @@ jobs:
       - name: Run scripts/check.sh go-build (modules ${{ steps.go.outputs.modules-outcome == 'failure' && 'restore failed' || steps.go.outputs.modules-hit == 'true' && 'exact hit' || 'miss' }}, build cache ${{ steps.go.outputs.build-outcome == 'failure' && 'restore failed' || steps.go.outputs.build-matched != '' && 'restored' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
         run: scripts/check.sh go-build
-      # The required Go jobs also fill the hosted modules cache after a successful push to main.
+      # The required Go jobs also fill the hosted modules cache after a successful push to main. Saving a cache is a
+      # convenience: a stalled upload (run 52494332879) never holds or fails a job whose checks have passed. A normal save
+      # takes under 20 seconds, and an upload that was cut leaves no entry to restore.
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.modules-outcome == 'success' && steps.go.outputs.modules-hit != 'true'
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           path: ~/go/pkg/mod/cache/download
           key: ${{ steps.go.outputs.modules-key }}
       - uses: ./.github/actions/go-cache-save
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
+        timeout-minutes: 2
         continue-on-error: true
         with:
           key: ${{ steps.go.outputs.build-key }}
@@ -179,6 +184,7 @@ jobs:
         run: scripts/check.sh go-test
       - name: Collect go-test telemetry
         if: always() && needs.reuse.outputs.evidence == ''
+        timeout-minutes: 2
         continue-on-error: true
         env:
           RUNNER_TYPE: ${{ runner.environment }}
@@ -190,6 +196,7 @@ jobs:
           fi
       - name: Upload go-test telemetry
         if: always() && needs.reuse.outputs.evidence == ''
+        timeout-minutes: 2
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -200,6 +207,7 @@ jobs:
           if-no-files-found: ignore
       - uses: ./.github/actions/go-cache-save
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
+        timeout-minutes: 2
         continue-on-error: true
         with:
           key: ${{ steps.go.outputs.build-key }}
@@ -233,14 +241,23 @@ jobs:
           node-version: 22
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
-      - uses: actions/cache@v4
+      # Restored and saved in two steps: nothing can limit the time of a save that an action makes after the job's steps.
+      - uses: actions/cache/restore@v4
         if: needs.reuse.outputs.evidence == ''
+        id: chromium
         with:
           path: ~/.cache/ms-playwright
           key: ui-stability-chromium-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Run scripts/check.sh smoke
         if: needs.reuse.outputs.evidence == ''
         run: timeout --verbose --kill-after=10s 10m scripts/check.sh smoke
+      - uses: actions/cache/save@v4
+        if: needs.reuse.outputs.evidence == '' && steps.chromium.outputs.cache-hit != 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium.outputs.cache-primary-key }}
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.
@@ -292,8 +309,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: needs.reuse.outputs.evidence == ''
         with:
-          node-version: 22
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          node-version: 22 # no pnpm cache: the install takes a second without it too, and its save has no time limit
       - name: Guard PDS18 Go build cache space
         if: runner.environment == 'self-hosted'
         id: pds18-cache
