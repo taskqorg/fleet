@@ -21,12 +21,18 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 	if err != nil {
 		return out, err
 	}
+	// One project's rows on request. An outside agent with full access reads Fleet's own rows, which have no project, under
+	// fleet (own); a trigger or a task without a project can belong to a conversation outside projects, which the hub keeps out.
+	listed := func(project string, own bool) bool {
+		want := deref(r.ProjectId)
+		return want == "" || project == want || project == "" && own && q.hubFleetOwn
+	}
 	now := time.Now()
 	coverage := q.app.observedTriggers(now)
 	var setters []*string
 	for _, tr := range triggers {
 		t := tr.Trigger
-		if want := deref(r.ProjectId); want != "" && deref(t.ProjectID) != want {
+		if !listed(deref(t.ProjectID), false) {
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)
@@ -38,7 +44,7 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			When: scheduleWhen(t), State: contract.ScheduleStateOk, Evidence: optStr(evidence), ProjectId: t.ProjectID,
 			LastAt: formatTimeOpt(t.LastFireAt), SetBy: optStr(t.EnabledBy), TriggerId: &t.ID, Revision: ptr(int64(t.Revision)),
 		}
-		if len(t.IfChanged) > 0 {
+		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
 		}
 		seq := int64(0)
@@ -60,8 +66,33 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		if seq > 0 {
 			row.ProblemCode = ptr(problemCode(seq))
 		}
+		if row.State == contract.ScheduleStateOk && deref(t.LastError) != "" {
+			row.State, row.Evidence = contract.ScheduleStateFailed, ptr("The last firing ended with an error.")
+		}
 		if row.CanChange, err = triggerCanEnable(q, t); err != nil {
 			return out, err
+		}
+		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
+	}
+	dates, err := q.db().ScheduleDates(q.ctx())
+	if err != nil {
+		return out, err
+	}
+	for _, d := range dates {
+		if !listed(d.ProjectID, d.Kind != "task") {
+			continue
+		}
+		row := contract.ScheduleRow{Id: d.Kind + ":" + d.ID, Group: contract.ScheduleGroupNext, When: "Once", State: contract.ScheduleStateOk,
+			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt.Time), SetBy: optStr(d.SetBy)}
+		switch d.Kind {
+		case "task":
+			row.Name, row.Does = d.Title, "Starts task "+d.Code
+		case "problem":
+			row.Name, row.Does = d.Code+" returns to its owner", "The Problem's snooze ends"
+		case "key":
+			row.Name, row.Does = "Key of connection "+d.Title+" ends", "Fleet opens a Problem 30 days before"
+		case "balance":
+			row.Name, row.Does = "Balancing setting "+d.Title+" ends", "The setting returns to its fallback value"
 		}
 		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
 	}
@@ -81,13 +112,17 @@ func scheduleWhen(t db.Trigger) string {
 			break
 		}
 	}
+	condition := ""
+	if len(t.IfChanged) > 0 {
+		condition = ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
+	}
 	switch {
 	case t.WhenKind == "manual":
 		return "On demand"
 	case t.WhenKind == "daily":
-		return strings.TrimSpace("Every day " + t.DailyTime + " " + t.DailyZone)
-	case len(t.IfChanged) > 0:
-		return "Checks every " + words + ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
+		return strings.TrimSpace("Every day "+t.DailyTime+" "+t.DailyZone) + condition
+	case condition != "":
+		return "Checks every " + words + condition
 	}
 	return "Every " + words
 }

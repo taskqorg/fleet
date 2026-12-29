@@ -4122,8 +4122,11 @@ func TestSQLRules(t *testing.T) {
 		limitedPerson.Grants = append(limitedPerson.Grants, personGrant{Kind: "project", ID: "fleet"})
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('hub-own','problem:signal:hub-own','direct',NULL,'Harmless','{}'),('hub-fleet','problem:signal:hub-fleet','direct','fleet','Harmless','{}'),
 			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,snoozed_until) VALUES ('hub-snoozed','problem:signal:hub-snoozed','direct',NULL,'Harmless','{}','snoozed',now()+interval '1 day'),
+			('hub-snoozed-fleet','problem:signal:hub-snoozed-fleet','direct','fleet','Harmless','{}','snoozed',now()+interval '1 day')`)
 		lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,group_key) VALUES ('release','changed','info','system','host:hub-own','hub-own'),('settings','changed','info','system','host:hub-setting','hub-setting')`)
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,title) VALUES ('hub-talk','nobody@invented.test','Talk outside projects')`)
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,revision,name,text,when_kind,enabled) VALUES ('hub-talk-wake','hub-talk',1,'Invented','Invented','manual',true)`)
 		for _, c := range []struct {
 			reader  *Person
 			project string
@@ -4136,6 +4139,8 @@ func TestSQLRules(t *testing.T) {
 				switch op {
 				case "problems_list":
 					body = jsonBytes(doc{"projectId": c.project, "limit": 200})
+				case "schedule_view":
+					body = jsonBytes(doc{"projectId": c.project})
 				case "problem_update":
 					body = jsonBytes(doc{"projectId": c.project, "id": id, "note": "On it"})
 				case "problem_recover":
@@ -4167,6 +4172,11 @@ func TestSQLRules(t *testing.T) {
 			if out, err := e.app.dispatchHubTool(e.ctx, request, &auth, "history_view", jsonBytes(doc{"projectId": c.project, "sessionId": "hub-talk"})); err == nil || strings.Contains(err.Error(), "Talk") {
 				t.Errorf("History under %s for %s of a conversation without a project: %v %s", c.project, c.reader.Email, err, jsonBytes(out.result))
 			}
+			// The schedule has the same bounds: a snooze of Fleet's own Problem shows to full access under fleet only, and
+			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody.
+			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") {
+				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
+			}
 			list, err := call("problems_list", "")
 			if err != nil || strings.Contains(list, "signal:hub-own") != c.sees || strings.Count(list, `"fleetOwn":true`) > 0 != c.sees || strings.Contains(list, "signal:hub-fleet") != (c.project == "fleet") {
 				t.Errorf("Problems of %s for %s: %v %s", c.project, c.reader.Email, err, list)
@@ -4181,7 +4191,8 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
-		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed')")
+		lifecycleSQL(t, e, "DELETE FROM trigger WHERE id='hub-talk-wake'")
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed','hub-snoozed','hub-snoozed-fleet')")
 		lifecycleSQL(t, e, "DELETE FROM session WHERE id='hub-talk'")
 		lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id IN ('fleet','invented-closed')")
 		lifecycleSQL(t, e, "DELETE FROM definition WHERE kind='project' AND id IN ('fleet','invented-closed')")
