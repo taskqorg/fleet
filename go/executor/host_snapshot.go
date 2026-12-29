@@ -77,11 +77,7 @@ func (e *executor) refreshSnapshot() {
 	s := &e.snapshot
 	versions, vok := probeField(s, &s.versions, "harness-versions", snapshotBound, managedVersions)
 	if vok {
-		probeField(s, &s.caps, "capabilities", snapshotBound, func() []string {
-			ready, _ := e.productionBrowserStatus()
-			caps := capabilities(e.browserCapabilityReady(ready != nil && *ready), versions)
-			return caps
-		})
+		e.refreshCapabilities(versions)
 		probeField(s, &s.antigravity, "antigravity-probe", journalReadTimeout+snapshotBound, func() *contract.AntigravitySandboxProbe {
 			return e.antigravitySandboxProbe(versions)
 		})
@@ -101,18 +97,38 @@ func (e *executor) refreshSnapshot() {
 	probeField(s, &s.update, "update-state", snapshotBound, func() contract.UpdateStateFile { return localUpdateState(e.root) })
 }
 
-// startSnapshot refreshes the snapshot until ctx ends.
-func (e *executor) startSnapshot(ctx context.Context) {
+func (e *executor) refreshCapabilities(versions []contract.HarnessVersion) {
+	probeField(&e.snapshot, &e.snapshot.caps, "capabilities", snapshotBound, func() []string {
+		ready, _ := e.productionBrowserStatus()
+		return capabilities(e.browserCapabilityReady(ready != nil && *ready), versions)
+	})
+}
+
+// firstReportWait: how long the first command poll waits at most for the first snapshot and its forge logins. That
+// poll is held for longPollWait, so a login it left out stayed unknown that long and publishing was refused (P-5858).
+const firstReportWait = 5 * time.Second
+
+// startSnapshot refreshes the snapshot until ctx ends. The returned context ends when the first poll may go out.
+func (e *executor) startSnapshot(ctx context.Context) context.Context {
+	first, ready := context.WithTimeout(ctx, firstReportWait)
 	errtrack.Go("host.snapshot", func() {
+		defer ready()
 		t := time.NewTicker(snapshotEvery)
 		defer t.Stop()
+		e.refreshSnapshot() // starts the forge login checks
+		awaitForgeLogins(first)
+		if versions, ok := fresh(&e.snapshot, &e.snapshot.versions); ok {
+			e.refreshCapabilities(versions)
+		}
+		ready()
 		for {
-			e.refreshSnapshot()
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 			}
+			e.refreshSnapshot()
 		}
 	})
+	return first
 }
