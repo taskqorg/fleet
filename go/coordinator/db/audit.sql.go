@@ -881,7 +881,7 @@ func (q *Queries) AuditTriggerSaver(ctx context.Context, triggerID string) (stri
 const changeMergeStop = `-- name: ChangeMergeStop :one
 WITH reason AS (
  SELECT greatest(
-  (SELECT max(seq) FROM audit_log WHERE target = $4::text AND field = 'merge_stop_requested'),
+  (SELECT max(seq) FROM audit_log WHERE target = $4::text AND field = 'merge_stop_requested' AND NOT $5::boolean),
   (SELECT max(seq) FROM audit_log WHERE project_id = $1::text AND publishing_target = lower($2::text)
     AND publishing_number = $3::text AND field IN ('request_merge', 'request_merge_superseded')
     AND coalesce(value->>'error', '') = '' AND (NOT $5::boolean OR coalesce(value->>'sourceExecutionId', '') <> '')), 0) AS seq
@@ -908,7 +908,8 @@ type ChangeMergeStopRow struct {
 }
 
 // The newest reason to switch a change's merge off (its task stopped, or Fleet requested a merge) and the commands
-// queued for it since. by_runs: only the merge requests of runs count, not a person's own.
+// queued for it since. by_runs (an ended task): only the merge requests of runs
+// count, not the end itself or a person's own request.
 func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams) (ChangeMergeStopRow, error) {
 	row := q.db.QueryRow(ctx, changeMergeStop,
 		arg.ProjectID,

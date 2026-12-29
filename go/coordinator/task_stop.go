@@ -136,9 +136,10 @@ func mergeStopStep(requested, attempts int64, status string) (queue bool, next t
 	return true, mergeStopSlowRepeat
 }
 
-// stopTaskMerges switches off auto-merge and leaves the merge queue for a stopped or ended task's open changes, once per
-// stop and once per merge request Fleet makes after it. A merge a person starts on the forge later stays theirs; so does
-// one a person requests through Fleet for an ended task (for a stopped task that request is refused).
+// stopTaskMerges switches off auto-merge and leaves the merge queue for a stopped task's open changes, once per stop and
+// once per merge request Fleet makes after it, and for an ended task's, once per merge request of a run. A merge a person
+// starts on the forge after the stop stays theirs; so does one a person requests through Fleet for an ended task (for a
+// stopped task that request is refused).
 func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 	var due time.Time
 	project := deref(t.ProjectID)

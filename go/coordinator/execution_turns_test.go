@@ -4350,7 +4350,7 @@ func TestSQLRules(t *testing.T) {
 		// command until one succeeds. Later a run's merge request is switched off too, a person's is not.
 		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('ended-host',now(),jsonb_build_object('capabilities',jsonb_build_array($1::text)))`,
 			contract.PublishingHostCapability("github", "github.com", repo))
-		for number, trigger := range map[int64]string{8: "cancel", 9: "recovery_fail"} {
+		for number, trigger := range map[int64]string{8: "cancel", 9: "recovery_fail", 10: "hold"} {
 			task, sid, run := newID(), newID(), newID()
 			lifecycleTask(t, e, task, sid, run, "succeeded")
 			lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
@@ -4389,18 +4389,53 @@ func TestSQLRules(t *testing.T) {
 				receipt("request_merge", source)
 				write(func(q *Request) error { return wakeStoppedTaskMerge(q, project, repo, number) })
 			}
+			change := func(trigger string) {
+				t.Helper()
+				write(func(q *Request) error {
+					q.person = &Person{Email: testOwnerEmail, Owner: true}
+					_, err := taskTransition(q, task, trigger, "Invented")
+					return err
+				})
+			}
+			shown := func(want string) { // the open wake is the ended task's next action
+				t.Helper()
+				write(func(q *Request) error {
+					row, err := taskLoad(q, task)
+					if err != nil {
+						return err
+					}
+					next, err := taskNextAction(q, row, contract.TaskDetail{})
+					var got string
+					if next != nil {
+						got = string(next.Kind) + ": " + deref(next.Error)
+					}
+					if got != want {
+						t.Errorf("%s: next action %q, want %q", trigger, got, want)
+					}
+					return err
+				})
+			}
 			receipt("publish_draft", run)
 			receipt("request_merge", run)
-			write(func(q *Request) error {
-				_, err := taskTransition(q, task, trigger, "Invented")
-				return err
-			})
+			if trigger == "hold" { // the cancel of a held task gives no new reason: a person may have set a merge since
+				lifecycleSQL(t, e, "UPDATE task SET state='queued' WHERE id=$1", task)
+				change("hold")
+				wake("held", 1, true)
+				ends("completed")
+				wake("the forge confirmed the hold", 1, false)
+				change("cancel")
+				wake("cancelled after the hold", 1, false)
+				continue
+			}
+			change(trigger)
 			wake("ended", 1, true)
 			wake("the command is on its way", 1, true)
 			ends("failed")
 			wake("the command failed", 2, true)
+			shown("reconcile: switching off the merge of a closed task")
 			ends("completed")
 			wake("the forge confirmed", 2, false)
+			shown("")
 			merge("")
 			wake("a person's merge request", 2, false)
 			merge(run)
