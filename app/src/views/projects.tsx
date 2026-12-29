@@ -28,20 +28,21 @@ import { ProjectAccess } from './access-grants.tsx';
 import { ProjectApps } from './project-apps.tsx';
 import { retentionRuleLabel, retentionRules } from '../project-retention.ts';
 import { resourceTotals } from './resources.tsx';
+import { Schedule } from './schedule.tsx';
 import { AskCard, PipelinePage, ProjectHistory, ProjectOverview, ProjectPipelines, projectFacetPath, useProjectView } from './project-overview.tsx';
 
-type Facet = 'overview' | ListFacet | 'pipelines' | 'setup' | 'my-access' | 'history';
+type Facet = 'overview' | ListFacet | 'pipelines' | 'setup' | 'my-access' | 'schedule' | 'history';
 type CrossFacet = 'summary' | ListFacet;
 type Screen = 'projects' | ListFacet;
 
 const FACETS: { id: Facet; label: string }[] = [
   { id: 'overview', label: 'Overview' }, { id: 'setup', label: 'Setup' }, { id: 'my-access', label: 'My access' },
   { id: 'tasks', label: 'Tasks' }, { id: 'pipelines', label: 'Pipelines' }, { id: 'results', label: 'Results' },
-  { id: 'delivery', label: 'Delivery' }, { id: 'history', label: 'History' },
+  { id: 'delivery', label: 'Delivery' }, { id: 'schedule', label: 'Schedule' }, { id: 'history', label: 'History' },
 ];
 /** Facets served by the projects view itself (`?facet=`); an earlier `?facet=sessions` opens Overview, and the earlier
  * `rules` and `access` open Setup, which replaced them. */
-const OWN_FACETS: readonly Facet[] = ['pipelines', 'setup', 'my-access', 'history'];
+const OWN_FACETS: readonly Facet[] = ['pipelines', 'setup', 'my-access', 'schedule', 'history'];
 const MOVED: Record<string, Facet> = { rules: 'setup', access: 'setup' };
 const CROSS: { id: CrossFacet; label: string }[] = [
   { id: 'summary', label: 'Summary' }, { id: 'tasks', label: 'Tasks' }, { id: 'delivery', label: 'Delivery' }, { id: 'results', label: 'Results' },
@@ -406,6 +407,10 @@ function ProjectWork(props: {
           </Match>
           <Match when={props.facet === 'pipelines'}>
             <ProjectPipelines projectId={props.id} />
+          </Match>
+          <Match when={props.facet === 'schedule'}>
+            {/* The facet brings its own scroller, as History does. */}
+            <article class="detail" data-ui="detail" tabindex={-1} aria-label="Schedule"><Schedule project={props.id} /></article>
           </Match>
           <Match when={props.facet === 'history'}>
             <ProjectHistory projectId={props.id} />

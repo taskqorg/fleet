@@ -2,7 +2,7 @@
 // schedule_view gives the rows Fleet holds; schedule_outside reads the rest from where it runs, on its own, so the page
 // never waits for it.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { Button, Empty, ErrorBanner, exact, GroupHeader, Icon, LiveRow, PickMenu, Skeleton, timeOf } from '../../../packages/ui/src/index.ts';
+import { Button, duration, Empty, ErrorBanner, exact, GroupHeader, Icon, LiveRow, money, PickMenu, Skeleton, timeOf } from '../../../packages/ui/src/index.ts';
 import type { IconName, Life } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
@@ -20,27 +20,48 @@ const GROUPS: readonly { id: string; label: string; icon: IconName }[] = [
 const LIFE: Record<Row['state'], Life> = { ok: 'done', late: 'waiting', failed: 'failed', paused: 'stopped', unknown: 'asleep' };
 const WORD: Record<Row['state'], string> = { ok: 'On time', late: 'Late', failed: 'Failed', paused: 'Paused', unknown: 'Unknown' };
 
-export function Schedule() {
+type Usage = NonNullable<Ops['trigger_overview']['reply']['rows'][number]['usage']>;
+// What a trigger used in one period. The cost is what its runs would cost by a subscription's measure, not money paid.
+const used = (label: string, u: Usage | undefined) => !u ? `${label}: unknown` : `${label}: ${u.runs} ${u.runs === 1 ? 'run' : 'runs'}, `
+  + `${u.noAction} without action${u.unknownVerdicts ? ` (${u.unknownVerdicts} more have no recorded verdict)` : u.runs ? ` (${Math.round(100 * u.noAction / u.runs)}%)` : ''}, `
+  + `subscription-equivalent cost ${u.subscriptionUsd == null ? 'unknown' : money(u.subscriptionUsd).text}, `
+  + `model time ${u.modelMs == null ? 'unknown' : duration(u.modelMs / 1000).text}`;
+// Every run touches the use; it is reread at most once a minute.
+const USE_QUIET = { quiet: 60_000 };
+const utcDay = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+
+/** The whole schedule, or one project's as that project's Schedule tab (`project` given: no project choice). */
+export function Schedule(props: { project?: string }) {
   const [, go] = useLocation();
   const search = useSearch();
-  const project = createMemo(() => new URLSearchParams(search()).get('project') ?? '');
+  const project = createMemo(() => props.project ?? new URLSearchParams(search()).get('project') ?? '');
   const read = useView('schedule_view', () => ({}));
   const outside = useOp('schedule_outside', () => ({}));
   const [closed, setClosed] = createSignal<Record<string, boolean>>({ system: true, paused: true });
   // One trigger row is open at a time and shows its acts; `asked` is the row whose Delete waits for the second press.
   const [openRow, setOpenRow] = createSignal(''), [busy, setBusy] = createSignal(''), [asked, setAsked] = createSignal(''), [failure, setFailure] = createSignal('');
+  // What the triggers used: the last 7 days with the page, on its own (it also names paused bots with requests
+  // waiting); today and yesterday when a row is opened.
+  const week = useView('trigger_overview', () => ({ period: '7d' }), USE_QUIET);
+  const today = useView('trigger_overview', () => openRow() ? { period: utcDay(0) } : null, USE_QUIET);
+  const yesterday = useView('trigger_overview', () => openRow() ? { period: utcDay(1) } : null, USE_QUIET);
+  const usage = (read: typeof week, id: string) => read.data?.rows.find(t => t.id === id)?.usage;
   const act = (r: Row, name: string, call: () => Promise<unknown>) => {
     setBusy(r.id + name); setFailure('');
     call().catch(e => setFailure(e instanceof Error ? e.message : String(e))).finally(() => { setBusy(''); setAsked(''); read.reload(); });
   };
-  // A trigger the reader may change opens its acts; its time is changed where it is set, behind Open. A late entry
-  // with an open Problem opens the Problem; any other row what it is about.
-  const mine = (r: Row) => !!r.triggerId && r.canChange;
+  // A trigger opens in its row: what it used, where it leads, and its acts for a reader who may change it; its time
+  // is changed where it is set, behind Open. Any other row opens what it is about, a late one its open Problem.
+  const mine = (r: Row) => !!r.triggerId;
   const acts = (r: Row) => {
     const id = r.triggerId!, base = { id, baseRevision: r.revision! };
-    return <div class="mth-actions stack-pad">
+    const line = (label: string, from: typeof week) => <p class="muted">{from.data ? used(label, usage(from, id)) : `${label}: ${from.error ? 'could not be read' : 'reading'}`}</p>;
+    return <div class="stack-pad">
+      {line('Today', today)}{line('Yesterday', yesterday)}{line('Last 7 days', week)}
+      <div class="mth-actions">
       <Show when={r.open}><Button label="Open" onClick={() => go(r.open!)} /></Show>
       <Show when={r.problemCode}>{code => <Button label={`Open ${code()}`} onClick={() => go('/problems/' + encodeURIComponent(code()))} />}</Show>
+      <Show when={r.canChange}>
       <Button label={r.enabled ? 'Pause' : 'Resume'} busy={busy() === r.id + 'switch'}
         onClick={() => {
           // A paused row moves to the Paused group, which opens so that the row and its Resume stay in view.
@@ -48,7 +69,7 @@ export function Schedule() {
           act(r, 'switch', () => op('trigger_save', { ...base, settings: { enabled: !r.enabled } }));
         }} />
       <Show when={r.enabled}><Button label="Run now" busy={busy() === r.id + 'run'} onClick={() => act(r, 'run', () => op('trigger_run', { id }).then(reply => {
-        if (!reply.sent) throw new Error('Nothing was sent: the target did not take the run.');
+        if (!reply.sent) throw new Error('Nothing was sent.');
       }))} /></Show>
       <Show when={asked() === r.id} fallback={<Button label="Delete" kind="danger" onClick={() => {
         // The confirmation ends by itself after 6 s (controls/button.md), unless the delete already runs.
@@ -59,6 +80,8 @@ export function Schedule() {
         <Button label="Keep" onClick={() => setAsked('')} />
         <Button label="Delete for good" kind="danger" busy={busy() === r.id + 'delete'} onClick={() => act(r, 'delete', () => op('trigger_delete', base))} />
       </Show>
+      </Show>
+      </div>
       <Show when={failure()}><ErrorBanner text={failure()} /></Show>
     </div>;
   };
@@ -92,15 +115,22 @@ export function Schedule() {
   };
   return (
     <div class="live" data-ui="schedule">
-      <div class="fbar">
+      <Show when={props.project === undefined}><div class="fbar">
         <div class="fbar-line">
           <PickMenu label="Project" icon="folder-open" value={project()} options={projects()}
             onChange={v => go('/schedule' + (v ? '?project=' + encodeURIComponent(v) : ''), { replace: true })} />
         </div>
-      </div>
+      </div></Show>
       <section class="panel">
         <Show when={!read.error || read.data} fallback={<ErrorBanner text="The schedule is unavailable." onRetry={read.reload} />}>
           <Show when={read.data} fallback={<Skeleton rows={5} />}>
+            {/* A paused bot keeps what it is asked; the requests wait and are named here until it is resumed. */}
+            <Show when={!project() && week.data?.waitingBots?.length}><ul class="live-list">
+              <For each={week.data!.waitingBots}>{bot =>
+                <LiveRow kind="event" layout="work" state="waiting" stateLabel="Paused" title={`${bot.botName} is paused`}
+                  workStatus={`${bot.requests.length} ${bot.requests.length === 1 ? 'request waits' : 'requests wait'}: ${bot.requests.join(' · ')}`}
+                  onOpen={() => go('/library/bots/' + encodeURIComponent(bot.botCode))} />}</For>
+            </ul></Show>
             <For each={groups()}>{g =>
               <Show when={g.rows.length > 0 || g.id === 'outside'}>
                 {/* The header fills its parent's height (controls.css), so each group has its own box, as on Problems. */}
@@ -124,7 +154,7 @@ export function Schedule() {
                 </Show>
                 </div>
               </Show>}</For>
-            <Show when={(read.data?.passes ?? 0) > 0}>
+            <Show when={props.project === undefined && (read.data?.passes ?? 0) > 0}>
               <Empty text={`Fleet's ${read.data!.passes} internal passes are not listed.`} />
             </Show>
           </Show>
