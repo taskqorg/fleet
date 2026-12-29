@@ -2351,6 +2351,8 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			what = "problem returned, the last run left no outcome"
 		case wakeRunEnded:
 			what = "the run that its work names has ended: problem"
+		case wakeUntaken:
+			what = "MASTER has not taken your hand-up. Go on with your four actions (note, retry, repair task, run) or say in note what is missing. Start nothing when its project is on hold or the owner has to decide: problem"
 		}
 		own, below, found := strings.Cut(p.Text, databaseMark)
 		slow[p.ID] = found
@@ -2672,7 +2674,11 @@ func problemsWatch(q *Request) error {
 	if err != nil {
 		return err
 	}
-	if expired+snoozed+idle > 0 && q.app != nil {
+	untaken, err := wakeUntakenHandUps(q)
+	if err != nil {
+		return err
+	}
+	if expired+snoozed+idle+untaken > 0 && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	if err := syncStuckProblemClusters(q, now); err != nil {

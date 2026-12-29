@@ -19,6 +19,7 @@ const (
 	wakeInterrupted2 = "interrupted-wait" // again, or somebody stopped the run: the next try waits
 	wakeIdle         = "idle"             // nothing wakes, holds or delays it and it waits for nothing
 	wakeRunEnded     = "run-ended"        // the run that its work names has ended
+	wakeUntaken      = "untaken"          // the bot handed it up and nobody took it
 )
 
 // botNoOperations is the registered cause for missing Fleet operations.
@@ -153,6 +154,20 @@ func returnIdleProblems(q *Request) (int64, error) {
 	}
 	for _, p := range rows {
 		if err := audit(q, "problem:"+problemCode(p.Seq), "returned", nil, wakeIdle, auditExtra{ProjectID: p.ProjectID, Reason: "Nothing was under way for it."}); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(rows)), nil
+}
+
+// wakeUntakenHandUps wakes each bot once for a hand-up that nobody took (ProblemsUntaken). The Problem stays handed up.
+func wakeUntakenHandUps(q *Request) (int64, error) {
+	rows, err := q.db().ProblemsUntaken(q.ctx())
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range rows {
+		if err := audit(q, "problem:"+problemCode(p.Seq), "returned", nil, wakeUntaken, auditExtra{ProjectID: p.ProjectID, Reason: "Handed up, and nobody took it for 30 minutes."}); err != nil {
 			return 0, err
 		}
 	}

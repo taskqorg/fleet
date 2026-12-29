@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -201,10 +202,35 @@ func since(ctx context.Context, tx pgx.Tx, cursor int64, limit int) (out []chang
 	if len(out) > 0 {
 		next = out[len(out)-1].Seq
 	}
+	if err = spareBotList(ctx, d, out); err != nil {
+		return
+	}
 	if len(out) < limit {
 		held, err = d.StreamChangesHeld(ctx)
 	}
 	return
+}
+
+// spareBotList: a run outside a bot's conversation changes nothing in bot_list. Every write to such a run made each open
+// page read the list again.
+func spareBotList(ctx context.Context, d *db.Queries, cs []change) (err error) {
+	var sessions, bots []string
+	for _, c := range cs {
+		if c.Kind == "execution" && c.SessionId != nil {
+			sessions = append(sessions, *c.SessionId)
+		}
+	}
+	if len(sessions) > 0 {
+		if bots, err = d.StreamBotSessions(ctx, sessions); err != nil {
+			return err
+		}
+	}
+	for i := range cs {
+		if c := &cs[i]; c.Kind == "execution" && !slices.Contains(bots, deref(c.SessionId)) {
+			c.Touches = slices.DeleteFunc(c.Touches, func(op string) bool { return op == "bot_list" })
+		}
+	}
+	return nil
 }
 
 // changeOf is the change of one row of the log.

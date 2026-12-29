@@ -191,7 +191,7 @@ func problemHistoryKind(row db.ProblemAuditHistoryRow) (kind, state string) {
 	case "given":
 		return "delivered", ""
 	case "returned":
-		return "returned", historyState(row.Value, wakeReturned, wakeInterrupted, wakeInterrupted2, wakeIdle)
+		return "returned", historyState(row.Value, wakeReturned, wakeInterrupted, wakeInterrupted2, wakeIdle, wakeUntaken)
 	case "phase":
 		return "phase", historyState(row.Value, "new", "working", "review", "watching", "stuck", "escalated", "snoozed")
 	case "snoozedUntil":
