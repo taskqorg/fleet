@@ -24,6 +24,9 @@ func hubProjectWrite(name string) bool { return name == "project_create" || name
 // A project search and a new project name no granted project.
 var hubUnboundOps = []string{"project_list", "project_create"}
 
+// The person settings operations, narrowed on the hub to the GitHub login of the connection's own person (hubGithubLogin).
+var hubLoginOps = []string{"person_settings_get", "person_settings_set"}
+
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask",
@@ -41,7 +44,7 @@ var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId",
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
@@ -66,6 +69,11 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			}
 			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: op.InputSchema})
 		}
+	}
+	tools = append(tools, mcpserve.Tool{Name: "person_settings_get", Description: "Read the GitHub login in your person's Fleet settings.", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
+	if !isViewer(person) {
+		tools = append(tools, mcpserve.Tool{Name: "person_settings_set", Description: "Set the GitHub login in your person's Fleet settings; an empty text clears it. History names the person by it.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"githubLogin":{"type":"string"}},"required":["githubLogin"],"additionalProperties":false}`)})
 	}
 	if len(projects) == 0 {
 		return tools
@@ -191,6 +199,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Outside agents use question_ask for agreement rounds")
 	}
 	ctx = context.WithValue(ctx, actorKey{}, call.session())
+	if slices.Contains(hubLoginOps, name) {
+		return a.hubGithubLogin(ctx, r, call, name, body)
+	}
 	project := body.text("projectId")
 	if slices.Contains(hubUnboundOps, name) {
 		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
@@ -250,6 +261,21 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		out = v
 	}
 	return hubToolOutcome{projectID: &project, result: out}, err
+}
+
+// hubGithubLogin: an outside agent reads and sets one field of its own person's settings, the GitHub login; every other
+// field and another person's settings are refused, and the reply holds only the login.
+func (a *App) hubGithubLogin(ctx context.Context, r *http.Request, call *hubFleetCall, name string, body rawObject) (hubToolOutcome, error) {
+	set := name == "person_settings_set"
+	if set && (len(body) != 1 || !jsonGiven(body["githubLogin"])) || !set && len(body) > 0 {
+		return hubToolOutcome{}, fail(403, "An outside agent reads and sets only the GitHub login (githubLogin) of its own person")
+	}
+	out, err := a.runOp(&Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}, name, jsonBytes(body), nil)
+	if err != nil {
+		return hubToolOutcome{}, err
+	}
+	settings, _ := out.(contract.PersonSettings)
+	return hubToolOutcome{result: map[string]string{"githubLogin": deref(settings.GithubLogin)}}, nil
 }
 
 // hubProjectList: project_list narrowed to the projects the hub serves, short enough for one reply, with the guides an
