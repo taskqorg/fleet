@@ -3623,11 +3623,11 @@ func TestSQLRules(t *testing.T) {
 			reference = got.Takeover.Reference
 		}
 		// Two sessions act with the reference that both read: the second is refused and learns who has the Problem.
-		second := &hubFleetCall{auth: taker.auth, sessionID: "ms_second.signature", started: time.Now()}
+		rival := &hubFleetCall{auth: taker.auth, sessionID: "ms_rival.signature", started: time.Now()}
 		for _, c := range []struct {
 			by     *hubFleetCall
 			refuse string
-		}{{taker, ""}, {second, "already accepted. Taken by " + name + " at "}} {
+		}{{taker, ""}, {rival, "already accepted. Taken by " + name + " at "}} {
 			_, err := e.app.dispatchHubFleetOp(e.ctx, request, c.by, "problem_update", jsonBytes(doc{"projectId": project, "id": handed.problem, "note": "On it", "work": "Restarting for " + c.by.sessionID, "takeover": reference}))
 			if (err == nil) != (c.refuse == "") || err != nil && !strings.Contains(err.Error(), c.refuse) {
 				t.Errorf("%s takes the hand-up: %v, want %q", c.by.sessionID, err, c.refuse)
