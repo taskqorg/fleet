@@ -2,6 +2,7 @@ package projectpublisher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -51,7 +52,9 @@ var ciPermissions = func() map[string]string {
 	return scope
 }()
 
+// installation asks for the tokens of one repository. An empty repo is Fleet's.
 type installation struct {
+	repo    string
 	app, id int64
 	key     *rsa.PrivateKey
 	do      func(*http.Request) (*http.Response, error)
@@ -63,6 +66,7 @@ type installation struct {
 }
 
 type token struct {
+	repo              repository // what GitHub says the token opens
 	value             string
 	verified, expires time.Time
 	permissions       map[string]string
@@ -163,8 +167,6 @@ type repository struct {
 	Name string `json:"full_name"`
 }
 
-func (r repository) matches() bool { return r.ID == RepoID && r.Name == Repo }
-
 func (i *installation) acquire(ctx context.Context, now time.Time) (token, error) {
 	jwt, err := i.jwt(now)
 	if err != nil {
@@ -183,7 +185,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		app.ID, app.Slug, app.Public, app.Owner.Login = 0, "", nil, ""
 		apiErr = i.api(ctx, jwt, http.MethodGet, "/app", nil, &app)
 		return apiErr == nil && app.ID == i.app &&
-			app.Slug == Slug && (app.Public == nil || !*app.Public) && app.Owner.Login == "taskqorg"
+			app.Slug == Slug && (app.Public == nil || !*app.Public) && app.Owner.Login == Owner
 	}
 	// Bracket the public probe with fresh authenticated identity checks so a
 	// moved or renamed slug cannot establish privacy for the wrong App.
@@ -204,7 +206,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		Suspended   *time.Time        `json:"suspended_at"`
 		Permissions map[string]string `json:"permissions"`
 	}
-	if err := i.api(ctx, jwt, http.MethodGet, "/repos/"+Repo+"/installation", nil, &binding); transientProviderError(err) {
+	if err := i.api(ctx, jwt, http.MethodGet, "/repos/"+cmp.Or(i.repo, Repo)+"/installation", nil, &binding); transientProviderError(err) {
 		return token{}, err
 	} else if err != nil ||
 		binding.ID != i.id || binding.App != i.app || binding.Slug != Slug ||
@@ -215,8 +217,9 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 	return i.mint(ctx, jwt, now, binding.Permissions)
 }
 
-// mint asks for the operational token of Fleet's repository alone, never for one of the whole installation. GitHub's reply
-// names what the token opens; a reply that names anything else is refused. The token is held only in this process.
+// mint asks for the operational token of one repository alone, never for one of the whole installation: Fleet's by its
+// fixed ID, another one by name. GitHub's reply names what the token opens; a reply that names anything else is refused.
+// The token is held only in this process.
 func (i *installation) mint(ctx context.Context, jwt string, now time.Time, permissions map[string]string) (token, error) {
 	var issued struct {
 		Value        string            `json:"token"`
@@ -224,16 +227,22 @@ func (i *installation) mint(ctx context.Context, jwt string, now time.Time, perm
 		Permissions  map[string]string `json:"permissions"`
 		Repositories []repository      `json:"repositories"`
 	}
-	err := i.api(ctx, jwt, http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", i.id),
-		map[string]any{"permissions": permissions, "repository_ids": []int64{RepoID}}, &issued)
+	body := map[string]any{"permissions": permissions, "repository_ids": []int64{RepoID}}
+	name, fleet := cmp.Or(i.repo, Repo), i.repo == "" || i.repo == Repo
+	if !fleet {
+		delete(body, "repository_ids")
+		body["repositories"] = []string{strings.TrimPrefix(name, Owner+"/")}
+	}
+	err := i.api(ctx, jwt, http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", i.id), body, &issued)
 	if err != nil || issued.Value == "" || !issued.Expires.After(now.Add(2*time.Minute)) ||
 		issued.Expires.After(now.Add(time.Hour+time.Minute)) || !maps.Equal(issued.Permissions, permissions) {
 		return token{}, refusalOr(err, "publisher-repository-token-unverified")
 	}
-	if len(issued.Repositories) != 1 || !issued.Repositories[0].matches() {
+	if len(issued.Repositories) != 1 || issued.Repositories[0].Name != name || issued.Repositories[0].ID <= 0 ||
+		fleet && issued.Repositories[0].ID != RepoID {
 		return token{}, errors.New("publisher-repository-scope-unverified")
 	}
-	return token{value: issued.Value, verified: now.UTC(), expires: issued.Expires, permissions: issued.Permissions}, nil
+	return token{repo: issued.Repositories[0], value: issued.Value, verified: now.UTC(), expires: issued.Expires, permissions: issued.Permissions}, nil
 }
 
 // privateApp requires the first-party GitHub landing page's exact private-app

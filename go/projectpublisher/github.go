@@ -15,8 +15,6 @@ import (
 	"fleet/contract"
 )
 
-const repoPath = "/repos/" + Repo
-
 var pushUnconfirmed = errors.New("project-push-unconfirmed; inspect remote branch before retry")
 
 func validSHA(s string) bool {
@@ -31,6 +29,9 @@ type github struct {
 	*installation
 	token token
 }
+
+// repoPath: the API path of the repository that the token opens.
+func (g github) repoPath() string { return "/repos/" + g.token.repo.Name }
 
 func (g github) rest(ctx context.Context, method, path string, payload, out any) error {
 	err := g.installation.api(ctx, g.token.value, method, path, payload, out)
@@ -82,28 +83,28 @@ type pull struct {
 	} `json:"base"`
 }
 
-func (p pull) matches(op Operation) bool {
-	return p.ID != "" && p.Number > 0 && p.URL == fmt.Sprintf("https://github.com/%s/pull/%d", Repo, p.Number) &&
+func (p pull) matches(op Operation, repo repository) bool {
+	return p.ID != "" && p.Number > 0 && p.URL == fmt.Sprintf("https://github.com/%s/pull/%d", repo.Name, p.Number) &&
 		(op.Branch == "" || p.Head.Ref == op.Branch) && validSHA(p.Head.SHA) &&
-		(p.Head.Repo.matches() || op.Action == "cancel_merge_request") &&
-		p.Base.Ref == op.Base && p.Base.Repo.matches() &&
+		(p.Head.Repo == repo || op.Action == "cancel_merge_request") &&
+		p.Base.Ref == op.Base && p.Base.Repo == repo &&
 		(op.Number == 0 || p.Number == op.Number)
 }
 
 func (g github) lookup(ctx context.Context, op Operation, state string) (pull, error) {
 	var pr pull
 	if op.Number > 0 {
-		err := g.rest(ctx, http.MethodGet, repoPath+"/pulls/"+strconv.FormatInt(op.Number, 10), nil, &pr)
+		err := g.rest(ctx, http.MethodGet, g.repoPath()+"/pulls/"+strconv.FormatInt(op.Number, 10), nil, &pr)
 		if err != nil {
 			return pr, err
 		}
-		if !pr.matches(op) {
+		if !pr.matches(op, g.token.repo) {
 			return pull{}, errors.New("publisher-pull-request-binding-mismatch")
 		}
 		return pr, nil
 	}
 	var listed []pull
-	endpoint := repoPath + "/pulls?state=" + state + "&head=" + url.QueryEscape("taskqorg:"+op.Branch)
+	endpoint := g.repoPath() + "/pulls?state=" + state + "&head=" + url.QueryEscape(Owner+":"+op.Branch)
 	if err := g.rest(ctx, http.MethodGet, endpoint, nil, &listed); err != nil {
 		return pr, err
 	}
@@ -111,7 +112,7 @@ func (g github) lookup(ctx context.Context, op Operation, state string) (pull, e
 		return pull{}, errors.New("publisher-pull-request-list-invalid")
 	}
 	for _, candidate := range listed {
-		if !candidate.matches(op) {
+		if !candidate.matches(op, g.token.repo) {
 			return pull{}, errors.New("publisher-pull-request-binding-mismatch")
 		}
 		if pr.Number == 0 || candidate.State == "open" {
@@ -158,7 +159,7 @@ type pullStatus struct {
 	}
 }
 
-const prQuery = `query($number:Int!,$after:String){repository(owner:"taskqorg",name:"fleet"){
+const prQuery = `query($repo:String!,$number:Int!,$after:String){repository(owner:"taskqorg",name:$repo){
 	pullRequest(number:$number){id state headRefOid isDraft mergeable mergeStateStatus isMergeQueueEnabled
 	autoMergeRequest{enabledAt}
 	mergeQueueEntry{id state position}
@@ -177,9 +178,9 @@ func (g github) status(ctx context.Context, pr pull, withChecks bool) (pullStatu
 			Repository struct{ PullRequest pullStatus }
 		}
 		query := prQuery
-		vars := map[string]any{"number": pr.Number, "after": after}
+		vars := map[string]any{"repo": strings.TrimPrefix(g.token.repo.Name, Owner+"/"), "number": pr.Number, "after": after}
 		if !withChecks {
-			query = `query($number:Int!){repository(owner:"taskqorg",name:"fleet"){pullRequest(number:$number){
+			query = `query($repo:String!,$number:Int!){repository(owner:"taskqorg",name:$repo){pullRequest(number:$number){
 				id state headRefOid isDraft mergeable mergeStateStatus isMergeQueueEnabled
 				autoMergeRequest{enabledAt} mergeQueueEntry{id state position}}}}`
 			delete(vars, "after")
@@ -273,7 +274,7 @@ func (g github) branchHead(ctx context.Context, branch string) (string, error) {
 		Ref    string
 		Object struct{ SHA, Type string }
 	}
-	err := g.rest(ctx, http.MethodGet, repoPath+"/git/ref/heads/"+url.PathEscape(branch), nil, &ref)
+	err := g.rest(ctx, http.MethodGet, g.repoPath()+"/git/ref/heads/"+url.PathEscape(branch), nil, &ref)
 	if err != nil {
 		if err.Error() == "publisher-provider-http-404" {
 			return "", nil
@@ -395,7 +396,7 @@ func (g github) publication(ctx context.Context, op Operation) (map[string]any, 
 
 func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (map[string]any, error) {
 	out := map[string]any{
-		"provider": "github", "host": Host, "repo": Repo, "kind": "pull_request", "branch": op.Branch,
+		"provider": "github", "host": Host, "repo": g.token.repo.Name, "kind": "pull_request", "branch": op.Branch,
 		"providerActor": Actor, "publicationIdentity": Mode,
 	}
 	if op.Action == ResolveMergeTarget {
@@ -409,7 +410,7 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		out["existing"] = pr.Number != 0
 		if pr.Number == 0 {
 			body := map[string]any{"head": op.Branch, "base": op.Base, "title": op.Title, "body": op.Body, "draft": true}
-			if err := g.rest(ctx, http.MethodPost, repoPath+"/pulls", body, &pr); err != nil {
+			if err := g.rest(ctx, http.MethodPost, g.repoPath()+"/pulls", body, &pr); err != nil {
 				observed, readErr := g.lookup(ctx, op, "open")
 				if readErr != nil || observed.Head.SHA != op.Head || observed.User.Login != Actor {
 					return nil, err
@@ -417,7 +418,7 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 				pr = observed
 				out["existing"] = true
 			}
-			if !pr.matches(op) || pr.User.Login != Actor || !pr.Draft || pr.State != "open" {
+			if !pr.matches(op, g.token.repo) || pr.User.Login != Actor || !pr.Draft || pr.State != "open" {
 				return nil, errors.New("publisher-draft-creation-unconfirmed")
 			}
 		}
@@ -519,7 +520,7 @@ func (g github) editBody(ctx context.Context, op Operation, pr pull) error {
 	if err != nil || body == *pr.Body {
 		return err
 	}
-	err = g.rest(ctx, http.MethodPatch, repoPath+"/pulls/"+strconv.FormatInt(pr.Number, 10), map[string]any{"body": body}, nil)
+	err = g.rest(ctx, http.MethodPatch, g.repoPath()+"/pulls/"+strconv.FormatInt(pr.Number, 10), map[string]any{"body": body}, nil)
 	op.Number = pr.Number
 	after, readErr := g.lookup(ctx, op, "open")
 	if readErr != nil || after.Body == nil || *after.Body != body {
@@ -534,7 +535,7 @@ func (g github) review(ctx context.Context, op Operation, out map[string]any) er
 		return errors.New("publisher-code-review-artifact-url-missing")
 	}
 	base := map[string]any{"state": "success", "context": "code-review", "description": op.Description, "target_url": op.TargetURL}
-	if err := g.rest(ctx, http.MethodPost, repoPath+"/statuses/"+op.Head, base, nil); err != nil {
+	if err := g.rest(ctx, http.MethodPost, g.repoPath()+"/statuses/"+op.Head, base, nil); err != nil {
 		return err
 	}
 	v, err := g.readbackCodeReview(ctx, op)
@@ -590,7 +591,7 @@ type githubCommitStatus struct {
 // latestCodeReview reads through GraphQL, like the pull request's check rollup: GitHub's REST status lists
 // have stayed empty for minutes after a status was written (T-FLT-1385). No status reads as the zero value.
 func (g github) latestCodeReview(ctx context.Context, head string) (githubCommitStatus, error) {
-	const query = `query($head:GitObjectID!){repository(owner:"taskqorg",name:"fleet"){object(oid:$head){
+	const query = `query($repo:String!,$head:GitObjectID!){repository(owner:"taskqorg",name:$repo){object(oid:$head){
 		... on Commit{oid status{context(name:"code-review"){state description targetUrl createdAt creator{__typename login}}}}}}}`
 	var reply struct {
 		Repository struct {
@@ -608,7 +609,7 @@ func (g github) latestCodeReview(ctx context.Context, head string) (githubCommit
 			}
 		}
 	}
-	if err := g.graph(ctx, query, map[string]any{"head": head}, &reply); err != nil {
+	if err := g.graph(ctx, query, map[string]any{"repo": strings.TrimPrefix(g.token.repo.Name, Owner+"/"), "head": head}, &reply); err != nil {
 		return githubCommitStatus{}, err
 	}
 	commit := reply.Repository.Object

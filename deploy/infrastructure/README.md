@@ -46,8 +46,10 @@ After landing, read the affected host's `problems` in `hosts_list` or `host_diag
 ## Fleet publishing identity
 
 The Fleet repository uses the private `taskqorg-fleet-publisher` GitHub App.
-The installation is `186749078` for App `5963672`. GitHub must report
-`taskqorg/fleet` (`1450484391`) as the sole selected repository. The baseline
+The installation is `186749078` for App `5963672`, set to selected
+repositories. `taskqorg/fleet` (`1450484391`) must be one of them. The
+publisher does not check which others are selected: whoever changes the
+selection does. Each of its tokens opens one repository. The baseline
 grant is Contents, Pull requests and Commit statuses write plus Checks and
 Metadata read. The [Fleet identity contract](../../docs/contracts/project-publishing.md)
 governs the Workflows write addition. CI diagnostics use their own grant. Fleet CI reruns use the publisher App.
