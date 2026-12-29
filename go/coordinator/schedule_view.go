@@ -21,17 +21,18 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 	if err != nil {
 		return out, err
 	}
-	// One project's rows on request; an outside agent with full access reads Fleet's own, which have no project, under fleet.
-	listed := func(project string) bool {
+	// One project's rows on request. An outside agent with full access reads Fleet's own rows, which have no project, under
+	// fleet (own); a trigger or a task without a project can belong to a conversation outside projects, which the hub keeps out.
+	listed := func(project string, own bool) bool {
 		want := deref(r.ProjectId)
-		return want == "" || project == want || project == "" && q.hubFleetOwn
+		return want == "" || project == want || project == "" && own && q.hubFleetOwn
 	}
 	now := time.Now()
 	coverage := q.app.observedTriggers(now)
 	var setters []*string
 	for _, tr := range triggers {
 		t := tr.Trigger
-		if !listed(deref(t.ProjectID)) {
+		if !listed(deref(t.ProjectID), false) {
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)
@@ -78,11 +79,11 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		return out, err
 	}
 	for _, d := range dates {
-		if !listed(d.ProjectID) {
+		if !listed(d.ProjectID, d.Kind != "task") {
 			continue
 		}
 		row := contract.ScheduleRow{Id: d.Kind + ":" + d.ID, Group: contract.ScheduleGroupNext, When: "Once", State: contract.ScheduleStateOk,
-			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt), SetBy: optStr(d.SetBy)}
+			ProjectId: optStr(d.ProjectID), NextAt: formatTimeOpt(&d.DueAt.Time), SetBy: optStr(d.SetBy)}
 		switch d.Kind {
 		case "task":
 			row.Name, row.Does = d.Title, "Starts task "+d.Code

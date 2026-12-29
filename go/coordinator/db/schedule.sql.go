@@ -7,7 +7,8 @@ package db
 
 import (
 	"context"
-	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const scheduleDates = `-- name: ScheduleDates :many
@@ -37,7 +38,7 @@ type ScheduleDatesRow struct {
 	Code      string
 	ProjectID string
 	Title     string
-	DueAt     time.Time
+	DueAt     pgtype.Timestamptz
 	SetBy     string
 }
 

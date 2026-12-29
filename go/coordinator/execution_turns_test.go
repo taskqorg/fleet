@@ -4120,6 +4120,7 @@ func TestSQLRules(t *testing.T) {
 			('hub-closed','problem:signal:hub-closed','direct',NULL,'Harmless','{"raw":"no answer from\nclosed-repo"}')`)
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,snoozed_until) VALUES ('hub-snoozed','problem:signal:hub-snoozed','direct',NULL,'Harmless','{}','snoozed',now()+interval '1 day'),
 			('hub-snoozed-fleet','problem:signal:hub-snoozed-fleet','direct','fleet','Harmless','{}','snoozed',now()+interval '1 day')`)
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,revision,name,text,when_kind,enabled) VALUES ('hub-talk-wake','hub-talk',1,'Invented','Invented','manual',true)`)
 		lifecycleSQL(t, e, `INSERT INTO activity(kind,verb,outcome,section,subject,group_key) VALUES ('release','changed','info','system','host:hub-own','hub-own'),('settings','changed','info','system','host:hub-setting','hub-setting')`)
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,title) VALUES ('hub-talk','nobody@invented.test','Talk outside projects')`)
 		for _, c := range []struct {
@@ -4168,8 +4169,8 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("History under %s for %s of a conversation without a project: %v %s", c.project, c.reader.Email, err, jsonBytes(out.result))
 			}
 			// The schedule has the same bounds: a snooze of Fleet's own Problem shows to full access under fleet only, and
-			// a person limited to project fleet reads that project's snooze and no other row.
-			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") {
+			// a person limited to project fleet reads that project's snooze and no other row. A trigger of a conversation outside projects shows to nobody.
+			if got, err := call("schedule_view", ""); err != nil || strings.Contains(got, `"problem:hub-snoozed"`) != c.sees || strings.Contains(got, `"problem:hub-snoozed-fleet"`) != (c.project == "fleet") || strings.Contains(got, "hub-talk-wake") {
 				t.Errorf("Schedule of %s for %s: %v %.2000s", c.project, c.reader.Email, err, got)
 			}
 			list, err := call("problems_list", "")
@@ -4186,6 +4187,7 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
+		lifecycleSQL(t, e, "DELETE FROM trigger WHERE id='hub-talk-wake'")
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id IN ('hub-own','hub-fleet','hub-closed','hub-snoozed','hub-snoozed-fleet')")
 		lifecycleSQL(t, e, "DELETE FROM session WHERE id='hub-talk'")
 		lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id IN ('fleet','invented-closed')")
