@@ -67,7 +67,7 @@ A general bot's run is a run in its own project that works for it, a task's work
 - **Writes** keep to the bot's project, also after `focus_set`: `project_update`, `project_prepare_checkout`, `question_ask`, `service_grant_ask`, `session_start`, `session_task_attach`, the publishing writes and every other write. Fleet narrows the database scope of the call to that project, so an object of another project is not found.
 - **One exception:** `task_create` reaches another project. A task created there is how the bot asks for a change.
 
-Other bots keep their focus and their director's rights. One read is wider: a read of the Fleet duty bot (profile `fleet-ops`) that names a `projectId` within its director's grants is answered also outside the session focus (`readsPastFocus`). A read without `projectId`, every write and a project outside those grants behave as before.
+Other bots keep their focus and their director's rights. One read is wider: a read of the Fleet duty bot (profile `fleet-ops`) or of a PM (profile `pm`) that names a `projectId` within its director's grants is answered also outside the session focus (`readsPastFocus`). It gives no new right: such a run can set its own focus to the same projects with `focus_set`. A viewer's PM cannot, so its focus holds. A read without `projectId`, every write and a project outside those grants behave as before.
 
 ## Home and spare host
 
