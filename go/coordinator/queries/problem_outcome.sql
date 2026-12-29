@@ -172,4 +172,4 @@ FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f
 
 -- name: RunWokenUntaken :one
 -- The run was woken for this hand-up of its bot because nobody took it.
-SELECT EXISTS (SELECT 1 FROM execution WHERE id = @execution_id::text AND data->'wakeProblems'->>@problem_id::text = 'untaken')::bool;
+SELECT EXISTS (SELECT 1 FROM execution WHERE id = @execution_id::text AND data @> jsonb_build_object('wakeProblems', jsonb_build_object(@problem_id::text, 'untaken')))::bool;

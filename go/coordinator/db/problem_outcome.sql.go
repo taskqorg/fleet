@@ -601,7 +601,7 @@ func (q *Queries) RunQuestionsSettle(ctx context.Context, arg RunQuestionsSettle
 }
 
 const runWokenUntaken = `-- name: RunWokenUntaken :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE id = $1::text AND data->'wakeProblems'->>$2::text = 'untaken')::bool
+SELECT EXISTS (SELECT 1 FROM execution WHERE id = $1::text AND data @> jsonb_build_object('wakeProblems', jsonb_build_object($2::text, 'untaken')))::bool
 `
 
 type RunWokenUntakenParams struct {
