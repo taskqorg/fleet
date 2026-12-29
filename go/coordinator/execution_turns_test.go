@@ -1261,13 +1261,14 @@ func TestSQLRules(t *testing.T) {
 				var p contract.StartPayload
 				must(errors.Join(err, lenientDecode(start.Payload, &p)))
 				packet, _, _ := strings.Cut(deref(p.Text), "\n\nCurrent request:\n")
-				for _, w := range append(want, "end of "+with, `key {"session": "`+sid+`"}`) {
+				for _, w := range append(want, "end of "+with) {
 					if p.NativeSessionId != nil || len([]rune(packet)) > hostMoveRunes || !strings.Contains(packet, w) {
 						t.Errorf("%s: no %q, native session %q, packet of %d characters: %.60q", name, w, deref(p.NativeSessionId), len([]rune(packet)), packet)
 					}
 				}
 			}
-			startNext("start on another harness", "Fleet context handoff (full_thread_summary)")
+			older := `key {"session": "` + sid + `"}`
+			startNext("start on another harness", "Fleet context handoff (full_thread_summary)", older)
 			// That handoff went out with the failed run, which reported the native session.
 			must(exec(q, "UPDATE execution SET data=data - 'freshReviewContext' || jsonb_build_object('handoffId',$2::text) WHERE id=$1", with, h.ID))
 			s, err = sessionByID(q, sid)
@@ -1275,14 +1276,14 @@ func TestSQLRules(t *testing.T) {
 			s.PendingHandoffID, s.NativeSessionID = "", "overfull"
 			s.NativeSessions = map[string]agentNative{s.continuationKey(): {NativeSessionID: "overfull", ExecutionID: with}}
 			must(sessionPut(q, &s))
-			startNext("start after a refused first turn", "Fleet context handoff (native_reset)")
+			startNext("start after a refused first turn", "Fleet context handoff (native_reset)", older)
 			// The host released the directory of a session without a worktree, and with it the native session's account marker.
 			must(exec(q, "UPDATE execution SET state='succeeded',problem=NULL,host_id='outcome-host',started_at=now()-interval '1 hour' WHERE id=$1", with))
 			must(exec(q, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
 				VALUES ('release-teardown',$1,$2,'outcome-host','teardown','completed','{"payload":{"releaseWorkspace":true}}')`, with, sid))
 			must(exec(q, `INSERT INTO event(id,delta,execution_id,session_id,event_seq,type,at,payload)
 				VALUES ('release-teardown',false,$1,$2,1000000,'teardown',now(),'{"data":{"removed":false,"reason":"no-worktree"}}')`, with, sid))
-			startNext("start after the session's directory was released", "Fleet context handoff (native_reset)")
+			startNext("start after the session's directory was released", "Fleet context handoff (native_reset)", "whose worktree was removed")
 			return errors.New("rolled back")
 		})
 		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
