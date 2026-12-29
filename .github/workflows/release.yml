@@ -314,10 +314,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         run: |
-          kill "$(cat "$RUNNER_TEMP/mem-pid")" || true
+          kill "$(cat "$RUNNER_TEMP/mem-pid" 2>/dev/null)" 2>/dev/null || true
           { sort -k1,1 -k2,2n "$RUNNER_TEMP/mem-low" | awk '!seen[$1]++ { printf "guest lowest %s %d MiB\n", $1, $2 / 1024 }'
             awk 'NR == FNR { start[$1] = $2; next } $1 in start { printf "guest %s during the job: %d\n", $1, $2 - start[$1] }' "$RUNNER_TEMP/mem-start" /proc/vmstat
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
   # GitHub refuses the workflow token (it cannot hold the workflows permission) a new tag on a commit whose
   # .github/workflows differ from the head of main: HTTP 403 "Resource not accessible by integration" (run 43237511138,
   # 2026-11-12: main had moved on to a merge that changed workflows). The next train considers that newer head.
