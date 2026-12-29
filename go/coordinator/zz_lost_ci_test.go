@@ -1,12 +1,12 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestZZLost(t *testing.T) {
@@ -38,15 +38,6 @@ func TestZZLost(t *testing.T) {
 		}
 	}
 	conn.Release()
-	literal := func(v any) string {
-		switch x := v.(type) {
-		case float64:
-			return fmt.Sprintf("%v::float8", x)
-		case int64:
-			return fmt.Sprintf("%d::bigint", x)
-		}
-		return "NULL" // the only other arguments are absent ids
-	}
 	reads := map[string]func(*Request) (int, error){
 		"lost": func(q *Request) (int, error) {
 			rows, err := q.db().DispLostCandidates(q.ctx(), lostCandidateParams(nil))
@@ -65,56 +56,67 @@ func TestZZLost(t *testing.T) {
 			return len(rows), err
 		},
 	}
-	for _, name := range []string{"stalled", "unhanded", "stranded"} {
-		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-			rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
-			sub := *q
-			sub.tx = rec
-			for n := range 9 {
-				at := time.Now()
-				rows, err := reads[name](&sub)
-				if err != nil {
-					return err
-				}
-				t.Log("CALL", name, n+1, "rows", rows, time.Since(at))
-			}
-			s := rec.by[rec.order[0]]
-			p, err := explainOne(q, s.sql, s.args)
-			if err != nil {
-				return err
-			}
-			t.Log("CUSTOM", name, "\n"+zzShort(p))
-			var list []string
-			for _, a := range s.args {
-				list = append(list, literal(a))
-			}
-			call := "EXECUTE zz_" + name
-			if len(list) > 0 {
-				call += "(" + strings.Join(list, ",") + ")"
-			}
-			for _, sql := range []string{"PREPARE zz_" + name + " AS " + s.sql, "SET LOCAL plan_cache_mode = 'force_generic_plan'"} {
-				if _, err := q.tx.Exec(q.ctx(), sql); err != nil {
-					return err
-				}
-			}
-			if p, err = explainOne(q, call, nil); err != nil {
-				return err
-			}
-			t.Log("GENERIC", name, "\n"+zzShort(p))
-			for _, sql := range []string{"SET LOCAL plan_cache_mode = 'auto'", "SET LOCAL enable_sort = off"} {
-				if _, err := q.tx.Exec(q.ctx(), sql); err != nil {
-					return err
-				}
-			}
-			if p, err = explainOne(q, s.sql, s.args); err != nil {
-				return err
-			}
-			t.Log("CUSTOM WITHOUT SORT", name, "\n"+zzShort(p))
-			return nil
-		}); err != nil {
-			t.Error(name, err)
+	owner := func(role, sql string) {
+		c, err := pgx.Connect(e.ctx, testPGURL(role, e.dbName, e.sockDir, e.pgPort))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close(e.ctx)
+		if _, err := c.Exec(e.ctx, sql); err != nil {
+			t.Fatal(err, sql)
 		}
 	}
+	marks := map[string][2]string{
+		"lost":     {"execution.state IN ('preparing','running','waiting')", "execution.zz_open"},
+		"stalled":  {"e.state='running'", "e.zz_open AND e.state='running'"},
+		"unhanded": {"e.state='preparing'", "e.zz_open AND e.state='preparing'"},
+	}
+	show := func(phase string, column bool) {
+		for _, name := range []string{"lost", "stalled", "unhanded", "stranded"} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+				sub := *q
+				sub.tx = rec
+				if _, err := reads[name](&sub); err != nil {
+					return err
+				}
+				s := rec.by[rec.order[0]]
+				sql := s.sql
+				if column {
+					m, ok := marks[name]
+					if !ok {
+						return nil
+					}
+					if sql = strings.Replace(sql, m[0], m[1], 1); sql == s.sql {
+						t.Log("NOT REPLACED", name)
+						return nil
+					}
+				}
+				for range 2 {
+					p, err := explainOne(q, sql, s.args)
+					if err != nil {
+						return err
+					}
+					t.Log(phase, name, "\n"+zzShort(p))
+				}
+				return nil
+			}); err != nil {
+				t.Error(name, err)
+			}
+		}
+	}
+	show("TODAY", false)
+	for _, sql := range []string{
+		"ALTER TABLE execution ADD COLUMN zz_open boolean GENERATED ALWAYS AS (state IN ('preparing','running','waiting')) STORED",
+		"CREATE INDEX zz_open_seq ON execution (seq) WHERE zz_open", "ANALYZE execution",
+	} {
+		owner("postgres", sql)
+	}
+	show("COLUMN", true)
+	owner("postgres", "ALTER TABLE execution DROP COLUMN zz_open")
+	owner("postgres", "ALTER FUNCTION pg_catalog.enum_eq(anyenum, anyenum) LEAKPROOF")
+	owner("postgres", "ANALYZE execution")
+	show("LEAKPROOF", false)
 	t.Error("the plans above are the result")
 }
 
