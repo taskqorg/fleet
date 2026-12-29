@@ -9,6 +9,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/mcpserve"
 	"fleet/obs"
 )
 
@@ -159,9 +160,18 @@ func TestAuthority(t *testing.T) {
 		{"a designer", owner, true, "question_ask", true},
 		{"a designer", owner, true, "pipeline_run", false},
 		{"a designer", owner, true, "recommendation_set", false},
+		{"the owner's run", owner, false, "balance_set", false},
+		{"the owner's run", owner, false, forgeHygieneOp, false},
 	} {
 		check(c.tool+" offered to "+c.name, slices.Contains(agentTools(c.person, c.designer), c.tool), c.want)
 	}
+
+	for name, want := range map[string]bool{"person_groups": true, "project_person_groups": true, "person_group_change": false, "project_person_groups_change": false} {
+		check(name+" offered on the hub", slices.ContainsFunc(hubFleetTools(owner, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == name }), want)
+	}
+	// project_context takes no argument in a run, so the refusal names what the run can do.
+	_, several := focusProjectOf(&Request{person: owner}, &agentFocus{ProjectIDs: json.RawMessage(`["a","b"]`)}, "", false)
+	check("a focus of two projects names the way on", several != nil && strings.Contains(several.Error(), "focus_set"), true)
 
 	// The text of a failed call or run, which every reader of the project sees, shows no credential, cut or whole.
 	secret := "sk-" + strings.Repeat("x", 40)
