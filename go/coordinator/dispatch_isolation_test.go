@@ -369,7 +369,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
 	refuses(true)
 	// A reader with a grant for this project only gets the text of the task page, not the hosts' own reasons.
-	for _, person := range []*Person{nil, {Email: "operator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
+	for _, person := range []*Person{nil, {Email: "agents@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			q.person = person
 			record, err := sessionGet(q, session.SessionId)
@@ -386,6 +386,14 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			}
 			if named := strings.Contains(string(jsonBytes(routes)), host); len(routes.Decisions) == 0 || named == (person != nil) {
 				t.Errorf("route_decisions for a scoped reader (%t): %s", person != nil, jsonBytes(routes))
+			}
+			// The person holds the host, so host_diagnosis answers with the runs that skipped it.
+			diagnosis, err := diagnoseHost(q, host, 0, false)
+			if err != nil {
+				return err
+			}
+			if len(diagnosis.Waiting) != 1 || strings.Contains(deref(diagnosis.Waiting[0].SkippedHere), "node") == (person != nil) || deref(diagnosis.Waiting[0].SkippedHere) == "" {
+				t.Errorf("host_diagnosis for a scoped reader (%t): %s", person != nil, jsonBytes(diagnosis.Waiting))
 			}
 			composer, err := composerTarget(q, &s)
 			for name, reply := range map[string]string{"session_get": string(jsonBytes(record)), "thread": string(jsonBytes(composer))} {
