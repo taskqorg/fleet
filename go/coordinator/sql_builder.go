@@ -1384,7 +1384,9 @@ func sqlSessionOrigins(f rowFilter) (string, []any, error) {
 	if f.Search == nil && !f.FoldQuiet {
 		base = sqlSessionCountBase
 	}
-	// One pass over every conversation the base gives: the shown ones by origin, then the hidden count.
+	// Two reads of the base. PostgreSQL would otherwise work out the origin of every conversation, archived ones too, and
+	// open each stored payload for it.
+	base = strings.Replace(base, "WITH x AS (", "WITH x AS NOT MATERIALIZED (", 1)
 	return base + " SELECT x.origin AS origin, count(*) AS n FROM x" + where(c) + " GROUP BY x.origin" +
 		" UNION ALL SELECT '' AS origin, count(*) AS n FROM x" + where(hc), p, nil
 }
