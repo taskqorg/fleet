@@ -198,7 +198,7 @@ func routeVerdict(data []byte) routeEvent {
 			}
 			lines = appendUnique(lines, routeCheckLine(c))
 			faults = appendUnique(faults, c.Check+" "+c.Target+" "+routeCheckReason(c))
-			if cause == "" {
+			if cause == "" || cause == "host-forge-login" { // any other fault also stops the runs that need no login
 				cause = routeCheckCause(c)
 			}
 		case contract.CheckStatusUnknown:
