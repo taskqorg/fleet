@@ -44,13 +44,14 @@ func unsealedDesignRecord(row db.Question) (*unsealedDesign, error) {
 	return d.Selection, nil
 }
 
-func (s *unsealedDesign) reply(row db.Question, inForce bool) contract.DesignUnsealedSelectReply {
+func (s *unsealedDesign) reply(q *Request, row db.Question, inForce bool) (contract.DesignUnsealedSelectReply, error) {
 	state := "selected"
 	if !inForce {
 		state = "superseded"
 	}
+	owner, err := answererOf(q, row.ID, deref(row.AnsweredBy))
 	return contract.DesignUnsealedSelectReply{QuestionId: row.ID, ProjectId: deref(row.ProjectID), TaskId: deref(row.TaskID),
-		Repository: s.Repository, State: state, Unsealed: true, Owner: deref(row.AnsweredBy), Artifacts: s.Artifacts, Note: strPtr(s.Note)}
+		Repository: s.Repository, State: state, Unsealed: true, Owner: owner, RightsOf: rightsOf(deref(row.AnsweredBy)), Artifacts: s.Artifacts, Note: strPtr(s.Note)}, err
 }
 
 // designChoiceAuthority: a design choice needs Fleet owner authority (the owner or a full-access grant). The addressee
@@ -380,7 +381,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 		return out, err
 	}
 	if plan.previous != nil {
-		return plan.selection.reply(*plan.previous, true), nil
+		return plan.selection.reply(q, *plan.previous, true)
 	}
 	t, s, replaced := plan.task, plan.selection, plan.replaced
 
@@ -416,7 +417,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	if err != nil {
 		return out, err
 	}
-	return s.reply(row, true), nil
+	return s.reply(q, row, true)
 }
 
 func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contract.DesignUnsealedGetReply, error) {
@@ -441,7 +442,10 @@ func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contra
 	if s == nil {
 		return nil, errNotFound
 	}
-	reply := s.reply(row, inForce)
+	reply, err := s.reply(q, row, inForce)
+	if err != nil {
+		return nil, err
+	}
 	switch t.State {
 	case db.TaskStatePaused, db.TaskStateCancelled, db.TaskStateFailed:
 		reply.State = "inactive"

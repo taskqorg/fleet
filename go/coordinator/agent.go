@@ -1165,8 +1165,8 @@ func agentQuestionMaps(q *Request, p db.AgentQuestionsParams) ([]map[string]json
 		}
 		if by := deref(r.AnsweredBy); by != "" { // named as on the conversation page (questionBlock), the rights beside it
 			m["answeredBy"] = jsonBytes(personOr(r.AnsweredBy, acts, subjects[i]+" answered"))
-			if strings.Contains(by, "@") {
-				m["rightsOf"] = jsonBytes(by)
+			if rights := rightsOf(by); rights != nil {
+				m["rightsOf"] = jsonBytes(rights)
 			}
 		}
 		out = append(out, m)
@@ -1345,14 +1345,10 @@ func init() {
 	op("queue_withdraw", queueWithdraw)
 	op("queue_list", func(q *Request, b *contract.QueueListRequest) (contract.QueueListReply, error) {
 		ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: agentOpt(deref(b.SessionId))})
-		out := []map[string]json.RawMessage{}
-		for _, m := range ms {
-			v, err := queueView(q, m)
-			if err != nil {
-				return contract.QueueListReply{}, err
-			}
-			out = append(out, v)
+		if err != nil {
+			return contract.QueueListReply{}, err
 		}
+		out, err := queueViews(q, ms)
 		return contract.QueueListReply{Queued: out}, err
 	})
 	op("ask", agentAsk)
