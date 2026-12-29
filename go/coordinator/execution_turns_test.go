@@ -9058,7 +9058,8 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "INSERT INTO person_group(id,name) VALUES ('"+uuid+"','Readers')")
 			lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,state) VALUES ('long-words','agent_question',$1,repeat('q',400),'withdrawn')", project)
 			lifecycleSQL(t, e, `INSERT INTO definition_revision SELECT (jsonb_populate_record(r, jsonb_build_object('revision', v.n, 'content', v.content))).* FROM definition_revision r,
-				(VALUES (900,'{"settings":{"repos":[],"name":"Invented"}}'),(901,'{"settings":{"repos":[1],"name":"Invented","liveCheck":{}}}')) v(n,content)
+				(VALUES (900,'{"contextFiles":[{"path":"a.md","text":"Old"}],"description":"This & that","settings":{"contextFiles":["a.md"],"repos":[],"name":"Invented"}}'),
+				(901,'{"contextFiles":[{"path":"a.md","text":"New"}],"description":"This \u0026 that","settings":{"contextFiles":["a.md"],"repos":[1],"name":"Invented","liveCheck":{}}}')) v(n,content)
 				WHERE r.kind='project' AND r.id=$1 AND r.revision=(SELECT max(revision) FROM definition_revision WHERE kind='project' AND id=$1)`, project)
 			defer lifecycleSQL(t, e, "DELETE FROM definition_revision WHERE kind='project' AND id=$1 AND revision>=900", project)
 			changes := []struct {
@@ -9068,7 +9069,7 @@ func TestSQLRules(t *testing.T) {
 			}{
 				{"bot:signed-bot", "paused", false, true, "Bot Renamed paused"}, {"bot:signed-bot", "paused", true, false, "Bot Renamed resumed"},
 				{"definition:project/fin", "revision", 8, 9, "Project fin saved as revision 9"}, {"trigger:" + uuid, "revision", 1, 2, "Trigger saved as revision 2"},
-				{"definition:project/" + project, "revision", 900, 901, "Project " + project + " saved as revision 901: live check, repos"}, {"access-grant:grant:" + uuid, "state", "provisioning", "failed", "failed: Access grant failed"},
+				{"definition:project/" + project, "revision", 900, 901, "Project " + project + " saved as revision 901: context files, live check, repos"}, {"access-grant:grant:" + uuid, "state", "provisioning", "failed", "failed: Access grant failed"},
 				{"deleted-account:" + uuid, "account", "invented-account", "deleted", "Account invented-account removed"},
 				{"host:invented-host", "harnesses", doc{"claude": doc{"allowed": true}, "codex": doc{"allowed": false}}, doc{"claude": doc{"allowed": true}, "codex": doc{"allowed": true}}, "Host invented-host agents changed: codex allowed"},
 				{"host:invented-host", "release", "1.2", "1.3", "Host invented-host updated from 1.2 to 1.3"}, {"host:invented-host", "maxConcurrent", 3, nil, "Host invented-host run limit removed"},

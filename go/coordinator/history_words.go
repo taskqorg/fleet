@@ -1,9 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
-	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -135,7 +134,7 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 	for _, row := range rows {
 		names[row.Target] = row.Name
 	}
-	contents := map[string]map[string]json.RawMessage{}
+	contents := map[string]map[string]any{}
 	if len(saved) > 0 {
 		revisions, err := q.db().HistoryRevisions(q.ctx(), saved)
 		if err != nil {
@@ -156,11 +155,11 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 				what = fieldWords(changedFields(from, to))
 			}
 		case field == "harnesses" && strings.HasPrefix(e.Subject, "host:"):
-			from, _ := jsonAs[map[string]json.RawMessage](e.Detail["previous"])
-			to, _ := jsonAs[map[string]json.RawMessage](e.Detail["value"])
+			from, _ := jsonAs[map[string]any](e.Detail["previous"])
+			to, _ := jsonAs[map[string]any](e.Detail["value"])
 			agents := changedFields(from, to)
 			for i, agent := range agents {
-				if now, ok := jsonAs[struct{ Allowed *bool }](to[agent]); ok && now.Allowed != nil {
+				if now, ok := jsonAs[struct{ Allowed *bool }](jsonBytes(to[agent])); ok && now.Allowed != nil {
 					agents[i] += map[bool]string{true: " allowed", false: " not allowed"}[*now.Allowed]
 				}
 			}
@@ -173,23 +172,29 @@ func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
 	return nil
 }
 
-// definitionFields: the fields of a saved definition, those of a project's settings by their own names.
-func definitionFields(content string) map[string]json.RawMessage {
-	var fields, settings map[string]json.RawMessage
+// definitionFields: the fields of a saved definition, those of a project's settings by their own names. A name that both have
+// (contextFiles: the texts outside, the paths in the settings) stands for both.
+func definitionFields(content string) map[string]any {
+	var fields map[string]any
 	if json.Unmarshal([]byte(content), &fields) != nil {
 		return nil
 	}
-	if json.Unmarshal(fields["settings"], &settings) == nil {
+	if settings, ok := fields["settings"].(map[string]any); ok {
 		delete(fields, "settings")
-		maps.Copy(fields, settings)
+		for name, value := range settings {
+			if outer, both := fields[name]; both {
+				value = []any{outer, value}
+			}
+			fields[name] = value
+		}
 	}
 	return fields
 }
 
-func changedFields(from, to map[string]json.RawMessage) []string {
+func changedFields(from, to map[string]any) []string {
 	var changed []string
 	for field := range to {
-		if !bytes.Equal(from[field], to[field]) {
+		if !reflect.DeepEqual(from[field], to[field]) {
 			changed = append(changed, field)
 		}
 	}

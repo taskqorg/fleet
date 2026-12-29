@@ -6,8 +6,8 @@ export const problemPath = (code: string) => `/system/problems/${encodeURICompon
  * follow, at most 90 characters, cut between words. */
 export function problemTitle(text: string): string {
   const body = text.replace(/^Agents lack something:\s*/, '');
-  const s = (/^.*?\.(\s|$)/.exec(body)?.[0] ?? body).replace(/\.\s*$/, '').trim() || body;
-  const short = s.replace(/,\s*\d[\d,]* failures? in .*$/, '').replace(/:?\s*https?:\/\/.*$/, '');
+  const s = (/^.*?(?<!\be\.g|\bi\.e)\.(\s|$)/.exec(body)?.[0] ?? body).replace(/\.\s*$/, '').trim() || body;
+  const short = s.replace(/,\s*\d[\d,]* failures? in .*$/, '').replace(/:?\s*https?:\/\/.*$/, '') || s;
   return short.length > 90 ? `${short.slice(0, 87).replace(/\s+\S*$/, '')}…` : short;
 }
 
