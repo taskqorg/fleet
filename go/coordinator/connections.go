@@ -220,6 +220,7 @@ type connKey struct {
 	ProjectID      *string        `json:"projectId,omitempty"`
 	AddedAt        float64        `json:"addedAt"`
 	AddedBy        *string        `json:"addedBy,omitempty"`
+	ExpiresAt      *string        `json:"expiresAt,omitempty"` // the end day the provider names, or never; absent: unknown
 	UpdatedAt      *int64         `json:"updatedAt,omitempty"`
 	EnabledAt      *float64       `json:"enabledAt,omitempty"`
 	DisabledReason *string        `json:"disabledReason,omitempty"`
@@ -235,6 +236,7 @@ type connKey struct {
 type connKeyPayload struct {
 	Kind           *string        `json:"kind,omitempty"`
 	AddedBy        *string        `json:"addedBy,omitempty"`
+	ExpiresAt      *string        `json:"expiresAt,omitempty"` // the end day the provider names, or never; absent: unknown
 	UpdatedAt      *int64         `json:"updatedAt,omitempty"`
 	EnabledAt      *float64       `json:"enabledAt,omitempty"`
 	DisabledReason *string        `json:"disabledReason,omitempty"`
@@ -255,7 +257,7 @@ func connKeyOf(r db.ConnectionKey) (connKey, error) {
 	return connKey{
 		ID: r.ID, ConnectionID: r.ConnectionID, Fingerprint: deref(r.Fingerprint), Kind: p.Kind, State: r.State,
 		ProjectID: r.ProjectID, AddedAt: timeMs(r.AddedAt),
-		AddedBy: p.AddedBy, UpdatedAt: p.UpdatedAt, EnabledAt: p.EnabledAt,
+		AddedBy: p.AddedBy, ExpiresAt: p.ExpiresAt, UpdatedAt: p.UpdatedAt, EnabledAt: p.EnabledAt,
 		DisabledReason: p.DisabledReason, DisabledAt: p.DisabledAt, Problem: p.Problem,
 		Reconcile: p.Reconcile, UsageBaseline: p.UsageBaseline, UsageStart: p.UsageStart, UsageLast: p.UsageLast, UsageSettled: p.UsageSettled,
 	}, nil
@@ -308,7 +310,7 @@ func connKeyPut(q *Request, k connKey) error {
 	}
 	p := connKeyPayload{
 		Kind:    k.Kind,
-		AddedBy: k.AddedBy, UpdatedAt: k.UpdatedAt, EnabledAt: k.EnabledAt,
+		AddedBy: k.AddedBy, ExpiresAt: k.ExpiresAt, UpdatedAt: k.UpdatedAt, EnabledAt: k.EnabledAt,
 		DisabledReason: k.DisabledReason, DisabledAt: k.DisabledAt, Problem: k.Problem,
 		Reconcile: k.Reconcile, UsageBaseline: k.UsageBaseline, UsageStart: k.UsageStart, UsageLast: k.UsageLast, UsageSettled: k.UsageSettled,
 	}

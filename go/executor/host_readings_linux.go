@@ -180,17 +180,32 @@ func (previous *hostMemoryActivity) sample(hb *obs.Span) {
 	if pressureErr != nil {
 		pressure = nil
 	}
-	previous.record(hb, string(vmstat), string(pressure))
+	counters := []memoryCounter{
+		{"swap_in_pages", string(vmstat), "pswpin", ""},
+		{"swap_out_pages", string(vmstat), "pswpout", ""},
+		{"memory_stall_some_us", string(pressure), "some", "total="},
+		{"memory_stall_full_us", string(pressure), "full", "total="},
+	}
+	if slice := workerSliceFolder.Load(); slice != nil {
+		// The slice's own file counts its own limits, without a run that reached its own; a kill counts in the run's scope.
+		own, all := cgroupValue(*slice, "memory.events.local"), cgroupValue(*slice, "memory.events")
+		counters = append(counters, memoryCounter{"slice_memory_high_events", own, "high", ""},
+			memoryCounter{"slice_memory_max_events", own, "max", ""}, memoryCounter{"slice_oom_kills", all, "oom_kill", ""})
+		for file, key := range map[string]string{"memory.current": "fleet.slice_memory_current", "memory.max": "fleet.slice_memory_max"} {
+			if value := cgroupValue(*slice, file); value != "" {
+				hb.Set(key, value)
+			}
+		}
+	}
+	previous.record(hb, counters)
 }
 
-func (previous *hostMemoryActivity) record(hb *obs.Span, vmstat, pressure string) {
+// memoryCounter: a kernel counter that only grows, by its name in the file's text.
+type memoryCounter struct{ suffix, data, row, prefix string }
+
+func (previous *hostMemoryActivity) record(hb *obs.Span, counters []memoryCounter) {
 	current := make(hostMemoryActivity)
-	for _, counter := range []struct{ suffix, data, row, prefix string }{
-		{"swap_in_pages", vmstat, "pswpin", ""},
-		{"swap_out_pages", vmstat, "pswpout", ""},
-		{"memory_stall_some_us", pressure, "some", "total="},
-		{"memory_stall_full_us", pressure, "full", "total="},
-	} {
+	for _, counter := range counters {
 		value, valid := kernelCounter(counter.data, counter.row, counter.prefix)
 		last, hasBaseline := (*previous)[counter.suffix]
 		if valid {

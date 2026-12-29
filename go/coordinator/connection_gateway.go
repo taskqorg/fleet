@@ -57,8 +57,14 @@ func init() {
 	})
 }
 
-// Snapshot (§3). Built in its own read transaction, so it shows only committed rows.
+// Snapshot (§3). Built in its own read transaction, so it shows only committed rows. It writes nothing, and every hub
+// token asks for the grants of the same connections, so one snapshot reads each connection's grant once. The answer ends
+// with the snapshot, a failed read is not kept, and accessGrantServing compares expires_at at each use.
 func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
+	return memoStill(q, []string{"-- name: AccessGrantByConnection "}, readSnapshot)
+}
+
+func readSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 	snap := contract.GatewaySnapshot{Schema: 2, GeneratedMs: nowMs(), Providers: snapshotProviders(), Connections: map[string]contract.GatewayConnection{},
 		Tokens: []contract.GatewayRunToken{}, UsageTokenSha256: sha256hex([]byte(usageToken))}
 	blocked, err := blockedConnections(q)
@@ -494,13 +500,16 @@ func connTickPass(ctx context.Context, a *App) error {
 type usageReport struct {
 	At   json.RawMessage  `json:"at"`
 	Keys []usageReportKey `json:"keys"`
+	Ends []usageReportKey `json:"ends"`
 }
 
 type usageReportKey struct {
-	Key     string          `json:"key"`
-	Usage   json.RawMessage `json:"usage"`
-	Cycle   *float64        `json:"cycle"`
-	Unknown json.RawMessage `json:"unknown"`
+	Connection string          `json:"connection"`
+	Key        string          `json:"key"`
+	Usage      json.RawMessage `json:"usage"`
+	Cycle      *float64        `json:"cycle"`
+	Unknown    json.RawMessage `json:"unknown"`
+	ExpiresAt  *string         `json:"expiresAt"`
 }
 
 // Reconcile (§2): the provider's usage or balance against the amounts recorded through the gateway, per closed UTC day.
@@ -638,13 +647,62 @@ func connReconcile(ctx context.Context, a *App) error {
 			return usageProblems(q, observedKeys)
 		})
 	}
+	for _, end := range report.Ends {
+		if reason, _ := jsonAs[string](end.Unknown); usageProviderSilent(reason) {
+			silent[end.Connection+": "+reason] = true
+		} else if reason != "" {
+			reason, _, _ = strings.Cut(reason, ":") // a network error may name an address
+			unread[end.Connection+": "+reason] = true
+		}
+	}
+	endsErr := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return keyEnds(q, report.Ends, time.Now()) })
 	if len(silent) > 0 {
 		obs.From(ctx).Set("fleet.usage.no_answer", strings.Join(slices.Sorted(maps.Keys(silent)), "; "))
 	}
 	if len(unread) > 0 {
 		coverageErr = errors.Join(coverageErr, fmt.Errorf("usage unavailable: %s", strings.Join(slices.Sorted(maps.Keys(unread)), "; ")))
 	}
-	return errors.Join(reconcileErr, coverageErr)
+	return errors.Join(reconcileErr, endsErr, coverageErr)
+}
+
+// keyEnds saves the end day of each key that the gateway read. It keeps one Problem per connection with an active key
+// that ends within 30 days. The day is part of the cause, so retiring that key closes it.
+func keyEnds(q *Request, ends []usageReportKey, now time.Time) error {
+	for _, end := range ends {
+		k, err := connKeyForUpdate(q, "key:"+end.Key)
+		if err != nil {
+			return err
+		}
+		day := firstString(deref(end.ExpiresAt), "never")
+		if k == nil || !isNull(end.Unknown) || deref(k.ExpiresAt) == day {
+			continue
+		}
+		k.ExpiresAt = &day
+		if err := connKeyPut(q, *k); err != nil {
+			return err
+		}
+	}
+	keys, err := connKeys(q, "")
+	if err != nil {
+		return err
+	}
+	problems := []Problem{}
+	for _, k := range keys {
+		day, err := time.Parse(time.DateOnly, deref(k.ExpiresAt))
+		if err != nil || k.State != "active" || now.AddDate(0, 0, 30).Before(day) {
+			continue
+		}
+		c, err := apiConnectionMaybe(q, "connection:"+k.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if c != nil {
+			problems = append(problems, Problem{Cause: "problem:connection:" + c.Name + ":key-end:" + *k.ExpiresAt, ProjectID: deref(c.ProjectID),
+				Text: fmt.Sprintf("The key of connection %s ends on %s, the day that %s names. Projects that lose the connection then: %s. The owner renews it: make a new key at %s, add it to the connection, then retire this key.",
+					c.Name, *k.ExpiresAt, c.Provider, firstString(strings.ReplaceAll(strings.Join(c.Access.Projects, ", "), "*", "all"), "none"), c.Provider)})
+		}
+	}
+	return problemsSetObserved(q, "reconcile", "^problem:connection:.*:key-end:", problems, nil)
 }
 
 // usageProviderSilent: the provider itself does not answer now. The key says so and the next pass reads again; no change

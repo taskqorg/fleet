@@ -139,6 +139,7 @@ Rules for the values:
 *   **Attribute names follow OTel semantic conventions** where one exists: `http.route`, `http.response.status_code`, `server.address`, `db.operation.name`, `gen_ai.request.model`. Fleet attributes use the `fleet.` prefix.
 *   **Outcome mapping.** HTTP: 2xx and 3xx are `ok`; 400, 401, 404, 423, 429 and marked 403 or 409 decisions are `refused`; other 4xx are `error` with `error_class` `http_4xx`; 5xx is `error` `http_5xx`. Client disconnect is `cancelled`, and so is a request to the coordinator that the executor ended itself, such as a poll cut by the host's own update. The coordinator maps from the HTTP status `writeError` writes; `HTTPError` gains a `reason` field (`limit`, `paused`, `grant`) that marks a 409 or 403 as `refused`; the gateway maps provider statuses the same way. The 503 with `Retry-After` that the coordinator answers while it drains for its own update is marked `refused` too; every other 5xx stays an `error`. `refused` (a decision by design: a limit, a paused host, a missing grant) never counts as an error.
 *   **`error_class`** is one of a closed list kept in package `obs`: `timeout`, `auth`, `http_4xx`, `http_5xx`, `pg_conflict`, `pg`, `network`, `decode`, `panic`, `internal`. A new class is a code change. A failed database statement's row carries its SQLSTATE instead ([Statement meter](#statement-meter)).
+*   **`fleet.error`** on an `error` span is the system's own text for the cause: how a program ended by a signal (`signal: killed`), a system call's error (`connection refused`), `no such host`, a timeout or a closed connection. Any other message can quote content and is not recorded here. A failed pass and a panic send their full message to [error tracking](fleet-error-tracking.md#3-server-errors), tagged with the `trace_id` of the span.
 *   **Unknown is never zero.** A value not collected is NULL, with the reason in `attrs['missing.<field>']`.
 *   **Metadata only.** Content stays in transcripts under [data foundation §3 and §5](fleet-data-foundation.md#5-executor-harness-adapters-outbox-and-redaction).
 
@@ -192,6 +193,14 @@ The executor samples two Linux kernel files once per `host.heartbeat`. The pagin
 | `/proc/vmstat` `pswpout` | `fleet.swap_out_pages` | `swapOutPages` | pages swapped out |
 | `/proc/pressure/memory` `some total` | `fleet.memory_stall_some_us` | `memoryStallSomeUs` | microseconds with at least one task stalled on memory |
 | `/proc/pressure/memory` `full total` | `fleet.memory_stall_full_us` | `memoryStallFullUs` | microseconds with all non-idle tasks stalled on memory |
+
+On a host with worker scopes the same heartbeat reads the cgroup of all runs together, `fleetwork.slice`. Read these attributes with `telemetry_query {name: "host.heartbeat"}`.
+
+| File in the slice | Span attribute | Meaning |
+|---|---|---|
+| `memory.current`, `memory.max` | `fleet.slice_memory_current`, `fleet.slice_memory_max` | bytes charged now, and the limit (`max` when there is none) |
+| `memory.events.local` `high`, `max` | `fleet.slice_memory_high_events`, `fleet.slice_memory_max_events` | times since the preceding heartbeat that the runs together went over the slice's soft limit, and that they reached its hard limit |
+| `memory.events` `oom_kill` | `fleet.slice_oom_kills` | processes of any run killed for memory since the preceding heartbeat |
 
 Each counter is tracked independently. The first valid sample and a decreased counter establish a baseline without emitting a delta. An unreadable file or absent or invalid counter clears that counter's baseline, so the first valid sample after a gap also emits no delta. The span records the reason under `missing.` with the same suffix. Equal consecutive valid values emit zero. Non-Linux executors omit these attributes and their missing markers.
 
@@ -441,6 +450,7 @@ Operations, under the [data foundation §6](fleet-data-foundation.md#6-operation
 *   **Failed statements.** A statement row with `db.statement.errors` reads as outcome `error` in every answer, `ok` and `error` filters included, although the stored outcome is `ok`. A group's `errors` counts its failed calls.
 *   **Views.** `spans` returns single spans, longest first, by start, newest first or by a statement's longest call, with end, trace, project, task, execution and attributes. `groups` returns one row per service and name with count, errors, refused, items, sum, median, p95, maximum, a statement's longest call and up to five traces, the slowest first. `stepSeconds` splits a row by time step of the span's start. Named `attributes` add their count and, where numeric, sum, median, p95 and maximum.
 *   **Filters.** Service, host, name or prefix, kind, outcome, error class, minimum duration, project, task (code or ID), execution, and an attribute present or equal to a value. A task, project or execution that does not exist for the caller is refused with 400.
+*   **CI jobs and steps** are not spans. Ask the `github` connection: `workflow_runs_sha` (or `workflow_runs_day`) for the run, then `run_jobs` with its `run_id` for every job and step with start, end and result.
 *   **Unknown fields** are refused with the allowed names. This holds for every operation whose schema forbids further fields, at each entry that takes a caller's arguments (`refuseUnknownFields`). Nested objects are checked as their schemas say. A filter whose fields depend on a list (`list_membership`) is checked by that list.
 *   **Permissions.** Those of this section, added by the coordinator to every query.
 *   **Limits.** Each statement is read only, with 1 GB of memory, 2 threads, 20 s and 400 million rows read; two questions run at once. A reply holds at most 500 rows (50 by default) and 60 KiB of whole rows. `truncated` marks a cut reply, `refused` one without rows, and `narrow` says what to change. `next` is the `cursor` of the same question for the following rows; it counts rows, so spans recorded in between can shift a page. A limit never returns part of a result.
@@ -832,7 +842,7 @@ All numbers in this design are settings; these are their defaults, tuned from th
 
 *   **Never blocks.** The writer channel is non-blocking; a full channel drops. The writes to the store and the inserts run off request goroutines. Measured by the stage 1 test "ClickHouse stopped".
 *   **Overhead.** One span is about 300 bytes in memory and one map; the target is under 1% CPU on the coordinator at current load, checked with `go test -bench` on the handler wrapper.
-*   **Privacy.** Attributes are set only through `Span.Set`, which refuses keys outside an allow list per kind (counted in `attrs['missing.attrs']`, not silently lost) (`http.*`, `server.*`, `db.*`, `gen_ai.request.model`, `fleet.*`) and values longer than 256 bytes. Error messages never go into spans; `error_class` does.
+*   **Privacy.** Attributes are set only through `Span.Set`, which refuses keys outside an allow list per kind (counted in `attrs['missing.attrs']`, not silently lost) (`http.*`, `server.*`, `db.*`, `gen_ai.request.model`, `fleet.*`) and values longer than 256 bytes. Error messages never go into spans; `error_class` does, and `fleet.error` where the operating system or the Go library has fixed words for the cause.
 *   **Cardinality.** `name` comes from route patterns and fixed pass and call names. A test fails when a span name contains a digit run longer than 6 or a UUID.
 *   **Rollback.** `telemetry.enabled = false` stops writes and rules. The table and routes stay.
 

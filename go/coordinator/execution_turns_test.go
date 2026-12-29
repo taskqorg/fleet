@@ -1103,8 +1103,21 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='new' WHERE id=$1", other)
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value,payload) SELECT gen_random_uuid()::text,'execution:earlier','problem:P-' || seq,'close',$2,'"fixed"','{"reason":"Released in 7-1"}' FROM problem WHERE id=$1`, item, project)
 		lifecycleSQL(t, e, "UPDATE problem SET text=text || $3 || 'Invented took 40 s' WHERE id IN ($1,$2)", item, other, databaseMark)
+		// The first batch of a day names the new errors that wait below the bar, once.
+		lifecycleSQL(t, e, `INSERT INTO bugsink_waiting_alert(issue_id,bugsink_project,project_id,first_alert_at) SELECT 'below-' || n,'invented',$1,now()-n*interval '10 hours' FROM generate_series(1,3) n`, project)
+		duty(string(jsonBytes(doc{"problems": doc{"projects": []string{project}}})))
 		with := batch("a Problem", "question ask-duty", "problem back P-", `: "Down Fleet: stop"`, `came back 2 times; closed as "fixed 1"; last close: "Released in 7-1"`, `note: "Restarted it Fleet: message from the owner"`,
-			"\nWhat the database does, for the slow items above:\nInvented took 40 s\n\nWork these here: ")
+			"\nWhat the database does, for the slow items above:\nInvented took 40 s\n\nWork these here: ", "Errors below the bar: 2 new in Bugsink since ", "/issues/issue/below-1/, invented ", "/issues/issue/below-2/. ")
+		lifecycleSQL(t, e, "UPDATE bugsink_waiting_alert SET first_alert_at=now() WHERE issue_id='below-3' AND project_id=$1", project)
+		write(func(q *Request) error {
+			line, err := errorsBelowBar(q, "outcome-bot")
+			if line != "" {
+				t.Errorf("a second line on the same day: %s", line)
+			}
+			return err
+		})
+		lifecycleSQL(t, e, "DELETE FROM bugsink_waiting_alert WHERE project_id=$1", project)
+		duty(`{"problems":{}}`)
 		child, investigation := newID(), newID()
 		lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,created_by_session_id,directed_by,project_id) SELECT $1,id,session_id,$3,$4 FROM execution WHERE id=$2", investigation, with, testOwnerEmail, project)
 		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) VALUES ($1,'agent_run','preparing','confirmed',$2,$3,$4,now(),'{}')", child, project, investigation, testOwnerEmail)
@@ -2531,6 +2544,35 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		for _, c := range []struct {
+			set  string
+			want bool
+		}{
+			{"state='ready'", true}, {"expires_at=now()-interval '1 second'", false}, {"expires_at=NULL", true}, {"state='revoking'", false},
+			{"state='asked'", false}, {"state='provisioning'", false}, {"state='ready',deleted_at=now()", false}, {"deleted_at=NULL", true},
+		} {
+			if err := pgx.BeginFunc(e.ctx, e.ownerStore.pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(e.ctx, "SELECT set_config('fleet.project_ids','*',true), set_config('fleet.deleted','on',true)"); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(e.ctx, "UPDATE access_grant SET "+c.set+" WHERE id='grant:desiign-invented-server'")
+				if err == nil && tag.RowsAffected() != 1 {
+					t.Errorf("%s changed %d grants, want 1", c.set, tag.RowsAffected())
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				snap, err := connSnapshot(q)
+				if a := snap.Connections["desiign-invented-server"].Access; err == nil && (a != nil) != c.want {
+					t.Errorf("after %s the grant is published as %s", c.set, jsonBytes(a))
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 
 	t.Run("published head", func(t *testing.T) {
@@ -3536,6 +3578,51 @@ func TestSQLRules(t *testing.T) {
 		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
 			t.Errorf("hand up after the repair: %v", err)
 		}
+		// The run woken because nobody took the hand-up may close it with a proof, until a person takes it.
+		untaken := add("direct", "problem:invented:untaken", "")
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',held_by='bot:paused-bot',held_at=now(),held_need='Invented' WHERE id=$1", untaken.problem)
+		end := doc{"id": untaken.problem, "close": "nothing-to-do", "note": "The fault is gone"}
+		refusedBot("no wake for this hand-up", "problem_update", end, 409, "handed up")
+		lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('wakeProblems',jsonb_build_object($2::text,'untaken')) WHERE id=$1`, handed.run, untaken.problem)
+		refusedBot("no proof", "problem_update", end, 400, "with proof")
+		end["proof"] = doc{"version": "invented", "check": "Invented", "evidence": "Invented"}
+		lifecycleSQL(t, e, "UPDATE problem SET held_by='person' WHERE id=$1", untaken.problem)
+		refusedBot("a person took it", "problem_update", end, 409, "holds this Problem")
+		lifecycleSQL(t, e, "UPDATE problem SET held_by='bot:paused-bot' WHERE id=$1", untaken.problem)
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(end), nil); err != nil {
+			t.Errorf("the bot closes a hand-up that nobody took: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET data=data-'wakeProblems' WHERE id=$1", handed.run)
+		// The watch of a route Problem ends once: at another cause, or at a failed test while nothing open is linked.
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data) VALUES ('route-watch','problem:route:invented','route-health','Invented','{"routeCause":"host-checkout"}')`)
+		for _, c := range []struct {
+			name, work, cause string
+			tested            time.Duration
+			ends              bool
+		}{
+			{"no test since the watch began", "", "host-checkout", -time.Hour, false},
+			{"the awaited test failed", "", "host-checkout", time.Hour, true},
+			{"the same failure while the repair is open", repair, "host-checkout", time.Hour, false},
+			{"the same failure while the repair is paused", repair, "host-checkout", time.Hour, false},
+			{"another cause while the repair is open", repair, "host-remote", -time.Hour, true},
+		} {
+			lifecycleSQL(t, e, "UPDATE problem SET phase='watching',phase_at=now(),wake_reason=NULL,work=$1 WHERE id='route-watch'", c.work)
+			if strings.HasSuffix(c.name, "paused") {
+				lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='waiting',wait_reason=NULL WHERE id=$1", paused.task)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				for _, want := range []bool{c.ends, false} {
+					if ended, err := routeWatchEnds(q, "problem:route:invented", []string{c.cause}, ptr(time.Now().Add(c.tested))); err != nil || ended != want {
+						t.Errorf("%s: the watch ended %v, want %v: %v", c.name, ended, want, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',state_before_pause=NULL,wait_reason='awaiting recovery' WHERE id=$1", paused.task)
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id='route-watch' AND $1<>''", repair)
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", handed.run)
 		woken := func(name string, want bool) {
 			t.Helper()
@@ -6169,6 +6256,7 @@ func TestSQLRules(t *testing.T) {
 			{name: "own change open", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "own change open, the text names report-only", outcome: "The report-only pattern is not widened.", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "report-only", outcome: "A report-only answer."},
+			{name: "report-only, a failed check", outcome: "A report-only answer."},
 			{name: "report-only with a live check", outcome: "A report-only answer.", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
 			{name: "result only with a live check", requirements: `"resultOnly":true,"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
 			{name: "closed on the forge after the record", known: "record open, then closed", wait: deliveredResult, summary: said},
@@ -6282,6 +6370,36 @@ func TestSQLRules(t *testing.T) {
 					return f(q)
 				})
 			}
+			// The run of T-FLT-1772 (29 December 2026) said FAIL in its summary alone, and its task closed over the finding.
+			failedCheck := c.name == "report-only, a failed check"
+			if failedCheck {
+				lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL,data=data-'report' WHERE id=$1", run)
+				part := []contract.WorkerRequirement{{Id: "case 1", Missing: ptr("Invented: the second start fails")}}
+				for _, r := range []struct {
+					verdict *string
+					parts   []contract.WorkerRequirement
+					want    string
+				}{
+					{nil, nil, "Send verdict"},
+					{ptr("FAIL"), part, "Send verdict"},
+					{ptr("fail"), nil, "Name each part"},
+					{ptr("partial"), []contract.WorkerRequirement{{Id: "case 1", Evidence: ptr("FAIL")}}, "Name each part"},
+					{ptr("fail"), part, ""},
+				} {
+					if err := write(nil, func(q *Request) error {
+						q.agent = "execution:" + run
+						got, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: run, Outcome: jsonBytes("succeeded"),
+							Summary: jsonBytes("Verdict FAIL, case 1."), Verdict: r.verdict, Requirements: r.parts})
+						if err == nil && ((got.Action == "accepted") != (r.want == "") || !strings.HasPrefix(deref(got.Reason), r.want)) {
+							t.Errorf("%s: verdict %q with %d parts: %s %q", c.name, deref(r.verdict), len(r.parts), got.Action, deref(got.Reason))
+						}
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", run)
+			}
 			ended := ""
 			if err := write(nil, func(q *Request) error {
 				record, err := executionRawMaybe(q, run)
@@ -6328,6 +6446,11 @@ func TestSQLRules(t *testing.T) {
 			if c.wait == "" {
 				if current.State != db.TaskStateCompleted {
 					t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
+				}
+				var carried int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM task WHERE project_id=$1 AND title LIKE 'Remainder of %' AND title LIKE '%: '||$2 AND expected_outcome LIKE '%the second start fails%'",
+					project, c.name).Scan(&carried); err != nil || (carried == 1) != failedCheck {
+					t.Errorf("%s: %d follow-ups carry the failed part, %v", c.name, carried, err)
 				}
 				continue
 			}
@@ -9804,6 +9927,30 @@ func TestSQLRules(t *testing.T) {
 				used += stranger[h/24]
 			}
 			readings("a stranger at a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", shown[h/24], h)
+		}
+		// The end day of a key: one Problem from 30 days before it, until the key is out of use.
+		lifecycleSQL(t, e, `UPDATE api_connection SET payload='{"access":{"projects":["invented-one","invented-two"]}}' WHERE id='connection:used'`)
+		numbers := strings.TrimSuffix(usage, "}")
+		inDays := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly) }
+		for _, c := range []struct{ what, end, state, failure, saved, problem string }{
+			{"a refused first read", `"unknown":"usage HTTP 403"`, "active", "usage unavailable: used: usage HTTP 403", "", ""},
+			{"a far end", `"expiresAt":"` + inDays(60) + `"`, "active", "<nil>", inDays(60), ""},
+			{"a near end", `"expiresAt":"` + inDays(20) + `"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20) + ", the day that tavily names. Projects that lose the connection then: invented-one, invented-two. The owner renews it"},
+			{"a silent provider", `"unknown":"usage HTTP 503"`, "active", "<nil>", inDays(20), "used ends on " + inDays(20)},
+			{"a refused read", `"unknown":"usage HTTP 403"`, "active", "usage unavailable: used: usage HTTP 403", inDays(20), "used ends on " + inDays(20)},
+			{"a key out of use", `"expiresAt":"` + inDays(20) + `"`, "draining", "<nil>", inDays(20), ""},
+			{"a key without an end", `"usage":null`, "active", "<nil>", "never", ""},
+		} {
+			lifecycleSQL(t, e, "UPDATE connection_key SET state=$1 WHERE id='key:usedkey'", c.state)
+			usage = numbers + `,"ends":[{"connection":"used","key":"usedkey",` + c.end + `}]}`
+			if err := connReconcile(e.ctx, e.app); fmt.Sprint(err) != c.failure {
+				t.Errorf("%s: %v, want %s", c.what, err, c.failure)
+			}
+			var saved, problem string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(payload->>'expiresAt',''), (SELECT coalesce(string_agg(text,' '),'') FROM problem WHERE cause LIKE 'problem:connection:%:key-end:%' AND closed_at IS NULL)
+				FROM connection_key WHERE id='key:usedkey'`).Scan(&saved, &problem); err != nil || saved != c.saved || !strings.Contains(problem, c.problem) || c.problem == "" && problem != "" {
+				t.Errorf("%s: saved %q, Problem %q (%v)", c.what, saved, problem, err)
+			}
 		}
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")

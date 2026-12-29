@@ -141,9 +141,11 @@ func matchesRejectedResult(row db.TaskDeliveryRejectionsRow, executionID string,
 	return slices.Equal(data.ArtifactIds, candidate)
 }
 
-func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
+// maySettleDeliveredResult: whoever may write in the task's project settles its delivered result. requireIndependent keeps
+// out the task's own runs (mayDecideTask); a visual result always does.
+func maySettleDeliveredResult(q *Request, t db.Task, requireIndependent bool) bool {
 	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
-		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
+		checkHumanAcceptance(q, t, q.person.Email, requireIndependent) == nil
 }
 
 // noChangeOffer: the delivered result is a judgement of a no-change report (noChangeResult). Whoever may access the
@@ -152,10 +154,6 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 func noChangeOffer(q *Request, t db.Task, offer deliveredTaskResult) bool {
 	_, judge, err := noChangeResult(q, t, offer.ExecutionID)
 	return err == nil && judge
-}
-
-func mayJudgeNoChange(q *Request, t db.Task) bool {
-	return mayDecideTask(q, t.ID) && maySettleDeliveredResult(q, t, false)
 }
 
 // Read current proof as older offers do not always carry a gap marker.
@@ -321,7 +319,7 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	}
 	canSettle := maySettleDeliveredResult(q, t, true) && (!offer.HumanOnly || offer.Delivery != nil && mayAcceptInstalledGap(q, t, *offer.Delivery))
 	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
-		canSettle = mayJudgeNoChange(q, t)
+		canSettle = maySettleDeliveredResult(q, t, true)
 	}
 	canSettle = canSettle && t.State != db.TaskStatePaused && offer.PausedProof == "" && checkVisualGapAuthority(q, t, offer.ExecutionID, offer.questionData) == nil &&
 		(offer.Departure == "" || answersInPerson(q))
@@ -433,12 +431,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if t.State == db.TaskStatePaused {
 		return empty, errResumeBeforeAcceptance
 	}
-	judged := false
-	if current, ok := deliveredTaskResultOf(t); ok && current.PausedProof == "" && deref(t.WaitReason) == deliveredResult {
-		judged = noChangeOffer(q, t, current)
-	}
 	// The task's own run neither accepts nor reopens its result, the rule canSettle shows.
-	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, true) {
+	if !maySettleDeliveredResult(q, t, true) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
 	if !reopen && t.AcceptedAt != nil {

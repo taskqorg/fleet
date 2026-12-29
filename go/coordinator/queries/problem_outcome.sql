@@ -170,3 +170,7 @@ RETURNING p.id, p.seq, p.project_id, coalesce((SELECT e.label FROM problem_wait_
 -- started and that is not over, or the live run of the task that it recovers.
 SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_wait_subjects(p) w WHERE w.kind = 'run' AND w.ref = lower(m[1]) AND w.ref <> @caller::text)::bool AS waits
 FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = @id::text;
+
+-- name: RunWokenUntaken :one
+-- The run was woken for this hand-up of its bot because nobody took it.
+SELECT EXISTS (SELECT 1 FROM execution WHERE id = @execution_id::text AND data @> jsonb_build_object('wakeProblems', jsonb_build_object(@problem_id::text, 'untaken')))::bool;

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -155,6 +157,27 @@ func TestSpanWriter(t *testing.T) {
 	empty := func(w *Writer) func() bool {
 		return func() bool { got, err := w.Waiting(); return err == nil && got.Rows == 0 }
 	}
+
+	t.Run("an error keeps the system's words and no others", func(t *testing.T) {
+		var got string
+		SetSink(func(s *Span) { got = s.ErrorClass + " " + s.Attrs["fleet.error"] })
+		defer SetSink(nil)
+		for want, fail := range map[string]func(){
+			"internal signal: killed": func() { Command("sh", "-c", "kill -9 $$").Run() },
+			"network connection refused": func() {
+				_, s := Start(t.Context(), "call", KindClient)
+				s.End(&net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)})
+			},
+			"internal ": func() {
+				_, s := Start(t.Context(), "read", KindInternal)
+				s.End(errors.New("the words of a person"))
+			},
+		} {
+			if fail(); got != want {
+				t.Errorf("a failed span says %q, want %q", got, want)
+			}
+		}
+	})
 
 	t.Run("a full channel drops and never blocks", func(t *testing.T) {
 		w := &Writer{ch: make(chan *Span, 1)}

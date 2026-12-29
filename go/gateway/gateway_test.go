@@ -614,8 +614,15 @@ func gitLabMergeSettings(t *testing.T) {
 	const key = "invented-gitlab-key"
 	const changes = `"allow_merge_on_skipped_pipeline":false,"only_allow_merge_if_pipeline_succeeds":true,"remove_source_branch_after_merge":true`
 	paths := []string{"/api/v4/projects/12", "/api/v4/projects/invented%2Fgroup%2Frepository"}
-	var writes atomic.Int32
+	var writes, endReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == "/api/v4/personal_access_tokens/self" && r.Header.Get("Authorization") == "Bearer "+key {
+			if endReads.Add(1) == 1 {
+				w.WriteHeader(503)
+			}
+			io.WriteString(w, `{"id":4,"name":"invented name","scopes":["api"],"expires_at":"2027-01-20"}`)
+			return
+		}
 		i := int(writes.Add(1)) - 1
 		body, _ := io.ReadAll(r.Body)
 		if i >= len(paths) || r.Method != http.MethodPut || r.URL.RequestURI() != paths[i] ||
@@ -666,6 +673,14 @@ func gitLabMergeSettings(t *testing.T) {
 	call(`{"project_id":12,`+changes+"}", 200)
 	call(`{"project_id":"invented%2Fgroup%2Frepository",`+changes+"}", 200)
 	expect(t, writes.Load(), 2, "provider writes")
+	// The key's end day is read once a day; a failed read is repeated at the next report.
+	for _, want := range []map[string]any{{"unknown": "usage HTTP 503"}, {"expiresAt": "2027-01-20"}, {"expiresAt": "2027-01-20"}} {
+		want["connection"], want["key"], want["usage"] = "tavily", fp(key), nil
+		_, _, report := f.raw("GET", "/v1/usage", "Bearer usage-token", "")
+		expect(t, report["ends"], []any{want}, "the key's end day")
+		expect(t, report["keys"], []any{}, "no usage reading of a GitLab key")
+	}
+	expect(t, endReads.Load(), 2, "reads of the end day")
 }
 
 // A run reads only the Bugsink project that its Fleet project names.

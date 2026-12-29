@@ -8,12 +8,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -101,11 +105,11 @@ var (
 )
 
 // failHook receives a panic in Handler or Pass and a Pass error (the error tracker, set by main); nil drops them.
-var failHook atomic.Pointer[func(name string, panicValue any, err error)]
+var failHook atomic.Pointer[func(name, trace string, panicValue any, err error)]
 
 // SetFailHook sets where a recovered panic of Handler or Pass (panicValue, before it is re-raised) and a failed Pass
-// (err) are reported, with the span name; nil drops them. A panic hook may wait briefly for delivery.
-func SetFailHook(f func(name string, panicValue any, err error)) {
+// (err) are reported, with the name and trace of the span; nil drops them. A panic hook may wait briefly for delivery.
+func SetFailHook(f func(name, trace string, panicValue any, err error)) {
 	if f == nil {
 		failHook.Store(nil)
 		return
@@ -113,9 +117,9 @@ func SetFailHook(f func(name string, panicValue any, err error)) {
 	failHook.Store(&f)
 }
 
-func reportFail(name string, p any, err error) {
+func reportFail(s *Span, name string, p any, err error) {
 	if f := failHook.Load(); f != nil {
-		(*f)(name, p, err)
+		(*f)(name, s.TraceID, p, err)
 	}
 }
 
@@ -285,6 +289,9 @@ func (s *Span) finish(err error, ns uint64) {
 			s.Fail(Classify(err))
 		}
 	}
+	if text := systemText(err); text != "" && s.Outcome == Error {
+		s.Set("fleet.error", text)
+	}
 	s.Start = s.begin.UTC().Format(TimeFormat)
 	s.DurationNs = ns
 	s.finishStatements()
@@ -350,6 +357,32 @@ func Valid(s *Span) bool {
 	return true
 }
 
+// systemText is what the operating system or the Go library itself says about err: how a program ended by a signal, a
+// system call's error, a closed or refused connection. Any other message can quote content, so it is "" here.
+func systemText(err error) string {
+	var exit *exec.ExitError
+	var errno syscall.Errno
+	var dns *net.DNSError
+	switch {
+	case err == nil:
+	case errors.As(err, &exit):
+		if exit.ExitCode() < 0 {
+			return exit.ProcessState.String()
+		}
+	case errors.As(err, &errno):
+		return errno.Error()
+	case errors.As(err, &dns) && dns.IsNotFound:
+		return "no such host"
+	default:
+		for _, known := range []error{context.DeadlineExceeded, os.ErrDeadlineExceeded, exec.ErrNotFound, exec.ErrWaitDelay, io.ErrUnexpectedEOF, io.EOF, net.ErrClosed} {
+			if errors.Is(err, known) {
+				return known.Error()
+			}
+		}
+	}
+	return ""
+}
+
 // Classify maps an error to its error_class.
 func Classify(err error) string {
 	var ne net.Error
@@ -372,14 +405,14 @@ func Pass(ctx context.Context, name string, fn func(context.Context) (int, error
 		if r := recover(); r != nil {
 			s.Fail("panic")
 			s.End(nil)
-			reportFail("pass."+name, r, nil)
+			reportFail(s, "pass."+name, r, nil)
 			panic(r)
 		}
 		u := uint64(max(n, 0))
 		s.Items = &u
 		s.End(err)
 		if err != nil && ctx.Err() == nil {
-			reportFail("pass."+name, nil, err)
+			reportFail(s, "pass."+name, nil, err)
 		}
 	}()
 	n, err = fn(ctx)
@@ -504,7 +537,7 @@ func Handler(next http.Handler, name func(*http.Request) string) http.Handler {
 			s.End(nil)
 			if p != nil {
 				if p != http.ErrAbortHandler {
-					reportFail(n, p, nil)
+					reportFail(s, n, p, nil)
 				}
 				panic(p)
 			}

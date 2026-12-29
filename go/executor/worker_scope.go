@@ -11,12 +11,17 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"fleet/contract"
 	"fleet/executor/supervise"
 )
 
 const workerSlice = "fleetwork.slice"
+
+// workerSliceFolder is the cgroup folder of workerSlice once the startup probe found it. The heartbeat reads it.
+var workerSliceFolder atomic.Pointer[string]
+
 const workerCPUWeight = "--property=CPUWeight=100"
 
 type workerScopeSettings struct {
@@ -46,6 +51,7 @@ func (e *executor) initWorkerScope() {
 	}
 	if err == nil {
 		e.workerSlicePath = settings.SlicePath
+		workerSliceFolder.Store(&settings.SlicePath)
 		e.workerScopeProperties = settings.Properties
 		e.initWorkerGoTool(settings.SliceMemoryBytes)
 	} else {

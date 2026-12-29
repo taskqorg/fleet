@@ -12,6 +12,47 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bugsinkBelowBar = `-- name: BugsinkBelowBar :many
+SELECT w.issue_id, w.bugsink_project, coalesce(w.project_id, '')::text AS project, s.said::timestamptz AS since
+FROM bugsink_waiting_alert w CROSS JOIN (SELECT coalesce(max(a.at), now() - interval '1 day') AS said FROM audit_log a
+ WHERE a.target = 'bot:' || $1::text AND a.field = 'errors-below-bar') s
+WHERE s.said <= now() - interval '1 day' AND w.first_alert_at > s.said ORDER BY w.first_alert_at DESC, w.issue_id
+`
+
+type BugsinkBelowBarRow struct {
+	IssueID        string
+	BugsinkProject string
+	Project        string
+	Since          pgtype.Timestamptz
+}
+
+// The error issues that began to wait below the bar since the bot was last told of such errors, newest first; none within a day
+// of that. A bot that was never told gets those of the last day.
+func (q *Queries) BugsinkBelowBar(ctx context.Context, bot string) ([]BugsinkBelowBarRow, error) {
+	rows, err := q.db.Query(ctx, bugsinkBelowBar, bot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BugsinkBelowBarRow
+	for rows.Next() {
+		var i BugsinkBelowBarRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.BugsinkProject,
+			&i.Project,
+			&i.Since,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bugsinkClosedProblemLock = `-- name: BugsinkClosedProblemLock :one
 SELECT p.id FROM problem p WHERE p.id = $1 AND p.state = 'closed' AND p.closed_at = $2::timestamptz
  AND (p.disposition_until IS NULL OR p.disposition_until <= now())

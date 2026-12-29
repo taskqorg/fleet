@@ -113,7 +113,7 @@ func TestAcceptance(t *testing.T) {
 		{"viewer", &Request{person: &Person{Email: "v@example.test", Roles: []string{"viewer"}, Grants: member.Grants}}, false},
 		{"other project", &Request{person: &Person{Email: "o@example.test", Grants: []personGrant{{Kind: "project", ID: "elsewhere"}}}}, false},
 	} {
-		if got := mayJudgeNoChange(c.q, db.Task{ProjectID: &project}); got != c.want {
+		if got := maySettleDeliveredResult(c.q, db.Task{ProjectID: &project}, true); got != c.want {
 			t.Errorf("%s judges a no-change result: %t, want %t", c.name, got, c.want)
 		}
 	}
