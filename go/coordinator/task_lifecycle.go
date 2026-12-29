@@ -3062,11 +3062,14 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		}
 	}
 	if taskEnded(t) { // its open wake still switches off a merge
-		wake, err := q.db().TaskWakeGet(q.ctx(), "task:"+t.ID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && wake.Disposition != nil {
+		wake, err := q.db().TaskWakeForAction(q.ctx(), &t.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
-		return wakeAction(wake), err
+		if err != nil {
+			return nil, err
+		}
+		return wakeAction(wake), nil
 	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
 	if !openTask[string(t.State)] {
