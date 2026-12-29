@@ -130,7 +130,8 @@ FROM calls c
 JOIN execution e ON e.id = c.execution_id
 LEFT JOIN LATERAL (SELECT x.task_id FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
 LEFT JOIN LATERAL (SELECT x.id, x.state, x.wait_reason FROM task x
-  WHERE x.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
+  WHERE x.id = CASE WHEN e.review_task_id IS NOT NULL THEN e.review_task_id WHEN s.task_id IS NOT NULL THEN s.task_id ELSE e.task_id END
+    AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
 ORDER BY c.started_at, e.id
 `
 
@@ -512,7 +513,8 @@ LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN LATERAL (SELECT x.task_id, x.code, x.title FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
 LEFT JOIN LATERAL (SELECT x.id, x.code, x.title, x.state, x.wait_reason FROM task x
-  WHERE x.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
+  WHERE x.id = CASE WHEN e.review_task_id IS NOT NULL THEN e.review_task_id WHEN s.task_id IS NOT NULL THEN s.task_id ELSE e.task_id END
+    AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND ($1::text IS NULL OR e.project_id = $1::text)
   AND e.started_at >= $2::pg_catalog.timestamptz
@@ -565,8 +567,8 @@ type WorkReportRunsRow struct {
 // One row per agent run started in [win_from, win_to), with its totals, its priced cost (execution_spend; cost_open:
 // no single ready figure, cost_repricing: of them, a row marked stale by a price change or holding several figures,
 // which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
-// The reply groups them. LIMIT 1 keeps session and task a read by key: row security hides their size from the planner, and a
-// plain join read both whole for every run (3.0 s for 1,556 runs).
+// The reply groups them. Session and task are read by key under row security: LIMIT 1 keeps the step apart, since the planner
+// cannot estimate the visible rows, and CASE lets the task's key serve, which COALESCE does not (it is not leakproof).
 func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) ([]WorkReportRunsRow, error) {
 	rows, err := q.db.Query(ctx, workReportRuns, arg.ProjectID, arg.WinFrom, arg.WinTo)
 	if err != nil {
