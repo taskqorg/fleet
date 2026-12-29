@@ -2,7 +2,7 @@
 
 Every place that names who acted shows one short signature. A person who reads it knows at a glance which agent it is, what it works on and for whom.
 
-The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. Tasks, questions, conversations, Problems, access grants and project apps show the text form: who created, held, accepted, asked, answered, checked or wrote. The replies carry it instead of the stored login; the login stays in the row, where rights read it. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. So is whoever chose a design's pictures. `Not built:` who decided in the Lab, sent a bot its message or changed a bot, a trigger, a definition, a connection or the balance, and the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
+The function is `signatureOf` in `go/coordinator/signature.go`. History and Just now on Live show the interface form. Tasks, questions, conversations, Problems, access grants, project apps, the Lab, bots, triggers, definitions, connections and the balance show the text form: who created, held, accepted, asked, answered, checked, wrote, decided or changed. The replies carry it instead of the stored login; the login stays in the row, where rights read it. A tracker comment and a new issue that an outside session writes through Fleet, and a closed decision card in Telegram, are signed. So is whoever chose a design's pictures. `Not built:` the tracker comments of runs and of local connectors, which carry no line yet; until then a place keeps the form it has now.
 
 ## Form
 

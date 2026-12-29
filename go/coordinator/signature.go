@@ -221,6 +221,17 @@ func signedAs(q *Request, actor string, at float64) (*contract.Signature, error)
 	return e[0].Signature, err
 }
 
+// signText puts in place of each stored actor the signature of who it names, all by one lookup.
+func signText(q *Request, stored ...*string) error {
+	names, err := outsideActs(q, nil, nil, stored...)
+	for _, s := range stored {
+		if name := names[deref(s)]; name != "" {
+			*s = name
+		}
+	}
+	return err
+}
+
 // answererOf: the signature of who answered the question whose row names by; "" for nobody.
 func answererOf(q *Request, question, by string) (string, error) {
 	names, err := outsideActs(q, nil, []string{question}, &by)

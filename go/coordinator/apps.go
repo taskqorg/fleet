@@ -96,10 +96,9 @@ func appMs(t *time.Time) *int64 {
 }
 
 func projectAppView(q *Request, r db.ProjectAppGetRow, keys []db.ProjectAppKeysRow) (contract.ProjectAppView, error) {
-	names, err := outsideActs(q, nil, nil, &r.AskedBy, r.ApprovedBy)
 	p := projectAppPayloadOf(r.Payload)
 	v := contract.ProjectAppView{Id: r.ID, ProjectId: r.ProjectID, Name: r.Name, State: contract.ProjectAppState(r.State), Pipelines: p.Pipelines,
-		CallbackOrigins: p.CallbackOrigins, Limits: p.Limits, RequestId: r.RequestID, AskedBy: *personOr(&r.AskedBy, names, ""), ApprovedBy: personOr(r.ApprovedBy, names, ""), QuestionId: r.QuestionID,
+		CallbackOrigins: p.CallbackOrigins, Limits: p.Limits, RequestId: r.RequestID, AskedBy: r.AskedBy, ApprovedBy: optStr(deref(r.ApprovedBy)), QuestionId: r.QuestionID,
 		Reason: p.Reason, Keys: []contract.ProjectAppKeyView{}, CreatedAt: r.CreatedAt.UnixMilli(), LastUsedAt: appMs(r.LastUsedAt)}
 	for _, k := range keys {
 		if k.AppID == r.ID {
@@ -107,6 +106,7 @@ func projectAppView(q *Request, r db.ProjectAppGetRow, keys []db.ProjectAppKeysR
 				TakenAt: appMs(k.TakenAt), RetiredAt: appMs(k.RetiredAt)})
 		}
 	}
+	err := signText(q, &v.AskedBy, v.ApprovedBy)
 	return v, err
 }
 

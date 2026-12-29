@@ -1864,6 +1864,7 @@ type ReconcileRequest = map[string]json.RawMessage
 type Revision struct {
 	Actor        Actor          `json:"actor"`
 	At           string         `json:"at"`
+	By           *string        `json:"by,omitempty"`
 	ContentSha   string         `json:"contentSha"`
 	Message      string         `json:"message"`
 	MirrorCommit *string        `json:"mirrorCommit,omitempty"`

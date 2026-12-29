@@ -1884,7 +1884,7 @@ func TestSQLRules(t *testing.T) {
 			got := call("", "bot_get", contract.BotGetRequest{BotId: own, SettingsRevision: ptr(int64(2)), MemoryRevision: ptr(int64(1))}, 200).(contract.BotGetReply)
 			if got.Bot.Settings.Instructions != "Updated guidance" || got.Bot.Memory != "Working notes" ||
 				got.SettingsRevision == nil || got.SettingsRevision.Settings.Instructions != "Operator guidance" ||
-				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" ||
+				got.SettingsRevision.Provenance == nil || got.SettingsRevision.Provenance.Actor != "human" || strings.Contains(deref(got.SettingsRevision.Provenance.AuthorName), "@") ||
 				got.MemoryRevision == nil || got.MemoryRevision.Provenance == nil ||
 				got.MemoryRevision.Provenance.Actor != "bot:"+own || deref(got.MemoryRevision.Provenance.ExecutionId) != botRun {
 				t.Fatalf("directives, memory or provenance changed unexpectedly: %+v", got)
@@ -1897,7 +1897,7 @@ func TestSQLRules(t *testing.T) {
 			call(otherRun, "trigger_save", update, 403)
 			call(botRun, "trigger_save", update, 200)
 			snapshot := call("", "trigger_revision_get", contract.TriggerRevisionGetRequest{Id: trigger, Revision: 2}, 200).(contract.TriggerRevisionGetReply)
-			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun {
+			if p := snapshot.Provenance; snapshot.Settings.Text != "Automation notes" || p == nil || p.Actor != "bot:"+own || deref(p.ExecutionId) != botRun || !strings.HasSuffix(deref(p.AuthorName), " Invented") {
 				t.Fatalf("trigger history lost the revision: %+v", snapshot)
 			}
 			restored := call("", "trigger_save", contract.TriggerSaveRequest{Id: trigger, BaseRevision: 2, RestoreRevision: ptr(int64(1))}, 200).(contract.TriggerSaveReply)

@@ -1229,11 +1229,16 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 			linkedByRun[l.ExecutionID] = append(linkedByRun[l.ExecutionID], l.TaskID)
 		}
 	}
+	var senders []*string
 	for _, row := range rows {
 		if q.person != nil && !mayAccessProjectID(q.person, row.ProjectID) {
 			continue
 		}
-		out.Runs = append(out.Runs, botRunRowToContract(row, linkedByRun[row.ID]))
+		run := botRunRowToContract(row, linkedByRun[row.ID])
+		out.Runs, senders = append(out.Runs, run), append(senders, run.SentBy)
+	}
+	if err := signText(q, senders...); err != nil {
+		return out, err
 	}
 	if out.HasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
