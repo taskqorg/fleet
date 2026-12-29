@@ -822,6 +822,40 @@ func bugsinkReopenText(issue, project, closeReason string) string {
 		" and had new events after the close (issue " + issue[:min(8, len(issue))] + ")."
 }
 
+// errorsBelowBar: one line a day for a duty bot about the new error issues of its projects that wait below the bar and so open
+// no Problem; "" when there are none. It names no title: that is reported data (bugsinkText).
+func errorsBelowBar(q *Request, bot string) (string, error) {
+	rows, err := q.db().BugsinkBelowBar(q.ctx(), bot)
+	if err != nil {
+		return "", err
+	}
+	mine, n, newest := map[string]bool{}, 0, []string{}
+	for _, r := range rows {
+		if _, known := mine[r.Project]; !known {
+			owner, err := newProblemOwner(q, r.Project)
+			if err != nil {
+				return "", err
+			}
+			mine[r.Project] = deref(owner) == bot
+		}
+		if !mine[r.Project] {
+			continue
+		}
+		if n++; n <= 3 {
+			name := r.BugsinkProject
+			if !bugsinkProjectName.MatchString(name) {
+				name = "unknown project"
+			}
+			newest = append(newest, name+" "+bugsinkURL()+"/issues/issue/"+r.IssueID+"/")
+		}
+	}
+	if n == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("Errors below the bar: %d new in Bugsink since %s, each with fewer than %d events in a day, so without a Problem. The newest: %s. Read them with the bugsink connection (issues, issue_get). If one shows a failed write, payment, deletion or login, or lost data, create a repair task, unless its project is on hold. Leave the others.",
+		n, rows[0].Since.UTC().Format("2006-01-02 15:04 UTC"), bugsinkOpenThreshold, strings.Join(newest, ", ")), nil
+}
+
 // bugsinkWaitingPass checks waiting NEW alerts against Bugsink and opens a Problem once the issue had at least
 // bugsinkOpenThreshold events within bugsinkOpenWindow. Read errors, outages and missing fields keep the alert waiting
 // without dropping or opening it; resolved, muted or missing issues are removed from the waiting list.

@@ -59,6 +59,14 @@ INSERT INTO bugsink_waiting_alert (issue_id, bugsink_project, project_id, first_
   project_id = EXCLUDED.project_id,
   last_alert_at = now();
 
+-- name: BugsinkBelowBar :many
+-- The error issues that began to wait below the bar since the bot was last told of such errors, newest first; none within a day
+-- of that. A bot that was never told gets those of the last day.
+SELECT w.issue_id, w.bugsink_project, coalesce(w.project_id, '')::text AS project, s.said::timestamptz AS since
+FROM bugsink_waiting_alert w CROSS JOIN (SELECT coalesce(max(a.at), now() - interval '1 day') AS said FROM audit_log a
+ WHERE a.target = 'bot:' || @bot::text AND a.field = 'errors-below-bar') s
+WHERE s.said <= now() - interval '1 day' AND w.first_alert_at > s.said ORDER BY w.first_alert_at DESC, w.issue_id;
+
 -- name: BugsinkWaitingList :many
 -- Waiting NEW Bugsink alerts ordered oldest first for the bugsink-waiting pass.
 SELECT issue_id, bugsink_project, coalesce(project_id, '')::text AS project, first_alert_at, last_alert_at
