@@ -1322,7 +1322,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	bot, _ := problemCaller(q)
 	handedUp := bot != "" && p.HeldAt != nil
-	if handedUp && (r.Close != nil || r.Proof != nil || r.DecisionSettlement != nil || r.Phase != nil || r.SnoozedUntil != nil) { // a quiet watch closes
+	if handedUp && (r.Close != nil || r.Proof != nil || r.Restored != nil || r.DecisionSettlement != nil || r.Phase != nil || r.SnoozedUntil != nil) { // a quiet watch closes
 		return contract.ProblemUpdateReply{}, fail(409, "This Problem is handed up. Go on with it by naming an open repair task or a run that you started in work, or leave it to the coordinator, who decides how it ends.")
 	}
 	returning := valueOr(r.GiveBack)
@@ -1330,7 +1330,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		return contract.ProblemUpdateReply{}, err
 	}
 	if r.Takeover != nil && returning && (r.Phase != nil || r.SnoozedUntil != nil || r.Note != nil ||
-		r.Work != nil || r.Observation != nil || r.Close != nil || r.DecisionSettlement != nil || r.Proof != nil) {
+		r.Work != nil || r.Observation != nil || r.Close != nil || r.DecisionSettlement != nil || r.Proof != nil || r.Restored != nil) {
 		return contract.ProblemUpdateReply{}, fail(400, "Give back this transfer in a separate operation")
 	}
 	if r.DecisionSettlement != nil {
@@ -1446,7 +1446,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if q.app != nil {
 			afterCommit(q, q.app.wakeBots)
 		}
-	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil) && r.Close == nil && !byRun {
+	} else if (phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil) && r.Close == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
 		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: problemHolderName(q)}); err != nil {
 			return contract.ProblemUpdateReply{}, err
@@ -1461,7 +1461,12 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, err
 		}
 	}
-	if phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil {
+	if r.Restored != nil {
+		if err := audit(q, target, "restored", nil, storedRestored{*r.Restored, int64(p.Reopened) + 1}, auditExtra{ProjectID: p.ProjectID}); err != nil {
+			return contract.ProblemUpdateReply{}, err
+		}
+	}
+	if phase != nil || r.Note != nil || r.Work != nil || r.Observation != nil || r.Proof != nil || r.Restored != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, Observation: observation, WakeOwner: q.agent == "",
 		}); err != nil {

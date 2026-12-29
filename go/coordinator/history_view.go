@@ -335,6 +335,38 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 	return nil
 }
 
+// outsideActs: who acted in the given tasks and their questions, where an outside session did, by "<subject> <verb>" as
+// History shows it. The rows themselves keep the person, whom authority checks compare.
+func outsideActs(q *Request, taskIDs []string) (map[string]string, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.db().HistoryOutsideActs(q.ctx(), taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]contract.HistoryEntry, len(rows))
+	for i := range rows {
+		entries[i].Actor = &rows[i].Actor
+	}
+	if err := resolveHistoryBotActors(q, entries); err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for i, row := range rows {
+		names[row.Subject+" "+row.Verb] = deref(entries[i].Actor)
+	}
+	return names, nil
+}
+
+// personOr: the outside session that acted for the person whom a row names, else the row's own value.
+func personOr(stored *string, session string) *string {
+	if session != "" && strings.Contains(deref(stored), "@") {
+		return &session
+	}
+	return stored
+}
+
 func historyBotActorID(e contract.HistoryEntry) string {
 	actor := deref(e.Actor)
 	if actor == "" {

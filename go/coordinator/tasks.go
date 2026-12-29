@@ -2667,6 +2667,16 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			ids = append(ids, r.ID)
 		}
 	}
+	var ofPeople []string
+	for _, r := range rs {
+		if r.TaskID != nil && strings.Contains(deref(r.AskedBy)+deref(r.AnsweredBy), "@") {
+			ofPeople = append(ofPeople, *r.TaskID)
+		}
+	}
+	acts, err := outsideActs(q, ofPeople)
+	if err != nil {
+		return nil, err
+	}
 	receipts, err := answerReceipts(q, ids)
 	if err != nil {
 		return nil, err
@@ -2693,7 +2703,7 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			options = jsonBytes(coverageQuestionChoices(r.Options, resetAt))
 		}
 		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Class: strPtr(r.Class), Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
-			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: options, AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
+			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: options, AskedBy: personOr(r.AskedBy, acts["question:"+r.ID+" asked"]), AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: personOr(r.AnsweredBy, acts["question:"+r.ID+" answered"]),
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if receipt, ok := receipts[r.ID]; ok {
 			row.AnswerDelivery = ptr(answerDelivery(receipt))
@@ -3521,6 +3531,14 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
+	acts, err := outsideActs(q, []string{id})
+	if err != nil {
+		return none, err
+	}
+	d.CreatedBy = personOr(d.CreatedBy, acts["task:"+id+" created"])
+	if e := d.AcceptanceEvidence; e != nil {
+		e.Actor = deref(personOr(&e.Actor, acts["task:"+id+" completed"]))
+	}
 	told, err := q.db().TaskRemainderTold(q.ctx(), "task:"+id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return none, err

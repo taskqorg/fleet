@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -243,16 +244,8 @@ func hubFailureAdvice(d callData) hubAdvice {
 			reason = decision.Reason
 		}
 	}
-	switch reason {
-	case obs.ReasonPermission:
-		return hubAdvice{"The call was refused: no permission for it.", "Project owner",
-			"Ask for the missing grant with access_grant_ask or question_ask, then repeat a read in this chat."}
-	case obs.ReasonParameters:
-		return hubAdvice{"The call was refused: its input is invalid.", "Calling agent", "Correct the input, then repeat the call in this chat."}
-	case obs.ReasonConflict:
-		return hubAdvice{"The call was refused: the record's current state does not allow it.", "Calling agent", "Read the record, then repeat the call in this chat."}
-	case obs.ReasonTimeout, obs.ReasonUnavailable:
-		return hubAdvice{"The service did not answer.", "Fleet", "Check Fleet problems, then repeat a read in this chat."}
+	if advice, ok := hubReasonAdvice(reason); ok {
+		return advice
 	}
 	class := d.ErrorClass
 	if class == "" {
@@ -266,7 +259,30 @@ func hubFailureAdvice(d callData) hubAdvice {
 	case contract.CallService:
 		return hubAdvice{"The service failed the call.", "Fleet", "Check Fleet problems, then repeat a read in this chat."}
 	}
+	if reason == "" { // a call without a project, and one from before the decision was kept, has only the status
+		if advice, ok := hubReasonAdvice(obs.HTTPDecision(int(d.Status), nil).Reason); ok {
+			return advice
+		}
+	}
+	if d.Status == http.StatusNotFound { // one text for both cases: it tells nobody that a record exists
+		return hubAdvice{"The record was not found, or you may not see it.", "Calling agent", "Check the id and your access, then repeat the call in this chat."}
+	}
 	return hubAdvice{"The call failed and Fleet recorded no reason.", "Not classified", "Read the error in the chat, then repeat a read there."}
+}
+
+func hubReasonAdvice(reason obs.DecisionReason) (advice hubAdvice, ok bool) {
+	switch reason {
+	case obs.ReasonPermission:
+		return hubAdvice{"The call was refused: no permission for it.", "Project owner",
+			"Ask for the missing grant with access_grant_ask or question_ask, then repeat a read in this chat."}, true
+	case obs.ReasonParameters:
+		return hubAdvice{"The call was refused: its input is invalid.", "Calling agent", "Correct the input, then repeat the call in this chat."}, true
+	case obs.ReasonConflict:
+		return hubAdvice{"The call was refused: the record's current state does not allow it.", "Calling agent", "Read the record, then repeat the call in this chat."}, true
+	case obs.ReasonTimeout, obs.ReasonUnavailable:
+		return hubAdvice{"The service did not answer.", "Fleet", "Check Fleet problems, then repeat a read in this chat."}, true
+	}
+	return hubAdvice{}, false
 }
 
 func prefixed(prefix, s string) string {

@@ -162,7 +162,8 @@
   /* Stale or offline: the last picture stays, dimmed, and nothing pulses (offline-marker.md). */
   .live[data-stale] :is(.live-figures, .live-cols) { opacity: .55; }
   .live[data-stale] .sdot > i { animation: none; }
-  @container live (width < 880px) {
+  /* In rem, so enlarged text stacks the columns as a narrow panel does. */
+  @container live (width < 55rem) {
     .live-cols { grid-template-columns: minmax(0, 1fr); }
     .live-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
@@ -829,7 +830,7 @@
 .live :is(.host-capacity,.live-project-row) [data-zero]{color:color-mix(in srgb,var(--fg-faint) 84%,var(--fg));font-weight:normal}
 .live .host-capacity .slot-divider{margin-inline:1px}
 .live .host-capacity .host-line button{font-weight:var(--font-weight-medium)}
-@container live (width >= 880px){
+@container live (width >= 55rem){
   .live[data-density="1"] .live-cols{grid-template-columns:minmax(0,1.45fr) minmax(30rem,1fr)}
 }
 .live .host-capacity .host-line .live-resource[data-tone=attention] strong{color:var(--attention-fg)}
@@ -1031,7 +1032,7 @@
 .dt-report small { display: block; color: var(--fg-muted); }
 .dt-report .dt-failure { color: var(--danger-fg); }
 .dt-phase, .dt-grid, .dt-ranks > li {
-  --dt-tracks: minmax(0, 1fr) minmax(0, 9.75rem);
+  --dt-tracks: minmax(0, 1fr) minmax(0, 11.25rem);
   display: grid;
   grid-template-columns: var(--dt-tracks);
   align-items: start;
@@ -1051,16 +1052,17 @@
 .dt-member { padding-block: var(--space-1); }
 .dt-ranks > li, .dt-members > li + li { border-block-start: 1px solid var(--line-soft); }
 .dt-ranks .btn { text-align: start; white-space: normal; overflow-wrap: anywhere; max-inline-size: 100%; }
+.dt-ranks .btn ~ small { padding-inline-start: calc(var(--space-2) * 2 + var(--size-icon) + 1px); }
 .dt-measures, .dt-measure-head {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(max-content, 1fr));
   gap: var(--space-1);
   margin: 0;
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
 .dt-measure-head { color: var(--fg-muted); font-size: var(--font-size-xs); }
-.dt-measures dd { margin: 0; overflow-wrap: anywhere; }
+.dt-measures dd { margin: 0; white-space: nowrap; }
 .dt-group > header { display: flex; align-items: center; gap: var(--space-1); }
 .dt-group .dt-member > .dt-measures { margin-block: var(--space-1); }
 .dt-count { font-size: var(--font-size-xs); }
@@ -2046,6 +2048,13 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .iwnew .iwanswer { position: relative; color: var(--attention-fg); text-decoration: none; }
 .live .iwnew .iwanswer::after { content: ''; position: absolute; inset: 50% auto auto 50%; inline-size: max(100%, 2.75rem); block-size: 2.75rem; translate: -50% -50%; }
 .live .iwnew .iwanswer:is(:hover, :focus-visible) { text-decoration: underline; }
+
+/* Enlarged text or a very narrow panel: the facts take their own line under the title, the reason the next. */
+@container live (width < 17rem) {
+  .live .iwnew .live-list > .lrow[data-work-row]:not([data-group=ask]) > .lr-in { grid-template-columns: .6rem minmax(0, 1fr); }
+  .live .iwnew .live-list > .lrow[data-work-row]:not([data-group=ask]) > .lr-in > .row-facts { grid-row: 2; grid-column: 2; }
+  .live .iwnew .live-list > .lrow[data-work-row]:not([data-group=ask]) > .lr-in > .lr-work-status { grid-row: 3; }
+}
 
 /* Just now G+D strip & continuous rail */
 .live .feedgd .streampanel {

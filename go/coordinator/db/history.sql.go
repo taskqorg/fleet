@@ -117,6 +117,39 @@ func (q *Queries) HistoryObjectTitle(ctx context.Context, arg HistoryObjectTitle
 	return title, err
 }
 
+const historyOutsideActs = `-- name: HistoryOutsideActs :many
+SELECT DISTINCT ON (subject, verb) subject, verb, actor::text AS actor FROM activity
+WHERE task_id = ANY($1::text[]) AND kind IN ('task', 'question') AND actor LIKE 'agent-connection:%'
+ORDER BY subject, verb, seq DESC
+`
+
+type HistoryOutsideActsRow struct {
+	Subject string
+	Verb    string
+	Actor   string
+}
+
+// The newest act of each kind that an outside session did to these tasks and their questions.
+func (q *Queries) HistoryOutsideActs(ctx context.Context, taskIds []string) ([]HistoryOutsideActsRow, error) {
+	rows, err := q.db.Query(ctx, historyOutsideActs, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryOutsideActsRow
+	for rows.Next() {
+		var i HistoryOutsideActsRow
+		if err := rows.Scan(&i.Subject, &i.Verb, &i.Actor); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyOutsideSessions = `-- name: HistoryOutsideSessions :many
 SELECT id, person_email, client_claim FROM agent_connection WHERE id = ANY($1::text[])
 `

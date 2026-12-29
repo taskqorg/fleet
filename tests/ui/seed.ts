@@ -99,7 +99,8 @@ export function seeder(c: Coordinator, store?: {port: number, objects: Map<strin
   return {sql, bulk, put, execution, task, question, artifact, rows};
 }
 
-// The coordinator and the browser origin in front of it: every request gets the browser secret and the owner.
+// The coordinator and the browser origin in front of it: every request gets the browser secret and the owner, or the
+// person its x-fleet-person header names.
 export async function checkServer(o: {env?: Record<string, string>, store?: boolean, intercept?: http.RequestListener} = {}) {
   const s3 = o.store ? {...await fakeS3(), secrets: mkdtempSync(join(tmpdir(), 'fleet-check-stores-'))} : undefined;
   // One database per check script, so checks of one worktree can run at once.
@@ -108,7 +109,7 @@ export async function checkServer(o: {env?: Record<string, string>, store?: bool
   const proxy = http.createServer((req, res) => {
     o.intercept?.(req, res);
     if (res.headersSent) return;
-    const up = http.request({host: target.hostname, port: target.port, path: req.url, method: req.method, headers: {...req.headers, authorization: 'Bearer ' + c.secret, 'x-fleet-person': OWNER}}, r => { res.writeHead(r.statusCode!, r.headers); r.pipe(res); });
+    const up = http.request({host: target.hostname, port: target.port, path: req.url, method: req.method, headers: {...req.headers, authorization: 'Bearer ' + c.secret, 'x-fleet-person': req.headers['x-fleet-person'] ?? OWNER}}, r => { res.writeHead(r.statusCode!, r.headers); r.pipe(res); });
     up.on('error', () => { res.writeHead(502); res.end(); }); req.pipe(up);
   });
   await new Promise<void>(r => proxy.listen(0, '127.0.0.1', r));
