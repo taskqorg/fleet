@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Ops } from '../api.ts';
 import {
-  AgeChip, Button, Icon, LiveRow, StateDot, WorkFacts, harnesses,
+  AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts, harnesses,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { historyPath, historyText } from './history.tsx';
@@ -123,6 +123,7 @@ export function LiveFeedSection(p: {
     <ul class="live-list">
       <For each={items()} keyed={item => item.entry.seq}>{item => {
         const e = () => item().entry;
+        const failed = () => e().outcome === 'failed';
         const isRead = () => item().tone === 'read';
         const chosen = () => chosenSeq() === e().seq;
         const to = () => historyPath(e());
@@ -146,8 +147,13 @@ export function LiveFeedSection(p: {
           returnKey={`history:${e().seq}`}
           onOpen={open()}
           rail={<span class="evrail">
-            <span class="sig" aria-hidden="true"><Icon name={item().icon} /></span>
-            <StateDot state={LIFE[e().outcome]} label={e().verb} bare />
+            <Show when={failed()} fallback={<>
+              <span class="sig" aria-hidden="true"><Icon name={item().icon} /></span>
+              <StateDot state={LIFE[e().outcome]} label={e().verb} bare />
+            </>}>
+              <StatusMarker icon={item().icon} />
+              <span class="sr-only">{e().verb}</span>
+            </Show>
           </span>}
           facts={<span class="row-facts" data-ui="row-facts">
             <Show when={isRead() && actor()}><span class="who">{actor()}</span></Show>

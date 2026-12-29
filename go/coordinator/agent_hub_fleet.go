@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/mcpserve"
 
 	"github.com/jackc/pgx/v5"
@@ -147,24 +148,31 @@ func (c *hubFleetCall) session() string {
 	return name
 }
 
-// stateSessionTitle keeps the title that a session states for itself (my_access sessionTitle) as an audit record of the
-// session. A title is shown as stated and proves nothing.
-func (a *App) stateSessionTitle(ctx context.Context, r *http.Request, call *hubFleetCall, args json.RawMessage) error {
-	title := statedName(jsonPathString(args, "sessionTitle"))
-	if title == "" || call.sessionID == "" {
-		return nil
-	}
-	target := sessionTitleTarget(call.session())
+// stateSession keeps what a session states of itself (my_access) as audit records: its title, and the machine it runs on,
+// which holds for its connection. Both are shown as stated and prove nothing.
+func (a *App) stateSession(ctx context.Context, r *http.Request, call *hubFleetCall, args json.RawMessage) error {
 	q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call}
-	return a.store.Write(ctx, q, []string{"agent-conn:" + call.auth.connID}, func(q *Request) error {
-		return unscopedNoVal(q, func() error {
-			known, err := q.db().HistorySessionTitles(q.ctx(), []string{target})
-			if err != nil || len(known) > 0 && known[0].Title == title {
-				return err
-			}
-			return audit(q, target, "title", nil, title, auditExtra{})
-		})
-	})
+	for _, s := range []struct{ field, value, target string }{
+		{"title", jsonPathString(args, "sessionTitle"), sessionTitleTarget(call.session())},
+		{"machine", jsonPathString(args, "machine"), sessionTitleTarget(call.auth.connID)},
+	} {
+		value := statedName(s.value)
+		if value == "" || call.sessionID == "" {
+			continue
+		}
+		if err := a.store.Write(ctx, q, []string{"agent-conn:" + call.auth.connID}, func(q *Request) error {
+			return unscopedNoVal(q, func() error {
+				known, err := q.db().HistorySessionStated(q.ctx(), db.HistorySessionStatedParams{Targets: []string{s.target}, Field: s.field})
+				if err != nil || len(known) > 0 && known[0].Stated == value {
+					return err
+				}
+				return audit(q, s.target, s.field, nil, value, auditExtra{})
+			})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sessionTitleTarget(session string) string {

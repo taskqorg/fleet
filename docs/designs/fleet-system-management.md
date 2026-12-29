@@ -215,9 +215,12 @@ A closed Problem says why it left the list. It does not say that its cause is go
 | Outcome | `problem.state` and `problem.closeReason`; a `duplicate` close also names the main Problem in `duplicateOf` |
 | Episode | the opening number, one plus `reopened` |
 | Cause | `proven` only with a proof of the current episode, else `not_proven` with its reason |
+| Restored | `workaround` or `service`, when somebody recorded it for the current opening; absent means unknown |
 | Work | one entry per affected task that the Problem names |
 
 A cause proof names the `version` checked, the `check` of the original manifestation with what was observed, and the `evidence` reference. It is recorded with `problem_update` field `proof`, alone or with the close, under the existing right to update the Problem, and kept in the audit with the episode and the actor. It is an attestation: Fleet does not repeat the check. A `fixed` close without a proof, also every earlier one, stays `not_proven`. A proof of an earlier opening does not carry over (`earlier_episode`). A signal seen after the proof cancels it (`seen_after_check`). A bot records the proof of the surface it verified ([HAL0-DUTY-3](../contracts/fleet-operations.md#hal0-operations-duty)); releasing a diagnostic, a workaround or a restored service is not that proof.
+
+How the work goes on is a fact of its own: `problem_update` field `restored`, alone or with the close. `workaround` says that the work passes the fault while the service is still broken, `service` that the service itself answers again. Fleet cannot derive it: a note or an observation is free text. It is kept in the audit with the episode and the actor, does not carry over to a later opening and proves no cause. A signal seen after `service` cancels it; one after `workaround` does not.
 
 The affected tasks are the one in the Problem's data and its task target, in the Problem's project. Without such a link `worksLinked` is false: whether work recovered is unknown. Each task reads:
 
@@ -239,7 +242,7 @@ Cases from [PROOF](https://fleet.ufobe.com/tasks/3b0e18c5-0267-4e36-bf9d-0f4ac61
 - **PR-P4.** A proof is recorded, then the Problem reopens. The new opening reads `not_proven`, `earlier_episode`.
 - **PR-P5.** A `duplicate` close keeps `duplicateOf`; the main Problem's proof is read on the main Problem.
 
-Rolling back removes the `resolution` read and the `proof` field. Audit records, holds and waits stay.
+Rolling back removes the `resolution` read and the `proof` and `restored` fields. Audit records, holds and waits stay.
 
 **Task liveness.** An idle task awaiting a result has a reconciliation item, delivery watch, result offer, genuine owner decision or Problem.
 

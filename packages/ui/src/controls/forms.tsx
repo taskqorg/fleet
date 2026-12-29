@@ -6,6 +6,7 @@ import { type IconName, type Harness, harnesses, actions } from '../registry.ts'
 import { bytes, exact } from '../format.ts';
 import { isSubmitEnter } from '../keys.ts';
 import { Icon, Button, StateBadge, Ago, SearchBox, HarnessMark, focusOnMount } from './primitives.tsx';
+import { MarkedStatus } from './status-line.tsx';
 import { draftEpoch, draftPersistence } from '../drafts.ts';
 
 /** An unsaved form value; it never claims that a setting was applied (controls/text-field.md). */
@@ -149,8 +150,7 @@ export function CommandPreview(p:
     <Show when={p.kind === 'change' ? p : null} keyed fallback={
       <div class={['cmd-preview', p.kind]} data-ui="command-preview" role={p.kind === 'conflict' ? 'alert' : undefined}>
         <span class="cmd-title">
-          <Icon name="triangle-alert" />
-          <span>{p.kind === 'conflict' ? 'Changed meanwhile' : (p as { title?: string }).title ?? 'Not a command'}</span>
+          <MarkedStatus icon="triangle-alert">{p.kind === 'conflict' ? 'Changed meanwhile' : (p as { title?: string }).title ?? 'Not a command'}</MarkedStatus>
           <span class="grow" />
           <Show when={p.kind === 'conflict' && p.onLoad} keyed>{load => <Button label="Load current" kind="quiet" onClick={load} />}</Show>
         </span>
@@ -536,9 +536,10 @@ export function CodeEditor(p: {
       <For each={problems()}>
         {prob => (
           <div class="problem-line t-danger" role="alert">
-            <Icon name="circle-alert" />
-            <Show when={prob.path} keyed>{path => <span class="mono">{path}</span>}</Show>
-            {prob.message}
+            <MarkedStatus icon="triangle-alert">
+              <Show when={prob.path} keyed>{path => <><span class="mono">{path}</span>{' '}</>}</Show>
+              {prob.message}
+            </MarkedStatus>
           </div>
         )}
       </For>

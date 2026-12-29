@@ -721,6 +721,31 @@ func TestSQLRules(t *testing.T) {
 		returnIdle("a finished answer", 1)
 		lifecycleSQL(t, e, "UPDATE session SET subject=NULL WHERE id=$1", session)
 		run = give(item)
+		// A workaround and a service that works again are different results, and neither proves the cause (FLT-133 PROOF).
+		restored := func(name string, want contract.ProblemRestored, change string) {
+			t.Helper()
+			lifecycleSQL(t, e, "UPDATE problem SET "+change+" WHERE id=$1", item)
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), item)
+				if err != nil {
+					return err
+				}
+				out, err := problemResolution(q, p)
+				if err == nil && (valueOr(out.Restored) != want || out.Cause.State != "not_proven") {
+					t.Errorf("%s: restored %q, cause %s, want %q", name, valueOr(out.Restored), out.Cause.State, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		restored("nobody said", "", "note=note")
+		update("a workaround", 200, contract.ProblemUpdateRequest{Restored: ptr(contract.ProblemRestoredWorkaround)})
+		restored("the signal of a bypassed fault", contract.ProblemRestoredWorkaround, "seen_at=now()+interval '1 minute'")
+		update("the service works", 200, contract.ProblemUpdateRequest{Restored: ptr(contract.ProblemRestoredService)})
+		restored("a signal after it", "", "seen_at=now()+interval '1 minute'")
+		restored("the service", contract.ProblemRestoredService, "seen_at=opened_at")
+		restored("a later opening", "", "reopened=reopened+1")
 		update("nothing to do", 200, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		finish(run, "succeeded", "")
 
@@ -5560,6 +5585,13 @@ func TestSQLRules(t *testing.T) {
 										evidence == nil || evidence.Actor != actorCase.person.Email || evidence.AutomaticBy != nil {
 										return fmt.Errorf("acceptance actor or evidence lost: %v", evidence)
 									}
+									// An old record keeps checked as one string (FLT-133): the task and its Problem still read it.
+									row.AcceptanceEvidence = jsonBytes(doc{"actor": "x@invented", "checked": "Invented triage", "manual": true, "gap": "Not seen live."})
+									work, err := problemWorkResult(q, row)
+									evidence = taskAcceptanceEvidenceFor(row)
+									if kind, _ := youtrackOutcome(row); err != nil || work.Result != "accepted_with_gap" || kind != "gap" || !slices.Equal(evidence.Checked, []string{"Invented triage"}) {
+										return fmt.Errorf("the old acceptance record reads %v, %v, %q (%v)", evidence, work, kind, err)
+									}
 								} else if row.State != db.TaskStateWaiting || row.AcceptedAt != nil {
 									return fmt.Errorf("refused acceptance changed the task: %s", row.State)
 								}
@@ -6978,7 +7010,7 @@ func TestSQLRules(t *testing.T) {
 			as := *auth
 			as.subagent = "reviewer"
 			for _, title := range []string{"first", "MASTER, for Invented"} {
-				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title})); rpcErr != nil || res.IsError {
+				if res, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &as, hub.sessionID, "my_access", jsonBytes(doc{"sessionTitle": title, "machine": "invented-mac"})); rpcErr != nil || res.IsError {
 					t.Fatal(title, rpcErr, res.Content)
 				}
 			}
@@ -6992,6 +7024,9 @@ func TestSQLRules(t *testing.T) {
 				if _, reply := e.callJSON(t, "POST", "/api/ops/history_view", body, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), want) {
 					t.Errorf("a titled session in History, want %s: %s", want, jsonBytes(reply))
 				}
+			}
+			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
+				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
 			}
 		}()
 		// A free call costs nothing, a refused one neither; a billed call without an amount is a gap, never zero. Amounts may be

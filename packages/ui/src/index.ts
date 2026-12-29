@@ -1,4 +1,5 @@
 export * from './controls.tsx';
+export * from './controls/status-line.tsx';
 export * from './virtual-list.tsx';
 export * from './registry.ts';
 export * from './format.ts';

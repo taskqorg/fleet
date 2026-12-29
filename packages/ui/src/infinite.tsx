@@ -3,7 +3,8 @@
 // a quiet loading row, an error row with Retry, and nothing after the last row. Spec: patterns/infinite-list.md.
 import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { Button, Icon, Skeleton } from './controls/primitives.tsx';
+import { Button, Skeleton } from './controls/primitives.tsx';
+import { MarkedStatus } from './controls/status-line.tsx';
 import { actions } from './registry.ts';
 import { createListEnd } from './list-end.ts';
 
@@ -165,8 +166,7 @@ export function ListEnd(p: { pages: Pager; what?: string; rows?: number }) {
       <Show when={p.pages.loading}><Skeleton rows={p.rows ?? 3} /></Show>
       <Show when={p.pages.error} keyed>{e => (
         <div class="list-error" role="alert">
-          <Icon name="circle-alert" />
-          <span class="grow">{p.what ?? 'Older rows'} did not load: {e}</span>
+          <MarkedStatus icon="triangle-alert" cls="grow">{p.what ?? 'Older rows'} did not load: {e}</MarkedStatus>
           <Button label="Retry" icon={actions.retry} onClick={p.pages.retry} />
         </div>
       )}</Show>

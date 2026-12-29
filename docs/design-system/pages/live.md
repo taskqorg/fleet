@@ -94,6 +94,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 * **Phone (390 px):**
   * Intake, figures with visible histories, then stacked charts.
   * The right column follows In work. Nested work remains readable without sideways scroll.
+* **Enlarged text:** the columns stack below 55rem of panel width, so text at 200% stacks them on a desktop. In work below 17rem puts a row's facts on their own line under the title and its reason on the next, except a row with Answer.
 
 ## Inventory
 

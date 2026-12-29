@@ -3,7 +3,8 @@ import type { JSX } from '@solidjs/web';
 import type { HostHealthPoint, HostHealthReply, HostPressureSignal, HostPressureWindow } from '../../../../contracts/generated/ops.ts';
 import { bytes, healthRange, stamp, type Measured } from '../format.ts';
 import { FigureTile, Sparkline } from './figure-tile.tsx';
-import { DetailSection, Icon, KvRow, Num } from './primitives.tsx';
+import { DetailSection, KvRow, Num } from './primitives.tsx';
+import { MarkedStatus } from './status-line.tsx';
 import { Disclosure } from './tables.tsx';
 
 const labels: Record<HostPressureSignal, string> = {
@@ -127,7 +128,7 @@ export function HostHealthReadings(p: { health?: HostHealthReply | null; now: nu
 
 export function HostPressureDisclosure(p: { host?: string; window: HostPressureWindow; open?: boolean; summaryClass?: string; onToggle?: (open: boolean) => void; timeZone?: string; children?: JSX.Element }) {
   return <Disclosure open={p.open} summaryClass={p.summaryClass} onToggle={p.onToggle} summary={<span style={triggerStyle}>
-    <span style={{ color: 'var(--attention-fg)' }}><Icon name="triangle-alert" /> {labels[p.window.signal]}</span>
+    <span style={{ color: 'var(--attention-fg)' }}><MarkedStatus icon="triangle-alert">{labels[p.window.signal]}</MarkedStatus></span>
   </span>}>
     <Show when={p.host}><KvRow label="Host" value={p.host} /></Show>
     <KvRow label="Overlapped" value={<span class="num">{healthRange(p.window.fromMs, p.window.toMs, p.timeZone)}</span>} />
