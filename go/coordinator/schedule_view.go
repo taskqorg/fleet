@@ -43,7 +43,7 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			When: scheduleWhen(t), State: contract.ScheduleStateOk, Evidence: optStr(evidence), ProjectId: t.ProjectID,
 			LastAt: formatTimeOpt(t.LastFireAt), SetBy: optStr(t.EnabledBy), TriggerId: &t.ID, Revision: ptr(int64(t.Revision)),
 		}
-		if len(t.IfChanged) > 0 {
+		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
 		}
 		seq := int64(0)
@@ -64,6 +64,9 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		}
 		if seq > 0 {
 			row.ProblemCode = ptr(problemCode(seq))
+		}
+		if row.State == contract.ScheduleStateOk && deref(t.LastError) != "" {
+			row.State, row.Evidence = contract.ScheduleStateFailed, ptr("The last firing ended with an error.")
 		}
 		if row.CanChange, err = triggerCanEnable(q, t); err != nil {
 			return out, err
@@ -108,13 +111,17 @@ func scheduleWhen(t db.Trigger) string {
 			break
 		}
 	}
+	condition := ""
+	if len(t.IfChanged) > 0 {
+		condition = ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
+	}
 	switch {
 	case t.WhenKind == "manual":
 		return "On demand"
 	case t.WhenKind == "daily":
-		return strings.TrimSpace("Every day " + t.DailyTime + " " + t.DailyZone)
-	case len(t.IfChanged) > 0:
-		return "Checks every " + words + ", wakes on a change of " + strings.Join(t.IfChanged, ", ")
+		return strings.TrimSpace("Every day "+t.DailyTime+" "+t.DailyZone) + condition
+	case condition != "":
+		return "Checks every " + words + condition
 	}
 	return "Every " + words
 }

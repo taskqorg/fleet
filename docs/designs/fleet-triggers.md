@@ -111,7 +111,7 @@ Owner decision, 2026-12-29 (YouTrack FLT-143; the agreement round and its approv
 
 Built so far:
 
-- The rows of triggers, from the read and the monitor states of `trigger_overview` (`overdue` reads `late`, `runaway` reads `failed`), so the caller's project access decides what is listed.
+- The rows of triggers, from the read and the monitor states of `trigger_overview` (`overdue` reads `late`, `runaway` reads `failed`), so the caller's project access decides what is listed. A trigger whose last firing left an error reads `failed` too.
 - The dates that other records carry, group `next`, read by one query (`ScheduleDates`) under each table's row security: a task's start time, the end of a Problem's snooze (its code, never its words), the end day of an active connection key and the end of a balancing setting. These rows are read only: the record itself is changed where it lives.
 - The outside-agent hub offers `schedule_view` with one `projectId`, as its other summary reads. Rows without a project are Fleet's own and show to a person with full access under project `fleet`.
 
