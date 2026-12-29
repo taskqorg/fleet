@@ -262,6 +262,11 @@ UPDATE problem SET stall_since= @since::timestamptz, text= @text, data= @data::j
 WHERE id= @id AND state='open'
  AND (stall_since, text, data) IS DISTINCT FROM (@since::timestamptz, @text::text, @data::jsonb);
 
+-- name: WorkStallDetach :exec
+-- The stall episode ends and the Problem stays open: its own cause is not resolved.
+UPDATE problem SET stall_since=NULL, stall_stage=NULL, stall_deadline=NULL, stall_pass_id=NULL
+WHERE id = @id AND state='open';
+
 -- name: WorkStallDiagnosisStuck :execrows
 UPDATE problem SET phase='stuck', phase_at=now(), stall_deadline=NULL, wake_reason=NULL,
   note=coalesce(nullif(note,''), @fallback_note::text)

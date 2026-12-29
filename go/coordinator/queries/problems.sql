@@ -62,6 +62,8 @@ UPDATE problem SET
  END,
  phase_at = now(), woken_at = NULL, closed_at = NULL, close_reason = NULL, misses = 0, empty_run_by = NULL,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL,
+ -- The stall episode ended with the close. A new opening starts without its stage.
+ stall_since = NULL, stall_stage = NULL, stall_deadline = NULL, stall_pass_id = NULL,
  data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
    THEN jsonb_set(@data::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
    ELSE @data::jsonb END,
