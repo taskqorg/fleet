@@ -5,7 +5,7 @@
 # release of <tag> for $SHA is left as it is; one for another commit fails the run.
 # GitHub API errors 5xx, 429 and network failures are retried with backoff (2 s doubling to 60 s, RELEASE_TRIES attempts,
 # default 8); after a failed create, upload or publish the script reads the state again before the next attempt, since
-# the request may have landed. Any other 4xx fails at once.
+# the request may have landed. Any other 4xx fails at once. A request still running after 120 s is stopped and retried.
 # The workflow token cannot tag a commit whose .github/workflows differ from main's head (HTTP 403 "Resource not
 # accessible by integration", docs/designs/fleet-delivery-pipeline.md#4-automatic-release): on an automatic run whose
 # commit main has moved past with workflow changes, the draft is deleted and the next train considers the newer head.
@@ -29,7 +29,7 @@ note() { echo "$*"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >> "$GITHUB_S
 # once <method> <endpoint> [gh api args]: one request; prints the response. Returns 0, 2 for a 4xx other than 429 (its
 # message stays in $err), 3 for anything worth retrying (5xx, 429, network).
 once() {
-  if gh api --method "$1" "$2" "${@:3}" > "$out" 2> "$err"; then cat "$out"; return 0; fi
+  if timeout --verbose -k 10 120 gh api --method "$1" "$2" "${@:3}" > "$out" 2> "$err"; then cat "$out"; return 0; fi
   [ "${quiet404:-}" = 1 ] && grep -q "HTTP 404" "$err" || cat "$err" >&2
   if grep -Eq 'HTTP 4[0-9][0-9]' "$err" && ! grep -q 'HTTP 429' "$err"; then return 2; fi
   return 3
