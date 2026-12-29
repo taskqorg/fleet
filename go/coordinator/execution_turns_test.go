@@ -8407,10 +8407,10 @@ func TestSQLRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			wait := codeOf("shown") + " Invented wait: the hand-over waits."
-			signed := code + " Invented signed task"
+			titled := code + " Invented signed task"
 			for want, body := range map[string]doc{
-				strings.Join([]string{"merge admitted " + signed + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, "started " + signed}, "\n"): {"excludeKinds": hold, "limit": 5},
-				strings.Join([]string{"merge admitted " + signed + " · invented#7", "started " + signed}, "\n"):                                                         {"excludeKinds": []string{"task", "problem"}, "limit": 2},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "returned " + wait, "closed " + wait, "opened " + wait, "started " + titled}, "\n"): {"excludeKinds": hold, "limit": 5},
+				strings.Join([]string{"merge admitted " + titled + " · invented#7", "started " + titled}, "\n"):                                                         {"excludeKinds": []string{"task", "problem"}, "limit": 2},
 				strings.Join([]string{"returned " + wait, "closed " + wait, "opened " + wait}, "\n"):                                                                    {"kinds": []string{"problem"}},
 			} {
 				body["taskId"] = "signed-task"
