@@ -2795,6 +2795,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				ID: id, WaitReason: ptr(firstString(reason, "placement")), WaitDetail: &detail,
 			})
 		}
+		if back, err := takeBackNotice(q, &e); err != nil || back {
+			return err
+		}
 		var permissionErr error
 		if e.BotContext != nil {
 			permissionErr = verifyQueuedBotAuthority(q, e.BotContext.BotID, deref(e.projectID()), deref(e.DirectedBy))

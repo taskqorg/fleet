@@ -437,8 +437,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
             AND ('delivery:'||dr.verification_key)=ANY(a.progress)
           END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
-   AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
-   AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
+   AND qq.tombstoned_at IS NULL AND qq.kind <> 'acceptance' AND question_blocks_work(qq.holds_work,qq.id,qq.task_id,qq.data))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
@@ -2833,8 +2832,7 @@ const taskReplyBlockedByQuestion = `-- name: TaskReplyBlockedByQuestion :one
 SELECT EXISTS (
  SELECT 1 FROM question other JOIN question answered ON answered.id= $1
  WHERE other.task_id= $2 AND other.state='open' AND other.tombstoned_at IS NULL
- AND other.kind IN ('agent_question','operator_decision','secret')
- AND (other.class <> 'information' OR other.addressed_to LIKE 'bot:%')
+ AND other.kind <> 'acceptance' AND question_blocks_work(other.holds_work,other.id,other.task_id,other.data)
  AND NOT (other.session_id IS NOT DISTINCT FROM answered.session_id AND other.session_id IS NOT NULL
   AND other.asked_at >= date_trunc('milliseconds',answered.answered_at) AND other.seq>answered.seq)
 )::boolean
@@ -3524,9 +3522,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
  )
  AND (
   starts_with(wake.disposition,'installed original reservation stalled:')
-  OR (t.wait_reason='dependency' AND NOT EXISTS (
-   SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IN ('queued','in_progress','waiting','paused')
+  -- Every required task is ready, or one can no longer become ready.
+  OR (t.wait_reason='dependency' AND (
+   SELECT coalesce(bool_and(task_result_ready(b.id)),true) OR coalesce(bool_or(b.id IS NULL OR b.state IN ('failed','cancelled')),false)
+   FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks'
   ))
   OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id

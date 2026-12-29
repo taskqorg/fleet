@@ -173,7 +173,7 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	return "", nil
 }
 
-// replaceUnhandedStart takes back a start that was never handed out when its task paused, project changed or subscription
+// replaceUnhandedStart takes back a start that was never handed out when its task paused or began to wait, its project changed or subscription
 // became unusable. A pause commits the resource release before a normal queued pass can place the same execution again.
 // For the existing project and subscription replacements, it reports whether the caller should place it inline.
 func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (bool, error) {
@@ -200,20 +200,27 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 		return false, err
 	}
 	if e.HostID != nil && e.State == "preparing" && !isTrue(e.StopRequested) && deref(e.PipelineRunID) == "" {
-		paused := e.PausedBeforeHandoff
-		if !paused {
+		held, reason := e.PausedBeforeHandoff, "task paused before hand-out"
+		if !held {
 			// Existing paused tasks can have an old placement without a fence.
-			paused, err = q.db().TaskStartPauseBlocked(q.ctx(), id)
+			held, err = q.db().TaskStartPauseBlocked(q.ctx(), id)
 			if err != nil {
 				return false, err
 			}
 		}
-		if paused {
+		if !held {
+			if _, err := noticeStartWaits(q, id); taskTurnStopped(err) {
+				held, reason = true, "task waits before hand-out"
+			} else if err != nil {
+				return false, err
+			}
+		}
+		if held {
 			s, err := dispatchSessionByID(q, e.SessionID)
 			if err != nil {
 				return false, err
 			}
-			back, err := takeBackUnhandedPlacement(q, &e, &s, "task paused before hand-out")
+			back, err := takeBackUnhandedPlacement(q, &e, &s, reason)
 			if back && err == nil {
 				wakeDispatchAfter(q)
 			}

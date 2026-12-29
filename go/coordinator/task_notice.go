@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"fleet/coordinator/db"
 )
 
@@ -79,6 +81,35 @@ func taskKeepsNotice(q *Request, s *agentSession, task string) error {
 		}
 		return taskWaitError("an answer")
 	})
+}
+
+// noticeStartWaits returns the taskWaitError of a start that a notice made before the task began to wait.
+func noticeStartWaits(q *Request, executionID string) (db.BotTurnMessageRow, error) {
+	row, err := q.db().BotTurnMessage(q.ctx(), &executionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return row, nil
+	}
+	if err != nil {
+		return row, err
+	}
+	m, err := messageOf(row.Message)
+	if err != nil || !fleetNotice(m.Source, m.RequestID, m.BotWake) {
+		return row, err
+	}
+	s, err := sessionByID(q, m.SessionID)
+	if err != nil {
+		return row, err
+	}
+	return row, taskKeepsNotice(q, &s, firstString(s.DeliveryID, s.TaskID))
+}
+
+// takeBackNotice returns such a start, before it has a host, to the queue: the conversation is free for the answer.
+func takeBackNotice(q *Request, e *dispatchExecution) (bool, error) {
+	row, err := noticeStartWaits(q, e.ID)
+	if !taskTurnStopped(err) {
+		return false, err
+	}
+	return true, takeBackStart(q, e, row, err.Error())
 }
 
 // questionHolder: who answers an open question: its addressee, the coordinator for its own class, else the fallback.
