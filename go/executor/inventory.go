@@ -635,13 +635,13 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 	if e.cleanupDB == nil {
 		return projects, nil, 0, false
 	}
-	rows, err := e.cleanupDB.QueryContext(e.baseCtx(), `SELECT DISTINCT json_extract(body, '$.payload.projectId'),
+	rows, err := e.cleanupDB.QueryContext(e.baseCtx(), `SELECT json_extract(body, '$.payload.projectId'),
 		coalesce(json_extract(env.value, '$.checkoutPath'), ''),
-		coalesce(json_extract(body, '$.payload.workingDirectory'), '')
+		coalesce(json_extract(body, '$.payload.workingDirectory'), ''), min(terminal) = 0
 		FROM commands LEFT JOIN json_each(body, '$.payload.project.environments') env
 		ON json_extract(env.value, '$.hostId') = ?
 		WHERE json_type(body, '$.payload.projectId') = 'text'
-		ORDER BY 1, 2`, e.host)
+		GROUP BY 1, 2, 3 ORDER BY 1, 2`, e.host)
 	if err != nil {
 		scan.missed("journal checkouts", err)
 		return projects, nil, 0, false
@@ -656,9 +656,11 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 			checkoutBases[path] = repo.base
 		}
 	}
+	targets := e.readinessCache.getTargets() // the checkouts of today's projects; nil until the coordinator sends them
 	for rows.Next() {
 		var project, declared, explicit string
-		if err := rows.Scan(&project, &declared, &explicit); err != nil {
+		var open bool
+		if err := rows.Scan(&project, &declared, &explicit, &open); err != nil {
 			scan.missed("journal checkouts", err)
 			return projects, nil, 0, false
 		}
@@ -669,7 +671,9 @@ func (e *executor) measureCheckoutAllocation(repos []knownRepository, scan *disk
 			}
 			absolute, err := canon(path)
 			if err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
+				// A path that only finished commands name is no gap: no project has its checkout there now.
+				named := open || targets == nil || slices.ContainsFunc(targets, func(t contract.HostReadinessTarget) bool { return str0(t.CheckoutPath) == path })
+				if !errors.Is(err, fs.ErrNotExist) && named {
 					complete = false
 					scan.missed(path, err)
 				}
