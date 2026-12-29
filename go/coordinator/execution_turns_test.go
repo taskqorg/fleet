@@ -1797,7 +1797,11 @@ func TestSQLRules(t *testing.T) {
 				for range 2 {
 					err = errors.Join(err, agentCommandReceipt(q, &steers[0], &run, "completed"))
 				}
-				return err
+				turns, lost := transcript(q, session)
+				if text := renderHandoff(turns, "host_move", "invented"); strings.Count(text, "\nSent while the turn ran: Taken words") != 1 {
+					t.Errorf("the handoff after a message that a running turn of %s took: %s", harness, text)
+				}
+				return errors.Join(err, lost)
 			})(as("")); err != nil {
 				t.Fatal(err)
 			}

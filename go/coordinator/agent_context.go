@@ -507,9 +507,12 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int, th
 	for _, e := range es {
 		user := ""
 		for _, m := range msgs {
-			if m.ExecutionID == e.ID {
+			switch {
+			case m.ExecutionID != e.ID:
+			case m.rest["writer"] != nil: // the running turn took it (steeredMessage)
+				user += "\nSent while the turn ran: " + m.Text
+			case user == "":
 				user = m.Text
-				break
 			}
 		}
 		state := e.State
