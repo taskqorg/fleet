@@ -43,14 +43,15 @@ const (
 	saveTableFunction   = "migration_save_table"
 )
 
-// harmlessFunctions: PostgreSQL functions that change no stored value (nextval only moves a sequence on). An unknown
+// harmlessFunctions: PostgreSQL functions that change no stored value (nextval only moves a sequence on, and
+// pg_clear_relation_stats only clears planner statistics). An unknown
 // call is a finding, so add a function here only after reading its manual page. An overload in the repository would
 // take the call, so a name that schema/ or the migration defines does not count.
 var harmlessFunctions = nameSet(`abs array_agg array_length btrim cardinality ceil char_length concat concat_ws convert_to count date_trunc decode
 	digest encode extract first_value floor format gen_random_uuid greatest hashtext jsonb_agg jsonb_array_elements
 	jsonb_array_elements_text jsonb_array_length jsonb_build_array jsonb_build_object jsonb_each jsonb_each_text
 	jsonb_object_agg jsonb_object_keys jsonb_populate_record jsonb_set jsonb_strip_nulls jsonb_typeof lag
-	last_value lead left length lower ltrim make_interval max md5 min nextval now octet_length pg_input_is_valid
+	last_value lead left length lower ltrim make_interval max md5 min nextval now octet_length pg_clear_relation_stats pg_input_is_valid
 	rank regexp_match regexp_matches regexp_replace regexp_split_to_table replace right round row_number rtrim
 	sha256 split_part starts_with string_agg string_to_array strpos substr substring sum timezone to_char
 	to_jsonb to_timestamp trim_scale trunc unnest upper`)
