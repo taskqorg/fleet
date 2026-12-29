@@ -77,6 +77,7 @@ func prepareWorkerGoTool(root, targetExe string) (wrapperPath, lockPath string, 
 		return "", "", errors.New("go-tool lock must be a regular file owned by the executor user")
 	}
 	tmp := filepath.Join(toolDir, fmt.Sprintf(".%s-%d", goToolexecName, os.Getpid()))
+	defer os.Remove(tmp)
 	_ = os.Remove(tmp)
 	// A copy, not a link: Antigravity's sandbox shows this folder and hides the release folder a link would lead to.
 	program, err := os.ReadFile(targetExe)
@@ -87,7 +88,6 @@ func prepareWorkerGoTool(root, targetExe string) (wrapperPath, lockPath string, 
 		return "", "", err
 	}
 	if err := os.Rename(tmp, wrapperPath); err != nil {
-		_ = os.Remove(tmp)
 		return "", "", err
 	}
 	return wrapperPath, lockPath, nil
