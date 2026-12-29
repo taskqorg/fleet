@@ -9042,6 +9042,15 @@ func TestSQLRules(t *testing.T) {
 			if entry := run.entry(0); run.State != "running" || entry.ExecutionRef == nil {
 				t.Errorf("a coding run in a project without GitLab: %s, %+v", run.State, entry.Problem)
 			}
+			// A local agent keeps YouTrack and gets no paid provider, whose calls name their project on the hub alone.
+			for _, provider := range hubOnlyProviders {
+				if err := apiConnectionPut(q, apiConnection{ID: "connection:own-" + provider, Name: "own-" + provider, Provider: provider, Holder: testOwnerEmail, Intake: "all", Access: connAccess{Projects: []string{"*"}}}); err != nil {
+					return err
+				}
+			}
+			if names, err := localAgentWanted(q, "invented-claude"); err != nil || !slices.Contains(names, "youtrack") || strings.Contains(strings.Join(names, " "), "own-") {
+				t.Errorf("a local agent's connections: %v (%v)", names, err)
+			}
 			return undo
 		}); !errors.Is(err, undo) {
 			t.Fatal(err)
