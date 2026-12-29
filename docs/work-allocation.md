@@ -125,13 +125,11 @@ Antigravity applies the Gemini group to `gemini-*` models and the Claude and GPT
 
 ### Queue priority
 
-A placement pass tries queued runs in the order they were queued. Queue priority (`go/coordinator/queue_priority.go`) proposes another order for the same runs; it admits nothing, and every requirement, hold, permission, limit and budget above still decides each start.
+A placement pass tries queued runs in the order they were queued, except that neighbours alike in what they ask for trade places (`go/coordinator/queue_priority.go`), in every project. The order admits nothing: every requirement, hold, permission, limit and budget above still decides each start.
 
-- Runs trade places only with their neighbours of one project, task priority class and requested harness, model, host and account. An urgent run, a run of no task (chat, bot) and a run of unknown age keep their slot, and no run passes them.
+- Neighbours are alike when they share the project, the task priority class and the requested harness, model, host and account. An urgent run, a run of no task (chat, bot) and a run of unknown age keep their slot, and no run passes them.
 - A run queued 15 minutes or longer goes before every younger neighbour, oldest first. Younger runs go by the number of tasks that accepting their task alone would make ready, then by age.
 - That number counts direct `blocks` dependents of the same project that are queued, or waiting on the dependency only, not held or scheduled, with every other blocker ready. Further levels count nothing.
-- **Comparison only, the default.** The coordinator places in the queued order and logs each new difference as `queue priority … current […]; by age […]; proposed […]`, each run as `task:number`.
-- **Pilot.** `FLEET_QUEUE_PRIORITY_PROJECTS` ([configuration](configuration.md#coordinator-settings-queue-priority)) names the projects whose runs are placed in the proposed order. Clearing it restores the queued order.
 
 ### Host-only paths in the task
 

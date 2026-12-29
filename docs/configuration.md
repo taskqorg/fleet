@@ -420,10 +420,6 @@ A host needs no connection files. A run granted an API key connection gets its t
 
 API key connections ([connections](designs/fleet-connections.md)) keep key values in `FLEET_SECRET_DIR` (PDS18: `/home/fleet/.config/fleet/secrets`): `connections/<connection>/<fingerprint>`, one value per file, mode 0600. Add keys on the API keys screen (owner) or move a one-key-per-line file there with `scripts/connections-import.sh <file> <connection> <secret dir> fleet` as root; the coordinator registers new files at start. The coordinator writes the gateway snapshot (no values) to `FLEET_GATEWAY_DIR/snapshot.json` and ingests the gateway spool from `FLEET_GATEWAY_DIR/state/spool`. The gateway (`deploy/infrastructure/fleet-gateway.service`, user unit of `fleet`) reads `/home/fleet/.config/fleet/gateway.json`. The nightly backup encrypts the secret directory to `FLEET_BACKUP_AGE_RECIPIENT` (`/home/fleet/.config/fleet/backup-age.env`, with `FLEET_SECRET_DIR`).
 
-## Coordinator settings: queue priority
-
-`FLEET_QUEUE_PRIORITY_PROJECTS` in the coordinator's environment file is a comma-separated list of project ids for the [queue priority](work-allocation.md#queue-priority) pilot. Empty, the default, compares and logs only. The coordinator reads it from its environment, so a change applies after a restart.
-
 ## People and identity
 
 The guard (`fleet-gateway guard`, `go/gateway/guard.go`) verifies the Cloudflare Access JWT and returns `Authorization: Bearer <browser secret>` and `X-Fleet-Person: <verified e-mail>`; Caddy strips a client-sent `X-Fleet-Person`. The coordinator reads `FLEET_PEOPLE_FILE` (required), the `people.json` of [people and access](designs/fleet-people-access.md): `[{email, name, roles, owner?, grants: [{kind, id}]}]` with exactly one `owner: true`. A browser request without the header is 401; an e-mail not in the file is 403; a host request with the header is 403.

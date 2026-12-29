@@ -81,7 +81,6 @@ type App struct {
 	balancePending      atomic.Int64
 	dispatchDoneGen     uint64
 	subscriptionStalls  atomic.Pointer[dispatchStalls]
-	queueOrderLogged    atomic.Pointer[string] // the last logged difference of queue priority (queue_priority.go)
 	defectProducer      *PlacementDefectProducer
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}

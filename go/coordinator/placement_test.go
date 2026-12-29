@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/projectpublisher"
 )
 
@@ -392,6 +393,26 @@ func TestPlacement(t *testing.T) {
 	defer cancel()
 	check("a poll whose pass is done waits for later requests", waiting.waitDispatchCaughtUp(late, 1) != nil, false)
 	check("a poll whose pass is not done goes on", waiting.waitDispatchCaughtUp(late, 2) == nil, false)
+	t.Run("queue order", func(t *testing.T) {
+		now := time.Now()
+		run := func(id, project, priority string, minutes, unlocks int) db.DispQueuedRankRow {
+			return db.DispQueuedRankRow{ID: id, ProjectID: project, Priority: priority, Resources: "claude|sonnet||",
+				QueuedAt: now.Add(-time.Duration(minutes) * time.Minute).UnixMilli(), Unlocks: int32(unlocks)}
+		}
+		rows := []db.DispQueuedRankRow{
+			run("old", "a", "normal", 20, 0), run("mid", "a", "normal", 9, 0), run("unblocks", "a", "normal", 5, 2),
+			run("urgent", "a", "urgent", 4, 0), run("after", "a", "normal", 3, 3),
+			run("chat", "", "", 2, 0), run("other", "b", "normal", 1, 5),
+		}
+		rankQueued(rows, now)
+		var got []string
+		for _, r := range rows {
+			got = append(got, r.ID)
+		}
+		if want := "old unblocks mid urgent after chat other"; strings.Join(got, " ") != want {
+			t.Errorf("order %q, want %q", strings.Join(got, " "), want)
+		}
+	})
 }
 
 func checkPublicLimitsSnapshot(t *testing.T) {
