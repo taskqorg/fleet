@@ -211,11 +211,16 @@ func requestApproval(q *Request, e agentExecution, project string, scope approva
 			case prev.State == "open":
 				out.State = contract.ApprovalStateOpen
 			case prev.State == "answered" && (prev.Answer == approvalYes || prev.Answer == old.mergeYes()):
-				out.State, out.AnsweredBy = contract.ApprovalStateApproved, &prev.AnsweredBy
+				out.State = contract.ApprovalStateApproved
 			case prev.State == "answered":
-				out.State, out.AnsweredBy = contract.ApprovalStateDeclined, &prev.AnsweredBy
+				out.State = contract.ApprovalStateDeclined
 			default:
 				out.State = contract.ApprovalStateWithdrawn
+			}
+			if prev.State == "answered" { // an agent's answer never reads as the person's own word
+				by, err := answererOf(q, prev.ID, prev.AnsweredBy)
+				out.AnsweredBy, out.RightsOf = &by, rightsOf(prev.AnsweredBy)
+				return out, err
 			}
 			return out, nil
 		}

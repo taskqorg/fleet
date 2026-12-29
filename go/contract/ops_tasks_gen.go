@@ -2321,6 +2321,7 @@ type ProjectQuestion struct {
 	ProjectId      string               `json:"projectId"`
 	RequestId      string               `json:"requestId"`
 	Reused         *bool                `json:"reused,omitempty"`
+	RightsOf       *string              `json:"rightsOf,omitempty"`
 	State          string               `json:"state"`
 	Text           string               `json:"text"`
 }
