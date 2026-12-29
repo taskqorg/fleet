@@ -129,8 +129,7 @@ func historySessionValue(e contract.HistoryEntry) string {
 // All History search consumers walk the same scoped and presented matches.
 // The list stops at a full page. Aggregates and suggestions traverse the period.
 func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access historyAccess, releases bool, match historyMatch, before int64, visit func(historyStored, []historyValue) bool) error {
-	const firstBatch, nextBatch = 512, 8192
-	batch := firstBatch
+	const batch = 512
 	now, zone := time.Now(), time.UTC
 	if name := deref(filter.Timezone); name != "" {
 		var err error
@@ -140,13 +139,15 @@ func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access 
 		}
 	}
 	hostLabels := map[string]string{}
+	reads := newHistoryActorReads(access.savedScope)
+	foldCalls := valueOr(filter.Fold) && valueOr(filter.FoldCalls)
 	for {
 		sql, args := sqlHistorySearchPage(filter, before, batch, access, releases)
-		rows, err := readHistoryRows(q, releases, sql, args)
+		rows, err := readHistoryRows(q, access, releases, sql, args)
 		if err != nil {
 			return err
 		}
-		if err := prepareHistoryRows(q, rows, valueOr(filter.Fold) && valueOr(filter.FoldCalls)); err != nil {
+		if err := prepareHistoryRows(q, rows, access.limited, foldCalls); err != nil {
 			return err
 		}
 		entries := make([]contract.HistoryEntry, len(rows))
@@ -169,7 +170,7 @@ func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access 
 				}
 			}
 		}
-		if err := presentHistoryEntries(q, entries); err != nil {
+		if err := reads.presentEntries(q, entries); err != nil {
 			return err
 		}
 		for i, e := range entries {
@@ -190,7 +191,6 @@ func walkHistoryMatches(q *Request, filter *contract.HistoryViewRequest, access 
 			return nil
 		}
 		before = rows[len(rows)-1].e.Seq
-		batch = nextBatch
 	}
 }
 
