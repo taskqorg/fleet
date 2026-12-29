@@ -1627,11 +1627,11 @@ func TestSQLRules(t *testing.T) {
 		}
 		tasker["settings"].(doc)["taskProject"] = "specq"
 		e.opInto(t, "trigger_save", tasker, e.ownerHeaders(), &doc{})
-		var ran contract.TriggerRunReply
-		e.opInto(t, "trigger_run", doc{"id": tasker["id"]}, e.ownerHeaders(), &ran)
+		var taskRun contract.TriggerRunReply
+		e.opInto(t, "trigger_run", doc{"id": tasker["id"]}, e.ownerHeaders(), &taskRun)
 		var made int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE project_id='specq' AND title='Invented task from a trigger' AND expected_outcome='Invented outcome'`).Scan(&made); err != nil || made != 1 || !ran.Sent || deref(ran.Trigger.Settings.TaskProject) != "specq" {
-			t.Errorf("a trigger with a task project makes one task: %d tasks, sent %v, %+v, %v", made, ran.Sent, ran.Trigger.Settings, err)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE project_id='specq' AND title='Invented task from a trigger' AND expected_outcome='Invented outcome'`).Scan(&made); err != nil || made != 1 || !taskRun.Sent || deref(taskRun.Trigger.Settings.TaskProject) != "specq" {
+			t.Errorf("a trigger with a task project makes one task: %d tasks, sent %v, %+v, %v", made, taskRun.Sent, taskRun.Trigger.Settings, err)
 		}
 		armed := db.Trigger{Enabled: true, WhenKind: "at", NextAt: &onceAt}
 		slot, early := triggerDue(armed, onceAt.Add(-time.Second))
