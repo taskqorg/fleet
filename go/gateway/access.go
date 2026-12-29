@@ -373,7 +373,7 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 	out := sqlReply{Columns: []string{}, Rows: [][]any{}}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return out, err
+		return out, fmt.Errorf("%w: %w", errAccessOpen, err)
 	}
 	defer tx.Rollback()
 	if pg {
@@ -511,6 +511,9 @@ func (g *gateway) queryColumns(ctx context.Context, db *sql.DB, text string) str
 	return strings.Join(tables, "; ")
 }
 
+// errAccessOpen marks an error from before the caller's statement ran.
+var errAccessOpen = errors.New("the database did not open")
+
 // accessQueryError classifies driver errors after the request reached the database.
 func accessQueryError(err error) string {
 	var pe *pgconn.PgError
@@ -526,8 +529,12 @@ func accessQueryError(err error) string {
 		state = pe.Code
 	case errors.As(err, &my):
 		switch my.Number {
-		case 1045, 1049, 1040:
+		case 1040, 1045, 1203, 1226: // too many connections, login refused, the user's connection or resource limit
 			return "access-db-unavailable"
+		case 1044, 1049: // no right on the database, unknown database: also the answer to a statement that names another one
+			if errors.Is(err, errAccessOpen) {
+				return "access-db-unavailable"
+			}
 		case 3024: // MySQL query execution timeout
 			return "query-refused"
 		}

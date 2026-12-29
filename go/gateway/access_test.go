@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -98,11 +99,12 @@ func (p *readOnlyProbe) QueryContext(context.Context, string, []driver.NamedValu
 type wrongColumn struct {
 	readOnlyProbe
 	asked, reply string
-	refusal      *pgconn.PgError
+	opening      error
+	refusal      error
 	rows         int
 }
 
-func (p *wrongColumn) Connect(context.Context) (driver.Conn, error) { return p, nil }
+func (p *wrongColumn) Connect(context.Context) (driver.Conn, error) { return p, p.opening }
 func (p *wrongColumn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if !strings.Contains(query, "information_schema") {
 		return nil, p.refusal
@@ -175,6 +177,21 @@ func unknownColumn(t *testing.T) {
 			map[string]json.RawMessage{"sql": json.RawMessage(`"SELECT 1 FROM x"`)}, "application/json")
 		if got.sqlState != c.code || !strings.Contains(string(got.body), c.want) {
 			t.Errorf("%s on %s: %s, want %q", c.code, c.database, got.body, c.want)
+		}
+	}
+
+	// MySQL gives SQLSTATE 42000 to a missing right on the grant's database and to a used-up limit too.
+	for _, c := range []struct {
+		number  uint16
+		opening bool
+		want    string
+	}{{1044, true, "access-db-unavailable"}, {1044, false, "query-refused"}, {1203, true, "access-db-unavailable"}, {1226, false, "access-db-unavailable"}, {1064, false, "query-refused"}} {
+		probe := &wrongColumn{refusal: &mysql.MySQLError{Number: c.number, SQLState: [5]byte([]byte("42000"))}}
+		if c.opening {
+			probe.opening = probe.refusal
+		}
+		if _, err := g.runQuery(t.Context(), sql.OpenDB(probe), false, "SHOW TABLES FROM shop", 1, 1<<10); accessQueryError(err) != c.want || accessSQLState(err) != "42000" {
+			t.Errorf("MySQL %d, while opening %t: %v is %s, want %s", c.number, c.opening, err, accessQueryError(err), c.want)
 		}
 	}
 }
