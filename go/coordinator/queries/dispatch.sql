@@ -366,7 +366,7 @@ WITH flagged AS (
    OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb)) LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  -- The run's id is its own step: under row security a condition that computes it may use no index.
- CROSS JOIN LATERAL (SELECT coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1)) AS id OFFSET 0) step_run
+ CROSS JOIN LATERAL (SELECT coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))::text AS id OFFSET 0) step_run
  WHERE state IN ('preparing','running','waiting')
   AND execution.seq > sqlc.arg(after_seq)::bigint
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))

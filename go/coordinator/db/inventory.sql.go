@@ -298,7 +298,7 @@ LEFT JOIN LATERAL (
 ) latest_task ON s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
 CROSS JOIN LATERAL (
   SELECT coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END,
-    latest_task.task_id, parent.task_id) AS id OFFSET 0
+    latest_task.task_id, parent.task_id)::text AS id OFFSET 0
 ) named_task
 LEFT JOIN LATERAL (SELECT id, accepted_at, state FROM task WHERE id = named_task.id LIMIT 1) t ON true
 ORDER BY d.id COLLATE "C"
