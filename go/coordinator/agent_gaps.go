@@ -64,7 +64,7 @@ type gapRules struct {
 }
 
 type gapFamily struct {
-	NoFinding []string                 `json:"noFinding,omitempty"` // database-error: SQLSTATEs that open no finding
+	NoFinding []string                 `json:"noFinding,omitempty"` // database-error: SQLSTATE classes (the first two characters) that open no finding
 	Label     string                   `json:"label"`
 	Title     string                   `json:"title"`
 	Setting   contract.AgentGapSetting `json:"setting"`
