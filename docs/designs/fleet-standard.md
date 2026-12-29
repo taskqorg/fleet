@@ -102,7 +102,8 @@ casts and enum comparisons are not. So a screen query chooses its rows by such c
 summary such as `execution_spend`), and only then joins and builds what it returns. Sums that a screen rereads are
 kept by a pass or at ingest (`runner_call_hour`), not recomputed per read ([data layer](fleet-data-layer.md)).
 The whole condition must be leakproof. A key compared with a value taken from another row's JSON
-(`t.id = c.payload->>'runToken'`) or cut out of a text is not, and each call then reads the whole table (`run_token`,
+(`t.id = c.payload->>'runToken'`), cut out of a text or built from another row's number
+(`a.target = 'problem:P-' || p.seq`) is not, and each call then reads the whole table (`run_token`,
 `execution`, 2026-12-23). Compute the value first (a parameter, a scalar subquery or a `MATERIALIZED` step), then
 compare the key with the finished value.
 

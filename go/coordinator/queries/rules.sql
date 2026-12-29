@@ -55,13 +55,17 @@ FROM execution e WHERE e.state='running' AND e.observation='confirmed' AND NOT c
 -- name: RulesPassCards :many
 -- When each absence-pass Problem was open in the last 7 days, from its history: the row keeps only the last occurrence.
 -- The window keeps the history a lookup by index per Problem; as a plain join it read the whole audit log for each one.
+-- The key is finished in the materialized step: built beside the comparison, row security takes the index away (S2a).
+WITH card AS MATERIALIZED (
+ SELECT p.cause, 'problem:P-' || p.seq AS target FROM problem p WHERE p.rule = 'absence-pass'
+)
 SELECT substr(p.cause, length('problem:absence:') + 1)::text AS pass,
  (extract(epoch FROM h.opened) * 1000000)::bigint AS opened_us, (extract(epoch FROM h.closed) * 1000000)::bigint AS closed_us
-FROM problem p CROSS JOIN LATERAL (
+FROM card p CROSS JOIN LATERAL (
  SELECT a.field, a.at AS opened, coalesce(lead(a.at) OVER (ORDER BY a.seq), now()) AS closed
- FROM audit_log a WHERE a.target = 'problem:P-' || p.seq AND a.field IN ('open', 'close')
+ FROM audit_log a WHERE a.target = p.target AND a.field IN ('open', 'close')
 ) h
-WHERE p.rule = 'absence-pass' AND h.field = 'open' AND h.closed > now() - interval '7 days' ORDER BY h.opened;
+WHERE h.field = 'open' AND h.closed > now() - interval '7 days' ORDER BY h.opened;
 
 -- name: RulesResourceFailing :many
 -- Resource work whose attempts reached the failing level (work_kit.go): an execution's work, a project build, a metadata repair.
