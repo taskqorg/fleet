@@ -1,0 +1,221 @@
+package main
+
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"fleet/contract"
+)
+
+// historyThings: the word before the name of what a stored change is about.
+var historyThings = map[string]string{
+	"access-grant": "Access grant", "access-server": "Server", "account": "Account", "agent-connection": "Outside agent",
+	"apps-edge": "Apps gateway", "bot": "Bot", "budget": "Budget", "connection": "Connection", "connection-key": "Connection key",
+	"deleted-account": "Account", "deleted-connection": "Connection", "host": "Host", "people": "People", "person-group": "Group",
+	"project": "Project", "project-app": "Project app", "service-grant": "Service grant", "telegram-room": "Telegram room", "trigger": "Trigger",
+}
+
+// historyWords: what happened, by the kind of the thing and the changed field, and by the new value where that value has
+// words of its own. The part after | is for a value that is absent, false or empty. {value} is the new value, {from} and
+// {to} are " from <previous>" and " to <new>", {set} is changed, set or removed, and {arg} is what the field itself names.
+// A field that is not here reads as its own words.
+var historyWords = map[string]string{
+	"access-grant state":              "{value}",
+	"access-grant state asked":        "requested",
+	"access-grant state provisioning": "being set up",
+	"access-grant state revoking":     "being revoked",
+	"access-server hostKey":           "host key recorded",
+	"account holder":                  "holder changed",
+	"account switchPct":               "quota line {set}{from}{to}",
+	"account take":                    "projects changed",
+	"agent-connection connected":      "connected",
+	"agent-connection renewed-again":  "connected again",
+	"agent-connection revoked":        "revoked",
+	"apps-edge state":                 "{value}",
+	"bot avatar":                      "picture changed",
+	"bot identity":                    "look changed",
+	"bot paused":                      "paused|resumed",
+	"bot settingsRevision":            "settings saved as revision {value}",
+	"budget limit":                    "limit raised",
+	"connection access":               "access changed",
+	"connection http":                 "site calls changed",
+	"connection key":                  "key changed{from}{to}",
+	"connection tools":                "tools changed",
+	"connection-key connection":       "moved{from}{to}",
+	"definition deletedAt":            "deleted",
+	"definition revision":             "saved as revision {value}",
+	"deleted-account account":         "removed",
+	"deleted-connection connection":   "removed",
+	"host autoUpdate off":             "automatic updates turned off",
+	"host autoUpdate on":              "automatic updates turned on",
+	"host harnesses":                  "agents changed",
+	"host maxConcurrent":              "run limit {set}{from}{to}",
+	"host paused":                     "paused|resumed",
+	"host release":                    "updated{from}{to}",
+	"host state":                      "{value}",
+	"people cloudflare-access":        "sign-in access changed",
+	"people people":                   "changed",
+	"person agentConnectionsRevoked":  "outside agents revoked",
+	"person harnessPreferences":       "preference for {arg} {set}",
+	"person-group deleted":            "deleted",
+	"person-group member":             "member {arg} added|member {arg} removed",
+	"person-group project":            "given project {arg}|no longer has project {arg}",
+	"project checkoutPreparation":     "checkout preparation started",
+	"project deletedAt":               "deleted",
+	"project gitRead":                 "repository read access given to a run",
+	"project only":                    "allowed hosts and agents changed|allowed hosts and agents no longer limited",
+	"project purge":                   "erased with its records",
+	"project-app key":                 "key created",
+	"project-app state":               "{value}",
+	"publishing cancel_merge_request": "merge cancelled",
+	"publishing mark_ready":           "marked ready",
+	"publishing publish_draft":        "published as a draft",
+	"publishing record_code_review":   "review recorded",
+	"publishing request_merge":        "merge requested",
+	"service-grant credentialsTaken":  "credentials taken",
+	"service-grant enrolled":          "enrolled",
+	"service-grant renewal":           "renewal {value}",
+	"service-grant renewalPaused":     "renewal paused|renewal resumed",
+	"service-grant revoked":           "revoked",
+	"telegram-person telegramUserId":  "Telegram linked|Telegram unlinked",
+	"telegram-room projectHint":       "assigned to project {value}|no longer assigned to a project",
+	"trigger deleted":                 "deleted",
+	"trigger revision":                "saved as revision {value}",
+	"trigger youtrackBindingRevision": "YouTrack connection changed",
+	"trigger youtrackDisconnected":    "disconnected from YouTrack",
+	"trigger youtrackProject":         "connected to a YouTrack project",
+}
+
+var (
+	historySlug  = regexp.MustCompile(`^[a-z0-9][a-z0-9./-]*$`)
+	historyPlain = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._/-]{0,39}$`)
+	historyUUID  = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-`)
+	historyUpper = regexp.MustCompile(`[A-Z]`)
+)
+
+const historyTitleStored = 300 // fleet_activity() cuts a title there
+
+// wordHistory gives each entry of a changed setting or access, a host's release and Fleet's own delivery steps its
+// sentence: the name of the thing as the title, what happened as the verb. The caller's scope decides which names it
+// finds; a thing without a readable name is only its kind, never its id (OR-38). A title cut when stored says so.
+func wordHistory(q *Request, entries []*contract.HistoryEntry) error {
+	var changed []*contract.HistoryEntry
+	var ids []string
+	for _, e := range entries {
+		if utf8.RuneCountInString(e.Title) == historyTitleStored {
+			e.Title += "…"
+		}
+		field, _ := jsonText(e.Detail["field"])
+		space, id, _ := strings.Cut(e.Subject, ":")
+		if field == "" || field == "update" || space == "publishing-merge" ||
+			!slices.Contains([]contract.HistoryKind{contract.HistoryKindSettings, contract.HistoryKindAccess, contract.HistoryKindRelease, contract.HistoryKindDelivery}, e.Kind) {
+			continue
+		}
+		changed, ids = append(changed, e), append(ids, id)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	done := historyStage(q, "changed_names")
+	rows, err := q.db().HistoryChangedNames(q.ctx(), ids)
+	done(err)
+	if err != nil {
+		return err
+	}
+	names := make(map[string]string, len(rows))
+	for _, row := range rows {
+		names[row.Target] = row.Name
+	}
+	for _, e := range changed {
+		wordHistoryChange(q, e, names[e.Subject])
+	}
+	return nil
+}
+
+func wordHistoryChange(q *Request, e *contract.HistoryEntry, name string) {
+	person := func(email string) string {
+		if p := q.peopleSnapshot().person(email); p != nil {
+			return firstString(p.Name, email)
+		}
+		return email
+	}
+	space, id, _ := strings.Cut(e.Subject, ":")
+	field, _ := jsonText(e.Detail["field"])
+	arg := ""
+	if i := strings.IndexAny(field, ":."); i > 0 {
+		field, arg = field[:i], field[i+1:]
+	}
+	if strings.Contains(arg, "@") {
+		arg = person(arg)
+	}
+	thing := historyThings[space]
+	switch space {
+	case "definition":
+		kind, of, _ := strings.Cut(id, "/")
+		thing, id = strings.ToUpper(kind[:min(len(kind), 1)])+kind[min(len(kind), 1):], of
+	case "person", "telegram-person":
+		name = person(id)
+	case "people":
+		if arg != "" {
+			thing, name = "", arg
+		}
+	case "publishing":
+		change, _ := jsonAs[struct {
+			Title  string
+			Number int64
+		}](e.Detail["value"])
+		if thing = "A change in"; change.Number > 0 {
+			thing, name = "", strings.TrimPrefix(change.Title, "Draft: ")
+			if name != "" {
+				name += " · "
+			}
+			name += id + "#" + strconv.FormatInt(change.Number, 10)
+		}
+	}
+	if name == "" && historySlug.MatchString(id) && !historyUUID.MatchString(id) {
+		name = id
+	}
+	value, previous := e.Detail["value"], e.Detail["previous"]
+	to, from := historyPlainValue(value), historyPlainValue(previous)
+	key := space + " " + field
+	words := firstString(historyWords[key+" "+to], historyWords[key],
+		strings.NewReplacer("_", " ", "-", " ").Replace(historyUpper.ReplaceAllStringFunc(field, func(x string) string { return " " + strings.ToLower(x) }))+" {set}{from}{to}")
+	set := "changed"
+	if !historyGiven(value) {
+		set, from = "removed", ""
+	} else if !historyGiven(previous) {
+		set = "set"
+	}
+	if on, off, two := strings.Cut(words, "|"); two {
+		if words = off; historyGiven(value) {
+			words = on
+		}
+	}
+	after := func(word, s string) string {
+		if s == "" {
+			return ""
+		}
+		return " " + word + " " + s
+	}
+	e.Title = strings.TrimSpace(thing + " " + name)
+	e.Verb = strings.TrimSpace(strings.NewReplacer("{value}", to, "{from}", after("from", from), "{to}", after("to", to), "{set}", set, "{arg}", arg).Replace(words))
+}
+
+// historyGiven: the stored value says something: not absent, null, false or empty.
+func historyGiven(raw json.RawMessage) bool {
+	s := string(raw)
+	return s != "" && s != "null" && s != "false" && s != `""`
+}
+
+// historyPlainValue: a stored text or number that a person can read in a sentence; an id, a list or a record is "".
+func historyPlainValue(raw json.RawMessage) string {
+	s := strings.Trim(string(raw), `"`)
+	if !historyGiven(raw) || s == "true" || !historyPlain.MatchString(s) || historyUUID.MatchString(s) {
+		return ""
+	}
+	return s
+}

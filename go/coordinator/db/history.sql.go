@@ -69,6 +69,45 @@ func (q *Queries) HistoryBotNames(ctx context.Context, ids []string) ([]HistoryB
 	return items, nil
 }
 
+const historyChangedNames = `-- name: HistoryChangedNames :many
+SELECT ('bot:' || b.id)::text AS target, r.name::text AS name
+FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision WHERE b.id = ANY($1::text[])
+UNION ALL SELECT 'trigger:' || id, name FROM trigger WHERE id = ANY($1::text[])
+UNION ALL SELECT 'account:' || id, coalesce(name, '') FROM managed_account WHERE id = ANY($1::text[])
+UNION ALL SELECT 'host:' || host_id, coalesce(payload->>'name', '') FROM host WHERE host_id = ANY($1::text[])
+UNION ALL SELECT 'person-group:' || id, name FROM person_group WHERE id = ANY($1::text[])
+UNION ALL SELECT 'agent-connection:' || id, label FROM agent_connection WHERE id = ANY($1::text[])
+UNION ALL SELECT 'access-grant:' || id, 'of ' || project_id || ' to ' || kind || coalesce(' on ' || server_id, '')
+FROM access_grant WHERE id = ANY($1::text[])
+`
+
+type HistoryChangedNamesRow struct {
+	Target string
+	Name   string
+}
+
+// The names of the things that changed settings, access and hosts are about, by audit target (OR-38). Row security leaves out
+// what the caller may not see.
+func (q *Queries) HistoryChangedNames(ctx context.Context, ids []string) ([]HistoryChangedNamesRow, error) {
+	rows, err := q.db.Query(ctx, historyChangedNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryChangedNamesRow
+	for rows.Next() {
+		var i HistoryChangedNamesRow
+		if err := rows.Scan(&i.Target, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyExecutionActors = `-- name: HistoryExecutionActors :many
 SELECT e.id, coalesce(e.harness, '')::text AS harness, coalesce(r.name, '')::text AS bot_name, (coalesce(e.bot_id, s.bot_id) IS NOT NULL)::bool AS bot_talk,
  coalesce(e.directed_by, s.directed_by, '')::text AS directed_by, coalesce(t.code, '')::text AS task_code,

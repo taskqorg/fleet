@@ -5,7 +5,7 @@ import {
   AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
-import { failedReason, historyPath, historyText } from './history.tsx';
+import { failedReason, historyPath, historyText, shownTaskCode } from './history.tsx';
 import { useHostName } from '../host-names.ts';
 
 type Entry = Ops['history_view']['reply']['entries'][number];
@@ -117,7 +117,7 @@ export function LiveFeedSection(p: {
               <span class="sr-only">{e().verb}</span>
             </Show>
           </span>}
-          facts={<WorkFacts attempts={isRead() || e().verb === 'trials' ? 1 : e().n} by={e().signature} code={code()} time={<AgeChip t={e().at} />} />} />;
+          facts={<WorkFacts attempts={isRead() || e().verb === 'trials' ? 1 : e().n} by={e().signature} code={isRead() ? undefined : shownTaskCode(subject())} time={<AgeChip t={e().at} />} />} />;
       }}</For>
     </ul>
   </section>;

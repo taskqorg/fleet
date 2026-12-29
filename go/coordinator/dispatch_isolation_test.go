@@ -749,6 +749,12 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	if err != nil || len(done) != 1 || deref(done[0].ExecutionID) != finished {
 		t.Fatalf("last finished check of the host: %+v, want %s, err %v", done, finished, err)
 	}
+	last := db.ProjectHostPreparationLatestRow(done[0])
+	timedOut := last
+	timedOut.ReadinessData = []byte(`{"checks":[{"check":"project-readiness","target":"","status":"failed"}]}`)
+	if !readinessFinished(last) || readinessFinished(jobs[0]) || readinessFinished(timedOut) {
+		t.Fatal("only the finished check spares the read of an older one")
+	}
 	// The open check holds the answer for the settings it was queued with, and for no others.
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		in, err := readReadinessInputs(q, nowMs())
