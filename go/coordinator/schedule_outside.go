@@ -68,30 +68,39 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 		out.Note = ptr("Server timers show to a person with full access only.")
 		return out, nil
 	}
-	conns, err := apiConnectionAll(q)
-	if err != nil {
-		return out, err
-	}
 	type source struct {
 		connection, project string
 		whole               bool
 	}
 	servers, order := map[string]source{}, []string{}
-	for _, c := range conns {
-		if c.Intake != "all" || c.Provider != serverCommandsProvider {
-			continue
+	// A long read runs outside a transaction: the connections and their grants are one short read of their own.
+	if err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+		conns, err := apiConnectionAll(q)
+		if err != nil {
+			return err
 		}
-		g, err := accessGrantServing(q, c.Name)
-		if err != nil || g == nil {
-			continue
+		for _, c := range conns {
+			if c.Intake != "all" || c.Provider != serverCommandsProvider {
+				continue
+			}
+			g, err := accessGrantServing(q, c.Name)
+			if err != nil {
+				return err
+			}
+			if g == nil {
+				continue
+			}
+			have, known := servers[g.ServerID]
+			if !known {
+				order = append(order, g.ServerID)
+			} else if have.whole || !serverWholeHost(g.Scope) {
+				continue // the grant of the whole host lists every timer
+			}
+			servers[g.ServerID] = source{c.Name, g.ProjectID, serverWholeHost(g.Scope)}
 		}
-		have, known := servers[g.ServerID]
-		if !known {
-			order = append(order, g.ServerID)
-		} else if have.whole || !serverWholeHost(g.Scope) {
-			continue // the grant of the whole host lists every timer
-		}
-		servers[g.ServerID] = source{c.Name, g.ProjectID, serverWholeHost(g.Scope)}
+		return nil
+	}); err != nil {
+		return out, err
 	}
 	for _, id := range order {
 		ctx, cancel := context.WithTimeout(q.ctx(), scheduleOutsideLimit)
