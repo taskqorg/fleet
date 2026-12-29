@@ -685,7 +685,7 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			}
 			continue
 		}
-		if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: min(h.Misses+1, problemCleanRuns)}); err != nil {
+		if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: min(h.Misses+1, int32(problemCleanRuns))}); err != nil {
 			return err
 		}
 	}

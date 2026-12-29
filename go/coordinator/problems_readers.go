@@ -385,7 +385,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		if int(h.Misses)+1 >= problemCleanRuns && now.Sub(h.SeenAt) >= problemQuiet {
 			gone = append(gone, h.ID)
-		} else if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: min(h.Misses+1, problemCleanRuns)}); err != nil {
+		} else if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{ID: h.ID, Misses: min(h.Misses+1, int32(problemCleanRuns))}); err != nil {
 			return nil, err
 		}
 	}
