@@ -352,6 +352,33 @@ func credentialsOnlyForGrantedRepository(t *testing.T) {
 	if err := checkCleanTransportConfig(forgeContext{Workdir: dir, Home: dir}); err == nil {
 		t.Error("the Git configuration of the checkout redirects a push")
 	}
+	runGit(t, dir, "config", "--remove-section", "remote.https://github.com/invented/project.git")
+	// The base refresh before a push, by each of its logins, and the executor's own fetches start only with clean settings
+	// and reach a remote only by the protocols of a remote.
+	ran := filepath.Join(dir, "ran")
+	command := "ext::touch " + ran
+	logins := []forgeContext{{Workdir: dir, Home: dir, Connection: "invented", ConnectionsDir: dir}, {Workdir: dir, Home: dir, Store: dir}, {Workdir: dir, Home: dir}}
+	runGit(t, dir, "remote", "add", "origin", command)
+	runGit(t, dir, "config", "protocol.ext.allow", "always")
+	for _, setting := range []string{"http.proxy", "http.https://github.com/.sslVerify", "url.ext::invented.insteadOf", "core.sshCommand", "credential.helper", "hook.invented.command", "remote.origin.uploadpack"} {
+		runGit(t, dir, "config", setting, "false")
+		for i, login := range logins {
+			login.Remote = "https://github.com/invented/project.git"
+			if err := fetchStaleBaseRef(login, "main"); err == nil || !strings.HasPrefix(err.Error(), "checkout-transport-settings") {
+				t.Errorf("%s, login %d: the base was refreshed: %v", setting, i, err)
+			}
+		}
+		if err := fetchOriginBranch(dir, contract.ProjectContext{}, "main"); err == nil || !strings.Contains(err.Error(), "checkout-transport-settings") {
+			t.Errorf("%s: the executor fetched: %v", setting, err)
+		}
+		runGit(t, dir, "config", "--unset", setting)
+	}
+	if err := fetchStaleBaseRef(forgeContext{Workdir: dir, Home: dir, Remote: command}, "main"); err == nil || exists(ran) {
+		t.Errorf("a remote ran a command in the base refresh: %v", err)
+	}
+	if err := fetchOriginBranch(dir, contract.ProjectContext{}, "main"); err == nil || exists(ran) {
+		t.Errorf("a remote ran a command in a fetch: %v", err)
+	}
 }
 
 const (

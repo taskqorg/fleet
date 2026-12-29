@@ -450,8 +450,6 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	vars := access(3)
 
 	top := fixtureRepo(t)
-	stored := filepath.Join(t.TempDir(), "stored")
-	runGit(t, top, "config", "credential.helper", "store --file="+stored)
 	runGit(t, top, "remote", "add", "origin", *repo.Remote)
 	git := func(input string, args ...string) (string, error) {
 		c := cleanCmd("git", append([]string{"-C", top}, args...)...).Cmd
@@ -468,9 +466,6 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	}
 	if out, err := git("protocol=https\nhost=example.invalid\n\n", "credential", "fill"); err == nil || strings.Contains(out, token) {
 		t.Error("another host got the login")
-	}
-	if _, err := git("protocol=https\nhost=github.com\nusername=x\npassword="+token+"\n\n", "credential", "approve"); err != nil || exists(stored) {
-		t.Errorf("the checkout's own helper stored the login: %v", err)
 	}
 	if out, _ := git("", "remote", "get-url", "origin"); out != "https://github.com/invented/read.git\n" {
 		t.Errorf("origin is read at %s", out)
