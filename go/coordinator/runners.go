@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"fleet/contract"
@@ -176,48 +177,81 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 
 // runnerSpendAge: how long the today and month figures of executions_runners are read again from memory. Summing a
 // month of runs under row security takes seconds (over 110k runs), and the screen asks every 15 s. The run rows and
-// today's counts by kind are read every time. The month is 98% of that time, and a minute changes it little: it is read
-// every ten minutes.
-const runnerSpendAge, runnerMonthAge = time.Minute, 10 * time.Minute
+// today's counts by kind are read every time. The month is 98% of that time, and a minute changes it little: it is
+// renewed every ten minutes in the background, and readers get the sum before it, never older than an hour.
+const runnerSpendAge, runnerMonthAge, runnerMonthKept = time.Minute, 10 * time.Minute, time.Hour
 
 type runnerSpendRead struct {
-	until time.Time
-	rows  []contract.RunnerSpend
+	until, drop time.Time // renewed after until, never shown from drop on
+	rows        []contract.RunnerSpend
 }
 
-// runnerSpend: today's and this month's spend per host of the caller's scope, at most runnerSpendAge and runnerMonthAge old.
+type runnerMonth struct {
+	a   *App
+	p   *Person
+	day time.Time
+	key string
+}
+
+func (m runnerMonth) read(q *Request) (runnerSpendRead, error) {
+	start := time.Now()
+	month := time.Date(m.day.Year(), m.day.Month(), 1, 0, 0, 0, 0, time.UTC)
+	rows, err := runnerSpendOf(q, "month", month, m.day.Add(24*time.Hour))
+	return runnerSpendRead{until: start.Add(runnerMonthAge), drop: start.Add(runnerMonthKept), rows: rows}, err
+}
+
+// renewRunnerMonth sums outside the read that asked for it: executions_runners has one read slot, so a sum inside it
+// holds up every page that shows runs. Of two scopes that ask at once the last is renewed; the other asks again.
+var renewRunnerMonth = coalesced("runner-month", func(ctx context.Context, m runnerMonth) error {
+	ctx = withDBPoolOperation(ctx, "coalesced.runner-month")
+	return m.a.store.Read(ctx, scopedRequest(ctx, m.a, m.p), func(q *Request) error {
+		read, err := m.read(q)
+		if err != nil {
+			return err
+		}
+		m.a.store.runnerSpendMu.Lock()
+		defer m.a.store.runnerSpendMu.Unlock()
+		m.a.store.runnerSpendReads["month"+m.key] = read
+		return nil
+	})
+})
+
+// runnerSpend: today's and this month's spend per host of the caller's scope, as old as the ages above allow.
 func runnerSpend(q *Request, day time.Time) ([]contract.RunnerSpend, error) {
 	// The key is what row security reads: a change of the caller's projects is another key.
 	key := day.Format(time.DateOnly)
 	if scope := scopeOf(q.person); scope != nil {
 		key += "\x00" + scope.Person + "\x00" + scope.ProjectIDs
 	}
-	s := q.app.store
+	s, now := q.app.store, time.Now()
 	s.runnerSpendMu.Lock()
 	defer s.runnerSpendMu.Unlock()
-	maps.DeleteFunc(s.runnerSpendReads, func(_ string, read runnerSpendRead) bool { return !time.Now().Before(read.until) })
+	maps.DeleteFunc(s.runnerSpendReads, func(_ string, read runnerSpendRead) bool { return !now.Before(read.drop) })
 	if s.runnerSpendReads == nil {
 		s.runnerSpendReads = map[string]runnerSpendRead{}
 	}
-	month := time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
-	out := []contract.RunnerSpend{}
-	for _, p := range []struct {
-		name string
-		from time.Time
-		age  time.Duration
-	}{{"today", day, runnerSpendAge}, {"month", month, runnerMonthAge}} {
-		read, ok := s.runnerSpendReads[p.name+key]
-		if !ok {
-			rows, err := runnerSpendOf(q, p.name, p.from, day.Add(24*time.Hour))
-			if err != nil {
-				return nil, err
-			}
-			read = runnerSpendRead{until: time.Now().Add(p.age), rows: rows}
-			s.runnerSpendReads[p.name+key] = read
+	today, ok := s.runnerSpendReads["today"+key]
+	if !ok {
+		rows, err := runnerSpendOf(q, "today", day, day.Add(24*time.Hour))
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, read.rows...)
+		today = runnerSpendRead{drop: time.Now().Add(runnerSpendAge), rows: rows}
+		s.runnerSpendReads["today"+key] = today
 	}
-	return out, nil
+	month, ok := s.runnerSpendReads["month"+key]
+	ask := runnerMonth{q.app, q.person, day, key}
+	if !ok {
+		var err error
+		if month, err = ask.read(q); err != nil {
+			return nil, err
+		}
+	} else if !now.Before(month.until) {
+		month.until = now.Add(runnerSpendAge) // the next try, should this one fail
+		renewRunnerMonth(ask)
+	}
+	s.runnerSpendReads["month"+key] = month
+	return slices.Concat(today.rows, month.rows), nil
 }
 
 // runnerSpendOf: one period's spend from spend_summary by host, as rows of kind "all". Today's counts by kind

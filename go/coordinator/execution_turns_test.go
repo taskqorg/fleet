@@ -5415,6 +5415,28 @@ func TestSQLRules(t *testing.T) {
 		if calls != 1 {
 			t.Errorf("%d tool calls today, want 1", calls)
 		}
+		// A month's sum that is due is shown once more while the background renews it.
+		st, monthKey := e.app.store, "month"+time.Now().UTC().Format(time.DateOnly)
+		st.runnerSpendMu.Lock()
+		st.runnerSpendReads[monthKey] = runnerSpendRead{drop: time.Now().Add(time.Hour), rows: []contract.RunnerSpend{{Kind: "all", Period: "earlier"}}}
+		st.runnerSpendMu.Unlock()
+		if err := st.Read(e.ctx, nil, func(q *Request) (err error) { spend, err = executionsRunners(q, nil); return err }); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(spend.Spend, func(s contract.RunnerSpend) bool { return s.Period == "earlier" }) {
+			t.Error("the read waited for the month's new sum")
+		}
+		for until := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			st.runnerSpendMu.Lock()
+			renewed := !slices.ContainsFunc(st.runnerSpendReads[monthKey].rows, func(s contract.RunnerSpend) bool { return s.Period == "earlier" })
+			st.runnerSpendMu.Unlock()
+			if renewed {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatal("the month's sum was not renewed")
+			}
+		}
 		// Grouped calls, read live and then from the summed hours: a call that its caller stopped is not a failed call and
 		// never names the cause of another one. A finished call without an end time is no call of today.
 		for _, call := range [][2]string{{"mixed", "step:bad-request"}, {"mixed", "unknown:caller-cancelled"}, {"stopped", "unknown:caller-cancelled"},
