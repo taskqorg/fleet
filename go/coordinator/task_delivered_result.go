@@ -29,6 +29,23 @@ type storedTaskAcceptance struct {
 	Gap string `json:"gap,omitempty"` // A linked YouTrack card stays open when acceptance has a gap.
 }
 
+// UnmarshalJSON also reads the old form, in which checked is one string. Every reader of the stored acceptance uses it.
+func (s *storedTaskAcceptance) UnmarshalJSON(b []byte) error {
+	type plain storedTaskAcceptance
+	stored := struct {
+		*plain
+		Checked json.RawMessage `json:"checked"`
+	}{plain: (*plain)(s)}
+	if err := json.Unmarshal(b, &stored); err != nil || len(stored.Checked) == 0 {
+		return err
+	}
+	if stored.Checked[0] == '"' {
+		s.Checked = []string{""}
+		return json.Unmarshal(stored.Checked, &s.Checked[0])
+	}
+	return json.Unmarshal(stored.Checked, &s.Checked)
+}
+
 type acceptanceBasis struct {
 	delivery    *deliveryMergedPR
 	policy      string
@@ -69,15 +86,15 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 }
 
 func taskAcceptanceEvidenceFor(t db.Task) *contract.TaskAcceptanceEvidence {
-	var out contract.TaskAcceptanceEvidence
-	if json.Unmarshal(t.AcceptanceEvidence, &out) == nil && out.Actor != "" {
-		return &out
+	var stored storedTaskAcceptance
+	if json.Unmarshal(t.AcceptanceEvidence, &stored) == nil && stored.Actor != "" {
+		return &stored.TaskAcceptanceEvidence
 	}
 	by := deref(t.AcceptedBy)
 	if by == "" {
 		return nil
 	}
-	out = contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{"unknown (legacy record)"}}
+	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{"unknown (legacy record)"}}
 	if strings.HasPrefix(by, "fleet") || strings.HasPrefix(by, "bot:") || strings.HasPrefix(by, "execution:") || !strings.Contains(by, "@") {
 		out.AutomaticBy = strPtr(by)
 	}
