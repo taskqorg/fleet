@@ -156,7 +156,7 @@ authentication rejection. A service restart forces fresh verification.
 3. Drain publishing and settle in-flight requests. The App owner or manager
    can now add only repository **Workflows: Read and write** to the private
    App's registration. The installation account owner approves that change
-   for the existing installation and confirms the sole selected repository.
+   for the existing installation and confirms that `taskqorg/fleet` is among the selected repositories.
    GitHub keeps the baseline installation permissions until approval.
    [GitHub App registration and approval](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration#changing-the-permissions-of-a-github-app).
 4. Restart only `fleet-project-publisher.service` with its activation socket
@@ -195,7 +195,7 @@ authentication rejection. A service restart forces fresh verification.
 
 After the compatible signed release is running on PDS18, the App owner adds
 repository **Actions: Read and write** to the publisher registration and the
-installation owner approves it for the existing single-repository installation.
+installation owner approves it for the existing installation.
 Follow the workflow-write activation procedure above for service readiness,
 but confirm both `workflows: "write"` and `actions: "write"` on the verified
 repository token. For rollback to an older publisher
