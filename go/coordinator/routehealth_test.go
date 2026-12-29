@@ -114,6 +114,10 @@ func TestRouteState(t *testing.T) {
 				t.Errorf("%s: %q for %q, want %q for %q", name, got.Test, got.Cause, c.want, c.cause)
 			}
 		}
+		blocked := contract.RouteFetchFailed + ": " + contract.GitReadBlocked + ": invented"
+		if got := routeCheckLine(contract.ReadinessCheck{Check: contract.RouteCheckFetch, Reason: &blocked}); !strings.Contains(got, "before Fleet") {
+			t.Errorf("a blocked read: %q", got)
+		}
 	})
 
 	t.Run("placement", func(t *testing.T) {

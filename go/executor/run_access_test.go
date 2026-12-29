@@ -503,8 +503,13 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.CheckoutLayout+": ") {
 		t.Errorf("a readiness check of a checkout that cannot be used: %s", got)
 	}
-	if err := remoteFailure("git fetch failed for origin/my-checkout-layout: no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
-		t.Errorf("the name of a branch was taken for a cause: %v", err)
+	for _, code := range []string{contract.CheckoutLayout, contract.GitReadRefused} {
+		if err := remoteFailure("git fetch failed for origin/my-" + code + ": no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+			t.Errorf("the name of a branch was taken for a cause: %v", err)
+		}
+		if got := readCause("readiness-check-failed: push failed, " + contract.RouteCheckFetch + " " + code + ": invented"); !strings.HasPrefix(got, code+": ") {
+			t.Errorf("a route test that names %s: %q", code, got)
+		}
 	}
 }
 

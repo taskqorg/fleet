@@ -323,23 +323,23 @@ func syncAllowed(dir string, roots, forbidden []string) string {
 // starts, so the coordinator requeues it, tries another host and tests the route (docs/designs/fleet-route-health.md).
 const remoteReadinessFailure = "readiness-check-failed: remote fetch-failed: "
 
-// refusedRead: Fleet or GitHub refused the read, which every host meets.
-var refusedRead = regexp.MustCompile(`git-read-refused|Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
+// refusedRead: GitHub refused the read, which every host meets.
+var refusedRead = regexp.MustCompile(`Authentication failed for 'https://github\.com/|'https://github\.com/[^']*' not found|'https://github\.com/[^']*': The requested URL returned error: 403`)
 
-// layoutRefused: the code at the start of a reason, also of the reason that readinessFailure names after its check.
-var layoutRefused = regexp.MustCompile(`(?:^|[:,] )(?:remote )?` + contract.CheckoutLayout + `:`)
+// readCode: a code at the start of a reason, also of the reason that readinessFailure names after its check.
+var readCode = regexp.MustCompile(`(?:^|[:,] )(?:(?:remote|` + contract.RouteCheckFetch + `) )?(` + contract.GitReadRefused + "|" + contract.CheckoutLayout + `):`)
 
 // readCause puts the code of a failed read that no key of this host repairs in front of text; "" for any other failure.
 func readCause(text string) string {
 	code := contract.GitReadRefused
-	switch {
-	case refusedRead.MatchString(text):
-	case layoutRefused.MatchString(text):
-		code = contract.CheckoutLayout
-	default:
-		return ""
+	if !refusedRead.MatchString(text) {
+		m := readCode.FindStringSubmatch(text)
+		if m == nil {
+			return ""
+		}
+		code = m[1]
 	}
-	if strings.HasPrefix(text, code) {
+	if strings.HasPrefix(text, code+":") {
 		return text
 	}
 	return code + ": " + text

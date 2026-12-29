@@ -62,7 +62,7 @@ const (
 )
 
 // CheckoutLayoutStep says how to repair a CheckoutLayout.
-const CheckoutLayoutStep = "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates), keeps its refs as a reftable, has a link in place of a folder of its objects or refs, or names another repository as its origin"
+const CheckoutLayoutStep = "Replace the project's checkout on the host with a full clone of its own: it borrows objects of another clone (objects/info/alternates), keeps its refs as a reftable, has a link in place of a folder of its objects or refs, or names another repository as its origin. When only the address of origin is wrong, correct it in the checkout or in the project's settings instead"
 
 // RouteTest: Repair asks for the one safe repair (prune) before the test.
 type RouteTest struct {

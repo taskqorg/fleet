@@ -228,6 +228,9 @@ func routeCheckLine(c contract.ReadinessCheck) string {
 	if strings.HasPrefix(deref(c.Reason), contract.CheckoutLayout) {
 		return contract.CheckoutLayoutStep
 	}
+	if strings.Contains(deref(c.Reason), contract.GitReadBlocked+": ") {
+		return "something before Fleet, such as the sign-in of its public address, answered the Git read in its place"
+	}
 	switch c.Check {
 	case contract.RouteCheckFetch, contract.RouteCheckWorktree:
 		switch routeCheckReason(c) {
