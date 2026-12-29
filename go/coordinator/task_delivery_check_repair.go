@@ -159,20 +159,26 @@ func deliveryUnavailableReason(e *agentExecution) string {
 	return "Delivery verification needs repair. Worker report: " + detail
 }
 
-func recoveryUnavailableEvidence(q *Request, t db.Task, latestID string, cache *recoveryReadinessCache) error {
+// retainedCheckAttempts: the check key of the task's delivered change and its attempts; "" without a current check.
+func retainedCheckAttempts(q *Request, t db.Task, cache *recoveryReadinessCache) (string, []db.TaskDeliveryVerification, error) {
 	proof, pr, found, err := cache.loadProof(q, t)
 	if err != nil || !found || !pr.Delivered || deref(proof.ProjectID) != deref(t.ProjectID) {
-		return err
+		return "", nil, err
 	}
 	requirement, err := taskLiveCheck(t)
 	if err != nil || requirement == "" || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
-		return nil
+		return "", nil, nil
 	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
-	if err != nil {
+	return proof.VerificationKey, attempts, err
+}
+
+func recoveryUnavailableEvidence(q *Request, t db.Task, latestID string, cache *recoveryReadinessCache) error {
+	key, attempts, err := retainedCheckAttempts(q, t, cache)
+	if err != nil || key == "" {
 		return err
 	}
-	return refuseUnavailableDeliveryRetry(q, latestID, proof.VerificationKey, attempts)
+	return refuseUnavailableDeliveryRetry(q, latestID, key, attempts)
 }
 
 func refuseUnavailableDeliveryRetry(q *Request, latestID, key string, attempts []db.TaskDeliveryVerification) error {
