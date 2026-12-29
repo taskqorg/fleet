@@ -36,7 +36,8 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 	var setters []*string
 	for _, tr := range triggers {
 		t := tr.Trigger
-		if !listed(deref(t.ProjectID), false) && !(t.TaskProjectID != nil && listed(*t.TaskProjectID, false)) { // or it creates its task there
+		// Fleet's own jobs stand in project fleet; an outside agent reads them only with Fleet's own rows.
+		if !listed(deref(t.ProjectID), false) || t.Op == "fleet_job" && q.hubFleet != nil && !q.hubFleetOwn {
 			continue
 		}
 		state, evidence, err := observedTrigger(q, tr, now, coverage)
@@ -48,8 +49,8 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			When: scheduleWhen(t), State: contract.ScheduleStateOk, Evidence: optStr(evidence), ProjectId: t.ProjectID,
 			LastAt: formatTimeOpt(t.LastFireAt), SetBy: optStr(t.EnabledBy), TriggerId: &t.ID, Revision: ptr(int64(t.Revision)), Enabled: &t.Enabled,
 		}
-		if t.TaskProjectID != nil { // it creates a task and wakes nobody; the row stands under the task's project
-			row.Does, row.ProjectId = "Creates a task in "+*t.TaskProjectID, t.TaskProjectID
+		if t.Op != "" { // it calls an operation and wakes nobody
+			row.Does = triggerDoes(t)
 		}
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
 			row.Group = contract.ScheduleGroupChange
@@ -91,8 +92,13 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		if seq > 0 {
 			row.ProblemCode = ptr(problemCode(seq))
 		}
-		if row.State == contract.ScheduleStateOk && deref(t.LastError) != "" {
+		if waits := strings.HasPrefix(deref(t.LastError), triggerWaits); waits {
+			row.Evidence = t.LastError
+		} else if row.State == contract.ScheduleStateOk && deref(t.LastError) != "" {
 			row.State, row.Evidence = contract.ScheduleStateFailed, ptr("The last firing ended with an error.")
+			if t.Op != "" {
+				row.Evidence = ptr("The last call failed: " + *t.LastError)
+			}
 		}
 		if row.CanChange, err = triggerCanEnable(q, t); err != nil {
 			return out, err
@@ -120,60 +126,6 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			row.Name, row.Does = "Balancing setting "+d.Title+" ends", "The setting returns to its fallback value"
 		}
 		out.Rows, setters = append(out.Rows, row), append(setters, row.SetBy)
-	}
-	// Fleet's own daily jobs have no project. They are rows here until they become entries (docs/designs/fleet-triggers.md).
-	// The last run comes from what the job itself stored, never from the pass clock, which a release resets.
-	if q.hubFleetOwn || deref(r.ProjectId) == "" && fullAccess(q.person) {
-		summary := contract.ScheduleRow{Id: "job:daily-summary", Group: contract.ScheduleGroupNotify, Name: "Daily summary",
-			Does: "Sends the owner the day's summary in Telegram", When: fmt.Sprintf("Every day %02d:00, the owner's time zone", dailySummaryHour),
-			State: contract.ScheduleStateUnknown, Evidence: ptr("No summary was sent yet.")}
-		if email := ownerEmail(q); email != "" {
-			settings, err := personSettings(q, email)
-			if err != nil {
-				return out, err
-			}
-			// The Telegram tables open only to an unlimited scope; the hub narrows it. Only the time leaves.
-			sentAt, err := unscoped(q, func() (time.Time, error) {
-				_, at, err := dailySummaryLastSent(q, email)
-				return at, err
-			})
-			if err != nil {
-				return out, err
-			}
-			_, slot := dailySummarySlotAt(now, dailySummaryLocation(settings))
-			if now.Before(slot) {
-				slot = slot.AddDate(0, 0, -1)
-			}
-			summary.NextAt = formatTimeOpt(ptr(slot.AddDate(0, 0, 1)))
-			if !sentAt.IsZero() {
-				summary.LastAt, summary.State, summary.Evidence = formatTimeOpt(&sentAt), contract.ScheduleStateOk, nil
-				if sentAt.Before(slot) { // still due today: the sender tries again when quiet hours end
-					summary.State, summary.NextAt, summary.Evidence = contract.ScheduleStateLate, formatTimeOpt(&slot), ptr("Not sent since its last time; quiet hours move it.")
-				}
-			}
-		}
-		out.Rows = append(out.Rows, summary)
-		for _, job := range [][3]string{
-			{"price-refresh", "Price refresh", "Reads the providers' prices; a changed price waits in a Problem"},
-			{"paid-check", "Paid use check", "Keeps one Problem per service whose billed use lacks an amount or a price"},
-		} {
-			period, ok := passIntervals.Load(job[0])
-			if !ok { // registered in production only
-				continue
-			}
-			row := contract.ScheduleRow{Id: "job:" + job[0], Group: contract.ScheduleGroupRepeating, Name: job[1], Does: job[2], When: "Every day",
-				State: contract.ScheduleStateUnknown, Evidence: ptr("This job stores nothing that shows it ran.")}
-			if since, running, ok := passSince(job[0]); ok && !running {
-				row.NextAt = formatTimeOpt(ptr(now.Add(period.(time.Duration) - since)))
-			}
-			out.Rows = append(out.Rows, row)
-		}
-	}
-	err = signText(q, setters...)
-	for i := range out.Rows { // nobody is recorded for an old entry: the row says nothing instead of "unnamed"
-		if deref(out.Rows[i].SetBy) == "unnamed" {
-			out.Rows[i].SetBy = nil
-		}
 	}
 	return out, err
 }

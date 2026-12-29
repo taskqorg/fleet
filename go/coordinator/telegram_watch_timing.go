@@ -26,7 +26,6 @@ const (
 	telegramWatchQuestionsEnded
 	telegramWatchClearLegacyNotices
 	telegramWatchMilestones
-	telegramWatchDailySummary
 	telegramWatchOverlaps
 	telegramWatchTxCommit
 	telegramWatchStageCount
@@ -44,7 +43,6 @@ var telegramWatchStageNames = [telegramWatchStageCount]string{
 	telegramWatchQuestionsEnded:     "questions_ended",
 	telegramWatchClearLegacyNotices: "clear_legacy_notices",
 	telegramWatchMilestones:         "milestones",
-	telegramWatchDailySummary:       "daily_summary",
 	telegramWatchOverlaps:           "overlaps",
 	telegramWatchTxCommit:           "tx_commit",
 }

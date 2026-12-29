@@ -326,7 +326,7 @@ func (q *Queries) TaskStallHasPublicationPrerequisite(ctx context.Context, arg T
 }
 
 const taskStallObservationSchedules = `-- name: TaskStallObservationSchedules :many
-SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by, tr.task_project_id FROM trigger tr JOIN session s ON s.id=tr.session_id
+SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by, tr.op, tr.op_input FROM trigger tr JOIN session s ON s.id=tr.session_id
 WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
@@ -384,7 +384,8 @@ func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskSta
 			&i.DeliveryWatch,
 			&i.Shadow,
 			&i.EnabledBy,
-			&i.TaskProjectID,
+			&i.Op,
+			&i.OpInput,
 		); err != nil {
 			return nil, err
 		}

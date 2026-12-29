@@ -55,78 +55,58 @@ func telegramQuietNextCheck(h *contract.TelegramQuietHours, now time.Time) time.
 	return fallback
 }
 
-func telegramDailySummary(q *Request, now time.Time) error {
+func telegramDailySummary(q *Request, now time.Time, slot string) (string, error) {
 	email := ownerEmail(q)
-	if email == "" {
-		return nil
-	}
 	owner := q.peopleSnapshot().person(email)
-	if owner == nil || !owner.Owner {
-		return nil
+	if email == "" || owner == nil || !owner.Owner {
+		return "There is no owner to send it to.", nil
 	}
 	tp, err := q.db().TelegramPersonGet(q.ctx(), owner.Email)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && tp.TelegramUserID == 0 {
-		return nil
+		return "The owner has no linked Telegram account.", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	room, err := q.db().TelegramRoomGet(q.ctx(), telegramRoomID(tp.TelegramUserID, 0))
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && room.Kind != "private" {
-		return nil
+		return "The owner has no private Telegram chat with Fleet.", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	settings, err := personSettings(q, owner.Email)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if telegramQuiet(settings.TelegramNotify.QuietHours, now) {
-		return nil
+		return "", &opWait{until: telegramQuietNextCheck(settings.TelegramNotify.QuietHours, now), why: "the owner's quiet hours"}
 	}
 	loc := dailySummaryLocation(settings)
-	slot, slotAt := dailySummarySlotAt(now, loc)
-	if now.Before(slotAt) {
-		// Before today's 09:00: recover yesterday's daily slot only when there is evidence it was
-		// missed/deferred (either an earlier slot was sent and yesterday's was not, or quiet hours
-		// covered yesterday's 09:00 after the owner's Telegram account was already linked).
-		prevAt := slotAt.AddDate(0, 0, -1)
-		prevSlot := prevAt.In(loc).Format("2006-01-02")
-		last, _, err := dailySummaryLastSent(q, owner.Email)
-		if err != nil {
-			return err
-		}
-		if last != nil {
-			if last.Slot >= prevSlot {
-				return nil
-			}
-		} else if !telegramQuiet(settings.TelegramNotify.QuietHours, prevAt) || tp.LinkedAt.After(prevAt) {
-			return nil
-		}
-		slot = prevSlot
+	if slot == "" {
+		slot = now.In(loc).Format("2006-01-02")
 	}
 	id := dailySummaryPrefix + slot
 	_, err = q.db().TelegramOutboxGet(q.ctx(), id)
 	if err == nil {
-		return nil // already queued, sent, unknown or failed for this daily slot
+		return "The summary of " + slot + " was sent or is on its way already; nothing was sent twice.", nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return "", err
 	}
 
 	bounds, err := dailySummarySendBounds(q, owner.Email, slot, now, loc)
 	if err != nil {
-		return err
+		return "", err
 	}
 	summary, err := buildDailySummary(q, owner, settings, bounds, false)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rendered := formatDailySummaryTelegram(summary, slot, bounds)
 	// Always store kind="text" (satisfying telegram_outbox_kind_check); telegramSendDailySummary
 	// dispatches send_document when payload.Document is true.
-	return telegramOutbox(q, db.TelegramOutboxAddParams{
+	return "", telegramOutbox(q, db.TelegramOutboxAddParams{
 		ID:      id,
 		ChatID:  tp.TelegramUserID,
 		Kind:    "text",

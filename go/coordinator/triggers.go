@@ -49,6 +49,14 @@ func init() {
 		everyWake(ctx, "triggers", time.Duration(triggerTickMs())*time.Millisecond, a.botWakeCh, true, func(ctx context.Context, _ bool) error {
 			return triggerPass(ctx, a, time.Now())
 		})
+		every(ctx, "trigger-calls", time.Duration(triggerTickMs())*time.Millisecond, func(ctx context.Context) error {
+			return triggerCallPass(ctx, a, time.Now())
+		})
+		if _, production := productionAccount(); production {
+			untilDone(ctx, "own-entries", time.Minute, func(ctx context.Context) error {
+				return a.store.Write(ctx, nil, []string{GLOBAL}, ownEntries)
+			})
+		}
 		var published time.Time
 		every(ctx, "trigger-monitor", time.Minute, func(ctx context.Context) error {
 			return triggerMonitorProblems(ctx, a, &published)
@@ -62,9 +70,14 @@ type triggerTarget struct {
 	projectID        *string
 	session          *watchSession // session target
 	bot              *botFull      // bot target
+	op               string        // an entry that calls an operation: no session and no bot, projectID set
+	opInput          json.RawMessage
 }
 
 func (t triggerTarget) ref() (*string, *string) {
+	if t.op != "" {
+		return nil, nil
+	}
 	if t.bot != nil {
 		return nil, &t.botID
 	}
@@ -94,11 +107,17 @@ func triggerTargetOf(q *Request, sessionID, botID string) (triggerTarget, error)
 }
 
 func triggerTargetOfRow(q *Request, t db.Trigger) (triggerTarget, error) {
+	if t.Op != "" {
+		return triggerTarget{projectID: t.ProjectID, op: t.Op, opInput: t.OpInput}, nil
+	}
 	return triggerTargetOf(q, deref(t.SessionID), deref(t.BotID))
 }
 
 // manages checks the trigger target and the projects its change watch could read.
 func (t triggerTarget) manages(q *Request) error {
+	if t.op != "" {
+		return t.mayCall(q)
+	}
 	if byAgent(q) {
 		run, err := revisionWriteRun(q, deref(t.projectID))
 		if err != nil {
@@ -158,7 +177,7 @@ func (t triggerTarget) runMayStart(q *Request) error {
 	if t.bot != nil {
 		return botRunMayStart(q, t.bot.BotRecord)
 	}
-	if deref(t.session.BotID) == "" {
+	if t.session == nil || deref(t.session.BotID) == "" {
 		return nil
 	}
 	bot, err := readBot(q, *t.session.BotID)
@@ -199,7 +218,9 @@ func triggerSettingsOf(t db.Trigger) contract.TriggerSettings {
 	if t.WhenKind == "at" {
 		s.At = formatTimeOpt(t.NextAt)
 	}
-	s.TaskProject = t.TaskProjectID
+	if t.Op != "" {
+		s.Op, s.OpInput = &t.Op, t.OpInput
+	}
 	return s
 }
 
@@ -226,6 +247,9 @@ func triggerNext(t db.Trigger, now time.Time) *time.Time {
 		}
 		return t.NextAt
 	case "daily":
+		if t.NextAt != nil && now.Before(*t.NextAt) {
+			return t.NextAt
+		}
 		return nextDaily(t, now)
 	case "at":
 		if _, done := onceSlot(t); !done {
@@ -297,9 +321,19 @@ func dueDaily(t db.Trigger, now time.Time) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	date := local.Format(dailyDate)
-	slot := dailySlot(local, clock)
-	return date, !slot.IsZero() && !slot.Before(t.EffectiveSince) && !now.Before(slot) && date > t.LastSlot
+	if t.NextAt != nil && now.Before(*t.NextAt) { // an operation answered "wait until" (opWait)
+		return "", false
+	}
+	// Today's time once it has come. Before it, yesterday's when that one was never served (Fleet stood still, the
+	// target was busy, an operation said wait): the last missed time is served once, late, and no older one. A time
+	// from before the entry was made, switched on or changed (EffectiveSince) is never served late.
+	for _, day := range []time.Time{local, local.AddDate(0, 0, -1)} {
+		if slot := dailySlot(day, clock); !slot.IsZero() && !now.Before(slot) {
+			date := day.Format(dailyDate)
+			return date, !slot.Before(t.EffectiveSince) && date > t.LastSlot
+		}
+	}
+	return local.Format(dailyDate), false
 }
 
 func nextDaily(t db.Trigger, now time.Time) *time.Time {
@@ -395,8 +429,14 @@ func applyTriggerInput(s *contract.TriggerSettings, in *contract.TriggerSettings
 	if in.Shadow != nil {
 		s.Shadow = in.Shadow
 	}
-	if in.TaskProject != nil { // "" clears it
-		s.TaskProject = optStr(*in.TaskProject)
+	if in.Op != nil { // "" clears it
+		s.Op = optStr(*in.Op)
+	}
+	if in.OpInput != nil {
+		s.OpInput = in.OpInput
+	}
+	if s.Op == nil {
+		s.OpInput = nil
 	}
 	if in.Enabled != nil {
 		s.Enabled = *in.Enabled
@@ -492,7 +532,7 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		return none, err
 	}
 	if exists {
-		if deref(current.SessionID) != in.target.sessionID || deref(current.BotID) != in.target.botID {
+		if deref(current.SessionID) != in.target.sessionID || deref(current.BotID) != in.target.botID || (current.Op != "") != (in.target.op != "") {
 			return none, errNotFound // the id belongs to another target
 		}
 	}
@@ -531,6 +571,17 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	}
 	if deref(s.PresetId) == youtrackPreset && (s.When != "manual" || len(s.IfChanged) != 0 || s.Text != "") {
 		return none, fail(409, "YouTrack triggers run only for verified YouTrack activity")
+	}
+	if deref(s.Op) != in.target.op {
+		return none, fail(400, "An entry keeps its kind: it wakes a bot or a conversation, or it calls an operation")
+	}
+	if in.target.op != "" {
+		if len(s.IfChanged) > 0 || s.DeliveryWatch != nil || s.Shadow != nil && *s.Shadow || s.PresetId != nil {
+			return none, fail(400, "An entry that calls an operation fires by time: no ifChanged, deliveryWatch, shadow or preset")
+		}
+		if err := checkOpInput(in.target.op, s.OpInput); err != nil {
+			return none, err
+		}
 	}
 	if in.target.bot == nil && slices.Contains(s.IfChanged, "problem") {
 		return none, fail(400, "Change kind problem wakes a bot only: a problem goes to the bot that owns it")
@@ -590,17 +641,6 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 			}
 		}
 	}
-	// A trigger that creates a task: only someone who may create a task in that project sets or changes the project.
-	if p := deref(s.TaskProject); p != "" && (!exists || deref(current.TaskProjectID) != p) {
-		if q.person == nil || !mayWriteIn(q.person, p) {
-			return none, fail(403, "Only someone who may create a task in project "+p+" sets it as taskProject")
-		}
-		if live, err := q.db().AgentProjectLive(q.ctx(), p); err != nil {
-			return none, err
-		} else if !live {
-			return none, fail(400, "Unknown project "+p)
-		}
-	}
 	sessionID, botID := in.target.ref()
 	if exists && current.Enabled == s.Enabled {
 		setter = current.EnabledBy
@@ -611,7 +651,7 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 			ProjectID: in.target.projectID, Name: s.Name, PresetID: deref(s.PresetId), Text: s.Text, WhenKind: string(s.When),
 			EveryMs: s.EveryMs, DailyTime: deref(s.DailyTime), DailyZone: deref(s.DailyZone), IfChanged: s.IfChanged,
 			Enabled: s.Enabled, EffectiveSince: effectiveSince, ChangeCursor: cursor, NextAt: nextAt,
-			DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow, EnabledBy: setter})
+			DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow, EnabledBy: setter, Op: in.target.op, OpInput: s.OpInput})
 	} else {
 		changed, err = q.db().TriggerUpdate(q.ctx(), db.TriggerUpdateParams{ID: in.id, Revision: current.Revision, Name: s.Name,
 			PresetID: deref(s.PresetId), Text: s.Text, WhenKind: string(s.When), EveryMs: s.EveryMs, DailyTime: deref(s.DailyTime),
@@ -624,8 +664,8 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 	if changed != 1 {
 		return none, fail(409, "Trigger changed. Reload before saving")
 	}
-	if !exists && s.TaskProject != nil || exists && deref(current.TaskProjectID) != deref(s.TaskProject) {
-		if err := q.db().TriggerSetTaskProject(q.ctx(), db.TriggerSetTaskProjectParams{ID: in.id, TaskProjectID: s.TaskProject}); err != nil {
+	if exists && in.target.op != "" {
+		if err := q.db().TriggerSetOp(q.ctx(), db.TriggerSetOpParams{ID: in.id, Op: in.target.op, OpInput: s.OpInput}); err != nil {
 			return none, err
 		}
 	}
@@ -677,7 +717,7 @@ func triggerSettingsEqual(a, b contract.TriggerSettings) bool {
 	return a.Name == b.Name && a.Text == b.Text && a.When == b.When && ms(a.EveryMs) == ms(b.EveryMs) &&
 		deref(a.DailyTime) == deref(b.DailyTime) && deref(a.DailyZone) == deref(b.DailyZone) && deref(a.At) == deref(b.At) &&
 		slices.Equal(a.IfChanged, b.IfChanged) && a.Enabled == b.Enabled && deref(a.PresetId) == deref(b.PresetId) &&
-		deref(a.TaskProject) == deref(b.TaskProject) &&
+		deref(a.Op) == deref(b.Op) && bytes.Equal(canonJSON(a.OpInput), canonJSON(b.OpInput)) &&
 		(a.Shadow != nil && *a.Shadow) == (b.Shadow != nil && *b.Shadow) && bytes.Equal(jsonBytes(a.DeliveryWatch), jsonBytes(b.DeliveryWatch))
 }
 
@@ -764,7 +804,7 @@ func triggerSaveOp(q *Request, r *contract.TriggerSaveRequest) (contract.Trigger
 	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
-	t, err := triggerTargetOf(q, sessionID, botID)
+	t, err := triggerCallTarget(q, r, sessionID, botID)
 	if err != nil {
 		return out, err
 	}
@@ -832,6 +872,10 @@ func triggerRunOp(q *Request, r *contract.TriggerRunRequest) (contract.TriggerRu
 	if err := target.runMayStart(q); err != nil {
 		return out, err
 	}
+	if t.Op != "" { // the call runs outside this transaction; the entry shows its result
+		afterCommit(q, func() { triggerRunNow.Store(t.ID, true) })
+		return contract.TriggerRunReply{Trigger: triggerRecord(t, time.Now()), Sent: true}, nil
+	}
 	sent, err := triggerCheck(q, t, target, time.Now(), true)
 	if err != nil {
 		return out, err
@@ -848,7 +892,7 @@ func triggerPass(ctx context.Context, a *App, now time.Time) error {
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		rows, err := q.db().TriggerDue(q.ctx())
 		for _, t := range rows {
-			if _, ok := triggerDue(t, now); ok {
+			if _, ok := triggerDue(t, now); ok && t.Op == "" { // an entry that calls an operation: triggerCallPass
 				due = append(due, t)
 			}
 		}
@@ -1030,14 +1074,13 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	if err != nil {
 		return false, err
 	}
-	taskDenied := t.TaskProjectID != nil && !mayAccessProjectID(dir, *t.TaskProjectID) // the director lost the project since the save
-	if !mayWriteProject(dir) || (target.projectID != nil && !mayAccessProjectID(dir, *target.projectID)) || focusDenied || !authorized || taskDenied {
+	if !mayWriteProject(dir) || (target.projectID != nil && !mayAccessProjectID(dir, *target.projectID)) || focusDenied || !authorized {
 		if deref(t.LastError) == triggerPermissionWait {
 			return false, nil
 		}
 		return false, q.db().TriggerSetError(q.ctx(), db.TriggerSetErrorParams{ID: t.ID, Error: triggerPermissionWait})
 	}
-	if !manual && !t.Shadow && t.TaskProjectID == nil { // a task is created whatever the target does
+	if !manual && !t.Shadow {
 		if busy, err := triggerBusy(q, t); err != nil || busy {
 			return false, err
 		}
@@ -1108,11 +1151,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	sent := false
 	if manual || len(t.IfChanged) == 0 || len(parts) > 0 {
 		var err error
-		if t.TaskProjectID != nil {
-			sent, err = true, triggerTask(q, t, dir)
-		} else {
-			sent, err = triggerSend(q, t, target, slot, parts, now, manual, sender)
-		}
+		sent, err = triggerSend(q, t, target, slot, parts, now, manual, sender)
 		if err != nil {
 			return false, err
 		}
@@ -1135,9 +1174,6 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 			st.Fires, st.LastFireAt, st.QuietChecks, st.QuietSince = t.Fires+1, &now, 0, nil
 		}
 		changed, err := q.db().TriggerState(q.ctx(), st)
-		if err == nil && changed == 0 && sent && t.TaskProjectID != nil {
-			return fail(409, "Trigger changed while it fired") // the task made in this transaction goes with it
-		}
 		if err != nil || changed == 0 {
 			return err
 		}
@@ -1163,27 +1199,6 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		return sent, nil
 	}
 	return sent, commit(q, sent)
-}
-
-// triggerTask: a due trigger with a task project creates one task there and wakes nobody. The task carries the name
-// of the target's director, whose right to the project triggerCheck has just checked; it is created in the
-// transaction that marks the trigger as served, so one firing makes one task. When a run saved the trigger last,
-// the task is that run's, as with task_create: it is held for a person's release and stays work of the run's bot.
-func triggerTask(q *Request, t db.Trigger, dir *Person) error {
-	saver, err := triggerSaver(q, t.ID)
-	if err != nil {
-		return err
-	}
-	by, held := "fleet", false
-	if len(saver) > 0 && strings.HasPrefix(saver[0], "execution:") {
-		by, held = saver[0], true
-	}
-	original := q.person
-	q.person = dir
-	defer func() { q.person = original }()
-	_, err = createTask(q, newTask{ProjectID: t.TaskProjectID, Title: t.Name, ExpectedOutcome: &t.Text,
-		CompletionRequirements: json.RawMessage(`{"visualImpact":"unknown"}`), CreatedBy: by, DirectedBy: dir.Email, Held: held})
-	return err
 }
 
 // triggerTargetChanges shares the earliest cursor across enabled watches of the same target and scope.
