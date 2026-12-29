@@ -4,7 +4,8 @@ package main
 // block in the run's stored events, fleetNormalized.blocks) and a failed gateway call (a tool_run row of spool ingest)
 // get a gap class from the rule table config/agent-gaps.json at ingest; agent_gap keeps one row per classified failure.
 // agent_gaps reads a window grouped by class with daily counts and the setting that controls each class;
-// agent_gaps_reclassify, and the agent-gaps pass when the rules change, classify the retained window again.
+// when the rules change, the agent-gaps pass classifies the recorded gaps again; agent_gaps_reclassify reads every run of
+// the window.
 
 import (
 	"context"
