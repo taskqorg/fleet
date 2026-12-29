@@ -185,9 +185,9 @@ func pinsHostsOf(rows []db.DeliveryHostsSeenRow, now time.Time) map[string]pinsH
 	return out
 }
 
-// pinsBlocked: why host can start no trial of harness, by the rule that places every run (sandboxBlocks); "" when it can,
+// pinsCannotStart: why host can start no trial of harness, by the rule that places every run (sandboxBlocks); "" when it can,
 // and while its probe has had no result for less time than a trial may wait to start: that trial still waits.
-func pinsBlocked(k *dispatchContext, host, harness string, profile json.RawMessage, now time.Time) string {
+func pinsCannotStart(k *dispatchContext, host, harness string, profile json.RawMessage, now time.Time) string {
 	since := k.sandboxProbeSince[host]
 	switch {
 	case !k.sandboxBlocks(host, harness, profile):
@@ -200,8 +200,8 @@ func pinsBlocked(k *dispatchContext, host, harness string, profile json.RawMessa
 	return ""
 }
 
-// pinsBlockedHosts: pinsBlocked for every trial, by host and CLI.
-func pinsBlockedHosts(q *Request, variants []pinsVariant) (map[string]string, error) {
+// pinsCannotStartHosts: pinsCannotStart for every trial, by host and CLI.
+func pinsCannotStartHosts(q *Request, variants []pinsVariant) (map[string]string, error) {
 	k, err := unscoped(q, func() (*dispatchContext, error) { return loadDispatchContext(q, q.ctx()) })
 	if err != nil {
 		return nil, err
@@ -212,7 +212,7 @@ func pinsBlockedHosts(q *Request, variants []pinsVariant) (map[string]string, er
 		if err != nil {
 			return nil, err
 		}
-		out[v.Host+" "+v.Harness] = pinsBlocked(k, v.Host, v.Harness, profile, time.Now())
+		out[v.Host+" "+v.Harness] = pinsCannotStart(k, v.Host, v.Harness, profile, time.Now())
 	}
 	return out, nil
 }
@@ -427,7 +427,7 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 			return err
 		}
 		all, dropped := pinsHostVariants(accounts, current, candidate, models, refused)
-		blocked, err := pinsBlockedHosts(q, all)
+		blocked, err := pinsCannotStartHosts(q, all)
 		if err != nil {
 			return err
 		}

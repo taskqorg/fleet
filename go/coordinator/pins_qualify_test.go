@@ -95,7 +95,7 @@ func TestPinProposal(t *testing.T) {
 		sandboxRefused: map[string]bool{"failed": true}, sandboxProbeSince: map[string]int64{
 			"works": 1, "never": now.Add(-pinsTrialStart).UnixMilli(), "measuring": now.Add(-time.Minute).UnixMilli()}}
 	for host, want := range map[string]bool{"works": false, "failed": true, "never": true, "measuring": false, "quota used up": false} {
-		if why := pinsBlocked(k, host, "antigravity", writes, now); (why != "") != want {
+		if why := pinsCannotStart(k, host, "antigravity", writes, now); (why != "") != want {
 			t.Errorf("%s: %q, want left out %v", host, why, want)
 		}
 	}
