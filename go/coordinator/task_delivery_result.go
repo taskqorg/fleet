@@ -2028,13 +2028,27 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	return result, err
 }
 
+// latestTaskWork is the task's latest primary run without the looks at its installed change: a look that somebody starts by
+// hand neither hides the result nor takes the work over from the conversation that built it (T-FLT-1672).
+func latestTaskWork(q *Request, t db.Task, pr deliveryMergedPR, acceptance bool) (db.TaskAcceptanceExecutionRow, []string, error) {
+	var observed []string
+	if landed, err := time.Parse(time.RFC3339, pr.DeliveredAt); err == nil && taskDeliveryInstalled(pr) {
+		observed, err = q.db().TaskInstalledObservations(q.ctx(), db.TaskInstalledObservationsParams{TaskID: &t.ID, DeliveredAt: tsOf(&landed)})
+		if err != nil {
+			return db.TaskAcceptanceExecutionRow{}, nil, err
+		}
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Without: observed, Acceptance: acceptance})
+	return latest, observed, err
+}
+
 // visualReportingContinuation selects a later successful turn of the publisher's conversation, or the publisher itself
 // when the live check passed in a conversation of its own.
 // A failed publisher can supply originals only for a verified, independently reviewed installation.
 // That turn supplies the result; the originals of the publisher and of the turns between stay part of it.
 func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, publisher db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, bool, error) {
 	var none taskAcceptanceResult
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
+	latest, observed, err := latestTaskWork(q, t, pr, true)
 	if err != nil {
 		return none, false, err
 	}
@@ -2046,25 +2060,6 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 			return none, false, err
 		}
 		ownCheck = s != nil && deliveryCheckOf(s.rest) != nil
-	}
-	if !ownCheck && publisher.SessionID != nil && deref(latest.SessionID) != *publisher.SessionID &&
-		publisher.State == db.ExecutionStateSucceeded && publisher.Observation == db.ObservationConfirmed && taskDeliveryInstalled(pr) {
-		landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
-		if err != nil {
-			return none, false, nil
-		}
-		latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
-			TaskID: &t.ID, SessionID: publisher.SessionID, Acceptance: true,
-		})
-		if err != nil {
-			return none, false, err
-		}
-		onlyObservations, err := q.db().TaskOnlyDetachedInstalledObservationsAfter(q.ctx(), db.TaskOnlyDetachedInstalledObservationsAfterParams{
-			ReportID: latest.ID, DeliveredAt: tsOf(&landed),
-		})
-		if err != nil || !onlyObservations {
-			return none, false, err
-		}
 	}
 	if latest.ID == publisher.ID || latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) ||
 		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
@@ -2091,6 +2086,7 @@ func visualReportingContinuation(q *Request, t db.Task, pr deliveryMergedPR, pub
 	same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
 		PublisherID: publisher.ID, LatestID: latest.ID, PublishedAt: published.PublishedAt,
 		Repo: pr.Repo, Host: "github.com", Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA, VerificationKey: key,
+		Observations: observed,
 	})
 	if err != nil || !same.Continued {
 		return none, false, err
@@ -2553,6 +2549,18 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		d, err := evaluateInstalledDisposition(q, t, nil, now)
 		if err != nil || d.blocked != "" {
 			return d.blocked, now.Add(time.Minute), err
+		}
+		work, _, err := latestTaskWork(q, t, pr, false)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, err
+		}
+		if err == nil && work.ID != latest.ID { // the check and its recovery go on where the work was done
+			if e, err = executionMaybe(q, work.ID); err != nil {
+				return "", time.Time{}, err
+			}
+			if e != nil {
+				e.DirectedBy, e.Problem = deref(work.DirectedBy), deref(work.Problem)
+			}
 		}
 	}
 	if needsDesignSelection(t) && proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {

@@ -111,7 +111,15 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 	if p.ProjectID != nil && deref(t.ProjectID) != *p.ProjectID {
 		return "task project changed", time.Time{}, nil
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	var pr deliveryMergedPR
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+	if err == nil {
+		pr, err = scopedRetainedDelivery(q, proof)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, err
+	}
+	latest, _, err := latestTaskWork(q, t, pr, false)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}

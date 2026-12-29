@@ -1899,6 +1899,44 @@ func (q *Queries) TaskInstalledCheckKeys(ctx context.Context, arg TaskInstalledC
 	return items, nil
 }
 
+const taskInstalledObservations = `-- name: TaskInstalledObservations :many
+SELECT x.id FROM execution x JOIN session s ON s.id=x.session_id AND s.task_id=x.task_id AND s.project_id=x.project_id
+WHERE x.task_id=$1 AND x.kind='agent_run' AND x.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+ AND s.payload->>'access'='read' AND s.payload->'branch'='false'::jsonb
+ AND x.started_at>=$2::timestamptz AND x.ended_at>=x.started_at
+ AND x.state='succeeded' AND x.observation='confirmed'
+ AND (x.data->'report' IS NULL OR x.data->'report'->>'outcome'='succeeded')
+ AND x.data->'report'->>'liveCheck' IS NULL
+ AND NOT EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id)
+`
+
+type TaskInstalledObservationsParams struct {
+	TaskID      *string
+	DeliveredAt pgtype.Timestamptz
+}
+
+// Successful looks at the installed change in read-only conversations of their own, without the task's live check. They are
+// not work of the task: they supply neither the publisher's report nor its originals, and no work continues in them.
+func (q *Queries) TaskInstalledObservations(ctx context.Context, arg TaskInstalledObservationsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskInstalledObservations, arg.TaskID, arg.DeliveredAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskLandedProblems = `-- name: TaskLandedProblems :many
 SELECT DISTINCT p.id,p.work FROM problem p
 LEFT JOIN task_wake prev ON prev.id='problem:'||p.id||':'||(p.reopened-1)||':closed'
@@ -2215,36 +2253,6 @@ SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||$1::text AND w
 // A newly settled recovery wait needs one wake unless its recovery is already owned.
 func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskNeedsRecoveryWake, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskOnlyDetachedInstalledObservationsAfter = `-- name: TaskOnlyDetachedInstalledObservationsAfter :one
-SELECT coalesce(bool_and((
- x.kind='agent_run' AND s.id<>report.session_id AND x.project_id=report.project_id
- AND s.task_id=x.task_id AND s.project_id=x.project_id AND s.tombstoned_at IS NULL
- AND s.payload->>'access'='read' AND s.payload->'branch'='false'::jsonb
- AND x.started_at>=$1::timestamptz AND x.ended_at>=x.started_at
- AND x.state='succeeded' AND x.observation='confirmed'
- AND (x.data->'report' IS NULL OR x.data->'report'->>'outcome'='succeeded')
- AND x.data->'report'->>'liveCheck' IS NULL
- AND NOT EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id)
-) IS TRUE),false)::boolean
-FROM execution report JOIN execution x ON x.task_id=report.task_id AND x.seq>report.seq
-LEFT JOIN session s ON s.id=x.session_id
-WHERE report.id=$2 AND x.tombstoned_at IS NULL
- AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND task_primary_attempt(x)
-`
-
-type TaskOnlyDetachedInstalledObservationsAfterParams struct {
-	DeliveredAt pgtype.Timestamptz
-	ReportID    string
-}
-
-// An independent observation supplies neither the publisher's report nor its originals.
-func (q *Queries) TaskOnlyDetachedInstalledObservationsAfter(ctx context.Context, arg TaskOnlyDetachedInstalledObservationsAfterParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskOnlyDetachedInstalledObservationsAfter, arg.DeliveredAt, arg.ReportID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -3000,6 +3008,7 @@ WITH passed AS (
  ) AS related
  FROM ends c JOIN execution x ON x.task_id=c.task_id AND x.seq>c.publisher_seq AND x.seq<c.latest_seq
  WHERE x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
+  AND x.id<>ALL(coalesce($10::text[],'{}'))
 )
 SELECT (EXISTS (SELECT 1 FROM ends) AND NOT EXISTS (SELECT 1 FROM intervening WHERE related IS NOT TRUE))::boolean AS continued,
  ARRAY(SELECT id FROM intervening)::text[] AS intervening_ids
@@ -3015,6 +3024,7 @@ type TaskSessionContinuesPublisherParams struct {
 	Number          string
 	Branch          string
 	HeadSha         string
+	Observations    []string
 }
 
 type TaskSessionContinuesPublisherRow struct {
@@ -3024,7 +3034,7 @@ type TaskSessionContinuesPublisherRow struct {
 
 // The latest primary result is a later turn of the publisher's conversation, or a
 // check of the key that passed in its own, with only confirmed successful turns of
-// those between them and no publication of another head since the exact publication.
+// those between them and no publication of another head since the exact publication. Observations do not count.
 func (q *Queries) TaskSessionContinuesPublisher(ctx context.Context, arg TaskSessionContinuesPublisherParams) (TaskSessionContinuesPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskSessionContinuesPublisher,
 		arg.VerificationKey,
@@ -3036,6 +3046,7 @@ func (q *Queries) TaskSessionContinuesPublisher(ctx context.Context, arg TaskSes
 		arg.Number,
 		arg.Branch,
 		arg.HeadSha,
+		arg.Observations,
 	)
 	var i TaskSessionContinuesPublisherRow
 	err := row.Scan(&i.Continued, &i.InterveningIds)
