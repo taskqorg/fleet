@@ -38,8 +38,8 @@ const (
 	routeCauseLost = "abandoned"
 )
 
-// routeEvent is one observation of a route: a run that failed before its agent started (Failure), a run that got its
-// agent started (Proof, begun at Began), or the verdict of a route test (Test).
+// routeEvent is one observation of a route: a run that failed before its agent started (Failure), a run that
+// succeeded (Proof, begun at Began), or the verdict of a route test (Test).
 type routeEvent struct {
 	Failure, Proof bool
 	Test           string
@@ -51,9 +51,10 @@ type routeEvent struct {
 }
 
 // checkoutCause: a route cause that a run without a checkout does not meet. It is neither refused by it nor evidence
-// that it is repaired; a run that only reads may start on the local copy, so it is no evidence either.
+// that it is repaired; a run that only reads may start on the local copy and needs no forge login, so it is no evidence
+// either.
 func checkoutCause(cause string) bool {
-	return cause == "host-checkout" || cause == "host-setting" || cause == "host-remote"
+	return cause == "host-checkout" || cause == "host-setting" || cause == "host-remote" || cause == "host-forge-login"
 }
 
 // routeNext applies one event to a route's row. An event that proves nothing changes nothing.
@@ -140,40 +141,34 @@ func routeNext(s db.RouteHealth, ev routeEvent, now time.Time) db.RouteHealth {
 	return s
 }
 
-// routeObserveRun folds the outcome of an agent run into its route; any other execution is ignored. A run whose agent
-// started proves the route, at its start receipt and again when it ends; a pre-agent host fault is a failure. The
-// receipt and the event batch both call it, and the seen table makes a repeated call a no-op.
+// routeRunEvent: what a run says about its route. A confirmed success proves it, a pre-agent host fault is a failure. Any
+// other run says nothing: an agent that only started can still be lost, and one that ended without a result worked.
+func routeRunEvent(e db.Execution) routeEvent {
+	switch {
+	case e.Observation != db.ObservationConfirmed: // an unconfirmed (abandoned) outcome is not claimed: the restored one is read later
+	case e.State == db.ExecutionStateSucceeded && e.StartedAt != nil:
+		return routeEvent{Proof: true, Began: *e.StartedAt}
+	case e.State == db.ExecutionStateSucceeded:
+		return routeEvent{Proof: true, Began: time.Now()}
+	case e.State == db.ExecutionStateFailed:
+		// The problem text must name a host fault: invalid input, a busy session or a forge permission denial also carry the
+		// generic "preparation" cause.
+		if kind := hostFaultKind(deref(e.Problem)); kind != "" {
+			return routeEvent{Failure: true, Cause: kind, Detail: compactProblemDetail(deref(e.Problem), 180)}
+		}
+	}
+	return routeEvent{}
+}
+
+// routeObserveRun folds the outcome of an agent run into its route; any other execution is ignored. The receipt and the
+// event batch both call it, and the seen table makes a repeated call a no-op.
 func routeObserveRun(q *Request, e db.Execution) error {
 	if e.Kind != db.ExecutionKindAgentRun || e.HostID == nil {
 		return nil
 	}
-	ended := e.State == db.ExecutionStateSucceeded || e.State == db.ExecutionStateFailed || e.State == db.ExecutionStateCancelled
-	if ended && e.Observation != db.ObservationConfirmed {
-		return nil // an unconfirmed (abandoned) outcome is not claimed: the restored one is read later
-	}
-	seen := e.ID
-	if !ended {
-		if e.StartedAt == nil {
-			return nil
-		}
-		seen += ":started"
-	}
-	var ev routeEvent
-	switch {
-	case e.StartedAt != nil:
-		ev = routeEvent{Proof: true, Began: *e.StartedAt}
-	case e.State == db.ExecutionStateSucceeded:
-		ev = routeEvent{Proof: true, Began: time.Now()}
-	case e.State == db.ExecutionStateFailed:
-		// A failure input is a pre-agent host fault only: the problem text must name one (invalid input, a busy session
-		// or a forge permission denial also carry the generic "preparation" cause).
-		kind := hostFaultKind(deref(e.Problem))
-		// Placement itself waits on the grant the refusal names (hostLacksBrowserGrant): it says nothing about the route.
-		if kind == "" || deref(e.Problem) == browserGrantRefusal && projectNeedsBrowserGrant(deref(e.ProjectID), agentView[runSettings](projectSettingsOf(q, deref(e.ProjectID)))) {
-			return nil
-		}
-		ev = routeEvent{Failure: true, Cause: kind, Detail: compactProblemDetail(deref(e.Problem), 180)}
-	default:
+	ev := routeRunEvent(e)
+	// Placement itself waits on the grant the refusal names (hostLacksBrowserGrant): it says nothing about the route.
+	if !ev.Proof && !ev.Failure || deref(e.Problem) == browserGrantRefusal && projectNeedsBrowserGrant(deref(e.ProjectID), agentView[runSettings](projectSettingsOf(q, deref(e.ProjectID)))) {
 		return nil
 	}
 	var data struct {
@@ -192,7 +187,7 @@ func routeObserveRun(q *Request, e db.Execution) error {
 		}
 		ev.NoCheckout = err == nil && json.Unmarshal(start.Payload, &command) == nil && command.Payload.ReadOnly
 	}
-	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), seen, ev)
+	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }
 
 // routeObserve folds one run input into the route's row in the caller's transaction. It is idempotent per seen key and

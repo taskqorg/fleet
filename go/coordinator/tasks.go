@@ -491,7 +491,8 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		}
 	}
 	stops := trigger == "pause" || trigger == "hold" || trigger == "blocked" && strings.HasPrefix(reason, finishingOutsideFleet)
-	if stops {
+	ends := rule.to == "cancelled" || rule.to == "failed"
+	if stops || ends {
 		// The task's next wake switches off a merge Fleet has in flight (stopTaskMerges).
 		if err := audit(q, "task:"+id, mergeStopRequested, nil, trigger, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return "", err
@@ -557,6 +558,9 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		})
 		if err == nil && rule.to == "failed" {
 			err = deliveredTeardown(q, id)
+		}
+		if err == nil && ends {
+			err = wakeTask(q, id)
 		}
 	case "resume", "release", "given_back":
 		if err := wakePrimaryTaskPipelines(q, id); err != nil {
@@ -3607,7 +3611,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		}
 		if err == nil {
 			d.Stall = &contract.WorkStallRow{
-				TaskId: id, Code: t.Code, Title: t.Title, Reason: stall.Reason, Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
+				TaskId: id, Code: t.Code, Title: t.Title, Reason: viewerStallReason(q, stall.Kind, stall.Reason), Since: stall.StallSince.UnixMilli(), Kind: stall.Kind,
 			}
 		}
 	}

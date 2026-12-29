@@ -1975,7 +1975,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, "Expected site target id")
 		}
 		config := p.sessionSiteAccess(pid, deref(r.SiteTargetId), role)
-		target, reason := selectRequestedSiteTarget(config, p.Roles, pid, role, profileID, access, deref(r.SiteTargetId))
+		target, reason := selectRequestedSiteTarget(config, p.Roles, role, profileID, access, deref(r.SiteTargetId))
 		if target == nil {
 			return none, fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
 		}

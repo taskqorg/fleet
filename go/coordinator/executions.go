@@ -595,7 +595,10 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 	profile := e.object("agentConfig").text("id")
 	harness := ""
 	if kind == "agent_run" && (e.object("dispatch").text("reviewer") == "" || jsonIsObject(e["agentConfig"])) {
-		harness = harnessOfProfile(e["agentConfig"])
+		// A run whose model class is not placed yet has no agent kind: binding the candidate writes it.
+		if p, _ := profileOf(e["agentConfig"]); p.Harness != "" || p.ModelClass == "" {
+			harness = harnessOfProfile(e["agentConfig"])
+		}
 	}
 	experiment, variant, err := executionLabContext(q, parent, project, e.val("experimentId"), e.val("variant"))
 	if err != nil {
