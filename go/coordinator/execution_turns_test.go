@@ -8453,7 +8453,7 @@ func TestSQLRules(t *testing.T) {
 					continue
 				}
 				entry := call(c.session, c.title)
-				acts[entry.Seq], sessions[entry.Seq] = c.want+whom, (&hubFleetCall{auth: &as, sessionID: c.session}).session()
+				acts[entry.Seq], sessions[entry.Seq] = c.want+whom, fplanActor(&Request{hubFleet: &hubFleetCall{auth: &as, sessionID: c.session}})
 				if deref(entry.Actor) != c.want+whom || entry.Signature == nil || deref(entry.Signature.Agent) != "claude" || " for "+entry.Signature.Whom != whom {
 					t.Errorf("a call of %s titled %q in History, want %q: %s", c.session, c.title, c.want+whom, jsonBytes(entry))
 				}
@@ -8467,21 +8467,58 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("an earlier call reads %q, want %q", deref(entry.Actor), want)
 				}
 			}
-			var plans planSigner // a plan's revision too keeps the signature of its time
-			revisions := map[int64]*fplanSnapshot{}
+			// A plan's revision too keeps the signature of its time, and a report and a check that of the revision they came with.
+			kept, came := "Cl MASTER"+whom, 0.0
+			for _, entry := range reply.Entries { // newest first
+				if acts[entry.Seq] == kept {
+					came = entry.At
+				}
+			}
+			var rows []db.FplanHistoryRow
+			var wants []string
 			for _, entry := range reply.Entries {
-				if by := sessions[entry.Seq]; by != "" {
-					revisions[entry.Seq] = &fplanSnapshot{Items: []fplanItem{{ReportedBy: by}}}
-					plans.plan(revisions[entry.Seq], time.UnixMilli(int64(entry.At)))
+				if acts[entry.Seq] == "" {
+					continue
 				}
-			}
-			if err := e.app.store.Read(e.ctx, nil, plans.sign); err != nil || len(revisions) != len(acts) {
-				t.Errorf("%d signed revisions: %v", len(revisions), err)
-			}
-			for seq, plan := range revisions {
-				if got := plan.Items[0].ReportedBy; got != acts[seq] {
-					t.Errorf("an earlier revision reads %q, want %q", got, acts[seq])
+				plan := fplanSnapshot{Items: []fplanItem{{}}}
+				if entry.At >= came {
+					by := fplanActor(&Request{hubFleet: hub})
+					plan.Items[0].ReportedBy, plan.GoalEvidence = by, &fplanEvidence{Actor: by}
 				}
+				rows = append(rows, db.FplanHistoryRow{Revision: int32(len(rows)), RecordedBy: sessions[entry.Seq], RecordedAt: time.UnixMilli(int64(entry.At)), Snapshot: jsonBytes(plan)})
+				wants = append(wants, acts[entry.Seq])
+			}
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				signed, err := signPlan(q, rows, &fplanSnapshot{})
+				for i := range signed {
+					if got := rows[i].RecordedBy; got != wants[i] {
+						t.Errorf("an earlier revision reads %q, want %q", got, wants[i])
+					}
+					if by, check := signed[i].Items[0].ReportedBy, signed[i].GoalEvidence; check != nil && (by != kept || check.Actor != kept) {
+						t.Errorf("a revision names the report of %q and the check of %q, want %q", by, check.Actor, kept)
+					}
+				}
+				if err != nil || len(signed) != len(acts) || signed[0].GoalEvidence == nil {
+					t.Errorf("%d signed revisions: %v", len(signed), err)
+				}
+				// No session of a connection checks what another session of it reported, also where only the connection is stored.
+				anchor, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				q.person, q.hubFleet = person, &hubFleetCall{auth: &as, sessionID: other}
+				for by, refused := range map[string]bool{fplanActor(q): true, hub.session(): true, outsideSessionPrefix + as.connID: true, outsideSessionPrefix + "elsewhere/1": false, "execution:invented": false} {
+					for _, item := range []*string{ptr("WORK"), nil} { // the item, and the goal of the plan
+						plan := fplanSnapshot{Items: []fplanItem{{FplanItem: contract.FplanItem{Id: "WORK"}, ReportedBy: by}}}
+						err := recordFplanProgress(q, anchor, &plan, &contract.FplanApplyRequest{Action: "verify", ItemId: item, Evidence: &contract.FplanCheck{}}, fplanActor(q))
+						if code, _, _ := errorAnswer(err); code != map[bool]int{true: 403, false: 400}[refused] { // 400: independent, but no evidence
+							t.Errorf("a check of what %s reported: %v, refused %t", by, err, refused)
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Error(err)
 			}
 			// A failed call says why, and names the code it asked for to a reader who may see what the code names.
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('asked-here','problem:invented:asked-here','direct',$1,'Invented','{}'),('asked-away','problem:invented:asked-away','direct','elsewhere','Invented','{}')`, project)
