@@ -91,6 +91,20 @@
 
   .lrow { list-style: none; min-width: 0; background: var(--surface); border-bottom: 1px solid var(--line-soft); }
   .lr-in { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); width: 100%; min-height: var(--size-row); padding: var(--space-1) var(--space-4); }
+  .lr-in > .sdot:has(.status-marker) {
+    flex: none;
+    align-self: start;
+    font-size: inherit;
+    line-height: inherit;
+  }
+  .lrow[data-kind=event]:not([data-work-row]) > .lr-in:has(> .sdot > .status-marker) {
+    align-content: center;
+    align-items: start;
+  }
+  .lrow[data-kind=event]:not([data-work-row]) .sdot:has(.status-marker) {
+    inline-size: .375rem;
+    justify-content: center;
+  }
   .lr-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* With work facts the title keeps at least 60% of the row; facts that do not fit beside it wrap under it, right-aligned (OR-60). */
   .lr-in:has(> .row-facts) > .lr-main { flex: 1 1 60%; }
@@ -2019,9 +2033,11 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
 .live .iwnew .lrow[data-group] .lr-text { white-space: normal; overflow: visible; display: inline; }
 .live .iwnew .lrow[data-group] .row-facts { gap: var(--space-2); align-self: start; flex-wrap: wrap; justify-content: flex-end; }
 .live .iwnew .iwstate { grid-area: 2 / 2 / 3 / 4; padding-top: 2px; display: flex; align-items: center; min-width: 0; }
-.live .iwnew .reason,
 .live .iwnew .iwchip { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--live-caption); line-height: 1.3; color: var(--fg-muted); min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.live .iwnew .reason .ii { display: inline-flex; color: var(--danger-fg); }
+
+.live .iwnew .status-line { display: inline-grid; align-items: start; --status-line-gap: var(--space-1); }
+.live .iwnew .reason { line-height: 1.3; white-space: normal; }
+.live .iwnew .reason .status-marker { color: var(--danger-fg); }
 .live .iwnew .ii .icon { inline-size: var(--size-icon-sm); block-size: var(--size-icon-sm); }
 .live .iwnew .row-facts .iwchip.ask { color: var(--attention-fg); }
 .live .iwnew .lrow[data-group] .stall-since { display: flex; align-items: center; gap: var(--space-2); }
@@ -2126,7 +2142,30 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   background: var(--line);
   left: 50%;
 }
-.live .feedgd .vertical[data-tone=error] .evrail::before { background: var(--ink); width: 2px; inset-block: -6px; }
+.live .feedgd .vertical[data-tone=error] .evrail {
+  font-size: var(--live-body);
+  --axis-overlap: 12px;
+  --axis-gap: calc(var(--size-icon-sm) / 2 + var(--space-1));
+}
+.live .feedgd .vertical[data-tone=error] .evrail::before {
+  --axis-center: calc(var(--axis-overlap) + .5lh);
+  background: linear-gradient(to bottom,
+    var(--line) 0 calc(var(--axis-center) - var(--axis-gap)),
+    transparent calc(var(--axis-center) - var(--axis-gap)) calc(var(--axis-center) + var(--axis-gap)),
+    var(--line) calc(var(--axis-center) + var(--axis-gap)));
+}
+.live .feedgd .vertical[data-tone=error] .status-marker {
+  position: relative;
+  color: var(--danger-fg);
+}
+.live .feedgd .compact[data-tone=error].chosen {
+  background: color-mix(in srgb, var(--fg) 16%, var(--surface));
+  box-shadow: none;
+}
+.live .feedgd .compact[data-tone=error] button.lr-in:focus-visible {
+  outline: var(--size-focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--size-focus-ring));
+}
 .live .feedgd .vertical .evrail .sig {
   position: relative;
   z-index: 1;
@@ -2187,4 +2226,9 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   .live .live-signals-list .unit.bots > summary > span.question-preview { flex-direction: column; align-items: flex-end; gap: 0; }
   .live .live-signals-list .question-preview > span { max-inline-size: 100%; }
   .live .live-signals-list .question-preview > span + span { border: 0; padding: 0; }
+}
+
+.live .live-list > .lrow[data-work-row] > .lr-in > .sdot:has(.status-marker) {
+  margin-block-start: 0;
+  font-size: var(--live-body);
 }

@@ -758,7 +758,7 @@ function CompatibilityTab(props: { id: string }) {
     <Show when={!compatOp.error} fallback={<div class="error" role="alert">{compatOp.error}</div>}>
       <Show when={compatOp.data} fallback={<Empty text="Loading…" />}>{c => (
         <For each={c().rows}>{r => (
-          <KvRow icon={r.state === 'checked' ? 'circle-check' : r.state === 'failed' ? 'circle-x' : 'circle-dashed'}
+          <KvRow status={r.state === 'checked' ? 'circle-check' : r.state === 'failed' ? 'triangle-alert' : 'circle-dashed'}
             label={`${r.harness}${r.harnessVersion ? ' ' + r.harnessVersion : ''} · ${r.model}${r.effort ? ' · ' + r.effort : ''}`}
             meta={<span class="mono">{r.state === 'unchecked' ? 'not checked' : r.state}{r.revision ? ` · r${r.revision}` : ''}{r.error ? ` · ${r.error}` : ''}</span>}
             value={r.evidence ? <AgeChip t={Date.parse(r.evidence.at)} /> : undefined} />

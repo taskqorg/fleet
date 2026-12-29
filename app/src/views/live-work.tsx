@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { QuestionRow, TaskRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 import {
-  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, WorkFacts, duration, lifeOf, stamp, states, timeOf,
+  AgeChip, Button, Disclosure, ErrorBanner, Icon, LiveChevron, LiveRow, MarkedStatus, WorkFacts, duration, lifeOf, stamp, states, timeOf,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { isStartStall, liveStallCause } from '../live-stall.ts';
@@ -264,10 +264,7 @@ export function LiveWorkSection(p: {
               returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
               stallReturnKey={p.wall ? undefined : 'row:' + key()}
               onOpen={p.wall ? undefined : opener => p.onOpenStall(key(), opener)}
-              workStatus={<span class="iwstate" title={[stall().reason, workDiag()].filter(Boolean).join(' · ') || undefined}><span class="reason">
-                <span class="ii" aria-hidden="true"><Icon name={item().bucket.icon} /></span>
-                <span>{item().shortReason}</span>
-              </span></span>}
+              workStatus={<span class="iwstate" title={[stall().reason, workDiag()].filter(Boolean).join(' · ') || undefined}><MarkedStatus cls="reason" icon={item().bucket.icon}>{item().shortReason}</MarkedStatus></span>}
               facts={<WorkFacts attempts={task()?.executions} attemptsFence={p.attemptsFence}
                 time={<span class="stall-since">
                   <span class="duration" aria-hidden="true"><i style={{ width: pct() + '%' }} /></span>
@@ -339,10 +336,9 @@ export function LiveWorkSection(p: {
             returnKey={path()} stallReturnKey={p.wall ? undefined : 'row:' + (task().code ?? task().id)}
             onOpen={openTaskRow(task())}
             facts={<span class="row-facts" data-ui="row-facts">
-              <span class={['iwchip', paused() ? 'hold' : 'queue']}>
-                <span class="ii" aria-hidden="true"><Icon name={paused() ? 'circle-pause' : 'list'} /></span>
-                <span>{paused() ? 'Paused' : 'Queued'}</span>
-              </span>
+              <MarkedStatus cls={paused() ? 'iwchip hold' : 'iwchip queue'} icon={paused() ? 'circle-pause' : 'list'}>
+                {paused() ? 'Paused' : 'Queued'}
+              </MarkedStatus>
               <span class="fact" data-tip={paused() ? 'Paused for' : 'Queued for'}>
                 <AgeChip t={timeAt(task().stateAt ?? task().createdAt) - p.offset} />
               </span>
