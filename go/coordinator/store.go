@@ -175,7 +175,6 @@ type txLockState struct {
 
 	workStallSignalReads int
 	workStallSignalRead  time.Duration
-	hostInventory        *hostInventoryHold // set and read by the transaction's callback goroutine
 }
 
 var (
@@ -204,12 +203,8 @@ var (
 		if hold, ok := workStallHoldFrom(ctx); ok {
 			stallTiming = hold.logSuffix()
 		}
-		var inventoryTiming string
-		if hold, ok := hostInventoryHoldFrom(ctx); ok {
-			inventoryTiming = hold.logSuffix()
-		}
-		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s%s%s%s",
-			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond), auditPhase, stallTiming, inventoryTiming)
+		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s%s%s",
+			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond), auditPhase, stallTiming)
 	}
 	dispatchHoldLogThreshold = time.Second
 	logDispatchHold          = func(caller string, held time.Duration, err error) {
@@ -899,9 +894,6 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		if stallBranch != "" {
 			stallCallbackEnd = time.Now()
 		}
-		if state.hostInventory != nil {
-			state.hostInventory.callbackEnd = time.Now()
-		}
 		if watchWork != nil && cbErr == nil {
 			watchCommitStart = time.Now()
 		}
@@ -944,9 +936,6 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 					if stallBranch != "" {
 						hold := measureWorkStallHold(stallBranch, globalAt, dispatchAt, stallCallbackEnd, settledAt, signalReads, signalRead)
 						logCtx = context.WithValue(ctx, workStallHoldKey{}, hold)
-					}
-					if st.hostInventory != nil {
-						logCtx = context.WithValue(logCtx, hostInventoryHoldKey{}, st.hostInventory.settled(globalAt, settledAt))
 					}
 					logGlobalHold(logCtx, globalCaller, globalExecution, held, globalWait, err)
 				}

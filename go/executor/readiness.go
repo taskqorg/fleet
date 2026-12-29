@@ -191,6 +191,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		}
 		return contract.Readiness{HostId: host, Ok: false, Checks: []contract.ReadinessCheck{check("project", host, reason)}}
 	}
+	project = gitReadsFor(project, obs.RunOf(ctx).ProjectID, obs.RunOf(ctx).ExecutionID)
 	checks := []contract.ReadinessCheck{cleanupReadiness(ctx, project, host)}
 	if _, err := resolveAttemptContextWithContext(ctx, project, host, projectRootsFor(project, host), denied, ""); err != nil {
 		checks = append(checks, check("instruction-sources", host, err.Error()))
@@ -228,6 +229,8 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 					failed = "ls-remote-deadline"
 					probeErr = err
+				case g.Err != nil:
+					failed = g.Err.Error()
 				default:
 					failed = "git-unavailable"
 					probeErr = err

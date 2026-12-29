@@ -89,8 +89,11 @@ func routeFetch(run func(*exec.Cmd) error, top string, project contract.ProjectC
 			return "HEAD", err.Error()
 		}
 	}
-	if base, ok := gitFetchBaseWith(run, top, project, repo, false, branch); ok {
+	base, ok := gitFetchBaseWith(run, top, project, repo, false, branch)
+	if ok {
 		return base, ""
+	} else if base != "" {
+		return "HEAD", base
 	}
 	return "HEAD", "no repository access for this checkout"
 }

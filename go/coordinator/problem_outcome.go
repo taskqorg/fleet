@@ -139,7 +139,7 @@ func checkWorkRuns(q *Request, id string) error {
 	}
 	for _, r := range runs {
 		if !r.Waits {
-			return fail(400, "work names "+r.ID+". A Problem waits only for an agent run that you started and that is not over. Name the executionId of such a run, or take this id out: read an ended run with execution_status and put what matters into note.")
+			return fail(400, "work names "+r.ID+". A Problem waits only for an agent run that you started in a conversation of your own, or for the run of its own task, and only while that run is not over. Name the executionId of such a run, or take this id out: read an ended run with execution_status and put what matters into note.")
 		}
 	}
 	return nil

@@ -35,7 +35,7 @@ import (
 
 const (
 	agentHubTokenPrefix        = "agent-conn:"
-	agentHubServerInstruction  = "quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide. Before you create, hold, merge or drop a task, call project_list and follow its taskValueGuide. Use a local connector only where my_access routes says local, and none for a project it does not list"
+	agentHubServerInstruction  = "In the main session, call my_access first with a short sessionTitle and your machine; Fleet names you by them. Quote only what the task needs; never move data between projects. To add a project, call project_list and follow its guide. Before you create, hold, merge or drop a task, call project_list and follow its taskValueGuide. Use a local connector only where my_access routes says local, and none for a project it does not list"
 	agentHubScope              = "fleet:read"
 	agentHubAuthCodeTTL        = 5 * time.Minute
 	agentHubAccessTokenTTL     = time.Hour
@@ -67,6 +67,7 @@ type agentHubState struct {
 	regBucket  *hubRateBucket
 	dbInFlight map[string]int
 	runTokens  map[string]string
+	signatures map[string]signedSession   // live outside sessions by hubFleetCall.session (signature.go)
 	ended      map[string]bool            // MCP sessions the client deleted, until the next restart
 	listed     map[string]bool            // MCP sessions this process served a tool list, or told that it changed
 	files      map[string]hubFile         // download links by the hash of their token (agent_hub_connections.go)

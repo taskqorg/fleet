@@ -120,7 +120,11 @@ func fetchStaleBaseRef(ctx forgeContext, baseBranch string) error {
 			remote = "origin"
 		}
 	}
-	if ctx.Connection != "" {
+	if ctx.Connection == contract.FleetGitConnection {
+		// The publishing tools hold no Fleet read token: they read with the login they push with, never with the host's SSH.
+		ref, _ := ctx.resolvedRef()
+		remote = "https://" + ref.Host + "/" + ref.Slug + ".git"
+	} else if ctx.Connection != "" {
 		repo := &contract.ProjectRepo{Connection: &ctx.Connection}
 		env, err := gitEnv(contract.ProjectContext{}, repo, ctx.ConnectionsDir)
 		if err != nil {

@@ -280,6 +280,10 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	return "", false
 }
 
+// FleetGitConnection: the `connection` of a repository the executor reads with a token Fleet issues
+// (CapabilityGitReadV1), not with a key on the host.
+const FleetGitConnection = "github"
+
 // ReviewHarnessCapabilitiesV1 marks polls whose codex and claude capabilities represent executable availability.
 const ReviewHarnessCapabilitiesV1 = "review-harness-capabilities-v1"
 

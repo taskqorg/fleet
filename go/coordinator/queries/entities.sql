@@ -123,6 +123,7 @@ SELECT count(*) FROM task t LEFT JOIN task_derived d ON d.task_id=t.id
 SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.session_id, x.asked_at AS at FROM question x
  WHERE (sqlc.narg(ids)::text[] IS NULL OR x.id=ANY(sqlc.narg(ids)::text[]))
  AND (NOT @exclude_problem_decisions::boolean OR NOT (x.data ? 'problemDecision'))
+ AND (sqlc.narg(outside_project)::text IS NULL OR question_wire_visible(x, false, sqlc.narg(outside_project)::text)) -- a call for each row, so the hub only
  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(x.text) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
  AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE sqlc.narg(project)::text)
  AND (sqlc.narg(state)::text IS NULL OR x.state::text=sqlc.narg(state)::text)

@@ -379,6 +379,9 @@ func letsTaskGo(q *Request, task string, project *string, act string) error {
 	return audit(q, "task:"+task, forgeStopReleased, nil, act, auditExtra{ProjectID: project})
 }
 
+// forgeStopNote parts Fleet's sentence about a stop from the text that somebody added to it (taskSetHoldReason).
+const forgeStopNote = ". Note: "
+
 func heldFromForge(t db.Task) bool {
 	return strings.HasPrefix(deref(t.HeldBy), "github:") || strings.HasPrefix(deref(t.HeldBy), "gitlab:")
 }

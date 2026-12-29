@@ -260,6 +260,7 @@ func boundary(e member) threadBlock {
 	return blockOf(b)
 }
 
+// attachBoundaryResources adds what a run's line shows from other tables: its usage and its host change.
 func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	ids, seen := []string{}, map[string]bool{}
 	for _, b := range bs {
@@ -277,10 +278,21 @@ func attachBoundaryResources(q *Request, bs []threadBlock) error {
 	if err != nil {
 		return err
 	}
+	moves, err := q.db().ThreadMoves(q.ctx(), db.ThreadMovesParams{WithReason: scopeOf(q.person) == nil, Ids: ids})
+	if err != nil {
+		return err
+	}
+	moved := map[string]string{}
+	for _, m := range moves {
+		moved[m.ExecutionID] = m.Note
+	}
 	for _, b := range bs {
 		if b.text("kind") == "boundary" {
 			if res, ok := resMap[b.text("executionId")]; ok {
 				b["resources"] = jsonBytes(res)
+			}
+			if note := moved[b.text("executionId")]; note != "" {
+				b["moveNote"] = jsonBytes(note)
 			}
 		}
 	}
@@ -435,6 +447,10 @@ func streamTextRead(q *Request, executionID, id string) (string, bool, error) {
 // expand: the blocks of one row, in index order.
 func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 	if r.src == "question" {
+		var kind struct{ Kind db.QuestionKind }
+		if q.hubProject != "" && json.Unmarshal(r.v, &kind) == nil && kind.Kind == db.QuestionKindSecret {
+			return nil, nil // a request for a secret is not an outside agent's to read
+		}
 		b, err := questionBlock(q, r.v, r.seq)
 		return []threadBlock{b}, err
 	}

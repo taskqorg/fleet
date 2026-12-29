@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Ops } from '../api.ts';
 import {
-  AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts, harnesses,
+  AgeChip, Button, Icon, LiveRow, StateDot, StatusMarker, WorkFacts,
   type IconName, type Life,
 } from '../../../packages/ui/src/index.ts';
 import { historyPath, historyText } from './history.tsx';
@@ -14,8 +14,6 @@ type FeedTone = 'read' | 'change' | 'run' | 'done' | 'waiting' | 'error';
 const LIFE: Record<Entry['outcome'], Life> = {
   ok: 'done', failed: 'failed', stopped: 'stopped', waiting: 'waiting', running: 'working', info: 'asleep',
 };
-const UUID_ACTOR = /^(?:bot:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const shortActor = (a: string) => a.startsWith('execution:') ? 'agent' : UUID_ACTOR.test(a) ? 'bot' : a.includes('@') ? a.slice(0, a.indexOf('@')) : a;
 
 const WRITE_TOKENS = new Set([
   'create', 'update', 'delete', 'remove', 'add', 'save', 'send', 'ask', 'reply', 'start', 'stop', 'kill',
@@ -55,20 +53,23 @@ function failedText(e: Entry): string {
   return `Failed · ${words}${sql ? `: ${sql}` : ''}`;
 }
 
-function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; readOp?: string; statusText?: string } {
+/** An outside agent's call is titled by its tool alone: the signature on the row says who made it. */
+const outsidePrefix = 'Outside agent · ';
+const entryTitle = (e: Entry) => e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
+
+function classifyEntry(e: Entry): { row: number; tone: FeedTone; icon: IconName; statusText?: string } {
   if (e.outcome === 'failed') {
     return { row: 5, tone: 'error', icon: 'triangle-alert', statusText: failedText(e) };
   }
   if (e.outcome === 'waiting') {
     return { row: 4, tone: 'waiting', icon: 'message-circle-question', statusText: 'Waiting' };
   }
-  const outsidePrefix = 'Outside agent · ';
   const isToolRun = e.kind === 'run' && (e.detail?.executionKind === 'tool_run' || e.title.startsWith(outsidePrefix));
   if (isToolRun) {
-    const toolLabel = e.title.startsWith(outsidePrefix) ? e.title.slice(outsidePrefix.length) : e.title;
+    const toolLabel = entryTitle(e);
     const rawTool = typeof e.detail?.tool === 'string' && e.detail.tool ? e.detail.tool : toolLabel;
     if (isReadOnlyTool(rawTool)) {
-      return { row: 1, tone: 'read', icon: 'terminal', readOp: toolLabel };
+      return { row: 1, tone: 'read', icon: 'terminal' };
     }
     return { row: 2, tone: 'change', icon: 'terminal', statusText: e.verb ? `Changed · ${e.verb}` : 'Changed' };
   }
@@ -127,8 +128,7 @@ export function LiveFeedSection(p: {
         const isRead = () => item().tone === 'read';
         const chosen = () => chosenSeq() === e().seq;
         const to = () => historyPath(e());
-        const actor = () => e().actor && !(e().actor! in harnesses) ? shortActor(e().actor!) : undefined;
-        const subject = () => isRead() ? (item().readOp || e().title) : (e().title || historyText(e(), hostName));
+        const subject = () => entryTitle(e()) || historyText(e(), hostName);
         const code = () => isRead() ? undefined : subject().match(/^T-[A-Z0-9]+-\d+(?= )/)?.[0];
         const title = () => code() ? subject().slice(code()!.length + 1) : subject();
         const open = () => {
@@ -155,13 +155,7 @@ export function LiveFeedSection(p: {
               <span class="sr-only">{e().verb}</span>
             </Show>
           </span>}
-          facts={<span class="row-facts" data-ui="row-facts">
-            <Show when={isRead() && actor()}><span class="who">{actor()}</span></Show>
-            <Show when={!isRead()}>
-              <WorkFacts attempts={e().verb === 'trials' ? 1 : e().n} agent={e().actor} time={<AgeChip t={e().at} />} />
-            </Show>
-            <Show when={isRead()}><AgeChip t={e().at} /></Show>
-          </span>} />;
+          facts={<WorkFacts attempts={isRead() || e().verb === 'trials' ? 1 : e().n} by={e().signature} code={code()} time={<AgeChip t={e().at} />} />} />;
       }}</For>
     </ul>
   </section>;

@@ -31,7 +31,7 @@ Times follow [OR-2](controls/number.md#rules-kept-here) (compact time), kept in 
 | State | Icon first in the row (OR-22); a word only in a detail head or a filter chip | state name and reason | `StateBadge` |
 | Person | Name, else the email's local part (`alex`) | email | `author` |
 | Agent | Harness mark, short model, effort: `opus-5.5 · high` | full model id | `AgentMark`, `agentLabel` |
-| Who acted | The [signature](../contracts/signature.md), as the coordinator gives it; the interface adds only the product's icon | — | `HarnessMark` |
+| Who acted | The [signature](../contracts/signature.md), as the coordinator gives it; the interface adds only the product's icon | — | `Signature` |
 | Path | The file's stem (`web-research`) where the kind is known; scope and full path in the detail head | full path | — |
 | Hash, revision | First 7 characters, mono | full hash | — |
 | Counter block | Bold total `Σ 12`, then the breakdown; zero chips and all-zero blocks hidden (OR-29) | value per part | — |

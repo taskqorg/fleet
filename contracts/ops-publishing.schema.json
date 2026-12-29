@@ -131,14 +131,14 @@
       }
     },
     "PublishingCIRerunPolicy": {
-      "$comment": "Approval for one exact GitHub workflow file revision in one repository.",
+      "$comment": "Approval to rerun the required jobs of one GitHub workflow in one repository.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["repoId", "workflow", "workflowBlobSha", "requiredJobs"],
+      "required": ["repoId", "workflow", "requiredJobs"],
       "properties": {
         "repoId": {"type": "string"},
         "workflow": {"type": "string"},
-        "workflowBlobSha": {"type": "string"},
+        "workflowBlobSha": {"$comment": "Not read: the publisher refuses a pull request that changes the workflow itself.", "type": "string"},
         "requiredJobs": {"type": "array", "items": {"type": "string"}},
         "profiles": {"$comment": "Not read: every worker may request the rerun for its own change.", "type": "array", "items": {"type": "string"}}
       }
