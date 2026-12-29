@@ -551,7 +551,8 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 	allowSelfExec := p.selfExec
 	for {
 		resumeExecutor := p.name == "executor" && !restart
-		if restart && allowSelfExec {
+		inPlace := restart && allowSelfExec
+		if inPlace {
 			allowSelfExec = false
 			if release == nil {
 				var err error
@@ -577,7 +578,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		if restart && release == nil {
 			var err error
 			release, err = p.beginDrain(false)
-			if err != nil {
+			if inPlace && errors.Is(err, syscall.ECONNREFUSED) {
+				restart = false // the poller is replaced and still starting: it listens after its startup reconcile, so probe it
+			} else if err != nil {
 				return u.drainResult(ver, err)
 			}
 		}
