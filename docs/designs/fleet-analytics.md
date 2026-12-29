@@ -291,7 +291,7 @@ The daily check selects recent candidate spend rows before joining executions an
 | `measured` | The provider returned the amount in its own unit (credits or money). |
 | `estimated` | Usage × a price entry. |
 | `subscription` | The run used a subscription login; shown as "subscription", never as money. |
-| `unavailable` | A billed call or a run without usage ("not reported by the provider"), or no price entry. |
+| `unavailable` | A billed call or a run without usage ("not reported by the provider"), or no price entry. Beside a known figure of the same run it marks that figure as a lower bound: a part of the usage has no price, or its kind is not recorded. |
 
 The first experiment may use one `owner` entry with basis `estimated`; nothing else is needed before it.
 
