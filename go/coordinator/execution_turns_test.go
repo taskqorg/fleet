@@ -5697,9 +5697,9 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		var rise string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',severity,phase,wake_reason) FROM problem WHERE id=$1", id).Scan(&rise); err != nil || rise != "critical new severity-regressed" {
-			t.Errorf("a watched Problem that became critical: %q, %v", rise, err)
+		var worse string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(' ',severity,phase,wake_reason) FROM problem WHERE id=$1", id).Scan(&worse); err != nil || worse != "critical new severity-regressed" {
+			t.Errorf("a watched Problem that became critical: %q, %v", worse, err)
 		}
 		if code, reply := nothing("severity='normal',misses=2"); code != 200 || reply["stillOpen"] != nil {
 			t.Fatal(code, reply)
