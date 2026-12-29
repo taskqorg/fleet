@@ -21,6 +21,7 @@ import (
 
 	"fleet/contract"
 	"fleet/obs"
+	"fleet/updatedrain"
 )
 
 type readerFunc func([]byte) (int, error)
@@ -65,6 +66,46 @@ func TestRequestDecoding(t *testing.T) {
 			t.Errorf("%s: %v, want ok %v", c.name, err, c.ok)
 		}
 	}
+
+	// The coordinator's own update opened an error-spike Problem (P-5733): its answer while it drains is a refusal by
+	// design. The client still gets the 503 to retry, and any other 503 stays an error.
+	t.Run("draining for an update", func(t *testing.T) {
+		home, err := os.MkdirTemp("", "drain") // short: a socket path is limited
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(home)
+		t.Setenv("HOME", home)
+		a := &App{}
+		idle := func(context.Context) (string, error) { return "", nil }
+		if err := updatedrain.Listen(t.Context(), "coordinator", &a.updateDrain, idle, nil); err != nil {
+			t.Fatal(err)
+		}
+		failing := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, fail(http.StatusServiceUnavailable, "Database transaction admission timed out"))
+		})
+		answer := func() (*httptest.ResponseRecorder, *obs.Span) {
+			var server *obs.Span
+			w := httptest.NewRecorder()
+			obs.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				server = obs.From(r.Context())
+				a.trackUpdateRequests(failing).ServeHTTP(w, r)
+			}), spanName).ServeHTTP(w, httptest.NewRequest("POST", "/api/ops/tasks_list", nil))
+			return w, server
+		}
+		if w, server := answer(); w.Code != 503 || server.Outcome != obs.Error {
+			t.Errorf("a failing 503: %d %s, want 503 %s", w.Code, server.Outcome, obs.Error)
+		}
+		release, err := updatedrain.Begin(home, "coordinator", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if w, server := answer(); w.Code != 503 || w.Header().Get("Retry-After") != "1" ||
+			!strings.Contains(w.Body.String(), "draining for an update") || server.Outcome != obs.Refused {
+			t.Errorf("while draining: %d %q %s, want 503 with Retry-After, %s", w.Code, w.Body, server.Outcome, obs.Refused)
+		}
+	})
 
 	// A host deletes its spans on a 200: it gets one only for a batch on this disk, and ClickHouse is not asked. While
 	// the span table is behind, the rules that read it keep what they found (fleet-telemetry.md#6-rules).

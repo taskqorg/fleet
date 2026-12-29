@@ -30,7 +30,8 @@ func (a *App) trackUpdateRequests(next http.Handler) http.Handler {
 		}
 		if !a.updateDrain.Enter(false) {
 			w.Header().Set("Retry-After", "1")
-			writeError(w, fail(http.StatusServiceUnavailable, "Coordinator is draining for an update"))
+			// By design and before the mux names a route: an error here opened a Problem for every update (P-5733).
+			writeError(w, &HTTPError{Code: http.StatusServiceUnavailable, Msg: "Coordinator is draining for an update", Refused: true})
 			return
 		}
 		defer a.updateDrain.Leave()
