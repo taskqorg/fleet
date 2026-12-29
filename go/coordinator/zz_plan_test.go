@@ -109,6 +109,14 @@ func TestZZPlan(t *testing.T) {
 			}
 			return 0, nil
 		})
+		for _, sql := range rec.order {
+			if strings.Contains(sql, "-- name: BotList ") {
+				for _, text := range []string{sql, strings.Replace(sql, "WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL\n      AND e.state IN", "WHERE coalesce(e.bot_id, '') = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL\n      AND e.state IN", 1)} {
+					p, err := explainOne(q, text, rec.by[sql].args)
+					t.Log("SORTING ON", text != sql, err, "\n"+p)
+				}
+			}
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
