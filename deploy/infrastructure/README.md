@@ -161,7 +161,7 @@ authentication rejection. A service restart forces fresh verification.
    still active. Repeat the executable and scoped status checks. Require
    `ready: true`, `verifiedAt` after approval and `permissions` equal to the
    baseline map plus `workflows: "write"`. Readiness reports that set only
-   after verifying the full repository inventory and both token responses.
+   after verifying that the token opens `taskqorg/fleet` alone.
    Stop on an unexpected scope, unavailable or stale readiness, or a failed
    scoped status. Retain nonsecret activation evidence before resuming
    publication. Workflow edits use the same authorized branch and App actor,
@@ -196,6 +196,6 @@ repository **Actions: Read and write** to the publisher registration and the
 installation owner approves it for the existing single-repository installation.
 Follow the workflow-write activation procedure above for service readiness,
 but confirm both `workflows: "write"` and `actions: "write"` on the verified
-repository token. Keep both permissions off the inventory token. For rollback to an older publisher
+repository token. For rollback to an older publisher
 that rejects Actions write, withdraw Actions write and verify the expected
 permission set before changing the binary.

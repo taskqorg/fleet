@@ -212,43 +212,26 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		(!maps.Equal(binding.Permissions, baselinePermissions) && !maps.Equal(binding.Permissions, workflowPermissions) && !maps.Equal(binding.Permissions, ciPermissions)) {
 		return token{}, errors.New("publisher-installation-binding-unverified")
 	}
-	// Inventory the installation's full accessible set, then mint the operational token with an explicit repo ID.
-	// Both tokens are held only in this process.
+	return i.mint(ctx, jwt, now, binding.Permissions)
+}
+
+// mint asks for the operational token of Fleet's repository alone, never for one of the whole installation. GitHub's reply
+// names what the token opens; a reply that names anything else is refused. The token is held only in this process.
+func (i *installation) mint(ctx context.Context, jwt string, now time.Time, permissions map[string]string) (token, error) {
 	var issued struct {
-		Value       string            `json:"token"`
-		Expires     time.Time         `json:"expires_at"`
-		Permissions map[string]string `json:"permissions"`
+		Value        string            `json:"token"`
+		Expires      time.Time         `json:"expires_at"`
+		Permissions  map[string]string `json:"permissions"`
+		Repositories []repository      `json:"repositories"`
 	}
-	path := fmt.Sprintf("/app/installations/%d/access_tokens", i.id)
-	mint := func(permissions map[string]string, repositoryIDs []int64) bool {
-		body := map[string]any{"permissions": permissions}
-		if len(repositoryIDs) != 0 {
-			body["repository_ids"] = repositoryIDs
-		}
-		issued.Value, issued.Expires, issued.Permissions = "", time.Time{}, nil
-		apiErr = i.api(ctx, jwt, http.MethodPost, path, body, &issued)
-		return apiErr == nil &&
-			issued.Value != "" && issued.Expires.After(now.Add(2*time.Minute)) &&
-			!issued.Expires.After(now.Add(time.Hour+time.Minute)) && maps.Equal(issued.Permissions, permissions)
+	err := i.api(ctx, jwt, http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", i.id),
+		map[string]any{"permissions": permissions, "repository_ids": []int64{RepoID}}, &issued)
+	if err != nil || issued.Value == "" || !issued.Expires.After(now.Add(2*time.Minute)) ||
+		issued.Expires.After(now.Add(time.Hour+time.Minute)) || !maps.Equal(issued.Permissions, permissions) {
+		return token{}, refusalOr(err, "publisher-repository-token-unverified")
 	}
-	if !mint(baselinePermissions, nil) {
-		return token{}, refusalOr(apiErr, "publisher-installation-token-unverified")
-	}
-	inventory := issued.Value
-	// GitHub expires installation tokens automatically. Revoke the inventory token once the scope is read.
-	defer func() { _ = i.api(ctx, inventory, http.MethodDelete, "/installation/token", nil, nil) }()
-	var scope struct {
-		Count        int64        `json:"total_count"`
-		Repositories []repository `json:"repositories"`
-	}
-	if err := i.api(ctx, issued.Value, http.MethodGet, "/installation/repositories?per_page=2", nil, &scope); transientProviderError(err) {
-		return token{}, err
-	} else if err != nil ||
-		scope.Count != 1 || len(scope.Repositories) != 1 || !scope.Repositories[0].matches() {
+	if len(issued.Repositories) != 1 || !issued.Repositories[0].matches() {
 		return token{}, errors.New("publisher-repository-scope-unverified")
-	}
-	if !mint(binding.Permissions, []int64{RepoID}) {
-		return token{}, refusalOr(apiErr, "publisher-repository-token-unverified")
 	}
 	return token{value: issued.Value, verified: now.UTC(), expires: issued.Expires, permissions: issued.Permissions}, nil
 }
