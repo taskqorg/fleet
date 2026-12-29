@@ -32,7 +32,7 @@ func appProbeContext(parent context.Context, wait time.Duration) projectpublishe
 }
 
 func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args publishingArgs) (M, error) {
-	if ctx.ProjectId != "fleet" || ctx.HostId == "" ||
+	if !projectpublisher.Serves(ctx.ProjectId, ref) || ctx.HostId == "" ||
 		!contract.ForgeRepoGranted(ctx.Repositories, ref) {
 		return nil, errors.New("repository App publication authority unavailable")
 	}

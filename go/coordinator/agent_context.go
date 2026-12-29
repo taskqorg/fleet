@@ -1234,9 +1234,9 @@ func queueProjectHostChecks(q *Request, pid, callerSession string, project rawOb
 	for _, env := range settings.Environments {
 		hosts = append(hosts, env.HostID)
 	}
-	if pid == "fleet" && slices.ContainsFunc(settings.Repos, func(r projectRepo) bool {
+	if slices.ContainsFunc(settings.Repos, func(r projectRepo) bool {
 		ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
-		return ok && projectpublisher.Required(ref)
+		return ok && projectpublisher.Serves(pid, ref)
 	}) {
 		hosts = append(hosts, projectpublisher.Executor)
 	}

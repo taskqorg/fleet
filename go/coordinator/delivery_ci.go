@@ -340,7 +340,7 @@ func publishingCIHandlesHead(q *Request, target deliveryRecoveryTarget, head str
 // The automatic route spends the same round as worker and owner requests.
 func reserveCancelledCIRerun(q *Request, t db.Task, target deliveryRecoveryTarget, o deliveryRecoveryObservation) (bool, error) {
 	w, run := target.worker, o.cancelledRun
-	if !projectpublisher.Required(target.ref) || deref(t.ProjectID) != "fleet" || !target.latestChange ||
+	if !projectpublisher.Serves(deref(t.ProjectID), target.ref) || !target.latestChange ||
 		o.draft || o.rebase || o.head != w.Head || run.ID <= 0 || run.Attempt != 1 || w.ExecutionID == "" {
 		return false, nil
 	}

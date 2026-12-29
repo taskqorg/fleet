@@ -91,8 +91,24 @@ func NewPackObjects(head, base []byte) []byte {
 	return objects
 }
 
-func Required(ref contract.RepoRef) bool {
-	return ref.Provider == "github" && ref.Host == Host && strings.EqualFold(ref.Slug, Repo)
+// served: the repositories that Fleet's App publishes, each with the one project whose runs may publish it. Every other
+// repository keeps the login of its host. This is the only place that says so.
+var served = map[string]string{Repo: "fleet"}
+
+func servedFor(ref contract.RepoRef) string {
+	if ref.Provider != "github" || ref.Host != Host {
+		return ""
+	}
+	return served[strings.ToLower(ref.Slug)]
+}
+
+// Required: Fleet's App publishes this repository, and no host login does.
+func Required(ref contract.RepoRef) bool { return servedFor(ref) != "" }
+
+// Serves: Fleet's App publishes this repository for the runs of this project. A project that only names the repository in
+// its settings gets nothing.
+func Serves(project string, ref contract.RepoRef) bool {
+	return Required(ref) && servedFor(ref) == project
 }
 
 // ReplacePassage changes one passage of a live description. Everything outside it stays as somebody else wrote it.
