@@ -208,7 +208,7 @@ func pinsBlockedHosts(q *Request, variants []pinsVariant) (map[string]string, er
 	}
 	out := map[string]string{}
 	for _, v := range variants {
-		profile, err := os.ReadFile(filepath.Join(configDir(), "agents", "pins-qualify-"+v.Harness+".json"))
+		profile, err := os.ReadFile(filepath.Join(profilesDir(), "pins-qualify-"+v.Harness+".json"))
 		if err != nil {
 			return nil, err
 		}
