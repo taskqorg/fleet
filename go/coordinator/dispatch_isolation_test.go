@@ -513,7 +513,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		_, err := q.tx.Exec(q.ctx(), `UPDATE execution SET data=(data-'actingSession') || '{"startedBy":["fleet:task"]}'::jsonb WHERE id=$1`, run)
 		if err == nil {
 			_, err = q.tx.Exec(q.ctx(), `INSERT INTO question(id,kind,project_id,session_id,text,asked_by,state,answer,answered_by,answered_at)
-				VALUES ('session-answer','operator_decision',$1,$2,'Invented','fleet','answered','Yes',$3,now())`, project, session.SessionId, testOwnerEmail)
+				VALUES ('session-answer','agent_question',$1,$2,'Invented','fleet','answered','Yes',$3,now())`, project, session.SessionId, testOwnerEmail)
 		}
 		if err == nil {
 			q.person, q.hubFleet = owner, outside.hubFleet
