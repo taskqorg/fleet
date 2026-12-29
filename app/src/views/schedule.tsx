@@ -19,12 +19,13 @@ const resultWords: Record<string, string> = { failure: 'Failed', failed: 'Failed
   running: 'Running', completed: 'Completed', unknown: 'Unknown', in_progress: 'Running' };
 const failed = (r: Run) => ['failure', 'failed', 'timed_out', 'action_required', 'startup_failure'].includes(r.state);
 const result = (r: Run) => (resultWords[r.state] ?? 'Unknown') + (r.observation === 'unconfirmed' ? ' · Unconfirmed' : '');
-const date = (value?: string, utc = false) => {
+const date = (value?: string, utc = false, clockToday = false) => {
   const t = timeOf(value);
   if (t == null) return '—';
   if (utc) return utcExact(t);
-  if (prefs.value.timezone === 'UTC') return utcDayLabel(new Date(t)) + ' ' + utcClock(t).slice(0, 5);
   const labels = liveChartLabels(prefs.value.timezone || undefined);
+  if (clockToday && labels.day(t) === labels.day(Date.now()) && Math.abs(t - Date.now()) < 86400000) return labels.hour(t);
+  if (prefs.value.timezone === 'UTC') return utcDayLabel(new Date(t)) + ' ' + utcClock(t).slice(0, 5);
   return labels.day(t) + ' ' + labels.hour(t);
 };
 const reason = (r: Row) => r.reason?.text ?? ({ failed: 'Failure details unavailable', late: 'Expected check is overdue', unknown: 'Observation unavailable' } as const)[r.state as 'failed' | 'late' | 'unknown'];
@@ -37,7 +38,7 @@ const group = (r: Row) => r.state === 'paused' ? 'Paused' : rank(r) < 3 ? 'Needs
 const nextTime = (r: Row) => {
   if (r.state === 'paused') return 'Paused';
   if (r.state === 'late' && r.reason?.dueAt) return 'Due ' + date(r.reason.dueAt);
-  if (r.nextAt) return (r.group === 'change' ? 'Check ' : '') + date(r.nextAt);
+  if (r.nextAt) return r.group === 'change' ? 'Check ' + date(r.nextAt, false, true) : date(r.nextAt);
   if (r.group === 'notify') return 'On event';
   if (r.timing?.when === 'manual') return 'On demand';
   return r.source === 'GitHub' ? 'Time unknown' : '—';
@@ -330,13 +331,16 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
     } catch (e) { setFeedback(e instanceof Error ? e.message : 'The operation could not be confirmed.'); }
     finally { setBusy(false); setConfirm(false); }
   };
+  const openLocal = (e: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    go(e.currentTarget.href, { retainSource: true, opener: e.currentTarget });
+  };
   const links = () => <div class="schedule-actions">
     <Show when={r().open}><a href={r().open} target={isGit() ? '_blank' : undefined} rel={isGit() ? 'noopener noreferrer' : undefined} onClick={e => {
-      if (!isGit() && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) { e.preventDefault(); go(r().open!); }
+      if (!isGit()) openLocal(e);
     }}>Open source</a></Show>
-    <Show when={r().problemCode}><a href={'/problems/' + encodeURIComponent(r().problemCode!)} onClick={e => {
-      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) { e.preventDefault(); go(e.currentTarget.pathname); }
-    }}>Open {r().problemCode}</a></Show>
+    <Show when={r().problemCode}><a href={'/problems/' + encodeURIComponent(r().problemCode!)} onClick={openLocal}>Open {r().problemCode}</a></Show>
   </div>;
   return <div class="schedule-detail" ref={root} onKeyDown={e => {
     if (e.key !== 'Escape' || e.defaultPrevented || (e.target as HTMLElement).matches('select, [role=combobox][aria-expanded=true], input[type=datetime-local]')) return;
@@ -420,7 +424,8 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
             <Show when={v.verdict}><span>{v.verdict === 'true' ? 'No action' : v.verdict === 'false' ? 'Action recorded' : 'No verdict recorded'}</span></Show>
             <Show when={v.attempt}><span>Attempt {v.attempt}</span></Show>
             <Show when={isGit()}><WorkflowJobs history={jobs.data?.history} error={jobs.error} /></Show>
-            <Show when={v.open}><a href={v.open} target="_blank" rel="noopener noreferrer">Open {isGit() ? 'workflow run' : 'execution'}</a></Show>
+            <Show when={v.open}><a href={v.open} target={isGit() ? '_blank' : undefined} rel={isGit() ? 'noopener noreferrer' : undefined}
+              onClick={e => { if (!isGit()) openLocal(e); }}>Open {isGit() ? 'workflow run' : 'execution'}</a></Show>
           </div>
         </Show>
       </div>}</For>
