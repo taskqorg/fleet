@@ -17,7 +17,7 @@ import (
 )
 
 // updateSpanDir: where fleet-update leaves the spans of its root runs on PDS18 (go/update, spanBatchDir).
-const updateSpanDir = "/var/lib/fleet-update/spans"
+var updateSpanDir = "/var/lib/fleet-update/spans"
 
 // updateSpanFiles remembers the batch files already stored; the store's batch keys cover a restart.
 var updateSpanFiles = map[string]bool{}
