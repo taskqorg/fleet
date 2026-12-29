@@ -406,6 +406,7 @@ var hubSummaryReads = []struct{ name, focus string }{
 	{"balance_summary", ""},
 	{"delivery_status", "projectIds"},
 	{"daily_summary_view", ""},
+	{"schedule_view", "projectId"},
 	{"publishing_status", "projectId"},
 	{"search", "projectIds"},
 	{"thread_search", ""},
@@ -422,7 +423,7 @@ const hubRowLimit, hubRowMaxLimit = 10, 50
 // hubServesFleetOwn: a Problem without a project is Fleet's own. The hub reads and updates it under project fleet, for a
 // person with full access (refreshRequestAccess). These operations only: the wider row scope holds for the whole operation.
 func hubServesFleetOwn(name, project string) bool {
-	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history", "problem_update", "problem_recover"}, name)
+	return project == contract.ProductionBrowserProject && slices.Contains([]string{"problems_list", "problem_get", "problem_history", "problem_update", "problem_recover", "schedule_view"}, name)
 }
 
 // Span reads of the hub: projectId is optional, as system spans (full access) have none.
