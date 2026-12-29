@@ -341,7 +341,7 @@ func capacityRefusal(cause, skipped string) bool {
 	case RefusalHostPreparation:
 		return strings.HasPrefix(skipped, "Waiting for project readiness verification") || strings.HasPrefix(skipped, readinessNotReady)
 	case RefusalHostAntigravitySandboxMeasuring:
-		return strings.HasPrefix(skipped, "sandbox write: measuring")
+		return strings.HasPrefix(skipped, "sandbox write: measuring") || strings.HasPrefix(skipped, "sandbox write: not measured, Antigravity quota on ")
 	}
 	if def, ok := LookupRefusalCause(code); ok && def.Class == ClassIntendedSetting {
 		return true

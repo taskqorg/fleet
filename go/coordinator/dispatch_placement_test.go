@@ -106,8 +106,8 @@ func TestContinuationPlace(t *testing.T) {
 		for _, detail := range []string{contract.AntigravityQuotaStop, "provider rejected the turn because quota was reached"} {
 			for _, prefix := range []string{"", contract.AntigravityLegacySandboxPrefix} {
 				for _, state := range []contract.ReadinessProbeState{contract.ReadinessProbeStateNotMeasured, contract.ReadinessProbeStateUnknown} {
-					if got := sandboxProbeWait(host, &contract.AntigravitySandboxProbe{State: ptr(state), Since: probe.Since, Detail: ptr(prefix + detail)}); got != wantQuota {
-						t.Errorf("quota stop (%s, %q) reads %q, want %q", state, prefix+detail, got, wantQuota)
+					if got := sandboxProbeWait(host, &contract.AntigravitySandboxProbe{State: ptr(state), Since: probe.Since, Detail: ptr(prefix + detail)}); got != wantQuota || !capacityRefusal(antigravitySandboxMeasuringCause(host), got) {
+						t.Errorf("quota stop (%s, %q) reads %q", state, prefix+detail, got)
 					}
 				}
 			}
