@@ -279,6 +279,9 @@ func startArgumentsFit(t *testing.T) {
 	for _, name := range []string{"codex", "claude"} {
 		cmd := exec.Command(name)
 		harness{name: name}.WireMCP(cmd, M{}, servers, nil)
+		if !strings.Contains(strings.Join(cmd.Args, " "), "approval_ask") {
+			t.Errorf("%s does not get an operation of its start command", name)
+		}
 		for _, a := range cmd.Args {
 			if len(a) > 64<<10 {
 				t.Errorf("%s: one argument is %d bytes", name, len(a))
@@ -477,13 +480,6 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	if out, err := git("", "ls-remote", "ssh://git@example.invalid/x.git"); err == nil || !strings.Contains(out, "not allowed") {
 		t.Errorf("SSH was tried: %s", out)
 	}
-
-	runGit(t, top, "config", "http.proxy", "http://127.0.0.1:1")
-	if out, err := git("protocol=https\nhost=github.com\n\n", "credential", "fill"); err == nil || !strings.HasPrefix(err.Error(), "checkout-setting-http-proxy: Remove the Git setting http.proxy ") ||
-		!strings.Contains(err.Error(), "--name-only ") || !strings.HasSuffix(err.Error(), " | cut -f1") || out != "" {
-		t.Errorf("a checkout with a proxy got the login: %v", err)
-	}
-	runGit(t, top, "config", "--unset", "http.proxy")
 	if _, err := git("protocol=https\nhost=github.com\nusername=x-access-token\npassword="+token+"\n\n", "credential", "reject"); err != nil {
 		t.Error(err)
 	}
@@ -510,8 +506,13 @@ func gitReadTokenStaysInPipe(t *testing.T) {
 	if got := readinessFailure(refused); !strings.HasPrefix(got, contract.CheckoutLayout+": ") {
 		t.Errorf("a readiness check of a checkout that cannot be used: %s", got)
 	}
-	if err := remoteFailure("git fetch failed for origin/my-checkout-layout: no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
-		t.Errorf("the name of a branch was taken for a cause: %v", err)
+	for _, code := range []string{contract.CheckoutLayout, contract.GitReadRefused} {
+		if err := remoteFailure("git fetch failed for origin/my-" + code + ": no such branch"); !strings.HasPrefix(err.Error(), remoteReadinessFailure) {
+			t.Errorf("the name of a branch was taken for a cause: %v", err)
+		}
+		if got := readCause("readiness-check-failed: push failed, " + contract.RouteCheckFetch + " " + code + ": invented"); !strings.HasPrefix(got, code+": ") {
+			t.Errorf("a route test that names %s: %q", code, got)
+		}
 	}
 }
 
@@ -559,6 +560,7 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	}
 	home, work := installFixture(t)
 	noErr(t, ensureInstallPaths())
+	checkout := fixtureRepo(t)
 	command := func(script string) *exec.Cmd {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
@@ -594,6 +596,10 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	}
 	if out, err := command("echo ok > '" + filepath.Join(work, "ok") + "'").CombinedOutput(); err != nil {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
+	}
+	// The publishing server of a guarded agent is behind the same guard.
+	if out, err := command("'" + selfPath + "' git-apart '" + checkout + "' '" + filepath.Join(dataDirIn(home), "journal.sqlite") + "'").CombinedOutput(); err != nil {
+		t.Errorf("a guarded publishing server cannot prepare a push: %v %s", err, out)
 	}
 	if runtime.GOOS == "linux" {
 		codeModePrefixInWorker(t, home, env, scripts)

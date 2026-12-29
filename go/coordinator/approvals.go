@@ -176,6 +176,9 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	if err := bindOwnerMerge(q, project, e.TaskID, &scope); err != nil {
 		return out, err
 	}
+	if p := agentView[dispatchAgentProfile](e.AgentConfig); p.ID != "" && !p.FleetOperations && scope.Action != ownerMergeApproval {
+		return out, fail(403, "This run may only ask for the merge of its own change: action live-deploy, version = the full SHA of its ready, reviewed head")
+	}
 	out.Risk = contract.ApprovalRisk(scope.Risk)
 	if scope.Risk != "radical" {
 		out.State = contract.ApprovalStateNotNeeded
@@ -246,7 +249,8 @@ func openApproval(q *Request, ask questionAsk, scope approvalScope, waiting []st
 	ask.Kind, ask.Text = "agent_question", approvalText(display, waiting)
 	ask.Options = jsonBytes([]string{approvalYes, approvalNo})
 	if scope.Action == ownerMergeApproval {
-		ask.Options = jsonBytes([]string{ownerMergeYes, approvalNo})
+		// Only the owner answers it, so it goes to the owner even when another person directs the task.
+		ask.Options, ask.AddressedTo = jsonBytes([]string{ownerMergeYes, approvalNo}), strPtr(ownerEmail(q))
 	}
 	ask.Data = jsonBytes(approvalQuestionData{Approval: scope, HumanOnly: humanOnlyApproval(scope.Action)})
 	return askQuestionAs(q, ask)

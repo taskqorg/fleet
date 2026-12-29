@@ -512,7 +512,7 @@ func cleanFleetBaseRefs(checkout string, repo contract.ProjectRepo, project cont
 		access = append(access, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}
 	cmd := cleanCmd("git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
-		"ls-remote", "--refs", "--", str0(repo.Remote))
+		"--git-dir=/dev/null", "ls-remote", "--refs", "--", str0(repo.Remote))
 	gitApply(cmd.Cmd, access)
 	raw, err := boundedOutput(cmd.Cmd, probeWait)
 	if err != nil {
