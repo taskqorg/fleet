@@ -16,7 +16,8 @@ import (
 // Open to a run, but not offered on the Hub: host_diagnose and host_diagnosis, whose report carries the host's log and names the
 // work of every project on that host, also of one closed to outside agents; and
 // task_live_check_attach, with which an outside session could attach its own evidence for its own work and so close the task.
-// Installation harness preference uses balance_agent_preference_set with an owner approval. Both general balance writes stay closed.
+// Installation harness preference uses balance_agent_preference_set with an owner approval. The capacity numbers of placement
+// have balance_capacity_set (owner decision 2026-12-29). Both general balance writes stay closed.
 var closedToAgents = func() map[string]string {
 	out := map[string]string{}
 	for what, names := range map[string]string{

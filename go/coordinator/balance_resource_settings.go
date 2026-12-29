@@ -214,11 +214,11 @@ func loadBalanceResource(q *Request, kind, id, field string, lock bool) (balance
 			}
 			k.hosts[id] = h
 		}
-	case kind == "installation" && field == "weights":
+	case kind == "installation" && (field == "weights" || field == capacityField):
 		if id != "balancing" {
 			return r, fail(404, "Unknown installation setting")
 		}
-		return loadBalanceWeights(q, lock)
+		return loadInstallationSetting(q, field, lock)
 	case kind == "subscription" && field == "switchPct":
 		a, err := accountGet(q, id)
 		if lock {
@@ -335,7 +335,7 @@ func saveBalanceResource(q *Request, resource balanceResource, value json.RawMes
 	if err := resource.put(value); err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(resource.target, "host:") || resource.field == "only" {
+	if strings.HasPrefix(resource.target, "host:") || resource.field == "only" || resource.field == capacityField {
 		if err := wakeWaitingScripts(q); err != nil {
 			return "", err
 		}
@@ -479,7 +479,7 @@ func expireBalanceResource(q *Request, change db.BalanceAuditChangeRow) error {
 }
 
 func balanceResourceField(field string) bool {
-	return field == "intake" || field == "maxConcurrent" || field == "only" || field == "take" || field == "weights" || field == "switchPct"
+	return field == "intake" || field == "maxConcurrent" || field == "only" || field == "take" || field == "weights" || field == "switchPct" || field == capacityField
 }
 
 // Dispatch refreshes a pass snapshot after a balance write. The pending flag

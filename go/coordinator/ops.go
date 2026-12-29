@@ -18,7 +18,7 @@ type toolReceipt struct {
 
 func operationRead(name string, read bool, b json.RawMessage) bool {
 	switch name {
-	case "balance_set", agentPreferenceSet:
+	case "balance_set", agentPreferenceSet, capacitySet:
 		return string(recOf(b)["dryRun"]) == "true"
 	case "problems_batch_close":
 		return string(recOf(b)["preview"]) == "true"

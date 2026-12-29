@@ -40,7 +40,7 @@ var hubFleetOps = []string{
 	"bot_directive_get", "bot_directive_save",
 	"signals_read", "signals_ack",
 	tightCleanupOperation,
-	agentPreferenceGet, agentPreferenceSet,
+	agentPreferenceGet, agentPreferenceSet, capacitySet,
 }
 
 var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId", "role", "requestId", "text", "access", "branch"}

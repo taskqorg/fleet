@@ -99,7 +99,7 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 }
 
 // hostOverloaded: the host itself refuses new work now, before any reservation for a run.
-func hostOverloaded(hostID string, load *hostLoadObservation, now int64) bool {
+func hostOverloaded(hostID string, load *hostLoadObservation, now int64, n admissionNumbers) bool {
 	if !usableHostLoad(load, now) {
 		return false
 	}
@@ -107,7 +107,7 @@ func hostOverloaded(hostID string, load *hostLoadObservation, now int64) bool {
 		return true
 	}
 	hasMemory := load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0
-	return hasMemory && defaultAdmission.memory(load, 0, 0) != nil || len(defaultAdmission.pressures(load, now)) > 0
+	return hasMemory && n.memory(load, 0, 0) != nil || len(n.pressures(load, now)) > 0
 }
 
 func (n admissionNumbers) pressures(load *hostLoadObservation, now int64) (out []hostRefusal) {
@@ -463,7 +463,8 @@ func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, onlyIfNew
 	memoryAdvanced := cp.MemFree != nil && cp.MemTotal != nil && cp.MemSampleAt > 0 &&
 		(!prevKnown || cp.MemSampleAt != hb.load.MemSampleAt)
 	observationRecovered := hb.load.placementObservationStale(cp.UpdatedAt) && !cp.placementObservationStale(cp.UpdatedAt)
-	overloaded := hostOverloaded(hostID, &cp, cp.UpdatedAt)
+	inForce := placementMemory{numbers: a.admission.Load()}
+	overloaded := hostOverloaded(hostID, &cp, cp.UpdatedAt, inForce.admission())
 	hb.load = &cp
 	hb.overloaded = overloaded
 	a.pollMu.Unlock()

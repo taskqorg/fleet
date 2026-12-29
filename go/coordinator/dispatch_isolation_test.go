@@ -1415,6 +1415,53 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 		checkLimits(host, nil, 6) // dryRun did not mutate stored setting
 
+		// The capacity numbers: a run that the owner directs changes one, the journal names both, the next placement
+		// uses it, and the change can be taken back.
+		capacity := func(body doc) (contract.BalanceCapacitySetReply, error) {
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			q.agent = "execution:" + activeIDs[0]
+			out, err := e.app.runOp(q, capacitySet, jsonBytes(body), nil)
+			reply, _ := out.(contract.BalanceCapacitySetReply)
+			return reply, err
+		}
+		inForce := func(want admissionNumbers) {
+			t.Helper()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				k, err := loadDispatchContext(q, e.ctx)
+				if err == nil && (k.memory.admission() != want || *e.app.admission.Load() != want) {
+					err = fmt.Errorf("numbers in force %+v, want %+v", k.memory.admission(), want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, body := range []doc{{}, {"capacity": doc{"loadPerCpu": 0}}, {"capacity": doc{"weights": 1}}, {"undo": "unknown"}, {"undo": "unknown", "dryRun": true}} {
+			if _, err := capacity(body); err == nil {
+				t.Errorf("capacity numbers accepted %v", body)
+			}
+		}
+		changed := defaultAdmission
+		changed.FreeMemoryGiB = 1000
+		tried, err := capacity(doc{"capacity": doc{"freeMemoryGiB": 1000}, "dryRun": true})
+		if err != nil || tried.Capacity != contract.BalanceCapacity(changed) || tried.Before != contract.BalanceCapacity(defaultAdmission) || tried.ChangeId != nil {
+			t.Fatalf("capacity preview: %+v, %v", tried, err)
+		}
+		inForce(defaultAdmission)
+		set, err := capacity(doc{"capacity": doc{"freeMemoryGiB": 1000}, "reason": "invented"})
+		if err != nil || set.ChangeId == nil {
+			t.Fatalf("capacity change: %+v, %v", set, err)
+		}
+		inForce(changed)
+		var actor, director string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor, coalesce(on_behalf_of, '') FROM audit_log WHERE id = $1`, *set.ChangeId).Scan(&actor, &director); err != nil || actor != "execution:"+activeIDs[0] || director != testOwnerEmail {
+			t.Fatalf("journal of the capacity change: %q for %q, %v", actor, director, err)
+		}
+		if undone, err := capacity(doc{"undo": *set.ChangeId}); err != nil || undone.Capacity != contract.BalanceCapacity(defaultAdmission) {
+			t.Fatalf("capacity undo: %+v, %v", undone, err)
+		}
+		inForce(defaultAdmission)
+
 		// Changing cap to 2 does not stop already-running work.
 		e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &doc{})
 		var stillActive int
