@@ -271,6 +271,7 @@ func TestAccess(t *testing.T) {
 		{"GitLab merge settings", gitLabMergeSettings},
 		{"site operation", siteOperations},
 		{"server commands", serverCommands},
+		{"file reads", fileReads},
 	} {
 		t.Run(c.name, c.run)
 	}
