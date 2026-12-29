@@ -47,6 +47,11 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	}()
 	release := p.ReleaseWorkspace != nil && *p.ReleaseWorkspace
 	discard := release && p.DiscardSource != nil && *p.DiscardSource
+	defer func() { // a worktree of another workspace keeps the session directory, and with it this native session
+		if release && str0(result.Reason) == "no-worktree" && exists(dir) {
+			result.Detail = new("directory-kept")
+		}
+	}()
 	if p.BotConversation != nil && *p.BotConversation {
 		if !e.insideDirs(dir) {
 			return refusedTeardown("no-worktree")

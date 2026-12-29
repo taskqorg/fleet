@@ -10,8 +10,6 @@ type Row = { key: string; name: string; detail?: string; chip: { text: string; t
 const ok = (text = 'In sync'): Row['chip'] => ({ text, tone: 'success' });
 const names = (xs: string[]) => xs.length <= 2 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`;
 const few = (xs: string[]) => xs.length <= 2 ? xs.join(', ') : `${xs[0]} and ${xs.length - 1} more`;
-/** A person by the part before @ (site-agents, alex); the coordinator as Fleet; an agent execution id as agent. */
-const who = (actor: string) => actor === 'fleet' ? 'Fleet' : /^[0-9a-f-]{20,}$|^(exec|execution)[:_-]/i.test(actor) ? 'agent' : actor.split('@')[0];
 const hostPath = (id: string) => `/hosts/${encodeURIComponent(id)}`;
 
 /** "+6 granted 26 Nov · alex": the connection's last audited change. */
@@ -19,7 +17,7 @@ const lastChange = (c: GrantDrift, now: number) => {
   const l = c.lastChange;
   if (!l) return {};
   const what = l.field === 'tools' ? 'tools changed' : l.field === 'keyPolicy' ? 'key policy changed' : `${l.field} changed`;
-  return { fact: `${what} ${day(l.at, now)} · ${who(l.actor)}`, factTip: `${moment(l.at, now)} · ${l.actor} · ${l.op}` };
+  return { fact: `${what} ${day(l.at, now)} · ${l.actor}`, factTip: `${moment(l.at, now)} · ${l.op}` };
 };
 
 function connectionRows(d: SystemChangesReply, now: number): Row[] {

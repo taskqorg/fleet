@@ -1054,7 +1054,7 @@ func (q *Queries) ProblemHold(ctx context.Context, arg ProblemHoldParams) (int64
 }
 
 const problemHoldAct = `-- name: ProblemHoldAct :one
-SELECT a.at, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
+SELECT a.at, a.actor, coalesce(a.on_behalf_of, '')::text AS person FROM audit_log a
 WHERE a.target = $1::text AND a.field = 'holder' AND a.value = '"coordinator"'
   AND NOT EXISTS (SELECT 1 FROM audit_log o WHERE o.target = a.target AND o.field = 'open' AND o.at = a.at)
 ORDER BY a.seq DESC LIMIT 1
@@ -1062,15 +1062,16 @@ ORDER BY a.seq DESC LIMIT 1
 
 type ProblemHoldActRow struct {
 	At     time.Time
+	Actor  string
 	Person string
 }
 
-// The act by which the present holder got the Problem: its time, and the person for whom an agent did it. A reopening
+// The act by which the present holder got the Problem: its time, its actor and the person for whom an agent did it. A reopening
 // that puts the holder back records that in one transaction with the opening; it is not the holder's act.
 func (q *Queries) ProblemHoldAct(ctx context.Context, target string) (ProblemHoldActRow, error) {
 	row := q.db.QueryRow(ctx, problemHoldAct, target)
 	var i ProblemHoldActRow
-	err := row.Scan(&i.At, &i.Person)
+	err := row.Scan(&i.At, &i.Actor, &i.Person)
 	return i, err
 }
 

@@ -4,7 +4,6 @@ import { onSettled, Show } from 'solid-js';
 import { AcceptanceEvidence } from './acceptance-evidence.tsx';
 import { ErrorBanner } from './primitives.tsx';
 import { QuestionCard } from './question-card.tsx';
-import { actor } from '../format.ts';
 import { Markdown } from './thread.tsx';
 import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, isOwnerActionQuestion, reworkAnswer, type Answers, type OpenQuestionRow } from '../answer.ts';
 
@@ -25,10 +24,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
   const blockedAnswers = () => reworkOnly()
     ? p.q.choiceCard?.options.filter(option => option.value !== reworkAnswer(p.q.kind)).map(option => option.value)
     : p.q.blockedAnswers;
-  const answered = () => {
-    const receipt = p.answers.answered(p.q.id);
-    return receipt ? { ...receipt, by: actor(receipt.by) } : p.q.machineAnswer;
-  };
+  const answered = () => p.answers.answered(p.q.id) ?? p.q.machineAnswer;
   let resolution: HTMLParagraphElement | undefined;
   const text = () => machine()?.title ?? (authority()
     ? (p.title?.split('\n\n', 1)[0] ?? authority()!.title)

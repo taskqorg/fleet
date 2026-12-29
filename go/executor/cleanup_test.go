@@ -477,6 +477,16 @@ func teardownSavesSource(t *testing.T) {
 			}
 		}
 	}
+	// A workspace without a worktree goes with its session directory, unless another workspace of it still has one.
+	for session, detail := range map[string]string{"no-worktree": "", "source-not-saved": "directory-kept"} {
+		dir := e.commandDir(session, "other")
+		mustWriteCleanup(t, filepath.Join(dir, "marker"), "account")
+		got := e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": session, "hostId": "local",
+			"payload": M{"retentionTeardown": true, "releaseWorkspace": true, "keepBranch": true, "preserveSource": true, "workspaceKey": "other", "project": M{}, "workingDirectory": top}}), "c", session)
+		if str0(got.Reason) != "no-worktree" || str0(got.Detail) != detail || exists(dir) != (detail != "") {
+			t.Errorf("%s: teardown = %+v, reason %q, detail %q, directory there %v", session, got, str0(got.Reason), str0(got.Detail), exists(dir))
+		}
+	}
 	// Each teardown the coordinator hands out ends in a receipt, also of an attempt that failed preparing here; the
 	// unsaved work stays.
 	e.ex, e.host = e.db, "local"

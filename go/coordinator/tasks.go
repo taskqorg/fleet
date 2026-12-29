@@ -589,43 +589,18 @@ func pauseWhy(t db.Task) string {
 	return firstString(deref(t.HoldReason), "no reason given")
 }
 
+// taskHolder: the holder's login, which rights compare, and its signature, which the row keeps to be shown.
 func taskHolder(q *Request) (*string, *string, error) {
-	if eid := strings.TrimPrefix(q.agent, "execution:"); eid != "" {
-		// The holder's own run and bot, whatever the request person may see (as createTask reads its session).
-		name, err := unscoped(q, func() (string, error) {
-			name := "agent"
-			e, err := q.db().ExecutionByID(q.ctx(), eid)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return name, nil
-			}
-			if err != nil {
-				return "", err
-			}
-			if deref(e.ProfileID) != "" {
-				name = *e.ProfileID
-			} else if deref(e.Harness) != "" {
-				name = *e.Harness
-			}
-			if deref(e.BotID) != "" {
-				b, err := q.db().BotGet(q.ctx(), *e.BotID)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return "", err
-				}
-				if err == nil && b.Name != "" {
-					name = b.Name
-				}
-			}
-			return name, nil
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return strPtr(q.agent), &name, nil
+	by := actor(q, "")
+	if by == "" {
+		return nil, nil, nil
 	}
-	if q.person != nil {
-		return strPtr(q.person.Email), strPtr(personName(q.person)), nil
+	// The holder's own run and bot, whatever the request person may see (as createTask reads its session).
+	s, err := unscoped(q, func() (*contract.Signature, error) { return signedAs(q, actingNow(q, ""), 0) })
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil, nil, nil
+	return &by, &s.Text, nil
 }
 
 // taskAllowsWork holds the task row against a concurrent cancellation until
@@ -2705,15 +2680,15 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			ids = append(ids, r.ID)
 		}
 	}
-	var ofPeople []string
-	askers := make([]*string, 0, len(rs))
+	var ofPeople, subjects []string
+	stored := make([]*string, 0, 2*len(rs))
 	for _, r := range rs {
 		if r.TaskID != nil && strings.Contains(deref(r.AskedBy), "@") {
 			ofPeople = append(ofPeople, *r.TaskID)
 		}
-		askers = append(askers, r.AskedBy)
+		stored, subjects = append(stored, r.AskedBy, r.AnsweredBy), append(subjects, "question:"+r.ID)
 	}
-	acts, err := outsideActs(q, ofPeople, ids, askers...)
+	acts, err := outsideActs(q, ofPeople, subjects, stored...)
 	if err != nil {
 		return nil, err
 	}
@@ -3581,14 +3556,19 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
-	acts, err := outsideActs(q, []string{id}, nil)
+	stored := []*string{t.CreatedBy, t.AcceptedBy}
+	for i := range d.LiveCheckAttestations {
+		stored = append(stored, &d.LiveCheckAttestations[i].RecordedBy)
+	}
+	acts, err := outsideActs(q, []string{id}, nil, stored...)
 	if err != nil {
 		return none, err
 	}
-	d.CreatedBy = personOr(d.CreatedBy, acts, "task:"+id+" created")
-	if d.AcceptedBy, err = accepterOf(q, id, t.AcceptedBy, acts); err != nil {
-		return none, err
+	for i := range d.LiveCheckAttestations {
+		a := &d.LiveCheckAttestations[i]
+		a.RecordedBy = *personOr(&a.RecordedBy, acts, "")
 	}
+	d.CreatedBy, d.AcceptedBy = personOr(t.CreatedBy, acts, "task:"+id+" created"), personOr(t.AcceptedBy, acts, "task:"+id+" completed")
 	if e := d.AcceptanceEvidence; e != nil && e.Actor == deref(t.AcceptedBy) { // a record that holds the login
 		if deref(e.AutomaticBy) == e.Actor {
 			e.AutomaticBy = d.AcceptedBy
@@ -4296,12 +4276,13 @@ func init() {
 			return contract.TaskListReply{}, err
 		}
 		var ofPeople []string
+		var stored []*string
 		for _, t := range rs {
-			if strings.Contains(deref(t.Task.CreatedBy)+deref(t.Task.AcceptedBy), "@") {
+			if stored = append(stored, t.Task.CreatedBy, t.Task.AcceptedBy); strings.Contains(deref(t.Task.CreatedBy)+deref(t.Task.AcceptedBy), "@") {
 				ofPeople = append(ofPeople, t.Task.ID)
 			}
 		}
-		acts, err := outsideActs(q, ofPeople, nil)
+		acts, err := outsideActs(q, ofPeople, nil, stored...)
 		if err != nil {
 			return contract.TaskListReply{}, err
 		}
@@ -4309,9 +4290,7 @@ func init() {
 		for _, t := range rs {
 			item := taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions)
 			item.CreatedBy = personOr(item.CreatedBy, acts, "task:"+item.Id+" created")
-			if item.AcceptedBy, err = accepterOf(q, item.Id, item.AcceptedBy, acts); err != nil {
-				return contract.TaskListReply{}, err
-			}
+			item.AcceptedBy = personOr(item.AcceptedBy, acts, "task:"+item.Id+" completed")
 			tasks = append(tasks, item)
 		}
 		return contract.TaskListReply{Tasks: tasks}, nil

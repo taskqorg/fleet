@@ -51,11 +51,15 @@ func paidPass(ctx context.Context, a *App, now time.Time) error {
 			return err
 		}
 	}
+	// The gaps take over a second to count: read them before the global write queue, which only saves the Problems.
+	var rows []db.PaidGapsRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		rows, err = q.db().PaidGaps(q.ctx(), now.AddDate(0, 0, -paidGapDays))
+		return err
+	}); err != nil {
+		return err
+	}
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		rows, err := q.db().PaidGaps(q.ctx(), now.AddDate(0, 0, -paidGapDays))
-		if err != nil {
-			return err
-		}
 		// A provider that never says the amount is a known fact, not a fault: its connection's spend shows it.
 		rows = slices.DeleteFunc(rows, func(r db.PaidGapsRow) bool {
 			_, tool, _ := strings.Cut(r.Subject, "/")

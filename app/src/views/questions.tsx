@@ -1,6 +1,6 @@
 import { Match, Show, Switch, createMemo } from 'solid-js';
 import {
-  Ago, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
+  Ago, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, answerChoices,
   OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch,
 } from '../../../packages/ui/src/index.ts';
 import { markContent } from '../content-timing.ts';
@@ -120,7 +120,7 @@ function QuestionDetail(props: { id: string }) {
         </Match>
         <Match when={q()}>{row => <>
           <OfflineMarker state={read.state} now={Date.now()} />
-          <Show when={row().addressedTo}>{recipient => <p class="muted">Addressed to <Show when={recipient().startsWith('bot:')} fallback={actor(recipient())}>
+          <Show when={row().addressedTo}>{recipient => <p class="muted">Addressed to <Show when={recipient().startsWith('bot:')} fallback={recipient()}>
             {bot.status === 403 || bot.status === 404 ? 'Assigned bot' : bot.data?.bot.settings.name ?? 'Assigned bot'}
           </Show></p>}</Show>
           <Show when={problem.data?.problem}>{p =>
@@ -136,7 +136,7 @@ function QuestionDetail(props: { id: string }) {
             <Match when={row().state === 'answered'}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={answerChoices(row())}
                 artifactIds={row().artifactIds} evidenceAfterAnswer choiceCard={row().choiceCard}
-                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: actor(row().answeredBy), reworkNote: row().reworkNote, answerDelivery: row().answerDelivery ?? 'delivery state unavailable' }} />
+                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: row().answeredBy ?? undefined, reworkNote: row().reworkNote, answerDelivery: row().answerDelivery ?? 'delivery state unavailable' }} />
             </Match>
             <Match when={true}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={[]}

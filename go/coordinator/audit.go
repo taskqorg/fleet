@@ -25,6 +25,14 @@ type auditExtra struct {
 	Transition string // a typed transition supplementing a retained field change
 }
 
+// actingNow: who makes this request, as the audit names it: the run, the outside session, else the login or fallback.
+func actingNow(q *Request, fallback string) string {
+	if q.hubFleet != nil && !strings.HasPrefix(q.agent, "execution:") { // a text that a run wrote stays that run's
+		return q.hubFleet.session()
+	}
+	return actor(q, fallback)
+}
+
 // audit records that target's field changed from prev to next.
 func audit(q *Request, target, field string, prev, next any, extra auditExtra) error {
 	_, err := auditChange(q, target, field, prev, next, extra)
@@ -32,10 +40,7 @@ func audit(q *Request, target, field string, prev, next any, extra auditExtra) e
 }
 
 func auditChange(q *Request, target, field string, prev, next any, extra auditExtra) (string, error) {
-	by := actor(q, "fleet")
-	if q.hubFleet != nil && !strings.HasPrefix(q.agent, "execution:") { // a text that a run wrote stays that run's
-		by = q.hubFleet.session()
-	}
+	by := actingNow(q, "fleet")
 	var onBehalfOf *string
 	if byAgent(q) && q.person != nil { // an agent's change: the execution or session acts for its director (fleet-pm-agent.md §1)
 		onBehalfOf = &q.person.Email
