@@ -277,16 +277,9 @@ func evidenceFigures(e *contract.MethodEvidence, trials []scoredTrial, costs map
 				e.Revisions = append(e.Revisions, ref.Revision)
 			}
 		}
-		priced := len(costs[t.trial.ID]) > 0
-		for _, f := range costs[t.trial.ID] {
-			if f.Value == nil || deref(f.Currency) != "USD" {
-				priced = false
-				continue
-			}
-			total = addSpend(total, spendMoneyOf(string(f.Basis), *f.Value))
-			e.CostEstimated = e.CostEstimated || f.Basis != contract.ResourceBasisMeasured && f.Basis != contract.ResourceBasisSubscription
-		}
-		if priced {
+		usd, priced, estimated := usdSpend(costs[t.trial.ID])
+		total, e.CostEstimated = addSpend(total, usd), e.CostEstimated || estimated
+		if priced && usd != nil {
 			e.PricedTrials++
 		}
 	}

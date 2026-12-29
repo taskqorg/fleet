@@ -14,7 +14,7 @@
 
 **Work area.**
 1. **What the caller gets:** the input and result contract.
-2. **Methods:** each method row shows its name, ID, scope, pipeline, optional `capability` chip, lifecycle `status` badge (`recommended`, `experimental`, `deprecated`), optional `description`, quality/time/cost from Lab assessments with basis, and "Recommended for".
+2. **Methods:** each method row shows its name, ID, scope, pipeline, optional `capability` chip, lifecycle `status` badge (`recommended`, `experimental`, `deprecated`), optional `description`, when to use it, its inputs and result, how it is paid, what its runs in the project showed ("No runs yet" without one) with the last failure, quality/time/cost from Lab assessments with basis, and "Recommended for".
 3. **Which method a call uses:** the selection order as three lines: the task's explicit choice, the project's recommendation, the shared default.
 4. Actions: "Recommend for a project" and "Compare methods in Lab". Changing a recommendation is its own action; an assessment never changes it.
 
