@@ -3337,17 +3337,63 @@ func TestSQLRules(t *testing.T) {
 		} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != name {
 			t.Errorf("the holder through the hub: %s", jsonBytes(out.result))
 		}
-		// Whose hold it is comes from the record of the act, never from how the name is written.
-		for text, c := range map[string]struct{ person, want string }{
-			"A name in another form":            {testOwnerEmail, "A name in another form"},
-			"Their agent for " + testOwnerEmail: {"other@example.test", ""},
+		// Since: the time of the holder's own act. held_at has the hand-up, and after a reopening the reopening.
+		lifecycleSQL(t, e, "UPDATE problem SET held_at=now()-interval '6 days' WHERE id=$1", handed.problem)
+		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '2 days' WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem)
+		for _, when := range []string{"taken", "raised again"} {
+			if when == "raised again" { // only a source with known evidence keeps its holder
+				lifecycleSQL(t, e, "UPDATE problem SET source='task-recovery' WHERE id=$1", handed.problem)
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					p, err := q.db().ProblemGet(q.ctx(), handed.problem)
+					if err != nil {
+						return err
+					}
+					if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
+						return err
+					}
+					return problemReopen(q, db.ProblemReopenParams{ID: p.ID, Text: p.Text, Data: p.Data, Severity: "normal"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleSQL(t, e, "UPDATE problem SET source='direct' WHERE id=$1", handed.problem)
+			}
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": handed.problem}, e.ownerHeaders())
+			var out contract.ProblemGetReply
+			if err := json.Unmarshal(jsonBytes(reply), &out); code != 200 || err != nil || out.Problem.Held == nil || out.Problem.Responsibility == nil {
+				t.Fatal(when, code, reply, err)
+			}
+			since, err := time.Parse(time.RFC3339, out.Problem.Held.Since)
+			if err != nil || time.Since(since).Round(time.Hour) != 48*time.Hour || out.Problem.Held.By != name || deref(out.Problem.Responsibility.ActionAt) != out.Problem.Held.Since {
+				t.Errorf("%s: held %+v, action at %s, %v", when, *out.Problem.Held, deref(out.Problem.Responsibility.ActionAt), err)
+			}
+		}
+		// Whose hold it is comes from the record of the act, never from how the name is written. Another person's hold is
+		// named only to a reader with full access, whom the site names it to as well.
+		const limited, other = "limited@example.test", "other@example.test"
+		lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,$1,'{operator}')`, limited)
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, limited, project)
+		limitedPerson := &Person{Email: limited, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
+		people := map[string]*Person{limited: limitedPerson}
+		for _, p := range e.app.peopleSnapshot().list() {
+			people[p.Email] = p
+		}
+		e.app.publishPeople(people)
+		for _, c := range []struct {
+			reader             *Person
+			text, holder, want string
+		}{
+			{limitedPerson, "A name in another form", limited, "A name in another form"},
+			{limitedPerson, "Their agent for " + limited, other, ""},
+			{taker.auth.person, "Their agent for " + limited, other, "Their agent for " + limited},
 		} {
-			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, text)
-			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.person)
-			if out, err := e.app.dispatchHubTool(e.ctx, request, taker.auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
-				t.Errorf("read the holder %q through the hub: %v", text, err)
-			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want {
-				t.Errorf("the holder %q of %s through the hub, want %q: %s", text, c.person, c.want, jsonBytes(out.result))
+			lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, c.text)
+			lifecycleSQL(t, e, "UPDATE audit_log SET on_behalf_of=$2 WHERE target='problem:P-'||(SELECT seq FROM problem WHERE id=$1) AND payload->>'transition'='taken'", handed.problem, c.holder)
+			auth := *taker.auth
+			auth.person = c.reader
+			if out, err := e.app.dispatchHubTool(e.ctx, request, &auth, "problem_get", jsonBytes(doc{"projectId": project, "id": handed.problem})); err != nil {
+				t.Errorf("%s reads the holder %q through the hub: %v", c.reader.Email, c.text, err)
+			} else if got, ok := out.result.(contract.ProblemGetReply); !ok || got.Problem.Held == nil || got.Problem.Held.By != c.want || strings.Contains(got.Problem.Held.Reason, "Restart") {
+				t.Errorf("%s reads the holder %q of %s through the hub, want %q: %s", c.reader.Email, c.text, c.holder, c.want, jsonBytes(out.result))
 			}
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET held_by=$2 WHERE id=$1", handed.problem, name)
