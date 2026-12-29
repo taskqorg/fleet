@@ -8,6 +8,10 @@ SELECT count(*) FROM telemetry_check_read WHERE execution_id=$1;
 -- name: TelemetryCheckRead :one
 SELECT * FROM telemetry_check_read WHERE id=$1;
 
+-- name: TelemetryCheckReadUpdate :exec
+-- Only a signal replay observation changes, until its verdict (signal_replay.go).
+UPDATE telemetry_check_read SET observed_at = @observed_at, facts = @facts, sample = @sample WHERE id = @id;
+
 -- name: TelemetryCheckReadExpire :exec
 UPDATE telemetry_check_read SET sample=NULL WHERE sample IS NOT NULL AND observed_at < @before::timestamptz;
 

@@ -706,6 +706,8 @@ A single refused tool call is not in the feed: the agent has its reply, and `ana
 
 **Rights.** Row-level security applies at each read, so a removed grant ends delivery. Through the Hub one call names one granted project, and the connection is checked again on each call. A record without a project reaches only a caller with all projects.
 
+**Replay check.** Whether a repeated read of one position returns the same events is observed by Fleet itself for an outside Hub reader: [signal replay receipt](../contracts/task-lifecycle.md#signal-replay-receipt).
+
 **Control scenarios.** Read and acknowledge, disconnect, cause a failure and a recovery, read again: both rows arrive in order, and a second read without acknowledgement repeats the same IDs. Three failed tasks with one cause make one duty group. A worker sees only its own task. A grant removed between reads ends delivery. A position older than the kept history answers `gap` and a snapshot.
 
 ### 8. System screen: read half

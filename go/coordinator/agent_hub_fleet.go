@@ -198,6 +198,9 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		q.agent = "agent-connection:" + call.auth.connID
 	}
 	out, err := a.runOp(q, name, jsonBytes(body), nil)
+	if err == nil && name == "signals_read" {
+		err = a.observeSignalReplay(ctx, r, call, project, jsonBytes(body), out)
+	}
 	if v, ok := out.(contract.AccessGrantView); ok { // connection details are never read by an outside agent
 		v.Recipe, v.Credential, v.User, v.Error, v.Probe, v.People, v.Groups = []string{}, nil, "", nil, nil, nil, nil
 		out = v

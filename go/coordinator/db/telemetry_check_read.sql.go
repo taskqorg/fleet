@@ -116,3 +116,25 @@ func (q *Queries) TelemetryCheckReadInsert(ctx context.Context, arg TelemetryChe
 	)
 	return err
 }
+
+const telemetryCheckReadUpdate = `-- name: TelemetryCheckReadUpdate :exec
+UPDATE telemetry_check_read SET observed_at = $1, facts = $2, sample = $3 WHERE id = $4
+`
+
+type TelemetryCheckReadUpdateParams struct {
+	ObservedAt time.Time
+	Facts      []byte
+	Sample     *string
+	ID         string
+}
+
+// Only a signal replay observation changes, until its verdict (signal_replay.go).
+func (q *Queries) TelemetryCheckReadUpdate(ctx context.Context, arg TelemetryCheckReadUpdateParams) error {
+	_, err := q.db.Exec(ctx, telemetryCheckReadUpdate,
+		arg.ObservedAt,
+		arg.Facts,
+		arg.Sample,
+		arg.ID,
+	)
+	return err
+}

@@ -33,6 +33,7 @@ type telemetryMeasurementFacts struct {
 	contract.TelemetryMeasurement
 	Director string          `json:"director"`
 	Request  json.RawMessage `json:"request"`
+	Replay   *signalReplay   `json:"replay,omitempty"` // an open signal replay observation
 }
 
 // telemetryCheckRun names the delivery check whose run is reading, nil for any other caller. It keeps the run's span

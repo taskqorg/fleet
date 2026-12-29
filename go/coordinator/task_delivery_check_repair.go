@@ -237,6 +237,10 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		return "live check needs repair", due, taskRecoveryProblem(q, t, gap.ID, gap.SessionID, reason+". "+detail, "delivery",
 			deliveryRecoveryTelemetry{ReasonCode: reasonCode, GapRefusalReason: unavailable})
 	}
+	if deliveryReplayGap(t, deref(gap.Report.Summary)) {
+		// No run can observe this, on the reporting profile or another: a task run reads only its own signals.
+		return stop(signalReplayRoute, time.Time{})
+	}
 	_, capability := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
 	placement, err := deliveryRolePlacement(q, t, gap, requirement)
 	if err != nil {
