@@ -63,7 +63,7 @@ var taskTransitions = map[string][]string{
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"paused":      {"queued", "in_progress", "waiting", "completed", "cancelled"},
 	"completed":   nil,
-	"failed":      {"completed", "queued"},
+	"failed":      {"completed", "queued", "cancelled"},
 	"cancelled":   nil,
 }
 
@@ -83,7 +83,7 @@ var taskRules = map[string]taskRule{
 	"given_back":          {[]string{"waiting"}, "in_progress"},
 	"resume":              {[]string{"paused"}, "previous"},
 	"retry":               {[]string{"failed"}, "queued"},
-	"cancel":              {[]string{"queued", "in_progress", "waiting", "paused"}, "cancelled"},
+	"cancel":              {[]string{"queued", "in_progress", "waiting", "paused", "failed"}, "cancelled"},
 }
 
 var priorities = map[string]string{"urgent": "urgent", "normal": "normal", "background": "background", "p0": "urgent", "p1": "normal", "p2": "background"}
@@ -380,6 +380,16 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	if failing {
 		if err := checkTaskFailureDelivery(q, t, nil); err != nil {
 			return "", err
+		}
+	}
+	if trigger == "cancel" && t.State == db.TaskStateFailed {
+		if strings.TrimSpace(reason) == "" {
+			return "", fail(400, "Say why the failed task is cancelled (reason)")
+		}
+		if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil {
+			return "", err
+		} else if installed {
+			return "", errFailedTaskInstalled
 		}
 	}
 	if withGap {

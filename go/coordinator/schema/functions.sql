@@ -448,7 +448,8 @@ BEGIN
  ELSIF TG_TABLE_NAME = 'experiment' THEN
   IF TG_OP = 'UPDATE' AND OLD.state = r.state AND OLD.decision IS NOT DISTINCT FROM r.decision THEN RETURN NULL; END IF;
   k := 'lab'; sec := 'lab'; subj := 'experiment:' || r.id; gk := subj; xid := r.id;
-  IF TG_OP = 'INSERT' THEN v := 'created'; o := 'info'; act := r.requested_by;
+  -- What Fleet itself creates is Fleet's act (signedMove); requested_by is only whose rights the trials have.
+  IF TG_OP = 'INSERT' THEN v := 'created'; o := 'info'; act := CASE WHEN current_setting('fleet.actor', true) = 'fleet' THEN 'fleet' ELSE r.requested_by END;
   ELSIF OLD.decision IS DISTINCT FROM r.decision AND r.decision IS NOT NULL AND r.decision <> 'pending' THEN v := 'decided'; o := 'ok'; act := r.decided_by;
   ELSE v := r.state::text; o := CASE r.state WHEN 'done' THEN CASE WHEN r.decision = 'pending' THEN 'waiting' ELSE 'ok' END WHEN 'running' THEN 'running' ELSE 'stopped' END;
   END IF;
@@ -540,6 +541,8 @@ BEGIN
    WHERE s.id = sid AND s.project_id IS NOT DISTINCT FROM r.project_id;
    tid := coalesce(r.task_id, tid, CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN r.data->>'hubTaskId' END);
    sec := CASE WHEN xid IS NOT NULL THEN 'lab' WHEN r.kind = 'host_job' AND tid IS NULL THEN 'system' ELSE 'work' END;
+   -- A trial of an experiment that Fleet itself created is Fleet's too; directed_by is only whose rights it has.
+   IF xid IS NOT NULL AND act = r.directed_by AND (SELECT a.actor FROM activity a WHERE a.experiment_id = xid AND a.kind = 'lab' AND a.verb = 'created' ORDER BY a.seq LIMIT 1) = 'fleet' THEN act := 'fleet'; END IF;
    gk := CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' OR r.data ? 'hostFaultOf' THEN subj
      ELSE coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj) END;
    ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = tid), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = xid), ttl, '');
@@ -2737,6 +2740,31 @@ BEGIN
   -- a late action based on a different reason or dependency.
   RETURN QUERY SELECT hold || '/' || receipt.seq || '/' || observed.fingerprint, false, false;
  END IF;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.problem_wait_ended(p problem)
+ RETURNS TABLE(label text, ended_at timestamp with time zone)
+ LANGUAGE plpgsql
+ STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
+AS $function$
+-- The task or question that a held Problem waited for and that ended last since the hold: what it was, how and when it ended.
+-- No row while the Problem still waits for something. The task that the Problem is about is no wait.
+DECLARE prev text := current_setting('fleet.project_ids', true);
+BEGIN
+ IF p.held_at IS NULL OR p.work = '' AND p.question_id IS NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true);
+ RETURN QUERY SELECT e.code || ' (' || e.how || ')', e.at FROM (
+   SELECT c.code, t.state::text AS how, t.state_at AS at FROM entity_code c JOIN task t ON t.id = c.entity_id
+   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m)) AND c.type = 'T'
+    AND c.entity_id IS DISTINCT FROM p.data->>'taskId' AND t.state IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL
+   UNION ALL
+   SELECT coalesce(q.code, q.id), q.state::text, coalesce(q.answered_at, q.updated_at) FROM question q
+   WHERE q.state <> 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
+    OR q.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)))
+  ) e WHERE e.at > p.held_at ORDER BY e.at DESC LIMIT 1;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
 END
 $function$;
 

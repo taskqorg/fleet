@@ -48,11 +48,8 @@ func stateTaskWait(q *Request, executionID, requestID, questionID string, facts 
 	}
 	w.Applied[requestID] = stated
 	w.Facts, w.QuestionId, w.At = facts, questionID, nowMs()
-	if e.rest == nil {
-		e.rest = recordRest{}
-	}
-	e.rest["taskWait"] = jsonBytes(w)
-	return executionPutSettling(q, &e, false) // a statement about the wait moves no state
+	// One key, not the whole record: a statement about the wait moves nothing else, also of a run that has ended.
+	return q.db().TaskWaitSet(q.ctx(), db.TaskWaitSetParams{Wait: jsonBytes(w), ExecutionID: executionID})
 }
 
 // taskWaitSet states or ends a wait that has no question of its own, for the asking run's own task.

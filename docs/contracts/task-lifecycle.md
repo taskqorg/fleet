@@ -609,7 +609,7 @@ Show review, merge and deployment as operations or stages alongside task state. 
 
 Projects define operations and transition conditions; shared state meanings do not change with the project or its providers.
 
-After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without a result or a retained installation. A historical failed task can leave Failed only through the installed-delivery recovery control.
+After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without a result or a retained installation. A failed task leaves Failed in three ways: [`task_retry`](#task-retry), the installed-delivery recovery control when its change is installed, or cancellation when nobody needs its work any more. The cancellation needs a reason and the rights of any other cancellation, and it is refused for an installed change. A task that waits for the cancelled one keeps waiting, with the same dependency Problem as before.
 
 ### Task repository
 

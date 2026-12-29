@@ -1004,6 +1004,9 @@ FROM task t LEFT JOIN LATERAL (SELECT b.code, b.project_id FROM task_dependency 
     ORDER BY (e.data->'taskWait'->>'at')::bigint DESC, e.seq DESC LIMIT 1) stated ON true
 WHERE t.id = ANY(sqlc.arg(ids)::text[]);
 
+-- name: TaskWaitSet :exec
+UPDATE execution SET data = jsonb_set(data, '{taskWait}', @wait::jsonb) WHERE id = @execution_id;
+
 -- name: TaskEventsDue :many
 -- Accepted events without a follow-up (task_unseen_event.go) whose Problem rule was seen since the acceptance, or is gone.
 SELECT t.id AS task_id, (w.n - 1)::int AS place, (w.event->>'event')::text AS event, (w.event->>'rule')::text AS rule,

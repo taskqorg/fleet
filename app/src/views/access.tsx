@@ -48,16 +48,19 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
       .filter(h => !h.removedAt)
       .map(h => {
         const online = h.lastSeenAt != null && (now - h.lastSeenAt) < stale;
-        const sandboxWrite = (h.sandboxWriteProof as { state?: AccessHostRuntime['sandboxWrite'] } | undefined)?.state;
+        const proof = h.sandboxWriteProof as { state?: AccessHostRuntime['sandboxWrite']; detail?: string } | undefined;
+        const withoutBrowser = (h.readiness ?? []).filter(e => e.check === 'browser-grant' && e.state === 'failed').map(e => e.project);
         return {
           id: h.id,
           name: h.name,
           online,
           executes: h.executes !== false,
-          sandboxWrite,
+          sandboxWrite: proof?.state,
+          sandboxReason: proof?.state === 'passed' ? undefined : proof?.detail,
           hasSandboxWriteCapability: h.capabilities.includes('antigravity-sandbox-write-v1'),
           browserAvailable: h.capabilities.includes('tool:browser') && h.capabilities.includes('agent-site-access-v1'),
           browserUnready: h.problems.some(p => p.kind === 'browser-production-unready'),
+          browserNote: online && withoutBrowser.length ? `not granted to ${withoutBrowser.join(', ')}` : undefined,
         };
       });
   });

@@ -3232,6 +3232,20 @@ func (q *Queries) TaskView(ctx context.Context, taskID *string) (TaskViewRow, er
 	return i, err
 }
 
+const taskWaitSet = `-- name: TaskWaitSet :exec
+UPDATE execution SET data = jsonb_set(data, '{taskWait}', $1::jsonb) WHERE id = $2
+`
+
+type TaskWaitSetParams struct {
+	Wait        []byte
+	ExecutionID string
+}
+
+func (q *Queries) TaskWaitSet(ctx context.Context, arg TaskWaitSetParams) error {
+	_, err := q.db.Exec(ctx, taskWaitSet, arg.Wait, arg.ExecutionID)
+	return err
+}
+
 const taskWriterWaitingOnLegacyDesignDeclaration = `-- name: TaskWriterWaitingOnLegacyDesignDeclaration :one
 SELECT EXISTS (SELECT 1 FROM audit_log a
  WHERE a.target='task:'||$1::text AND a.field='legacyDesignImpactDeclaration'

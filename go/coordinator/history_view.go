@@ -423,11 +423,18 @@ func resolveHistoryActors(q *Request, entries []contract.HistoryEntry) error {
 	if len(executionIDs) > 0 {
 		done := historyStage(q, "execution_actors")
 		rows, err := q.db().HistoryExecutionActors(q.ctx(), executionIDs)
+		var fleets []string
+		if err == nil {
+			fleets, err = q.db().LabFleetRuns(q.ctx(), executionIDs)
+		}
 		done(err)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
+			if slices.Contains(fleets, row.ID) {
+				row.DirectedBy = "" // whose rights the trial has, not who it works for
+			}
 			executions[row.ID] = row
 		}
 	}

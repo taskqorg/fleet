@@ -2872,6 +2872,31 @@ func TestSQLRules(t *testing.T) {
 		if msg, _ := body["message"].(string); code != 409 || !strings.HasPrefix(msg, "This link creates a cycle. ") {
 			t.Errorf("a cycle over three tasks, none of which could start: %d %v", code, body)
 		}
+		// A failed task that nobody needs any more is cancelled with a reason; what waits for it neither starts nor closes.
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by) VALUES('gone','desiign','Invented failure','failed',NULL,$1),
+			('after-gone','desiign','Invented dependent','waiting','dependency',$1)`, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES('after-gone','gone','blocks','desiign')`)
+		cancel := func(id, reason string, want int) {
+			t.Helper()
+			if code, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": id, "action": "cancel", "reason": reason}, e.ownerHeaders()); code != want {
+				t.Errorf("cancel %s, reason %q: %d %v, want %d", id, reason, code, body, want)
+			}
+		}
+		cancel("gone", " ", 400)
+		cancel("gone", "Its subject is gone", 200)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			step, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: "after-gone"})
+			if err == nil && step != "dependency recovery" {
+				err = fmt.Errorf("the dependent went on: %s", step)
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+		var ended string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(concat_ws(':',state,hold_reason),' ' ORDER BY id DESC) FROM task WHERE id IN ('gone','after-gone')`).Scan(&ended); err != nil || ended != "cancelled:Its subject is gone waiting" {
+			t.Errorf("after the cancel: %q %v", ended, err)
+		}
 		for _, step := range []struct {
 			name, sql string
 			ready     bool
@@ -2963,6 +2988,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, `UPDATE task SET wait_reason='delivered',delivered_result=NULL WHERE id='dep-a'`)
 		retain(installed)
+		lifecycleSQL(t, e, `UPDATE task SET state='failed',wait_reason=NULL WHERE id='dep-a'`)
+		cancel("dep-a", "Not needed", 409) // its change is installed: that result is completed, never dropped
+		lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='delivered' WHERE id='dep-a'`)
 		waive("", 400)
 		var waiting bool
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT NOT task_result_ready('dep-a')").Scan(&waiting); err != nil || !waiting {
@@ -3650,6 +3678,9 @@ func TestSQLRules(t *testing.T) {
 			{"the pass after its wake", aged, false},
 			{"raised again with the same evidence", `INSERT INTO audit_log(id,actor,target,field,value) SELECT gen_random_uuid()::text,'fleet','problem:P-'||seq,x.f,x.v::jsonb
 				FROM problem,(VALUES ('open','"back"'),('holder','"coordinator"')) x(f,v) WHERE problem.id=$1`, false},
+			{"it waits for a task", "UPDATE problem SET work='" + repair + "' WHERE id=$1", false},
+			{"that task ended", "UPDATE task SET state='cancelled',state_at=now(),wait_reason=NULL WHERE code='" + repair + "' AND $1<>''", true},
+			{"the pass after that", aged, false},
 		} {
 			if strings.HasPrefix(c.name, "untaken,") {
 				lifecycleSQL(t, e, aged, handed.problem)
@@ -3667,6 +3698,11 @@ func TestSQLRules(t *testing.T) {
 			}
 			woken(c.name, c.want)
 		}
+		if reason := waits("the task ended", doc{})[handed.problem].Reason; !strings.Contains(reason, ": Restart the invented service. What it waited for has ended: "+repair+" (cancelled) at ") {
+			t.Errorf("the list does not say what ended: %q", reason)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='awaiting recovery' WHERE code=$1", repair)
+		lifecycleSQL(t, e, "UPDATE problem SET work='' WHERE id=$1", handed.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+signatureWord(e.app.peopleSnapshot().person(testOwnerEmail).Name, signatureLetters)+" at ") ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
@@ -7117,7 +7153,7 @@ func TestSQLRules(t *testing.T) {
 							}
 							if unseen {
 								if err := unscopedNoVal(q, func() error {
-									if due, err := q.db().TaskEventsDue(q.ctx(), nil); err != nil || len(due) != 1 || !due[0].Unwatched {
+									if due, err := q.db().TaskEventsDue(q.ctx(), []string{}); err != nil || len(due) != 1 || !due[0].Unwatched {
 										return fmt.Errorf("a renamed rule leaves the event unwatched: %v, %v", due, err)
 									}
 									if due, err := q.db().TaskEventsDue(q.ctx(), eventRules); err != nil || len(due) != 0 {
@@ -9090,7 +9126,25 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 			// Every move and every host job is signed: Fleet's own also where it borrows a person's rights, the owner's by him.
-			lifecycleSQL(t, e, `INSERT INTO experiment(id,project_id,kind,pipeline_id) VALUES ('signed-lab',$1,'single','invented')`, project)
+			for id, begin := range map[string]func(*Request) error{"signed-lab": pinsAsOwner, "signed-lab-own": func(q *Request) error { q.person = person; return nil }} {
+				write(func(q *Request) error {
+					return errors.Join(begin(q), experimentInsert(q, db.LabExperimentInsertParams{ID: id, ProjectID: project, Kind: "single", PipelineID: "invented", Repeats: 1,
+						Examples: []byte("[]"), Variants: []byte("[]"), Evaluators: []byte("[]"), Budgets: []byte("[]"), RequestedBy: ptr(testOwnerEmail)}))
+				})
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,experiment_id,harness,directed_by,started_at,ended_at) SELECT $2::text||'-'||k,k::execution_kind,'succeeded',$1,$2,
+					CASE k WHEN 'agent_run' THEN 'antigravity' END,$3,now(),now() FROM unnest(ARRAY['pipeline_run','pipeline_step','agent_run']) k`, project, id, testOwnerEmail)
+				write(func(q *Request) error {
+					// The name is all that differs: both have the rights of the person who is recorded as the requester.
+					if p, err := labRequester(q, id); err != nil || p.Email != testOwnerEmail {
+						t.Errorf("the trials of %s have the rights of %v: %v", id, p, err)
+					}
+					s, err := signedAs(q, "execution:"+id+"-agent_run", 0)
+					if want := map[string]string{"signed-lab": "Ag Session for Fleet", "signed-lab-own": "Ag Session" + whom}[id]; err != nil || s.Text != want {
+						t.Errorf("the agent of a trial of %s reads %v, want %q: %v", id, s, want, err)
+					}
+					return nil
+				})
+			}
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state) SELECT 'signed-ask-'||n,'operator_decision',$1,'Invented','fleet','open' FROM generate_series(1,2) n`, project)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data) SELECT 'signed-job-'||n,'host_job','succeeded',$1,$2,now(),now(),
 				jsonb_build_object('startedBy',jsonb_build_array(CASE n WHEN 1 THEN 'fleet:host-job' ELSE 'execution:signed-1' END)) FROM generate_series(1,2) n`, project, testOwnerEmail)
@@ -9111,7 +9165,7 @@ func TestSQLRules(t *testing.T) {
 				q.person = person
 				return experimentsStop(q, []string{"signed-lab"}, "invented")
 			})
-			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
+			rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT subject || ' ' || verb, actor FROM activity WHERE subject LIKE '%:signed-lab%' OR subject LIKE '%:signed-ask-%' OR subject LIKE '%:signed-job-%'")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -9119,12 +9173,15 @@ func TestSQLRules(t *testing.T) {
 			if _, err := pgx.ForEachRow(rows, []any{&act, &name}, func() error { signedBy[act] = deref(name); return nil }); err != nil {
 				t.Fatal(err)
 			}
-			for act, want := range map[string]string{"experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
+			for act, want := range map[string]string{"experiment:signed-lab created": "fleet", "execution:signed-lab-pipeline_run finished": "fleet", "execution:signed-lab-pipeline_step finished": "fleet",
+				"experiment:signed-lab-own created": testOwnerEmail, "execution:signed-lab-own-pipeline_run finished": testOwnerEmail, "execution:signed-lab-own-pipeline_step finished": testOwnerEmail, "experiment:signed-lab running": "fleet", "experiment:signed-lab stopped": testOwnerEmail, "question:signed-ask-1 withdrawn": "fleet",
 				"question:signed-ask-2 withdrawn": "fleet", "execution:signed-job-1 finished": "fleet:host-job", "execution:signed-job-2 finished": "execution:signed-1"} {
 				if signedBy[act] != want {
 					t.Errorf("%s is signed %q, want %q", act, signedBy[act], want)
 				}
 			}
+			lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'signed-lab-%'")
+			lifecycleSQL(t, e, "DELETE FROM activity WHERE subject LIKE 'execution:signed-lab-%'")
 			// What a call did is told by the table that declares its tool, never by its name.
 			for tool, want := range map[string]string{"thread_entries": "read", "my_access": "read", "connection_tools": "read", "run_jobs": "read", "web_search": "read", "bugsink_issues": "read", "youtrack_issue_get": "read",
 				"task_update": "change", "server_restart": "change", "youtrack_command": "change", "edit_message_text": "change", "get_updates": "change", "sql_query": "read", "server_logs": "read", siteCallTool: "", projectReadinessTool: "", "http_request": "", "invented": ""} {
@@ -10185,6 +10242,45 @@ func TestSQLRules(t *testing.T) {
 		}
 		if !alerts([]string{"probe-a", "probe-b"}, settled()) {
 			t.Error("no alert although every answer was read")
+		}
+	})
+
+	// Two readings of 29 December 2026: a usage read at 10:38:00 UTC, then a run's "allowed" without a percent at 10:40:41.
+	// The Access page showed "weekly-fable 87% left".
+	t.Run("reading without a percent", func(t *testing.T) {
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,payload) VALUES('percent','Percent',$1,'claude','{}')`, testOwnerEmail)
+		reset := nowMs() + 6*24*hourMs
+		for _, c := range []struct {
+			name, project, limit string
+			readings             []doc
+		}{
+			{"usage read", "", "weekly 49% left", []doc{{"pct": 51, "period": "weekly", "resetsAt": reset}, {"pct": 13, "model": "fable", "period": "weekly-fable", "resetsAt": reset}}},
+			{"run", "fleet", "weekly 49% left", []doc{{"period": "weekly", "status": "allowed", "resetsAt": reset + 26}}},
+			{"next window", "fleet", "weekly-fable 87% left", []doc{{"period": "weekly", "status": "allowed", "resetsAt": reset + 7*24*hourMs}}},
+		} {
+			id := newID()
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,account_id) VALUES($1,'host_job','succeeded','percent')", id)
+			lifecycleSQL(t, e, `INSERT INTO event(id,delta,execution_id,project_id,event_seq,type,at,payload) VALUES($1,false,$2,nullif($3,''),1,'limit_reading',now(),$4)`,
+				newID(), id, c.project, string(jsonBytes(doc{"data": doc{"readings": c.readings}})))
+			var access contract.AccessStatusReply
+			e.opInto(t, "access_status", doc{}, e.ownerHeaders(), &access)
+			for _, it := range access.Items {
+				if it.Id == "account:percent" && (it.Limit == nil || it.Limit.Text != c.limit) {
+					t.Errorf("%s: Access shows %s, want %s", c.name, jsonBytes(it.Limit), c.limit)
+				}
+			}
+			var limits contract.SubscriptionLimitsReply
+			e.opInto(t, "subscription_limits", doc{}, e.ownerHeaders(), &limits)
+			for _, s := range limits.Subscriptions {
+				if s.Id != "percent" {
+					continue
+				}
+				for _, p := range s.Periods {
+					if want := strings.HasPrefix(c.limit, "weekly "); p.Period == "weekly" && ((p.Left != nil) != want || want && *p.Left != 49) {
+						t.Errorf("%s: subscription_limits weekly %s", c.name, jsonBytes(p))
+					}
+				}
+			}
 		}
 	})
 
