@@ -203,7 +203,7 @@ func readSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		} else {
 			conns = make([]string, 0, len(t.Connections))
 			for _, name := range t.Connections {
-				if writeSQL[name] {
+				if writeSQL[name] || t.Personal != nil && slices.Contains(hubOnlyProviders, snap.Connections[name].Provider) {
 					continue
 				}
 				if g, ok := restrictedGrants[name]; ok {

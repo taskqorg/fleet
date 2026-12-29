@@ -28,7 +28,7 @@ var localAgentName = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*)-(claude|codex|ant
 func localAgentToken(machine, harness string) string { return machine + "-" + harness }
 
 // hubOnlyProviders: paid providers that a person's own agent calls through the hub alone, where the call names its project
-// (owner, 2026-12-29).
+// (owner, 2026-12-29). The gateway snapshot (readSnapshot) drops them from every personal token that is not a hub token.
 var hubOnlyProviders = []string{"google-ai", "openai", "meshy", "tripo", "huggingface", "typesafe", "tavily"}
 
 // localAgentWanted: every connection the person may use, as a personal token of theirs reaches it, but hubOnlyProviders.
