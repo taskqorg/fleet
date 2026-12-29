@@ -69,6 +69,49 @@ func (q *Queries) HistoryBotNames(ctx context.Context, ids []string) ([]HistoryB
 	return items, nil
 }
 
+const historyCallFacts = `-- name: HistoryCallFacts :many
+SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
+ coalesce(e.data->>'ms', '')::text AS ms,
+ (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
+  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
+FROM execution e WHERE e.id = ANY($1::text[])
+`
+
+type HistoryCallFactsRow struct {
+	ID     string
+	Status string
+	Ms     string
+	Asked  string
+}
+
+// Stored HTTP status and duration, and the requested code when the caller may see what it names. A code that names
+// nothing visible is told only to a caller who sees every project.
+func (q *Queries) HistoryCallFacts(ctx context.Context, ids []string) ([]HistoryCallFactsRow, error) {
+	rows, err := q.db.Query(ctx, historyCallFacts, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HistoryCallFactsRow
+	for rows.Next() {
+		var i HistoryCallFactsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.Ms,
+			&i.Asked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const historyChangedNames = `-- name: HistoryChangedNames :many
 SELECT ('bot:' || b.id)::text AS target, r.name::text AS name
 FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision WHERE b.id = ANY($1::text[])
@@ -154,42 +197,6 @@ func (q *Queries) HistoryExecutionActors(ctx context.Context, ids []string) ([]H
 			&i.TaskCode,
 			&i.Number,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const historyFailedCalls = `-- name: HistoryFailedCalls :many
-SELECT e.id, coalesce(e.data->>'status', '')::text AS status,
- (CASE WHEN fleet_visible(NULL) OR EXISTS (SELECT 1 FROM entity_code c WHERE c.code = e.data->>'asked' AND fleet_visible(c.project_id))
-  OR EXISTS (SELECT 1 FROM problem p WHERE p.seq = (CASE WHEN e.data->>'asked' LIKE 'P-%' THEN substr(e.data->>'asked', 3)::bigint END))
-  THEN coalesce(e.data->>'asked', '') ELSE '' END)::text AS asked
-FROM execution e WHERE e.id = ANY($1::text[])
-`
-
-type HistoryFailedCallsRow struct {
-	ID     string
-	Status string
-	Asked  string
-}
-
-// Why these calls failed: the status, and the code each asked for when the caller may see what it names. A code that names
-// nothing visible is told only to a caller who sees every project.
-func (q *Queries) HistoryFailedCalls(ctx context.Context, ids []string) ([]HistoryFailedCallsRow, error) {
-	rows, err := q.db.Query(ctx, historyFailedCalls, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []HistoryFailedCallsRow
-	for rows.Next() {
-		var i HistoryFailedCallsRow
-		if err := rows.Scan(&i.ID, &i.Status, &i.Asked); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

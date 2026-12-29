@@ -9671,10 +9671,32 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("an outside session's task: created by %q, audited as %q for %q, in History as %q (%v)", creator, by, behalf, shown, err)
 			}
 			person, unnamed := e.app.peopleSnapshot().person(testOwnerEmail), "Session"+whom
+			var taskSession string
 			for _, kind := range []string{"task", "call"} { // the task's own entry, and that of the call that made it
-				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}}, e.ownerHeaders())
+				_, reply := e.callJSON(t, "POST", "/api/ops/history_view", doc{"taskId": task, "kinds": []string{kind}, "inspect": true}, e.ownerHeaders())
 				if want := `"actor":"` + unnamed + `"`; !strings.Contains(string(jsonBytes(reply)), want) || strings.Contains(string(jsonBytes(reply)), "for agent-connection:") {
 					t.Errorf("an outside session's %s entry in History, want %s: %s", kind, want, jsonBytes(reply))
+				}
+				var page contract.HistoryViewReply
+				if err := json.Unmarshal(jsonBytes(reply), &page); err != nil {
+					t.Fatal(err)
+				}
+				var matching bool
+				for _, entry := range page.Entries {
+					if deref(entry.Actor) != unnamed {
+						continue
+					}
+					for _, facet := range entry.Filters {
+						if facet.Field == contract.HistoryFieldSession && facet.Value != "" {
+							if kind == "task" {
+								taskSession = facet.Value
+							}
+							matching = matching || facet.Value == taskSession
+						}
+					}
+				}
+				if !matching {
+					t.Errorf("outside session filter missing from %s history: %+v", kind, page.Entries)
 				}
 			}
 			// The calls can be left out: runs are without them, and so is everything else.
@@ -10151,8 +10173,17 @@ func TestSQLRules(t *testing.T) {
 				"Cl InvPM":               {ID: "x", Harness: "claude", BotName: "Inv PM", BotTalk: true},
 				"Cl Session for InvPM":   {ID: "x", Harness: "claude", BotName: "Inv PM", DirectedBy: testOwnerEmail},
 			} {
-				if got := executionSignature(&Request{app: e.app}, x); got.Text != want {
+				got := executionSignature(&Request{app: e.app}, x)
+				if got.Text != want {
 					t.Errorf("a run reads %q, want %q", got.Text, want)
+				}
+				if x.BotTalk {
+					values := historyValues(contract.HistoryEntry{Signature: &got}, "", "", "")
+					for field, match := range map[contract.HistoryField]bool{contract.HistoryFieldAnyRole: true, contract.HistoryFieldNoAgent: false} {
+						if found := slices.ContainsFunc(values, func(v historyValue) bool { return v.field == field && v.value == "InvPM" }); found != match {
+							t.Errorf("bot's own runs match %s=%v, want %v", field, found, match)
+						}
+					}
 				}
 			}
 			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
@@ -10297,6 +10328,10 @@ func TestSQLRules(t *testing.T) {
 				checkHistorySearch(who, doc{"taskId": "signed-task", "verbs": []string{"placed", "not placed"}, "query": "not placed Fleet",
 					"conditions": []doc{{"field": "operation", "value": "not placed", "exclude": true}}}, 0)
 				checkHistorySearch(who, doc{"sessionId": "signed-talk", "verbs": []string{"wrote"}, "query": "Message InvPM Codex"}, 1)
+				checkHistorySearch(who, doc{"sessionId": "signed-talk", "verbs": []string{"wrote"},
+					"conditions": []doc{{"field": "anyRole", "value": "InvPM"}, {"field": "agent", "value": "codex"}}}, 1)
+				checkHistorySearch(who, doc{"sessionId": "signed-talk", "verbs": []string{"wrote"},
+					"conditions": []doc{{"field": "noAgent", "value": "InvPM"}, {"field": "agent", "value": "codex"}}}, 0)
 			}
 			// Ingest order and event time can differ. The cursor follows the
 			// exact event time used by search instead of dropping lower seqs.
@@ -10511,10 +10546,21 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("a GitHub login in the settings, %v: %d %s", c.set, status, jsonBytes(out))
 				}
 				var merges contract.HistoryViewReply
-				_, merged := e.callJSON(t, "POST", "/api/ops/history_view", doc{"actor": "github:dev", "kinds": []string{"delivery"}}, e.ownerHeaders())
+				_, merged := e.callJSON(t, "POST", "/api/ops/history_view", doc{"actor": "github:dev", "kinds": []string{"delivery"}, "inspect": true}, e.ownerHeaders())
 				if err := json.Unmarshal(jsonBytes(merged), &merges); err != nil || len(merges.Entries) != 2 || deref(merges.Entries[0].Actor) != "Cl Session for "+c.whom || deref(merges.Entries[1].Actor) != c.whom ||
 					merges.Entries[0].Verb+" "+merges.Entries[0].Title != "merged Invented change · invented/repo#2" {
 					t.Errorf("merges outside Fleet in History after %v: %v %s", c.set, err, jsonBytes(merged))
+					continue
+				}
+				for i, entry := range merges.Entries {
+					has := func(field contract.HistoryField) bool {
+						return slices.ContainsFunc(entry.Filters, func(v contract.HistoryEventFilter) bool {
+							return v.Field == field && v.Value == c.whom
+						})
+					}
+					if !has(contract.HistoryFieldAnyRole) || has(contract.HistoryFieldNoAgent) != (i == 1) {
+						t.Errorf("History represented-party facets for external merge: %+v", entry.Filters)
+					}
 				}
 			}
 			// The owner's outside agent reads and sets the owner's login and nothing else of the settings; History names the session.
@@ -10607,16 +10653,26 @@ func TestSQLRules(t *testing.T) {
 			}
 			// Equal calls of one session side by side are one row with ×N, only when the reader folds; a failed one stays a row.
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at,ended_at,data)
-				SELECT 'alike-'||n,'tool_run',c.state::execution_state,$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool)
+				SELECT 'alike-'||n,'tool_run',c.state::execution_state,$1,$2,now(),now(),jsonb_build_object('agentConnectionId','ac_invented','mcpSessionId',c.session||'.'||n,'tool',c.tool,'status',CASE WHEN n = 5 THEN 400 ELSE 0 END,'ms',0)
+				|| CASE WHEN n = 5 THEN '{"sqlState":"42703","errorCode":"query-refused"}'::jsonb ELSE '{}'::jsonb END
 				FROM (VALUES (1,'one','thread_entries','succeeded'),(2,'one','thread_entries','succeeded'),(3,'one','sql_query','succeeded'),(4,'two','sql_query','succeeded'),(5,'two','sql_query','failed'),(6,'two','sql_query','failed')) c(n,session,tool,state) ORDER BY n`, project, testOwnerEmail)
 			for _, c := range []struct {
 				fold, calls bool
 				want        []int64
 			}{{false, false, []int64{1, 1, 1, 1, 1, 1}}, {true, false, []int64{1, 1, 1, 1, 1, 1}}, {true, true, []int64{1, 1, 1, 1, 2}}} {
 				var calls contract.HistoryViewReply
-				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want)}, e.ownerHeaders())
+				_, alike := e.callJSON(t, "POST", "/api/ops/history_view", doc{"kinds": []string{"call"}, "projectIds": []string{project}, "fold": c.fold, "foldCalls": c.calls, "limit": len(c.want), "inspect": true}, e.ownerHeaders())
 				if err := json.Unmarshal(jsonBytes(alike), &calls); err != nil || !slices.EqualFunc(calls.Entries, c.want, func(x contract.HistoryEntry, n int64) bool { return x.N == n }) {
 					t.Errorf("equal calls with fold %v and foldCalls %v: %v %s", c.fold, c.calls, err, jsonBytes(alike))
+					continue
+				}
+				for _, entry := range calls.Entries[:2] {
+					if string(entry.Detail["ms"]) != "0" ||
+						(entry.Subject == "execution:alike-5") != slices.ContainsFunc(entry.Filters, func(v contract.HistoryEventFilter) bool {
+							return v.Field == contract.HistoryFieldSqlState && v.Value == "42703"
+						}) || (entry.Subject == "execution:alike-5") != (string(entry.Detail["status"]) == `"400"`) {
+						t.Errorf("History card call facts: %+v", entry)
+					}
 				}
 			}
 			lifecycleSQL(t, e, "DELETE FROM execution_totals WHERE execution_id LIKE 'alike-%'")
