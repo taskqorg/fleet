@@ -624,6 +624,18 @@ export function DeliveryPace(p: {
     }));
     return { stage, cells, stack };
   }));
+  // Finished checks per hour: failed at the bottom, passed above. An hour without an entry is unknown and stays empty.
+  const checks = createMemo(() => {
+    const hours = p.data.checks ?? [];
+    const failed = hours.reduce((n, c) => n + c.failed, 0), total = hours.reduce((n, c) => n + c.failed + c.passed, 0);
+    return {
+      by: new Map(hours.map(c => [c.index, c])),
+      stack: new Map(hours.map(c => [c.index, { values: [c.failed, c.passed] }])),
+      max: Math.max(1, ...hours.map(c => c.failed + c.passed)),
+      worst: hours.reduce<typeof hours[number] | undefined>((top, c) => c.failed > (top?.failed ?? 0) ? c : top, undefined),
+      share: total ? Math.round(100 * failed / total) : undefined,
+    };
+  });
   const points = createMemo(() => p.data.rows.flatMap((stage, row) => stage.cells
     .map(cell => ({ row, at: at(cell.index), cell }))));
   const latest = createMemo(() => points().reduce<Point | undefined>((last, point) =>
@@ -758,7 +770,7 @@ export function DeliveryPace(p: {
       }}>
         <div class="hp-label">
           <strong>{flowModel().done.length} installed</strong>
-          <span>· {flowModel().tip.n} in progress{flowModel().med != null ? ` · ${fmtSec(flowModel().med!)} median` : ''}</span>
+          <span>· {flowModel().tip.n} in progress{flowModel().med != null ? ` · ${fmtSec(flowModel().med!)} median` : ''}{checks().share != null ? ` · ${checks().share}% checks failed` : ''}</span>
           <Show when={flowModel().missing.length > 0}>
             <button type="button" class="hp-count" aria-expanded={evidenceOpen() ? 'true' : 'false'}
               aria-label={`${flowModel().missing.length} PRs missing installation records`}
@@ -862,6 +874,21 @@ export function DeliveryPace(p: {
           selectHour(event.key === 'Home' ? candidates()[0] : candidates().at(-1));
         }
       }}>
+      <Show when={p.data.checks?.length}><div class="dv-stage">
+        <strong class="dv-stage-name">Checks</strong>
+        <div class="dv-graph" data-checks=""
+          onPointerMove={event => {
+            if (p.passive || isPinned() || event.pointerType === 'touch') return;
+            const position = locate(event.currentTarget, selected()?.row ?? 0, event.clientX);
+            p.cursor?.preview(position.at);
+            setHover(position);
+          }}
+          onClick={event => { if (!p.passive && !isPinned()) selectHour(locate(event.currentTarget, selected()?.row ?? 0, event.clientX)); }}>
+          <Plot mode="checks" hours={slots()} days={[]} max={checks().max} stack={checks().stack} />
+          <Show when={checks().worst}>{worst => <span class="dv-check-max mono" aria-hidden="true" style={{ left: x(worst().index) + '%' }}>{worst().failed}</span>}</Show>
+        </div>
+        <span class="dv-stage-value mono">{(hour => hour ? `${hour.failed} of ${hour.failed + hour.passed} failed` : 'No data')(checks().by.get(index()))}</span>
+      </div></Show>
       <For each={plots()} keyed={false}>{(plot, row) => {
         const i = row;
         const cell = () => plot().cells.get(index());

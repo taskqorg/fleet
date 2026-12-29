@@ -1340,7 +1340,7 @@ export function Live(props: { wall: boolean }) {
                         <div class="av-detail">
                           <For each={ciOp.data?.failedJobs ?? []} keyed={j => j.id}>{job => <>
                             <div class="av-line">
-                              <span>{job().workflow} · {job().name} ({job().runner})</span>
+                              <span>{job().workflow} · {job().name} ({job().runner}){job().source ? ' · ' + job().source : ''}</span>
                               <span class="mono">
                                 {job().conclusion ?? 'failed'}
                                 <Show when={job().url}>

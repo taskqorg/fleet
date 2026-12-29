@@ -252,6 +252,10 @@ ON CONFLICT (id) DO UPDATE SET refreshed_at = EXCLUDED.refreshed_at, updated_at 
 -- name: DeliverySampleAdd :exec
 INSERT INTO delivery_sample(project_id, repo, at, payload) VALUES (@project_id, @repo, @at, @payload::jsonb);
 
+-- name: DeliverySampleChecks :many
+-- The hours of finished checks (runners_ci.go), read once at a coordinator start.
+SELECT at, payload FROM delivery_sample WHERE project_id = @project_id AND at >= @since AND payload ? 'checks' ORDER BY at, seq;
+
 -- name: DeliverySamplePrune :exec
 DELETE FROM delivery_sample WHERE at < now() - interval '7 days';
 
