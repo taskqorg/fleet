@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"fleet/coordinator/db"
 )
@@ -209,14 +212,17 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 	}
 	_, last := expLatest(trials)
 	for _, a := range agents {
-		limit := pinsTrialStart
-		if slices.ContainsFunc(trials, func(t *labRun) bool { return t.ID == a.RunID && pinsReadsInstead(t, a.WaitDetail, last) }) {
-			limit = time.Duration(continuationHostWait) * time.Millisecond
+		reads := false
+		if i := slices.IndexFunc(trials, func(t *labRun) bool { return t.ID == a.RunID }); i >= 0 {
+			if reads, err = pinsReadsInstead(q, trials[i], last, now); err != nil {
+				return false, err
+			}
 		}
-		if now.UnixMilli()-a.CreatedAt < limit.Milliseconds() {
+		waited := time.Duration(now.UnixMilli()-a.CreatedAt) * time.Millisecond
+		if !reads && waited < pinsTrialStart {
 			continue
 		}
-		if err := pinsCancelTrial(q, a.ID, pinsTrialWaitStop, fmt.Sprintf("not started for %v: %s", limit, a.WaitDetail)); err != nil {
+		if err := pinsCancelTrial(q, a.ID, pinsTrialWaitStop, fmt.Sprintf("not started for %v: %s", waited.Round(time.Minute), a.WaitDetail)); err != nil {
 			return false, err
 		}
 	}
@@ -229,7 +235,10 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 		ended = false
 		var finished int64
 		_ = json.Unmarshal(t.FinishedAt, &finished)
-		reads := pinsReadsInstead(t, strings.TrimPrefix(t.Fault, "did not start: "), last)
+		reads, err := pinsReadsInstead(q, t, last, now)
+		if err != nil {
+			return false, err
+		}
 		if !reads && now.UnixMilli()-finished < pinsTrialRetry.Milliseconds() {
 			continue
 		}
@@ -263,11 +272,38 @@ func pinsOpenAccount(v *labVariant) *labVariant {
 // pinsReads: t is a read-only trial.
 func pinsReads(t *labRun) bool { return t.run != nil && t.run.Overrides.Access == "read" }
 
-// pinsReadsInstead: the trial t that waits, or did not start, for why goes on as a read-only one. Its CLI's write probe
-// gives no result on its host, so ordinary placement starts only read runs there, and a trial on another host already ran
-// the same payload and model with write access. A failed probe or a used-up quota is another reason: the trial waits.
-func pinsReadsInstead(t *labRun, why string, last map[string]*labRun) bool {
-	if t.run == nil || len(t.run.Overrides.Candidate) == 0 || !strings.HasPrefix(why, "sandbox write: measuring") {
+// pinsReadsInstead: the trial t that did not start goes on as a read-only one, because ordinary placement starts only read
+// runs of its CLI on its host (pinsOnlyReads) and writing is proven on another host (pinsWriteProven).
+func pinsReadsInstead(q *Request, t *labRun, last map[string]*labRun, now time.Time) (bool, error) {
+	if !pinsWriteProven(t, last) {
+		return false, nil
+	}
+	of := pinsLabelled(deref(t.Variant))
+	r, err := q.db().HostObservationOf(q.ctx(), of.Host)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return false, err
+	}
+	var o hostSeen
+	if err := lenientDecode(r.Payload, &o); err != nil {
+		return false, err
+	}
+	return pinsOnlyReads(o, of.Harness, now), nil
+}
+
+// pinsOnlyReads: the CLI's write probe has had no result on the host for as long as work may wait for it before it leaves
+// that host. A shorter gap, such as after a restart, changes no trial.
+func pinsOnlyReads(o hostSeen, harness string, now time.Time) bool {
+	since := o.writesUnproven(harness)
+	return since > 0 && now.UnixMilli()-since >= continuationHostWait
+}
+
+// pinsWriteProven: a trial on another host ran the payload and model of t with write access. A trial that is read-only
+// already needs no such proof.
+func pinsWriteProven(t *labRun, last map[string]*labRun) bool {
+	if t.run == nil || pinsReads(t) || len(t.run.Overrides.Candidate) == 0 {
 		return false
 	}
 	for _, o := range last {

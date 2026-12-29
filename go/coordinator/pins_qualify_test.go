@@ -88,9 +88,29 @@ func TestPinProposal(t *testing.T) {
 		}
 	}
 
-	// Where the CLI's write probe gives no result, a trial goes on read-only, and only after a trial with write access on
-	// another host of its platform; a failed probe or a used-up quota changes nothing.
-	const measuring = "sandbox write: measuring since 15 December 13:40 UTC: no answer"
+	// Where the CLI's write probe has had no result for a while, a trial goes on read-only, and only after a trial with
+	// write access on another host of its platform.
+	now := time.Now()
+	for name, c := range map[string]struct {
+		state  contract.ReadinessProbeState
+		detail string
+		ago    time.Duration
+		caps   []string
+		reads  bool
+	}{
+		"no result, still measuring":     {contract.ReadinessProbeStateNotMeasured, "no answer", time.Hour, nil, true},
+		"no result after half an hour":   {contract.ReadinessProbeStateUnknown, "no answer", time.Hour, nil, true},
+		"a probe that a restart began":   {contract.ReadinessProbeStateNotMeasured, "", time.Minute, nil, false},
+		"a failed probe":                 {contract.ReadinessProbeStateFailed, "no write", time.Hour, nil, false},
+		"a used-up quota":                {contract.ReadinessProbeStateUnknown, contract.AntigravityQuotaStop, time.Hour, nil, false},
+		"a host where writing runs work": {contract.ReadinessProbeStatePassed, "", time.Hour, []string{string(contract.CapabilityAntigravitySandboxWriteV1)}, false},
+	} {
+		o := hostSeen{Capabilities: c.caps, AntigravitySandboxProbeCurrent: true,
+			AntigravitySandboxProbe: &contract.AntigravitySandboxProbe{State: &c.state, Detail: &c.detail, Since: ptr(now.Add(-c.ago).UnixMilli())}}
+		if got := pinsOnlyReads(o, "antigravity", now); got != c.reads || pinsOnlyReads(o, "codex", now) {
+			t.Errorf("%s: read-only %v, want %v, and never for codex", name, got, c.reads)
+		}
+	}
 	of := func(id, state, asset, access string) *labRun {
 		r := run(id, state)
 		r.run = &runRecord{Overrides: pipelineOverrides{Candidate: json.RawMessage(asset), Model: json.RawMessage(`"m"`), Access: access}}
@@ -98,19 +118,16 @@ func TestPinProposal(t *testing.T) {
 	}
 	waits := of("h1", "failed", "linux", "")
 	for _, c := range []struct {
-		why   string
-		other *labRun
-		reads bool
+		other  *labRun
+		proven bool
 	}{
-		{measuring, of("h2", "succeeded", "linux", ""), true},
-		{measuring, of("h2", "running", "linux", ""), false},
-		{measuring, of("h2", "succeeded", "darwin", ""), false},
-		{measuring, of("h2", "succeeded", "linux", "read"), false},
-		{"h1 antigravity sandbox lacks write access to worktree and git directory", of("h2", "succeeded", "linux", ""), false},
-		{sandboxProbeWait("h1", &contract.AntigravitySandboxProbe{State: ptr(contract.ReadinessProbeStateUnknown), Detail: ptr(contract.AntigravityQuotaStop)}), of("h2", "succeeded", "linux", ""), false},
+		{of("h2", "succeeded", "linux", ""), true},
+		{of("h2", "running", "linux", ""), false},
+		{of("h2", "succeeded", "darwin", ""), false},
+		{of("h2", "succeeded", "linux", "read"), false},
 	} {
-		if got := pinsReadsInstead(waits, c.why, map[string]*labRun{"h1": waits, "h2": c.other}); got != c.reads {
-			t.Errorf("%q beside %s %+v: read-only %v, want %v", c.why, c.other.State, c.other.run.Overrides, got, c.reads)
+		if got := pinsWriteProven(waits, map[string]*labRun{"h1": waits, "h2": c.other}); got != c.proven {
+			t.Errorf("beside %s %+v: writing proven %v, want %v", c.other.State, c.other.run.Overrides, got, c.proven)
 		}
 	}
 	reads := of("h1", "succeeded", "linux", "read")
