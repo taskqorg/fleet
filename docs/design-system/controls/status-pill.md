@@ -4,7 +4,7 @@
 
 **Purpose.** The fleet's state in words, the first thing read on [Live](../pages/live.md): all is well, or the first problem (principle 1).
 
-**Anatomy.** A `radius-pill` capsule, height `size-chip`: a dot and the text in `font-size-sm`, `font-weight-medium`, in the state's tone on its `-bg` fill.
+**Anatomy.** A `radius-pill` capsule, height `size-chip`: a dot and the text in `font-size-sm`, `font-weight-medium`, in the state's tone on its `-bg` fill. A text that wraps in Live keeps corners of half `size-chip`, and a long reason gives only its first sentence; the whole text stands in the stalled list.
 
 **States.**
 
