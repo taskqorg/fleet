@@ -18,6 +18,7 @@ const resultWords: Record<string, string> = { failure: 'Failed', failed: 'Failed
   success: 'Passed', succeeded: 'Completed', skipped: 'Skipped', cancelled: 'Cancelled', queued: 'Queued', preparing: 'Preparing',
   running: 'Running', completed: 'Completed', unknown: 'Unknown', in_progress: 'Running' };
 const failed = (r: Run) => ['failure', 'failed', 'timed_out', 'action_required', 'startup_failure'].includes(r.state);
+const passed = (r?: Run) => ['success', 'succeeded', 'completed'].includes(r?.state ?? '');
 const result = (r: Run) => (resultWords[r.state] ?? 'Unknown') + (r.observation === 'unconfirmed' ? ' · Unconfirmed' : '');
 const date = (value?: string, utc = false, clockToday = false) => {
   const t = timeOf(value);
@@ -254,7 +255,7 @@ export function Schedule(props: { project?: string }) {
                       <Show when={r().timing?.everyMs}><small> · {duration(r().timing!.everyMs! / 1000).text}</small></Show>
                     </Show></span>
                     <span class="schedule-result"><b class={r().state === 'ok' && r().lastResult && failed(r().lastResult!) ? 'schedule-failed'
-                        : r().state === 'ok' && ['success', 'succeeded'].includes(r().lastResult?.state ?? '') ? 'schedule-completed' : 'schedule-' + r().state}><Show when={r().state === 'ok' && ['success', 'succeeded'].includes(r().lastResult?.state ?? '')}><Icon name="check" /> </Show>{r().state !== 'ok' ? stateWord[r().state] : r().lastResult ? result(r().lastResult!) : r().lastAt ? r().readOnlyTarget || r().source === 'Server timer' ? 'Ran' : 'Woke' : '—'}</b>
+                        : r().state === 'ok' && passed(r().lastResult) ? 'schedule-completed' : 'schedule-' + r().state}><Show when={r().state === 'ok' && passed(r().lastResult)}><Icon name="check" /> </Show>{r().state !== 'ok' ? stateWord[r().state] : r().lastResult ? result(r().lastResult!) : r().lastAt ? r().readOnlyTarget || r().source === 'Server timer' ? 'Ran' : 'Woke' : '—'}</b>
                       <Show when={r().lastResult?.at || r().lastAt}><time datetime={r().lastResult?.at || r().lastAt} title={r().lastResult?.at || r().lastAt}>{date(r().lastResult?.at || r().lastAt)}</time></Show></span>
                     <span class="schedule-next" title={r().nextAt}>{nextTime(r())}</span>
                   </Button>
