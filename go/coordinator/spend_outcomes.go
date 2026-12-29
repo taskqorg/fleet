@@ -111,6 +111,15 @@ func spendTaskOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, ids []
 			}
 		}
 	}
+	policies := make(map[string]deliveryProjectPolicy) // read once for each project, not for each task
+	policyOf := func(projectID string) deliveryProjectPolicy {
+		p, ok := policies[projectID]
+		if !ok {
+			p = deliveryPolicyForProject(q, projectID)
+			policies[projectID] = p
+		}
+		return p
+	}
 	for _, row := range rows {
 		t := row.Task
 		result := spendTaskOutcome{bucket: spendInFlight, project: deref(t.ProjectID), fallback: true}
@@ -120,7 +129,7 @@ func spendTaskOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, ids []
 			if sameText(p.ProjectID, t.ProjectID) {
 				retained.Proof, retained.VerificationKey = p.Proof, p.VerificationKey
 			}
-			delivery, _, installed, err := taskOutcomeInstallation(q, t, retained)
+			delivery, _, installed, err := taskOutcomeInstallationWithPolicy(q, t, retained, policyOf)
 			if err != nil {
 				return nil, err
 			}
