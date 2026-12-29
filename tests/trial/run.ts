@@ -924,7 +924,7 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   const shown = async () => (await op('live_tasks', {projectIds: [B]})).open.find((t: any) => t.id === waiting.id)?.wait?.facts;
   const observed = {condition: 'observation window', observeUntil: '2027-01-01T00:00:00Z'};
   const stateWait = (requestId: string, wait?: object) => run.tool('fleet', 'task_wait_set', {requestId, wait});
-  const ask = (condition: string) => run.tool('fleet', 'question_ask', {requestId: condition, text: `${condition}?`, blocker: 'technical', wait: {condition}});
+  const ask = (condition: string, nextAction?: string) => run.tool('fleet', 'question_ask', {requestId: condition, text: `${condition}?`, blocker: 'technical', wait: {condition, nextAction}});
   assert.equal(await shown(), undefined, 'nothing is made up for a task that stated nothing');
   await stateWait('window', observed);
   await stateWait('window', observed);
@@ -932,9 +932,9 @@ await step('S6 kill: coordinator and executor die during a run; it ends once, a 
   await assert.rejects(stateWait('window', {condition: 'other'}), /identity conflict/);
   const {id: blockerId} = await ask('first blocker');
   assert.deepEqual(await shown(), {condition: 'first blocker'}, 'a newer question replaces the statement');
-  assert.equal((await ask('second blocker')).reused, true);
+  assert.equal((await ask('second blocker', 'check '.repeat(20))).reused, true);
   await stateWait('window', observed); // a late repeat
-  assert.deepEqual(await shown(), {condition: 'second blocker'});
+  assert.deepEqual(await shown(), {condition: 'second blocker', nextAction: 'check '.repeat(13).trimEnd() + '…'}, 'a long label is cut, not refused');
   run.finish('Waiting.');
   const [waitRun] = sql(`SELECT id FROM execution WHERE kind='agent_run' AND task_id=${lit(waiting.id)}`).split('\n');
   await succeeds(waitRun);
