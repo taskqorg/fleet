@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -134,17 +133,17 @@ func liveWaits(q *Request, rows []contract.TaskRow) error {
 	return nil
 }
 
-// checkWaitFacts bounds what a run states about its wait to one Live line.
+// checkWaitFacts cuts what a run states about its wait to one Live line: a long label never refuses the question.
 func checkWaitFacts(w *contract.WaitFacts) error {
 	if strings.TrimSpace(w.Condition) == "" {
 		return fail(400, "State the wait condition")
 	}
 	for _, f := range []struct {
-		name, value string
-		limit       int
-	}{{"condition", w.Condition, 80}, {"observer", deref(w.Observer), 40}, {"nextActor", deref(w.NextActor), 40}, {"nextAction", deref(w.NextAction), 80}} {
-		if utf8.RuneCountInString(f.value) > f.limit {
-			return fail(400, "Shorten wait."+f.name)
+		value *string
+		limit int
+	}{{&w.Condition, 80}, {w.Observer, 40}, {w.NextActor, 40}, {w.NextAction, 80}} {
+		if f.value != nil {
+			*f.value = clipRunes(*f.value, f.limit)
 		}
 	}
 	for _, at := range []*string{w.ReviewAt, w.ObserveUntil} {

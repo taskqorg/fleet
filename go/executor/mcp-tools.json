@@ -278,7 +278,7 @@
         },
         "designRepair": {"type": "object", "additionalProperties": false, "required": ["artifactIds"], "description": "With a technical blocker, route a selected-reference repair to its original designer. Name previous package artifacts when asking. The designer returns new originals and the blocker questionId.", "properties": {"questionId": {"type": "string"}, "artifactIds": {"type": "array", "items": {"type": "string"}}}},
         "blocker": {"type": "string", "enum": ["technical", "product", "authority", "access"], "description": "Route a blocking question on the task. Use without choice or addressedTo."},
-        "wait": {"type": "object", "additionalProperties": false, "required": ["condition"], "description": "Send with every technical or product blocker: what Live shows for the waiting task. State only what you know; times are RFC3339. When Fleet reuses an open question (reused: true), these become the task's current wait.", "properties": {"condition": {"type": "string", "maxLength": 80, "description": "What is awaited, in a few words."}, "observer": {"type": "string", "maxLength": 40, "description": "Who watches the condition."}, "nextActor": {"type": "string", "maxLength": 40, "description": "Who acts next."}, "nextAction": {"type": "string", "maxLength": 80, "description": "What they do next."}, "reviewAt": {"type": "string", "description": "When the wait is due for review; shown as late after it."}, "observeUntil": {"type": "string", "description": "End of an observation window; never shown as late."}}},
+        "wait": {"type": "object", "additionalProperties": false, "required": ["condition"], "description": "Send with every technical or product blocker: what Live shows for the waiting task. State only what you know; times are RFC3339. When Fleet reuses an open question (reused: true), these become the task's current wait.", "properties": {"condition": {"type": "string", "description": "What is awaited, in a few words. Live cuts it at 80 characters."}, "observer": {"type": "string", "description": "Who watches the condition. Cut at 40 characters."}, "nextActor": {"type": "string", "description": "Who acts next. Cut at 40 characters."}, "nextAction": {"type": "string", "description": "What they do next. Cut at 80 characters."}, "reviewAt": {"type": "string", "description": "When the wait is due for review; shown as late after it."}, "observeUntil": {"type": "string", "description": "End of an observation window; never shown as late."}}},
         "resumePlacement": {"type": "string", "enum": ["linux", "avoid_current_host", "postgresql_fixture"], "description": "With a technical blocker from the task worker, use linux when the task needs a Linux executor or avoid_current_host after a sandbox capability failure on the current executor. For a disposable Fleet PostgreSQL check, use postgresql_fixture before bootstrap."},
         "addressedTo": {"type": "string", "description": "Email of an authorized Fleet person with project access. Defaults to the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner."},
         "options": {"type": "array", "items": {"type": "string"}, "description": "Ordered answer values for a plain choice. Omit when supplying choice.options."},
@@ -288,22 +288,22 @@
           "required": ["options"],
           "properties": {
             "options": {"type": "array", "items": {"type": "string", "description": "Stable value returned as the answer."}},
-            "recommendation": {"type": "object", "additionalProperties": false, "required": ["option", "reason"], "properties": {"option": {"type": "string"}, "reason": {"type": "string"}}},
+            "recommendation": {"type": "object", "additionalProperties": false, "required": ["option", "reason"], "properties": {"option": {"type": "string"}, "reason": {"type": "string", "description": "One plain line of up to 240 characters."}}},
             "unsealedArtifacts": {
               "type": "object",
               "description": "Exact option values mapped to stored draft artifact IDs of the visual Fleet task.",
               "additionalProperties": {"type": "array", "items": {"type": "string"}}
             },
-            "decision": {"type": "string", "description": "One sentence that states the decision."},
-            "onSilence": {"type": "string", "description": "One sentence that states what happens if nobody answers."},
+            "decision": {"type": "string", "description": "One plain line of up to 400 characters that states the decision."},
+            "onSilence": {"type": "string", "description": "One plain line of up to 240 characters that states what happens if nobody answers."},
             "optionDetails": {
               "type": "object",
               "additionalProperties": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "label": {"type": "string", "description": "Short button label."},
-                  "effect": {"type": "string", "description": "What happens when this option is chosen."},
+                  "label": {"type": "string", "description": "Unique short button label of up to 64 characters."},
+                  "effect": {"type": "string", "description": "What happens when this option is chosen: one plain line of up to 240 characters that does not repeat the label."},
                   "imageArtifactIds": {"type": "array", "items": {"type": "string", "description": "ID of a stored image artifact in this project."}}
                 }
               }
@@ -992,7 +992,7 @@
       "required": ["requestId"],
       "properties": {
         "requestId": {"type": "string", "description": "New for new facts; repeating one changes nothing."},
-        "wait": {"type": "object", "additionalProperties": false, "required": ["condition"], "description": "What Live shows for your task. State only what you know; times are RFC3339. Omit to end the wait.", "properties": {"condition": {"type": "string", "maxLength": 80, "description": "What is awaited, in a few words."}, "observer": {"type": "string", "maxLength": 40, "description": "Who watches the condition."}, "nextActor": {"type": "string", "maxLength": 40, "description": "Who acts next."}, "nextAction": {"type": "string", "maxLength": 80, "description": "What they do next."}, "reviewAt": {"type": "string", "description": "When the wait is due for review; shown as late after it."}, "observeUntil": {"type": "string", "description": "End of an observation window; never shown as late."}}}
+        "wait": {"type": "object", "additionalProperties": false, "required": ["condition"], "description": "What Live shows for your task. State only what you know; times are RFC3339. Omit to end the wait.", "properties": {"condition": {"type": "string", "description": "What is awaited, in a few words. Live cuts it at 80 characters."}, "observer": {"type": "string", "description": "Who watches the condition. Cut at 40 characters."}, "nextActor": {"type": "string", "description": "Who acts next. Cut at 40 characters."}, "nextAction": {"type": "string", "description": "What they do next. Cut at 80 characters."}, "reviewAt": {"type": "string", "description": "When the wait is due for review; shown as late after it."}, "observeUntil": {"type": "string", "description": "End of an observation window; never shown as late."}}}
       }
     }
   },
