@@ -1124,6 +1124,7 @@ type dispatchExecution struct {
 	BrowserRequired       *bool                `json:"browserRequired,omitempty"` // frozen for the placed start, coordinator only
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
+	PauseWaitSince        *int64               `json:"pauseWaitSince,omitempty"`  // since when a pause keeps the run on its harness (harnessOut)
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	TaskID                *string              `json:"taskId,omitempty"`
@@ -2919,7 +2920,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
 				return nil
 			}
-			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
+			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince, claimed.PauseWaitSince = nil, nil, nil, nil, nil
 			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait, claimed.HostRefusals = nil, nil, nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
@@ -3250,11 +3251,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
+		_, pauseHold := harnessOut(&e, k, cs, nowMs())
 		defect := placementDefectWait(blocked)
 		waitChanged := func(cur *dispatchExecution) bool {
 			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
 				valueOr(cur.PlacementWait) != valueOr(observedPlacement) || !maps.Equal(cur.HostRefusals, refused) ||
-				probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
+				probeHold != (cur.HomeProbeWaitSince != nil) || pauseHold != (cur.PauseWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
 		}
 		if waitChanged(cur) {
 			claimed, err := claimRow(q, id)
@@ -3280,6 +3282,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				cur.HomeProbeWaitSince = nil
 			} else if cur.HomeProbeWaitSince == nil {
 				cur.HomeProbeWaitSince = ptr(nowMs())
+			}
+			if !pauseHold {
+				cur.PauseWaitSince = nil
+			} else if cur.PauseWaitSince == nil {
+				cur.PauseWaitSince = ptr(nowMs())
 			}
 			if held != nil && cause == "host:"+held.Host+":updating" {
 				if cur.HomeUpdateWaitSince == nil {

@@ -226,7 +226,8 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 }
 
 // durableHarnessRefusal reports whether a candidate's refusal is a durable incompatibility for its harness
-// (not a transient busy, pause, quota, budget, or fresh startup measurement wait).
+// (not a transient busy, budget, or fresh startup measurement wait). A pause counts once it lasts (harnessOut), a
+// used-up quota when its reset is known and further away than continuationHostWait.
 func durableHarnessRefusal(c *candidate, k *dispatchContext, now int64) bool {
 	if c == nil || c.Skipped == "" || c.Stop {
 		return false
@@ -242,6 +243,10 @@ func durableHarnessRefusal(c *candidate, k *dispatchContext, now int64) bool {
 		RefusalHostCapabilityVersion, RefusalHostWorkspaceVersion, RefusalHostStartAccess, RefusalHostTool,
 		RefusalSubscriptionNotReady, RefusalSubscriptionRefused, RefusalReadinessSignInExpired:
 		return true
+	case RefusalSubscriptionPaused:
+		return true
+	case RefusalSubscriptionLimit:
+		return c.quotaResetAt-now > continuationHostWait
 	case RefusalHostAntigravitySandboxMeasuring:
 		if k == nil || c.Host == "" {
 			return false
@@ -256,25 +261,37 @@ func durableHarnessRefusal(c *candidate, k *dispatchContext, now int64) bool {
 	}
 }
 
+// harnessOut: no route of the run's bound harness can take it, and whether only the length of a subscription's pause is
+// open. Dispatch then keeps the start of that wait (PauseWaitSince), and leaves reports it over: a short pause costs no
+// conversation its native history. Pinned and special runs never leave.
+func harnessOut(e *dispatchExecution, k *dispatchContext, cs []*candidate, now int64) (leaves, pauseWait bool) {
+	if len(cs) == 0 || e.SessionID == "" || e.Dispatch == nil || e.Dispatch.Reviewer != "" ||
+		e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.BotContext != nil ||
+		deref(e.Dispatch.WorkingDirectory) != "" || deref(e.Dispatch.WorkspaceKey) != "" {
+		return false, false
+	}
+	for _, c := range cs {
+		if c.continuationSwitch {
+			continue // a route of another harness
+		}
+		if !durableHarnessRefusal(c, k, now) {
+			return false, false
+		}
+		code, _ := ClassifyCauseString(c.Cause)
+		pauseWait = pauseWait || code == RefusalSubscriptionPaused
+	}
+	return !pauseWait || e.PauseWaitSince != nil && now-*e.PauseWaitSince >= continuationHostWait, pauseWait
+}
+
 // continuationFallbackCandidates evaluates alternate harnesses of the session's pinned model class when a
 // class-backed continuation cannot start on its bound harness because every route for that harness is durably
 // incompatible and its home is not holding. Pinned profiles, native forks, bots, reviewers, pipeline steps,
-// Lab trials, explicit workspace/directory bindings, and transiently busy/paused/quota/budget waits stay put.
+// Lab trials, explicit workspace/directory bindings, and transiently busy or budget waits stay put.
 func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k *dispatchContext, out []*candidate, installation contract.PersonSettings) ([]*candidate, error) {
-	if len(out) == 0 || e.SessionID == "" || e.Dispatch == nil || e.Dispatch.Reviewer != "" ||
-		e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.BotContext != nil ||
-		deref(e.Dispatch.WorkingDirectory) != "" || deref(e.Dispatch.WorkspaceKey) != "" {
-		return out, nil
-	}
-	best, _, held := dispatchChoice(out)
-	if best != nil || held != nil || stopped(out) {
-		return out, nil
-	}
 	now := nowMs()
-	for _, c := range out {
-		if !durableHarnessRefusal(c, k, now) {
-			return out, nil
-		}
+	best, _, held := dispatchChoice(out)
+	if leaves, _ := harnessOut(e, k, out, now); !leaves || best != nil || held != nil || stopped(out) {
+		return out, nil
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil || s.ModelBinding == nil || s.ModelBinding.Class.Id == "" ||
