@@ -379,7 +379,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId to rebase your own open draft and request review after push. Only the Fleet repository rebases a ready PR, with the stored passing review artifactId.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId to rebase your own open draft and request review after push. Only the Fleet repository rebases a ready PR, with the stored passing review artifactId. To correct the description of your open request, supply replaces: nothing is pushed.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -388,6 +388,7 @@ var publishingTools = []any{
 				"requestId":             M{"type": "string"},
 				"title":                 M{"type": "string"},
 				"body":                  M{"type": "string"},
+				"replaces":              M{"type": "string", "description": "One exact passage of the open request's live description. body then holds only the text to put in its place; the title and the rest stay. Refused when the passage is not there exactly once or a merge is requested."},
 				"expectedHeadSha":       M{"type": "string"},
 				"expectedRemoteHeadSha": M{"type": "string", "pattern": "^[0-9a-f]{40}$"},
 				"number":                M{"type": "integer", "minimum": 1},
@@ -484,6 +485,7 @@ type publishingArgs struct {
 	RequestId             *string `json:"requestId"`
 	Title                 *string `json:"title"`
 	Body                  *string `json:"body"`
+	Replaces              *string `json:"replaces"`
 	ExpectedHeadSha       *string `json:"expectedHeadSha"`
 	ArtifactId            *string `json:"artifactId"`
 	PackArtifactId        *string `json:"packArtifactId"`
@@ -905,6 +907,33 @@ type publishingAdapter interface {
 	markReady(ctx forgeContext, pr pubView) error
 	requestMerge(ctx forgeContext, pr *pubView, method string) error
 	cancelMergeRequest(ctx forgeContext, pr pubView) (bool, bool, error)
+	// bodyCall: the command that reads a request, the field of its description and the method that writes it.
+	bodyCall(ctx forgeContext, number string) (cli []string, field, method string)
+}
+
+// editForgeBody replaces one passage of a live description and reads the result back.
+func editForgeBody(ctx forgeContext, adapter publishingAdapter, number int64, old, text string) error {
+	cli, field, method := adapter.bodyCall(ctx, strconv.FormatInt(number, 10))
+	read := func() (string, error) {
+		b, err := boundedOutput(forgeCommand(ctx, cli[0], cli[1:]...), probeWait)
+		body, ok := typedRaw[map[string]any](b)[field].(string)
+		if err != nil || !ok {
+			return "", errors.New("the description could not be read")
+		}
+		return body, nil
+	}
+	body, err := read()
+	if err != nil {
+		return err
+	}
+	if body, err = projectpublisher.ReplacePassage(body, old, text); err != nil {
+		return err
+	}
+	_, err = boundedOutput(forgeCommand(ctx, cli[0], append(cli[1:], "--method", method, "-f", field+"="+body)...), probeWait)
+	if after, readErr := read(); readErr != nil || after != body {
+		return errors.Join(errors.New("the changed description is unconfirmed; read the request before another change"), err, readErr)
+	}
+	return nil
 }
 
 func adapterFor(ref contract.RepoRef) publishingAdapter {
@@ -919,6 +948,10 @@ func adapterFor(ref contract.RepoRef) publishingAdapter {
 type githubAdapter struct{ host string }
 
 func (a githubAdapter) kind() string { return "pull_request" }
+
+func (a githubAdapter) bodyCall(ctx forgeContext, number string) ([]string, string, string) {
+	return []string{"gh", "api", "--hostname", a.ghHost(), "repos/" + ctx.Repo + "/pulls/" + number}, "body", "PATCH"
+}
 
 func (a githubAdapter) ghHost() string {
 	if a.host == "" {
@@ -1348,6 +1381,10 @@ func (a githubAdapter) cancelMergeRequest(ctx forgeContext, pr pubView) (bool, b
 type gitlabAdapter struct{ host string }
 
 func (a gitlabAdapter) kind() string { return "merge_request" }
+
+func (a gitlabAdapter) bodyCall(ctx forgeContext, number string) ([]string, string, string) {
+	return []string{"glab", "api", "--hostname", a.glHost(), "projects/" + a.projPath(ctx) + "/merge_requests/" + number}, "description", "PUT"
+}
 
 func (a gitlabAdapter) glHost() string {
 	if a.host == "" {
@@ -2555,6 +2592,22 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		}
 		return verifyCodeReviewEvidence(ctx, ref, adapter, *args.ExpectedHeadSha, *args.ArtifactId, *args.Description, reqID, srcExec)
 
+	case projectpublisher.EditBody:
+		pr, err := publishingLiveOpen(ctx, adapter, expectedSha)
+		if err != nil {
+			return nil, err
+		}
+		if pr.AutoMergeEnabled || pr.MergeQueued {
+			return nil, errors.New("the description cannot change after its merge is requested; nothing was changed")
+		}
+		if err := editForgeBody(ctx, adapter, pr.Number, *args.Replaces, *args.Body); err != nil {
+			return nil, err
+		}
+		out := M{"action": action, "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug, "branch": ctx.Branch,
+			"kind": adapter.kind(), "number": pr.Number, "url": pr.URL, "headSha": pr.HeadRefOid, "isDraft": pr.IsDraft}
+		recordPublishingToJournal(ctx, ref, adapter, action, pr, reqID, out)
+		return out, nil
+
 	case "mark_ready":
 		pr, err := publishingLiveOpen(ctx, adapter, expectedSha)
 		if err != nil {
@@ -2721,7 +2774,7 @@ func publishingCall(name string, arguments, context any) (any, error) {
 	}
 	allowed := map[string]map[string]bool{
 		"capabilities":         {},
-		"publish_draft":        {"requestId": true, "title": true, "body": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true, "packArtifactId": true},
+		"publish_draft":        {"requestId": true, "title": true, "body": true, "replaces": true, "expectedHeadSha": true, "sourceExecutionId": true, "expectedRemoteHeadSha": true, "number": true, "artifactId": true, "packArtifactId": true},
 		"status":               {"expectedHeadSha": true},
 		"record_code_review":   {"requestId": true, "expectedHeadSha": true, "artifactId": true, "description": true, "sourceExecutionId": true},
 		"mark_ready":           {"requestId": true, "expectedHeadSha": true, "sourceExecutionId": true},
@@ -2749,7 +2802,12 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		if pack && a.PackArtifactId == nil {
 			return nil, errors.New("invalid publishing pack artifact ID")
 		}
-		if lease || number || artifact {
+		if a.Replaces != nil {
+			if lease || number || artifact || pack || *a.Replaces == "" || a.Body == nil {
+				return nil, errors.New("replaces takes the exact old passage and the new one in body, and no rebase or pack fields")
+			}
+			name = projectpublisher.EditBody
+		} else if lease || number || artifact {
 			name = projectpublisher.RepublishDraft
 			a.leaseSHA = str0(a.ExpectedRemoteHeadSha)
 		}

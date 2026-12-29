@@ -246,7 +246,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{Ticket: ticket}, nil)
 			return
 		}
-		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" || op.Action == "mark_ready" || op.Action == ClosePR {
+		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" || op.Action == "mark_ready" || op.Action == EditBody || op.Action == ClosePR {
 			p.recoveryMu.Lock()
 			defer p.recoveryMu.Unlock()
 		}
@@ -420,6 +420,8 @@ func validOperation(op Operation) bool {
 			(op.RetirementStep == RetireInspect || op.RetirementStep == RetireClose || op.RetirementStep == RetireDelete || op.RetirementStep == RetireComment || IsHygieneStep(op.RetirementStep))
 	case "mark_ready":
 		return true
+	case EditBody:
+		return op.Replaces != ""
 	case "record_code_review":
 		return validSHA(op.Head) && len(op.Description) <= 140 && strings.TrimSpace(op.Description) != "" &&
 			!strings.ContainsAny(op.Description, "\r\n\x00")
