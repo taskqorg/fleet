@@ -399,3 +399,69 @@ func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) 
 	}
 	return items, nil
 }
+
+const workReportTaskFlow = `-- name: WorkReportTaskFlow :one
+WITH tasks AS (
+  SELECT id, state::text AS state, created_at,
+    CASE WHEN state = 'completed' THEN coalesce(accepted_at, state_at) WHEN state IN ('failed', 'cancelled') THEN state_at END AS closed_at
+  FROM task
+  WHERE tombstoned_at IS NULL AND created_at < $3::pg_catalog.timestamptz
+    AND ($4::text IS NULL OR project_id = $4::text)
+), reviews AS (
+  SELECT t.id, count(DISTINCT coalesce(w.review_head, w.execution_id)) AS rounds
+  FROM review_result_work w
+  JOIN execution e ON e.id = w.execution_id
+  JOIN tasks t ON t.id = coalesce(e.review_task_id, e.task_id)
+  WHERE w.verdict <> '' AND e.tombstoned_at IS NULL AND t.state = 'completed'
+    AND t.closed_at >= $1::pg_catalog.timestamptz AND t.closed_at < $3::pg_catalog.timestamptz
+  GROUP BY t.id
+)
+SELECT count(*) FILTER (WHERE created_at >= $1::pg_catalog.timestamptz)::bigint AS opened,
+  count(*) FILTER (WHERE created_at >= $2::pg_catalog.timestamptz AND created_at < $1::pg_catalog.timestamptz)::bigint AS previous_opened,
+  count(*) FILTER (WHERE closed_at >= $1::pg_catalog.timestamptz AND closed_at < $3::pg_catalog.timestamptz)::bigint AS closed,
+  count(*) FILTER (WHERE closed_at >= $2::pg_catalog.timestamptz AND closed_at < $1::pg_catalog.timestamptz)::bigint AS previous_closed,
+  count(*) FILTER (WHERE closed_at IS NULL OR closed_at >= $3::pg_catalog.timestamptz)::bigint AS open_at_end,
+  (SELECT count(*) FROM reviews)::bigint AS reviewed,
+  (SELECT coalesce(sum(rounds), 0) FROM reviews)::bigint AS rounds
+FROM tasks
+`
+
+type WorkReportTaskFlowParams struct {
+	WinMid    time.Time
+	WinFrom   time.Time
+	WinTo     time.Time
+	ProjectID *string
+}
+
+type WorkReportTaskFlowRow struct {
+	Opened         int64
+	PreviousOpened int64
+	Closed         int64
+	PreviousClosed int64
+	OpenAtEnd      int64
+	Reviewed       int64
+	Rounds         int64
+}
+
+// Tasks opened (created) and closed (completed at their acceptance, failed or cancelled) in [win_mid, win_to) and in the
+// window before it [win_from, win_mid), and those created before win_to and not closed by then. rounds: the review rounds
+// of the tasks completed in the window, over their whole life. A round is one head with a recorded verdict.
+func (q *Queries) WorkReportTaskFlow(ctx context.Context, arg WorkReportTaskFlowParams) (WorkReportTaskFlowRow, error) {
+	row := q.db.QueryRow(ctx, workReportTaskFlow,
+		arg.WinMid,
+		arg.WinFrom,
+		arg.WinTo,
+		arg.ProjectID,
+	)
+	var i WorkReportTaskFlowRow
+	err := row.Scan(
+		&i.Opened,
+		&i.PreviousOpened,
+		&i.Closed,
+		&i.PreviousClosed,
+		&i.OpenAtEnd,
+		&i.Reviewed,
+		&i.Rounds,
+	)
+	return i, err
+}

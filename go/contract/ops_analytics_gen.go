@@ -2288,12 +2288,20 @@ func (v *WorkReportTotals) Validate() error {
 
 type WorkReportUnit struct {
 	ByTaskState            []WorkReportGroup  `json:"byTaskState"`
+	ClosedTasks            int64              `json:"closedTasks"`
 	CompletedTasks         int64              `json:"completedTasks"`
 	CostPerCompletedTask   *SpendMoney        `json:"costPerCompletedTask,omitempty"`
 	MergedPrs              int64              `json:"mergedPrs"`
+	OpenTasks              int64              `json:"openTasks"`
+	OpenedTasks            int64              `json:"openedTasks"`
 	PrCost                 []WorkReportPrCost `json:"prCost"`
+	PreviousClosedTasks    int64              `json:"previousClosedTasks"`
 	PreviousCompletedTasks int64              `json:"previousCompletedTasks"`
 	PreviousMergedPrs      int64              `json:"previousMergedPrs"`
+	PreviousOpenedTasks    int64              `json:"previousOpenedTasks"`
+	ReviewRounds           int64              `json:"reviewRounds"`
+	ReviewRoundsPerTask    *float64           `json:"reviewRoundsPerTask,omitempty"`
+	ReviewedTasks          int64              `json:"reviewedTasks"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
