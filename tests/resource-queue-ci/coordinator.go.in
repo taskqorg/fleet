@@ -51,7 +51,14 @@ func TestResourceQueueCI(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SHOW listen_addresses").Scan(&listen); err != nil || listen != "" {
 		t.Fatalf("PostgreSQL must be socket only: %q, %v", listen, err)
 	}
-	queueSave(t, "database.json", doc{"name": e.dbName, "listenAddresses": listen, "coordinator": e.server.URL})
+	var databases []string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT array_agg(datname::text ORDER BY datname) FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'").Scan(&databases); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(databases, []string{e.dbName}) {
+		t.Fatalf("expected one fixture database, found %v", databases)
+	}
+	queueSave(t, "database.json", doc{"databases": databases, "listenAddresses": listen, "coordinator": e.server.URL})
 
 	owner := e.ownerHeaders()
 	member := e.ownerHeaders()
@@ -86,7 +93,7 @@ func TestResourceQueueCI(t *testing.T) {
 	pollRequest := func(host string) contract.PollRequest {
 		return contract.PollRequest{
 			HostId: host, Platform: contract.PlatformLinux, ActiveExecutions: active[host],
-			ProjectRoots: []string{checkout}, Load: &contract.HostLoad{MemTotal: new(10e9), MemFree: new(4e9)},
+			ProjectRoots: []string{checkout}, Load: &contract.HostLoad{MemTotal: new(24e9), MemFree: new(16e9)},
 			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
 		}
 	}

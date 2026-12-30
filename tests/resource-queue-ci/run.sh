@@ -14,7 +14,22 @@ work=$(mktemp -d "$RUNNER_TEMP/rq.XXXXXXXX")
 profile="$work/chrome.apparmor"
 profile_loaded=false
 finish() {
-  local status=$? cleanup=ok
+  local status=$? cleanup=ok processes=unknown namespace survivors
+  if [[ -s $work/pid-namespace && -f $work/guest-exited ]]; then
+    namespace=$(<"$work/pid-namespace")
+    # Namespace init exiting makes the kernel kill and reap its descendants,
+    # including Chrome processes in child PID namespaces.
+    if survivors=$(sudo bash -c '
+      for link in /proc/[0-9]*/ns/pid; do
+        if [[ $(readlink "$link" 2>/dev/null) == "$1" ]]; then
+          printf "%s\n" "$link"
+        fi
+      done
+    ' bash "$namespace") && [[ -z $survivors ]]; then
+      processes=absent
+    fi
+  fi
+  [[ $processes == absent ]] || cleanup=unconfirmed
   if $profile_loaded; then
     sudo apparmor_parser -R "$profile" || cleanup=failed
   fi
@@ -23,7 +38,7 @@ finish() {
   fi
   rm -rf -- "$work" || cleanup=failed
   [[ ! -e $work ]] || cleanup=failed
-  printf 'fixtureExit=%s\ncleanup=%s\n' "$status" "$cleanup" > "$evidence/cleanup.txt"
+  printf 'fixtureExit=%s\nnamespaceProcesses=%s\ncleanup=%s\n' "$status" "$processes" "$cleanup" > "$evidence/cleanup.txt"
   [[ $cleanup == ok ]] || status=1
   exit "$status"
 }
@@ -60,8 +75,32 @@ jq -n '{version:"158.0.8127.88",url:"https://storage.googleapis.com/chrome-for-t
 jq -ec '.targets["linux-amd64"].playwright' config/tool-pins.json > "$evidence/playwright-pin.json"
 mkdir "$work/fixture" "$work/tmp" "$work/home"
 cp "$fixture/coordinator.go.in" "$work/coordinator_test.go"
-jq -n --arg key "$repo/go/coordinator/zz_resource_queue_ci_test.go" --arg value "$work/coordinator_test.go" \
-  '{Replace:{($key):$value}}' > "$work/overlay.json"
+# Reuse the normal coordinator fixture setup but provision its database
+# directly, without the reusable template and clone used by the parallel suite.
+python3 - "$repo" "$work" <<'PY_OVERLAY'
+import json
+import pathlib
+import sys
+
+repo, work = map(pathlib.Path, sys.argv[1:])
+helper = repo / "go/coordinator/lock_poll_concurrency_test.go"
+source = helper.read_text()
+original = "cloneTestDB(t, db) // migrated already; dropped when the test ends"
+direct = """if err := provisionTestDB(binDir, sockDir, pgPort, db); err != nil {
+        t.Fatal(err)
+    }
+    t.Cleanup(func() { dropTestDB(sockDir, pgPort, db) })
+    if err := migrate(context.Background(), testPGURL("fleet", db, sockDir, pgPort)); err != nil {
+        t.Fatal(err)
+    }"""
+assert source.count(original) == 1
+replacement = work / helper.name
+replacement.write_text(source.replace(original, direct))
+(work / "overlay.json").write_text(json.dumps({"Replace": {
+    str(helper): str(replacement),
+    str(repo / "go/coordinator/zz_resource_queue_ci_test.go"): str(work / "coordinator_test.go"),
+}}))
+PY_OVERLAY
 fixture_version=1.261230.1893
 jq -n --arg version "$fixture_version" --arg commit "$QUEUE_PR_HEAD" '{version:$version,commit:$commit}' > "$work/release.json"
 (
@@ -84,7 +123,10 @@ sudo apparmor_parser -r "$profile"
 profile_loaded=true
 
 # The coordinator, protocol peer, PostgreSQL and Chrome share only this loopback.
-sudo unshare --net bash -euc '
+guest_status=0
+sudo unshare --net --pid --fork --kill-child --mount-proc bash -euc '
+  test "$$" == 1
+  (umask 022; readlink /proc/self/ns/pid > "$3/pid-namespace")
   test "$(readlink /proc/self/ns/net)" != "${10}"
   ip link set lo up
   test "$(ip -o link show | cut -d: -f2 | xargs)" = lo
@@ -98,4 +140,6 @@ sudo unshare --net bash -euc '
     timeout --kill-after=15s 340s ../../scripts/check-scratch.sh --pg -- \
     "$3/coordinator" -test.run "^TestResourceQueueCI$" -test.v -test.timeout=300s
 ' bash "$USER" "$PATH" "$work" "$repo" "$evidence" "$chrome" "${playwright%/*}/index.js" "$QUEUE_PR_HEAD" "$fixture_version" "$(readlink /proc/self/ns/net)" |
-  tee "$evidence/fixture.log"
+  tee "$evidence/fixture.log" || guest_status=$?
+touch "$work/guest-exited"
+exit "$guest_status"
