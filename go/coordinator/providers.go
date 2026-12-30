@@ -2227,7 +2227,7 @@ const providersJSON = `
     "unit": "calls",
     "charge": "free", "idempotent": true,
     "description": "The newest log lines of one service, oldest first. Default: the last hour, 100 lines. truncated says that lines were left out.",
-    "inputSchema": {"type": "object", "required": ["service"], "properties": {"service": {"type": "string", "description": "an exact service ID returned by server_state (called with service omitted)"}, "lines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "how many lines at most (default 100)"}, "since": {"type": "string", "description": "start, for example 2026-12-24T13:00:00Z (default one hour before until)"}, "until": {"type": "string", "description": "end (default now)"}, "filter": {"type": "string", "maxLength": 200, "description": "only lines that contain this text, upper and lower case alike"}}}
+    "inputSchema": {"type": "object", "required": ["service"], "properties": {"service": {"type": "string", "description": "Call server_state({}) on this connection first, then copy an exact returned service ID into service."}, "lines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "how many lines at most (default 100)"}, "since": {"type": "string", "description": "start, for example 2026-12-24T13:00:00Z (default one hour before until)"}, "until": {"type": "string", "description": "end (default now)"}, "filter": {"type": "string", "maxLength": 200, "description": "only lines that contain this text, upper and lower case alike"}}}
    },
    "server_timers": {
     "reads": true,

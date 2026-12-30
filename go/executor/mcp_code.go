@@ -220,13 +220,25 @@ func codeToolSignatures(spec codeSpec) string {
 			maxParams = 0
 		}
 		var sigs []string
+		var serviceHint string
+		var hasServerState bool
 		for _, t := range c.tools {
 			if sig := codeToolSignature(t.spec, maxParams); sig != "" {
 				sigs = append(sigs, sig)
 			}
+			switch t.name {
+			case "server_state":
+				hasServerState = true
+			case "server_logs":
+				serviceHint, _ = str(jAt(t.spec, "inputSchema", "properties", "service", "description"))
+			}
 		}
 		if len(sigs) > 0 {
-			fmt.Fprintf(&b, "- conn[%q]: %s\n", c.name, strings.Join(sigs, ", "))
+			fmt.Fprintf(&b, "- conn[%q]: %s", c.name, strings.Join(sigs, ", "))
+			if hasServerState && serviceHint != "" {
+				fmt.Fprintf(&b, ". For server_logs: %s", serviceHint)
+			}
+			b.WriteByte('\n')
 		}
 	}
 	if spec.Journal != "" {
