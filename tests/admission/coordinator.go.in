@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fleet/phaseadmission"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Only fixtures are seeded. All command decisions and launches take the real path.
+func TestAdmissionMixed(t *testing.T) {
+	root := os.Getenv("MIX_ROOT")
+	if root == "" || os.Getenv("FLEET_CHECK_SCRATCH") != "1" || os.Getenv("FLEET_TEST_PGDATA") != os.Getenv("PGHOST") ||
+		!strings.HasPrefix(os.Getenv("PGHOST"), "/proc/") || !strings.HasSuffix(os.Getenv("PGHOST"), "/fd/8/pg") {
+		t.Fatal("requires a fresh check-scratch --pg fixture")
+	}
+	if err := os.WriteFile(filepath.Join(root, "controller.pgdir"), []byte(filepath.Join(os.Getenv("TMPDIR"), "pg")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := openTestCoordinator(t, false)
+	if !strings.HasPrefix(env.server.URL, "http://127.0.0.1:") || !strings.HasPrefix(env.dbName, "fleet_go_test_") {
+		t.Fatal("invalid isolated test boundary")
+	}
+	const host = "mixed-linux"
+	mode := os.Getenv("MIX_MODE")
+	secret := env.registerHost(t, host)
+	lifecycleSQL(t, env, "INSERT INTO heavy_command_group(id,state) VALUES('mixed',jsonb_build_object('Enabled',$1::boolean))", mode != "disabled")
+	lifecycleSQL(t, env, "INSERT INTO heavy_command_member(host_id,group_id) VALUES($1,'mixed')", host)
+	for _, name := range []string{"A", "B", "C"} {
+		lifecycleTask(t, env, "tmix"+name, "smix"+name, "run"+name, "running")
+		lifecycleSQL(t, env, "UPDATE execution SET host_id=$1 WHERE id=$2", host, "run"+name)
+	}
+	credential := filepath.Join(root, "fixture-only")
+	if err := os.WriteFile(credential, []byte(secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(credential)
+	file, err := os.OpenFile(filepath.Join(root, "events.ndjson"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	conn, err := env.ownerStore.pool.Acquire(env.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	parkedFile, err := os.OpenFile(filepath.Join(root, "wait.ndjson"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parkedFile.Close()
+	witness := mixWaitTrace{file: parkedFile}
+	if err := conn.QueryRow(env.ctx, "SELECT pg_backend_pid()").Scan(&witness.pid); err != nil {
+		t.Fatal(err)
+	}
+	var last int64
+	var observations []phaseadmission.Entry
+	sample := func() error {
+		rows, err := conn.Query(env.ctx, "SELECT seq,at,entry FROM heavy_command_group_event WHERE group_id='mixed' AND seq>$1 ORDER BY seq", last)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e phaseadmission.Entry
+			var at time.Time
+			if err := rows.Scan(&last, &at, &e); err != nil {
+				return err
+			}
+			if err := json.NewEncoder(file).Encode(map[string]any{"seq": last, "at": at.UTC(), "entry": e}); err != nil {
+				return err
+			}
+			observations = append(observations, e)
+			if e.Execution == "runC" && e.Reason == "busy" && e.Responses[host].Result == "busy" {
+				if witness.busy == 0 {
+					witness.busy = last
+					witness.busyAt = at
+					witness.key = e.Key
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		if mode == "mixed" {
+			return witness.observe(env.ctx, conn, root, host)
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(env.ctx, 210*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(root, "executor"), "admission-smoke", env.server.URL)
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Dir = os.Getenv("MIX_REPO")
+	// Never inherit the coordinator's PG binding, even for workload A.
+	for _, line := range os.Environ() {
+		if strings.HasPrefix(line, "PG") || strings.HasPrefix(line, "FLEET_TEST_") || strings.HasPrefix(line, "FLEET_TRIAL_") ||
+			strings.HasPrefix(line, "FLEET_CHECK_") || strings.HasPrefix(line, "TMPDIR=") || strings.HasPrefix(line, "TMP=") || strings.HasPrefix(line, "TEMP=") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, line)
+	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+root+"/tmp", "TMP="+root+"/tmp", "TEMP="+root+"/tmp")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var readErr error
+	expired := false
+	childDeadline := ctx.Done()
+	var childErr error
+loop:
+	for {
+		select {
+		case <-childDeadline:
+			expired = true
+			childDeadline = nil
+			_ = os.WriteFile(filepath.Join(root, "timed-out"), []byte("worker timeout"), 0600)
+		case childErr = <-done:
+			break loop
+		case <-ticker.C:
+			if readErr == nil {
+				readErr = sample()
+			}
+		}
+	}
+	if readErr == nil {
+		readErr = sample()
+	}
+	if expired || ctx.Err() != nil {
+		t.Fatal("worker timeout; require independent cleanup")
+	}
+	if readErr != nil || childErr != nil {
+		t.Fatalf("read %v, child %v", readErr, childErr)
+	}
+	if mode != "mixed" {
+		return
+	}
+	if !witness.held || !witness.resumed {
+		t.Fatal("missing witnessed wait and automatic resumption")
+	}
+	var q phaseadmission.Queue
+	if err := conn.QueryRow(env.ctx, "SELECT state FROM heavy_command_group WHERE id='mixed'").Scan(&q); err != nil {
+		t.Fatal(err)
+	}
+	if !q.Enabled || len(q.Entries) != 3 {
+		t.Fatal("missing active group receipts", len(q.Entries))
+	}
+	var parked int
+	if err := conn.QueryRow(env.ctx, "SELECT count(*) FROM heavy_command_wait WHERE resumed_at IS NULL").Scan(&parked); err != nil || parked != 0 {
+		t.Fatalf("still parked: %d %v", parked, err)
+	}
+	for _, e := range q.Entries {
+		if e.State != "settled" || !e.Released[host] {
+			t.Fatalf("unsettled %s %s", e.Execution, e.State)
+		}
+	}
+	// Require a denial for insufficient remaining capacity even though the stand-alone request fits.
+	live := map[string]bool{}
+	granted := map[string]int{}
+	validWait, afterCleanup := false, false
+	var key phaseadmission.Key
+	for _, e := range observations {
+		if e.Execution == "runC" {
+			if key.ID == "" {
+				key = e.Key
+			}
+			if key != e.Key {
+				t.Fatal("wait ticket changed")
+			}
+			r := e.Responses[host]
+			d := e.Hosts[host].Bytes
+			if e.Reason == "busy" && r.Result == "busy" && d > r.Remaining && d <= r.Free && live["runA"] && live["runB"] {
+				validWait = true
+			}
+			if e.State == "granted" && validWait && !live["runA"] && live["runB"] {
+				afterCleanup = true
+			}
+		}
+		if e.State == "granted" && !live[e.Execution] {
+			granted[e.Execution]++
+			live[e.Execution] = true
+		}
+		if e.State == "settled" {
+			live[e.Execution] = false
+		}
+	}
+	for _, name := range []string{"runA", "runB", "runC"} {
+		if granted[name] != 1 {
+			t.Fatalf("%s grants %d", name, granted[name])
+		}
+	}
+	if !validWait || !afterCleanup {
+		t.Fatal("missing independent busy → cleanup → same-request grant evidence")
+	}
+	t.Logf("private group: events=%d, busy, A settled before C grant, all settled", len(observations))
+}

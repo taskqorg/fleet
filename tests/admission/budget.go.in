@@ -1,0 +1,43 @@
+//go:build linux
+
+package main
+
+import (
+	"encoding/json"
+	"fleet/phaseadmission"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Called only inside prepare's BEGIN IMMEDIATE, between Fit and the real INSERT.
+// This receipt may survive a failed commit; independent verification must join
+// each record to the committed rows. Never derive the host sample a second time.
+func mixObserveFence(ticket phaseadmission.Ticket, demand phaseadmission.Demand, live map[phaseadmission.Ticket]phaseadmission.Demand, reading phaseadmission.Sample, now time.Time, maxAge time.Duration, answer phaseadmission.HostResult) {
+	if os.Getenv("MIX_ROOT") == "" {
+		panic("missing private trace")
+	}
+	remaining := reading.Free
+	entries := []M{}
+	for key, d := range live {
+		charged := reading.Charged[key]
+		next := phaseadmission.Unreserved(remaining, d.Bytes, charged)
+		entries = append(entries, M{"ticket": key, "bytes": d.Bytes, "unknown": d.Unknown, "charged": charged, "before": remaining, "after": next})
+		remaining = next
+	}
+	root := os.Getenv("MIX_ROOT")
+	err := func() error {
+		f, err := os.OpenFile(filepath.Join(root, "fence.ndjson"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return json.NewEncoder(f).Encode(M{"ticket": ticket, "demand": demand, "at": now.UTC(), "observed": reading.At.UTC(), "maxAgeNs": maxAge.Nanoseconds(), "live": entries, "remaining": remaining, "free": reading.Free, "ceiling": reading.Ceiling, "limitedBy": reading.LimitedBy, "answer": answer})
+	}()
+	// An observation failure can invalidate evidence, never steer the grant.
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "METER_FAILED", err)
+		_ = mixWrite("METER.failed", "missing journal fence evidence")
+	}
+}

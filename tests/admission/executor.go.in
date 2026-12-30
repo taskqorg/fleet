@@ -1,0 +1,600 @@
+//go:build linux
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Additional entry point only in the disposable image. The worker-scope
+// probe, guardian, local launcher, transport and Chromium stay unmodified.
+func init() { subcommands["admission-smoke"] = mixedRun }
+
+func mixWrite(name, body string) error {
+	return os.WriteFile(filepath.Join(os.Getenv("MIX_ROOT"), name), []byte(body+"\n"), 0600)
+}
+func mixExists(name string) bool {
+	_, err := os.Stat(filepath.Join(os.Getenv("MIX_ROOT"), name))
+	return err == nil
+}
+func mixStart(e *executor, name string, cmd *exec.Cmd) (func() error, error) {
+	root := filepath.Join(e.root, name)
+	st := &workerMCPStore{groupsFile: filepath.Join(root, "groups.jsonl"), groups: map[int]string{}}
+	o, err := newLocalMCPOwner(st, "run"+name)
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() {
+		if err := o.close(); err != nil {
+			fmt.Fprintln(os.Stderr, "owner close", name, err)
+			_ = mixWrite(name+".failed", "owner close failed")
+		}
+		removeMCPOwnerDir(o.dir)
+		if err := cleanupMCPPIDs(st.snapshot(), func(pid int, id string) error { return nil }); err != nil {
+			fmt.Fprintln(os.Stderr, "group cleanup", name, err)
+			_ = mixWrite(name+".failed", "MCP guardian cleanup uncertain")
+		}
+	}
+	o.mu.Lock()
+	o.heavyLocal = e.heavyLocalBinding()
+	o.mu.Unlock()
+	if name == "B" {
+		cmd.Args[3] = o.socket
+	}
+	cmd.Dir = root
+	cmd.Stderr = os.Stderr
+	cmd.WaitDelay = 10 * time.Second
+	for _, line := range os.Environ() {
+		if strings.HasPrefix(line, "GITHUB_") || strings.HasPrefix(line, "RUNNER_") {
+			continue
+		}
+		if strings.HasPrefix(line, "FLEET_HOST_SECRET_FILE=") || strings.HasPrefix(line, "FLEET_HEAVY_COMMAND_JOURNAL=") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, line)
+	}
+	if name != "B" {
+		bin := filepath.Join(root, "bin")
+		if err := os.Mkdir(bin, 0700); err != nil {
+			cleanup()
+			return nil, err
+		}
+		if err := os.Symlink(exe(), filepath.Join(bin, "go")); err != nil {
+			cleanup()
+			return nil, err
+		}
+		setEnv(cmd, "PATH", bin+":"+os.Getenv("PATH"))
+	}
+	setEnv(cmd, mcpOwnerPIDKey, strconv.Itoa(os.Getpid()))
+	setEnv(cmd, "FLEET_HEAVY_CONTROL", o.socket)
+	setEnv(cmd, "FLEET_HEAVY_EXECUTOR", exe())
+	setEnv(cmd, "FLEET_OUTPUT_DIR", root)
+	setEnv(cmd, "HOME", root)
+	setEnv(cmd, "FLEET_CF_ACCESS_FILE", filepath.Join(root, "unused"))
+	setEnv(cmd, "TMPDIR", filepath.Join(root, "tmp"))
+	if err := cmd.Start(); err != nil {
+		cleanup()
+		return nil, err
+	}
+	id, err := identity(cmd.Process.Pid)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		cleanup()
+		return nil, err
+	}
+	st.setRoot(cmd.Process.Pid, id)
+	o.readyOnce.Do(func() { close(o.ready) })
+	return func() error {
+		err := cmd.Wait()
+		cleanup()
+		if mixExists(name + ".failed") {
+			return errors.New("MCP cleanup failed")
+		}
+		return err
+	}, nil
+}
+
+func mixChrome(ctx context.Context, e *executor) error {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'")
+		fmt.Fprint(w, "<!doctype html><title>admission-fixture</title><canvas width=512 height=256></canvas><script>window.framesDone=0;let c=document.querySelector('canvas').getContext('2d');function frame(){c.fillStyle=++window.framesDone%2?'teal':'orange';c.fillRect(0,0,512,256);requestAnimationFrame(frame)}frame()</script>")
+	}))
+	defer srv.Close()
+	cfg := M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": os.Getenv("FLEET_BROWSER_EXECUTABLE"), "ownedExecutor": exe(), "previewOrigins": []any{srv.URL}, "timeoutMs": 45000}
+	cmd := exec.CommandContext(ctx, exe(), "mcp", "stdio", "socket", enc(projectBrowserServer(cfg, false)), filepath.Join(e.root, "B"))
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	wait, err := mixStart(e, "B", cmd)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if wait != nil {
+			in.Close()
+			_ = wait()
+		}
+	}()
+	r := bufio.NewReader(out)
+	id := 0
+	send := func(method string, params M) (string, error) {
+		id++
+		req := M{"jsonrpc": "2.0", "method": method, "params": params}
+		if method != "notifications/initialized" {
+			req["id"] = id
+		}
+		if err := json.NewEncoder(in).Encode(req); err != nil {
+			return "", err
+		}
+		if req["id"] == nil {
+			return "", nil
+		}
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				return "", err
+			}
+			var reply struct {
+				ID     int
+				Error  json.RawMessage
+				Result struct {
+					IsError bool
+					Content []struct{ Text string }
+				}
+			}
+			if err = json.Unmarshal(line, &reply); err != nil {
+				return "", err
+			}
+			if reply.ID == 0 {
+				continue
+			}
+			if reply.ID != id || reply.Result.IsError || len(reply.Error) > 0 {
+				return "", fmt.Errorf("MCP id %d: %.420s", id, line)
+			}
+			if len(reply.Result.Content) == 0 {
+				return "", nil
+			}
+			return reply.Result.Content[0].Text, nil
+		}
+	}
+	tool := func(name string, args M) (string, error) {
+		return send("tools/call", M{"name": name, "arguments": args})
+	}
+	if _, err := send("initialize", M{"protocolVersion": "2025-06-18", "clientInfo": M{"name": "admission-fixture", "version": "1"}, "capabilities": M{}}); err != nil {
+		return err
+	}
+	if _, err := send("notifications/initialized", M{}); err != nil {
+		return err
+	}
+	if _, err := send("tools/list", M{}); err != nil {
+		return err
+	}
+	if _, err := tool("navigate", M{"url": srv.URL + "/"}); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(e.root, "B.work"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var prev int
+	for !mixExists("B.end") {
+		reply, err := tool("evaluate", M{"expression": "() => window.framesDone"})
+		if err != nil {
+			return err
+		}
+		var result struct {
+			Result     int
+			Title, URL string
+		}
+		if json.Unmarshal([]byte(reply), &result) != nil || result.Title != "admission-fixture" || result.URL != srv.URL+"/" {
+			return fmt.Errorf("invalid render progress: %.240s", reply)
+		}
+		if result.Result > prev {
+			if _, err = fmt.Fprintln(file, time.Now().UnixNano(), result.Result); err != nil {
+				return err
+			}
+			prev = result.Result
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(180 * time.Millisecond):
+		}
+	}
+	if mode := os.Getenv("MIX_MODE"); mode == "mixed" {
+		// Break the MCP transport while Chromium is still active. The native
+		// owner and host reconciliation must stop and settle the scope.
+		if err := mixWrite("B.disconnected", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		if err := in.Close(); err != nil {
+			return err
+		}
+		done := wait
+		wait = nil
+		return done()
+	}
+	if err := mixWrite("B.closeRequested", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	reply, err := tool("close", M{})
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(reply, "Browser closed") {
+		return fmt.Errorf("close unconfirmed: %.160s", reply)
+	}
+	if err := mixWrite("B.closed", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	if err := in.Close(); err != nil {
+		return err
+	}
+	done := wait
+	wait = nil
+	return done()
+}
+
+func mixedRun(args []string) error {
+	if len(args) != 1 || !strings.HasPrefix(args[0], "http://127.0.0.1:") || os.Getenv("MIX_ROOT") == "" ||
+		os.Geteuid() == 0 || os.Getenv("FLEET_HEAVY_CONTROL") != "" || os.Getenv("FLEET_HEAVY_COMMAND_JOURNAL") != "" {
+		return errors.New("private fixture required")
+	}
+	root := os.Getenv("MIX_ROOT")
+	journal := filepath.Join(root, "admission.sqlite")
+	secret := filepath.Join(root, "fixture-only")
+	token, err := hostSecret(secret)
+	if err != nil {
+		return err
+	}
+	e := &executor{root: root, url: args[0], host: "mixed-linux", token: token, heavyJournalPath: journal}
+	e.initWorkerScope()
+	if e.workerSlicePath == "" || e.workerScopeReadiness != nil || !strings.Contains(e.workerSlicePath, "/user-"+strconv.Itoa(os.Getuid())+".slice/") {
+		return errors.New("Linux worker scope probe not ready")
+	}
+	s, err := e.heavyCommandSample(nil)
+	if err != nil {
+		return err
+	}
+	mode := os.Getenv("MIX_MODE")
+	if mode != "mixed" && mode != "single" && mode != "disabled" {
+		return errors.New("invalid fixture mode")
+	}
+	if s.Free < 4<<30 {
+		return errors.New("fixture needs at least 4 GiB measured headroom")
+	}
+	pgBytes, chromeBytes := s.Free*56/100, s.Free*21/100
+	if mode == "single" {
+		pgBytes, chromeBytes = s.Free*63/100, s.Free*63/100
+	}
+	if err := mixWrite("capacity.json", enc(M{"utc": time.Now().UTC(), "slice": e.workerSlicePath, "free": s.Free, "ceiling": s.Ceiling, "limitedBy": s.LimitedBy, "pgBytes": pgBytes, "chromeBytes": chromeBytes})); err != nil {
+		return err
+	}
+	for k, v := range map[string]string{
+		"FLEET_HEAVY_COMMAND_JOURNAL":        journal,
+		"FLEET_HOST_SECRET_FILE":             secret,
+		"FLEET_HEAVY_SCRATCH_PG_SUITE_BYTES": fmt.Sprint(pgBytes),
+		"FLEET_HEAVY_CHROME_BYTES":           fmt.Sprint(chromeBytes),
+	} {
+		if err := os.Setenv(k, v); err != nil {
+			return err
+		}
+	}
+	db, err := openHeavyCommandJournal(journal)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := mixWrite("journal.binding", enc(M{"managerUid": os.Getuid(), "path": journal, "id": e.host, "coordinator": e.url, "slice": e.workerSlicePath})); err != nil {
+		return err
+	}
+	// Every executor of the isolated host must share this single file.
+	outbox, err := openJournal(filepath.Join(root, "journal.sqlite"))
+	if err != nil {
+		return err
+	}
+	defer outbox.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 165*time.Second)
+	defer cancel()
+	e.startHeavyCommandReconciliation(ctx)
+	dir := os.Getenv("MIX_OVERLAY")
+	trace, err := os.OpenFile(filepath.Join(root, "meters.ndjson"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer trace.Close()
+	done := make(chan string, 3)
+	runPG := func(name string) error {
+		cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("MIX_REPO"), "scripts/check-scratch.sh"), "--pg", "--", "bash", filepath.Join(dir, "postgres.sh"), name)
+		if name == "C" {
+			cmd = exec.CommandContext(ctx, exe(), "admission-smoke-c")
+		}
+		cmd.Stdout = os.Stdout
+		wait, err := mixStart(e, name, cmd)
+		if err != nil {
+			return err
+		}
+		return wait()
+	}
+	running := 0
+	start := func(name string) {
+		running++
+		go func() {
+			var err error
+			if name == "B" {
+				err = mixChrome(ctx, e)
+			} else {
+				err = runPG(name)
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, name, err)
+				done <- "failed-" + name
+				return
+			}
+			done <- name
+		}()
+	}
+	defer func() {
+		_ = mixWrite("A.end", "cleanup")
+		_ = mixWrite("B.end", "cleanup")
+		end := time.After(20 * time.Second)
+		for running > 0 {
+			select {
+			case <-done:
+				running--
+			case <-end:
+				_ = mixWrite("cleanup-unknown", "child shutdown timeout")
+				cancel()
+				return
+			}
+		}
+	}()
+	count := func(label string) int {
+		data, _ := os.ReadFile(filepath.Join(root, label+".work"))
+		return strings.Count(string(data), "\n")
+	}
+	started := time.Now()
+	spin := time.NewTicker(150 * time.Millisecond)
+	defer spin.Stop()
+	var a0, b0 int
+	var begin time.Time
+	stage := 0
+	if mode != "mixed" {
+		start("A")
+		return mixedControl(ctx, mode, db, e, started, trace, spin.C, done, &running, start, count)
+	}
+	start("A")
+	for {
+		select {
+		case name := <-done:
+			running--
+			if name == "A" && stage == 3 {
+				stage = 4
+			} else if name == "C" && stage == 4 {
+				stage = 7
+			} else if name == "B" && stage == 5 {
+				stage = 6
+			} else {
+				return fmt.Errorf("unexpected exit %s in stage %d", name, stage)
+			}
+		case <-ctx.Done():
+			_ = mixWrite("timed-out", fmt.Sprintf("stage=%d", stage))
+			return fmt.Errorf("mixed timeout stage %d", stage)
+		case <-spin.C:
+			current, err := mixReadJournal(ctx, db, e, started, trace)
+			if err != nil {
+				return err
+			}
+			switch stage {
+			case 0:
+				if count("A") > 0 && current.live == 1 {
+					start("B")
+					stage = 1
+				}
+			case 1:
+				if count("B") > 1 && current.live == 2 {
+					start("C")
+					stage = 2
+				}
+			case 2:
+				if count("C") > 0 || current.launched > 2 {
+					return errors.New("C started before hold lifted")
+				}
+				if mixExists("C.failed") {
+					return errors.New("C owner probe or cleanup failed")
+				}
+				if !mixExists("C.busy") || !mixExists("C.light.post") {
+					continue
+				}
+				if current.live != 2 {
+					return errors.New("lost overlap during wait")
+				}
+				if begin.IsZero() {
+					begin = time.Now()
+					a0 = count("A")
+					b0 = count("B")
+				}
+				if time.Since(begin) >= 2*time.Second && count("A") >= a0+3 && count("B") >= b0+3 {
+					if err := mixWrite("A.end_ns", fmt.Sprint(time.Now().UnixNano())); err != nil {
+						return err
+					}
+					if err := mixWrite("A.end", "overlap recorded"); err != nil {
+						return err
+					}
+					stage = 3
+				}
+			case 7:
+				if count("C") == 1 {
+					time.Sleep(500 * time.Millisecond)
+					if err := mixWrite("B.end", "after C cleanup"); err != nil {
+						return err
+					}
+					stage = 5
+				}
+			case 6:
+				if ctx.Err() != nil || mixExists("timed-out") || mixExists("cleanup-unknown") || mixExists("METER.failed") {
+					return errors.New("incomplete timing or cleanup")
+				}
+				if current.unreleased == 0 && current.launched == 3 && current.live == 0 && count("C") == 1 {
+					if mixExists("cleanup-unknown") || mixExists("timed-out") || mixExists("METER.failed") {
+						return errors.New("evidence incomplete after cancellation")
+					}
+					return mixWrite("drained", fmt.Sprintf("elapsed=%v launches=3 live=0 unreleased=0", time.Since(started)))
+				}
+			}
+		}
+	}
+}
+
+type mixCount struct{ live, launched, unreleased int }
+
+func mixReadJournal(ctx context.Context, db *sql.DB, e *executor, started time.Time, out *os.File) (mixCount, error) {
+	c := mixCount{}
+	rows, err := db.QueryContext(ctx, "SELECT request_id,generation,round,state,coalesce(scope,''),coalesce(pid,0),coalesce(process_identity,''),coalesce(start_intent_at,0),changed_at,demand,answer FROM heavy_command_reservation ORDER BY request_id,round")
+	if err != nil {
+		return c, err
+	}
+	defer rows.Close()
+	evidence := []M{}
+	for rows.Next() {
+		var id, state, scope, identity string
+		var generation, round, pid, intent, changed int64
+		var demand, answer sql.NullString
+		if err := rows.Scan(&id, &generation, &round, &state, &scope, &pid, &identity, &intent, &changed, &demand, &answer); err != nil {
+			return c, err
+		}
+		if state != "released" {
+			c.unreleased++
+		}
+		if pid == 0 {
+			if answer.Valid && demand.Valid {
+				evidence = append(evidence, M{"id": id, "generation": generation, "round": round, "state": state, "pid": pid, "demand": json.RawMessage(demand.String), "answer": json.RawMessage(answer.String)})
+			}
+			continue
+		}
+		c.launched++
+		if filepath.Dir(scope) != e.workerSlicePath || identity == "" {
+			return c, errors.New("unexpected launch identity")
+		}
+		row := M{"id": id, "generation": generation, "round": round, "pid": pid, "identity": identity, "scope": filepath.Base(scope), "state": state, "intentMs": intent, "changeMs": changed, "demand": json.RawMessage(demand.String), "answer": json.RawMessage(answer.String)}
+		if state != "released" {
+			if events, err := os.ReadFile(filepath.Join(scope, "cgroup.events")); err == nil && strings.Contains(string(events), "populated 1") {
+				c.live++
+				for _, name := range []string{"memory.current", "memory.peak", "memory.stat", "cpu.stat", "cgroup.procs", "memory.events", "memory.high", "memory.max", "memory.swap.current"} {
+					data, err := os.ReadFile(filepath.Join(scope, name))
+					if err == nil {
+						row[name] = strings.TrimSpace(string(data))
+					}
+				}
+			}
+		} else {
+			data, err := os.ReadFile(filepath.Join(scope, "cgroup.events"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return c, err
+			}
+			if strings.Contains(string(data), "populated 1") {
+				return c, errors.New("released scope still populated")
+			}
+		}
+		if list, ok := row["cgroup.procs"].(string); ok {
+			var names []string
+			for _, pid := range strings.Fields(list) {
+				if _, parseErr := strconv.Atoi(pid); parseErr != nil {
+					return c, parseErr
+				}
+				d := filepath.Join("/proc", pid)
+				cg, err := os.ReadFile(filepath.Join(d, "cgroup"))
+				if err != nil || !strings.HasSuffix(strings.TrimSpace(string(cg)), "/"+filepath.Base(scope)) {
+					continue
+				}
+				name, err := os.ReadFile(filepath.Join(d, "comm"))
+				if err == nil {
+					names = append(names, strings.TrimSpace(string(name)))
+				}
+			}
+			row["comm"] = names
+		}
+		evidence = append(evidence, row)
+	}
+	if err := rows.Err(); err != nil {
+		return c, err
+	}
+	folded, err := e.heavyCommandSample(nil)
+	if err != nil {
+		return c, err
+	}
+	return c, json.NewEncoder(out).Encode(M{"utc": time.Now().UTC(), "monoNs": time.Since(started).Nanoseconds(), "reservations": evidence, "hostFree": folded.Free, "limitedBy": folded.LimitedBy, "ceiling": folded.Ceiling})
+}
+
+func mixedControl(ctx context.Context, mode string, db *sql.DB, e *executor, started time.Time, trace *os.File, tick <-chan time.Time, done <-chan string, running *int, start func(string), count func(string) int) error {
+	browserStarted, releasedA, finishedA, finishedB := false, false, false, false
+	for {
+		select {
+		case name := <-done:
+			*running = *running - 1
+			switch name {
+			case "A":
+				finishedA = true
+			case "B":
+				finishedB = true
+			default:
+				return fmt.Errorf("control worker failed: %s", name)
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick:
+			current, err := mixReadJournal(ctx, db, e, started, trace)
+			if err != nil {
+				return err
+			}
+			if mode == "single" && current.live > 1 {
+				return errors.New("single-capacity case overlapped scopes")
+			}
+			if !browserStarted && count("A") > 1 {
+				start("B")
+				browserStarted = true
+			}
+			if !releasedA && browserStarted {
+				var busy bool
+				if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM heavy_command_reservation WHERE json_extract(answer,'$.Result')='busy')").Scan(&busy); err != nil {
+					return err
+				}
+				if (mode == "single" && busy && count("B") == 0) || (mode == "disabled" && count("B") > 1 && current.launched == 0) {
+					if err := mixWrite("A.end", "control observation recorded"); err != nil {
+						return err
+					}
+					releasedA = true
+				}
+			}
+			if finishedA && count("B") > 1 && !mixExists("B.end") {
+				if err := mixWrite("B.end", "control completed"); err != nil {
+					return err
+				}
+			}
+			if finishedA && finishedB && current.unreleased == 0 {
+				return mixWrite("drained", fmt.Sprintf("launches=%d live=%d unreleased=%d", current.launched, current.live, current.unreleased))
+			}
+		}
+	}
+}
