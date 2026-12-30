@@ -24,6 +24,7 @@ WHERE e.state = 'running' AND (e.kind = 'agent_run' OR (sqlc.arg(missing_list)::
   AND (sqlc.narg(id)::text IS NULL OR e.id = sqlc.narg(id)::text)
   AND (sqlc.arg(missing_list)::boolean OR NOT EXISTS (
     SELECT 1 FROM heavy_command_wait w WHERE w.execution_id=e.id AND w.host_id=e.host_id
+      AND (w.resumed_at IS NULL OR w.resumed_at >= @cutoff::timestamptz)
   ))
   AND NOT EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= @cutoff::timestamptz

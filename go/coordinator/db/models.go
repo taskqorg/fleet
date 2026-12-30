@@ -1540,6 +1540,7 @@ type HeavyCommandWait struct {
 	ExecutionID string
 	HostID      string
 	ProjectID   *string
+	ResumedAt   *time.Time
 }
 
 type Host struct {

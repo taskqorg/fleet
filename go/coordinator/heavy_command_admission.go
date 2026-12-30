@@ -29,7 +29,6 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 	if err != nil {
 		return out, err
 	}
-	now := time.Now().UTC()
 	var ticket phaseadmission.Ticket
 	if req.Ticket != nil {
 		if req.Ticket.RequestId == "" || req.Ticket.Generation <= 0 || req.Ticket.Round < 0 {
@@ -41,6 +40,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		}
 	}
 	err = q.app.changeHeavyCommandGroup(q.ctx(), group, func(tx *Request, queue *phaseadmission.Queue) error {
+		now := time.Now().UTC()
 		reply := contract.HeavyCommandReply{Enabled: queue.Enabled, Work: []contract.HeavyCommandWork{}}
 		switch req.Action {
 		case "poll":
@@ -84,6 +84,9 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 				Free: uint64(req.Answer.Free), Remaining: uint64(req.Answer.Remaining), LimitedBy: req.Answer.LimitedBy}
 			if req.Answer.ObservedAt != 0 {
 				answer.ObservedAt = time.UnixMilli(req.Answer.ObservedAt).UTC()
+			}
+			if req.Answer.FreshUntil != nil {
+				answer.FreshUntil = time.UnixMilli(*req.Answer.FreshUntil).UTC()
 			}
 			if err := queue.Report(ticket, host, answer, now); err != nil {
 				return fail(409, err.Error())
@@ -198,7 +201,7 @@ func (a *App) changeHeavyCommandGroup(ctx context.Context, group string, apply f
 				if n == 0 && i == len(before) {
 					return fail(409, "The execution no longer owns the heavy command")
 				}
-			} else if err := q.db().HeavyCommandWaitRemove(q.ctx(), db.HeavyCommandWaitRemoveParams{
+			} else if err := q.db().HeavyCommandWaitResume(q.ctx(), db.HeavyCommandWaitResumeParams{
 				GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
 			}); err != nil {
 				return err

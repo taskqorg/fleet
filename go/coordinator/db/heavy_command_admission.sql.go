@@ -120,7 +120,7 @@ SELECT $1,$2,$3,e.id,e.host_id,e.project_id
 FROM execution e
 WHERE e.id=$4 AND e.host_id=$5
  AND e.state='running' AND e.tombstoned_at IS NULL
-ON CONFLICT (group_id,request_id,generation) DO UPDATE SET host_id=excluded.host_id
+ON CONFLICT (group_id,request_id,generation) DO UPDATE SET host_id=excluded.host_id,resumed_at=NULL
 WHERE heavy_command_wait.execution_id=excluded.execution_id
 `
 
@@ -146,17 +146,18 @@ func (q *Queries) HeavyCommandWaitPut(ctx context.Context, arg HeavyCommandWaitP
 	return result.RowsAffected(), nil
 }
 
-const heavyCommandWaitRemove = `-- name: HeavyCommandWaitRemove :exec
-DELETE FROM heavy_command_wait WHERE group_id=$1 AND request_id=$2 AND generation=$3
+const heavyCommandWaitResume = `-- name: HeavyCommandWaitResume :exec
+UPDATE heavy_command_wait SET resumed_at=now()
+WHERE group_id=$1 AND request_id=$2 AND generation=$3 AND resumed_at IS NULL
 `
 
-type HeavyCommandWaitRemoveParams struct {
+type HeavyCommandWaitResumeParams struct {
 	GroupID    string
 	RequestID  string
 	Generation int64
 }
 
-func (q *Queries) HeavyCommandWaitRemove(ctx context.Context, arg HeavyCommandWaitRemoveParams) error {
-	_, err := q.db.Exec(ctx, heavyCommandWaitRemove, arg.GroupID, arg.RequestID, arg.Generation)
+func (q *Queries) HeavyCommandWaitResume(ctx context.Context, arg HeavyCommandWaitResumeParams) error {
+	_, err := q.db.Exec(ctx, heavyCommandWaitResume, arg.GroupID, arg.RequestID, arg.Generation)
 	return err
 }

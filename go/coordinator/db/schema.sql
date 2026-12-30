@@ -1081,7 +1081,8 @@ CREATE TABLE heavy_command_wait (
   "generation" bigint NOT NULL,
   "execution_id" text NOT NULL,
   "host_id" text NOT NULL,
-  "project_id" text
+  "project_id" text,
+  "resumed_at" timestamp with time zone
 );
 CREATE TABLE host (
   "id" text NOT NULL,

@@ -15,7 +15,7 @@ func workSliceReading() (capacitySnapshot, error) {
 	return capacitySnapshot{}, errors.New("no Fleet work slice on this system")
 }
 
-func (e *executor) heavyCommandSample() (phaseadmission.Sample, error) {
+func (e *executor) heavyCommandSample(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error) {
 	return phaseadmission.Sample{}, errors.New("heavy command admission requires Linux work group measurements")
 }
 

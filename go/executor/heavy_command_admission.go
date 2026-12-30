@@ -4,22 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"fleet/contract"
 	"fleet/phaseadmission"
 )
-
-// The tool adapter owns the command and its trusted process scope. The host
-// protocol carries ticket identities and demand, never shell input or a PID to
-// signal. The owner records PID identity while it still owns the process and
-// includes the kernel boot generation in the scope. Cleanup fences both the
-// scope's launcher and its descendants.
-type heavyCommandProcessOwner interface {
-	StartScope(phaseadmission.Ticket) (string, error)
-	Start(phaseadmission.Ticket, string) (heavyCommandLaunch, error)
-	Clean(phaseadmission.Ticket, heavyCommandLaunch) (bool, error)
-}
 
 type heavyCommandClient struct {
 	host      string
@@ -27,13 +18,20 @@ type heavyCommandClient struct {
 	outbox    *sql.DB
 	journal   heavyCommandJournal
 	maxAge    time.Duration
-	measure   func() (phaseadmission.Sample, error)
+	measure   func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error)
+	slice     string
 }
 
 func (e *executor) heavyCommandClient(journal heavyCommandJournal, maxAge time.Duration) heavyCommandClient {
+	if journal.db != nil {
+		var path string
+		if err := journal.db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err == nil && path != "" {
+			journal.path, _ = filepath.EvalSymlinks(path)
+		}
+	}
 	return heavyCommandClient{host: e.host, outbox: e.db, journal: journal, maxAge: maxAge,
 		transport: newTransferClient(e.url, e.token, e.host, accessToken(accessFile())),
-		measure:   e.heavyCommandSample}
+		measure:   e.heavyCommandSample, slice: e.workerSlicePath}
 }
 
 // exchange is the tool adapter's coordinator boundary. The caller can return a
@@ -50,7 +48,7 @@ func (c heavyCommandClient) exchange(req contract.HeavyCommandRequest) (contract
 // apply acts only on work received directly from the coordinator. A persisted
 // host observation can be resent until acknowledged. The grant reply may also
 // be resent, but only the journal's first start claimant may launch.
-func (c heavyCommandClient) apply(ctx context.Context, work contract.HeavyCommandWork, owner heavyCommandProcessOwner) error {
+func (c heavyCommandClient) apply(ctx context.Context, work contract.HeavyCommandWork, command *exec.Cmd) error {
 	if work.Ticket.RequestId == "" || work.Ticket.Generation <= 0 || work.Ticket.Round <= 0 || work.Demand.HostId != c.host {
 		return errors.New("heavy command directive is not bound to this host")
 	}
@@ -68,31 +66,11 @@ func (c heavyCommandClient) apply(ctx context.Context, work contract.HeavyComman
 			return err
 		}
 	case "start":
-		if owner == nil {
-			return errors.New("heavy command has no process owner")
-		}
-		scope, err := owner.StartScope(ticket)
-		if err != nil {
-			return err
-		}
-		ok, err := c.journal.claimStart(ctx, ticket, scope)
-		if err != nil || !ok {
-			return err
-		}
-		launch, err := owner.Start(ticket, scope)
-		if err != nil {
-			return err
-		}
-		if launch.Scope != scope {
-			return errors.New("heavy command launch scope changed")
-		}
-		return c.journal.recordLaunch(ctx, ticket, launch)
+		return c.start(ctx, ticket, command)
 	case "release":
-		var proof func(heavyCommandLaunch) (bool, error)
-		if owner != nil {
-			proof = func(launch heavyCommandLaunch) (bool, error) { return owner.Clean(ticket, launch) }
-		}
-		ok, err := c.journal.release(ctx, ticket, proof)
+		ok, err := c.journal.release(ctx, ticket, func(launch heavyCommandLaunch) (bool, error) {
+			return c.clean(ctx, ticket, launch.Scope)
+		})
 		if err != nil || !ok {
 			return err
 		}
@@ -104,6 +82,9 @@ func (c heavyCommandClient) apply(ctx context.Context, work contract.HeavyComman
 		Free: int64(observed.Free), Remaining: int64(observed.Remaining), LimitedBy: observed.LimitedBy}
 	if !observed.ObservedAt.IsZero() {
 		answer.ObservedAt = observed.ObservedAt.UnixMilli()
+	}
+	if !observed.FreshUntil.IsZero() {
+		answer.FreshUntil = new(observed.FreshUntil.UnixMilli())
 	}
 	return queueTo(c.outbox, contract.RouteHeavyCommand, contract.HeavyCommandRequest{
 		HostId: c.host, Action: "report", Ticket: &work.Ticket, Answer: &answer,

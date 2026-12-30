@@ -65,6 +65,7 @@ type HostResult struct {
 	Result     Result
 	Condition  string
 	ObservedAt time.Time
+	FreshUntil time.Time
 	Free       uint64
 	Remaining  uint64
 	LimitedBy  string
@@ -137,6 +138,9 @@ func (q *Queue) Submit(r Request, now time.Time) error {
 // An unavailable measurement fences younger work until a fresh sweep.
 func (q *Queue) Next(now time.Time) *Entry {
 	if !q.Enabled {
+		for _, e := range q.Entries {
+			_ = q.Stop(e.Key, ErrDisabled.Error(), now)
+		}
 		return nil
 	}
 	for _, e := range q.Entries {
@@ -289,6 +293,12 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 		return nil
 	}
 	if len(e.Responses) == len(e.Hosts) {
+		for _, prepared := range e.Responses {
+			if prepared.ObservedAt.IsZero() || prepared.ObservedAt.After(now) || !prepared.FreshUntil.After(now) {
+				e.State, e.Reason = Aborting, string(Unmeasured)
+				return nil
+			}
+		}
 		e.State = Granted
 		for i := range q.Entries {
 			older := &q.Entries[i]

@@ -40,17 +40,64 @@ func workSliceReading() (capacitySnapshot, error) {
 	return s, err
 }
 
-// heavyCommandSample starts with the conservative reading. Only a trusted
-// adapter with a disjoint, inclusive scope meter can add charge credits.
-func (e *executor) heavyCommandSample() (phaseadmission.Sample, error) {
+// Only anonymous bytes in an exclusive ticket scope are credited. File cache
+// can already contribute to MemAvailable. Direct sibling scopes are disjoint.
+func (e *executor) heavyCommandSample(scopes map[phaseadmission.Ticket]string) (phaseadmission.Sample, error) {
 	at := time.Now()
+	type charge struct {
+		info  os.FileInfo
+		bytes uint64
+	}
+	before := make(map[phaseadmission.Ticket]charge)
+	owners := make(map[string]int)
+	for ticket, scope := range scopes {
+		if filepath.Dir(scope) != e.workerSlicePath {
+			continue
+		}
+		owners[scope]++
+		info, bytes := heavyScopeAnon(scope)
+		if info != nil {
+			before[ticket] = charge{info, bytes}
+		}
+	}
 	free, total, ok := memory()
 	if !ok || free < 0 || total <= 0 {
 		return phaseadmission.Sample{}, fmt.Errorf("host memory unavailable")
 	}
 	s, err := observeCapacity("/sys/fs/cgroup", e.workerSlicePath, uint64(free), at)
 	s.Ceiling = min(s.Ceiling, uint64(total))
-	return phaseadmission.Sample{At: s.At, Free: s.Free, Ceiling: s.Ceiling, LimitedBy: s.LimitedBy}, err
+	out := phaseadmission.Sample{At: s.At, Free: s.Free, Ceiling: s.Ceiling, LimitedBy: s.LimitedBy, Charged: make(map[phaseadmission.Ticket]uint64)}
+	for ticket, entry := range before {
+		scope := scopes[ticket]
+		if owners[scope] != 1 {
+			continue
+		}
+		info, bytes := heavyScopeAnon(scope)
+		if info != nil && os.SameFile(info, entry.info) {
+			out.Charged[ticket] = min(entry.bytes, bytes)
+		}
+	}
+	return out, err
+}
+
+func heavyScopeAnon(scope string) (os.FileInfo, uint64) {
+	info, err := os.Stat(scope)
+	if err != nil {
+		return nil, 0
+	}
+	stat, err := os.ReadFile(filepath.Join(scope, "memory.stat"))
+	if err != nil {
+		return nil, 0
+	}
+	for row := range strings.SplitSeq(string(stat), "\n") {
+		if value, ok := strings.CutPrefix(row, "anon "); ok {
+			bytes, err := strconv.ParseUint(value, 10, 63)
+			if err == nil {
+				return info, bytes
+			}
+		}
+	}
+	return nil, 0
 }
 
 // runGoPhase runs one compile or link that holds the host's Go tool lock. The lock

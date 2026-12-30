@@ -15,6 +15,7 @@ import (
 // no fallback to an execution-private journal.
 type heavyCommandJournal struct {
 	db      *sql.DB
+	path    string
 	enabled bool
 }
 
@@ -39,7 +40,7 @@ func (j heavyCommandJournal) write(ctx context.Context, fn func(*sql.Conn) error
 	return err
 }
 
-func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.Ticket, demand phaseadmission.Demand, maxAge time.Duration, sample func() (phaseadmission.Sample, error)) (phaseadmission.HostResult, error) {
+func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.Ticket, demand phaseadmission.Demand, maxAge time.Duration, sample func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error)) (phaseadmission.HostResult, error) {
 	var answer phaseadmission.HostResult
 	if !j.enabled {
 		return answer, phaseadmission.ErrDisabled
@@ -66,11 +67,11 @@ func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		live, err := liveHeavyReservations(ctx, conn)
+		live, scopes, err := liveHeavyReservations(ctx, conn)
 		if err != nil {
 			return err
 		}
-		reading, err := sample()
+		reading, err := sample(scopes)
 		if err != nil {
 			answer = phaseadmission.HostResult{Result: phaseadmission.Unmeasured, Condition: "await host and work group sample"}
 		} else {
@@ -87,27 +88,31 @@ func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.
 	return answer, err
 }
 
-func liveHeavyReservations(ctx context.Context, conn *sql.Conn) (map[phaseadmission.Ticket]phaseadmission.Demand, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT request_id,generation,round,demand FROM heavy_command_reservation
+func liveHeavyReservations(ctx context.Context, conn *sql.Conn) (map[phaseadmission.Ticket]phaseadmission.Demand, map[phaseadmission.Ticket]string, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT request_id,generation,round,demand,CASE WHEN pid IS NOT NULL THEN scope ELSE '' END FROM heavy_command_reservation
 		WHERE state IN ('prepared','start-intent')`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	live := make(map[phaseadmission.Ticket]phaseadmission.Demand)
+	scopes := make(map[phaseadmission.Ticket]string)
 	for rows.Next() {
 		var ticket phaseadmission.Ticket
-		var raw string
+		var raw, scope string
 		var demand phaseadmission.Demand
-		if err := rows.Scan(&ticket.ID, &ticket.Generation, &ticket.Round, &raw); err != nil {
-			return nil, err
+		if err := rows.Scan(&ticket.ID, &ticket.Generation, &ticket.Round, &raw, &scope); err != nil {
+			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &demand); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		live[ticket] = demand
+		if scope != "" {
+			scopes[ticket] = scope
+		}
 	}
-	return live, rows.Err()
+	return live, scopes, rows.Err()
 }
 
 // claimStart is called by the trusted adapter after checking the coordinator's

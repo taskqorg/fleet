@@ -140,6 +140,13 @@ WITH signals AS (
     WHERE ex.state IN ('preparing','cancelled','running') AND ev.execution_id=ex.id
     ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
   LEFT JOIN LATERAL (
+    SELECT bool_or(w.resumed_at IS NULL) AS parked, max(w.resumed_at) AS resumed_at
+    FROM heavy_command_wait w JOIN host_observation h ON h.id=w.host_id
+    WHERE ex.state='running' AND w.execution_id=ex.id AND w.host_id=ex.host_id
+      AND h.last_seen_at > sqlc.arg(now_at)::timestamptz - interval '5 minutes'
+      AND h.payload->'activeExecutions' ? ex.id
+  ) heavy ON true
+  LEFT JOIN LATERAL (
     -- Execution age (state deadlines, S3): the latest primary agent run, live or cancelled at its handoff limit.
     -- A placed run with no event past the handoff limit, or one cancelled there, is a handoff stall; a running
     -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
@@ -150,13 +157,8 @@ WITH signals AS (
            WHEN ex.state='cancelled' AND ex.observation='confirmed' AND ex.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
            WHEN ex.state='running'
-             AND NOT EXISTS (
-               SELECT 1 FROM heavy_command_wait w JOIN host_observation h ON h.id=w.host_id
-               WHERE w.execution_id=ex.id AND w.host_id=ex.host_id
-                 AND h.last_seen_at > sqlc.arg(now_at)::timestamptz - interval '5 minutes'
-                 AND h.payload->'activeExecutions' ? ex.id
-             )
-             AND GREATEST(coalesce(last_ev.at, ex.started_at, ex.updated_at), sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(silent_secs)::float8) THEN 'silent'
+             AND heavy.parked IS NOT TRUE
+             AND GREATEST(coalesce(last_ev.at, ex.started_at, ex.updated_at), heavy.resumed_at, sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(silent_secs)::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ex.state='running' THEN 'The run sent no progress for an hour'
            WHEN nullif(ex.data->>'waitDetail','') IS NOT NULL THEN ex.data->>'waitDetail'
@@ -164,7 +166,7 @@ WITH signals AS (
                || '. Fleet has no recorded hand-out blocker.'
            WHEN ex.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
            ELSE 'The run was placed on a host and sent no event within its handoff limit' END::text AS reason,
-      CASE WHEN ex.state='running' THEN coalesce(last_ev.at, ex.started_at, ex.updated_at)
+      CASE WHEN ex.state='running' THEN GREATEST(coalesce(last_ev.at, ex.started_at, ex.updated_at), heavy.resumed_at)
            WHEN ex.state='cancelled' THEN placed.at
            ELSE placed.at END::timestamptz AS since
   ) age ON true

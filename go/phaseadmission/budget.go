@@ -44,6 +44,7 @@ func Fit(demand Demand, live map[Ticket]Demand, sample Sample, now time.Time, ma
 			out.Result, out.Condition = Busy, "await available memory"
 		default:
 			out.Result = Prepared
+			out.FreshUntil = sample.At.Add(maxAge)
 		}
 	}
 	return out

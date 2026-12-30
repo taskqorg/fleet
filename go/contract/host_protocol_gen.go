@@ -1984,6 +1984,7 @@ func (v *HeavyCommandDemand) Validate() error {
 type HeavyCommandHostAnswer struct {
 	Condition  string `json:"condition"`
 	Free       int64  `json:"free"`
+	FreshUntil *int64 `json:"freshUntil,omitempty"`
 	LimitedBy  string `json:"limitedBy"`
 	ObservedAt int64  `json:"observedAt"`
 	Remaining  int64  `json:"remaining"`

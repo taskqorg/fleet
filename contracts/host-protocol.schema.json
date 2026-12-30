@@ -54,7 +54,7 @@
       "required": ["result", "condition", "observedAt", "free", "remaining", "limitedBy"],
       "properties": {
         "result": {"type": "string", "enum": ["prepared", "busy", "unmeasured", "impossible", "released"]},
-        "condition": {"type": "string"}, "observedAt": {"type": "integer"},
+        "condition": {"type": "string"}, "observedAt": {"type": "integer"}, "freshUntil": {"type": "integer"},
         "free": {"type": "integer"}, "remaining": {"type": "integer"}, "limitedBy": {"type": "string"}
       }
     },

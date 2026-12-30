@@ -24,8 +24,9 @@ SELECT sqlc.arg(group_id),sqlc.arg(request_id),sqlc.arg(generation),e.id,e.host_
 FROM execution e
 WHERE e.id=sqlc.arg(execution_id) AND e.host_id=sqlc.arg(host_id)
  AND e.state='running' AND e.tombstoned_at IS NULL
-ON CONFLICT (group_id,request_id,generation) DO UPDATE SET host_id=excluded.host_id
+ON CONFLICT (group_id,request_id,generation) DO UPDATE SET host_id=excluded.host_id,resumed_at=NULL
 WHERE heavy_command_wait.execution_id=excluded.execution_id;
 
--- name: HeavyCommandWaitRemove :exec
-DELETE FROM heavy_command_wait WHERE group_id=$1 AND request_id=$2 AND generation=$3;
+-- name: HeavyCommandWaitResume :exec
+UPDATE heavy_command_wait SET resumed_at=now()
+WHERE group_id=$1 AND request_id=$2 AND generation=$3 AND resumed_at IS NULL;

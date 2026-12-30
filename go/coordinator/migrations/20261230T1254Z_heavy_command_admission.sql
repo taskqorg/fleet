@@ -23,6 +23,7 @@ CREATE TABLE heavy_command_wait (
     execution_id text NOT NULL REFERENCES execution(id) ON DELETE CASCADE,
     host_id text NOT NULL,
     project_id text,
+    resumed_at timestamptz,
     PRIMARY KEY (group_id, request_id, generation)
 );
 CREATE INDEX heavy_command_wait_execution ON heavy_command_wait(execution_id, host_id);
