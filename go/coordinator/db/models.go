@@ -2949,7 +2949,6 @@ type Trigger struct {
 	DeliveryWatch       []byte
 	Shadow              bool
 	EnabledBy           string
-	TaskProjectID       *string
 	Op                  string
 	OpInput             []byte
 }

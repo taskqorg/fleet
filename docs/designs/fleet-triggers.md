@@ -52,7 +52,9 @@ A session trigger on a bot's conversation for one subject (a problem's) limits t
 
 Focus for the condition: a session target uses the session's focus (`focus_set` projects, else every project its director may see), as watch does today. A bot target uses the bot's project.
 
-Coordinator reads use the canonical trigger fields and do not require the retired `trigger.task_project_id` column. Keep the column through the compatibility release. Remove it only after verifying that the rollback coordinator can serve Schedule and run the trigger and stall reads without it.
+Coordinator reads use the canonical trigger fields. The migration removes `trigger.task_project_id` only after checking every populated legacy value against the canonical operation and project fields and saving the trigger rows. Before merge and again before installation, confirm that the actual rollback coordinator serves Schedule and runs the trigger and both stall reads on either schema. The [guarded installation](fleet-self-update.md#32-one-run) requires the protected qualification for a full restore-tested PostgreSQL archive from the same source, with a snapshot no older than 24 hours, and one-time first-start approval.
+
+For emergency recovery to an older coordinator that still selects the column, keep a compatible coordinator in service while a reviewed migration first adds the nullable column and restores its value on surviving rows by primary key. Update only that column so other fields and later rows survive. Verify the restored schema and reads before starting the older coordinator. Saved rows are kept for seven days. After that, recover the values from a suitable archive on an isolated database and reconcile by key through a reviewed migration before switching readers. See [migration recovery](../../go/coordinator/migrations/README.md#existing-data) and [backup retention](../contracts/fleet-operations.md#pds18-database-backup).
 
 ## Pass
 

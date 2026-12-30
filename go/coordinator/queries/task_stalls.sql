@@ -220,15 +220,10 @@ FROM question qn JOIN access_grant g ON g.question_id=qn.id
 WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
   AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id;
 
--- name: TaskStallObservationSchedulesFields :many
+-- name: TaskStallObservationSchedules :many
 -- A scheduled observation names its task and installed change. These
 -- instructions can retain a wait and confer no work authority.
-SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text,
-       tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since,
-       tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since,
-       tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires,
-       tr.delivery_watch, tr.shadow, tr.enabled_by, tr.op, tr.op_input
-FROM trigger tr JOIN session s ON s.id=tr.session_id
+SELECT tr.* FROM trigger tr JOIN session s ON s.id=tr.session_id
 WHERE tr.project_id=sqlc.arg(project_id)::text AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
