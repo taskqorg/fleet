@@ -265,7 +265,12 @@ type unsealedChoicePlan struct {
 
 // planUnsealedChoice checks the same selection in a read snapshot or under the writer's locks.
 func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, lock bool) (unsealedChoicePlan, error) {
-	if !designChoiceAuthority(q) {
+	authorized := designChoiceAuthority(q)
+	if !lock && q.hubProject == "fleet" && q.hubReader != nil {
+		// Project-scoped Hub reads retain the live person for authority projections.
+		authorized = fullAccess(q.hubReader)
+	}
+	if !authorized {
 		return unsealedChoicePlan{}, fail(403, "Selecting an unsealed design draft requires Fleet owner authority")
 	}
 	note := strings.TrimSpace(deref(r.Note))
