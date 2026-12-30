@@ -49,6 +49,20 @@ WITH RECURSIVE
     JOIN exec_tree et ON e.parent_execution_id = et.id
     WHERE et.depth < 6
   ),
+  -- Only seeds that can reach a pending wake can affect the update. Walk the
+  -- same two session links backwards with the same depth bound as sess_tree.
+  wake_ancestors(id, depth) AS (
+    SELECT DISTINCT session_id, 0
+    FROM queued_message
+    WHERE state IN ('queued', 'steering') AND tombstoned_at IS NULL
+      AND (request_id LIKE 'board-wake:%' OR request_id LIKE 'wake:%')
+    UNION
+    SELECT parent.id, wa.depth + 1
+    FROM wake_ancestors wa
+    JOIN session s ON s.id = wa.id
+    CROSS JOIN LATERAL (VALUES (s.created_by_session_id), (s.source_session_id)) parent(id)
+    WHERE wa.depth < 10 AND parent.id IS NOT NULL
+  ),
   seed_sessions(id) AS (
     SELECT id FROM session WHERE pipeline_run_id = $1::text
     UNION
@@ -57,7 +71,15 @@ WITH RECURSIVE
     SELECT id FROM session WHERE parent_execution_id IN (SELECT id FROM exec_tree)
        OR created_by_execution_id IN (SELECT id FROM exec_tree)
     UNION
-    SELECT session_id FROM execution WHERE data->>'pipelineRunId' = $1::text AND session_id IS NOT NULL AND session_id <> ''
+    SELECT wake_session.id
+    FROM (SELECT DISTINCT id FROM wake_ancestors WHERE id IS NOT NULL AND id <> '') wake_session
+    JOIN LATERAL (
+      SELECT 1
+      FROM execution e
+      WHERE e.session_id = wake_session.id
+        AND e.data->>'pipelineRunId' = $1::text
+      LIMIT 1
+    ) linked ON true
   ),
   sess_tree(id, depth) AS (
     SELECT id, 0 FROM seed_sessions
@@ -78,6 +100,7 @@ WHERE state IN ('queued', 'steering')
   )
 `
 
+// Keep these guards on the target so PostgreSQL rechecks a concurrently updated row.
 func (q *Queries) BoardCancelQueuedBoardWakesForPipelineRun(ctx context.Context, runID string) (int64, error) {
 	result, err := q.db.Exec(ctx, boardCancelQueuedBoardWakesForPipelineRun, runID)
 	if err != nil {
