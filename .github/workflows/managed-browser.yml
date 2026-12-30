@@ -87,11 +87,15 @@ jobs:
           run_browser "$full" 1
 
           # The passive MCP readiness probe uses the real shell guard.
-          # Keep the distribution's bubblewrap confinement on the runner.
           if [ ! -x /usr/bin/bwrap ]; then
             sudo apt-get install -y -qq bubblewrap ||
               { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; }
           fi
+          # Match ci.yml's disposable Go runner user-namespace setup. The
+          # shell guard, Chromium sandbox and zoom unit stay in use.
+          userns_restriction=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+          trap 'sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$userns_restriction"; sudo apparmor_parser -R "$profile"' EXIT
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           /usr/bin/bwrap --dev-bind / / /bin/true
 
           # The installed form of the zoom replay: the repository's own units under systemd, with the release
