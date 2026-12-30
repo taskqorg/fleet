@@ -8,7 +8,8 @@ const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto
 const { crc32 } = require('node:zlib');
 const runFile = require('node:util').promisify(require('node:child_process').execFile);
 const cfg = JSON.parse(process.argv[1]);
-const {chromium, errors} = require(cfg.module);
+const playwright = require(cfg.module);
+const {chromium, errors} = playwright;
 const damOrigin = cfg.damVerification && cfg.production?.origin === 'https://revilio.com'
   ? cfg.production.origin : undefined;
 let browser, context, page, launched;
@@ -23,6 +24,7 @@ const problems = {
   deniedCapture: ['denied', 'capture-denied', 'Open an opted-in site, private scene, or granted loopback preview in a fresh browser.'],
   diagnosticOpen: ['denied', 'browser-already-open', 'Close the browser before starting request outcome capture.'],
   zoomOpen: ['denied', 'browser-already-open', 'Close the browser before configuring page zoom.'],
+  replayPage: ['denied', 'replay-waits-on-open-browser', 'Close the open browser before starting another replay.'],
   zoomOrigin: ['denied', 'zoom-production-only', 'Close the browser to drop the configured zoom before opening anything but the granted production site.'],
   authority: ['denied', 'authority-changed', 'Verify the project browser grant before opening the page again.'],
   noPage: ['failed', 'page-not-open', 'Open a granted URL or private scene first.'],
@@ -186,6 +188,53 @@ function isSceneURL(raw) {
   return typeof raw === 'string' && activeScene?.documentURL === raw.split('#', 1)[0];
 }
 
+// The pinned Playwright driver has the same client API and uses length-prefixed
+// JSON over stdio. Running the driver in the ticket scope puts even the profile
+// Playwright creates before exec under admission. Chromium still uses CDP pipes.
+async function sceneBrowser(scene, options, signal) {
+  if (!process.env.FLEET_HEAVY_CONTROL) return chromium.launch(options);
+  const child = require('node:child_process').spawn(process.env.FLEET_HEAVY_EXECUTOR,
+    ['heavy-local','--browser-scratch','chrome','--',process.execPath,path.join(path.dirname(require.resolve(cfg.module)), 'cli.js'),'run-driver'],
+    {stdio:['pipe','pipe','ignore']});
+  child.on('error',()=>child.stdout.destroy());
+  child.stdin.on('error',()=>{});
+  scene.stop = () => { child.stdin.destroy(); child.kill('SIGTERM'); };
+  signal.addEventListener('abort', scene.stop, {once:true});
+  try {
+    signal.throwIfAborted();
+    const [ready, rest] = await unitLine(child.stdout);
+    if (ready !== 'admission-ready') throw new BrowserProblem('launch');
+    signal.throwIfAborted();
+    const connection = new playwright._connection.constructor();
+    connection.onmessage = message => {
+      const data = Buffer.from(JSON.stringify(message));
+      const header = Buffer.alloc(4);
+      header.writeUInt32LE(data.length);
+      child.stdin.write(header);
+      child.stdin.write(data);
+    };
+    child.stdout.once('close', () => connection.close('scene driver ended'));
+    let pending = Buffer.alloc(0);
+    const receive = data => {
+      pending = Buffer.concat([pending, data]);
+      while (pending.length >= 4) {
+        const size = pending.readUInt32LE(0);
+        if (pending.length < 4 + size) return;
+        const frame = pending.subarray(4, 4 + size);
+        pending = pending.subarray(4 + size);
+        connection.dispatch(JSON.parse(frame));
+      }
+    };
+    child.stdout.on('data', receive);
+    receive(rest);
+    child.stdout.resume();
+    const scoped = await connection.initializePlaywright();
+    return await scoped.chromium.launch(options);
+  } finally {
+    signal.removeEventListener('abort', scene.stop);
+  }
+}
+
 async function openScene(args, signal) {
   const {name, recipeDigest, htmlSha256} = args;
   const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -203,17 +252,16 @@ async function openScene(args, signal) {
       hash('fleet:preview-recipe:v1\0' + JSON.stringify(recipe)) !== recipeDigest ||
       !html.includes('data-preview-recipe="' + recipeDigest + '"')) throw new BrowserProblem('scene', true);
 
-  await requireLegacyBrowserService(signal);
   await close();
   signal.throwIfAborted();
   const scene = {documentURL:'https://fleet-scene.invalid/' + randomUUID()};
   activeScene = scene;
   productionContext = false;
   usedProduction = false;
-  const isolated = await chromium.launch({
+  const isolated = await sceneBrowser(scene, {
     executablePath:path.join(process.env.PATH.split(path.delimiter)[0],'fleet-scene-chromium'),
     chromiumSandbox:true, args:pixelFlags, timeout,
-  });
+  }, signal);
   if (activeScene !== scene) {
     await isolated.close();
     throw Error('private scene closed during launch');
@@ -496,6 +544,7 @@ async function close() {
   closing=(async()=>{
     clearInterval(generationTimer);
     const owned=context, child=launched, directory=profileDir, socket=control;
+    const scene=activeScene;
     const isolated=activeScene && browser;
     activeScene=undefined;
     requestOutcomeFrame=undefined;
@@ -527,6 +576,7 @@ async function close() {
       unit?.close();
       if(disconnected)try {await bounded(disconnected);}catch {failed=true;}
     } finally {
+      scene?.stop?.();
       control=undefined;
       // Chromium resumes paused requests on detach. Do not detach a live interceptor.
       if(!disconnected)socket?.close();
@@ -700,12 +750,37 @@ async function prepareBrowser(production) {
   }
 }
 
-async function requireLegacyBrowserService(signal) {
-  if (!process.env.FLEET_HEAVY_CONTROL) return;
+async function connectZoomUnit(socketPath, signal, pageOpen = false) {
+  if (!process.env.FLEET_HEAVY_CONTROL) return net.connect({path:socketPath, signal});
+  signal?.throwIfAborted();
+  const {Duplex} = require('node:stream');
+  const child = require('node:child_process').spawn(process.env.FLEET_HEAVY_EXECUTOR,
+    ['zoom-transport',socketPath], {stdio:['pipe','pipe','ignore']});
+  child.on('error',()=>child.stdout.destroy());
+  child.stdin.on('error',()=>{});
+  const stop = () => { child.stdin.destroy(); child.kill('SIGTERM'); };
+  signal?.addEventListener('abort', stop, {once:true});
+  child.once('exit', () => signal?.removeEventListener('abort', stop));
   try {
-    await runFile(process.env.FLEET_HEAVY_EXECUTOR,['heavy-local','require-disabled'],{signal});
-  } catch {
-    throw new BrowserProblem('launch', true);
+    const waiting = unitLine(child.stdout);
+    // Requests are processed in order. An open page can hold the last
+    // reservation while its only way to close is behind this replay.
+    let ready, rest;
+    if (pageOpen) {
+      try { [ready, rest] = await bounded(waiting, stop); }
+      catch (error) {
+        if (error instanceof BrowserProblem && error.reason === 'timeout') throw new BrowserProblem('replayPage', true);
+        throw error;
+      }
+    } else [ready, rest] = await waiting;
+    if (ready !== 'admission-ready' || rest.length) throw Error('zoom-admission-unavailable');
+    signal?.throwIfAborted();
+    const stream = Duplex.from({readable:child.stdout, writable:child.stdin});
+    stream.once('close', stop);
+    return stream;
+  } catch (error) {
+    stop();
+    throw error;
   }
 }
 
@@ -822,7 +897,6 @@ async function open(production = false) {
   if(browser)return;
   if (production && cfg.checkManagedIdentityOnOpen && !process.env.FLEET_HEAVY_CONTROL)
     throw new BrowserProblem('launch', true);
-  if(liveZoom && production)await requireLegacyBrowserService();
   productionContext=production;
   if(production && cfg.checkGeneration) {
     await requireGeneration();
@@ -836,7 +910,13 @@ async function open(production = false) {
   if(liveZoom && production) {
     // The same page, adapter guards and grant, with full Chrome in the unit's private network.
     starting='zoom unit gave no DevTools endpoint before timeout';
-    endpoint=await openZoomUnit(cfg.zoomReplaySocket,cfg.production.origin,pageZoom,bounded,unit=>{zoomUnit=unit;})
+    endpoint=await openZoomUnit(async()=>{
+      const link=await connectZoomUnit(cfg.zoomReplaySocket,operationClock.getStore()?.signal);
+      try {
+        if (cfg.checkGeneration) await requireGeneration();
+        return link;
+      } catch (error) { link.destroy(); throw error; }
+    },cfg.production.origin,pageZoom,bounded,unit=>{zoomUnit=unit;})
       .catch(error=>{throw new BrowserLaunchProblem(error.message);});
   } else endpoint=await launchChromium();
   const [port,socketPath]=endpoint;
@@ -2067,16 +2147,17 @@ function replayBuild(root, directory) {
   if (!files['index.html'] || !Array.isArray(replies)) refuse('build-without-index-or-replies');
   return {files, replies};
 }
-function replayExchange(request, signal) {
+async function replayExchange(request, signal) {
+  const socket = await connectZoomUnit(replaySocket, signal, Boolean(page));
   return new Promise((resolve, reject) => {
-    const socket = net.connect({path:replaySocket, signal});
     const chunks = [];
-    socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
     socket.on('data', chunk => chunks.push(chunk));
     socket.on('error', () => reject(Error('replay-unit-unreachable')));
+    socket.on('close', () => reject(Error('replay-unit-closed')));
     socket.on('end', () => {
       try { resolve(JSON.parse(Buffer.concat(chunks))); } catch { reject(Error('replay-unit-gave-no-result')); }
     });
+    socket.write(JSON.stringify(request) + '\n');
   });
 }
 async function zoomReplay(args, signal) {
@@ -2093,7 +2174,6 @@ async function zoomReplay(args, signal) {
   } catch (error) {
     return textResult({status:'refused', reason:error.code ?? error.message});
   }
-  await requireLegacyBrowserService(signal);
   // A listener on the host's loopback that the replay must not reach.
   let reached = 0;
   const probe = net.createServer(socket => { reached++; socket.destroy(); });
@@ -2103,6 +2183,7 @@ async function zoomReplay(args, signal) {
     reply = await replayExchange({builds:prepared, path:route, viewport:viewports[viewport], colorScheme, waitFor,
       probePort:probe.address().port}, signal);
   } catch (error) {
+    if (error instanceof BrowserProblem) throw error;
     return textResult({status:'failed', reason:error.message});
   } finally {
     probe.close();
@@ -2401,6 +2482,7 @@ async function checkProduction(grant) {
      pending.set(req.id,abort);
      work=work.then(()=>handle(req,abort)).finally(()=>pending.delete(req.id));
    }
+   if (process.env.FLEET_HEAVY_CONTROL) for (const abort of pending.values()) abort.abort();
    await work;
  } finally{await close();}
 })().catch(async()=>{try {await close();}catch {}process.exitCode=1;});

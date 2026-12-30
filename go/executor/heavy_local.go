@@ -204,6 +204,8 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		demand = reviewRunMemory
 	case "chrome":
 		demand = binding.ChromeBytes
+	case "chrome-zoom":
+		demand = zoomBrowserMemory
 	default:
 		return errors.New("unknown local heavy command")
 	}
@@ -235,9 +237,14 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		return errors.New("heavy command launch requires a fresh caller identity")
 	}
 	request := contract.HeavyCommandRequest{
-		ExecutionId: &o.execution, Continuation: &invocation.ID,
-		Ticket:  &contract.HeavyCommandTicket{RequestId: invocation.ID, Generation: invocation.Generation},
-		Demands: []contract.HeavyCommandDemand{{HostId: binding.Host, Bytes: demand}},
+		Continuation: &invocation.ID,
+		Ticket:       &contract.HeavyCommandTicket{RequestId: invocation.ID, Generation: invocation.Generation},
+		Demands:      []contract.HeavyCommandDemand{{HostId: binding.Host, Bytes: demand}},
+	}
+	if o.execution != "" {
+		request.ExecutionId = &o.execution
+	} else if tool != "chrome" || invocation.Recover {
+		return errors.New("heavy command execution unavailable")
 	}
 	defer func() {
 		stopCtx, cancelStop := context.WithTimeout(context.Background(), probeWait)
@@ -367,6 +374,10 @@ func runHeavyLocal(args []string) error {
 			return errors.New("heavy command invocation file path is empty")
 		}
 	}
+	browserScratch := len(args) > 0 && args[0] == "--browser-scratch"
+	if browserScratch {
+		args = args[1:]
+	}
 
 	if len(args) == 1 && args[0] == "require-disabled" {
 		return requireLegacyHeavyLocal()
@@ -379,6 +390,9 @@ func runHeavyLocal(args []string) error {
 	}
 	if len(args) < 3 || args[1] != "--" {
 		return errors.New("usage: heavy-local <go|scratch-pg|chrome> -- <command> [args...]")
+	}
+	if browserScratch && args[0] != "chrome" {
+		return errors.New("browser scratch requires Chromium admission")
 	}
 	switch args[0] {
 	case "go", "scratch-pg", "chrome":
@@ -418,6 +432,9 @@ func runHeavyLocal(args []string) error {
 	}
 	cmd := obs.Command(args[2], args[3:]...).Cmd
 	cmd.Env = os.Environ()
+	if browserScratch && reply.Ticket != nil {
+		setEnv(cmd, "FLEET_HEAVY_BROWSER_SCRATCH", "1")
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	var proc *supervise.Proc
 	var holder heavyCommandClient

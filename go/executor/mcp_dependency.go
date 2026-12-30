@@ -289,7 +289,7 @@ func mcpOwnedCommand() error {
 		return runBrowserInOwner(socket, generation, os.Args[1:], 0)
 	}
 	defer lease.Close()
-	if name == sceneChromium {
+	if name == sceneChromium && !heldHeavyLocal("chrome") {
 		if err := requireLegacyHeavyLocal(); err != nil {
 			return err
 		}

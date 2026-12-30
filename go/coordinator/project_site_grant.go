@@ -477,7 +477,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		var target *contract.AgentSiteTarget
 		var execution *agentExecution
 		var capture bool
-		if r.ExecutionId == nil && r.Generation == nil {
+		if r.ExecutionId == nil {
 			target = p.target(deref(r.TargetId))
 		} else if r.ExecutionId != nil {
 			if run == nil {

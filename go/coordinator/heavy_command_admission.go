@@ -64,6 +64,13 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		now := time.Now().UTC()
 		reply := contract.HeavyCommandReply{Enabled: queue.Enabled, Work: []contract.HeavyCommandWork{}}
 		readMoved := false
+		execution := deref(req.ExecutionId)
+		passive := req.ExecutionId == nil
+		if passive {
+			// Use a different namespace from real execution IDs. The origin host is
+			// still checked by Command when a client reads or stops the ticket.
+			execution = "browser-readiness:" + ticket.ID
+		}
 		switch req.Action {
 		case "poll":
 		case "resample":
@@ -73,18 +80,25 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 				// A retry may be recovering an already granted ticket while its group drains.
 				break
 			}
-			if req.Ticket == nil || ticket.Round != 0 || deref(req.ExecutionId) == "" || deref(req.Continuation) == "" {
+			if req.Ticket == nil || ticket.Round != 0 || execution == "" || deref(req.Continuation) == "" {
 				return fail(400, "Expected heavy command identity and continuation")
 			}
-			run, err := executionMaybe(tx, *req.ExecutionId)
-			if err != nil {
-				return err
-			}
-			if run != nil && deref(run.HostID) == host && run.State == "preparing" && !isTrue(run.StopRequested) {
-				return fail(503, "Await execution start receipt before heavy command admission")
-			}
-			if run == nil || deref(run.HostID) != host || run.State != "running" || isTrue(run.StopRequested) {
-				return fail(404, "Heavy command execution unavailable")
+			if passive {
+				if ticket.Generation != 1 || *req.Continuation != ticket.ID || len(req.Demands) != 1 ||
+					req.Demands[0].HostId != host || req.Demands[0].Bytes <= 0 || req.Demands[0].Unknown {
+					return fail(400, "Invalid host browser readiness binding")
+				}
+			} else {
+				run, err := executionMaybe(tx, execution)
+				if err != nil {
+					return err
+				}
+				if run != nil && deref(run.HostID) == host && run.State == "preparing" && !isTrue(run.StopRequested) {
+					return fail(503, "Await execution start receipt before heavy command admission")
+				}
+				if run == nil || deref(run.HostID) != host || run.State != "running" || isTrue(run.StopRequested) {
+					return fail(404, "Heavy command execution unavailable")
+				}
 			}
 			members, err := tx.db().HeavyCommandMembers(tx.ctx(), group)
 			if err != nil {
@@ -98,8 +112,8 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 				}
 				bundle[demand.HostId] = phaseadmission.Demand{Bytes: uint64(demand.Bytes), Unknown: demand.Unknown}
 			}
-			if err := queue.Submit(phaseadmission.Request{Key: ticket.Key, Execution: run.ID, OriginHost: host,
-				Continuation: *req.Continuation, Hosts: bundle}, now); err != nil {
+			if err := queue.Submit(phaseadmission.Request{Key: ticket.Key, Execution: execution, OriginHost: host,
+				Continuation: *req.Continuation, BrowserReadiness: passive, Hosts: bundle}, now); err != nil {
 				return fail(409, err.Error())
 			}
 		case "report":
@@ -121,8 +135,8 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			if req.Ticket == nil {
 				return fail(400, "Expected heavy command identity")
 			}
-			if _, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host); !ok {
-				if req.Action != "status" || deref(req.ExecutionId) == "" {
+			if entry, ok := queue.Command(ticket.Key, execution, host); !ok || entry.BrowserReadiness != passive {
+				if req.Action != "status" || passive || execution == "" {
 					return fail(404, "Heavy command unavailable")
 				}
 				run, err := executionMaybe(tx, *req.ExecutionId)
@@ -150,7 +164,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		}
 		queue.Next(now)
 		if req.Action == "status" || req.Action == "submit" || req.Action == "stop" {
-			entry, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host)
+			entry, ok := queue.Command(ticket.Key, execution, host)
 			if readMoved {
 				entry, ok = queue.RecoveryCommand(ticket.Key, deref(req.ExecutionId))
 			}
@@ -179,23 +193,30 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 func reconcileHeavyCommandOwners(q *Request, queue *phaseadmission.Queue, now time.Time) error {
 	var ids []string
 	for _, entry := range queue.Entries {
-		if entry.State != phaseadmission.Settled && !entry.Stop {
+		if entry.State != phaseadmission.Settled && !entry.Stop && !entry.BrowserReadiness {
 			ids = append(ids, entry.Execution)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	runs, err := q.db().HeavyCommandExecuting(q.ctx(), ids)
-	if err != nil {
-		return err
-	}
-	live := make(map[string]string, len(runs))
-	for _, run := range runs {
-		live[run.ID] = run.HostID
+	live := make(map[string]string, len(ids))
+	if len(ids) != 0 {
+		runs, err := q.db().HeavyCommandExecuting(q.ctx(), ids)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			live[run.ID] = run.HostID
+		}
 	}
 	for _, entry := range queue.Entries {
 		if entry.State == phaseadmission.Settled || entry.Stop {
+			continue
+		}
+		if entry.BrowserReadiness {
+			if now.Sub(entry.QueuedAt) >= contract.BrowserReadinessWait {
+				if err := queue.Stop(entry.Key, "browser readiness deadline", now); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		stopped := live[entry.Execution] != entry.OriginHost

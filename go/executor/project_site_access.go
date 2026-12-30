@@ -142,14 +142,19 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	}
 	started := time.Now()
 	reason := "runtime_unavailable"
+	record := func() {
+		request.Generation = reply.Generation
+		fence := siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request}
+		if e.baseCtx().Err() == nil && request.Generation != nil && fence.current() {
+			e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
+		}
+	}
 	if reply.ReasonCode != nil {
 		// The coordinator signed in and keeps the credential; this host adds that its browser starts.
 		if reason = *reply.ReasonCode; reason == "verified" && e.probeLocalBrowser(e.baseCtx(), configuredLocalBrowser()) != nil {
 			reason = "runtime_unavailable"
 		}
-		if e.baseCtx().Err() == nil {
-			e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
-		}
+		record()
 		return
 	}
 	if reply.Production == nil {
@@ -163,9 +168,7 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 			reason = managedSiteProbeReason(e.browserProbe(authority.Config, home, authority))
 		}
 	}
-	if e.baseCtx().Err() == nil {
-		e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
-	}
+	record()
 }
 
 func managedSiteProbeReason(err error) string {
@@ -280,7 +283,7 @@ func (e *executor) prepareExecutionBrowser(payload any, execution, home string, 
 			admitted, err := e.browserAdmissionEnabled(e.baseCtx())
 			if err == nil {
 				if !admitted {
-					reason = managedSiteProbeReason(browserProbe(authority.Config, home, authority))
+					reason = managedSiteProbeReason(e.browserProbe(authority.Config, home, authority))
 				}
 				if admitted || reason == "verified" {
 					request.Generation, request.TargetId = reply.Generation, reply.TargetId
@@ -318,5 +321,5 @@ func (e *executor) siteBrowserPreview(payload any, home string) (M, *browserAuth
 		// Setup findings stay advisory when this project has declared its site access intent.
 		return nil, nil, nil
 	}
-	return config, nil, e.browserProbe(config, home, nil)
+	return config, nil, e.previewBrowserReady(config, home)
 }

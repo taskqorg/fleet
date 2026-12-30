@@ -93,6 +93,15 @@ func runHeavyCommand(args []string) error {
 	if err := os.Setenv("FLEET_HEAVY_COMMAND_SCOPE", heavyCommandScope(args[0], ticket)); err != nil {
 		return err
 	}
+	if os.Getenv("FLEET_HEAVY_BROWSER_SCRATCH") == "1" {
+		scratch := heavyBrowserScratch(heavyCommandScope(args[0], ticket))
+		if err := os.Mkdir(scratch, 0o700); err != nil {
+			return err
+		}
+		if err := os.Setenv("TMPDIR", scratch); err != nil {
+			return err
+		}
+	}
 	return syscall.Exec(args[2], args[3:], os.Environ())
 }
 
@@ -117,19 +126,42 @@ func (c heavyCommandClient) clean(ctx context.Context, ticket phaseadmission.Tic
 	defer root.Close()
 	name := filepath.Base(scope)
 	populated, err := heavyScopePopulated(root, name)
-	if err != nil || !populated {
-		return !populated && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if !populated {
+		return cleanHeavyBrowserScratch(dir)
 	}
 	if err := stopWorkerScope(ctx, dir); err != nil {
 		// A short-lived scope can exit between the population read and
 		// systemd's stop. Prove emptiness again before settling its fence.
 		populated, observedErr := heavyScopePopulated(root, name)
 		if observedErr == nil && !populated {
-			return true, nil
+			return cleanHeavyBrowserScratch(dir)
 		}
 		return false, errors.Join(err, observedErr)
 	}
 	return false, nil
+}
+
+func heavyBrowserScratch(scope string) string {
+	// The MCP runtime probe also puts a Unix socket below this directory.
+	name := sha256.Sum256([]byte(scope))
+	return filepath.Join("/tmp", fmt.Sprintf("fleet-chrome-%x", name[:16]))
+}
+
+func cleanHeavyBrowserScratch(scope string) (bool, error) {
+	dir := heavyBrowserScratch(scope)
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	if err := validPrivateOwnedDir(dir); err != nil {
+		return false, err
+	}
+	err := os.RemoveAll(dir)
+	return err == nil, err
 }
 
 func heavyScopePopulated(root *os.Root, name string) (bool, error) {

@@ -55,7 +55,7 @@ function unitLink(input, output, rest, accept, firstId) {
 function unitLine(input) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    const done = () => { input.off('data', read); input.off('end', ended); input.off('error', ended); };
+    const done = () => { input.off('data', read); input.off('end', ended); input.off('error', ended); input.off('close', ended); };
     const read = chunk => {
       const end = chunk.indexOf(10);
       if (end < 0) { chunks.push(chunk); return; }
@@ -68,24 +68,26 @@ function unitLine(input) {
     input.on('data', read);
     input.on('end', ended);
     input.on('error', ended);
+    input.on('close', ended);
   });
 }
 // The adapter's side. It relays two things over the unit's socket: its own DevTools connection, and bytes to the one
 // granted origin. own() receives the link before any wait, so a closing adapter can cut it at once.
-async function openZoomUnit(socketPath, origin, percent, bounded, own) {
+async function openZoomUnit(connect, origin, percent, bounded, own) {
   const net = process.getBuiltinModule('node:net'), fs = process.getBuiltinModule('node:fs');
   const target = new URL(origin);
   // A listener on the host's loopback that the unit must not reach.
   let reached = 0;
   const probe = net.createServer(socket => { reached++; socket.destroy(); });
   await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
-  const socket = net.connect({path:socketPath});
-  socket.on('error', () => {});
-  let link, server;
-  const close = () => { server?.close(); link?.destroy(); socket.destroy(); };
+  let socket, link, server, closed = false;
+  const close = () => { closed = true; server?.close(); link?.destroy(); socket?.destroy(); };
   own({close});
   const refuse = cause => { close(); throw Error(cause); };
   try {
+    socket = await connect();
+    socket.on('error', () => {});
+    if (closed) refuse('zoom unit closed before launch');
     socket.write(JSON.stringify({live:{origin:target.origin, percent}, probePort:probe.address().port}) + '\n');
     let reply, rest;
     try {

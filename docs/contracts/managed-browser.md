@@ -116,6 +116,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `<releases>/tools/chromium-full/<sha256>/` and loaded its [AppArmor profile](../../deploy/infrastructure/fleet-browser-chrome-full.apparmor).
   Full Chrome runs nowhere else on a managed host. Each request gets a new unit with `PrivateNetwork=yes`, no home folders and Chromium's sandbox.
   Playwright answers every page request from the builds in memory, so nothing listens or connects.
+  With [host admission](execution-and-dispatch.md#heavy-command-admission) enabled, the unit waits for the ticket's cgroup record before creating the profile. An open page keeps its own reservation during replay. When the replay's admission wait expires with that page open, the caller can close the page and try again.
   - `builds` names one or two folders under the run's `$TMPDIR`, each with `index.html`. Links, special files and
     folders elsewhere are refused before a request is sent. `path`, `viewport`, `colorScheme` and `waitFor`
     (a selector to wait for) apply to both builds. The browser clock zone is UTC.

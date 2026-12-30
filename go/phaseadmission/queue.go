@@ -28,6 +28,8 @@ type Request struct {
 	Continuation string
 	// Capture is an internal fixed renderer child, owned by the designer's execution.
 	Capture bool `json:",omitempty"`
+	// BrowserReadiness is a passive run owned by the authenticated origin host.
+	BrowserReadiness bool `json:",omitempty"`
 	// Hosts are actual execution hosts. Each entry is the host's combined
 	// upper bound for the complete bundle, including nested steps.
 	Hosts map[string]Demand
