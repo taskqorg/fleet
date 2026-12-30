@@ -13,12 +13,12 @@ import {fakeS3} from '../s3-fake.ts';
 
 export const OWNER = 'owner@trial.test', MEMBER = 'member@trial.test', HOST = 'trial-host', REPO = 'trial/example';
 export type Reply = {status: number, body: any};
-export type Turn = {text: string, cwd: string, output: string, finish: (reply?: string) => void, tool: (server: string, name: string, args: object) => Promise<any>};
+export type Turn = {text: string, cwd: string, output: string, pid: number, finish: (reply?: string) => void, tool: (server: string, name: string, args: object) => Promise<any>};
 export type Hook = (path: string, body: any, raw: Buffer) => ((reply: any) => any) | void;
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=trial', '-c', 'user.email=trial@trial.test', '-c', 'commit.gpgsign=false', ...args], {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
 
-export async function startWorld() {
+export async function startWorld(executorEnv: (dir: string) => Record<string, string> = () => ({})) {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-smoke-')), at = (...p: string[]) => join(dir, ...p);
   for (const d of ['bin', 'home', 'native', 'codex', 'data', 'stores', 'forge', 'checkout']) mkdirSync(at(d), {mode: 0o700});
   for (const name of ['codex', 'gh']) { copyFileSync(join(root, `tests/trial/stub/${name}.mjs`), at('bin', name)); chmodSync(at('bin', name), 0o755); }
@@ -138,11 +138,14 @@ export async function startWorld() {
   await registerStore('trial-store');
 
   let executor: ChildProcess;
+  const fixtureExecutorEnv = executorEnv(dir);
+  const executorPID = () => executor.pid;
   const startExecutor = () => { executor = spawn(join(root, 'go/bin/fleet-executor'), [], {cwd: dir, detached: true, stdio: ['ignore', 'ignore', process.env.FLEET_TRIAL_VERBOSE ? 'inherit' : 'ignore'], env: {
     PATH: at('bin') + ':' + process.env.PATH, HOME: at('home'), LANG: 'C.UTF-8', ...(process.env.XDG_RUNTIME_DIR ? {XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR} : {}),
     FLEET_DATA_DIR: at('data'), FLEET_COORDINATOR_URL: `http://127.0.0.1:${(proxy.address() as any).port}`, FLEET_HOST_ID: HOST, FLEET_HOST_SECRET_FILE: at('host-secret'),
     FLEET_CF_ACCESS_FILE: at('unused'), FLEET_BUGSINK_DSN: '', FLEET_NATIVE_HOME: at('native'), FLEET_CODEX_HOME: at('codex'), FLEET_CODEX_BIN: at('bin/codex'),
     FLEET_FORGE_CONFIG_DIR: at('forge'), FLEET_FORGE_REPOSITORIES: 'github.com/' + REPO,
+    ...fixtureExecutorEnv,
   }}); };
   const killExecutor = async () => { if (executor?.exitCode === null && executor.signalCode === null) { executor.kill('SIGKILL'); await once(executor, 'exit'); } };
   process.on('exit', () => executor?.kill('SIGKILL')); // also after a crash of the smoke itself
@@ -193,6 +196,6 @@ export async function startWorld() {
     await c.halt('SIGKILL', 5_000); await c.stop();
     try { rmSync(dir, {recursive: true, force: true, maxRetries: 5}); } catch {} // podman, which the executor probes for, can leave folders under home that only it may remove
   };
-  return {dir, at, c, halt, start, git, until, tick, call, as, ask, op, ok, stream, changes, turns, turn, hooks, host, registerStore, startExecutor, killExecutor, session, site: `http://127.0.0.1:${(site.address() as any).port}`, stop};
+  return {dir, at, c, halt, start, git, until, tick, call, as, ask, op, ok, stream, changes, turns, turn, hooks, host, registerStore, startExecutor, killExecutor, executorPID, session, site: `http://127.0.0.1:${(site.address() as any).port}`, stop};
 }
 export type World = Awaited<ReturnType<typeof startWorld>>;

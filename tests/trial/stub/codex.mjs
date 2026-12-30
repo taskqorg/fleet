@@ -22,7 +22,7 @@ createInterface({input: process.stdin}).on('line', line => {
     let played = false;
     const smoke = connect(Number(readFileSync(join(dirname(process.argv[1]), 'port'), 'utf8')), '127.0.0.1');
     const tell = o => smoke.write(JSON.stringify(o) + '\n');
-    tell({text: params.input.map(i => i.text ?? '').join('\n'), cwd: process.cwd(), output: process.env.FLEET_OUTPUT_DIR});
+    tell({text: params.input.map(i => i.text ?? '').join('\n'), cwd: process.cwd(), output: process.env.FLEET_OUTPUT_DIR, pid: process.pid});
     smoke.on('error', () => {}).on('close', () => { if (!played) process.exit(1); });
     createInterface({input: smoke}).on('error', () => {}).on('line', async line => {
       const {call, reply} = JSON.parse(line);
@@ -45,6 +45,21 @@ createInterface({input: process.stdin}).on('line', line => {
 
 // One call of a tool the run was given, through the MCP server command in this process's arguments.
 async function tool(server, name, args) {
+  // The disposable WAIT drill drives the existing native owner from this
+  // harness process. These are fixture controls, not MCP tools.
+  if (server === 'wait-fixture' && process.env.FLEET_HEAVY_CONTROL && process.env.FLEET_HEAVY_EXECUTOR) {
+    const command = process.env.FLEET_HEAVY_EXECUTOR;
+    const done = new Promise((resolve, reject) => {
+      const child = spawn(command, ['heavy-local', ...args.argv], {stdio: ['ignore', 'pipe', 'pipe']});
+      let stdout = '', stderr = '';
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('exit', (code, signal) => resolve({pid: child.pid, code, signal, stdout, stderr}));
+      if (name === 'launch') child.on('spawn', () => resolve({pid: child.pid}));
+    });
+    return done;
+  }
   const config = key => JSON.parse(process.argv.find(a => a.startsWith(`mcp_servers.${server}.${key}=`)).split(/=(.*)/s)[1]);
   const p = spawn(config('command'), config('args'), {stdio: ['pipe', 'pipe', 'inherit']}), lines = createInterface({input: p.stdout})[Symbol.asyncIterator]();
   const rpc = async (id, method, params) => {
