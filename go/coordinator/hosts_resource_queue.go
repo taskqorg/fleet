@@ -137,7 +137,10 @@ func readResourceQueue(q *Request, view *contract.HostResourceQueue, queue *phas
 		parked := entry.Parked()
 		held := answer.Result == phaseadmission.Prepared && !entry.Released[host] && entry.State != phaseadmission.Settled
 		releasedAt := entry.ReleaseAt[host]
-		newRelease := !view.Offline && !releasedAt.IsZero() && (view.ReleasedAt == nil || releasedAt.UnixMilli() > *view.ReleasedAt)
+		// The release acknowledgement also seals failed preparations. A
+		// reservation was held only when this round recorded Prepared here.
+		newRelease := !view.Offline && answer.Result == phaseadmission.Prepared && !releasedAt.IsZero() &&
+			(view.ReleasedAt == nil || releasedAt.UnixMilli() > *view.ReleasedAt)
 		if !parked && !held && !newRelease {
 			continue
 		}
@@ -203,6 +206,16 @@ func readResourceQueue(q *Request, view *contract.HostResourceQueue, queue *phas
 func resourceWaitDetail(entry phaseadmission.Entry, answer phaseadmission.HostResult) (*string, *string) {
 	if entry.State == phaseadmission.Preparing {
 		return new("Checking the requested bundle"), new("All participants confirm fresh reservations")
+	}
+	// A round stops on its first refusal. The blocker may be another host
+	// in the same bundle, even when this host already prepared its share.
+	if string(answer.Result) != entry.Reason && entry.Reason != "" {
+		for _, response := range entry.Responses {
+			if string(response.Result) == entry.Reason {
+				answer = response
+				break
+			}
+		}
 	}
 	if entry.State == phaseadmission.Aborting {
 		reason := entry.Reason

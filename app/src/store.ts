@@ -530,7 +530,8 @@ function restoreDoc(name: string, made: DocEntry) {
     } catch { /* The mounted read can still get a fresh snapshot. */ }
   });
 }
-const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
+const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list'
+  || name === 'hosts_resource_queue';
 const configurationObservation = (name?: OpName) => name === 'project_context' || name === 'trigger_list' || name === 'bot_runs';
 export const readResyncEpoch = cell(0);
 function invalidateDoc(entry: DocEntry, showStale = true) {

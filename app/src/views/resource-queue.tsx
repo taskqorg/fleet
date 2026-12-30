@@ -13,7 +13,7 @@ export function ResourceQueues(props: {
   // Use the same refresh cadence as Live's host readings.
   const read = useOp('hosts_resource_queue', props.request, { every: 5000, revalidate: true });
   const unavailable = () => readAccessLost(read.status) || read.state === 'signed-out';
-  const historical = () => read.state === 'offline' || read.stale || read.restored || !!read.error;
+  const historical = () => read.state !== 'current' || read.awaitingReply || read.stale || !!read.error;
   const hosts = createMemo(() => unavailable() ? [] : read.data?.hosts ?? []);
   const unconfigured = (): ResourceQueueModel | null => (
     !unavailable() && read.data?.unconfigured === true
