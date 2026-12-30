@@ -335,7 +335,7 @@ func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error
 		why = string(rf)
 	}
 	name, _ := valStr(q.Name)
-	implicitAbsolute := strings.TrimSpace(name) == "" && q.Path != nil && filepath.IsAbs(*q.Path)
+	nameUsesAbsolutePath := false
 	if strings.TrimSpace(name) == "" {
 		name = ""
 		if q.Path != nil {
@@ -344,6 +344,8 @@ func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error
 				f.Close()
 			}
 			name = cmp.Or(name, *q.Path)
+			nameUsesAbsolutePath = filepath.IsAbs(*q.Path) &&
+				(name == *q.Path || name == strings.Join(pathParts(*q.Path), "/"))
 		}
 	}
 	// The coordinator takes no empty, "." or ".." component.
@@ -355,8 +357,8 @@ func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error
 	if name == "" {
 		return refusal(why + "; the file is required: save it with required=true before the run ends, or the run fails")
 	}
-	if implicitAbsolute {
-		return refusal(why + "; the file is required: save it with required=true under the same artifact name before the run ends, or the run fails")
+	if nameUsesAbsolutePath {
+		return refusal(why + "; the file is required: retry before the run ends with required=true and set name to the original path with empty, '.' and '..' components removed. Join the remaining components with '/' (for example, /tmp/proof.txt becomes tmp/proof.txt)")
 	}
 	return refusal(why + "; the file is required: save it with the name " + enc(name) + " before the run ends, or the run fails")
 }
