@@ -89,9 +89,11 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 	stopped := make(chan phaseadmission.Ticket, 2)
 	peerReady := make(chan struct{}, 1)
 	disconnect := make(chan struct{})
+	finish := make(chan struct{})
 	allow := make(chan phaseadmission.Key, 1)
 	q := phaseadmission.Queue{Enabled: true}
 	var mu sync.Mutex
+	var reports int
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/fixture":
@@ -102,6 +104,14 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 			peerReady <- struct{}{}
 			select {
 			case <-disconnect:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			case <-ctx.Done():
+			}
+			return
+		case r.Method == "POST" && r.URL.Path == "/finish":
+			select {
+			case <-finish:
 				w.WriteHeader(http.StatusNoContent)
 			case <-r.Context().Done():
 			case <-ctx.Done():
@@ -120,6 +130,32 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 		}
 		reply := contract.HeavyCommandReply{Enabled: true, Work: []contract.HeavyCommandWork{}}
 		if req.Action == "poll" {
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
+		if req.Action == "resample" {
+			for _, work := range q.Work(host) {
+				reply.Work = append(reply.Work, contract.HeavyCommandWork{Action: work.Action,
+					Ticket: contract.HeavyCommandTicket{RequestId: work.ID, Generation: int64(work.Generation), Round: int64(work.Round)},
+					Demand: contract.HeavyCommandDemand{HostId: host, Bytes: int64(work.Demand.Bytes)}})
+			}
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
+		if req.Action == "report" {
+			reports++
+			if reports != 1 || req.Ticket == nil || req.Ticket.Generation != 1 || req.Ticket.Round != 1 ||
+				req.Answer == nil || req.Answer.Result != string(phaseadmission.Released) ||
+				req.Answer.Condition != phaseadmission.OriginLaunchRecorded {
+				http.Error(w, "unexpected host release report", 400)
+				return
+			}
+			key := phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)}
+			if err := q.Report(phaseadmission.Ticket{Key: key, Round: uint64(req.Ticket.Round)}, host,
+				phaseadmission.HostResult{Result: phaseadmission.Released, Condition: req.Answer.Condition}, time.Now()); err != nil {
+				http.Error(w, "host report does not match the active ticket", 409)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(reply)
 			return
 		}
@@ -233,7 +269,7 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 	var start workerStartReply
 	noErr(t, json.NewDecoder(bufio.NewReader(ready)).Decode(&start))
 	if !start.Ok {
-		t.Fatal("ordinary guarded ACP worker refused launch")
+		t.Fatalf("ordinary guarded ACP worker refused launch: %s", strings.ReplaceAll(start.FailReason, os.TempDir(), "<fixture>"))
 	}
 	workerPIDText, err := os.ReadFile(filepath.Join(workerDir, "worker.pid"))
 	noErr(t, err)
@@ -304,22 +340,31 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 	if ticket.Key != key || ticket.Round != round {
 		t.Fatal("stop does not match the original ticket and round")
 	}
+	acpBrowserUntil(t, ctx, "MCP and Chromium process drainage after transport loss", func() bool {
+		return gone(helper.pid, helper.birth) && (phase != "live" || gone(guardian.pid, guardian.birth) && gone(browser.pid, browser.birth))
+	})
+	acpBrowserAbsent(t, helper.profile)
 	if phase == "live" {
-		client := heavyCommandClient{slice: slice, journal: journal}
+		token, err := hostSecret(secret)
+		noErr(t, err)
+		client := heavyCommandClient{host: host, transport: newTransferClient(gateway.URL, token, host, nil), slice: slice, journal: journal}
 		acpBrowserUntil(t, ctx, "scope cleanup and journal release", func() bool {
-			ok, err := journal.release(ctx, ticket, func(launch heavyCommandLaunch) (bool, error) {
-				return client.clean(ctx, ticket, launch.Scope)
-			})
+			reply, err := client.exchange(ctx, contract.HeavyCommandRequest{Action: "resample"})
 			noErr(t, err)
-			return ok
+			if len(reply.Work) == 0 {
+				return true
+			}
+			if len(reply.Work) != 1 || reply.Work[0].Action != "release" || reply.Work[0].Ticket.RequestId != key.ID {
+				t.Fatal("coordinator did not return the original release directive")
+			}
+			noErr(t, client.reconcile(ctx, reply.Work[0]))
+			return false
 		})
 		mu.Lock()
-		err := q.Report(ticket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, time.Now())
 		entry, found := q.Command(key, execution, host)
 		mu.Unlock()
-		noErr(t, err)
-		if !found || entry.State != phaseadmission.Settled || len(entry.Released) != 1 || !entry.Released[host] {
-			t.Fatal("queue did not settle exactly one release")
+		if !found || entry.State != phaseadmission.Settled || !entry.Released[host] {
+			t.Fatal("queue did not settle the reported release")
 		}
 		prior := guardian
 		row()
@@ -336,16 +381,17 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 		}
 		state = "cancelled"
 	}
-	acpBrowserUntil(t, ctx, "MCP and Chromium process drainage", func() bool {
-		return gone(helper.pid, helper.birth) && (phase != "live" || gone(guardian.pid, guardian.birth) && gone(browser.pid, browser.birth))
-	})
-	acpBrowserAbsent(t, helper.profile)
 	acpBrowserUntil(t, ctx, "original scope set", func() bool {
 		return slices.Equal(baseline, acpBrowserScopes(t, slice, workerScope(workerDir)))
 	})
 	if len(queued)+len(stopped)+len(allow) != 0 {
 		t.Fatal("fixture observed an extra admission transition")
 	}
+	if !descendant(start.Pid, workerPID) {
+		t.Fatal("ACP harness exited before MCP cleanup was observed")
+	}
+	acpBrowserAbsent(t, filepath.Join(workerDir, "exit.json"))
+	close(finish)
 	err = cmd.Wait()
 	waited = true
 	noErr(t, err)
@@ -369,8 +415,14 @@ func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, dige
 	if populated {
 		t.Fatal("guarded worker scope is still populated")
 	}
-	t.Logf("ACP_CLEAN phase=%s id=%s generation=%d round=%d rows=%d state=%s profile=absent processes=gone scopes=unchanged",
-		phase, key.ID, key.Generation, round, rows, state)
+	mu.Lock()
+	reportCount := reports
+	mu.Unlock()
+	if (phase == "live" && reportCount != 1) || (phase == "queued" && reportCount != 0) {
+		t.Fatal("unexpected number of release reports")
+	}
+	t.Logf("ACP_CLEAN phase=%s id=%s generation=%d round=%d rows=%d release_reports=%d state=%s profile=absent processes=gone scopes=unchanged",
+		phase, key.ID, key.Generation, round, rows, reportCount, state)
 }
 
 type acpBrowserWitness struct {

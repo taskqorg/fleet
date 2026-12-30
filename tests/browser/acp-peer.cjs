@@ -49,6 +49,8 @@ async function run() {
         const [, signal] = await closed
         if (signal !== 'SIGKILL') throw Error('MCP loss not observed')
       }
+      const finish = await fetch(origin + '/finish', { method: 'POST' })
+      if (!finish.ok) throw Error('cleanup observation failed')
       result = { stopReason: 'end_turn' }
     } else {
       throw Error('unexpected ACP request')
