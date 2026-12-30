@@ -142,7 +142,7 @@ func namedMCPBinding(registry, account, name, root string) (M, error) {
 // wrapperEnv: the variables a harness passes to the Fleet MCP wrapper, the project cache variables included, so Code
 // Mode's sh keeps the project cache (T-FLT-1232).
 func wrapperEnv() []any {
-	return append([]any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", "GOMAXPROCS", "GOENV", "GOFLAGS", goToolLockEnv, runTraceEnv, mcpOwnerPIDKey, heavyGoShimEnv, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"}, anyStrings(projectCacheVars())...)
+	return append([]any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", "GOMAXPROCS", "GOENV", "GOFLAGS", goToolLockEnv, runTraceEnv, runMarkerKey, mcpOwnerPIDKey, heavyGoShimEnv, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"}, anyStrings(projectCacheVars())...)
 }
 
 func mcpChildEnv(path string) []string {
@@ -213,6 +213,9 @@ func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 	}
 	cmd := obs.Command(command, args...)
 	cmd.Env = mcpChildEnv(spec.ChildPath)
+	if len(args) >= 2 && args[0] == "mcp" && args[1] == "code" {
+		passEnv(cmd.Cmd, runMarkerKey)
+	}
 	if home := spec.ChildHome; home != "" {
 		st, err := os.Lstat(home)
 		if err != nil || !filepath.IsAbs(home) || !st.IsDir() || st.Mode().Perm() != 0700 || owner(st) != os.Geteuid() {

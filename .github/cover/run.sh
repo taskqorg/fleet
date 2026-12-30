@@ -20,18 +20,21 @@ for arm in base head; do
   fi
   test "$(git -C "$source" rev-parse HEAD)" = "$sha"
   git -C "$source" rev-parse HEAD > "$COVER_EVIDENCE/commit"
+  set +e
   (
+    set -e
     cd "$source/go"
     export COVER_BIN="$RUNNER_TEMP/executor-$arm"
+    export COVER_PROOF="$RUNNER_TEMP/cover-proof-$arm"
     export GOCACHE="$RUNNER_TEMP/cover-go-cache-$arm"
     go build -o "$COVER_BIN" ./executor
     sha256sum "$COVER_BIN" > "$COVER_EVIDENCE/binary.sha256"
     jq -n --arg k "$PWD/executor/cover_proof_test.go" --arg v "$repo/.github/cover/proof.go.in" \
       '{Replace:{($k):$v}}' > "$RUNNER_TEMP/cover-overlay.json"
-    go test -c -overlay "$RUNNER_TEMP/cover-overlay.json" -o "$RUNNER_TEMP/cover-proof" ./executor
+    go test -c -overlay "$RUNNER_TEMP/cover-overlay.json" -o "$COVER_PROOF" ./executor
     # Only the local coordinator fixture answers executor requests. The user bus remains a Unix socket.
     cd executor
-    sudo --preserve-env=PATH,RUNNER_TEMP,COVER_BIN,COVER_ARM,COVER_EVIDENCE,COVER_DRIVER,GOCACHE,XDG_RUNTIME_DIR,DBUS_SESSION_BUS_ADDRESS \
+    sudo --preserve-env=PATH,COVER_PROOF,COVER_BIN,COVER_ARM,COVER_EVIDENCE,COVER_DRIVER,GOCACHE,XDG_RUNTIME_DIR,DBUS_SESSION_BUS_ADDRESS \
       unshare --net bash -c '
         ip link set lo up
         test "$(ip -o link show | cut -d: -f2 | xargs)" = lo || exit 1
@@ -39,8 +42,11 @@ for arm in base head; do
           XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
           COVER_BIN="$COVER_BIN" COVER_ARM="$COVER_ARM" COVER_EVIDENCE="$COVER_EVIDENCE" \
           COVER_DRIVER="$COVER_DRIVER" GOCACHE="$GOCACHE" \
-          "$RUNNER_TEMP/cover-proof" -test.v -test.run "^TestCoverAdmission$" -test.timeout 240s
+          "$COVER_PROOF" -test.v -test.run "^TestCoverAdmission$" -test.timeout 240s
       '
-  ) 2>&1 | tee "$COVER_EVIDENCE/run.log" || status=1
+  ) 2>&1 | tee "$COVER_EVIDENCE/run.log"
+  result=$?
+  set -e
+  if (( result != 0 )); then status=1; fi
 done
 exit "$status"

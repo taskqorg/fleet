@@ -81,7 +81,16 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 		}
 		argsList = append(argsList, value)
 	}
-	argv, err := shellArgv(policy, s.spec.Sandbox, cwd, tmp, command, argsList)
+	modeDir := ""
+	if tool == "" && policy != nil && policy.Sandbox && runtime.GOOS == "linux" &&
+		os.Getenv("FLEET_HEAVY_CONTROL") != "" && os.Getenv(heavyGoShimEnv) != "" {
+		var closeMode func()
+		modeDir, closeMode, err = codeGoMode()
+		if err == nil {
+			defer closeMode()
+		}
+	}
+	argv, err := shellArgv(policy, s.spec.Sandbox, cwd, tmp, command, argsList, modeDir)
 	if err != nil {
 		return nil, callError("error", "sandbox", err.Error())
 	}
@@ -109,6 +118,9 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 	cmd.ExtraFiles = files
 	cmd.Dir = cwd
 	cmd.Env = shellEnv(s.spec.Env, policy)
+	if modeDir != "" {
+		setEnv(cmd.Cmd, codeGoModeEnv, modeDir)
+	}
 	launchCtx := context.Background()
 	var holder heavyCommandClient
 	var ticket *phaseadmission.Ticket
@@ -414,7 +426,7 @@ func darwinShellProfileDeny(roots, protected, hidden, visible []string, network 
 // sandbox that reads files, writes only the policy's write roots and the temporary directories (nothing for a read-only
 // start), signals only inside itself, reaches no host Unix socket, and has network only when the policy says so. A write
 // root's .git stays read-only unless another write root lies inside it, as in Codex. tmp is the private /tmp on Linux.
-func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []string) ([]string, error) {
+func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []string, modeDir ...string) ([]string, error) {
 	bash := "/bin/bash"
 	if !isFile(bash) {
 		bash = "/bin/sh"
@@ -557,6 +569,9 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		if shim := os.Getenv(heavyGoShimEnv); shim != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
 			// Expose the launcher file under the private /tmp, never its owner socket or directory.
 			argv = append(argv, "--ro-bind", exe(), filepath.Join(shim, "go"))
+		}
+		if len(modeDir) > 0 && modeDir[0] != "" {
+			argv = append(argv, "--ro-bind", modeDir[0], modeDir[0])
 		}
 		if readOnly {
 			argv = append(argv, "--remount-ro", "/tmp")

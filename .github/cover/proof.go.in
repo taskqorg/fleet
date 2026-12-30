@@ -59,6 +59,11 @@ func TestCoverAdmission(t *testing.T) {
 		{"code-disabled", "go build -C tiny -o ../built .", "built", true, true, true, 0, 0, 0},
 		{"code-light", "go version", "", true, true, false, 0, 0, 0},
 		{"code-compound", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 1},
+		{"code-compound-disabled", "printf prefix; go build -C tiny -o ../built .", "built", true, true, true, 0, 0, 0},
+		{"code-compound-transition", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 0},
+		{"code-compound-cancel", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 1},
+		{"code-compound-lost-mode", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 1},
+		{"code-check-wrapper", "bash scripts/check.sh go-build", "wrapped", true, true, false, 1, 10, 0},
 		{"code-wrapper", "bash scripts/check-scratch.sh -- go build -C tiny -o ../built .", "built", true, true, false, 1, 10, 0},
 		{"code-scratch-denied", "scripts/check-scratch.sh --pg -- bash pg-suite", "tested", true, true, false, 0, 20, -1},
 		{"code-unsandboxed-light", "go version", "", true, false, false, 0, 0, 0},
@@ -100,6 +105,27 @@ func TestStage(t *testing.T) {
 }
 `, 0600)
 			write(filepath.Join(work, "pg-suite"), "set -eu\npsql -XAtqc 'select 42'\ngo test -C tiny -count=1\n", 0600)
+			if tc.name == "code-check-wrapper" {
+				module := filepath.Join(work, "go")
+				if err := os.Mkdir(module, 0700); err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(module, "go.mod"), "module example.invalid/wrapper\n\ngo 1.24\n", 0600)
+				write(filepath.Join(module, "check.go"), "package wrapper\n//go:generate bash -c \"test x$FLEET_CHECK_SCRATCH = x1 && cat /proc/self/cgroup > ../wrapped\"\n", 0600)
+				for _, name := range []string{"coordinator", "executor", "gateway", "update", "watch"} {
+					dir := filepath.Join(module, name)
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					write(filepath.Join(dir, "main.go"), "package main\nfunc main(){}\n", 0600)
+				}
+				if output, err := exec.Command("git", "-C", work, "init", "-q").CombinedOutput(); err != nil {
+					t.Fatalf("prepare wrapper checkout: %v %s", err, output)
+				}
+			}
+			compilerTrace := filepath.Join(work, "compiler.cgroup")
+			compilerHook := filepath.Join(work, "trace-compiler")
+			write(compilerHook, "#!/bin/bash\nset -eu\ncat /proc/self/cgroup >> "+compilerTrace+"\nexec \"$@\"\n", 0700)
 			for _, name := range []string{"check.sh", "check-scratch.sh"} {
 				data, err := os.ReadFile(filepath.Join("../../scripts", name))
 				if err != nil {
@@ -108,7 +134,11 @@ func TestStage(t *testing.T) {
 				write(filepath.Join(work, "scripts", name), string(data), 0700)
 			}
 
-			journalPath := filepath.Join(root, "heavy.sqlite")
+			journalDir := filepath.Join(root, "journal")
+			if err := os.Mkdir(journalDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			journalPath := filepath.Join(journalDir, "heavy.sqlite")
 			db, err := openHeavyCommandJournal(journalPath)
 			if err != nil {
 				t.Fatal(err)
@@ -121,7 +151,7 @@ func TestStage(t *testing.T) {
 			path := filepath.Join(work, tc.marker)
 			var mu sync.Mutex
 			var polls, submits, statuses, released int
-			var early bool
+			var early, canceled bool
 			var launchScope string
 			var launchPID int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +167,18 @@ func TestStage(t *testing.T) {
 				reply := contract.HeavyCommandReply{Enabled: !tc.disabled, Work: []contract.HeavyCommandWork{}}
 				if req.Action == "poll" {
 					polls++
+					if tc.name == "code-compound-transition" {
+						reply.Enabled = polls != 1
+					}
+					if tc.name == "code-compound-cancel" {
+						<-r.Context().Done()
+						canceled = true
+						return
+					}
+					if tc.name == "code-compound-lost-mode" {
+						http.Error(w, "fixture lost the mode response", http.StatusForbidden)
+						return
+					}
 				} else {
 					if req.Ticket == nil || req.Ticket.RequestId == "" || req.Continuation == nil || str0(req.ExecutionId) != "cover-"+tc.name {
 						fail("missing execution request identity")
@@ -155,10 +197,12 @@ func TestStage(t *testing.T) {
 						reply.State = &waiting
 					case "status":
 						statuses++
-						if tc.marker != "" {
-							if _, err := os.Stat(path); err == nil {
-								early = true
-							}
+						if _, err := os.Stat(compilerTrace); !os.IsNotExist(err) {
+							early = true
+						}
+						files, err := filepath.Glob(filepath.Join(root, "data", "run-tmp", "cover-"+tc.name, "fleet-check.*"))
+						if err != nil || len(files) != 0 {
+							early = true
 						}
 						result, err := journal.prepare(ctx, ticket, phaseadmission.Demand{Bytes: uint64(tc.demand)}, time.Minute,
 							func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error) {
@@ -203,7 +247,8 @@ func TestStage(t *testing.T) {
 				HeavyLocal: &heavyLocalBinding{Host: "cover-host", URL: server.URL, SecretFile: token, Journal: journalPath,
 					OutboxJournal: filepath.Join(root, "outbox.sqlite"), Slice: slice, GoBytes: 10, PGSuiteBytes: 20},
 				CmdEnv: []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GOENV=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off",
-					"GOCACHE=" + os.Getenv("GOCACHE"), "FLEET_OUTPUT_DIR=" + output, "COVER_RESULT=" + filepath.Join(store, "mcp.json")},
+					"GOCACHE=" + os.Getenv("GOCACHE"), "GOFLAGS=-toolexec=" + compilerHook,
+					"FLEET_OUTPUT_DIR=" + output, "COVER_RESULT=" + filepath.Join(store, "mcp.json")},
 			}
 			if tc.code {
 				spec.Kind, spec.Harness, spec.CmdPath, spec.CmdArgs = "harness", "codex", driver, []string{driver}
@@ -212,10 +257,18 @@ func TestStage(t *testing.T) {
 				if tc.codeExit < 0 {
 					source = "try { await sh(" + enc(tc.command) + "); return {code:0}; } catch(e) { return {code:-1, error:e.code, details:e.output}; }"
 				}
+				switch tc.name {
+				case "code-compound-cancel":
+					source = "const r=await sh(" + enc(tc.command) + ", {timeoutMs:2000}); return {code:r.timedOut ? 1 : 0, stderr:r.stderr};"
+				case "code-compound-transition":
+					source = "const first=await sh(" + enc(tc.command) + "); const second=await sh(" +
+						enc("printf prefix; go build -C tiny -o ../later .") +
+						"); return {code:first.code === 0 && second.code === 1 ? 0 : 1, stderr:second.stderr};"
+				}
 				spec.CmdEnv = append(spec.CmdEnv, "COVER_SOURCE="+source)
 				codePath := filepath.Join(dir, "code.json")
 				code := codeSpec{Dir: work, Read: []string{work}, ReadReal: []string{work}, Node: node, Sandbox: "/usr/bin/bwrap",
-					Guard: guard, DeliveryDir: deliveries, Env: map[string]string{"FLEET_OUTPUT_DIR": output, runMarkerKey: execution},
+					Guard: guard, DeliveryDir: deliveries, Env: map[string]string{"FLEET_OUTPUT_DIR": output},
 					Shell: &codeShell{Sandbox: tc.sandbox, Read: []string{work, output}, Write: []string{work, output, os.Getenv("GOCACHE")}, Hide: []string{taskDir}},
 				}
 				if err := os.MkdirAll(taskDir, 0700); err != nil {
@@ -259,10 +312,18 @@ func TestStage(t *testing.T) {
 			if !started.Ok || runCtx.Err() != nil {
 				t.Fatalf("worker unavailable: %s %v", started.FailReason, runCtx.Err())
 			}
+			if !tc.code {
+				var exit workerExit
+				data, err := os.ReadFile(filepath.Join(dir, "exit.json"))
+				if err != nil || json.Unmarshal(data, &exit) != nil || !exit.Succeeded {
+					t.Fatalf("native shell did not complete successfully: %v %s", err, data)
+				}
+			}
 			_, markerErr := os.Stat(path)
 			wantedMarker := tc.marker != "" && tc.codeExit == 0
 			gotMarker := tc.marker != "" && markerErr == nil
 			actualCode := 0
+			var shellStderr string
 			if tc.code {
 				body, err := os.ReadFile(filepath.Join(store, "mcp.json"))
 				if err != nil {
@@ -277,9 +338,13 @@ func TestStage(t *testing.T) {
 				}
 				actualCode = -99
 				for _, part := range response.Result.Content {
-					var payload struct{ Code *int }
+					var payload struct {
+						Code   *int
+						Stderr string
+					}
 					if json.Unmarshal([]byte(part.Text), &payload) == nil && payload.Code != nil {
 						actualCode = *payload.Code
+						shellStderr = payload.Stderr
 					}
 				}
 			}
@@ -294,6 +359,10 @@ func TestStage(t *testing.T) {
 			if err != nil || len(found) != 0 {
 				t.Fatalf("scratch directories remain: %v %v", found, err)
 			}
+			modeFiles, err := filepath.Glob(filepath.Join(taskDir, "run-tmp", execution, "fleet-code-go-mode-*"))
+			if err != nil || len(modeFiles) != 0 {
+				t.Fatalf("mode channel directories remain: %v %v", modeFiles, err)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if launchScope != "" {
@@ -301,10 +370,42 @@ func TestStage(t *testing.T) {
 					t.Fatalf("worker scope remains or cannot be checked: %s %v", launchScope, err)
 				}
 			}
+			if gotMarker && (tc.marker == "tested" || tc.marker == "wrapped") && launchScope != "" {
+				data, err := os.ReadFile(path)
+				if err != nil || strings.TrimSpace(string(data)) != "0::"+strings.TrimPrefix(launchScope, "/sys/fs/cgroup") {
+					t.Fatalf("test process ran outside its ticket scope: %v %s", err, data)
+				}
+			}
+			trace, traceErr := os.ReadFile(compilerTrace)
+			if traceErr == nil {
+				write(filepath.Join(store, "compiler.cgroup"), string(trace), 0600)
+			}
+			if tc.count > 0 && gotMarker && launchScope != "" {
+				want := "0::" + strings.TrimPrefix(launchScope, "/sys/fs/cgroup")
+				if traceErr != nil || strings.TrimSpace(string(trace)) == "" {
+					t.Fatalf("no compiler execution recorded: %v", traceErr)
+				}
+				for _, observed := range strings.Split(strings.TrimSpace(string(trace)), "\n") {
+					if observed != want {
+						t.Fatalf("compiler ran outside ticket scope: %s", observed)
+					}
+				}
+			}
 			t.Logf("observed marker=%t shellExit=%d polls=%d submits=%d statuses=%d releases=%d early=%t scope=%s pid=%d scratchRemaining=%d",
 				gotMarker, actualCode, polls, submits, statuses, released, early, launchScope, launchPID, len(found))
 			matched := gotMarker == wantedMarker && actualCode == tc.codeExit && submits == tc.count &&
 				statuses == tc.count && released == tc.count && !early && (tc.count == 0 || launchPID > 0)
+			switch tc.name {
+			case "code-compound", "code-compound-lost-mode":
+				matched = matched && polls == 1 && os.IsNotExist(traceErr) && strings.Contains(shellStderr, "Go admission unavailable in this compound Code Mode shell")
+			case "code-compound-disabled":
+				matched = matched && polls == 1
+			case "code-compound-transition":
+				_, err := os.Stat(filepath.Join(work, "later"))
+				matched = matched && polls == 2 && os.IsNotExist(err) && strings.Contains(shellStderr, "Go admission unavailable in this compound Code Mode shell")
+			case "code-compound-cancel":
+				matched = matched && polls == 1 && canceled && os.IsNotExist(traceErr)
+			}
 			if tc.name == "native-light" || tc.name == "code-light" || tc.name == "code-unsandboxed-light" {
 				matched = matched && polls == 0
 			}
