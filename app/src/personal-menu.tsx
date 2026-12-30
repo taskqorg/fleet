@@ -73,13 +73,7 @@ export function usePersonalMenu(o: {
   sectionPath: (w: Workspace) => string;
   go: typeof navigate;
 }) {
-  const screens = createMemo<MenuDestination[]>(() => registry.filter(o.show).map(w => {
-    const owner = w.nav ? undefined : byID.get(w.section)?.label;
-    return { id: screenID(w.id), label: w.label, icon: w.icon, detail: owner,
-      menuLabel: owner && namesakes.has(w.id) ? w.label + ' · ' + owner : undefined,
-      href: targetUrl(o.sectionPath(w)),
-    };
-  }));
+  const visibleScreens = createMemo(() => registry.filter(o.show));
   const projectsRead = useOp('project_list', () => o.enabled() ? {} : null);
   const projects = createMemo(() => new Map((o.enabled() ? projectsRead.data?.projects ?? [] : []).flatMap(p => {
     if (typeof p.id !== 'string' || typeof p.name !== 'string') return [];
@@ -99,10 +93,10 @@ export function usePersonalMenu(o: {
   ));
   const views = createMemo<MenuDestination[]>(() => {
     if (!o.enabled()) return [];
-    const visible = new Set(screens().map(w => w.id));
+    const visible = new Set(visibleScreens().map(w => w.id));
     return prefs.value.views.flatMap(row => {
       const v = row.view as unknown as View;
-      if (viewProblem(v) || !visible.has(screenID(v.view))) return [];
+      if (viewProblem(v) || !visible.has(v.view)) return [];
       const projectIds = v.project
         ?? (v.view === 'delivery' && v.extra?.project ? v.extra.project.split(',') : undefined);
       const requested = [...projectIds ?? [], ...(v.view === 'history' ? historyProjects(v) : [])];
@@ -113,6 +107,21 @@ export function usePersonalMenu(o: {
       const labels = projectIds?.flatMap(id => id !== null && projects().has(id) ? [projects().get(id)!.label] : []);
       return [{ id: viewID(row.list, row.name), label: row.name, icon: screen.icon,
         href: targetUrl(formatView(menuView(v))), detail: [screen.label, ...labels ?? []].join(' · ') }];
+    });
+  });
+  const screens = createMemo<MenuDestination[]>(() => {
+    const savedPaths = new Set(prefs.value.views.flatMap(row => {
+      const v = row.view as unknown as View;
+      return viewProblem(v) ? [] : [formatView(menuView(v))];
+    }));
+    return visibleScreens().map(w => {
+      const owner = w.nav ? undefined : byID.get(w.section)?.label;
+      const remembered = targetUrl(o.sectionPath(w));
+      return { id: screenID(w.id), label: w.label, icon: w.icon, detail: owner,
+        menuLabel: owner && namesakes.has(w.id) ? w.label + ' · ' + owner : undefined,
+        // A remembered filter may be a saved view. Keep the plain screen reachable in that case.
+        href: savedPaths.has(normalized(remembered)) ? targetUrl(pathOf(w)) : remembered,
+      };
     });
   });
   const groups = createMemo<MenuGroup[]>(() => [
