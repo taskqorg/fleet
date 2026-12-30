@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,11 +30,36 @@ func reopenedVisualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, p
 	if err != nil {
 		return none, err
 	}
+	person := q.peopleSnapshot().person(writer.ReopenActor)
+	if writer.ReopenTransition != "reopened_in_person" &&
+		(writer.ReopenTransition != "" || person == nil || person.machine()) {
+		return none, fail(409, "The earlier installation has no recorded in-person Reopen")
+	}
+	var previous deliveryMergedPR
+	if err := json.Unmarshal(writer.PreviousDelivery, &previous); err != nil {
+		return none, err
+	}
+	oldID := writer.PreviousExecution
+	if oldID == "" {
+		oldID, err = exactVisualPublisher(q, t, previous)
+		if err != nil {
+			return none, err
+		}
+	}
+	old, err := q.db().ExecutionByID(q.ctx(), oldID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil &&
+		(old.Kind != db.ExecutionKindAgentRun || old.TombstonedAt != nil || deref(old.SessionID) != writer.PreviousSessionID ||
+			deref(old.ProjectID) != deref(t.ProjectID) || deref(old.TaskID) != t.ID) {
+		return none, fail(409, "The reopened installation has no result or publication from the original writer's conversation")
+	}
+	if err != nil {
+		return none, err
+	}
 	publishedBy, err := getExecution(q, publisher)
 	if err != nil {
 		return none, err
 	}
-	if pr.Branch == writer.PreviousBranch || pr.Branch != publicationExecutionBranch(branchPrefix(pr.Branch), publishedBy) {
+	if pr.Branch == previous.Branch || pr.Branch != publicationExecutionBranch(branchPrefix(pr.Branch), publishedBy) {
 		return none, fail(409, "The installed branch does not match the fresh writer's managed branch")
 	}
 	superseded, err := q.db().SessionPublishingSuperseded(q.ctx(), db.SessionPublishingSupersededParams{
@@ -148,6 +174,17 @@ func reopenedVisualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, p
 	}
 	result.delivery = &pr
 	return result, nil
+}
+
+func exactVisualPublisher(q *Request, t db.Task, pr deliveryMergedPR) (string, error) {
+	published, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: urlHost(pr.URL),
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return published.ExecutionID, err
 }
 
 func addReopenedVisualOriginals(q *Request, t db.Task, result *taskAcceptanceResult, execution string) error {
