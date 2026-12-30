@@ -92,11 +92,10 @@
   overflow: hidden;
   background: radial-gradient(ellipse at 50% 50%, color-mix(in srgb, var(--id-sky) 7%, var(--bg)), var(--bg) 74%);
   cursor: grab;
-  touch-action: none;
 }
 
 .atlas-map:active { cursor: grabbing; }
-.atlas-map > svg { width: 100%; height: 100%; display: block; overflow: hidden; }
+.atlas-map > svg { width: 100%; height: 100%; display: block; overflow: visible; will-change: transform; }
 .atlas-map path, .atlas-map circle { vector-effect: non-scaling-stroke; }
 .atlas-map text { font-family: var(--font-sans); user-select: none; pointer-events: none; }
 .atlas-map .canvas-caption text { paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
@@ -212,10 +211,11 @@
   .atlas-top, .atlas-scale { padding-inline: 7px; }
   .atlas-lens { padding-inline: 3px; }
   .atlas-lens .btn, .atlas-keys .btn { padding-inline: 4px; font-size: 11px; }
-  .atlas-open .atlas-detail { inset: 0 0 0 25px; width: auto; }
-  .atlas-window { display: none; }
+  .atlas-open .atlas-detail { inset: 0; width: auto; }
   .atlas-choice-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .atlas-time-plot { height: 52px; }
+  /* Keep the map height fixed when the selected timeline band opens. */
+  .atlas-trail-active { height: 31px; }
   .atlas-time-labels time:nth-child(even) { display: none; }
 }
 
@@ -233,10 +233,70 @@
     justify-self: end;
     flex-wrap: wrap;
   }
-  .atlas-map { --atlas-fit-captions: 1; }
   .atlas-map[data-zoomed='false'] { touch-action: pan-y; }
 }
 
 @media (pointer: coarse) {
   .atlas-keys .btn, .atlas-lens .btn { min-height: 34px; }
+}
+
+/* Membership is drawn at the existing points in screen space, above the formations. */
+.atlas-map {
+  --atlas-colony-teal: var(--id-teal);
+  --atlas-colony-ice: light-dark(color-mix(in srgb, var(--id-teal) 66%, var(--fg)), color-mix(in srgb, var(--id-teal) 23%, var(--fg)));
+}
+.atlas-petal {
+  fill: var(--atlas-colony-teal);
+  fill-opacity: .13;
+  stroke: var(--atlas-colony-teal);
+  stroke-opacity: .42;
+}
+.atlas-colony .rim { stroke-width: 1.5; }
+.atlas-map .canvas-art > .atlas-context { opacity: .67; }
+.atlas-map .canvas-caption .atlas-context { opacity: .82; }
+.atlas-failure-frame {
+  fill: var(--danger-fg);
+  fill-opacity: .13;
+  stroke: var(--danger-fg);
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+.atlas-failure-member { stroke-width: 1.6; }
+
+.atlas-items .atlas-item i[data-outcome='error'] { background: var(--danger-fg); }
+@media (pointer: coarse) {
+  .atlas-items .atlas-item { min-height: 44px; }
+}
+
+.atlas { --atlas-large-caption: color-mix(in srgb, var(--fg-muted) 76%, var(--fg)); }
+.atlas-explore, .atlas-time-steps, .atlas-broadcast {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.atlas-explore { padding-inline-end: 5px; border-inline-end: 1px solid var(--line); }
+.atlas-time-steps { margin-inline-start: 6px; padding-inline: 6px 2px; border-inline-start: 1px solid var(--line); }
+.atlas-earlier svg { transform: scaleX(-1); }
+.atlas-broadcast { gap: 7px; padding-inline-end: 6px; margin-inline-end: 4px; border-inline-end: 1px solid var(--line); }
+.atlas-freshness { color: var(--fg); }
+.atlas-freshness[data-state="Freshness unknown"] { color: var(--attention-fg); }
+.atlas-broadcast .atlas-broadcast-action { min-inline-size: 72px; color: var(--fg); border: 1px solid var(--line); }
+.atlas-magnification { min-inline-size: 44px; }
+.atlas-wheel-hint { font-size: 11px; color: var(--fg-muted); padding-inline: 4px; white-space: nowrap; }
+.atlas-map { touch-action: pinch-zoom; }
+.atlas-map[data-zoomed='false'] { touch-action: pan-y pinch-zoom; }
+@container (max-width: 550px) {
+  .atlas-wheel-hint { display: none; }
+}
+@media (pointer: coarse), (max-width: 550px) {
+  .atlas-top .btn, .atlas-keys .btn, .atlas-lens .btn, .atlas-detail .atlas-drawer {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+  .atlas-lens .atlas-wheel-hint { display: none; }
+  .atlas-sources .atlas-broadcast { flex-basis: 100%; border-inline-end: 0; }
 }

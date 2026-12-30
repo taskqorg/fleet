@@ -1,3 +1,4 @@
+import { runCaption } from "./observations.ts";
 // Atlas 02 geometry from the selected renderer. Rendering state and caches are private to each mounted map.
 import { channelName, familyTone, grammar, key as groupKey, outcomes, tone } from "./model.ts";
 import {
@@ -38,7 +39,7 @@ export function createMap(extensions = {}, storage) {
   const instance = ++mapId;
   let S, w, h, L, ev, bins, pos, areas, points, deep, diveMarks;
   const layoutCache = new Map();
-  let savedFingerprint;
+  let savedFingerprint, layoutState;
   const classify = grammar(extensions.families);
   const key = (r, lens = S.lens) => groupKey(r, lens, classify);
   const matches = (r, f) => !f || key(r, f.lens) === f.key;
@@ -933,9 +934,6 @@ export function createMap(extensions = {}, storage) {
   function paint() {
     let selected = ev.find((r) => r.id === S.event),
       f = S.focus;
-    layout();
-    areas = areas.map((b) => ({ ...b }));
-    spread();
     points = new Map(
       [...pos].map(([id, p]) => [
         id,
@@ -948,6 +946,7 @@ export function createMap(extensions = {}, storage) {
       edges = "",
       top = "";
     const named = new Set();
+    const isRelated = (r) => S.operationMembers?.has(r.id);
     let focused = (r) => matches(r, f);
     const path = (d, c, o, z = 1) =>
       '<path fill="none" stroke="' +
@@ -963,7 +962,7 @@ export function createMap(extensions = {}, storage) {
       let far = deep && b !== deep.b,
         [x, y] = (far ? drift : screen)([b.x, b.y]),
         R = b.r * (far ? 1 + (S.z - 1) * 0.28 : S.z),
-        count = b.a.filter((r) => matches(r, S.focus)).length,
+        count = b.a.filter(focused).length,
         c = count ? b.c : muted,
         n = b.a.length;
       {
@@ -1035,18 +1034,35 @@ export function createMap(extensions = {}, storage) {
             );
           }
         }
-        base += group(deep?.b === b ? "surface" : "group:" + b.k, b.k, disk);
+        const caption = S.lens === "runs" ? runCaption(b.a, b.k, S.suffixes.get(b.a[0].run)) : undefined;
+        const dimmed = S.operationMembers && !b.a.some(isRelated);
+        const ariaLabel = caption?.failure ? caption.label + " · Failed" : caption?.label ?? b.k;
+        const formation = group(deep?.b === b ? "surface" : "group:" + b.k, ariaLabel, disk);
+        base += dimmed ? formation.replace("<g ", '<g class="atlas-context" ') : formation;
         if (deep?.b === b) continue;
         if (deep && (S.lens === "runs" || n < 30)) continue;
-        if (
-          !deep &&
-          bins.length > 7 &&
-          S.lens !== "host" &&
-          R < 29 &&
-          n < 7 &&
-          !b.a.some(fail)
-        )
+        const skipsOriginalCaption = !deep && bins.length > 7 && S.lens !== "host" &&
+          R < 29 && n < 7 && !b.a.some(fail);
+        const usesOriginalCaption = !skipsOriginalCaption && (R > 18 || bins.length <= 6) && y - R > 8;
+        if (caption) {
+          // Keep the reference task-thread geometry as the caption layer reflows.
+          if (usesOriginalCaption) named.add(b.k);
+          const { label, priority, quiet, failure } = caption;
+          if (priority) {
+            const fontSize = 11;
+            const pad = Math.min(w / 2, label.length * 3.65 + 5);
+            const captionY = y - R - 9 < 11 ? y + R + 10 : y - R - 9;
+            labels += '<g aria-hidden="true" pointer-events="none" data-caption="' + priority +
+              '" data-below="' + (y + R + 10) + '"' +
+              (priority >= 5 ? ' data-near="' + [x, y, R].join(',') + '"' : '') +
+              (dimmed ? ' class="atlas-context"' : '') + '>' +
+              text(limit(x, pad, w - pad), captionY, label, failure ? red : quiet && n >= 7 ? "var(--atlas-large-caption)" : quiet || !count ? muted : ink,
+                fontSize, !quiet && priority >= 6 ? 620 : 530) +
+              '</g>';
+          }
           continue;
+        }
+        if (skipsOriginalCaption) continue;
         let name =
           S.lens === "host"
             ? b.k + "   " + (S.focus ? count + " / " : "") + n
@@ -1062,7 +1078,7 @@ export function createMap(extensions = {}, storage) {
         if (String(name).length > 24)
           name = String(b.k).slice(0, 15) + "… " + n;
         let padTitle = Math.min(w / 2, String(name).length * 3.4 + 6);
-        if ((R > 18 || bins.length <= 6) && y - R > 8) {
+        if (usesOriginalCaption) {
           named.add(b.k);
           labels += group(
             "group:" + b.k,
@@ -1302,8 +1318,28 @@ export function createMap(extensions = {}, storage) {
         );
       }
     }
+    const singletonFailures = new Set(bins.flatMap(({ a }) =>
+      S.lens === "runs" && a.length === 1 && a[0].run && fail(a[0]) ? [a[0].id] : [],
+    ));
+    let colony = "", cores = "", failureFrames = "";
     for (let r of ev) {
       let [x, y] = points.get(r.id);
+      if (S.highlight?.has(r.id)) {
+        const teal = "var(--atlas-colony-teal)";
+        const ice = "var(--atlas-colony-ice)";
+        colony += '<g class="atlas-colony-member"><path class="atlas-petal" transform="translate(' + x + ' ' + y +
+          ')" d="M0 -15 C5 -15 5 -7 9 -6 C17 -4 17 4 9 6 C5 7 5 15 0 15 C-5 15 -5 7 -9 6 C-17 4 -17 -4 -9 -6 C-5 -7 -5 -15 0 -15Z"/>' +
+          ring(x, y, 9.5, teal, 0.95, 'stroke-dasharray="2 2"') +
+          ring(x, y, 6.4, ice, 0.98) + "</g>";
+        cores += circle(x, y, 3.5, teal, 0.36) + circle(x, y, 1.55, ice);
+      }
+      if (singletonFailures.has(r.id)) {
+        const related = isRelated(r);
+        const size = related ? 9.6 : 7.5;
+        failureFrames += '<path class="atlas-failure-frame' + (related ? " atlas-failure-member" : "") +
+          '" d="M' + x + ' ' + (y - size) + 'l' + size + ' ' + size + ' -' + size + ' ' + size +
+          ' -' + size + ' -' + size + 'Z"/>';
+      }
       let c = tintOf(r),
         hot = focused(r),
         active = selected === r,
@@ -1352,7 +1388,7 @@ export function createMap(extensions = {}, storage) {
       let s =
         '<g class="spot" data-i="' +
         escaped(r.id) +
-        '"><title>' +
+        '" data-highlighted="' + (S.highlight?.has(r.id) ? 'true' : 'false') + '"><title>' +
         escaped(
           [r.task, r.actor, r.tool || r.kind, cl(r.at)]
             .filter(Boolean)
@@ -1375,8 +1411,11 @@ export function createMap(extensions = {}, storage) {
         '<g pointer-events="none">' +
         edges +
         "</g></g>" +
+        (colony ? '<g class="atlas-colony" aria-hidden="true" pointer-events="none">' + colony + "</g>" : "") +
+        (failureFrames ? '<g aria-hidden="true" pointer-events="none">' + failureFrames + "</g>" : "") +
         dots +
         top +
+        (cores ? '<g class="atlas-colony-cores" aria-hidden="true" pointer-events="none">' + cores + "</g>" : "") +
         '<g class="canvas-caption">' +
         labels +
         "</g>",
@@ -1390,13 +1429,21 @@ export function createMap(extensions = {}, storage) {
       h = S.height;
       L = S.start;
       ev = S.marks;
-      bins = Object.entries(Object.groupBy(ev, (r) => key(r)))
-        .map(([k, a]) => ({
-          k,
-          a,
-          c: pigment(a.find((r) => !fail(r)) || a[0]),
-        }))
-        .sort((a, b) => b.a.length - a.a.length || a.k.localeCompare(b.k));
+      const geometry = [ev, w, h, L, S.lens, S.from, S.span, S.focus, S.inside,
+        S.layoutKey, S.provisional, S.remember];
+      if (!layoutState || geometry.some((value, index) => value !== layoutState[index])) {
+        bins = Object.entries(Object.groupBy(ev, (r) => key(r)))
+          .map(([k, a]) => ({
+            k,
+            a,
+            c: pigment(a.find((r) => !fail(r)) || a[0]),
+          }))
+          .sort((a, b) => b.a.length - a.a.length || a.k.localeCompare(b.k));
+        layout();
+        areas = areas.map((b) => ({ ...b }));
+        spread();
+        layoutState = geometry;
+      }
       return paint();
     },
     key,

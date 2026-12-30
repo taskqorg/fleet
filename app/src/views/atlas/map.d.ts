@@ -27,6 +27,9 @@ export type MapState = {
   remember?: boolean;
   marks: readonly Mark[];
   focus?: Focus;
+  highlight?: ReadonlySet<string>;
+  operationMembers?: ReadonlySet<string>;
+  suffixes: ReadonlyMap<string, string>;
   inside: boolean;
   event?: string;
   z: number;
