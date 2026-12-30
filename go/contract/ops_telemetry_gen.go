@@ -6,6 +6,153 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+type AtlasFact struct {
+	Actor            *string      `json:"actor,omitempty"`
+	At               float64      `json:"at"`
+	ConversationCode *string      `json:"conversationCode,omitempty"`
+	DurationMs       *float64     `json:"durationMs,omitempty"`
+	ExperimentCode   *string      `json:"experimentCode,omitempty"`
+	ExperimentId     *string      `json:"experimentId,omitempty"`
+	Formation        *string      `json:"formation,omitempty"`
+	Harness          *string      `json:"harness,omitempty"`
+	Host             *string      `json:"host,omitempty"`
+	Id               string       `json:"id"`
+	Kind             string       `json:"kind"`
+	Operation        *string      `json:"operation,omitempty"`
+	Outcome          AtlasOutcome `json:"outcome"`
+	ParentSpanId     *string      `json:"parentSpanId,omitempty"`
+	PipelineId       *string      `json:"pipelineId,omitempty"`
+	PipelineRunId    *string      `json:"pipelineRunId,omitempty"`
+	PipelineStepId   *string      `json:"pipelineStepId,omitempty"`
+	PipelineStepKey  *string      `json:"pipelineStepKey,omitempty"`
+	ProjectId        *string      `json:"projectId,omitempty"`
+	Read             *bool        `json:"read,omitempty"`
+	Reason           *string      `json:"reason,omitempty"`
+	Route            *string      `json:"route,omitempty"`
+	RunId            *string      `json:"runId,omitempty"`
+	RunLabel         *string      `json:"runLabel,omitempty"`
+	SessionId        *string      `json:"sessionId,omitempty"`
+	Source           AtlasSource  `json:"source"`
+	SpanId           *string      `json:"spanId,omitempty"`
+	Start            *float64     `json:"start,omitempty"`
+	Status           *int64       `json:"status,omitempty"`
+	TaskCode         *string      `json:"taskCode,omitempty"`
+	TaskId           *string      `json:"taskId,omitempty"`
+	TraceId          *string      `json:"traceId,omitempty"`
+	Type             *string      `json:"type,omitempty"`
+	Verb             string       `json:"verb"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AtlasFact) Validate() error {
+	if err := Check(&v.Outcome, "outcome"); err != nil {
+		return err
+	}
+	if err := Check(&v.Source, "source"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type AtlasOutcome string
+
+const (
+	AtlasOutcomeOk        AtlasOutcome = "ok"
+	AtlasOutcomeError     AtlasOutcome = "error"
+	AtlasOutcomeRefused   AtlasOutcome = "refused"
+	AtlasOutcomeCancelled AtlasOutcome = "cancelled"
+	AtlasOutcomeRunning   AtlasOutcome = "running"
+	AtlasOutcomeWaiting   AtlasOutcome = "waiting"
+	AtlasOutcomeObserved  AtlasOutcome = "observed"
+	AtlasOutcomeUnknown   AtlasOutcome = "unknown"
+)
+
+// AtlasOutcomeValues lists every AtlasOutcome in schema order.
+var AtlasOutcomeValues = []AtlasOutcome{AtlasOutcomeOk, AtlasOutcomeError, AtlasOutcomeRefused, AtlasOutcomeCancelled, AtlasOutcomeRunning, AtlasOutcomeWaiting, AtlasOutcomeObserved, AtlasOutcomeUnknown}
+
+// Valid: v is one of the schema's values.
+func (v AtlasOutcome) Valid() bool {
+	for _, x := range AtlasOutcomeValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type AtlasSource string
+
+const (
+	AtlasSourceHistory     AtlasSource = "history"
+	AtlasSourceTools       AtlasSource = "tools"
+	AtlasSourceCoordinator AtlasSource = "coordinator"
+)
+
+// AtlasSourceValues lists every AtlasSource in schema order.
+var AtlasSourceValues = []AtlasSource{AtlasSourceHistory, AtlasSourceTools, AtlasSourceCoordinator}
+
+// Valid: v is one of the schema's values.
+func (v AtlasSource) Valid() bool {
+	for _, x := range AtlasSourceValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+type AtlasSourceRead struct {
+	Count    *int64      `json:"count,omitempty"`
+	LatestAt *float64    `json:"latestAt,omitempty"`
+	Source   AtlasSource `json:"source"`
+	State    string      `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AtlasSourceRead) Validate() error {
+	if err := Check(&v.Source, "source"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type AtlasViewReply struct {
+	At      float64           `json:"at"`
+	Facts   []AtlasFact       `json:"facts"`
+	Sources []AtlasSourceRead `json:"sources"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AtlasViewReply) Validate() error {
+	if v.Facts == nil {
+		return Missing("facts")
+	}
+	for i := range v.Facts {
+		if err := Check(&v.Facts[i], "facts"); err != nil {
+			return err
+		}
+	}
+	if v.Sources == nil {
+		return Missing("sources")
+	}
+	for i := range v.Sources {
+		if err := Check(&v.Sources[i], "sources"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type AtlasViewRequest struct {
+	ExcludeProjectIds []string `json:"excludeProjectIds,omitempty"`
+	ProjectIds        []string `json:"projectIds,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AtlasViewRequest) Validate() error {
+	return nil
+}
+
 type CiJobHostPressureReply struct {
 	GitlabJob   *GitlabCiJob         `json:"gitlabJob,omitempty"`
 	HostId      *string              `json:"hostId,omitempty"`
@@ -1443,6 +1590,7 @@ func (v *TelemetryWriterLoss) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
+		"atlas_view":              {Read: true, Long: true, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Read the operator's Atlas projection for the latest fifteen minutes. Source states describe unavailable reads and partial windows. Filters narrow the existing project scope.", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the configured runner host of a visible CI job. Job ID alone reads the Fleet CI snapshot. Project, repository slug and forge host identify a configured GitLab repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"},\"jobId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"jobId\"],\"type\":\"object\"}")},
 		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Reports the overlapping signals, intervals and derived failure classification when applicable. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
 		"flow_receipt_rates":      {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Read terminal receipt rates at first settlement, restored receipt counts, and process_closed_no_receipt counts per host and UTC day for started, ended agent runs. Supply RFC 3339 from (inclusive) and until (exclusive). System scope needs full access. Optional projectId limits the read to a granted project.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"from\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"from\",\"until\"],\"type\":\"object\"}")},

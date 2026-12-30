@@ -303,7 +303,7 @@ func (a *App) serveStream(q *Request, w http.ResponseWriter) error {
 	if err := sw.flush(); err != nil {
 		return nil
 	}
-	// A comment line every 25 s (FLEET_STREAM_PING_MS: test seam) keeps proxies and Access from dropping an idle stream.
+	// The existing keepalive cadence also advances views over an observation window without a commit cursor.
 	ping := time.NewTicker(max(envMs("FLEET_STREAM_PING_MS", 25000), time.Millisecond))
 	defer ping.Stop()
 	for {
@@ -378,6 +378,7 @@ func (a *App) serveStream(q *Request, w http.ResponseWriter) error {
 		case <-ping.C:
 			sw.begin()
 			sw.write([]byte(": ping\n\n"))
+			send("pulse", struct{}{}, -1)
 			if err := sw.flush(); err != nil {
 				return nil
 			}

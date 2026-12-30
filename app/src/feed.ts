@@ -4,7 +4,7 @@ import { op, accessControlOp } from './api.ts';
 import { access, accessGeneration, ensureAccessGeneration, invalidateAccess, isAccessCurrent, onAccessInvalidated, registerAccessBaseline, type AccessBaseline } from './access.ts';
 import type { Change, StreamCursor } from '../../contracts/generated/ops.ts';
 export type { Change };
-type Sub = { changes: (c: Change[]) => void; resync: () => void };
+type Sub = { changes: (c: Change[]) => void; resync: () => void; pulse?: () => void };
 export const feedState = cell<'connecting' | 'live'>('connecting');
 let cursor: number | null = null, source: EventSource | null = null, failures = 0;
 let timer: ReturnType<typeof setTimeout> | undefined, frame = 0, started = false;
@@ -137,6 +137,11 @@ function reconnect(generation: number) {
     if (isAccessCurrent(generation)) void syncFeed();
   }, retryDelay());
 }
+function wirePulse(es: EventSource, current: () => boolean) {
+  es.addEventListener('pulse', () => {
+    if (current()) for (const sub of subs) sub.pulse?.();
+  });
+}
 function connect(generation: number) {
   clearTimeout(timer); timer = undefined;
   source?.close();
@@ -148,6 +153,7 @@ function connect(generation: number) {
     const sc = JSON.parse((e as MessageEvent).data) as StreamCursor;
     if (sc.uiHash) uiHashHandler?.(sc.uiHash);
   });
+  wirePulse(es, current);
   es.addEventListener('resync', () => { if (current()) resync(); });
   es.onmessage = e => { if (current()) { const c = JSON.parse(e.data) as Change; deliver(c, generation); cursor = c.seq; } };
   es.onerror = () => { if (!current()) return; es.close(); source = null; failures++; feedState.value = 'connecting'; reconnect(generation); };
@@ -188,6 +194,7 @@ export function startFeed(_from: number | null = null) {
           active = true; cursor = c; failures = 0; feedState.value = 'live'; for (const s of subs) s.resync();
         } });
       });
+      wirePulse(es, () => current() && active);
       es.addEventListener('resync', () => { if (!current()) return; if (active) resync(); else { dispose(); if (!settled) { settled = true; reject(Error('Baseline resync')); retry(); } else resync(); } });
       es.onmessage = e => {
         if (!current()) return;

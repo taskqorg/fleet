@@ -7,7 +7,7 @@ INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_i
  harness,model,config_ref,started_at,ended_at,data,directed_by,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,request_id,system_actor,definitions)
 VALUES(sqlc.arg(id),sqlc.arg(kind),sqlc.arg(state),coalesce(sqlc.narg(observation)::observation,'confirmed'),sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(review_task_id),sqlc.narg(spend_bot_id),sqlc.narg(works_for_bot_id),sqlc.narg(bot_id),
  sqlc.narg(experiment_id),sqlc.narg(variant),sqlc.narg(parent_execution_id),sqlc.narg(session_id),sqlc.narg(account_id),sqlc.narg(host_id),
- sqlc.narg(harness),sqlc.narg(model),sqlc.narg(config_ref),sqlc.narg(started_at),sqlc.narg(ended_at),coalesce(sqlc.narg(data)::jsonb,'{}'),
+ sqlc.narg(harness),sqlc.narg(model),sqlc.narg(config_ref),sqlc.narg(started_at),sqlc.narg(ended_at),jsonb_delete(coalesce(sqlc.narg(data)::jsonb,'{}'), 'atlasFormation'),
  sqlc.narg(directed_by),sqlc.narg(profile_id),sqlc.narg(profile_revision),sqlc.narg(pipeline_id),sqlc.narg(pipeline_revision),sqlc.narg(step_id),
  sqlc.narg(request_id),sqlc.narg(system_actor),coalesce(sqlc.narg(definitions)::jsonb,'[]'))
 ON CONFLICT DO NOTHING RETURNING id;
@@ -228,7 +228,8 @@ SELECT coalesce(bot_id, '')::text FROM execution WHERE session_id=$1 AND bot_id 
 UPDATE execution SET observation= @observation, project_id= sqlc.narg(project_id), task_id=coalesce(task_id, sqlc.narg(task_id)), bot_id=coalesce(bot_id, sqlc.narg(bot_id)), experiment_id= sqlc.narg(experiment_id),
  variant= sqlc.narg(variant), parent_execution_id= sqlc.narg(parent_execution_id), session_id= sqlc.narg(session_id), account_id= sqlc.narg(account_id),
  host_id= sqlc.narg(host_id), harness= sqlc.narg(harness), model= sqlc.narg(model), config_ref= @config_ref, started_at= sqlc.narg(started_at), ended_at= sqlc.narg(ended_at),
- data= jsonb_delete(@data::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','actingSession',data->'actingSession','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
+ data= jsonb_delete(jsonb_delete(@data::jsonb, 'directedBy'), 'atlasFormation') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','actingSession',data->'actingSession','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)),
+  'atlasFormation', CASE WHEN project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text THEN data->'atlasFormation' ELSE NULL END)),
  profile_id=coalesce(sqlc.narg(profile_id),profile_id), profile_revision=coalesce(sqlc.narg(profile_revision),profile_revision),
  pipeline_id=coalesce(sqlc.narg(pipeline_id),pipeline_id), pipeline_revision=coalesce(sqlc.narg(pipeline_revision),pipeline_revision), step_id=coalesce(sqlc.narg(step_id),step_id)
  WHERE id= @id;

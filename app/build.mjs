@@ -52,7 +52,7 @@ const preloads = (mainOut?.imports ?? [])
   .map(f => `<link rel="modulepreload" href="/${f}">`)
   .join('');
 
-const css = uiCss('html,body,#app{height:100%}');
+const css = uiCss('html,body,#app{height:100%}') + readFileSync(new URL('app/src/views/atlas/atlas.css', root), 'utf8');
 const cssName = `assets/app-${createHash('sha256').update(css).digest('hex').slice(0, 10)}.css`;
 writeFileSync(new URL(cssName, out), css);
 

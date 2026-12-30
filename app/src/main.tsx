@@ -60,6 +60,7 @@ const Lab = lazy(() => import('./views/lab.tsx'), { export: 'Lab' });
 const Library = lazy(() => import('./views/agents.tsx'), { export: 'Library' });
 const Live = lazy(() => import('./views/live.tsx'), { export: 'Live' });
 const Time = lazy(() => import('./views/time.tsx'), { export: 'Time' });
+const Atlas = lazy(() => import('./views/atlas/atlas.tsx'), { export: 'Atlas' });
 const History = lazy(() => import('./views/history.tsx'), { export: 'History' });
 const Schedule = lazy(() => import('./views/schedule.tsx'), { export: 'Schedule' });
 
@@ -131,6 +132,7 @@ const viewerOnly = (roles: readonly string[] | undefined) => !!roles && roles.le
 const SCREENS = [
   { id: 'live', focus: false, view: () => <Live wall={isWall(useSearch()())} /> },
   { id: 'history', focus: false, view: () => <History /> },
+  { id: 'atlas', focus: false, view: () => <Atlas /> },
   { id: 'schedule', focus: false, view: () => <Schedule /> },
   { id: 'conversations', focus: false, view: () => <Conversations /> },
   { id: 'questions', focus: true, view: (p: { id?: string }) => <Questions id={p.id} /> },

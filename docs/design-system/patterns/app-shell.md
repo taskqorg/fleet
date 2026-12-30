@@ -8,7 +8,7 @@
 * *Navigation:* the [navigation rail](../controls/nav-rail.md) of workspace sections (OR-46). Its product logo opens Live. Questions carries the in-focus open count. The pinned sections come first, then all the sections with Live at their head; the current user block ends it. At phone width the bottom bar replaces it (below).
 * *Shell header* (OR-43): one row over everything right of the navigation, described below.
 * *Control column,* `size-ctl` wide: the catalogue of the current section. See [list and detail](list-detail.md).
-* *Work area:* the opened item, or the whole page for a section with no catalogue (Live, History).
+* *Work area:* the opened item, or the whole page for a section with no catalogue (Live, History, Atlas).
 * *[TooltipLayer](../owner-rules.md):* mounted once.
 
 No bar spans the whole window (OR-24).

@@ -272,7 +272,7 @@ INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_i
  harness,model,config_ref,started_at,ended_at,data,directed_by,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,request_id,system_actor,definitions)
 VALUES($1,$2,$3,coalesce($4::observation,'confirmed'),$5,$6,$7,$8,$9,$10,
  $11,$12,$13,$14,$15,$16,
- $17,$18,$19,$20,$21,coalesce($22::jsonb,'{}'),
+ $17,$18,$19,$20,$21,jsonb_delete(coalesce($22::jsonb,'{}'), 'atlasFormation'),
  $23,$24,$25,$26,$27,$28,
  $29,$30,coalesce($31::jsonb,'[]'))
 ON CONFLICT DO NOTHING RETURNING id
@@ -766,7 +766,8 @@ const executionUpdate = `-- name: ExecutionUpdate :exec
 UPDATE execution SET observation= $1, project_id= $2, task_id=coalesce(task_id, $3), bot_id=coalesce(bot_id, $4), experiment_id= $5,
  variant= $6, parent_execution_id= $7, session_id= $8, account_id= $9,
  host_id= $10, harness= $11, model= $12, config_ref= $13, started_at= $14, ended_at= $15,
- data= jsonb_delete($16::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','actingSession',data->'actingSession','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
+ data= jsonb_delete(jsonb_delete($16::jsonb, 'directedBy'), 'atlasFormation') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','actingSession',data->'actingSession','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)),
+  'atlasFormation', CASE WHEN project_id IS NOT DISTINCT FROM $2::text THEN data->'atlasFormation' ELSE NULL END)),
  profile_id=coalesce($17,profile_id), profile_revision=coalesce($18,profile_revision),
  pipeline_id=coalesce($19,pipeline_id), pipeline_revision=coalesce($20,pipeline_revision), step_id=coalesce($21,step_id)
  WHERE id= $22

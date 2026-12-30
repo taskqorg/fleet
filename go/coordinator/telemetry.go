@@ -132,6 +132,9 @@ func startTelemetry(ctx context.Context, a *App) {
 			}
 			return nil
 		})
+		every(ctx, "atlas.formations", time.Minute, func(ctx context.Context) error {
+			return recordAtlasFormations(ctx, a)
+		})
 	}
 }
 
@@ -1023,15 +1026,15 @@ const spanColumns = `trace_id AS TraceID, span_id AS SpanID, parent_span_id AS P
 	cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak, open_files AS Files, pg_calls AS PgCalls, pg_ms AS PgMs, %s AS Attrs`
 
 type spanRow struct {
-	TraceID, SpanID, Parent, Service, HostID, Version, Name, Kind, Start, Outcome, ErrorClass string
-	ProjectID, TaskID, ExecutionID                                                            string
-	DurationNs                                                                                uint64
-	Items, RSS, Peak, Files                                                                   *int64
-	Load1, MemFree, DiskFree, StoreFree, CPU                                                  *float64
-	Attrs                                                                                     map[string]string
-	Visible                                                                                   uint8
-	PgCalls                                                                                   *uint32
-	PgMs                                                                                      *float64
+	TraceID, SpanID, Parent, Service, HostID, Version, Name, Kind, Start, Outcome, ErrorClass, Actor string
+	ProjectID, TaskID, ExecutionID                                                                   string
+	DurationNs                                                                                       uint64
+	Items, RSS, Peak, Files                                                                          *int64
+	Load1, MemFree, DiskFree, StoreFree, CPU                                                         *float64
+	Attrs                                                                                            map[string]string
+	Visible                                                                                          uint8
+	PgCalls                                                                                          *uint32
+	PgMs                                                                                             *float64
 }
 
 func (x *spanRow) span() contract.Span {
@@ -1172,10 +1175,12 @@ const (
 	narrowQuestion = "Narrow the question: a shorter time range, or a name, namePrefix, service, host or minDurationMs filter."
 )
 
+const spanEndSQL = "addMicroseconds(start, intDiv(duration_ns, 1000))"
+
 // telemetryMoment: the predicate of at, or of [from, to). Every branch bounds the end of a span by the expression of
 // end_idx (schema.sql), which finds a long span that began before the range without reading the whole retention.
 func telemetryMoment(r *contract.TelemetryQueryRequest, out *contract.TelemetryQueryReply, params map[string]string) ([]string, error) {
-	const end = "addMicroseconds(start, intDiv(duration_ns, 1000))"
+	const end = spanEndSQL
 	parse := func(name string, s *string) (time.Time, error) {
 		t, err := time.Parse(time.RFC3339, deref(s))
 		if err != nil {
@@ -1283,6 +1288,20 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 		}
 	}
 	return strings.Join(where, " AND "), nil
+}
+
+// readAtlasSpanRows returns the latest distinct observations before applying the display projection.
+func readAtlasSpanRows(q *Request, where, selector string, params map[string]string) ([]spanRow, error) {
+	const attrs = `mapFilter((k,v) -> k IN ('fleet.tool', 'fleet.mcp.tool', 'fleet.operation',
+		'fleet.decision.version', 'fleet.decision.outcome', 'fleet.decision.reason', 'http.response.status_code'), attrs)`
+	var rows []spanRow
+	err := spanStore.QueryWith(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, attrs)+`, actor AS Actor FROM span
+	WHERE (`+where+`) AND (`+selector+`) AND start < {to:DateTime64(6, 'UTC')}
+	AND `+spanEndSQL+` >= {from:DateTime64(6, 'UTC')}
+	AND `+spanEndSQL+` < {to:DateTime64(6, 'UTC')}
+	ORDER BY `+spanEndSQL+` DESC, trace_id, span_id LIMIT 1 BY trace_id, span_id LIMIT {limit:UInt32}`,
+		params, telemetryQueryLimits, &rows)
+	return rows, err
 }
 
 func telemetryQuery(q *Request, r *contract.TelemetryQueryRequest) (contract.TelemetryQueryReply, error) {

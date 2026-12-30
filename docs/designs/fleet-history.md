@@ -2,6 +2,16 @@
 
 Status: accepted (owner picked option A with the panel, 2026-11-26). Built: Telegram row security and grant moves with their project; the activity table and `history_view`; the History page, Lab's chip and empty pane, the task's History tab and Live's Just now. Seen in production: merges outside Fleet, first on 29 December 2026 (#3312, #3314, #3317 and #3318, 07:50 UTC). Not seen yet: a host update that did not succeed.
 
+## Atlas
+
+`/atlas` is an operator workspace in the application shell. Its rolling 15-minute window combines three independently counted sources. History uses the scoped activity read with repeats unfolded. Tools reads executor `tool` spans. Coordinator reads `mcp.tool.dispatch`, `dispatch.command`, work-attributed server spans and explicit refusals. A read stays a read. An executor error and a coordinator refusal can both describe one exchange.
+
+The Atlas projection applies the History and telemetry visibility rules and the current project focus. It carries display facts, source identities, recorded timing and outcome codes, and authorized links. Payloads, arguments, results, message text and arbitrary span attributes stay at the source. History identifies observations by activity sequence and spans by trace and span identity. A causal link needs the matching trace and parent/span IDs. Shared task, experiment, run or step links identify shared context. Missing sources, partial windows and unknown facts remain visible.
+
+The map has one contextual search. The time rim, spatial camera, selection and return state are independent. Pausing freezes the observed window. Resuming reads a fresh window including late arrivals. An established run keeps its formation across reloads and clients. Shape and outcome distinguish work without depending on colour or motion. Private comparison data enters at the read boundary in the private preview environment.
+
+The coordinator records a formation once for an execution in its recorded project. It uses a complete observation window before specializing. At least six observations with a coordinator share of one quarter or more form a hive. Otherwise, at least eight observations form a fern if more than 45% are executor commands, and a seed otherwise. Before the first mature observation, the map draws a seed. Pipeline runs and steps keep their branch. Once recorded, late or expired observations change the marks in the formation while its type stays fixed. A restored client snapshot can display its own map while the live read is pending. Its positions do not initialize the live window.
+
 ## Problem
 
 Fleet records what happens in many places: runs in `execution`, changes in `audit_log`, questions in `question`, experiments in `experiment`, trigger fires in the runs and messages they sent and in `trigger_log`, Telegram in its journal. On 2026-11-26:

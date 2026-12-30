@@ -22,6 +22,7 @@ import { states, type Tone, type Family, type StateOf, type StateDef } from './s
 export const workspaces = [
   { id: 'live', label: 'Live', icon: 'activity', section: 'live', root: 'live', nav: true },
   { id: 'history', label: 'History', icon: 'history', section: 'history', root: 'history', nav: true },
+  { id: 'atlas', label: 'Atlas', icon: 'network', section: 'atlas', nav: true },
   { id: 'schedule', label: 'Schedule', icon: 'clock', section: 'schedule', nav: true },
   { id: 'conversations', label: glossary.conversation.plural, icon: 'messages-square', section: 'conversations', root: 'conversations', nav: true },
   { id: 'questions', label: 'Questions', icon: 'circle-question-mark', section: 'questions', nav: true },
