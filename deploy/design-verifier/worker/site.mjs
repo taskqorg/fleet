@@ -13,7 +13,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
   Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const key = (op, value) => op + ':' + JSON.stringify(canonical(value));
 
-async function fixtureKey(op, request) {
+async function requestText(request) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
@@ -21,7 +21,21 @@ async function fixtureKey(op, request) {
     if (size > 64 * 1024) return;
     chunks.push(chunk);
   }
-  return key(op, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// The real app reports successful page-load timing to its Sentry tunnel.
+// Discard that one event locally. Error reports still fail the capture.
+async function pageWait(request) {
+  try {
+    const lines = (await requestText(request))?.split('\n');
+    if (lines?.length !== 3 || JSON.parse(lines[1])?.type !== 'event') return false;
+    const event = JSON.parse(lines[2]);
+    return event?.level === 'info' && event.message === 'Fleet wait' &&
+      event.tags?.source === 'wait' && event.tags.wait_kind === 'page';
+  } catch {
+    return false;
+  }
 }
 
 // The requested emulation is evidence only if the page has not overridden it.
@@ -76,7 +90,7 @@ export async function openSite(files, scenario, designer = false) {
       if (request.method === 'POST' && /^\/api\/ops\/[a-z_]+$/.test(url.pathname) && !url.search) {
         const op = url.pathname.slice('/api/ops/'.length);
         let k;
-        try { k = await fixtureKey(op, request); } catch { /* malformed input cannot match */ }
+        try { k = key(op, JSON.parse(await requestText(request))); } catch { /* malformed input cannot match */ }
         if (!fixtures.has(k)) {
           recordMissing(op);
           if (designer) {
@@ -92,6 +106,8 @@ export async function openSite(files, scenario, designer = false) {
         recordMissing('request:' + request.method + ' ' + (url.pathname + url.search).slice(0, 200));
         return reply(405, 'text/plain', '');
       }
+      if (designer && request.method === 'POST' && request.url === '/api/errors' && await pageWait(request))
+        return reply(204, 'text/plain', '');
       if (request.method !== 'GET') {
         if (designer) recordMissing('request:' + request.method + ' ' + (url.pathname + url.search).slice(0, 200));
         return reply(405, 'text/plain', '');
@@ -101,9 +117,11 @@ export async function openSite(files, scenario, designer = false) {
         response.write('event: ready\ndata: {"cursor":0}\n\n');
         return;
       }
-      // The app checks its served release assets with a same-origin GET /home.
+      // The app checks its served release assets with GET /live (GET /home in older sources).
       // Keep this fixed bootstrap fetch distinct from the scenario's final route.
-      const releaseProbe = (designer || imageFlow || history) && url.pathname === '/home' && !url.search;
+      const releaseProbe = !url.search && (
+        ((designer || imageFlow || history) && url.pathname === '/home') ||
+        (designer && url.pathname === '/live'));
       const name = allowed.has(url.pathname + url.search) || releaseProbe ? '/index.html' : url.pathname;
       const type = mime.get(name.split('.').at(-1));
       if (!type || !Object.hasOwn(files, name)) {

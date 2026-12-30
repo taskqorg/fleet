@@ -46,6 +46,9 @@ const shared = [
     ui: { kind: 'bundled', version: '0.0.0', backendVersion: '0.0.0' }, hosts: [], serverNow: clock, staleAfterMs: 90_000 }),
 ] satisfies FixtureResponse[];
 
+const inbox = response('questions_list',
+  { state: 'open', forPeople: true, includeFailureTriage: true, includeEligibility: false }, { questions: [] });
+
 function board<K extends 'task' | 'session'>(scopeKind: K, scopeId: string) {
   return response('work_board_get', { scopeKind, scopeId }, { scopeKind, scopeId, projectId: scopeKind === 'task' ? project : null, roster: [], messages: [], headSeq: 0,
     summary: { threadsTotal: 0, threadsByStatus: {}, tasksTotal: 0, tasksByStatus: {}, membersTotal: 0, membersByState: {},
@@ -55,10 +58,10 @@ function board<K extends 'task' | 'session'>(scopeKind: K, scopeId: string) {
 const conversationResponses = [
   ...shared,
   board('session', session),
-  response('questions_list', { state: 'open', forPeople: true }, { questions: [] }),
+  inbox,
   response('entity_refs', { refs: [{ kind: 'question', id: question.id }] },
     { items: [{ ref: 0, kind: 'question', id: question.id, code: 'Q-TST-1', title: text, state: 'open' }] }, true),
-  response('session_view', { sessionId: session, includeQuestionArtifactIds: true }, {
+  response('session_view', { sessionId: session, includeQuestionArtifactIds: true, omitCost: true }, {
     head: { id: session, code: null, title: 'Synthetic design conversation', state: 'idle', activeExecutionId: null,
       projectId: null, projectCode: null, botId: null, archivedAt: null, createdAt: Date.parse(date), cost: [], agent },
     composer: { sessionId: session, activeExecutionId: null, reason: null },
@@ -78,6 +81,7 @@ const conversationResponses = [
 
 const taskResponses = [
   ...shared,
+  inbox,
   board('task', task),
   response('entity_resolve', { code: 'T-TST-1' }, { code: 'T-TST-1', currentCode: 'T-TST-1', id: task, type: 'T', superseded: false }, true),
   response('entity_card', { code: 'T-TST-1' }, { ...taskEntity, projectId: project, uuid: task, facts: [] }),
