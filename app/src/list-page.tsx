@@ -14,7 +14,7 @@ import { listKey, formatView, parseView, type View, type ViewName } from '../../
 import { useUrlView, useSearchBox } from './url.ts';
 import { currentUrl, useLocation } from './router.ts';
 import { targetUrl } from './routes.ts';
-import { usePins, useViews, listGroups, setListGroups, setNavCounter, type SavedView } from './prefs.ts';
+import { usePins, useViews, listGroups, setListGroups, setNavCounter, withFocus, type SavedView } from './prefs.ts';
 import { navCounted } from './nav-counts.ts';
 import { NAV_COUNTER_DEFAULTS } from './system-views.ts';
 
@@ -228,7 +228,12 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   const stateKey = (st?: string[]) => listKey({ view: o.view, state: st ?? [] });
   const activePreset = createMemo(() => {
     const v = url.view;
-    return views.list.find(x => !x.system && presetKey(savedView(x.view)) === listKey(o.scope?.() ? { ...v, project: undefined } : v))?.name
+    const scope = o.scope?.();
+    return views.list.find(x => {
+      if (x.system) return false;
+      const saved = savedView(x.view);
+      return presetKey(scope && !saved.project?.length ? { ...saved, project: [scope] } : saved) === listKey(v);
+    })?.name
       ?? (v.state?.length ? views.list.find(x => x.system && stateKey(x.view.state) === stateKey(v.state))?.name : undefined) ?? null;
   });
   // A system preset sets the states only; a personal view restores everything it saved.
@@ -239,7 +244,8 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   };
   const save = (n: string) => {
     const v = untrack(() => url.view);
-    views.save({ name: n, view: { view: o.view, state: v.state, group: v.group ?? o.saveGroup, sort: v.sort, project: o.scope?.() ? undefined : v.project, q: v.q, ...o.saveExtra?.(v) } });
+    const scope = o.scope?.();
+    views.save({ name: n, view: { view: o.view, state: v.state, group: v.group ?? o.saveGroup, sort: v.sort, project: scope ? [scope] : withFocus(v).project, q: v.q, ...o.saveExtra?.(v) } });
   };
   // The empty state's Clear filters: states, search, projects and the active preset.
   // setQuery('') also drops a typed query not yet committed, which the URL sync alone would leave in the box.

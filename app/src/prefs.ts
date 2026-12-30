@@ -8,6 +8,8 @@ import { onClear } from './offline.ts';
 import { persist, restore } from './persist.ts';
 import type { View } from '../../packages/view-url/view-url.ts';
 import { NAV_COUNTER_DEFAULTS } from './system-views.ts';
+import { workspaces } from '../../packages/ui/src/registry.ts';
+import { railPinOrder } from '../../packages/ui/src/controls/rail-pinned-rows.ts';
 
 type Settings = Ops['person_settings_get']['reply'];
 type Patch = Omit<Ops['person_settings_set']['request'], 'email'>;
@@ -83,13 +85,75 @@ export function savePrefs(change: (s: Settings) => Partial<Settings>, patch: Pat
 /** Settles when this tab's queued preference saves have reached the server (a read after it sees them). */
 export const prefsSaved = () => chain.then(() => {}, () => {});
 
+const standardScreens = workspaces.filter(w => w.nav).map(w => w.id);
+const screenKey = (id: string) => 'screen:' + id;
+const standardMenu = standardScreens.map(screenKey);
+export const PIN_LISTS = { conversations: 'conversations', bots: 'library', projects: 'projects', order: 'nav' } as const;
+export const viewID = (list: string, name: string) => 'view:' + list + ':' + name;
+
+function menuKeyForRow(list: string, id: string): string | undefined {
+  if (list === PIN_LISTS.conversations) return 'session:' + id;
+  if (list === PIN_LISTS.bots && id.startsWith('bot:')) return id;
+  if (list === PIN_LISTS.projects) return 'project:' + id;
+}
+
+/** Before the first menu edit, project the old pin groups without changing the stored preferences. */
+export function menuOrder(s: Settings): string[] {
+  if (s.menu) return s.menu.standard ? standardMenu : s.menu.items;
+  const screens = railPinOrder(s.pins, standardScreens).map(screenKey);
+  if (!s.railPinned) return screens;
+  const bots = (s.rowPins[PIN_LISTS.bots] ?? []).filter(id => id.startsWith('bot:'));
+  const conversations = (s.rowPins[PIN_LISTS.conversations] ?? []).map(id => 'session:' + id);
+  return [...screens, ...railPinOrder(s.rowPins[PIN_LISTS.order] ?? [], [...bots, ...conversations])];
+}
+
+/** Update only the personal menu. An empty custom menu remains distinct from the product defaults. */
+export function saveMenu(items: string[]) {
+  const menu = { items };
+  savePrefs(() => ({ menu }), { menu });
+}
+
+export function resetMenu() {
+  const menu = { standard: true, items: [] };
+  savePrefs(() => ({ menu }), { menu });
+}
+
+/** Move visible entries within their slots, retaining unavailable entries and their place. */
+export function orderVisibleMenu(ordered: string[]) {
+  const shown = new Set(ordered);
+  const next = ordered.values();
+  saveMenu(menuOrder(prefs.peek()).map(key => shown.has(key) ? next.next().value ?? key : key));
+}
+
+const menuWith = (s: Settings, key: string, pinned: boolean) => {
+  const items = menuOrder(s);
+  return { items: pinned ? [...new Set([...items, key])] : items.filter(id => id !== key) };
+};
+
+export function toggleMenuEntry(key: string) {
+  const s = prefs.peek(), pinned = !menuOrder(s).includes(key);
+  const list = key.startsWith('session:') ? PIN_LISTS.conversations : key.startsWith('bot:') ? PIN_LISTS.bots : key.startsWith('project:') ? PIN_LISTS.projects : undefined;
+  if (!list) { saveMenu(menuWith(s, key, pinned).items); return; }
+  setRowPin(list, list === PIN_LISTS.bots ? key : key.slice(key.indexOf(':') + 1), pinned);
+}
+
+function setRowPin(list: string, id: string, pinned: boolean) {
+  const before = prefs.peek(), key = menuKeyForRow(list, id);
+  const menu = key && menuOrder(before).includes(key) !== pinned ? menuWith(before, key, pinned) : undefined;
+  savePrefs(s => {
+    const previous = s.rowPins[list] ?? [];
+    const ids = pinned ? [...new Set([...previous, id])] : previous.filter(x => x !== id);
+    return { rowPins: { ...s.rowPins, [list]: ids }, ...(menu && { menu }) };
+  }, { rowPin: { list, id, pinned }, ...(menu && { menu }) });
+}
+
 export function usePins(list: string) {
   return {
     get ids() { return prefs.value.rowPins[list] ?? []; },
     has: (id: string) => (prefs.value.rowPins[list] ?? []).includes(id),
     toggle: (id: string) => {
       const pinned = !(prefs.peek().rowPins[list] ?? []).includes(id); // the live state, not the render's
-      savePrefs(s => { const xs = (s.rowPins[list] ?? []).filter(x => x !== id); return { rowPins: { ...s.rowPins, [list]: pinned ? [...xs, id] : xs } }; }, { rowPin: { list, id, pinned } });
+      setRowPin(list, id, pinned);
     },
     /** A new order of the pins (drag to reorder): the given ids first, then pins the caller did not show, as they were. */
     order: (ids: string[]) => {
@@ -115,7 +179,10 @@ export function useViews(list: string, system: SavedView[]) {
       const item = { list, name: v.name, view: v.view as unknown as Record<string, unknown> };
       savePrefs(s => { const i = s.views.findIndex(x => x.list === list && x.name === v.name); const vs = [...s.views]; if (i < 0) vs.push(item); else vs[i] = item; return { views: vs }; }, { viewPut: item });
     },
-    remove: (n: string) => savePrefs(s => ({ views: s.views.filter(x => !(x.list === list && x.name === n)) }), { viewDelete: { list, name: n } }),
+    remove: (n: string) => savePrefs(s => ({
+      views: s.views.filter(x => !(x.list === list && x.name === n)),
+      ...(s.menu && { menu: { ...s.menu, items: s.menu.items.filter(id => id !== viewID(list, n)) } }),
+    }), { viewDelete: { list, name: n } }),
   };
 }
 

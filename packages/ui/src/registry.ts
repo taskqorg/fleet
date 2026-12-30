@@ -1,7 +1,7 @@
 // One catalogue of icons, state names and navigation anchors (OR-1, OR-3, OR-8).
 // Icons are the TaskQ set: Lucide static 1.17.0 (ISC) from taskq/src/ui-icons.json, plus the harness and
 // provider marks from taskq/src/project-blocks.js (attribution: taskq/docs/design/visual-style.md in the taskq repository).
-import icons from '../icons.json';
+import icons from '../icons.json' with { type: 'json' };
 import vocabulary from '../../../contracts/vocabulary.json' with { type: 'json' };
 
 export const glossary = vocabulary.glossary;
@@ -27,7 +27,7 @@ export const workspaces = [
   { id: 'conversations', label: glossary.conversation.plural, icon: 'messages-square', section: 'conversations', root: 'conversations', nav: true },
   { id: 'questions', label: 'Questions', icon: 'circle-question-mark', section: 'questions', nav: true },
   { id: 'projects', label: 'Projects', icon: 'folder-open', section: 'projects', root: 'projects', nav: true },
-  { id: 'lab', label: 'Lab', icon: 'chart-no-axes-column', section: 'lab', root: 'lab', nav: true },
+  { id: 'lab', label: 'Lab', icon: 'chart-no-axes-column', section: 'lab', root: 'lab', nav: true, audience: 'architect' },
   { id: 'library', label: 'Library', icon: 'rows-3', section: 'library', root: 'library', nav: true },
   { id: 'system', label: 'System', icon: 'settings', section: 'system', root: 'hosts', nav: true },
   { id: 'tasks', label: 'Tasks', icon: 'list', section: 'projects', nav: false },
@@ -37,16 +37,32 @@ export const workspaces = [
   { id: 'bots', label: 'Bots', icon: 'bot', section: 'library', nav: false },
   { id: 'pipelines', label: 'Pipelines', icon: 'network', section: 'library', nav: false },
   { id: 'catalogue', label: 'Methods', icon: 'rows-3', section: 'library', nav: false },
+  { id: 'skills', label: 'Skills', icon: 'file-text', section: 'library', nav: false },
   { id: 'changes', label: 'Changes', icon: 'git-pull-request', section: 'library', nav: false },
   { id: 'hosts', label: 'Hosts', icon: 'panels-top-left', section: 'system', nav: false },
+  { id: 'limits', label: 'Accounts & limits', icon: 'gauge', section: 'system', path: '/hosts/limits', nav: false },
+  { id: 'access', label: 'Access', icon: 'shield', section: 'system', nav: false },
   { id: 'agent-gaps', label: 'Agents', icon: 'bot', section: 'system', nav: false },
   { id: 'problems', label: 'Problems', icon: 'circle-alert', section: 'system', nav: false },
   { id: 'runners', label: 'Runners', icon: 'play', section: 'system', nav: false },
   { id: 'keys', label: 'Connections and keys', icon: 'shield', section: 'system', nav: false },
   { id: 'balancing', label: 'Balancing', icon: 'sliders-horizontal', section: 'system', nav: false },
   { id: 'spend', label: 'Spend', icon: 'gauge', section: 'system', nav: false },
-  { id: 'humans', label: 'People', icon: 'shield', section: 'system', nav: false },
-] as const satisfies readonly { id: string; label: string; icon: IconName; section: string; root?: string; nav: boolean }[];
+  { id: 'humans', label: 'People', icon: 'shield', section: 'system', nav: false, audience: 'people' },
+  { id: 'history-time', label: 'Time', icon: 'clock', section: 'history', path: '/history/time', nav: false },
+] as const satisfies readonly Workspace[];
+
+/** The app route codec maps internal paths to address-bar routes. Every workspace except Live requires a non-viewer. */
+export type Workspace = {
+  id: string;
+  label: string;
+  icon: IconName;
+  section: string;
+  root?: string;
+  path?: string;
+  nav: boolean;
+  audience?: 'architect' | 'people';
+};
 export type AppScreen = Extract<(typeof workspaces)[number], { nav: false }>['id'];
 /** The phone bottom bar's four section tabs (OR-60, patterns/app-shell.md); More holds the other sections. */
 export const barTabs = ['live', 'conversations', 'questions', 'projects'] as const satisfies readonly Extract<(typeof workspaces)[number], { nav: true }>['id'][];

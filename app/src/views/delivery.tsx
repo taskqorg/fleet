@@ -31,7 +31,11 @@ const SORTS = [['since', 'In stage since'], ['opened', 'Opened']] as const;
 /** Delivery screen showing live pull request stages, release history, and pace analytics. */
 export function Delivery(props: { id?: string; project?: string; frame?: Frame }) {
   // A project's Delivery facet (docs/design-system/pages/projects.md) reads that project alone, whatever the focus.
-  const scope = createMemo(() => (props.project ? { projectIds: [props.project] } : scopeIds()));
+  const urlView = useUrlView('delivery');
+  const scope = createMemo(() => {
+    if (props.project) return { projectIds: [props.project] };
+    return urlView.view.project?.length ? { projectIds: urlView.view.project.map(id => id ?? '-') } : scopeIds();
+  });
   const focus = createMemo(() => scope().projectIds ?? []);
   const now = useTick(60_000);
   const status = useOp('publishing_status', () => (prefsRead.value ? scope() : null), { every: 300000 });
@@ -50,7 +54,6 @@ export function Delivery(props: { id?: string; project?: string; frame?: Frame }
   const items = createMemo(() => (data()?.items ?? []).filter(it => it.stage in states.delivery));
   const incomplete = createMemo(() => !!data()?.error);
   // The pace range and the picked bucket ride in the link's extra keys; the history is read for the range shown.
-  const urlView = useUrlView('delivery');
   const url = createMemo(() => deliveryExtra(urlView.view.extra));
   const urlRange = createMemo(() => url().range ?? '7d');
   const releaseDoc = useOp('delivery_history', () => (prefsRead.value && fleetShown() && url().release ? { release: url().release! } : null), { every: 600000 });
@@ -101,6 +104,9 @@ export function Delivery(props: { id?: string; project?: string; frame?: Frame }
   };
   const page = useListPage<Row>({
     view: 'delivery', entity: 'pull_request', local: local as (v: View) => LocalList<{ id: string; sortKey: (string | number)[] }>, closedGroups: { stage: ['installed'] },
+    scope: () => props.project,
+    saveExtra: v => ({ project: v.project ?? scope().projectIds?.map(id => id === '-' ? null : id), extra: deliveryExtra(v.extra) }),
+    pickExtra: v => ({ extra: deliveryExtra(v.extra) }),
     // Installed starts collapsed only while it is one group among the rows in flight: a picked day (merged pull requests,
     // most installed) or a filter to installed rows is its own context, where it starts open.
     // The day in the URL, not the bucket found in the history: the context does not change when the history arrives.

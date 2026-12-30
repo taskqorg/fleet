@@ -16,4 +16,4 @@
 
 This spec is the one source of these rules (moved here on 2026-11-26; ids are kept, [owner rules](../owner-rules.md#rules-kept-by-a-component-or-a-check) and [principles](../principles.md#rules-kept-elsewhere) list where every rule lives). An `OR` rule keeps the owner's words.
 
-* **OR-12 Pin anywhere.** Every catalogue, list and menu lets the person pin items. Pinned items show first in that same place. There is no separate Favourites section, and the pin is an icon.
+* **OR-12 Pin anywhere.** Every catalogue, list and menu lets the person pin items. Pinned items show first in that same place. The pin is an icon. A project, bot or conversation also uses its row pin to join the personal menu. The menu and each list keep their own order. Resetting the menu preserves the lists’ pins. All sections uses a pin toggle for each eligible destination and keeps its catalogue order.

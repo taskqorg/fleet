@@ -243,6 +243,11 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 	if r.Pins != nil {
 		next.Pins = unique(r.Pins)
 	}
+	if r.Menu != nil {
+		menu := *r.Menu
+		menu.Items = unique(menu.Items)
+		next.Menu = &menu
+	}
 	if r.Focus != nil {
 		next.Focus = unique(r.Focus)
 	}
@@ -289,6 +294,17 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 			vs = append(vs, *r.ViewPut)
 		}
 		next.Views = vs
+	}
+	if next.Menu != nil && (r.Views != nil || r.ViewDelete != nil) {
+		menu := *next.Menu
+		available := map[string]bool{}
+		for _, v := range next.Views {
+			available["view:"+v.List+":"+v.Name] = true
+		}
+		menu.Items = unique(slices.DeleteFunc(slices.Clone(menu.Items), func(key string) bool {
+			return strings.HasPrefix(key, "view:") && !available[key]
+		}))
+		next.Menu = &menu
 	}
 	if r.FocusPresetPut != nil || r.FocusPresetDelete != nil {
 		ps := []contract.FocusPreset{}
@@ -445,7 +461,7 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		for _, f := range []struct {
 			name            string
 			previous, value any
-		}{{"pins", prev.Pins, next.Pins}, {"views", prev.Views, next.Views}, {"focus", prev.Focus, next.Focus},
+		}{{"pins", prev.Pins, next.Pins}, {"menu", prev.Menu, next.Menu}, {"views", prev.Views, next.Views}, {"focus", prev.Focus, next.Focus},
 			{"focusPresets", prev.FocusPresets, next.FocusPresets}, {"ignored", prev.Ignored, next.Ignored}, {"widths", prev.Widths, next.Widths}, {"rowPins", prev.RowPins, next.RowPins}, {"navCollapsed", prev.NavCollapsed, next.NavCollapsed}, {"railPinned", prev.RailPinned, next.RailPinned}, {"panels", prev.Panels, next.Panels}, {"liveHost", valueOr(prev.LiveHost), valueOr(next.LiveHost)}, {"navCounters", prev.NavCounters, next.NavCounters}, {"transcriptDepth", prev.TranscriptDepth, next.TranscriptDepth}, {"timezone", prev.Timezone, next.Timezone}, {"githubLogin", prev.GithubLogin, next.GithubLogin}, {"telegramNotify", prev.TelegramNotify, next.TelegramNotify}} {
 			// lastViews is where the person was and listGroups which groups they folded, not settings: they change as the person
 			// moves around a list and are not audited.
@@ -500,6 +516,17 @@ const maxPanels = 64
 // checkPrefs: names are present and unique (views per list), each view is a valid view of its list (viewProblem, the
 // view_link check), widths are not negative.
 func checkPrefs(q *Request, r *contract.PersonSettingsSetRequest) error {
+	if menu := r.Menu; menu != nil {
+		if menu.Items == nil || (valueOr(menu.Standard) && len(menu.Items) != 0) {
+			return fail(400, "menu: items are required and must be empty in standard mode")
+		}
+		for _, key := range menu.Items {
+			kind, id, _ := strings.Cut(key, ":")
+			if id == "" || !slices.Contains([]string{"screen", "view", "project", "bot", "session"}, kind) {
+				return fail(400, "menu: expected a destination key")
+			}
+		}
+	}
 	if r.ViewPut != nil {
 		if err := checkView(*r.ViewPut); err != nil {
 			return err
@@ -667,7 +694,7 @@ func candidateResetAt(c *candidate, readings map[string][]Reading, aliases map[s
 // timezoneOnlyPatch reports whether the request changes only timezone (the exact shape the legacy browser
 // auto-save effect sent on page load).
 func timezoneOnlyPatch(r *contract.PersonSettingsSetRequest) bool {
-	return r.Order == nil && r.Pins == nil && r.Views == nil && r.Focus == nil && r.FocusPresets == nil &&
+	return r.Order == nil && r.Pins == nil && r.Menu == nil && r.Views == nil && r.Focus == nil && r.FocusPresets == nil &&
 		r.Ignored == nil && r.Widths == nil && r.RowPins == nil && r.NavCollapsed == nil && r.RailPinned == nil &&
 		r.LastViews == nil && r.AtlasResume == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil && r.LiveHost == nil &&
 		r.TelegramNotify == nil && r.GithubLogin == nil && r.ViewPut == nil && r.ViewDelete == nil && r.RowPin == nil &&

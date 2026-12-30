@@ -1,12 +1,14 @@
 // View URL codec (docs/designs/fleet-view-urls-and-list-path.md §1): one canonical URL per operator-app view state.
 // Its one import is contracts/vocabulary.json, the words it shares with the coordinator (view_link reads the same file).
 import vocabulary from '../../contracts/vocabulary.json' with { type: 'json' };
-export type ViewName = 'atlas' | 'tasks' | 'conversations' | 'hosts' | 'overview' | 'results' | 'projects' | 'delivery';
+export type ViewName = 'atlas' | 'tasks' | 'conversations' | 'hosts' | 'overview' | 'results' | 'projects' | 'delivery' | 'history' | 'problems';
 export type View = {
   view: ViewName; focus?: string; group?: string; preset?: string; project?: (string | null)[];
   q?: string; sel?: string[]; sort?: string; state?: string[]; archived?: boolean; triage?: 'unacknowledged'; changedSince?: string;
   /** Conversations: the hidden pipeline and Lab steps instead of the list (filter.listed false); how they began (filter.origin). */
   steps?: boolean; origin?: string[]; bot?: string; extra?: Record<string, string | undefined>;
+  /** History uses ordered repeated query parameters for its filter clauses and search terms. */
+  condition?: string[]; text?: string[];
   /** Not in the URL: projects the list leaves out (the person's ignored ones, OR-34; null is no project). Part of listKey and toPageParams. */
   exclude?: (string | null)[];
 };
@@ -94,6 +96,12 @@ const project: Key = {
   format: v => v.project?.length ? sortProjects(v.project).map(p => p === null ? NO_PROJECT : p === NO_PROJECT ? '%2D' : enc(p)).join(',') : undefined,
   list: true,
 };
+const historyKeys = ['condition', 'text'] as const;
+const repeated = (key: (typeof historyKeys)[number]): Key => ({
+  parse: (v, raw) => { const value = dec(raw, true); if (value) (v[key] ??= []).push(value); },
+  format: () => undefined,
+  list: false,
+});
 // null ("no project") sorts first, as '-' would; equal views give equal URLs and equal page params.
 function sortProjects(ps: (string | null)[]): (string | null)[] {
   const ids = sorted(ps.filter((p): p is string => p !== null));
@@ -128,10 +136,12 @@ const TABLE: Record<ViewName, Record<string, Key>> = {
   // Delivery: the list keys of a list view; the pace range and the picked bucket ride in extra (range, at).
   delivery: {
     group: choice('group', DELIVERY_GROUPS, DEFAULT_DELIVERY_GROUP),
-    preset: text('preset', false), q: text('q', true), sel: listKey_('sel'), state: listKey_('state', DELIVERY_STAGES),
+    preset: text('preset', false), project, q: text('q', true), sel: listKey_('sel'), state: listKey_('state', DELIVERY_STAGES),
     sort: choice('sort', DELIVERY_SORTS, DEFAULT_DELIVERY_SORT),
   },
   hosts: {}, overview: {}, projects: {},
+  // These screens already own their request query keys. Preserve them as extras on saved links.
+  history: { condition: repeated('condition'), project, text: repeated('text') }, problems: {},
 };
 // The groups and sorts each list view takes, with its defaults (task_page and sessions_list).
 const ORDER: Partial<Record<ViewName, { groups: readonly string[]; sorts: readonly string[]; group: string; sort: string }>> = {
@@ -161,6 +171,7 @@ export function viewProblem(v: unknown): string | null {
     else if (k === 'sort') { const ss = ORDER[name]!.sorts; if (!ss.includes(x as string)) return 'sort must be one of ' + ss.toSorted().join(', '); }
     else if (k === 'project') { if (!Array.isArray(x) || !x.every(i => i === null || (typeof i === 'string' && i !== ''))) return 'project must be a list of project ids or null'; }
     else if (k === 'sel') { if (!strs(x)) return 'sel must be a list of ids'; }
+    else if (k === 'condition' || k === 'text') { if (!strs(x)) return k + ' must be a list of strings'; }
     else if (k === 'q' || k === 'preset' || k === 'bot') { if (typeof x !== 'string') return k + ' must be a string'; }
     else if (k === 'changedSince') { if (typeof x !== 'string' || !/^[1-9]\d{0,14}$/.test(x)) return 'changedSince must be an epoch time in milliseconds'; }
     else if (k === 'triage') { if (x !== 'unacknowledged') return 'triage must be unacknowledged'; }
@@ -204,13 +215,33 @@ const known = (v: View, keep: (k: Key) => boolean): [string, string][] =>
     .filter((p): p is [string, string] => p[1] !== undefined);
 
 export function formatView(v: View): string {
+  // Legacy Delivery views carried the project in the URL's extras.
+  if (v.view === 'delivery' && !v.project?.length && v.extra?.project) {
+    const old = v.extra.project;
+    v = { ...v, project: old.split(',').filter(Boolean).map(id => id === NO_PROJECT ? null : id) };
+  }
   const ps = known(v, () => true), table = TABLE[v.view];
+  if (v.view === 'history') {
+    for (const key of historyKeys) for (const x of v[key] ?? (v.extra?.[key] ? [v.extra[key]!] : [])) ps.push([key, enc(x)]);
+  }
   // An absent value (undefined) is no parameter, never the text "undefined".
   for (const [k, x] of Object.entries(v.extra ?? {})) if (x !== undefined && !Object.hasOwn(table, k)) ps.push([enc(k), enc(x)]);
   const q = join(ps);
   // A dot segment ('.', '..') would be resolved away by the browser, so its dots are escaped.
   const focus = v.focus === '.' || v.focus === '..' ? v.focus.replace(/\./g, '%2E') : v.focus && enc(v.focus);
   return `/${v.view}${focus ? '/' + focus : ''}${q ? '?' + q : ''}`;
+}
+
+/** Decode the tuple shared by History filter chips and saved shortcuts. */
+export function historyCondition(token: string): [field: string, value: string, label: string, exclude: boolean] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(token);
+    if (!Array.isArray(parsed)) return;
+    const [field, value, label, exclude] = parsed;
+    if (typeof field === 'string' && typeof value === 'string' && value && typeof label === 'string' && label) {
+      return [field, value, label, exclude === true];
+    }
+  } catch { /* Malformed URL filters have no effect. */ }
 }
 
 /** The store and IndexedDB key of a list: view plus canonical query without focus, sel, preset and unknown keys, plus the excluded projects. */

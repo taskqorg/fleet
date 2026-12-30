@@ -35,6 +35,7 @@ The earlier TypeScript/PGlite measurements explained this design choice; they do
 * `task_page` over HTTP: median under 300 ms at 20,000 tasks for each filter and grouping case. Counts and search stay proportional to the matching set (see §3).
 * Every view state is in the URL in one canonical form. A link opens the same list, the same focused row and the same checked rows for any operator with access.
 * The last list view of each section (`/<id>?<query>`, without `focus` and `sel`) is the person setting `lastViews`, saved when the person leaves the section or the tab hides; the navigation opens a section at it, so leaving and coming back keeps sort, grouping and filters.
+* A personal menu view points to the existing saved view and opens its scoped URL, including the captured project and filters. Delivery keeps its scoped project. Problems reads its severity filter and History reads its actor filter through their existing request paths.
 * Agents build and read view links through one operation, with the same code the app uses.
 
 ## Non-Goals

@@ -7,6 +7,7 @@ import { matchSearch, searchFields } from '../search.ts';
 import { isSubmitEnter } from '../keys.ts';
 import { Icon, Button, StateBadge, Ago, SearchBox, focusOnMount, popoverAttr, type PopoverElement } from './primitives.tsx';
 import { useReorder } from './reorder.tsx';
+import { Avatar, type AvatarMark, type AvatarState } from './avatar.tsx';
 
 /* ---------- Focus: one project multi-select for the whole app, with presets and ignore (OR-34, controls/focus-control.md) ---------- */
 
@@ -251,9 +252,15 @@ export function FocusControl(p: {
  * outside, the rest outside the focus (undefined without a focus); label names what is counted ("running").
  */
 /** A rail section. `group` puts it under a small heading; the app's nine sections have none (OR-46). */
-export type NavItem = { id: string; label: string; icon: IconName; group?: string; count?: NavCount };
+export type NavItem = { id: string; label: string; icon: IconName; group?: string; count?: NavCount; href?: string;
+  mark?: AvatarMark; status?: string; statusState?: AvatarState };
 /** `icon`: the fact glyph of what is counted (OR-73, registry factKinds), shown before the number. */
 export type NavCount = { n: number; outside?: number; tone: Tone; label: string; icon?: IconName };
+function NavigationIcon(p: { item: NavItem }) {
+  return <Show when={p.item.mark} fallback={<Icon name={p.item.icon} />}>{mark =>
+    <Avatar {...mark()} state={p.item.statusState} size="sm" label={p.item.status} tip={p.item.status} />
+  }</Show>;
+}
 /** The counter after a section name: `12·30` (in focus bright, outside dim), `·30` with none in focus, `12` without a focus; nothing at zero. */
 function NavCounter(p: { c: NavCount }) {
   const out = () => p.c.outside ?? 0;
@@ -280,6 +287,7 @@ function RailMenu(p: { label: string; children: JSX.Element }) {
 
 export function NavRail(p: {
   items: NavItem[]; current: string; onGo: (id: string) => void;
+  personal?: { action: JSX.Element; toggle: (id: string) => void };
   /** The person's pinned ids in their order; onPins gets the whole new list (pin, unpin, reorder). */ pinned: string[]; onPins: (ids: string[]) => void;
   /** Collapsed to icons. */ mini?: boolean; /** Product link (app shell). */ head?: JSX.Element; /** The current user block, at the bottom. */ foot?: JSX.Element;
   /** The Pinned zone above the user block (RailPinned), when the person turned it on. */ zone?: JSX.Element;
@@ -291,7 +299,7 @@ export function NavRail(p: {
   let navRef: HTMLElement | undefined;
 
   const focusItem = (id: string, inPinned: boolean) => requestAnimationFrame(() =>
-    navRef?.querySelector<HTMLElement>(`.rail-g${inPinned ? '.pinned' : ':not(.pinned)'} [data-id="${id}"] a`)?.focus(),
+    navRef?.querySelector<HTMLElement>(`${p.personal ? '.personal-links' : inPinned ? '.rail-g.pinned' : '.rail-g:not(.pinned)'} [data-id="${CSS.escape(id)}"] a`)?.focus(),
   );
 
   createEffect(menu, cur => {
@@ -311,6 +319,11 @@ export function NavRail(p: {
 
   // A menu item or an unpinned copy goes away with the change: focus goes to the item's link in the list of all sections.
   const toggle = (id: string) => {
+    if (p.personal) {
+      p.personal.toggle(id);
+      requestAnimationFrame(() => (navRef?.querySelector<HTMLElement>('.nav-i a') ?? navRef?.querySelector<HTMLElement>('.personal-shortcut'))?.focus());
+      return;
+    }
     const cur = pinned();
     p.onPins(cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]);
     focusItem(id, false);
@@ -325,7 +338,7 @@ export function NavRail(p: {
 
   const renderItem = (it: Accessor<NavItem>, inPinned: boolean) => {
     const id = it().id;
-    const isPinned = createMemo(() => pinned().includes(id));
+    const isPinned = createMemo(() => !!p.personal || pinned().includes(id));
     const idx = createMemo(() => pinned().indexOf(id));
     const menuKey = () => `${inPinned ? 'p' : 'g'}:${id}`;
     return (
@@ -336,24 +349,24 @@ export function NavRail(p: {
         onContextMenu={e => { e.preventDefault(); setMenu(menuKey()); }}
       >
         <a
-          href={`#/${id}`}
+          href={it().href ?? `#/${id}`}
           aria-current={id === p.current ? 'page' : undefined}
           aria-roledescription={inPinned ? 'draggable item' : undefined}
           aria-description={inPinned ? 'Space to reorder' : undefined}
-          onClick={e => { e.preventDefault(); p.onGo(id); }}
+          onClick={e => { if (p.personal && (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return; e.preventDefault(); p.onGo(id); }}
           onKeyDown={e => {
             if (e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggle(id); }
             else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); setMenu(menuKey()); }
           }}
         >
-          <span data-tip={it().label} data-tip-narrow class="nav-ic"><Icon name={it().icon} /></span>
+          <span data-tip={it().label} data-tip-narrow class="nav-ic"><NavigationIcon item={it()} /></span>
           <span class="nm">{it().label}</span>
           <Show when={it().count} keyed>{c => <NavCounter c={c} />}</Show>
         </a>
         {/* OR-37, no exceptions: no pin appears on hover. A pinned item always shows its pin, pressed, and a click unpins;
             pinning is in the item's menu and on `p`. */}
         {/* An unpinned item keeps the pin's slot empty, so counters stay in one column. */}
-        <Show when={isPinned()} fallback={<span class="nav-pin-slot" aria-hidden="true" />}>
+        <Show when={isPinned() && !p.personal} fallback={<span class="nav-pin-slot" aria-hidden="true" />}>
           <button
             type="button"
             class="nav-pin on"
@@ -368,7 +381,7 @@ export function NavRail(p: {
         <Show when={menu() === menuKey()}>
           <RailMenu label={it().label}>
             <button type="button" role="menuitem" onClick={act(() => toggle(id))}>
-              <Icon name={idx() < 0 ? 'pin' : 'pin-off'} />{idx() < 0 ? 'Pin' : 'Unpin'}
+              <Icon name={idx() < 0 && !p.personal ? 'pin' : 'pin-off'} />{idx() < 0 && !p.personal ? 'Pin' : 'Unpin'}
             </button>
             <Show when={p.pinnedZone} keyed>
               {b => (
@@ -387,14 +400,21 @@ export function NavRail(p: {
   const pins = createMemo(() => reorder.order().map(id => p.items.find(i => i.id === id)).filter((x): x is NavItem => !!x));
 
   return (
-    <nav class={['rail', { mini: !!p.mini }]} data-ui="nav-rail" aria-label="Sections" ref={el => { navRef = el; }}>
+    <nav class={['rail', { mini: !!p.mini }]} data-ui="nav-rail" aria-label={p.personal ? "Personal menu" : "Sections"} ref={el => { navRef = el; }}>
       <Show when={p.head} keyed>{h => <div class="rail-head">{h}</div>}</Show>
-      <Show when={pins().length > 0}>
+      <Show when={pins().length > 0 && !p.personal}>
         <ul class="rail-g pinned" aria-label="Pinned" ref={el => { pinnedRef = el; }}>
           <For each={pins()} keyed={i => i.id}>{i => renderItem(i, true)}</For>
         </ul>
         {reorder.view()}
       </Show>
+      <Show when={p.personal}>
+        <ul class="rail-g personal-links">
+          <For each={p.items} keyed={i => i.id}>{i => renderItem(i, false)}</For>
+        </ul>
+        {p.personal!.action}
+      </Show>
+      <Show when={!p.personal}>
       <For each={groups()}>
         {g => (
           <ul class="rail-g" aria-label={g ?? 'All sections'}>
@@ -403,6 +423,7 @@ export function NavRail(p: {
           </ul>
         )}
       </For>
+      </Show>
       {p.zone}
       <Show when={p.foot} keyed>{f => <div class="rail-foot">{f}</div>}</Show>
     </nav>
@@ -423,7 +444,7 @@ function CompactNavCounter(p: { count?: NavCount; tab?: boolean }) {
  * current section, or More when the current one is in its menu, is marked. Tabs and More rows show the in-focus badge.
  */
 export function BottomBar(p: {
-  items: NavItem[]; current: string; onGo: (id: string) => void; foot?: JSX.Element;
+  items: NavItem[]; current: string; onGo: (id: string) => void; foot?: JSX.Element; utility?: NavItem;
   /** The ids of the four tabs in bar order (OR-60: Live, Conversations, Questions, Projects); the other items go into More in
    *  their rail order. Without it, the first four items. */ tabs?: readonly string[];
   /** First in the More menu: the Pinned zone when it is on (RailPinnedStrip); done closes the menu. */ extra?: (done: () => void) => JSX.Element;
@@ -432,7 +453,7 @@ export function BottomBar(p: {
   const tabIds = createMemo(() => p.tabs ?? p.items.slice(0, 4).map(i => i.id));
   const tabs = createMemo(() => tabIds().map(id => p.items.find(i => i.id === id)).filter((x): x is NavItem => !!x));
   const more = createMemo(() => p.items.filter(i => !tabIds().includes(i.id)));
-  const inMore = createMemo(() => more().some(i => i.id === p.current));
+  const inMore = createMemo(() => more().some(i => i.id === p.current) || p.utility?.id === p.current);
   let ref: HTMLElement | undefined;
   createEffect(open, on => {
     if (!on) return;
@@ -452,16 +473,16 @@ export function BottomBar(p: {
         {it => (
           <a
             class={['tab-i', { cur: it().id === p.current }]}
-            href={`#/${it().id}`}
+            href={it().href ?? `#/${it().id}`}
             aria-current={it().id === p.current ? 'page' : undefined}
-            onClick={e => { e.preventDefault(); go(it().id); }}
+            onClick={e => { if (it().href && (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return; e.preventDefault(); go(it().id); }}
           >
-            <span class="tab-ic"><Icon name={it().icon} /><CompactNavCounter count={it().count} tab /></span>
+            <span class="tab-ic"><NavigationIcon item={it()} /><CompactNavCounter count={it().count} tab /></span>
             <span class="nm">{it().label}</span>
           </a>
         )}
       </For>
-      <Show when={more().length > 0 || p.foot}>
+      <Show when={more().length > 0 || p.foot || p.utility}>
         <button
           type="button"
           class={['tab-i', 'tab-more', { cur: inMore() }]}
@@ -474,14 +495,36 @@ export function BottomBar(p: {
           <span class="nm">More</span>
         </button>
         <Show when={open()}>
-          <div class="menu tab-menu" role="menu" aria-label="More sections">
+          <div class="menu tab-menu" role="menu" aria-label="More sections" onKeyDown={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+            const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+            const at = rows.indexOf(document.activeElement as HTMLElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+              : (at + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+            event.preventDefault();
+            rows[next]?.focus();
+          }}>
+            <Show when={p.utility} keyed>{item => (
+              <a class="personal-more-link" role="menuitem" data-workspace={item.id} href={item.href} ref={focusOnMount} onClick={e => {
+                if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault(); go(item.id);
+              }}>
+                <Icon name={item.icon} />{item.label}
+              </a>
+            )}</Show>
             {p.extra?.(() => setOpen(false))}
             <For each={more()} keyed={it => it.id}>
-              {(it, i) => (
-                <button type="button" role="menuitem" data-workspace={it().id} class={{ cur: it().id === p.current }} aria-current={it().id === p.current ? 'page' : undefined} ref={el => { if (i() === 0 && !p.extra) focusOnMount(el); }} onClick={() => go(it().id)}>
-                  <Icon name={it().icon} />{it().label}<CompactNavCounter count={it().count} />
+              {(it, i) => <Show when={it().href} fallback={
+                <button type="button" role="menuitem" data-workspace={it().id} class={{ cur: it().id === p.current }} aria-current={it().id === p.current ? 'page' : undefined}
+                  ref={el => { if (i() === 0 && !p.extra && !p.utility) focusOnMount(el); }} onClick={() => go(it().id)}>
+                  <NavigationIcon item={it()} />{it().label}<CompactNavCounter count={it().count} />
                 </button>
-              )}
+              }>{href => <a class={['personal-more-link', { cur: it().id === p.current }]} role="menuitem" data-workspace={it().id} href={href()}
+                aria-current={it().id === p.current ? 'page' : undefined} onClick={e => {
+                  if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault(); go(it().id);
+                }}><NavigationIcon item={it()} /><span class="nm">{it().label}</span><CompactNavCounter count={it().count} /></a>
+              }</Show>}
             </For>
             <Show when={p.foot}><div class="tab-foot">{p.foot}</div></Show>
           </div>

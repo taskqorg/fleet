@@ -4,7 +4,7 @@ import { captureRender, configureErrors } from './errors.ts';
 import { createEffect, createMemo, createSignal, Errored, For, lazy, Loading, Match, onSettled, Show, Switch } from 'solid-js';
 import { render, type JSX } from '@solidjs/web';
 import { createAgent, registerTools } from '@ui-sdk/core/agent';
-import { AppShell, EntityCards, Empty, Button, ErrorBanner, ListDetail, WorkRoute, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
+import { AppShell, EntityCards, Empty, Button, ErrorBanner, ListDetail, WorkRoute, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type SpotlightProvider, type SpotlightItem, type IconName, type Family, type Workspace, Icon, MenuEditor, ShellActions } from '../../packages/ui/src/index.ts';
 import { useLocation, useSearch, syncLocation, routeFrames, RouteFrameContext, type RouteFrame } from './router.ts';
 import { botConversationOrigin, botConversationRoute } from './bot-conversation-route.ts';
 import { projectCodesPending, projectSegment, setProjectCodes, targetUrl, toInternal } from './routes.ts';
@@ -13,10 +13,10 @@ import { keepScroll, notifyServerUIHash, probeSiteRelease, setBeforeReload, star
 import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalidateAccess, registerAccessValidator, AccessChanged } from './access.ts';
 import { op, accessControlOp, signedOut, OpError, type Ops } from './api.ts';
 import { parseView, formatView, VIEWS, type ViewName } from '../../packages/view-url/view-url.ts';
-import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, scopeIds, primePrefs } from './prefs.ts';
+import { prefs, prefsRead, loadPrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, scopeIds, primePrefs, orderVisibleMenu, resetMenu } from './prefs.ts';
 import { useOp, touchedBy, setIdentity, startStore, QUESTIONS_COLD_DEADLINE_MS, initialQuestionsRemaining, enterQuestions, resetQuestionsReadDeadline } from './store.ts';
 import { useNavCounts } from './nav-counts.ts';
-import { useRailPinned } from './rail-pinned.ts';
+import { catalogue, screenID, usePersonalMenu, workspaceAt } from './personal-menu.tsx';
 import { restorePane } from './route-return.ts';
 import { entityCards } from './entity-cards.ts';
 import { startFeed, stopFeed, subscribe, setResyncHandler, setUIHashHandler, rebaseFeed, syncFeed, offerBootCursor } from './feed.ts';
@@ -116,7 +116,7 @@ function RenderBoundary(props: { at: string; children: JSX.Element }) {
 function LabWorkspace(props: { id?: string }) {
   const me = useOp('me', {});
   return <Switch fallback={<Empty text="Loading access…" />}>
-    <Match when={me.data?.roles.includes('architect')}><Lab id={props.id} /></Match>
+    <Match when={canOpenWorkspace(ws('lab'), me.data)}><Lab id={props.id} /></Match>
     <Match when={me.data || me.error}><Empty text="Lab access is required." /></Match>
   </Switch>;
 }
@@ -139,13 +139,9 @@ const SCREENS = [
   { id: 'lab', focus: true, view: (p: { id?: string }) => <LabWorkspace id={p.id} /> },
 ] as const satisfies readonly { id: string; focus: boolean; view: (p: { id?: string }) => JSX.Element }[];
 // The rail's nine sections (OR-46); each screen highlights the section that owns it (OR-57).
-const NAV: NavItem[] = workspaces.filter(w => w.nav).map(w => ({ id: w.id, label: w.label, icon: w.icon }));
 const sectionOf = (screen: string): string => workspaces.find(w => w.id === screen)?.section ?? '';
-// The screens inside a section that Spotlight lists as pages (registry `nav: false`).
-const PAGES = workspaces.filter(w => !w.nav);
-const ROOT: Record<string, string> = Object.fromEntries(workspaces.filter(w => w.nav).map(w => [w.id, (w as { root?: string }).root ?? w.id]));
 // The counter each section shows (nav-rail.md, Counters): Projects its Tasks facet, System its Hosts.
-const COUNTER: Record<string, string> = { conversations: 'conversations', questions: 'questions', projects: 'tasks', system: 'hosts' };
+const COUNTER: Record<string, string> = { conversations: 'conversations', questions: 'questions', projects: 'tasks', system: 'hosts', delivery: 'delivery', results: 'results', tasks: 'tasks', hosts: 'hosts' };
 // The fact glyph of each counter on its default view (OR-73); a
 // counter the person set to another view keeps its plain number (its glyph would say the wrong thing).
 const COUNTER_GLYPH: Record<string, { label: string; kind: FactKind }> = {
@@ -153,12 +149,20 @@ const COUNTER_GLYPH: Record<string, { label: string; kind: FactKind }> = {
   questions: { label: 'Open', kind: 'questions' },
   projects: { label: 'Running', kind: 'inFlight' },
   system: { label: 'Offline', kind: 'failed' },
+  delivery: { label: 'In flight', kind: 'inFlight' },
 };
 const counterGlyph = (section: string, label: string) => { const g = COUNTER_GLYPH[section]; return g && g.label.toLowerCase() === label.toLowerCase() ? factKinds[g.kind].icon : undefined; };
 // Each kind the server finds: its group label, icon, the registry state family of its hits, where a hit opens (a question
 // opens its task) and the list section that takes the same query (the "All N" row).
 type Hit = Ops['search']['reply']['hits'][number];
 const ws = (id: string) => workspaces.find(x => x.id === id)!;
+function canOpenWorkspace(w: Workspace, me: Ops['me']['reply'] | null | undefined) {
+  if (w.id === 'live') return true;
+  if (!me?.roles.length || viewerOnly(me.roles)) return false;
+  if (w.audience === 'architect') return me.roles.includes('architect');
+  if (w.audience === 'people') return !!(me.owner || me.managesPeople || me.readsGroups);
+  return true;
+}
 const itemPath = (id: string, x: string) => `/${id}/` + encodeURIComponent(x);
 const KINDS: Record<Hit['kind'], { label: string; icon: IconName; family?: Family; list?: ViewName; path: (h: Hit) => string }> = {
   task: { label: ws('tasks').label, icon: ws('tasks').icon, family: 'task', list: 'tasks', path: h => itemPath('tasks', h.id) },
@@ -170,15 +174,6 @@ const KINDS: Record<Hit['kind'], { label: string; icon: IconName; family?: Famil
   agent: { label: 'Agents', icon: 'bot', path: h => itemPath('agents', h.id) },
   pipeline: { label: ws('pipelines').label, icon: ws('pipelines').icon, path: h => itemPath('pipelines', h.id) },
 };
-
-/** Spotlight provider for deep-linked workspaces and consolidated sub-pages outside the navigation rail. */
-const subPages = (go: (to: string) => void, show: (id: string) => boolean): SpotlightProvider => ({
-  id: 'pages',
-  label: 'Pages',
-  find: q => PAGES.map(w => ({ id: w.id, label: w.label, icon: w.icon }))
-    .filter(s => show(s.id) && matchSearch(q, s.label))
-    .map(s => ({ key: 'sub:' + s.id, icon: s.icon, label: s.label, run: () => go(sectionPath(s.id)) })),
-});
 
 // The project focus (OR-34): '-' is work outside projects; an empty focus holds everything. The server marks hits outside it.
 const toggleFocus = (id: string) => { const f = prefs.peek().focus; setFocus(f.includes(id) ? f.filter(x => x !== id) : [...f, id]); };
@@ -219,14 +214,18 @@ const found = (kind: Hit['kind'], go: ReturnType<typeof useLocation>[1]): Spotli
 function App() {
   const [loc, go] = useLocation();
   const query = useSearch();
-  const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().startsWith('/executions/') ? 'results' : loc().split('/')[1] || 'live');
+  const current = createMemo(() => workspaceAt(loc())?.id ?? (loc().split('/')[1] || 'live'));
   createEffect(() => current() === 'questions', enterQuestions);
-  const activeNav = createMemo(() => sectionOf(current()));
-  const shellTitle = createMemo(() => NAV.find(w => w.id === activeNav())?.label ?? '');
-  const me = useOp('me', {});
-  const showPage = (id: string) => id !== 'humans' || me.data?.owner === true || me.data?.managesPeople === true || me.data?.readsGroups === true;
-  const search = [subPages(go, showPage), ...(Object.keys(KINDS) as Hit['kind'][]).map(k => found(k, go))];
-  const viewer = createMemo(() => viewerOnly(me.data?.roles));
+  const shellTitle = createMemo(() => current() === catalogue.id ? catalogue.label : workspaces.find(w => w.id === sectionOf(current()))?.label ?? '');
+  const [bootPerson, setBootPerson] = createSignal<{ generation: number; me: Ops['me']['reply'] }>();
+  const currentPerson = () => {
+    const boot = bootPerson();
+    const gate = access.value;
+    return gate.state === 'open' && boot?.generation === gate.generation ? boot.me : undefined;
+  };
+  const showPage = (w: Workspace) => canOpenWorkspace(w, currentPerson());
+  const entitySearch = (Object.keys(KINDS) as Hit['kind'][]).map(k => found(k, go));
+  const viewer = createMemo(() => viewerOnly(currentPerson()?.roles));
   const wall = createMemo(() => current() === 'live' && isWall(query()));
   // A viewer sees only Live: any other address opens it.
   createEffect(() => [viewer(), current()] as const, ([v, cur]) => { if (v && cur !== 'live') go('/live', { replace: true }); });
@@ -261,8 +260,6 @@ function App() {
     }
     return lastGeometry;
   });
-  const pins = createMemo(() => (access.value.state === 'open' ? prefs.value.pins : []));
-  const savePins = (ids: string[]) => savePrefs(() => ({ pins: ids }), { pins: ids });
   onSettled(() => {
     const unregister = registerAccessValidator(async ({ generation, signal }) => {
       last = null;
@@ -276,6 +273,7 @@ function App() {
       setStranger(null);
       if (!m.email) throw Error('Sign in to continue');
       setUser(m.name || m.email);
+      setBootPerson({ generation, me: m });
       const identity = { identityKey: m.email, grantsVersion: m.grantsVersion ?? '' };
       // The read mirror belongs to this person and these grants: another owner's copy is purged, and what this page showed
       // from it is cleared before the gate opens (persist.ts).
@@ -366,9 +364,25 @@ function App() {
   // A rail section opens the screen of it last open in this tab (Projects returns to its Tasks facet), else its first
   // screen, each with its list as left (prefs.ts sectionPath).
   const lastScreen = new Map<string, string>();
-  const openSection = (id: string) => {
-    if (id !== 'live') go(sectionPath(lastScreen.get(id) ?? ROOT[id] ?? id));
-    else if (loc() !== '/live' || query() || location.hash) go('/live');
+  const menuEnabled = () => !!currentPerson()?.roles.length && !viewer() && !wall();
+  const menu = usePersonalMenu({
+    enabled: menuEnabled, show: showPage, go,
+    sectionPath: w => {
+      if (w.id === 'live') return '/live';
+      if (!w.nav) return w.path ?? '/' + w.id;
+      const last = w.nav ? lastScreen.get(w.id) : undefined;
+      const target = last && workspaces.find(screen => screen.id === last);
+      return (target && 'path' in target ? target.path : undefined) ?? w.path ?? sectionPath(last ?? w.root ?? w.id);
+    },
+  });
+  const openMenu = (id: string) => {
+    if (id === 'live' || id === screenID('live')) {
+      if (loc() !== '/live' || query() || location.hash) go('/live');
+      return;
+    }
+    if (!menuEnabled()) return;
+    const row = id === catalogue.id ? catalogue : menu.targets().get(id);
+    if (row) go(row.href, { retainSource: loc() === catalogue.href || !!document.activeElement?.closest('.tab-menu') });
   };
   createEffect(() => [loc(), query(), access.value.state, prefsRead.value, current()] as const, ([l, q, st, pr, cur]) => {
     // A viewer may only read: its views are not kept (person_settings_set answers 403).
@@ -392,17 +406,17 @@ function App() {
   // explicit consent or an explicit setting; person_settings_set updates it explicitly).
   // Each section's counter (nav-rail.md, Counters); Needs you is the head chip, not a counter.
   const { sections: counts, outside } = useNavCounts(() => access.value.state === 'open' && !wall() && !viewer());
-  const nav = createMemo(() => {
-    const c = counts();
-    return NAV.filter(n => !viewer() || n.id === 'live').map(n => c[COUNTER[n.id]] ? { ...n, count: { ...c[COUNTER[n.id]], icon: counterGlyph(n.id, c[COUNTER[n.id]].label) } } : n);
-  });
+  const nav = createMemo(() => menu.items().map(row => {
+    const id = row.id.startsWith('screen:') ? row.id.slice('screen:'.length) : '';
+    const count = counts()[COUNTER[id]];
+    return { ...row, label: row.menuLabel ?? row.label, ...(count && { count: { ...count, icon: counterGlyph(id, count.label) } }) };
+  }));
   // Entity cards (EntityCode) read entity_card through the store; their Open goes to the in-app path.
   const cards = entityCards(path => go(path, { retainSource: /^\/(?:tasks|results)\/[^/?]+/.test(path) }));
   const isOpen = createMemo(() => access.value.state === 'open');
   // While the person is validated, a tab that kept a read mirror shows its pages from it at once (operator-app D3);
   // their reads wait for the gate, and another person's copy is cleared before it opens.
-  const showPrivate = createMemo(() => isOpen() || (access.value.state === 'validating' && mirrored()));
-  const railPinned = useRailPinned(isOpen, go);
+  const showPrivate = createMemo(() => (!viewer() || current() === 'live') && (isOpen() || (access.value.state === 'validating' && mirrored())));
   const talk = () => {
     if (loc() === '/conversations/new') {
       document.querySelector<HTMLElement>('.work-route:not([inert]) [data-ui=composer] textarea:not(:disabled)')?.focus();
@@ -421,7 +435,18 @@ function App() {
     ] as const) if (value) params.set(key, value);
     go('/conversations/new' + (params.size ? '?' + params : ''));
   };
-  return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={loc() + '?' + query()} nav={nav()} current={activeNav()} title={shellTitle()} onGo={openSection} pins={pins()} onPins={savePins} search={isOpen() && !viewer() ? search : []} ready={shown()} wall={wall()} pinnedZone={isOpen() ? railPinned : undefined}
+  const menuURL = () => loc() + (query() ? '?' + query() : '');
+  return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={menuURL()}
+    nav={menuEnabled() ? nav() : [{ id: 'live', label: 'Live', icon: 'activity', href: '/live' }]} current={menuEnabled() ? menu.current(menuURL()) : 'live'} title={shellTitle()} onGo={openMenu}
+    personal={menuEnabled() ? {
+      catalogue, toggle: menu.toggle,
+      action: <a class="personal-shortcut" href={catalogue.href} aria-current={loc() === catalogue.href ? 'page' : undefined}
+        onClick={event => {
+          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault(); openMenu(catalogue.id);
+        }}><Icon name={catalogue.icon} /><span>{catalogue.label}</span></a>,
+    } : undefined}
+    search={menuEnabled() ? [...menu.providers, ...entitySearch] : []} ready={shown()} wall={wall()}
     onTalk={isOpen() && !viewer() && !wall() ? talk : undefined}
     searchIdle={<FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} />}
     focus={isOpen() && !viewer() && current() !== 'schedule' && !(current() === 'projects' && new URLSearchParams(query()).get('facet') === 'schedule')
@@ -434,7 +459,7 @@ function App() {
     {showPrivate() ? (
       <RenderBoundary at={access.value.generation + ':' + loc() + '?' + query()}>
         <Show when={access.value.generation} keyed>{_gen =>
-          <div class="work-routes"><For each={routeFrames()}>{frame => <PrivateWorkRoute frame={frame} />}</For></div>
+          <div class="work-routes"><For each={routeFrames()}>{frame => <PrivateWorkRoute frame={frame} menu={menu} menuEnabled={menuEnabled()} />}</For></div>
         }</Show>
       </RenderBoundary>
     ) : current() === 'live' ? <Empty text="Validating access…" /> : <ListDetail list={<Empty text="Validating access…" />}
@@ -446,7 +471,7 @@ function App() {
 
 const decodeSegment = (s: string): string => { try { return decodeURIComponent(s); } catch { return s; } };
 
-function PrivateWorkRoute(props: { frame: RouteFrame }) {
+function PrivateWorkRoute(props: { frame: RouteFrame; menu: ReturnType<typeof usePersonalMenu>; menuEnabled: boolean }) {
   const active = () => routeFrames().at(-1) === props.frame;
   let pane: HTMLElement | undefined;
   createEffect(active, on => {
@@ -483,7 +508,7 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
     return () => { cancelAnimationFrame(raf); stopRestore?.(); };
   });
   return <RouteFrameContext value={{ frame: props.frame, active }}>
-    <WorkRoute active={active()} ref={el => { pane = el; }}><PrivateRoutes /></WorkRoute>
+    <WorkRoute active={active()} ref={el => { pane = el; }}><PrivateRoutes menu={props.menu} menuEnabled={props.menuEnabled} /></WorkRoute>
   </RouteFrameContext>;
 }
 
@@ -501,7 +526,7 @@ function QuestionsChunkLoading() {
   </Show>;
 }
 
-function PrivateRoutes() {
+function PrivateRoutes(props: { menu: ReturnType<typeof usePersonalMenu>; menuEnabled: boolean }) {
   const [loc, go] = useLocation();
   const search = useSearch();
   // The address bar names a project by its code (routes.ts): once the codes are known, the current address takes them.
@@ -556,11 +581,19 @@ function PrivateRoutes() {
   const itemId = createMemo(() => projectsMatch()?.[2] ? decodeSegment(projectsMatch()![2]) : screenMatch()?.id);
   return (
     <Loading fallback={/^\/questions(?:\/|$)/.test(loc()) ? <QuestionsChunkLoading /> : <Empty text="Loading…" />}>
+      <Show when={props.menuEnabled && loc() !== catalogue.href}>
+        <MenuPinAction menu={props.menu} path={loc()} />
+      </Show>
       <Show when={!!(libSection() || suspendedLibrary())}>
         <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
           suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />
       </Show>
       <Switch fallback={<Empty text="This page does not exist." action={<Button label="Live" icon="activity" onClick={() => go('/live')} />} />}>
+        <Match when={loc() === catalogue.href && props.menuEnabled}>
+          <MenuEditor items={props.menu.items()} groups={props.menu.groups()} custom={prefs.value.menu ? !prefs.value.menu.standard : !!prefs.value.pins.length || prefs.value.railPinned}
+            onOpen={(row, opener) => go(row.href, { retainSource: true, opener })}
+            onToggle={props.menu.toggle} onOrder={orderVisibleMenu} onReset={resetMenu} />
+        </Match>
         <Match when={codesPending()}>
           <Empty text="Loading…" />
         </Match>
@@ -589,6 +622,21 @@ function PrivateRoutes() {
       </Switch>
     </Loading>
   );
+}
+
+function MenuPinAction(p: { menu: ReturnType<typeof usePersonalMenu>; path: string }) {
+  const id = createMemo(() => {
+    const project = /^\/projects\/([^/]+)\/?$/.exec(p.path)?.[1];
+    if (project && !['tasks', 'delivery', 'results'].includes(project)) return 'project:' + decodeSegment(project);
+    const screen = workspaceAt(p.path);
+    return screen && screenID(screen.id);
+  });
+  const target = () => { const key = id(); return key ? p.menu.targets().get(key) : undefined; };
+  return <Show when={target()}>{row => <ShellActions>
+    <Button label={p.menu.contains(row().id) ? 'Remove from menu' : 'Pin to menu'}
+      icon={p.menu.contains(row().id) ? 'pin' : 'pin-off'} iconOnly pressed={p.menu.contains(row().id)}
+      kind="quiet" onClick={() => p.menu.toggle(row().id)} />
+  </ShellActions>}</Show>;
 }
 
 /** The focus chip with its own project list, so a definition change re-renders only the chip. */

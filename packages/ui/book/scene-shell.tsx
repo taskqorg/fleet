@@ -32,6 +32,11 @@ export function SceneShell(props: { entries: SceneEntry[]; initial: string }) {
   const route = () => props.entries.find(entry => entry.states.includes(path()))
     ?? props.entries.find(entry => entry.details && detail() && entry.route === '/' + section());
   const detail = () => /^\/[^/]+\/([^/]+)$/.exec(path())?.[1];
+  // This scene supplies the real shell with its own fixed personal menu.
+  if (props.entries.length === 1 && props.entries[0]?.route === '/all-sections') {
+    const scene = props.entries[0];
+    return <CardsProvider><scene.view path={props.initial} /></CardsProvider>;
+  }
   const standalone = props.entries.find(entry => entry.route === '/public-limits' && entry.states.includes(path()));
   if (standalone && props.entries.length === 1) return <standalone.view path={path()} />;
   return <CardsProvider><AppShell nav={NAV} current={section()} onGo={id => go('/' + id)}
