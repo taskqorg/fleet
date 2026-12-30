@@ -2143,28 +2143,29 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 	if err != nil {
 		return "", err
 	}
-	if blocked == nil {
-		return "eligible", nil
-	}
-	if budget, err := budgetAskOf(recOf(row.Data)["budgetAsk"]); err != nil {
-		return "", err
-	} else if budget != nil && !fullAccess(q.person) {
-		*blocked = append(*blocked, "approve")
+	if blocked != nil {
+		if budget, err := budgetAskOf(recOf(row.Data)["budgetAsk"]); err != nil {
+			return "", err
+		} else if budget != nil && !fullAccess(q.person) {
+			*blocked = append(*blocked, "approve")
+		}
 	}
 	var choiceData productChoiceData
 	if json.Unmarshal(row.Data, &choiceData) == nil && choiceData.Choice != nil && len(choiceData.Choice.UnsealedArtifacts) > 0 {
+		deniedOptions := 0
 		for _, answer := range choiceData.Choice.Options {
-			_, err := planUnsealedChoice(q, &contract.DesignUnsealedSelectRequest{
-				TaskId: deref(row.TaskID), ArtifactIds: choiceData.Choice.UnsealedArtifacts[answer],
-			}, false)
+			_, err := planCardDesignChoice(q, row, choiceData.Choice, answer, false)
 			if err != nil {
 				if !errors.As(err, &denied) || denied.Code >= 500 {
 					return "", err
 				}
-				*blocked = append(*blocked, answer)
+				deniedOptions++
+				if blocked != nil {
+					*blocked = append(*blocked, answer)
+				}
 			}
 		}
-		if len(*blocked) == len(choiceData.Choice.Options) {
+		if deniedOptions == len(choiceData.Choice.Options) {
 			return "rework-only", nil
 		}
 	}
@@ -2339,7 +2340,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if len(data.SiteAccessKeys) > 0 && answer != approveSiteAccess && answer != declineOwnerAction {
 		return nil, fail(400, "Choose Approve site access or Decline")
 	}
-	if err := productChoiceMayAnswer(q, cur, answer); err != nil {
+	if err := productChoiceMayAnswer(q, cur, answer, artifactIDs); err != nil {
 		return nil, err
 	}
 	design, err := designRecord(cur)

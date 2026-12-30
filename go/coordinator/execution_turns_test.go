@@ -7593,6 +7593,8 @@ func TestSQLRules(t *testing.T) {
 				"scope": "verify_read_only", "roles": []string{"worker"}, "authKind": "none",
 				"probe": doc{"path": "/health", "method": "GET", "expectedStatus": 200}}}},
 			"repos": []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}}}}}, 200)
+		t.Run("delegated design card", func(t *testing.T) { checkDelegatedDesignCard(t, e) })
+
 		for i, c := range []struct {
 			name, impact, destination string
 			files                     []installedChangedFile
@@ -11888,6 +11890,150 @@ func (c *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 		c.accounts++
 	}
 	return c.Tx.Query(ctx, sql, args...)
+}
+
+// Exercise the Hub reads and the answer operation on a card posted by the ordinary designer route.
+func checkDelegatedDesignCard(t *testing.T, e *testCoordEnv) {
+	const project, delegate = "fleet", "design-delegate@invented.test"
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	status, reply := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": project, "title": "Invented visual task",
+		"completionRequirements": doc{"visualImpact": "visual"}, "held": true}, e.ownerHeaders())
+	task, _ := reply["id"].(string)
+	if status != 200 || task == "" {
+		t.Fatalf("create task: %d %v", status, reply)
+	}
+	session, designer, ownProducer := newID(), newID(), newID()
+	lifecycleSQL(t, e, "INSERT INTO session(id,project_id,directed_by) VALUES($1,$2,$3)", session, project, owner.Email)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,task_id,directed_by)
+			VALUES($1,'agent_run','succeeded',$3,$4,$5,$6),($2,'agent_run','succeeded',$3,$4,$5,$7)`,
+		designer, ownProducer, project, session, task, owner.Email, delegate)
+	image, own := newID(), newID()
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		for id, producer := range map[string]string{image: designer, own: ownProducer} {
+			if err := q.db().ArtInsertStored(q.ctx(), db.ArtInsertStoredParams{ID: id, ProjectID: ptr(project), TaskID: &task,
+				ExecutionID: &producer, Scope: "prod", Name: "invented.png", MediaType: "image/png", Size: 1,
+				ContentHash: sha256hex([]byte(id))}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	worker := &Request{app: e.app, person: owner, agent: "execution:" + designer}
+	posted, err := e.app.runOp(worker, "question_ask", jsonBytes(doc{"projectId": project, "requestId": newID(), "text": "Invented design options",
+		"choice": doc{"decision": "Which layout?", "onSilence": "The task waits.", "options": []string{"independent", "own"},
+			"unsealedArtifacts": doc{"independent": []string{image}, "own": []string{own}},
+			"optionDetails": doc{
+				"independent": doc{"label": "One column", "effect": "Show the work in one column.", "imageArtifactIds": []string{image}},
+				"own":         doc{"label": "Two columns", "effect": "Keep the controls in sight.", "imageArtifactIds": []string{own}},
+			}}}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := jsonPathString(jsonBytes(posted), "id")
+	lifecycleSQL(t, e, "INSERT INTO person(email,name,roles) VALUES($1,'Delegate','{operator}')", delegate)
+	lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES($1,'project',$2),($1,'project','desiign')", delegate, project)
+	defer lifecycleSQL(t, e, "DELETE FROM person WHERE email=$1", delegate)
+	hub := func(tool string, args doc) (json.RawMessage, error) {
+		p, err := e.app.resolveAccess(e.ctx, delegate)
+		if err != nil {
+			return nil, err
+		}
+		auth := &hubAuthContext{person: p, connID: "invented-design-connection", clientClaim: "Owner"}
+		req := httptest.NewRequest("POST", "/mcp", nil)
+		var out hubToolOutcome
+		if _, ok := hubFleetOperation(tool); ok {
+			out, err = e.app.dispatchHubFleetOp(e.ctx, req, &hubFleetCall{auth: auth, sessionID: "invented-design-session", recordID: newHubRecordID()}, tool, jsonBytes(args))
+		} else {
+			out, err = e.app.dispatchHubTool(e.ctx, req, auth, tool, jsonBytes(args))
+		}
+		return jsonBytes(out.result), err
+	}
+	checkCard := func(state string, blocked []string) {
+		t.Helper()
+		for tool, args := range map[string]doc{"task_get": {"projectId": project, "taskId": task},
+			"questions_list": {"projectId": project, "taskId": task}} {
+			raw, err := hub(tool, args)
+			raw = recOf(raw)["questions"]
+			var cards []contract.QuestionRow
+			if err != nil || json.Unmarshal(raw, &cards) != nil {
+				t.Fatalf("%s: %s, %v", tool, raw, err)
+			}
+			i := slices.IndexFunc(cards, func(row contract.QuestionRow) bool { return row.Id == question })
+			if i == -1 || deref(cards[i].AnswerEligibility) != state || !slices.Equal(cards[i].BlockedAnswers, blocked) {
+				t.Fatalf("%s: want %s with %v blocked, got %s", tool, state, blocked, raw)
+			}
+		}
+	}
+	answer := func(project, option string, artifactIDs ...string) error {
+		args := doc{"projectId": project, "questionId": question, "answer": option}
+		if artifactIDs != nil {
+			args["artifactIds"] = artifactIDs
+		}
+		_, err := hub("question_answer", args)
+		return err
+	}
+	refused := func(err error, expected int) {
+		t.Helper()
+		if status, _, _ := errorAnswer(err); err == nil || status != expected {
+			t.Fatalf("want refusal %d, got %v", expected, err)
+		}
+	}
+	checkCard("rework-only", []string{"independent", "own"})
+	refused(answer(project, "independent"), 403)
+	lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES($1,'design_select',$2)", delegate, project)
+	checkCard("eligible", []string{"own"})
+	if err := answer("desiign", "independent"); err == nil {
+		t.Fatal("the bound project admitted a foreign card")
+	} else if code, _, _ := errorAnswer(err); code != 403 && code != 404 {
+		t.Fatalf("foreign card: %v", err)
+	}
+	refused(answer(project, "own"), 403)
+	refused(answer(project, "independent", own), 409)
+	if err := answer(project, "independent", image); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := hub("design_unsealed_get", doc{"projectId": project, "taskId": task})
+	if err != nil || jsonPathString(selected, "state") != "selected" || !bytes.Contains(selected, []byte(image)) || bytes.Contains(selected, []byte(own)) {
+		t.Fatalf("read selection: %s, %v", selected, err)
+	}
+	if status, reply := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": task}, e.ownerHeaders()); status != 200 {
+		t.Fatalf("release test task: %d %v", status, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		inputs, _, err := claimDesignInputs(q, task, "invented-writer", "invented-start", fleetDesignRepository)
+		if err == nil && (len(inputs) != 1 || inputs[0].ArtifactId != image) {
+			return fmt.Errorf("wrong admitted artifacts: %v", inputs)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("authorized admission: %v", err)
+	}
+	verify := func() error {
+		return e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			row, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			_, err = visualResultAdmissions(q, row, "invented-writer")
+			return err
+		})
+	}
+	if err := verify(); err != nil {
+		t.Fatalf("verify authorized design: %v", err)
+	}
+
+	var by, behalf string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor,on_behalf_of FROM audit_log WHERE target=$1 AND field='designUnsealedSelection'`, "task:"+task).Scan(&by, &behalf); err != nil ||
+		by != "agent-connection:invented-design-connection/invented-design-session" || behalf != delegate {
+		t.Fatalf("delegation audit: %q for %q, %v", by, behalf, err)
+	}
+	lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1 AND object_kind='design_select'", delegate)
+	refused(verify(), 409)
+	lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES($1,'design_select',$2)", delegate, project)
+	lifecycleSQL(t, e, "UPDATE artifact SET state='deleted', deleted_at=now() WHERE id=$1", image)
+	refused(verify(), 409)
 }
 
 // A check that could not run gets one fresh retry, also after an earlier plain failure (T-FLT-1490) and when a later turn

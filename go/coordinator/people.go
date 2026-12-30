@@ -506,9 +506,9 @@ func updateHuman(current *Person, raw []byte, email string, r *contract.PeopleUp
 	}
 	p := Person{Email: email, Name: strings.TrimSpace(deref(r.Name)), Roles: unique(r.Roles), Grants: []personGrant{}}
 	if index >= 0 {
-		// Keep legacy full-access grants when editing other fields. This workspace never adds one.
+		// Preserve owner-assigned grants when editing the roster. This operation cannot assign them.
 		for _, g := range current.Grants {
-			if g.Kind == "*" {
+			if g.Kind == "*" || g.Kind == designSelectGrant && !isViewer(&p) {
 				p.Grants = append(p.Grants, g)
 			}
 		}

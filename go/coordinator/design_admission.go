@@ -575,6 +575,19 @@ func visualResultAdmissions(q *Request, t db.Task, executionID string) ([]string
 	if !hasDesignSelection(choice) {
 		return nil, fail(409, "The task awaits the Fleet owner's design selection")
 	}
+	unsealed, err := unsealedDesignRecord(choice)
+	if err != nil {
+		return nil, err
+	}
+	if unsealed != nil && unsealed.Delegation != nil {
+		if err := unsealedBuildSource(q, choice, unsealed, fleetDesignRepository); err != nil {
+			var wait *designBuildWait
+			if errors.As(err, &wait) {
+				return nil, fail(409, wait.reason)
+			}
+			return nil, err
+		}
+	}
 	var admission struct {
 		Writer string   `json:"designBuildExecution"`
 		Prior  []string `json:"priorDesignBuildExecutions"`

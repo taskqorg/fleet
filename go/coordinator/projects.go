@@ -1197,14 +1197,14 @@ func init() {
 		if err != nil {
 			return contract.QuestionAnswerReply{}, err
 		}
-		if len(pq) == 0 {
-			var ids []any
-			if r.ArtifactIds != nil {
-				ids = []any{}
-				for _, x := range r.ArtifactIds {
-					ids = append(ids, x)
-				}
+		var ids []any
+		if r.ArtifactIds != nil {
+			ids = make([]any, 0, len(r.ArtifactIds))
+			for _, id := range r.ArtifactIds {
+				ids = append(ids, id)
 			}
+		}
+		if len(pq) == 0 {
 			a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), ids)
 			if err != nil {
 				return contract.QuestionAnswerReply{}, err
@@ -1226,13 +1226,13 @@ func init() {
 			return contract.QuestionAnswerReply{"id": orNull(answered.ID), "state": orNull(answered.State), "answer": orNull(answered.Answer)}, nil
 		}
 		if v := projectQuestionOf(pq[0]); v.State == "answered" {
-			if _, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil); err != nil {
+			if _, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), ids); err != nil {
 				return contract.QuestionAnswerReply{}, err
 			}
 			err := signQuestions(q, &v)
 			return recOf(v), err
 		}
-		a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil)
+		a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), ids)
 		if err != nil {
 			return contract.QuestionAnswerReply{}, err
 		}

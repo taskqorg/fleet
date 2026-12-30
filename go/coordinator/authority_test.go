@@ -65,6 +65,27 @@ func TestAuthority(t *testing.T) {
 	check("machine with full access cannot sign in", canSignIn(&Request{person: service}, accountRec{Holder: operator.Email}), false)
 	check("machine holder cannot sign in", canSignIn(&Request{person: machineHolder}, accountRec{Holder: machineHolder.Email}), false)
 
+	// The design grant is a Fleet capability, independent of the caller's general role and membership.
+	withoutGrant := `{"email":"operator@invented.test","roles":["operator"],"grants":[{"kind":"project","id":"fleet"}]}`
+	withGrant := `{"email":"operator@invented.test","roles":["operator"],"grants":[{"kind":"project","id":"fleet"},{"kind":"design_select","id":"fleet"}]}`
+	for _, c := range []struct {
+		name, roster, project string
+		want                  bool
+	}{
+		{"delegate", withGrant, "fleet", true},
+		{"revoked", withoutGrant, "fleet", false},
+		{"other project", withGrant, "other", false},
+		{"no Fleet membership", strings.Replace(withGrant, `"project","id":"fleet"`, `"project","id":"other"`, 1), "fleet", false},
+	} {
+		p, err := personRow(json.RawMessage(c.roster))
+		if err != nil {
+			t.Errorf("%s: roster: %v", c.name, err)
+			continue
+		}
+		check(c.name, maySelectDelegatedDesign(p, c.project), c.want)
+		check(c.name+" full access", fullAccess(p), false)
+	}
+
 	// A refused Hub call without a stored reason is explained by Fleet's own status, and a 404 never says that a hidden
 	// record exists. A stored reason comes first.
 	for _, c := range []struct {

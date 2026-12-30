@@ -101,6 +101,9 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 		var pictures []contract.DesignUnsealedArtifact
 		for _, option := range choice.Options {
 			ids := choice.UnsealedArtifacts[option]
+			if !designPicturesMatchDraft(choice, option) {
+				return "", fail(409, "The offered pictures do not match the draft artifacts")
+			}
 			artifacts, ok, err := unsealedDesignArtifacts(q, ask.ProjectID, ask.TaskID, ids)
 			if err != nil {
 				return "", err
@@ -184,6 +187,12 @@ func designPictureIDs(choice *contract.ProductChoice, option string) []string {
 	return choice.UnsealedArtifacts[option]
 }
 
+func designPicturesMatchDraft(choice *contract.ProductChoice, option string) bool {
+	return !slices.ContainsFunc(designPictureIDs(choice, option), func(id string) bool {
+		return !slices.Contains(choice.UnsealedArtifacts[option], id)
+	})
+}
+
 // sameDesignPictures compares the retained draft bytes, including newly uploaded copies of an earlier picture.
 func sameDesignPictures(q *Request, task db.Task, current []contract.DesignUnsealedArtifact) (string, error) {
 	previous, err := q.db().TaskLatestReworkedDesign(q.ctx(), db.TaskLatestReworkedDesignParams{TaskID: &task.ID, Rework: ptr(designRework)})
@@ -226,7 +235,7 @@ func samePicturesHint(code string, fallback *string) *string {
 	return ptr("Same pictures as " + code + " (changes requested). Explain in one line why the pictures were kept.")
 }
 
-func productChoiceMayAnswer(q *Request, question db.Question, answer string) error {
+func productChoiceMayAnswer(q *Request, question db.Question, answer string, artifactIDs []any) error {
 	var data productChoiceData
 	if json.Unmarshal(question.Data, &data) != nil || data.Choice == nil {
 		return nil
@@ -234,13 +243,42 @@ func productChoiceMayAnswer(q *Request, question db.Question, answer string) err
 	if answer != designRework && !slices.Contains(data.Choice.Options, answer) {
 		return fail(400, "Choose an offered option or request rework")
 	}
-	if answer == designRework || len(data.Choice.UnsealedArtifacts) == 0 || question.State != db.QuestionStateOpen {
+	if answer == designRework || len(data.Choice.UnsealedArtifacts) == 0 {
 		return nil
 	}
-	_, err := selectUnsealedDesign(q, &contract.DesignUnsealedSelectRequest{
-		TaskId: deref(question.TaskID), ArtifactIds: data.Choice.UnsealedArtifacts[answer],
-	})
+	offered := data.Choice.UnsealedArtifacts[answer]
+	if artifactIDs != nil {
+		given := make([]string, 0, len(artifactIDs))
+		for _, id := range artifactIDs {
+			value, _ := id.(string)
+			given = append(given, value)
+		}
+		slices.Sort(given)
+		want := slices.Clone(offered)
+		slices.Sort(want)
+		if !slices.Equal(given, want) {
+			return fail(409, "The named artifacts differ from the offered draft")
+		}
+	}
+	if question.State != db.QuestionStateOpen {
+		return nil
+	}
+	plan, err := planCardDesignChoice(q, question, data.Choice, answer, true)
+	if err != nil {
+		return err
+	}
+	_, err = recordUnsealedDesign(q, plan)
 	return err
+}
+
+func planCardDesignChoice(q *Request, card db.Question, choice *contract.ProductChoice, option string, lock bool) (unsealedChoicePlan, error) {
+	ids := choice.UnsealedArtifacts[option]
+	if !designPicturesMatchDraft(choice, option) {
+		return unsealedChoicePlan{}, fail(409, "The offered pictures do not match the draft artifacts")
+	}
+	return planUnsealedChoice(q, &contract.DesignUnsealedSelectRequest{
+		TaskId: deref(card.TaskID), ArtifactIds: ids,
+	}, &card, option, lock)
 }
 
 func questionAnswerWithReworkNote(row db.Question) string {
