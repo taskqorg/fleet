@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -41,23 +40,25 @@ type fplanItem struct {
 }
 
 type fplanSnapshot struct {
-	TaskID           string         `json:"taskId"`
-	Revision         int32          `json:"revision"`
-	AgreementVersion int32          `json:"agreementVersion"`
-	RoundID          string         `json:"roundId"`
-	RoundCode        string         `json:"roundCode"`
-	RoundAnswer      string         `json:"roundAnswer"`
-	Responsible      string         `json:"responsible"`
-	Goal             string         `json:"goal"`
-	GoalCheck        string         `json:"goalCheck"`
-	Items            []fplanItem    `json:"items"`
-	GoalVersion      int32          `json:"goalVersion"`
-	GoalEvidence     *fplanEvidence `json:"goalEvidence,omitempty"`
-	Confirmed        bool           `json:"confirmed"`
-	SummaryIssue     string         `json:"summaryIssue,omitempty"`
-	Handoff          bool           `json:"handoff"`
-	SeparateCheck    bool           `json:"separateCheck"`
-	RequestSummary   bool           `json:"requestSummary"`
+	TaskID                   string                              `json:"taskId"`
+	Revision                 int32                               `json:"revision"`
+	AgreementVersion         int32                               `json:"agreementVersion"`
+	RoundID                  string                              `json:"roundId"`
+	RoundCode                string                              `json:"roundCode"`
+	RoundAnswer              string                              `json:"roundAnswer"`
+	Responsible              string                              `json:"responsible"`
+	Goal                     string                              `json:"goal"`
+	GoalCheck                string                              `json:"goalCheck"`
+	GoalEvidenceRequirements []contract.FplanEvidenceRequirement `json:"goalEvidenceRequirements,omitempty"`
+	Items                    []fplanItem                         `json:"items"`
+	GoalVersion              int32                               `json:"goalVersion"`
+	GoalEvidence             *fplanEvidence                      `json:"goalEvidence,omitempty"`
+	GoalStatusReason         string                              `json:"goalStatusReason,omitempty"`
+	Confirmed                bool                                `json:"confirmed"`
+	SummaryIssue             string                              `json:"summaryIssue,omitempty"`
+	Handoff                  bool                                `json:"handoff"`
+	SeparateCheck            bool                                `json:"separateCheck"`
+	RequestSummary           bool                                `json:"requestSummary"`
 }
 
 func fplanTask(q *Request, id string) (db.Task, error) {
@@ -314,8 +315,15 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	if a.SummaryIssue != nil && !youtrackIssueKey.MatchString(*a.SummaryIssue) {
 		return fail(400, "Expected a YouTrack issue key")
 	}
+	goalRequirements := fplanRequirements(task.ID, "", a.GoalEvidenceRequirements)
+	if err := fplanValidateRequirements(goalRequirements); err != nil {
+		return err
+	}
+	goalRequirementsChanged := !reflect.DeepEqual(fplanRequirements(task.ID, "", plan.GoalEvidenceRequirements), goalRequirements)
+	requirementsChanged := goalRequirementsChanged
 	previous, current := make(map[string]fplanItem), make(map[string]fplanItem)
 	for _, item := range plan.Items {
+		item.EvidenceRequirements = fplanRequirements(task.ID, item.Id, item.EvidenceRequirements)
 		previous[item.Id] = item
 	}
 	items := make([]fplanItem, 0, len(a.Items))
@@ -325,6 +333,10 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 		}
 		if _, exists := current[entry.Id]; exists {
 			return fail(400, "Duplicate outcome ID")
+		}
+		entry.EvidenceRequirements = fplanRequirements(task.ID, entry.Id, entry.EvidenceRequirements)
+		if err := fplanValidateRequirements(entry.EvidenceRequirements); err != nil {
+			return err
 		}
 		slices.Sort(entry.TaskIds)
 		entry.TaskIds = slices.Compact(entry.TaskIds)
@@ -338,6 +350,7 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 			}
 		}
 		old := previous[entry.Id]
+		requirementsChanged = requirementsChanged || !reflect.DeepEqual(old.EvidenceRequirements, entry.EvidenceRequirements)
 		if deref(old.ReplacedBy) != "" && deref(old.ReplacedBy) != deref(entry.ReplacedBy) {
 			return fail(409, "Retain the recorded replacement on "+entry.Id)
 		}
@@ -362,7 +375,19 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 			if successor, exists := current[next]; !exists || seen[next] || successor.Id == "" {
 				return fail(400, "Replacement must lead to a current outcome without a cycle")
 			}
+			if len(previous[item.Id].EvidenceRequirements) > 0 && len(current[next].EvidenceRequirements) == 0 {
+				return fail(409, "A structured outcome requires a successor with evidence requirements")
+			}
 			seen[next] = true
+		}
+	}
+	if plan.AgreementVersion != 0 && requirementsChanged {
+		previousRound, err := q.db().TaskQuestion(q.ctx(), plan.RoundID)
+		if err != nil {
+			return err
+		}
+		if round.AnsweredAt == nil || previousRound.AnsweredAt == nil || !round.AnsweredAt.After(*previousRound.AnsweredAt) {
+			return fail(409, "An evidence requirement change needs a newly answered round")
 		}
 	}
 	if plan.AgreementVersion != 0 && plan.RoundID == a.RoundId {
@@ -377,10 +402,11 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 			}
 		}
 	}
-	affectsGoal := plan.Goal != a.Goal || plan.GoalCheck != a.GoalCheck || len(previous) != len(items) ||
+	affectsGoal := plan.Goal != a.Goal || plan.GoalCheck != a.GoalCheck || goalRequirementsChanged || len(previous) != len(items) ||
 		slices.ContainsFunc(items, func(item fplanItem) bool { return item.Version == plan.Revision })
 	plan.TaskID, plan.RoundID, plan.RoundCode, plan.RoundAnswer = task.ID, round.ID, deref(round.Code), deref(round.Answer)
 	plan.Goal, plan.GoalCheck, plan.Responsible, plan.Items = a.Goal, a.GoalCheck, a.Responsible, items
+	plan.GoalEvidenceRequirements = goalRequirements
 	plan.AgreementVersion = plan.Revision
 	if affectsGoal {
 		plan.GoalVersion, plan.GoalEvidence = plan.Revision, nil
@@ -406,7 +432,8 @@ func fplanReplyKeepsHold(answer string) bool {
 }
 
 func sameFplanDecisions(proposed, submitted contract.FplanAgreement) bool {
-	if proposed.Goal != submitted.Goal || proposed.GoalCheck != submitted.GoalCheck || len(proposed.Items) != len(submitted.Items) {
+	if proposed.Goal != submitted.Goal || proposed.GoalCheck != submitted.GoalCheck || len(proposed.Items) != len(submitted.Items) ||
+		!reflect.DeepEqual(proposed.GoalEvidenceRequirements, submitted.GoalEvidenceRequirements) {
 		return false
 	}
 	items := make(map[string]contract.FplanItem, len(proposed.Items))
@@ -419,6 +446,7 @@ func sameFplanDecisions(proposed, submitted contract.FplanAgreement) bool {
 	for _, item := range submitted.Items {
 		source, ok := items[item.Id]
 		if !ok || item.Outcome != source.Outcome || item.Check != source.Check ||
+			!reflect.DeepEqual(item.EvidenceRequirements, source.EvidenceRequirements) ||
 			item.AcceptedOption != source.AcceptedOption || item.Verifier != source.Verifier || deref(item.ReplacedBy) != deref(source.ReplacedBy) {
 			return false
 		}
@@ -496,17 +524,16 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 		return fail(403, "Verification requires an independent reviewer")
 	}
 	check := r.Evidence
-	link, err := url.Parse(check.Link)
-	if err != nil || link.Scheme != "https" || link.Hostname() == "" || link.User != nil ||
+	if !fplanEvidenceLink(check.Link) ||
 		!nonemptyFplanFields(check.Version, check.Observation) || check.Outcome != "passed" && check.Outcome != "failed" {
 		return fail(400, "Supply a pass or failure, version, observation and HTTPS evidence link")
 	}
 	if item != nil && item.ReportedVersion != "" && item.ReportedVersion != check.Version {
 		return fail(409, "Evidence version differs from the current work report")
 	}
-	version := plan.GoalVersion
+	version, itemID, requirements := plan.GoalVersion, "", plan.GoalEvidenceRequirements
 	if item != nil {
-		version = item.Version
+		version, itemID, requirements = item.Version, item.Id, item.EvidenceRequirements
 	}
 	observed, err := time.Parse(time.RFC3339, check.ObservedAt)
 	if err != nil || observed.After(time.Now()) || check.AgreementVersion != int64(version) {
@@ -519,6 +546,11 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 	if observed.Before(since) {
 		return fail(409, "The observation predates the applicable agreement version")
 	}
+	if check.Outcome == "passed" {
+		if gap := fplanEvidenceGap(fplanRequirements(task.ID, itemID, requirements), check); gap != "" {
+			return fail(409, gap)
+		}
+	}
 	evidence := &fplanEvidence{FplanCheck: *check, Actor: who, Role: role, CheckedAt: observed}
 	if item == nil {
 		plan.GoalEvidence = evidence
@@ -529,8 +561,14 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 }
 
 func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
+	plan.GoalEvidenceRequirements = fplanRequirements(plan.TaskID, "", plan.GoalEvidenceRequirements)
+	plan.GoalStatusReason = ""
 	plan.Confirmed = plan.GoalEvidence != nil && plan.GoalEvidence.Outcome == "passed" &&
 		plan.GoalEvidence.AgreementVersion == int64(plan.GoalVersion)
+	if plan.Confirmed {
+		plan.GoalStatusReason = fplanEvidenceGap(plan.GoalEvidenceRequirements, &plan.GoalEvidence.FplanCheck)
+		plan.Confirmed = plan.GoalStatusReason == ""
+	}
 	type workState struct {
 		unavailable bool
 		startedAt   *time.Time
@@ -538,6 +576,7 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 	work := map[string]workState{}
 	for i := range plan.Items {
 		item := &plan.Items[i]
+		item.EvidenceRequirements = fplanRequirements(plan.TaskID, item.Id, item.EvidenceRequirements)
 		item.Status, item.StatusReason = "awaiting_work", ""
 		if deref(item.ReplacedBy) != "" {
 			item.Status = "replaced"
@@ -547,6 +586,10 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 			item.Status = "unverified"
 		}
 		valid := item.Evidence != nil && item.Evidence.AgreementVersion == int64(item.Version)
+		if valid && item.Evidence.Outcome == "passed" {
+			item.StatusReason = fplanEvidenceGap(item.EvidenceRequirements, &item.Evidence.FplanCheck)
+			valid = item.StatusReason == ""
+		}
 		for _, id := range item.TaskIds {
 			state, read := work[id]
 			if !read {
