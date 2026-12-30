@@ -73,13 +73,16 @@ func heavyCommandGroupPlan(q *Request, group string, exists bool, queue phaseadm
 		byHost[host.HostID] = host
 	}
 	now := nowMs()
+	registrations := make([]int64, 0, len(hosts))
 	for _, id := range hosts {
 		host := byHost[id]
+		registrations = append(registrations, host.RegisteredAt)
 		readiness := "observed"
 		switch {
 		case host.HostID == "" || host.State == "removed":
 			readiness = "missing"
-		case host.LastSeenAt == nil || now-host.LastSeenAt.UnixMilli() >= hostStaleMs || now < host.LastSeenAt.UnixMilli():
+		case host.LastSeenAt == nil || host.LastSeenAt.UnixMilli() <= host.RegisteredAt ||
+			now-host.LastSeenAt.UnixMilli() >= hostStaleMs || now < host.LastSeenAt.UnixMilli():
 			readiness = "unobserved"
 		case host.Platform != string(contract.PlatformLinux):
 			readiness = "incompatible-platform"
@@ -95,8 +98,6 @@ func heavyCommandGroupPlan(q *Request, group string, exists bool, queue phaseadm
 	case queue.Draining:
 		out.Mode = "draining"
 	}
-	// A heartbeat without a change of readiness, platform or version does not invalidate the preview.
-	out.PlanToken = sha256hex(jsonBytes(out))
 	for _, entry := range queue.Entries {
 		if entry.State == phaseadmission.Settled {
 			continue
@@ -115,6 +116,11 @@ func heavyCommandGroupPlan(q *Request, group string, exists bool, queue phaseadm
 		slices.Sort(pending.UnconfirmedHosts)
 		out.Pending = append(out.Pending, pending)
 	}
+	// An unchanged heartbeat does not invalidate the preview.
+	out.PlanToken = sha256hex(jsonBytes(struct {
+		Plan          contract.HeavyCommandGroupPreviewReply
+		Registrations []int64
+	}{out, registrations}))
 	return out, nil
 }
 
@@ -221,6 +227,21 @@ func heavyCommandGroupChange(q *Request, b *contract.HeavyCommandGroupChangeRequ
 			}
 		}
 	case "drain", "emergency-stop":
+		for _, entry := range queue.Entries {
+			if entry.Stop || entry.State == phaseadmission.Settled || action == "drain" && entry.State == phaseadmission.Granted {
+				continue
+			}
+			if byAgent(q) {
+				// The ordinary stop treats a missing execution as a no-op.
+				// Here a ticket can still own a reserve even if the execution is hidden or gone.
+				if _, err := getExecution(q, entry.Execution); err != nil {
+					return out, closed("stop another agent's work")
+				}
+			}
+			if err := agentMayStop(q, entry.Execution); err != nil {
+				return out, err
+			}
+		}
 	default:
 		return out, fail(400, "Unknown group action")
 	}

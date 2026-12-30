@@ -46,6 +46,9 @@ func hostsRemove(q *Request, b *contract.HostsRemoveRequest) (contract.HostsRemo
 	if err != nil || b.Preview {
 		return r, err
 	}
+	if err := fenceHeavyCommandHostChange(q, b.Id); err != nil {
+		return none, err
+	}
 	// Tombstone first: lists, dispatch and the rules stop seeing the host, and stops settle here (knownHost is false).
 	if err := q.db().HostTombstone(q.ctx(), db.HostTombstoneParams{ID: "host:" + b.Id, RemovedAt: nowMs()}); err != nil {
 		return none, err

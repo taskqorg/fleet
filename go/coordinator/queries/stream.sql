@@ -15,6 +15,7 @@ SELECT xid::text FROM change WHERE seq=$1;
 SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
+ AND coalesce(setting_target, '') NOT LIKE 'heavy-command-group:%'
  ORDER BY xid, seq LIMIT @lim::int;
 
 -- name: StreamChangesAfter :many
@@ -23,6 +24,7 @@ SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setti
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  AND (xid, seq) > (CAST(@xid::text AS xid8), @seq::bigint)
+ AND coalesce(setting_target, '') NOT LIKE 'heavy-command-group:%'
  ORDER BY xid, seq LIMIT @lim::int;
 
 -- name: StreamChangesWatched :many
@@ -31,6 +33,7 @@ SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setti
 SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
  WHERE (xid, seq) > (CAST(@xid::text AS xid8), @seq::bigint) AND (xid, seq) <= (CAST(@to_xid::text AS xid8), @to_seq::bigint)
  AND kind = ANY(@kinds::text[]) AND (kind <> 'execution' OR execution_watch_signal IS DISTINCT FROM '')
+ AND coalesce(setting_target, '') NOT LIKE 'heavy-command-group:%'
  ORDER BY xid, seq LIMIT @lim::int;
 
 -- name: StreamChangesHeld :one

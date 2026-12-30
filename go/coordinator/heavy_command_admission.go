@@ -184,6 +184,35 @@ func lockHeavyCommandGroup(q *Request, group string) (phaseadmission.Queue, erro
 	return queue, err
 }
 
+// A replacement using the same host ID could acknowledge release with an empty
+// local journal. Keep the original host binding until its shares reconcile.
+func fenceHeavyCommandHostChange(q *Request, host string) error {
+	group, err := q.db().HeavyCommandGroupForHost(q.ctx(), host)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	queue, err := lockHeavyCommandGroup(q, group)
+	if err != nil {
+		return err
+	}
+	if queue.Enabled {
+		return fail(409, "Stop new heavy command grants before changing this host")
+	}
+	for _, entry := range queue.Entries {
+		if entry.State == phaseadmission.Settled {
+			continue
+		}
+		_, member := entry.Hosts[host]
+		if entry.OriginHost == host || member && !entry.Released[host] {
+			return fail(409, "Reconcile the host's heavy command tickets before changing its registration or credentials")
+		}
+	}
+	return nil
+}
+
 func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queue, apply func(*Request, *phaseadmission.Queue) error) error {
 	previous := jsonBytes(queue)
 	before := make([][]byte, len(queue.Entries))

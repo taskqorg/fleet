@@ -182,6 +182,7 @@ func (q *Queries) HeavyCommandMembers(ctx context.Context, groupID string) ([]st
 
 const heavyCommandOperatorHosts = `-- name: HeavyCommandOperatorHosts :many
 SELECT h.host_id, h.state, o.last_seen_at,
+ coalesce((h.payload->>'createdAt')::bigint, 0)::bigint AS registered_at,
  coalesce(o.payload->>'platform','')::text AS platform,
  coalesce(o.payload->>'version','')::text AS version
 FROM host h LEFT JOIN host_observation o ON o.id=h.host_id AND o.tombstoned_at IS NULL
@@ -189,11 +190,12 @@ WHERE h.host_id=ANY($1::text[]) ORDER BY h.host_id
 `
 
 type HeavyCommandOperatorHostsRow struct {
-	HostID     string
-	State      string
-	LastSeenAt *time.Time
-	Platform   string
-	Version    string
+	HostID       string
+	State        string
+	LastSeenAt   *time.Time
+	RegisteredAt int64
+	Platform     string
+	Version      string
 }
 
 func (q *Queries) HeavyCommandOperatorHosts(ctx context.Context, hosts []string) ([]HeavyCommandOperatorHostsRow, error) {
@@ -209,6 +211,7 @@ func (q *Queries) HeavyCommandOperatorHosts(ctx context.Context, hosts []string)
 			&i.HostID,
 			&i.State,
 			&i.LastSeenAt,
+			&i.RegisteredAt,
 			&i.Platform,
 			&i.Version,
 		); err != nil {

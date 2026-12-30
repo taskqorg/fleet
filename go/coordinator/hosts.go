@@ -304,6 +304,9 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 		}
 		return out, err
 	}
+	if err := fenceHeavyCommandHostChange(q, id); err != nil {
+		return out, err
+	}
 	holder := q.person.Email
 	if b.Holder != nil {
 		holder = strings.ToLower(*b.Holder)
@@ -561,6 +564,9 @@ func hostsRotateSecret(q *Request, b *contract.HostsRotateSecretRequest) (contra
 	}
 	if h == nil {
 		return out, fail(404, "Unknown host")
+	}
+	if err := fenceHeavyCommandHostChange(q, h.ID); err != nil {
+		return out, err
 	}
 	hash, secret, err := secretOf(q, b.SecretSha256, h.ID)
 	if err != nil {
