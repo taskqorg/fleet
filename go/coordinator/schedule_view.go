@@ -302,19 +302,23 @@ func scheduleTriggerHistory(q *Request, tr db.TriggerOverviewRow, now time.Time)
 	for _, r := range runs {
 		out.Runs = append(out.Runs, scheduleRun(r))
 	}
-	yesterday := day.AddDate(0, 0, -1).Format(time.DateOnly)
-	for _, period := range []struct {
-		name string
-		dest **contract.TriggerUsage
-	}{{"7d", &out.Week}, {day.Format(time.DateOnly), &out.Today}, {yesterday, &out.Yesterday}} {
-		usage, err := triggerUsage(q, period.name, now, []db.TriggerOverviewRow{tr})
-		if err != nil {
-			out.Complete = false // Retain readable execution rows if accounting is unavailable.
-			continue
-		}
-		*period.dest = usage[tr.Trigger.ID]
+	rows, err := triggerUsageRows(q, from, day.AddDate(0, 0, 1), []db.TriggerOverviewRow{tr}, contract.AnalyticsDimensionDay)
+	if err != nil {
+		out.Complete = false // Retain readable execution rows if accounting is unavailable.
+		return out, nil
 	}
-	out.Complete = out.Complete && out.Week != nil && out.Week.Runs == int64(len(out.Runs))
+	out.Week, out.Today, out.Yesterday = newTriggerUsage(), newTriggerUsage(), newTriggerUsage()
+	today, yesterday := day.Format(time.DateOnly), day.AddDate(0, 0, -1).Format(time.DateOnly)
+	for _, bucket := range rows {
+		addTriggerUsage(out.Week, bucket)
+		switch bucket.Dimensions["day"] {
+		case today:
+			addTriggerUsage(out.Today, bucket)
+		case yesterday:
+			addTriggerUsage(out.Yesterday, bucket)
+		}
+	}
+	out.Complete = out.Week.Runs == int64(len(out.Runs))
 	return out, nil
 }
 
