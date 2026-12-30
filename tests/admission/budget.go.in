@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -39,5 +40,31 @@ func mixObserveFence(ticket phaseadmission.Ticket, demand phaseadmission.Demand,
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "METER_FAILED", err)
 		_ = mixWrite("METER.failed", "missing journal fence evidence")
+	}
+}
+
+// Both readings come from the production sampler within its reservation fence.
+func mixCharge(at time.Time, ticket phaseadmission.Ticket, scope string, owners int, before, after os.FileInfo, first, last uint64) {
+	root := os.Getenv("MIX_ROOT")
+	if root == "" {
+		return
+	}
+	identity := func(info os.FileInfo) []uint64 {
+		if info == nil {
+			return nil
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		return []uint64{stat.Dev, stat.Ino}
+	}
+	f, err := os.OpenFile(filepath.Join(root, "charges.ndjson"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err == nil {
+		err = json.NewEncoder(f).Encode(M{"at": at.UTC(), "ticket": ticket, "scope": filepath.Base(scope),
+			"owners": owners, "first": first, "last": last, "before": identity(before), "after": identity(after)})
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		_ = mixWrite("METER.failed", "charge evidence unavailable")
 	}
 }

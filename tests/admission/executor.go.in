@@ -67,16 +67,10 @@ func mixStart(e *executor, name string, cmd *exec.Cmd) (func() error, error) {
 		cmd.Env = append(cmd.Env, line)
 	}
 	if name != "B" {
-		bin := filepath.Join(root, "bin")
-		if err := os.Mkdir(bin, 0700); err != nil {
+		if err := installHeavyGoShim(cmd, root); err != nil {
 			cleanup()
 			return nil, err
 		}
-		if err := os.Symlink(exe(), filepath.Join(bin, "go")); err != nil {
-			cleanup()
-			return nil, err
-		}
-		setEnv(cmd, "PATH", bin+":"+os.Getenv("PATH"))
 	}
 	setEnv(cmd, mcpOwnerPIDKey, strconv.Itoa(os.Getpid()))
 	setEnv(cmd, "FLEET_HEAVY_CONTROL", o.socket)
@@ -424,7 +418,7 @@ func mixedRun(args []string) error {
 				if mixExists("C.failed") {
 					return errors.New("C owner probe or cleanup failed")
 				}
-				if !mixExists("C.busy") || !mixExists("C.light.post") {
+				if !mixExists("C.busy") || !mixExists("C.light.post") || !mixExists("A.order") || !mixExists("B.order") {
 					continue
 				}
 				if current.live != 2 {
@@ -597,4 +591,30 @@ func mixedControl(ctx context.Context, mode string, db *sql.DB, e *executor, sta
 			}
 		}
 	}
+}
+
+// Schedule a late probe inside the real parent scope. Exec still replaces the
+// recorded launcher with the original workload and leaves its PID unchanged.
+func mixOrderProbe() error {
+	root := filepath.Dir(os.Getenv("FLEET_HEAVY_COMMAND_SCOPE"))
+	if filepath.Base(root) != "mixed" {
+		return nil
+	}
+	label := "A"
+	switch os.Getenv("FLEET_HEAVY_COMMAND_KIND") {
+	case "chrome":
+		label = "B"
+	case "scratch-pg":
+		if _, err := os.Stat(filepath.Join(root, "A.order")); err == nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	cmd := exec.Command("bash", filepath.Join(root, "order.sh"), root, label, exe())
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }

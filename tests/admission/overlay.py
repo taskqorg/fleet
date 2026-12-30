@@ -41,4 +41,14 @@ instrument("heavy_local.go", [
     (bind, "mixLightBind(o, binding, request.Tool, invocation, pid)\n" + bind),
     (encode, "mixLightObserve(o, binding, request.Tool, invocation, pid, reply)\n" + encode),
 ])
+instrument("worker_go_phase_linux.go", [
+    ("if info != nil && os.SameFile(info, entry.info) {",
+     "mixCharge(at, ticket, scope, owners[scope], entry.info, info, entry.bytes, bytes)\n"
+     "\t\tif info != nil && os.SameFile(info, entry.info) {"),
+])
+instrument("heavy_command_scope_linux.go", [
+    ("return syscall.Exec(args[2], args[3:], os.Environ())",
+     "if err := mixOrderProbe(); err != nil { return err }\n"
+     "\treturn syscall.Exec(args[2], args[3:], os.Environ())"),
+])
 (build / "overlay.json").write_text(json.dumps({"Replace": replacements}))

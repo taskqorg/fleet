@@ -11,10 +11,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      MIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
       MIX_PR_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: Check guest provenance
+        env:
+          MIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           test "$GITHUB_EVENT_NAME" = pull_request
           test "$GITHUB_REPOSITORY" = taskqorg/fleet
@@ -35,6 +36,8 @@ jobs:
         with:
           node-version: 22
       - name: Exercise admission in a disposable guest
+        env:
+          MIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: bash tests/admission/run.sh
       - uses: actions/upload-artifact@v4
         if: always()

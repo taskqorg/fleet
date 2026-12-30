@@ -31,10 +31,12 @@ mode = sys.argv[2]
 assert mode in ("mixed", "single", "disabled")
 assert not any(root.glob("*.failed"))
 assert not any((root/name).exists() for name in ("timed-out", "cleanup-unknown"))
-assert not pathlib.Path(read("controller.pgdir")).exists()
-for name in ("A", "C"):
-    if (root / (name + ".pgdir")).exists():
-        assert not pathlib.Path(read(name + ".pgdir")).exists()
+cleanup = dict(line.split("=", 1) for line in lines("cleanup"))
+assert cleanup["inspection"] == "ok" and cleanup["fixtureExit"] == "0"
+assert cleanup["scopes"] == cleanup["leftovers"] == ""
+assert cleanup["controllerPgData"] == cleanup["APgData"] == "absent"
+if mode == "mixed":
+    assert cleanup["CPgData"] == "absent"
 
 if mode != "mixed":
     assert len(lines("A.launch")) == 1 and work("A") and work("B")
@@ -117,9 +119,6 @@ for n,row in bylabel.items():
     assert (n,row['round']) in tickets and row['generation']==keys[n][1]
     assert row['intentMs']<=row['changeMs'] and row['intentMs']>0
     assert row['scope'].startswith('fleet-run-')
-    scope=pathlib.Path(capacity["slice"])/row['scope']
-    if scope.exists():
-        assert stats((scope/'cgroup.events').read_text())['populated']==0
 assert bylabel['A']['changeMs'] <= bylabel['C']['intentMs']
 assert bylabel['C']['intentMs'] <= bylabel['B']['changeMs']
 assert work('B')[-1][0] <= ns(read("B.disconnected")) <= bylabel['B']['changeMs']*1_000_000+999_999
@@ -179,6 +178,11 @@ snapshots=events("fence.ndjson")
 assert len(snapshots)==len(byticket)
 fence={ticket(s['ticket']):s for s in snapshots}
 assert len(snapshots)==len(fence) and set(fence)==set(byticket)
+charge_reads = {}
+for observation in events("charges.ndjson"):
+    key = (observation["at"], ticket(observation["ticket"]))
+    assert key not in charge_reads
+    charge_reads[key] = observation
 for identity,sample in fence.items():
     demand=sample['demand']
     assert demand==byticket[identity]['demand'] and not demand['Unknown'] and demand['Bytes']>0
@@ -187,12 +191,20 @@ for identity,sample in fence.items():
     free=sample['free']
     remaining=free
     seen=set()
+    credited_scopes=set()
     for live in sample['live']:
         binding=ticket(live['ticket'])
         assert binding!=identity and binding not in seen and binding in byticket
         seen.add(binding)
         assert byticket[binding]['demand']['Bytes']==live['bytes'] and not live['unknown']
         assert live['before']==remaining and live['charged']>=0
+        observation = charge_reads.get((sample["observed"], binding))
+        if live["charged"]:
+            assert observation and observation["before"] and observation["before"] == observation["after"]
+            assert observation["owners"] == 1 and observation["scope"] not in credited_scopes
+            assert observation["scope"] == byticket[binding]["scope"]
+            assert live["charged"] == min(observation["first"], observation["last"])
+            credited_scopes.add(observation["scope"])
         pending=live['bytes']-min(live['bytes'],live['charged'])
         remaining-=min(remaining,pending)
         assert live['after']==remaining
@@ -220,7 +232,7 @@ for role in ('A','C'):
     assert all(value.split('|')[-1]=='5000050000' for _,value in work(role))
     assert int(read(role+'.launch').split()[1])>0
     assert len({value.split('|')[0] for _,value in work(role)})==len(work(role))
-    assert not pathlib.Path(read(role+'.pgdir')).exists(),'PG data retained'
+    assert read(role+'.pgdir') and cleanup[role+'PgData'] == 'absent'
 assert len(work('C'))==1 and len(work('A'))>=4
 assert read('A.socket')!=read('C.socket')
 assert len(work('B'))>=4 and all(int(x[1])<int(y[1]) for x,y in zip(work('B'),work('B')[1:]))
@@ -271,9 +283,25 @@ for name in ('A','B','C'):
 for sample in obs:
     for row in sample['reservations']:
         assert row['id'] in labels
+# The local model has two independent one-place queues. Feed it the same
+# two acquisitions and late requests, with no speculative reordering.
+parents = {"A": ("scratch-pg", "chrome"), "B": ("chrome", "scratch-pg")}
+local_owners = {held: label for label, (held, _) in parents.items()}
+local_waits = {label: local_owners[late] for label, (_, late) in parents.items()}
+assert local_waits == {"A": "B", "B": "A"}
+order = {}
+for label, (held, late) in parents.items():
+    at, observed_late, code, group = read(label+".order").split()
+    assert observed_late == late and int(code) != 0
+    assert group.endswith("/"+bylabel[label]["scope"])
+    assert busy < int(at) < end
+    assert any(int(at) < stamp < end for stamp, _ in work(label))
+    assert not (root/(label+".unexpected-start")).exists()
+    order[label] = dict(held=held, late=late, observedNs=int(at), decision="refused", partialAdditionalHold=False,
+                        localQueueWaitsFor=local_waits[label])
 out=dict(revision=read('commit'),scope='isolated overlay, one Linux user manager, one host, local Chromium',
          declared='case-specific conservative envelopes, not calibration of installed demand estimates',
-         bootHash=read('boot-hash'),capacity=capacity,
+         bootHash=read('boot-hash'),capacity=capacity,order=order,
          privateWait=[holds[0],holds[-1]],ownerProbe=light,hostFence=fence[first],
          standaloneCase='caller-declared 56/21/56 percent only; no claim about deployment bytes',
          peakLimit='memory.peak is kernel-reported up to the last read inside a live scope; eventual close peaks can be missing', busySeq=denied[0]['seq'],busyObservation=denied[0]['entry']['Responses'][host],
