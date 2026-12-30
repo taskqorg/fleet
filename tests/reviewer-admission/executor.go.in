@@ -1,0 +1,327 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func init() { subcommands["review-admission-fixture"] = reviewerAdmissionFixture }
+
+func reviewerAdmissionFixture(args []string) error {
+	root, repo, evidence := os.Getenv("FIXTURE_ROOT"), os.Getenv("FIXTURE_CHECKOUT"), os.Getenv("FIXTURE_EVIDENCE")
+	if len(args) != 1 || !filepath.IsAbs(root) || os.Geteuid() == 0 || os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+		return errors.New("requires a disposable unprivileged host")
+	}
+	server, err := url.Parse(args[0])
+	if err != nil || server.Scheme != "http" || server.Hostname() != "127.0.0.1" {
+		return errors.New("coordinator must be private loopback")
+	}
+	hostRoot := filepath.Join(root, "host")
+	sessions := filepath.Join(hostRoot, "sessions")
+	native := filepath.Join(root, "native")
+	for _, dir := range []string{hostRoot, sessions, native, filepath.Join(hostRoot, "spool")} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return err
+		}
+	}
+	journal := filepath.Join(hostRoot, "admission.sqlite")
+	secret := filepath.Join(root, "fixture-key")
+	token, err := hostSecret(secret)
+	if err != nil {
+		return err
+	}
+	db, err := openJournal(filepath.Join(hostRoot, "journal.sqlite"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 290*time.Second)
+	defer cancel()
+	e := &executor{root: hostRoot, sessions: sessions, url: args[0], token: token, host: "review-admission-linux",
+		heavyJournalPath: journal, db: db, ex: db, live: map[string]*live{}, harnessCache: map[string]M{}, stopCtx: ctx}
+	e.initWorkerScope()
+	if e.workerSlicePath == "" || e.workerScopeReadiness != nil {
+		return errors.New("Linux worker scope not ready")
+	}
+	sample, err := e.heavyCommandSample(nil)
+	if err != nil || sample.Free < 6<<30 {
+		return fmt.Errorf("missing 6 GiB of isolated headroom: %+v %v", sample, err)
+	}
+	for key, value := range map[string]string{
+		"FLEET_HEAVY_COMMAND_JOURNAL": journal,
+		"FLEET_HOST_SECRET_FILE": secret,
+		"FLEET_HEAVY_SCRATCH_PG_SUITE_BYTES": fmt.Sprint(sample.Free - (2 << 30)),
+		"FLEET_HEAVY_GO_BYTES": fmt.Sprint(4 << 30),
+		"FLEET_DATA_DIR": hostRoot,
+		"FLEET_PROJECT_ROOTS": repo,
+		"FLEET_NATIVE_HOME": native,
+		"FLEET_CODEX_HOME": native,
+		"FLEET_CODEX_BIN": filepath.Join(root, "protocol-driver"),
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			return err
+		}
+	}
+	cache, err := projectCacheRoot(hostRoot, "review-fixture")
+	if err != nil {
+		return err
+	}
+	cacheDownload := filepath.Join(cache, "modules", "cache", "download")
+	if err := os.MkdirAll(filepath.Dir(cacheDownload), 0700); err != nil {
+		return err
+	}
+	if err := os.Symlink(os.Getenv("FIXTURE_MODULES"), cacheDownload); err != nil {
+		return err
+	}
+	admissionDB, err := openHeavyCommandJournal(journal)
+	if err != nil {
+		return err
+	}
+	defer admissionDB.Close()
+	e.startHeavyCommandReconciliation(ctx)
+
+	record, err := os.Create(filepath.Join(evidence, "host.ndjson"))
+	if err != nil {
+		return err
+	}
+	defer record.Close()
+	note := func(data M) {
+		data["at"] = time.Now().UTC()
+		fmt.Fprintln(record, enc(data))
+	}
+	defer func() {
+		rows, err := db.Query("SELECT route,body FROM outbox ORDER BY rowid")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var route, body string
+			if rows.Scan(&route, &body) == nil {
+				note(M{"route": route, "body": decM(body)})
+			}
+		}
+	}()
+	note(M{"sample": sample, "slice": e.workerSlicePath})
+	command := func(kind, run, session string, payload M) error {
+		body := M{"kind": kind, "id": kind + "-" + run, "executionId": run, "sessionId": session}
+		if payload != nil {
+			body["payload"] = payload
+		}
+		note(M{"command": body})
+		return e.run(body)
+	}
+	wait := func(label string, predicate func() (bool, error)) error {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if err := e.tickProcesses(); err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
+			ok, err := predicate()
+			if err != nil || ok {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%s: %w", label, ctx.Err())
+			case <-ticker.C:
+			}
+		}
+	}
+	defer func() {
+		// On fixture failure, use the real stop path for every started worker.
+		for run := range e.live {
+			session := "fixture-bot"
+			if run == "review" {
+				session = "fixture-review"
+			}
+			if err := command("stop", run, session, nil); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+		until := time.Now().Add(25 * time.Second)
+		for len(e.live) > 0 && time.Now().Before(until) {
+			if err := e.tickProcesses(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	seen := func(file string) bool {
+		_, err := os.Stat(filepath.Join(evidence, file))
+		return err == nil
+	}
+
+	bot := M{"harness": "codex", "projectId": "review-fixture", "botConversation": true, "text": "bot-first"}
+	if err := command("start", "bot-first", "fixture-bot", bot); err != nil {
+		return err
+	}
+	if err := wait("bot-first completion", func() (bool, error) {
+		return e.live["bot-first"] == nil, nil
+	}); err != nil {
+		return err
+	}
+	// Continue using the native ID and success from Fleet's actual receipt.
+	var nativeID string
+	if err := db.QueryRow(`SELECT json_extract(body,'$.nativeSessionId') FROM outbox
+		WHERE json_extract(body,'$.commandId')='start-bot-first' AND json_extract(body,'$.status')='completed'
+		ORDER BY rowid DESC LIMIT 1`).Scan(&nativeID); err != nil || !safeNativeID(nativeID) {
+		return fmt.Errorf("no successful initial native receipt: %v", err)
+	}
+
+	// Hold the real legacy compile lock only after the ordinary bot finished.
+	// The reviewer must allocate PG and reach Go's compile wrapper with it held.
+	e.initWorkerGoTool(8 << 30)
+	if e.workerGoToolLock == "" {
+		return errors.New("legacy compile lock could not be installed in fixture")
+	}
+	legacyLock, err := os.Open(e.workerGoToolLock)
+	if err != nil {
+		return err
+	}
+	defer legacyLock.Close()
+	if err := unix.Flock(int(legacyLock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return err
+	}
+	note(M{"legacyLock": "held"})
+	review := M{"harness": "codex", "projectId": "review-fixture", "branch": false, "readOnly": true,
+		"workingDirectory": repo, "text": "review", "project": M{"worktree": M{"baseRef": os.Getenv("FIXTURE_HEAD")}}}
+	if err := command("start", "review", "fixture-review", review); err != nil {
+		return err
+	}
+	if err := wait("reviewer waiting in old lock with PostgreSQL", func() (bool, error) {
+		if e.live["review"] == nil {
+			return false, errors.New("reviewer ended before closed-copy workload")
+		}
+		return observeAdmission(admissionDB, note, true)
+	}); err != nil {
+		return err
+	}
+
+	bot["text"], bot["nativeSessionId"] = "bot-resume", nativeID
+	if err := command("input", "bot-resume", "fixture-bot", bot); err != nil {
+		return err
+	}
+	if err := wait("bot continuation denied capacity", func() (bool, error) {
+		if e.live["bot-resume"] == nil || e.live["review"] == nil || seen("bot-resume.work") {
+			return false, errors.New("lost overlap or work escaped admission")
+		}
+		var busy int
+		err := admissionDB.QueryRow("SELECT count(*) FROM heavy_command_reservation WHERE json_extract(answer,'$.Result')='busy'").Scan(&busy)
+		return busy > 0, err
+	}); err != nil {
+		return err
+	}
+	scratch, err := filepath.Glob(filepath.Join(runTempDir(hostRoot, "bot-resume"), "fleet-check.*"))
+	if err != nil || len(scratch) != 0 {
+		return fmt.Errorf("scratch appeared before permission: %v %v", scratch, err)
+	}
+	note(M{"continuation": "busy", "scratch": scratch})
+	note(M{"legacyLock": "releasing"})
+	if err := unix.Flock(int(legacyLock.Fd()), unix.LOCK_UN); err != nil {
+		return err
+	}
+	if err := wait("review completion and bot continuation allocation", func() (bool, error) {
+		if e.live["bot-resume"] == nil {
+			return false, errors.New("continued bot ended before stop")
+		}
+		if !seen("bot-resume.work") || e.live["review"] != nil {
+			return false, nil
+		}
+		return observeAdmission(admissionDB, note, false)
+	}); err != nil {
+		return err
+	}
+	if err := command("stop", "bot-resume", "fixture-bot", nil); err != nil {
+		return err
+	}
+	if err := wait("scope cleanup and release", func() (bool, error) {
+		var launched, live int
+		err := admissionDB.QueryRow(`SELECT count(pid), count(*) FILTER (WHERE state<>'released')
+			FROM heavy_command_reservation`).Scan(&launched, &live)
+		return e.live["bot-resume"] == nil && launched == 3 && live == 0 && seen("all-settled"), err
+	}); err != nil {
+		return err
+	}
+	_, err = observeAdmission(admissionDB, note, false)
+	return err
+}
+
+func observeAdmission(db *sql.DB, note func(M), waitForLock bool) (bool, error) {
+	rows, err := db.Query(`SELECT request_id,generation,round,state,coalesce(scope,''),coalesce(pid,0),
+		coalesce(process_identity,''),start_intent_at,closing_at,changed_at,demand,answer
+		FROM heavy_command_reservation ORDER BY request_id,round`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	observed := false
+	for rows.Next() {
+		var id, state, scope, birth string
+		var generation, round, pid int
+		var intent, closing, changed sql.NullInt64
+		var demand, answer sql.NullString
+		if err := rows.Scan(&id, &generation, &round, &state, &scope, &pid, &birth, &intent, &closing, &changed, &demand, &answer); err != nil {
+			return false, err
+		}
+		data := M{"id": id, "generation": generation, "round": round, "state": state, "scope": scope,
+			"pid": pid, "birth": birth, "intent": intent, "closing": closing, "changed": changed,
+			"demand": decM(demand.String), "answer": decM(answer.String)}
+		if scope == "" {
+			note(data)
+			continue
+		}
+		events, eventErr := os.ReadFile(filepath.Join(scope, "cgroup.events"))
+		if eventErr != nil && !errors.Is(eventErr, os.ErrNotExist) {
+			return false, eventErr
+		}
+		data["cgroupEvents"], data["scopeAbsent"] = string(events), errors.Is(eventErr, os.ErrNotExist)
+		if eventErr == nil {
+			limit, err := os.ReadFile(filepath.Join(scope, "memory.max"))
+			if err != nil {
+				return false, err
+			}
+			data["memoryMax"] = strings.TrimSpace(string(limit))
+			procs, err := os.ReadFile(filepath.Join(scope, "cgroup.procs"))
+			if err != nil {
+				return false, err
+			}
+			members := M{}
+			children := map[string]bool{}
+			for _, child := range strings.Fields(string(procs)) {
+				path := "/proc/" + child
+				comm, _ := os.ReadFile(path + "/comm")
+				group, _ := os.ReadFile(path + "/cgroup")
+				wchan, _ := os.ReadFile(path + "/wchan")
+				name := strings.TrimSpace(string(comm))
+				members[child] = M{"comm": name, "cgroup": strings.TrimSpace(string(group)), "wait": strings.TrimSpace(string(wchan))}
+				children[name] = true
+			}
+			data["processes"] = members
+			identity, _ := processIdentity(pid)
+			data["sameLauncher"] = birth != "" && identity == birth
+			if children["postgres"] && ((!waitForLock && children["sleep"]) ||
+				(waitForLock && children["fleet-go-toolex"] && children["go"] && children["bwrap"] && !children["compile"] &&
+					data["memoryMax"] == strconv.FormatInt(reviewRunMemory, 10))) {
+				observed = true
+			}
+		}
+		note(data)
+	}
+	return observed, rows.Err()
+}
