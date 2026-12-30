@@ -70,7 +70,7 @@ Start the report with a `head_sha: <40-character head SHA>` line, then a `## Ver
 
 ## Contracts the reviewer checks
 
-For an enrolled fplan task, read `fplan_get` before checking reports. Apply the [shared outcome verification rule](https://github.com/taskqorg/specq/blob/c452ba0005b3924aebe2d708cb07da9c7b04e5d0/engineering/task-planning.md#verify-the-outcome). Use the accepted IDs and current criteria, including the separate goal. Record each observed verification with its applicable version and evidence link through `fplan_apply` when authorized.
+For an enrolled fplan task, load the `fplan_get` input schema before the first call. In direct Claude, use `ToolSearch` with `query: "select:mcp__fleet__fplan_get"`. In Code Mode, read its entry from `fleet.$tools()`. With the schema loaded, call `fplan_get` with the bound task UUID from the launch brief as `taskId` before checking reports. If the schema or bound UUID is unavailable, report the missing input and leave agreement verification unverified. Apply the [shared outcome verification rule](https://github.com/taskqorg/specq/blob/c452ba0005b3924aebe2d708cb07da9c7b04e5d0/engineering/task-planning.md#verify-the-outcome). Use the accepted IDs and current criteria, including the separate goal. Record each observed verification with its applicable version and evidence link through `fplan_apply` when authorized.
 
 1. What the owner asked for: the quoted owner text, the task's acceptance items and any agreement round linked there.
 2. The repository instructions: `AGENTS.md`, `fleet.md`, the `README.md` contracts along the changed paths, and the specq pages they cite at the pinned commit (`$FLEET_INPUT_DIR/context-sources/` when present).
