@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +52,68 @@ func shippedSkillsDir() string {
 	return filepath.Join(configDir(), "skills")
 }
 
+const fdesignSkill = "fdesign"
+
+type fdesignBundle struct {
+	ProjectID string `json:"projectId"`
+	Origin    string `json:"origin"`
+	Release   string `json:"release"`
+	Revision  string `json:"revision"`
+	SHA256    string `json:"sha256"`
+	Text      string `json:"text"`
+}
+
+// resolvedFdesign reads only the installed Fleet skill. An empty project
+// receives the portable material without a project-specific workflow.
+func resolvedFdesign(projectID string) (fdesignBundle, error) {
+	dir := filepath.Join(shippedSkillsDir(), fdesignSkill)
+	paths := []string{"SKILL.md", "references/PROJECT.md", "references/workspace.md"}
+	if projectID == "fleet" {
+		paths = append(paths, "references/fleet.md")
+	}
+	var text strings.Builder
+	var revision string
+	for _, path := range paths {
+		raw, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			return fdesignBundle{}, err
+		}
+		if path == "SKILL.md" {
+			for line := range strings.SplitSeq(string(raw), "\n") {
+				if value, ok := strings.CutPrefix(line, "revision: "); ok {
+					revision = strings.TrimSpace(value)
+					break
+				}
+			}
+			if revision == "" {
+				return fdesignBundle{}, fmt.Errorf("missing fdesign entry revision")
+			}
+			text.Write(raw)
+		} else {
+			text.WriteString("\n\nInternal reference " + path + "\n\n")
+			text.Write(raw)
+		}
+	}
+	body := text.String()
+	return fdesignBundle{
+		ProjectID: projectID, Origin: "taskqorg/fleet/config/skills/fdesign/SKILL.md",
+		Release: version, Revision: revision, SHA256: sha256Text(body), Text: body,
+	}, nil
+}
+
+func fdesignInstructions(projectID string) string {
+	entry, err := resolvedFdesign(projectID)
+	if err != nil {
+		return "Fleet fdesign instructions are unavailable in this release."
+	}
+	scope := entry.ProjectID
+	if scope == "" {
+		scope = "unbound"
+	}
+	return "Fleet skill source " + entry.Origin + " · release " + entry.Release + " · project " + scope +
+		" · SHA-256 " + entry.SHA256 + "\n\n" + entry.Text
+}
+
 func skillsList(q *Request, _ *contract.SkillsListRequest) (contract.SkillsListReply, error) {
 	return skillsListOf(q, nil)
 }
@@ -75,8 +138,11 @@ func skillsListOf(q *Request, current []definitionRow) (contract.SkillsListReply
 	for _, a := range agents {
 		var p contract.Profile
 		if p, err = contract.ParseProfile(a.Content); err == nil {
+			headBySkill[fdesignSkill] = append(headBySkill[fdesignSkill], a.ID)
 			for _, sk := range p.Skills {
-				headBySkill[sk] = append(headBySkill[sk], a.ID)
+				if sk != fdesignSkill {
+					headBySkill[sk] = append(headBySkill[sk], a.ID)
+				}
 			}
 		}
 	}
@@ -92,8 +158,11 @@ func skillsListOf(q *Request, current []definitionRow) (contract.SkillsListReply
 				continue
 			}
 			if p, err := contract.ParseProfile(b); err == nil {
+				repoBySkill[fdesignSkill] = append(repoBySkill[fdesignSkill], p.Id)
 				for _, sk := range p.Skills {
-					repoBySkill[sk] = append(repoBySkill[sk], p.Id)
+					if sk != fdesignSkill {
+						repoBySkill[sk] = append(repoBySkill[sk], p.Id)
+					}
 				}
 			}
 		}
@@ -288,7 +357,7 @@ func definitionAddSkill(q *Request, r *contract.DefinitionAddSkillRequest) (cont
 			})
 			continue
 		}
-		if slices.Contains(p.Skills, r.Skill) {
+		if r.Skill == fdesignSkill || slices.Contains(p.Skills, r.Skill) {
 			out.Items = append(out.Items, contract.DefinitionBulkResult{
 				Kind: contract.DefinitionKindAgent, Id: id, Status: contract.BulkOpStatusSkipped,
 				Reason: ptr("already has skill"),

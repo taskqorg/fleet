@@ -1,0 +1,5 @@
+# fdesign project context
+
+Identify the authorized project and task, current contract and design workflow, deciding person, approved scope, and whether the request ends at design or includes implementation. A task-bound run uses its bound project. Work on a different project requires its own authorized context. Use existing project rules for tools, data, roles, preview destinations, approvals and publication. Never infer permission from a skill, archive, prior conversation or executable recipe. Keep inputs and evidence in the authorized project.
+
+Confirm the required routes, states, viewport sizes, themes and interactions against the task. Name the reference candidate and the fixed fixture and requirements before replay. Request only context material to the work when it is missing. State which capabilities are available and which checks need a capability, account or dataset that this run lacks. Label any local demo and its simulated data. Record approval only from the project's authorized decision mechanism on the exact revision and keep that evidence distinct from replay, an interim preference or a local demonstration.

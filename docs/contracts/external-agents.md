@@ -44,6 +44,12 @@ Long-lived external-agent chats across all projects continue working across Flee
   - **Site check and private scene:** `session_start` on the Hub starts one kind of session: a task-linked, read-only check of the installed site (`fleet`/`web`). A private scene is a [designer session](managed-browser.md) without the site's sign-in, started on the site with the `design` preset. The Hub starts none and takes no attachment for one.
   - **Empty tool list:** the Hub does not look at the working copy, and its `tools/list` is never empty: a person without a project still gets `my_access`, `hub_doctor` and `hub_repair`. An empty list comes from another server that the client starts.
 
+### fdesign in external chats
+
+The authenticated Hub advertises the shared [fdesign entry](../../config/skills/fdesign/SKILL.md) in `initialize.instructions`. For project work, `project_context {projectId, fdesign: true}` reads the full instructions and identity for that one project through the normal access checks. Tool discovery advertises the argument. Seeing its name alone gives no evidence that the client has read the instructions.
+
+After a release, call the operation again for current content. If the chat lacks the argument in its tool catalog, use `hub_repair` and confirm the refreshed catalog. Reconnect the Fleet Hub or start a new chat when the client ignores catalog refresh. Reconnect to reread initialization instructions for a revision-only check. If the client does not expose those instructions, a revision-only check is unavailable in that client. Local connector-only and disconnected clients have no Fleet skill delivery. No client settings or local skills are rewritten.
+
 ## 4. Client, role and capability matrix
 
 ### 4.1 Supported clients

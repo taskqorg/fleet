@@ -9,7 +9,7 @@ kind=none
 while IFS= read -r -d '' path; do
   case "$path" in
     # Shipped prompts and project rules are runtime inputs.
-    config/lab/rubrics/*.md|config/skills/*/SKILL.md)
+    config/lab/rubrics/*.md|config/skills/*/SKILL.md|config/skills/fdesign/references/*.md)
       echo native
       exit 0 ;;
     docs/*|*.md|.github/*|.claude/*|.gitignore|evidence/*|packages/ui/book/*|\

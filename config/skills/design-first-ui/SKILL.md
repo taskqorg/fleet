@@ -42,7 +42,7 @@ for the evidence and close each browser after the check.
 
 ### Consistency and zoom review
 
-Check [row and form behaviour](../../../docs/design-system/patterns/app-shell.md#row-and-form-behaviour) across every affected entry point. Include the [interaction review](../fdesign/SKILL.md#interaction-review) in Fleet preview and implementation comparisons.
+Check [row and form behaviour](../../../docs/design-system/patterns/app-shell.md#row-and-form-behaviour) across every affected entry point. Include the [interaction review](../fdesign/references/fleet.md#interaction-review) in Fleet preview and implementation comparisons.
 
 Apply [Owner Rules](../../../docs/design-system/owner-rules.md) to previews and implementation reviews, including small changes.
 

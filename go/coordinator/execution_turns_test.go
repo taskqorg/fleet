@@ -1320,6 +1320,11 @@ func TestSQLRules(t *testing.T) {
 				if deref(p.NativeSessionId) != c.native || c.fresh && (len(p.Fork) > 0 || deref(p.Text) != deref(x.Dispatch.Input)) || c.batch && !strings.Contains(string(jsonBytes(p)), "question ask-duty on task none") {
 					t.Errorf("start after a run on %s, fresh %v: native session %q, fork %v, text %q", c.last, c.fresh, deref(p.NativeSessionId), p.Fork, deref(p.Text))
 				}
+				instructions := deref(p.Instructions)
+				if strings.Count(instructions, "\n# fdesign\n") != 1 || !strings.Contains(instructions, "Fork the retained design") ||
+					strings.Contains(instructions, "# Fleet fdesign workflow") {
+					t.Errorf("non-Fleet start after a run on %s, fresh %v: missing, duplicate or out-of-scope fdesign instructions", c.last, c.fresh)
+				}
 				return errors.New("rolled back")
 			})
 		}
@@ -11882,9 +11887,9 @@ func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
 		}
 		return reply
 	}
-	for _, id := range []string{project, closedProject} {
+	for _, id := range []string{project, closedProject, "fleet"} {
 		op("project_create", doc{"id": id, "requestId": id, "content": doc{
-			"contextFiles": []doc{}, "settings": doc{"id": id, "name": "Invented", "contextFiles": []string{}, "outsideAgents": id == project},
+			"contextFiles": []doc{}, "settings": doc{"id": id, "name": "Invented", "contextFiles": []string{}, "outsideAgents": id != closedProject},
 		}}, owner, 200)
 	}
 	raw, err := os.ReadFile(e.app.peopleFile)
@@ -11969,6 +11974,54 @@ func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
 	read, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), caller, "access_grants", jsonBytes(doc{"projectId": project}))
 	if err != nil || !strings.Contains(string(jsonBytes(read.result)), id) || strings.Contains(string(jsonBytes(read.result)), foreign) {
 		t.Fatalf("scoped Hub read: %s, %v", jsonBytes(read.result), err)
+	}
+	e.app.agentHubOrigin = "https://invented-hub.example.test"
+	var mcpSession string
+	rpc := func(method string, params doc) json.RawMessage {
+		t.Helper()
+		body := jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req := httptest.NewRequest("POST", "/mcp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer invented-oauth-owner-audience")
+		if mcpSession != "" {
+			req.Header.Set("Mcp-Session-Id", mcpSession)
+		}
+		w := httptest.NewRecorder()
+		e.app.agentHubMCPPost(w, req)
+		mcpSession = w.Header().Get("Mcp-Session-Id")
+		var reply struct {
+			Result json.RawMessage
+			Error  *hubRPCError
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Error != nil || w.Code != 200 || mcpSession == "" {
+			t.Fatalf("Hub %s: %d %s", method, w.Code, w.Body.String())
+		}
+		return reply.Result
+	}
+	init := agentView[hubInitResult](rpc("initialize", doc{}))
+	if strings.Count(init.Instructions, "\n# fdesign\n") != 1 || !strings.Contains(init.Instructions, "fdesign revision") ||
+		strings.Contains(init.Instructions, "# Fleet fdesign workflow") {
+		t.Fatal("Hub initialization did not advertise the single unbound fdesign entry")
+	}
+	rpc("tools/list", doc{})
+	// Repeat the same read in the existing MCP session after exercising both
+	// project scopes and the outside-agent refusal.
+	for _, id := range []string{project, closedProject, "fleet", project} {
+		reply := agentView[hubCallResult](rpc("tools/call", doc{"name": "project_context", "arguments": doc{"projectId": id, "fdesign": true}}))
+		if len(reply.Content) != 1 {
+			t.Fatalf("Hub fdesign reply for %s has %d content blocks", id, len(reply.Content))
+		}
+		if id == closedProject {
+			if !reply.IsError || !strings.Contains(reply.Content[0].Text, "not accessible to your outside agent") {
+				t.Fatal("Hub loaded fdesign under a project closed to outside agents")
+			}
+			continue
+		}
+		var bundle fdesignBundle
+		if err := json.Unmarshal([]byte(reply.Content[0].Text), &bundle); err != nil || reply.IsError ||
+			bundle.ProjectID != id || bundle.SHA256 != sha256Text(bundle.Text) ||
+			!strings.Contains(bundle.Text, "Fork the retained design") || strings.Contains(bundle.Text, "# Fleet fdesign workflow") != (id == "fleet") {
+			t.Fatalf("Hub fdesign bundle for fixture project %s: %v", id, err)
+		}
 	}
 	args := doc{"projectId": project, "grant": id, "add": []string{service}}
 	hub(auth("full-audience"), args, 403)
