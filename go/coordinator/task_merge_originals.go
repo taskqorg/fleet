@@ -85,15 +85,19 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	if err != nil {
 		return none, err
 	}
+	origin, err := mergeOriginalsExecution(q, t, source)
+	if err != nil {
+		return none, err
+	}
 	continued, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
-		PublisherID: source, LatestID: latest.ID, PublishedAt: publication.PublishedAt,
+		PublisherID: source, LatestID: latest.ID, PublishedAt: tsOf(origin.StartedAt),
 		Repo: pr.Repo, Host: host, Number: number, Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
 	if err != nil || !continued.Continued || !slices.Contains(continued.InterveningIds, publisher.ID) {
 		return none, cmp.Or(err, refused)
 	}
 
-	selected := taskAcceptanceResult{id: publisher.ID, delivery: pr, requireHuman: true}
+	selected := taskAcceptanceResult{id: publisher.ID, delivery: pr, requireHuman: true, remainderThrough: latest.ID}
 	for _, id := range append(append([]string{source}, continued.InterveningIds...), latest.ID) {
 		run, err := mergeOriginalsExecution(q, t, id)
 		if err != nil {

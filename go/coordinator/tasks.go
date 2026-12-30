@@ -1541,12 +1541,13 @@ func withdrawSettledIdleDecision(q *Request, id string, pending bool) error {
 }
 
 type taskAcceptanceResult struct {
-	id           string
-	artifacts    []string
-	required     []string
-	liveEvidence []Artifact
-	delivery     *deliveryMergedPR
-	requireHuman bool
+	id               string
+	artifacts        []string
+	required         []string
+	liveEvidence     []Artifact
+	delivery         *deliveryMergedPR
+	requireHuman     bool
+	remainderThrough string
 }
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
@@ -2635,7 +2636,7 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
-	if err := carryRemainder(q, id, basis.executionID); err != nil {
+	if err := carryRemainder(q, id, firstString(basis.remainderThrough, basis.executionID)); err != nil {
 		return err
 	}
 	evidence, err := basis.record(q, by)
