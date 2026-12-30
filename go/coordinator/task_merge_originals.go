@@ -2,20 +2,259 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
 )
 
+func init() {
+	op(representOriginalsOp, representMergeOriginals)
+}
+
+const representOriginalsOp = "task_represent_originals"
+
+type representedOriginalsOffer struct {
+	task     db.Task
+	before   deliveredTaskResult
+	data     questionData
+	selected taskAcceptanceResult
+	by       string
+	deadline time.Time
+	replay   bool
+}
+
+// Verify storage outside the write transaction, then recheck authority, the
+// delivery, and the exact artifact records under the task lifecycle lock.
+func representMergeOriginals(q *Request, r *contract.TaskRepresentOriginalsRequest) (contract.TaskDetail, error) {
+	var out contract.TaskDetail
+	ids, request := r.ArtifactIds, r.Evidence
+	if !idOK(r.TaskId) || len(request.SourceArtifactIds) == 0 || len(ids) <= len(request.SourceArtifactIds) ||
+		request.ChangeUrl == "" || !validCommitSHA(request.HeadSha) || !validCommitSHA(request.MergeSha) ||
+		!idOK(request.LatestExecutionId) || slices.ContainsFunc(ids, func(id string) bool { return !idOK(id) }) {
+		return out, fail(400, "Supply the task, source and recovery IDs, exact delivery, and latest primary execution")
+	}
+	for _, id := range request.SourceArtifactIds {
+		if !slices.Contains(ids, id) {
+			return out, fail(409, "The selected artifact IDs omit a source original")
+		}
+	}
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	request.SourceArtifactIds = slices.Clone(request.SourceArtifactIds)
+	slices.Sort(request.SourceArtifactIds)
+	var files []representedOriginalRead
+	var initial representedOriginalsOffer
+	var replay bool
+	err := q.app.store.Read(q.ctx(), q, func(sub *Request) error {
+		plan, err := planRepresentedOriginals(sub, r.TaskId, ids, &request)
+		if err != nil {
+			return err
+		}
+		initial = plan
+		replay = plan.replay
+		if replay {
+			out, err = taskDetail(sub, r.TaskId)
+			return err
+		}
+		files, err = readRepresentedOriginals(sub, ids, true)
+		return err
+	})
+	if err != nil || replay {
+		return out, err
+	}
+	err = q.app.store.Write(q.ctx(), q, nil, func(sub *Request) error {
+		if err := refreshRequestAccess(sub); err != nil {
+			return err
+		}
+		if sub.hubFleet != nil {
+			if err := sub.hubFleet.authorizeWrite(sub); err != nil {
+				return err
+			}
+		}
+		if err := sub.db().TaskLifecycleLock(sub.ctx(), r.TaskId); err != nil {
+			return err
+		}
+		plan, err := planRepresentedOriginals(sub, r.TaskId, ids, &request)
+		if err != nil {
+			return err
+		}
+		if !plan.replay {
+			if plan.selected.id != initial.selected.id || plan.data.Delivery.Branch != initial.data.Delivery.Branch ||
+				!sameDeliveryRef(plan.data.Delivery, initial.data.Delivery) {
+				return fail(409, "The reviewed publication changed during verification")
+			}
+			fresh, err := readRepresentedOriginals(sub, ids, false)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(files, fresh) {
+				return fail(409, "The selected originals changed during verification")
+			}
+			if err := retainRepresentedOriginals(sub, plan, files); err != nil {
+				return err
+			}
+		}
+		out, err = taskDetail(sub, r.TaskId)
+		if err == nil && !plan.replay && sub.hubFleet != nil {
+			return recordHubFleetWrite(sub, representOriginalsOp, out)
+		}
+		return err
+	})
+	return out, err
+}
+
+func planRepresentedOriginals(q *Request, taskID string, ids []string, request *contract.TaskRepresentOriginals) (representedOriginalsOffer, error) {
+	var plan representedOriginalsOffer
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return plan, err
+	}
+	if !mayWriteIn(q.person, deref(t.ProjectID)) || !mayDecideTask(q, t.ID) {
+		return plan, fail(403, "An independent project operator must re-present originals")
+	}
+	if !taskCanReviewResult(t) {
+		return plan, fail(409, "The task is not waiting for a result decision")
+	}
+	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+	if err != nil {
+		return plan, err
+	}
+	selected, err := mergeOriginalsResult(q, t, ids, pending, nil, request)
+	if err != nil {
+		return plan, err
+	}
+	if selected.id == "" {
+		return plan, fail(409, "The task has no eligible verified merge for re-presenting originals")
+	}
+	data := questionData{RepresentOriginals: request, EarlierResult: true, ArtifactIds: ids, Delivery: selected.delivery}
+	by := actor(q, "operator")
+	before, exists := deliveredTaskResultOf(t)
+	plan = representedOriginalsOffer{task: t, before: before, data: data, selected: selected, by: by}
+	if exists && before.PausedProof == "" && before.OfferedBy == by && before.ExecutionID == selected.id &&
+		deref(t.WaitReason) == deliveredResult && before.RepresentOriginals != nil &&
+		before.Delivery != nil && before.Delivery.Branch == data.Delivery.Branch && sameDeliveryRef(before.Delivery, data.Delivery) &&
+		slices.Equal(before.ArtifactIds, ids) && string(jsonBytes(before.RepresentOriginals)) == string(jsonBytes(request)) {
+		fresh, err := readRepresentedOriginals(q, ids, false)
+		if err != nil {
+			return plan, err
+		}
+		if !slices.Equal(before.RepresentedFiles, fresh) {
+			return plan, fail(409, "The offered originals changed. Refresh the task.")
+		}
+		plan.replay = true
+		return plan, nil
+	}
+	if before.ResultID != request.PreviousResultId {
+		return plan, fail(409, "The delivered result changed. Refresh the task.")
+	}
+	if exists && before.PausedProof == "" {
+		previous, err := eligibleOfferedTaskResult(q, t.ID, "", before.questionData, pending, before.OfferedBy)
+		if err == nil && previous.id == before.ExecutionID && previous.matches(before.ArtifactIds) &&
+			(before.EarlierResult || previous.matches(ids)) {
+			return plan, fail(409, "The task already has an eligible delivered result")
+		}
+		var refusal *HTTPError
+		if err != nil && (!errors.As(err, &refusal) || refusal.Code != 409) {
+			return plan, err
+		}
+	}
+	latest, err := mergeOriginalsExecution(q, t, request.LatestExecutionId)
+	if err != nil {
+		return plan, err
+	}
+	recovery, err := taskRecovery(q, t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return plan, err
+	}
+	plan.deadline = expiredRecoveryLease(time.Now(), t, recovery, latest)
+	if plan.deadline.IsZero() {
+		return plan, fail(409, "The task has no expired recovery lease")
+	}
+	return plan, nil
+}
+
+func retainRepresentedOriginals(q *Request, plan representedOriginalsOffer, files []representedOriginalRead) error {
+	t := plan.task
+	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+	if err != nil {
+		return err
+	}
+	const summary = "Verified source originals re-presented with the retained recovery files. Their historical relationship is unknown. Review the files and decide this offer separately."
+	plan.data.RepresentedFiles = files
+	if err := retainDeliveredResult(q, t.ID, plan.selected.id, summary, plan.by, jsonBytes(plan.data), open); err != nil {
+		return err
+	}
+	current, err := taskLoad(q, t.ID)
+	if err != nil {
+		return err
+	}
+	offer, ok := deliveredTaskResultOf(current)
+	if !ok || offer.ResultID == plan.before.ResultID || !sameOffer(offer.questionData, plan.data) {
+		return fail(409, "Fleet could not retain the fresh offer")
+	}
+	evidence := struct {
+		Offer        deliveredTaskResult `json:"offer"`
+		LeaseExpired time.Time           `json:"leaseExpiredAt"`
+		Relationship string              `json:"historicalRelationship"`
+	}{offer, plan.deadline, "unknown"}
+	var prior *deliveredTaskResult
+	if plan.before.ResultID != "" {
+		prior = &plan.before
+	}
+	return audit(q, "task:"+t.ID, "originals_represented", prior, evidence, auditExtra{ProjectID: t.ProjectID})
+}
+
+type representedOriginalRead struct {
+	ArtifactID  string `json:"artifactId"`
+	ExecutionID string `json:"executionId"`
+	Name        string `json:"name"`
+	SHA256      string `json:"sha256"`
+	Bytes       int64  `json:"bytes"`
+}
+
+func readRepresentedOriginals(q *Request, ids []string, stream bool) ([]representedOriginalRead, error) {
+	ctx := fleetScreenshotReadContext(q.ctx(), fleetScreenshotReader(q.person))
+	files := make([]representedOriginalRead, 0, len(ids))
+	for _, id := range ids {
+		unavailable := fail(409, "A selected original is unavailable from verified storage")
+		x, err := readableArtifactRow(ctx, q.app, id)
+		if err != nil {
+			return nil, unavailable
+		}
+		files = append(files, representedOriginalRead{id, deref(x.ExecutionID), x.Name, x.ContentHash, x.Size})
+		if !stream {
+			continue
+		}
+		open, err := artifactReadStored(ctx, q.app, x, nil, requestDatabaseScope(q), true)
+		if err != nil {
+			return nil, unavailable
+		}
+		body, err := open()
+		if err != nil {
+			return nil, unavailable
+		}
+		hash := sha256.New()
+		n, readErr := io.Copy(hash, body)
+		closeErr := body.Close()
+		if readErr != nil || closeErr != nil || n != x.Size || fmt.Sprintf("%x", hash.Sum(nil)) != x.ContentHash {
+			return nil, fail(409, "A selected original no longer matches its verified content")
+		}
+	}
+	return files, nil
+}
+
 // mergeOriginalsResult reconciles explicitly selected originals under their
 // producing runs, with the reviewed publisher as the result execution.
-func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, expected *deliveryMergedPR) (taskAcceptanceResult, error) {
+func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, expected *deliveryMergedPR, represent *contract.TaskRepresentOriginals) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	var refused error = errRetainedResultReconciliation
 	if pending || t.HeldBy != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused ||
@@ -38,6 +277,9 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	}
 	if pr.Branch == "" || urlHost(pr.URL) == "" || expected != nil && (!sameDeliveryRef(pr, expected) || pr.Branch != expected.Branch) {
 		return none, refused
+	}
+	if represent != nil && (pr.URL != represent.ChangeUrl || pr.HeadSHA != represent.HeadSha || pr.MergeSHA != represent.MergeSha) {
+		return none, fail(409, "The verified delivery changed. Refresh the task and delivery status.")
 	}
 	host, number := urlHost(pr.URL), fmt.Sprint(pr.Number)
 	publication, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
@@ -64,7 +306,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	}
 
 	merged, _ := time.Parse(time.RFC3339, pr.MergedAt) // validated by taskDeliveryEndsAtMerge
-	source, recovery, err := mergeOriginalProducers(q, t, ids, publisher, merged)
+	source, recovery, err := mergeOriginalProducers(q, t, ids, publisher, merged, represent)
 	if err != nil {
 		return none, err
 	}
@@ -85,6 +327,9 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	if err != nil {
 		return none, err
 	}
+	if represent != nil && latest.ID != represent.LatestExecutionId {
+		return none, fail(409, "The latest primary execution changed. Refresh the task.")
+	}
 	origin, err := mergeOriginalsExecution(q, t, source)
 	if err != nil {
 		return none, err
@@ -93,8 +338,11 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		PublisherID: source, LatestID: latest.ID, PublishedAt: tsOf(origin.StartedAt),
 		Repo: pr.Repo, Host: host, Number: number, Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
-	if err != nil || !continued.Continued || !slices.Contains(continued.InterveningIds, publisher.ID) {
+	if err != nil || !continued.Continued || source != publisher.ID && !slices.Contains(continued.InterveningIds, publisher.ID) {
 		return none, cmp.Or(err, refused)
+	}
+	if represent != nil && recovery != latest.ID && !slices.Contains(continued.InterveningIds, recovery) {
+		return none, refused
 	}
 
 	selected := taskAcceptanceResult{id: publisher.ID, delivery: pr, requireHuman: true, remainderThrough: latest.ID}
@@ -119,17 +367,32 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		if id != source && id != recovery && len(required) != 0 {
 			return none, refused
 		}
-		if id == source || id == recovery {
+		if id == recovery && represent != nil {
+			// The source satisfies the task-wide patterns. The recovery must
+			// retain its own obligations, including files saved under new names.
+			selected.required = append(selected.required, required...)
+		} else if id == source || id == recovery {
 			result, err := acceptanceExecutionResult(q, t, run, false, "")
 			if err != nil {
 				return none, err
+			}
+			if represent != nil && (len(result.required) != len(represent.SourceArtifactIds) ||
+				!result.matches(represent.SourceArtifactIds)) {
+				return none, errRetainedResultReconciliation
 			}
 			selected.required = append(selected.required, result.required...)
 		}
 	}
 	selected.artifacts = selected.required
-	if len(ids) != len(selected.required) || !selected.matches(ids) {
+	if represent != nil {
+		selected.artifacts = ids
+	}
+	if !selected.matches(ids) || represent == nil && len(ids) != len(selected.required) {
 		return none, refused
+	}
+	if represent != nil {
+		// Even an optional historic recovery copy is mandatory on this offer.
+		selected.required = ids
 	}
 	return checkDeliveredArtifactRefusals(q, t, selected)
 }
@@ -150,7 +413,7 @@ func mergeOriginalsExecution(q *Request, t db.Task, id string) (db.TaskAcceptanc
 	return run, nil
 }
 
-func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.TaskAcceptanceExecutionRow, merged time.Time) (string, string, error) {
+func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.TaskAcceptanceExecutionRow, merged time.Time, represent *contract.TaskRepresentOriginals) (string, string, error) {
 	type content struct {
 		name, hash string
 		size       int64
@@ -160,6 +423,8 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 		files map[content]int
 	}
 	source, recovery := originals{files: map[content]int{}}, originals{files: map[content]int{}}
+	seen := make(map[string]bool, len(ids))
+	names := make(map[string]content, len(ids))
 	for _, id := range ids {
 		a, err := q.db().ArtByID(q.ctx(), id)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -176,11 +441,30 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 		if err != nil {
 			return "", "", err
 		}
-		if deref(run.SessionID) != deref(publisher.SessionID) || run.ID == publisher.ID {
+		if deref(run.SessionID) != deref(publisher.SessionID) || run.ID == publisher.ID && represent == nil {
 			return "", "", errRetainedResultReconciliation
 		}
+		later := run.ID != publisher.ID && run.EndedAt.After(*publisher.StartedAt)
+		name := a.Name
+		if represent != nil {
+			// Compare content only as a consistency check. The explicit source set and
+			// the recovery set stay independent, with no file-to-file mapping.
+			isSource := slices.Contains(represent.SourceArtifactIds, id)
+			if seen[a.ID] || a.Scope != "prod" || !validDigest(a.ContentHash) || diagnosticFile(a.Name) ||
+				isSource == later ||
+				later && (a.DerivedFromArtifactID != nil || a.PreviousArtifactID != nil) {
+				return "", "", errRetainedResultReconciliation
+			}
+			value := content{hash: a.ContentHash, size: a.Size}
+			if prior, ok := names[a.Name]; ok && prior != value {
+				return "", "", fail(409, "The selected originals contain conflicting contents under one name")
+			}
+			names[a.Name] = value
+			seen[a.ID] = true
+			name = ""
+		}
 		group := &source
-		if run.EndedAt.After(*publisher.StartedAt) {
+		if later {
 			if run.StartedAt.Before(*publisher.EndedAt) || run.StartedAt.Before(merged) {
 				return "", "", errRetainedResultReconciliation
 			}
@@ -197,7 +481,7 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 			return "", "", errRetainedResultReconciliation
 		}
 		group.run = run.ID
-		group.files[content{a.Name, a.ContentHash, a.Size}]++
+		group.files[content{name, a.ContentHash, a.Size}]++
 	}
 	if source.run == "" || recovery.run == "" || !maps.Equal(source.files, recovery.files) {
 		return "", "", errRetainedResultReconciliation

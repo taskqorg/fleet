@@ -1838,7 +1838,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		if readErr != nil {
 			return "", readErr
 		}
-		merged, reconcileErr := mergeOriginalsResult(q, row, artifactIDs, pending, nil)
+		merged, reconcileErr := mergeOriginalsResult(q, row, artifactIDs, pending, nil, nil)
 		if reconcileErr != nil {
 			return "", reconcileErr
 		}
@@ -1969,6 +1969,9 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	if err != nil {
 		return "", err
 	}
+	if offer, ok := deliveredTaskResultOf(row); ok && offer.RepresentOriginals != nil {
+		return "", fail(409, "Decide the re-presented result explicitly using its current result ID")
+	}
 	basis, err := checkedAcceptanceBasis(q, row, data.Delivery, policy, false)
 	if err != nil {
 		return "", err
@@ -1982,25 +1985,27 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	DesignRepair           *designRepair      `json:"designRepair,omitempty"`
-	HumanOnly              bool               `json:"humanOnly,omitempty"`
-	InstalledGap           string             `json:"installedGap,omitempty"`
-	TaskFailureTriage      *taskFailureTriage `json:"taskFailureTriage,omitempty"`
-	BlockerBot             string             `json:"blockerBot,omitempty"`
-	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
-	UnansweredExecution    string             `json:"unansweredExecution,omitempty"`
-	Blocker                string             `json:"blocker,omitempty"`
-	Need                   string             `json:"need,omitempty"` // what only the owner can give (classify_question)
-	SiteAccessKeys         []string           `json:"siteAccessKeys,omitempty"`
-	MergeOriginals         bool               `json:"mergeOriginals,omitempty"`
-	EarlierResult          bool               `json:"earlierResult"`
-	Idle                   bool               `json:"idle"`
-	StallEscalation        bool               `json:"stallEscalation,omitempty"`
-	TaskRecovery           string             `json:"taskRecovery,omitempty"`
-	ArtifactIds            []string           `json:"artifactIds"`
-	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
-	FailedCheckExecutionID string             `json:"failedCheckExecutionId,omitempty"`
-	FailedCheckSummary     string             `json:"failedCheckSummary,omitempty"`
+	DesignRepair           *designRepair                    `json:"designRepair,omitempty"`
+	HumanOnly              bool                             `json:"humanOnly,omitempty"`
+	InstalledGap           string                           `json:"installedGap,omitempty"`
+	TaskFailureTriage      *taskFailureTriage               `json:"taskFailureTriage,omitempty"`
+	BlockerBot             string                           `json:"blockerBot,omitempty"`
+	BlockerDelivery        map[string]string                `json:"blockerDelivery,omitempty"`
+	UnansweredExecution    string                           `json:"unansweredExecution,omitempty"`
+	Blocker                string                           `json:"blocker,omitempty"`
+	Need                   string                           `json:"need,omitempty"` // what only the owner can give (classify_question)
+	SiteAccessKeys         []string                         `json:"siteAccessKeys,omitempty"`
+	MergeOriginals         bool                             `json:"mergeOriginals,omitempty"`
+	RepresentOriginals     *contract.TaskRepresentOriginals `json:"representOriginals,omitempty"`
+	RepresentedFiles       []representedOriginalRead        `json:"representedFiles,omitempty"`
+	EarlierResult          bool                             `json:"earlierResult"`
+	Idle                   bool                             `json:"idle"`
+	StallEscalation        bool                             `json:"stallEscalation,omitempty"`
+	TaskRecovery           string                           `json:"taskRecovery,omitempty"`
+	ArtifactIds            []string                         `json:"artifactIds"`
+	Delivery               *deliveryMergedPR                `json:"delivery,omitempty"`
+	FailedCheckExecutionID string                           `json:"failedCheckExecutionId,omitempty"`
+	FailedCheckSummary     string                           `json:"failedCheckSummary,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {

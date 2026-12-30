@@ -415,7 +415,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 		return err
 	}
 	before, exists := deliveredTaskResultOf(t)
-	if exists && !data.HumanOnly && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
+	if exists && !data.HumanOnly && data.RepresentOriginals == nil && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
 		return nil
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
@@ -514,6 +514,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
+	}
+	if offer.RepresentOriginals != nil && (r.VisualReview != nil || strings.TrimSpace(deref(r.NotOccurred)) != "") {
+		return empty, fail(409, "A re-presented result requires ordinary acceptance with every verified original")
 	}
 	if offer.Departure != "" && !answersInPerson(q) && ownerDecision == nil {
 		return empty, fail(403, "A person must decide the reported departure from the approved design.")
@@ -618,6 +621,16 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	if basis.reviewed = reviewed; r.VisualReview != nil && r.VisualReview.NotChecked != "" {
 		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Not checked by the accepting agent: "+r.VisualReview.NotChecked)
+	}
+	if offer.RepresentOriginals != nil {
+		files, err := readRepresentedOriginals(q, offer.ArtifactIds, false)
+		if err != nil {
+			return empty, err
+		}
+		if len(ids) != len(offer.ArtifactIds) || !slices.Equal(offer.RepresentedFiles, files) {
+			return empty, fail(409, "Acceptance needs the complete, unchanged set of re-presented originals")
+		}
+		basis.reviewed = append(basis.reviewed, "re-presented originals verified, historical relationship unknown")
 	}
 	if unseen := strings.TrimSpace(deref(r.NotOccurred)); unseen != "" {
 		basis.reviewed = append(basis.reviewed, notSeenLive+unseen)
