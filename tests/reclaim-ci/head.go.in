@@ -2,15 +2,64 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"golang.org/x/sys/unix"
 )
 
 var witnessIntercept func(context.Context, string, string, heavyMemoryRefusal, uint64) cacheReclaimResult
+var witnessBeforeWrite func()
+var witnessFault *witnessMemory
+
+type witnessMemory struct {
+	err                           error
+	writes                        int
+	chargeBefore, chargeAfter     uint64
+	inactiveBefore, inactiveAfter uint64
+	clean                         uint64
+	payload                       string
+}
+
+func witnessWrite(fd int, payload []byte) (int, error) {
+	if m := witnessFault; m != nil {
+		m.writes++
+		m.payload = string(payload)
+		return 0, m.err
+	}
+	if witnessBeforeWrite != nil {
+		witnessBeforeWrite()
+	}
+	return unix.Write(fd, payload)
+}
+
+func readInactiveCache(group *os.Root) (uint64, uint64, bool) {
+	if m := witnessFault; m != nil {
+		if m.writes != 0 {
+			return m.inactiveAfter, m.clean, true
+		}
+		return m.inactiveBefore, m.clean, true
+	}
+	return witnessRealReadCache(group)
+}
+
+func witnessReadCurrent(read func() (*uint64, error)) (*uint64, error) {
+	if m := witnessFault; m != nil {
+		if m.writes != 0 {
+			return &m.chargeAfter, nil
+		}
+		return &m.chargeBefore, nil
+	}
+	return read()
+}
 
 func reclaimExecutorCache(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal, minimumClean uint64) cacheReclaimResult {
 	return witnessIntercept(ctx, slice, lock, refusal, minimumClean)
@@ -21,10 +70,12 @@ func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
 	done := make(chan cacheReclaimResult, 1)
-	witnessIntercept = func(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal, minimumClean uint64) cacheReclaimResult {
-		defer close(done)
+	witnessBeforeWrite = func() {
 		close(entered)
 		<-unblock
+	}
+	witnessIntercept = func(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal, minimumClean uint64) cacheReclaimResult {
+		defer close(done)
 		hostLock, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
 			done <- cacheReclaimResult{outcome: err.Error(), stop: true}
@@ -65,10 +116,13 @@ func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string
 		hook(ctx, refusal)
 		select {
 		case <-entered:
+		case result := <-done:
+			t.Fatalf("reclaim completed before the write: %+v", result)
 		case <-time.After(5 * time.Second):
 			t.Fatal("background reclaim never scheduled")
 		}
 		hook(ctx, refusal) // a second fresh signal while busy also cannot run in parallel
+		witnessCancelWaiting(t)
 	}
 	return func() {
 		if calls != 1 {
@@ -94,28 +148,118 @@ func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string
 		if reclaimControlError(unix.EINVAL) != "control-unavailable" || reclaimControlError(unix.EIO) != "control-error" {
 			t.Fatal("kernel errors misclassified")
 		}
-		partialLock := filepath.Join(t.TempDir(), "partial.lock")
-		t.Cleanup(func() {
-			root, err := os.OpenRoot(filepath.Join(group, "fleet-executor.service"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			lock, err := os.Create(partialLock)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lock.Close()
-			window := time.Now().Add(time.Minute)
-			// This intentionally oversized request exercises the kernel's real EAGAIN after the positive path.
-			// It still only targets this disposable fixture's own leaf with swappiness=0.
-			result := writeExecutorReclaim(context.Background(), root, lock, window, reclaimPortion)
-			if result.outcome != "partial" {
-				t.Errorf("expected partial EAGAIN with effect, got %s", result.outcome)
-			}
-			t.Log("dirty-only/empty, unrelated boundary, duplicate and errors checked")
-		})
+		t.Cleanup(func() { witnessInjectedOutcomes(t, e, group) })
 	}
+}
+
+func witnessCancelWaiting(t *testing.T) {
+	t.Helper()
+	submitted := make(chan struct{}, 1)
+	const id = "fixture-wait-cancel"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request contract.HeavyCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"enabled":true,"state":"waiting","continuation":%q}`, id)
+		if request.Action == "submit" {
+			submitted <- struct{}{}
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := heavyCommandClient{host: "fixture", transport: newTransferClient(server.URL, "invented", "fixture", nil)}
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.localGrant(ctx, contract.HeavyCommandRequest{
+			Ticket: &contract.HeavyCommandTicket{RequestId: id, Generation: 1}, Continuation: new(string(id)),
+		})
+		result <- err
+	}()
+	select {
+	case <-submitted:
+	case err := <-result:
+		t.Fatalf("waiting grant never submitted: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiting grant did not submit")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiting cancellation: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reclaim blocked cancellation")
+	}
+	t.Log("cancellation while reclaim was blocked at the write boundary returned promptly")
+}
+
+func witnessInjectedOutcomes(t *testing.T, e *executor, group string) {
+	t.Helper()
+	defer func() { witnessFault = nil }()
+	at := time.Now()
+	const portion = 1 << 20
+	refusal := heavyMemoryRefusal{boundary: group, deficit: portion, free: ^uint64(0), freshUntil: at.Add(time.Minute)}
+	run := func(ctx context.Context, m *witnessMemory, minimumClean uint64) cacheReclaimResult {
+		t.Helper()
+		witnessFault = m
+		result := witnessRealReclaim(ctx, e.workerSlicePath, filepath.Join(t.TempDir(), "lock"), refusal, minimumClean)
+		if m.writes > 1 || m.writes == 1 && m.payload != "1048576 swappiness=0" {
+			t.Fatalf("invalid write count=%d payload=%q", m.writes, m.payload)
+		}
+		return result
+	}
+	ctx := context.Background()
+	newMemory := func() *witnessMemory {
+		return &witnessMemory{err: unix.EAGAIN, chargeBefore: 256 << 20, chargeAfter: 256 << 20,
+			inactiveBefore: 128 << 20, inactiveAfter: 128 << 20, clean: 128 << 20}
+	}
+	m := newMemory()
+	m.inactiveAfter -= portion
+	if got := run(ctx, m, 0); got.outcome != "partial-cache-decreased-charge-unchanged" || got.stop || m.writes != 1 {
+		t.Fatalf("partial with concurrent charge: %+v, writes=%d", got, m.writes)
+	}
+	m = newMemory()
+	noEffect := run(ctx, m, 0)
+	if noEffect.outcome != "partial-no-observed-effect" || noEffect.stop || m.writes != 1 || noEffect.minimumClean != m.clean+portion {
+		t.Fatalf("partial with no observed effect: %+v, writes=%d", noEffect, m.writes)
+	}
+	m = newMemory()
+	if got := run(ctx, m, noEffect.minimumClean); got.outcome != "no-effect-cache-unchanged" || m.writes != 0 {
+		t.Fatalf("unchanged cache: %+v, writes=%d", got, m.writes)
+	}
+	m = newMemory()
+	m.clean += portion
+	m.inactiveAfter -= portion
+	if got := run(ctx, m, noEffect.minimumClean); got.outcome != "partial-cache-decreased-charge-unchanged" || m.writes != 1 {
+		t.Fatalf("cache growth did not rearm: %+v, writes=%d", got, m.writes)
+	}
+	m = newMemory()
+	m.err = unix.EINVAL
+	if got := run(ctx, m, 0); got.outcome != "control-unavailable" || !got.stop || m.writes != 1 {
+		t.Fatalf("unavailable write: %+v, writes=%d", got, m.writes)
+	}
+	m = newMemory()
+	m.err = unix.EIO
+	if got := run(ctx, m, 0); got.outcome != "control-error" || !got.stop || m.writes != 1 {
+		t.Fatalf("failed write: %+v, writes=%d", got, m.writes)
+	}
+	m = newMemory()
+	m.clean = 0
+	if got := run(ctx, m, 0); got.outcome != "no-clean-cache-or-deficit" || m.writes != 0 {
+		t.Fatalf("empty cache: %+v, writes=%d", got, m.writes)
+	}
+	m = newMemory()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := run(cancelled, m, 0); got.outcome != "refusal-or-leaf-no-longer-current" || m.writes != 0 {
+		t.Fatalf("cancelled attempt: %+v, writes=%d", got, m.writes)
+	}
+	t.Log("synthetic write-boundary checks passed: partial once, masked charge, no effect, rearm on clean-cache growth, unavailable control, write error, no cache and cancellation before write")
 }
 
 func TestIsolatedReclaimDenied(t *testing.T) {

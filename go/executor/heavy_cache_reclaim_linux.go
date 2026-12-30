@@ -230,7 +230,9 @@ func writeExecutorReclaim(ctx context.Context, group *os.Root, lock *os.File, un
 		return cacheReclaimResult{outcome: "host-lock-unavailable", stop: true}
 	}
 	payload := fmt.Sprintf("%d swappiness=0", amount)
-	n, err := control.WriteString(payload)
+	// A pollable kernfs descriptor can make os.File.Write retry EAGAIN.
+	// For memory.reclaim it means the kernel already completed a partial attempt.
+	n, err := unix.Write(int(control.Fd()), []byte(payload))
 	result := cacheReclaimResult{outcome: "reclaimed", requested: amount, before: before}
 	after, readErr := current()
 	if readErr == nil {

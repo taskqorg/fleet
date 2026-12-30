@@ -15,7 +15,12 @@ cp tests/reclaim-ci/common.go.in "$work/tree/go/executor/reclaim_witness_test.go
 cp "tests/reclaim-ci/$WITNESS_VERSION.go.in" "$work/tree/go/executor/reclaim_variant_witness_test.go"
 if [[ $WITNESS_VERSION == head ]]; then
   # Halt the background work at its entry so reporting and cleanup can be checked independently.
-  sed -i 's/^func reclaimExecutorCache(/func witnessRealReclaim(/' "$work/tree/go/executor/heavy_cache_reclaim_linux.go"
+  sed -i \
+    -e 's/^func reclaimExecutorCache(/func witnessRealReclaim(/' \
+    -e 's/^func readInactiveCache(/func witnessRealReadCache(/' \
+    -e 's/:= current()/:= witnessReadCurrent(current)/' \
+    -e 's/:= unix.Write(int(control.Fd()),/:= witnessWrite(int(control.Fd()),/' \
+    "$work/tree/go/executor/heavy_cache_reclaim_linux.go"
 fi
 (cd "$work/tree/go"; go test -mod=readonly -c -o "$work/witness" ./executor)
 group="/sys/fs/cgroup/fleet-reclaim-witness-$GITHUB_RUN_ID"
