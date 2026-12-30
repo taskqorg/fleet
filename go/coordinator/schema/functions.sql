@@ -372,11 +372,19 @@ AS $function$
 -- the same transaction as their write. It writes in the coordinator's scope, so the writer's row rights never make
 -- recording fail a write the writer may make (any other error here does); activity's policies decide who reads the entry.
 DECLARE prev text := current_setting('fleet.project_ids', true); r record; k text; v text; o text; sec text; subj text; ttl text; act text;
- tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text; pid text; job text;
+ tid text; sid text; hid text; bid text; xid text; hold text; gk text; det jsonb; namespace text; pid text; job text; checkout_finished boolean; event_at timestamptz;
 BEGIN
  r := NEW; pid := r.project_id;
  IF TG_TABLE_NAME = 'execution' THEN
-  IF r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN
+  checkout_finished := r.kind = 'host_job' AND r.state = 'succeeded' AND r.data->'checkoutPreparation' = 'true';
+  IF checkout_finished THEN
+   IF r.ended_at IS NULL OR nullif(pid, '') IS NULL OR nullif(r.host_id, '') IS NULL
+      OR TG_OP = 'UPDATE' AND OLD.ended_at IS NOT NULL AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+   k := 'run'; sec := 'system'; v := 'finished'; o := 'ok'; event_at := r.ended_at;
+   subj := 'execution:' || r.id; gk := subj; hid := r.host_id;
+   act := coalesce(r.data->'startedBy'->>0, 'fleet');
+   ttl := 'Prepare checkout'; det := jsonb_build_object('executionKind', 'host_job');
+  ELSIF r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN
    IF r.started_at IS NULL OR r.ended_at IS NULL OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
    -- One entry per end. A row the gateway's line wrote first gets its entry when the hub's record names the agent
    -- connection, and a call whose lost answer the gateway's line gives gets a second entry with its real end.
@@ -535,7 +543,12 @@ BEGIN
  IF TG_TABLE_NAME <> 'execution' AND act LIKE '%@%' AND current_setting('fleet.actor', true) LIKE 'agent-connection:%' THEN act := current_setting('fleet.actor', true); END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN
-  IF TG_TABLE_NAME = 'execution' THEN
+  IF checkout_finished THEN
+   IF NOT EXISTS (SELECT FROM command c WHERE c.execution_id = r.id AND c.project_id = pid AND c.host_id = hid
+                  AND c.kind = 'prepare-checkout' AND c.status = 'completed' AND c.tombstoned_at IS NULL) THEN
+    PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RETURN NULL;
+   END IF;
+  ELSIF TG_TABLE_NAME = 'execution' THEN
    IF r.kind = 'host_job' THEN
     -- A readiness check is asked again and again for the same host and project, so it is no entry.
     SELECT c.kind INTO job FROM command c WHERE c.execution_id = r.id LIMIT 1;
@@ -615,8 +628,8 @@ BEGIN
   ELSIF namespace = 'outside-merge' THEN ttl := concat_ws(' · ', nullif(r.value->>'title', ''), r.payload->>'change');
   ELSIF k = 'release' AND r.field = 'update' THEN ttl := 'Update to ' || coalesce(r.value->>'version', '');
   ELSE ttl := r.target || ' ' || r.field; END IF;
-  INSERT INTO activity (kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
-  VALUES (k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),
+  INSERT INTO activity (at, kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
+  VALUES (coalesce(event_at, now()), k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),
    pid, tid, sid, hid, bid, xid, hold, gk, det);
  EXCEPTION WHEN OTHERS THEN
   PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;
