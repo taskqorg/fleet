@@ -177,8 +177,12 @@ func visualPartialDelivery(q *Request, t db.Task, correction deliveryMergedPR, p
 	if err != nil {
 		return "", err
 	}
+	published, err := q.db().ExecutionByID(q.ctx(), publisher.ID)
+	if err != nil {
+		return "", err
+	}
 	if fresh.TaskID != t.ID || fresh.ProjectID != deref(t.ProjectID) || fresh.Role != "worker" || fresh.Access != "write" ||
-		fresh.CreatedByExecutionID == "" || fresh.CreatedByExecutionID != publisher.ParentExecutionID ||
+		fresh.CreatedByExecutionID == "" || fresh.CreatedByExecutionID != deref(published.ParentExecutionID) ||
 		fresh.CreatedBySessionID != main.SessionID || fresh.ID == main.SessionID {
 		return "", fail(409, "The correction has no recorded lineage from the main delivery's conversation.")
 	}
