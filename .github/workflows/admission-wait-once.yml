@@ -1,46 +1,51 @@
 # T-FLT-1888. Remove this trigger on the same draft after retaining the run.
 name: Admission WAIT observation
 on:
-  push:
-    branches: [fleet/5d516d8f-553a-4548-9eaf-00cbbbeeab97]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
     paths: [.github/workflows/admission-wait-once.yml]
 permissions:
   contents: read
 jobs:
   readiness:
-    if: github.repository == 'taskqorg/fleet' && github.run_attempt == 1
+    if: >-
+      github.repository == 'taskqorg/fleet' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'fleet/5d516d8f-553a-4548-9eaf-00cbbbeeab97' &&
+      github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      WAIT_HEAD: ${{ github.sha }}
-      WAIT_RUNNER: ${{ runner.environment }}
+      WAIT_HEAD: ${{ github.event.pull_request.head.sha }}
     outputs:
       candidate: ${{ steps.readiness.outputs.candidate }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: Qualify the guest and candidate
         id: readiness
+        env:
+          WAIT_RUNNER: ${{ runner.environment }}
         run: |
           bash tests/trial/admission-wait.sh readiness
           echo "candidate=$WAIT_HEAD" >> "$GITHUB_OUTPUT"
   observation:
     needs: readiness
-    if: needs.readiness.outputs.candidate == github.sha && github.run_attempt == 1
+    if: needs.readiness.outputs.candidate == github.event.pull_request.head.sha && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     env:
-      WAIT_HEAD: ${{ github.sha }}
-      WAIT_RUNNER: ${{ runner.environment }}
+      WAIT_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: ./.github/actions/go-cached
         with:
@@ -56,11 +61,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           /usr/bin/bwrap --dev-bind / / /bin/true
       - name: Observe one continuous WAIT and recovery
+        env:
+          WAIT_RUNNER: ${{ runner.environment }}
         run: bash tests/trial/admission-wait.sh observe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: admission-wait-${{ github.sha }}
+          name: admission-wait-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/admission-wait-evidence/
           retention-days: 90
           if-no-files-found: error
