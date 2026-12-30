@@ -20,7 +20,7 @@ FROM store s
 WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable');
 
 -- name: RulesStuckExecutions :many
--- Confirmed running executions started over stuck_secs ago, with idle time since their last event or fresh dispatch handoff.
+-- Confirmed running executions started over stuck_secs ago, with idle time since their last activity, wait resumption or dispatch handoff.
 -- A selected step and its run already have an actionable dispatch finding while the reserved child is waiting for placement.
 SELECT e.id,e.kind,e.parent_execution_id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
  coalesce(greatest(
@@ -39,9 +39,18 @@ SELECT e.id,e.kind,e.parent_execution_id,e.project_id,e.host_id,extract(epoch FR
   SELECT to_timestamp(max(p.dispatch_handed_off_at_ms) / 1000.0) FROM pipeline_step p
   WHERE p.run_id=CASE WHEN e.kind='pipeline_run' THEN e.id ELSE e.parent_execution_id END
    AND p.ref_mode='fresh' AND (e.kind='pipeline_run' OR p.ref_execution_id=e.id)
- ) END))::float8 AS idle
-FROM execution e WHERE e.state='running' AND e.observation='confirmed' AND NOT coalesce((e.data->>'stopRequested')::boolean,false)
+ ) END, heavy.resumed_at))::float8 AS idle
+FROM execution e
+LEFT JOIN LATERAL (
+ SELECT bool_or(w.resumed_at IS NULL) AS parked, max(w.resumed_at) AS resumed_at
+ FROM heavy_command_wait w JOIN host_observation h ON h.id=w.host_id
+ WHERE e.state='running' AND w.execution_id=e.id AND w.host_id=e.host_id
+   AND h.last_seen_at > now() - interval '5 minutes'
+   AND h.payload->'activeExecutions' ? e.id
+) heavy ON true
+WHERE e.state='running' AND e.observation='confirmed' AND NOT coalesce((e.data->>'stopRequested')::boolean,false)
  AND e.started_at < now() - make_interval(secs => sqlc.arg(stuck_secs)::float8)
+ AND heavy.parked IS NOT TRUE
  AND (e.kind NOT IN ('pipeline_run','pipeline_step') OR NOT EXISTS (
   SELECT 1 FROM pipeline_step p
   JOIN execution step ON step.id=p.ref_execution_id AND step.state='running'

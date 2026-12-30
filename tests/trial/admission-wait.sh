@@ -30,7 +30,10 @@ if [[ ${1:-} == readiness ]]; then
   '
   exit
 fi
-[[ ${1:-} == observe ]]
+mode=${1:-}
+[[ $mode == short || $mode == observe ]]
+rules_tick=
+if [[ $mode == short ]]; then rules_tick=1000; fi
 
 repo=$(pwd -P)
 evidence="$RUNNER_TEMP/admission-wait-evidence"
@@ -73,8 +76,8 @@ systemctl --user show fleetwork.slice -p ControlGroup -p MemoryMax -p MemoryHigh
 
 mkdir "$work/home" "$work/tmp"
 {
-  printf 'candidate=%s\nrunner=%s\nrun=%s\nattempt=%s\nimage=%s %s\nvirtualization=%s\n' "$WAIT_HEAD" "$WAIT_RUNNER" \
-    "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${ImageOS:-}" "${ImageVersion:-}" "$virtualization"
+  printf 'candidate=%s\nrunner=%s\nrun=%s\nattempt=%s\nimage=%s %s\nvirtualization=%s\nmode=%s\n' "$WAIT_HEAD" "$WAIT_RUNNER" \
+    "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${ImageOS:-}" "${ImageVersion:-}" "$virtualization" "$mode"
   date -u +%FT%TZ
   uname -srmo
   go version
@@ -102,6 +105,6 @@ sudo -n unshare --net bash -euc '
   exec runuser -u "$2" -- env -i PATH="$3" HOME="$4/home" TMPDIR="$4/tmp" LANG=C.UTF-8 \
     XDG_RUNTIME_DIR="$5" DBUS_SESSION_BUS_ADDRESS="unix:path=$5/bus" \
     FLEET_TEST_PGDATA="$4/pg" GOPROXY=off GOENV=off GOTOOLCHAIN=local \
-    WAIT_LOOPBACK_ONLY=1 WAIT_EVIDENCE="$7" FLEET_TRIAL_VERBOSE=1 \
+    WAIT_LOOPBACK_ONLY=1 WAIT_EVIDENCE="$7" WAIT_MODE="$8" FLEET_RULES_TICK_MS="$9" FLEET_TRIAL_VERBOSE=1 \
     node "$6/tests/trial/admission-wait.ts"
-' bash "$outer" "$USER" "$PATH" "$work" "$XDG_RUNTIME_DIR" "$repo" "$evidence"
+' bash "$outer" "$USER" "$PATH" "$work" "$XDG_RUNTIME_DIR" "$repo" "$evidence" "$mode" "$rules_tick"

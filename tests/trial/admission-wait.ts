@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {appendFileSync, constants, existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {lit} from '../harness.ts';
@@ -11,6 +12,8 @@ import {HOST, MEMBER, REPO, startWorld, type Turn} from './world.ts';
 
 const evidence = process.env.WAIT_EVIDENCE!;
 assert.ok(evidence && process.env.WAIT_LOOPBACK_ONLY === '1');
+const short = process.env.WAIT_MODE === 'short';
+assert.ok(short || process.env.WAIT_MODE === 'observe');
 const minute = 60_000;
 const project = 'admission-wait-stand', group = 'admission-wait';
 const w = await startWorld(dir => ({
@@ -136,6 +139,59 @@ async function finish(run: Run) {
   await until('confirmed turn completion', 30_000, () => row(run).state === 'succeeded');
 }
 
+const nativeTimes = (run: Run) => json(`SELECT json_build_object('executionStart',started_at,
+  'lastNativeEvent',(SELECT max(updated_at) FROM event WHERE execution_id=e.id AND fleet_run_activity(type,delta,payload)),
+  'lastClosedDelta',(SELECT max(coalesce(updated_at,event_at)) FROM closed_delta_identity WHERE execution_id=e.id
+  AND event_type NOT IN ('protocol.write','limit_reading','steer.result','resource.observation')))
+  FROM execution e WHERE id=${lit(run.id)}`);
+
+function ageNativeEvents(run: Run, minutes: number) {
+  assert.ok(short);
+  const original = nativeTimes(run);
+  const anchor = json(`SELECT to_json(clock_timestamp() - make_interval(mins => ${minutes}, secs => 1))`);
+  sql(`BEGIN;
+    UPDATE execution SET started_at=${lit(anchor)} WHERE id=${lit(run.id)};
+    UPDATE event SET updated_at=${lit(anchor)} WHERE execution_id=${lit(run.id)};
+    UPDATE closed_delta_identity SET updated_at=${lit(anchor)} WHERE execution_id=${lit(run.id)};
+    COMMIT;`);
+  return {minutes, original, seeded: nativeTimes(run)};
+}
+
+async function rulesPass(run: Run, expected: boolean, after = Date.now()) {
+  const read = await until('a fresh completed rules pass', 25_000, async () => {
+    const value = await op('telemetry_findings', {projectId: project});
+    if (!value.stale && Date.parse(value.rulesLastRun) > after) return value;
+  });
+  const findings = read.findings.filter((f: any) => f.rule === 'stuck' && f.executionId === run.id);
+  record('short-rules.ndjson', {stage: 'pass', execution: run.id, rulesLastRun: read.rulesLastRun, findings,
+    nativeTimes: nativeTimes(run), expectedStuck: expected});
+  assert.equal(findings.length, expected ? 1 : 0);
+}
+
+function waitBindingControls(run: Run, call: Invocation) {
+  assert.ok(short);
+  const path = fileURLToPath(new URL('../../go/coordinator/queries/rules.sql', import.meta.url));
+  const query = readFileSync(path, 'utf8').split('-- name: RulesStuckExecutions :many\n')[1]
+    .split(';\n')[0].replace('sqlc.arg(stuck_secs)', '1800');
+  const host = lit(HOST), request = lit(call.id);
+  for (const [label, mutation, expected] of [
+    ['matching active host', '', false],
+    ['stale host', `UPDATE host_observation SET last_seen_at=now()-interval '6 minutes' WHERE id=${host};`, true],
+    ['missing active list', `UPDATE host_observation SET payload=payload-'activeExecutions' WHERE id=${host};`, true],
+    ['different host', `INSERT INTO host_observation(id,last_seen_at,payload)
+      SELECT 'other-wait-host',last_seen_at,payload FROM host_observation WHERE id=${host};
+      UPDATE heavy_command_wait SET host_id='other-wait-host' WHERE request_id=${request};`, true],
+    ['recent resumption', `UPDATE heavy_command_wait SET resumed_at=now() WHERE request_id=${request};`, false],
+    ['old resumption', `UPDATE heavy_command_wait SET resumed_at=now()-interval '31 minutes' WHERE request_id=${request};`, true],
+  ] as const) {
+    // Psql runs this against a copy of the transaction's current rows.
+    // Rollback leaves every participant's live binding and timestamp intact.
+    const result = json(`BEGIN; ${mutation} SELECT coalesce(json_agg(r),'[]') FROM (${query}) r WHERE r.id=${lit(run.id)}; ROLLBACK;`);
+    record('short-rules.ndjson', {stage: 'binding control', label, execution: run.id, request: call.id, result, expectedStuck: expected});
+    assert.equal(result.some((r: any) => r.idle >= 1800), expected, label);
+  }
+}
+
 const launcherLog = (call: Invocation) => ({name: call.name, ticket: {id: call.id, generation: call.generation},
   launcher: stat(call.launcher), entry: entry(call), wait: parked(call), journal: readJournal(call)});
 
@@ -196,7 +252,7 @@ try {
     const query = json(`SELECT json_build_object('dbUtc',clock_timestamp(),
       'heartbeat',(SELECT json_build_object('at',last_seen_at,'active',payload->'activeExecutions') FROM host_observation WHERE id=${lit(HOST)}),
       'eventTypes',(SELECT coalesce(json_agg(e),'[]') FROM (
-        SELECT type,count(*),max(updated_at) AS latest FROM event WHERE execution_id=${lit(waiter.id)} GROUP BY type) e),
+        SELECT type,count(*),max(updated_at) AS latest FROM event WHERE execution_id=${lit(waiter.id)} GROUP BY type ORDER BY type) e),
       'problems',(SELECT coalesce(json_agg(p),'[]') FROM (
         SELECT cause,rule,source,state,opened_at FROM problem
         WHERE data->>'executionId'=${lit(waiter.id)} OR data->>'taskId'=${lit(waiter.task)}
@@ -239,12 +295,22 @@ try {
     otherPerson: denied.status, otherExecution: foreignTicket, firstSmall: launcherLog(firstSmall)});
   const initial = observe('wait-start', 0);
   for (const [label, minutes] of [['wait-after-30m', 30], ['wait-after-60m', 62]] as const) {
-    for (let left; (left = t0 + minutes * minute - performance.now()) > 0;) await delay(left);
-    const result = observe(label, Math.floor(performance.now() - t0));
+    if (short) {
+      const age = ageNativeEvents(waiter, minutes);
+      record('short-rules.ndjson', {stage: 'seeded elapsed age', ...age, request: entry(command), wait: parked(command)});
+      await rulesPass(waiter, false);
+    } else {
+      for (let left; (left = t0 + minutes * minute - performance.now()) > 0;) await delay(left);
+    }
+    const result = observe(short ? `short-aged-${minutes}m` : label, Math.floor(performance.now() - t0));
     assert.equal(result.native?.identity, initial.native?.identity);
     assert.equal(result.wait.launcher?.identity, initial.wait.launcher?.identity);
-    assert.deepEqual(result.query.eventTypes, initial.query.eventTypes, 'native events changed during the quiet window');
+    const events = (view: typeof initial) => short
+      ? view.query.eventTypes.map(({type, count}: any) => ({type, count}))
+      : view.query.eventTypes;
+    assert.deepEqual(events(result), events(initial), 'native events changed during the quiet window');
   }
+  if (short) waitBindingControls(waiter, command);
 
   const after = await waiter.turn.tool('fleet', 'execution_status', {executionId: waiter.id});
   assert.deepEqual([after.executionId, after.state], [waiter.id, 'running']);
@@ -261,6 +327,7 @@ try {
   await settled(reserve);
   const launched = await start(command);
   assert.deepEqual(parked(command).map((r: any) => Boolean(r.resumed_at)), [true]);
+  if (short) await rulesPass(waiter, false);
   record('recovery.ndjson', {stage: 'one-start', holder: launcherLog(reserve), launched});
 
   // Lose a committed status response for this already launched ticket. The
@@ -347,9 +414,13 @@ try {
       return {id, session, task: queued, turn: next};
     }
   });
+  if (short) {
+    record('short-rules.ndjson', {stage: 'unparked positive control', ...ageNativeEvents(queuedRun, 31)});
+    await rulesPass(queuedRun, true);
+  }
   await finish(queuedRun);
   await finish(holder);
-  record('result.json', {result: 'pass', holder: row(holder), waiter: row(waiter), queued: row(queuedRun), ticket: command.id,
+  record('result.json', {result: 'pass', mode: short ? 'short seeded age' : 'continuous', holder: row(holder), waiter: row(waiter), queued: row(queuedRun), ticket: command.id,
     generation: command.generation, holderRelease: holderRelease.seq, waiterGrant: waiterGrant.seq});
 } finally {
   await w.stop();

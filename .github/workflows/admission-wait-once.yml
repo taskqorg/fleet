@@ -35,11 +35,11 @@ jobs:
         run: |
           bash tests/trial/admission-wait.sh readiness
           echo "candidate=$WAIT_HEAD" >> "$GITHUB_OUTPUT"
-  observation:
+  short-recovery:
     needs: readiness
     if: needs.readiness.outputs.candidate == github.event.pull_request.head.sha && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 15
     env:
       WAIT_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -60,14 +60,14 @@ jobs:
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           /usr/bin/bwrap --dev-bind / / /bin/true
-      - name: Observe one continuous WAIT and recovery
+      - name: Verify the rules pass at seeded ages and run native recovery
         env:
           WAIT_RUNNER: ${{ runner.environment }}
-        run: bash tests/trial/admission-wait.sh observe
+        run: bash tests/trial/admission-wait.sh short
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: admission-wait-${{ github.event.pull_request.head.sha }}
+          name: admission-wait-short-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/admission-wait-evidence/
           retention-days: 90
           if-no-files-found: error
