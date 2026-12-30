@@ -138,7 +138,11 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 	}
 	account := deref(x.LastAccount)
 	move := &placementMove{Host: host, Account: x.LastAccount}
-	if to := deref(x.Host); to != "" && to != host {
+	requestedHost := deref(x.Host)
+	if p := e.taskPlacement; p != nil {
+		requestedHost = firstString(requestedHost, deref(p.HostId))
+	}
+	if to := requestedHost; to != "" && to != host {
 		move.Cause, move.Reason = "host:"+to+":requested", "Requested host "+to
 	} else if requested != nil && requested.ID != account {
 		move.Cause, move.Reason = "placement:requested-subscription", "Requested a different subscription"

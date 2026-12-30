@@ -1409,6 +1409,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	requiredHost := ""
 	if p := e.taskPlacement; p != nil {
 		if !taskModelMatches(p, harness, e.Model) {
 			return taskPlacementWait(p, fmt.Sprintf("The %s profile runs %q on %q. Use a compatible profile or edit the held task.", firstString(sessionRole, prof.ID), e.Model, harness)), nil
@@ -1422,7 +1423,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				(x.nativeFork || deref(x.WorkspaceKey) != "" || deref(x.WorkingDirectory) != "") {
 				return taskPlacementWait(p, fmt.Sprintf("The retained workspace or native fork is bound to %q. Continue from a compatible session or edit the held task.", last)), nil
 			}
-			x.Host = p.HostId
+			requiredHost = required
 		}
 	}
 	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
@@ -1434,8 +1435,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
 	effort, _ := jsonText(e.Effort)
 	order := []string{}
-	if deref(x.Host) != "" {
-		order = []string{*x.Host}
+	if host := firstString(deref(x.Host), requiredHost); host != "" {
+		order = []string{host}
 	} else {
 		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
 			if _, ok := k.hosts[id]; ok && !inList(order, id) {
@@ -1795,7 +1796,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			if design && hv.Platform != string(contract.PlatformLinux) {
+			if design && !fleetDesignPlatformAllowed(hv.Platform) {
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
 				continue
 			}

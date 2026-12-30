@@ -781,6 +781,8 @@ await step('subscription: a conversation whose subscription is paused goes on un
   for (const status of ['started', 'completed']) {
     await post('receipts', {commandId: continued.id, executionId: continued.executionId, status});
   }
+  const fork = await op('session_fork', {sessionId: queued.sessionId, requestId: randomUUID(), strategy: 'context'});
+  assert.equal(sql(`SELECT task_id FROM session WHERE id=${lit(fork.sessionId)}`), constrained.id);
   await op('task_cancel', {taskId: constrained.id});
   await op('balance_set', {item: {kind: 'project', id: project}, field: 'only', value: {subscriptions: [preferred.id]}});
   const {executionId} = await start();

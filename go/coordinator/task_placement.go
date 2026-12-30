@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func taskPlacementOf(raw []byte) *contract.TaskPlacement {
@@ -82,11 +85,18 @@ func validateTaskPlacement(q *Request, project string, requirements []byte, p *c
 	var host *hostRecord
 	if p.HostId != nil {
 		var err error
-		host, err = liveHost(q, *p.HostId)
+		host, err = unscoped(q, func() (*hostRecord, error) { return liveHost(q, *p.HostId) })
 		if err != nil {
 			return err
 		}
-		if host == nil || !host.executes() || deref(host.ProjectID) != "" && *host.ProjectID != project {
+		allowed := host != nil && host.executes() && (deref(host.ProjectID) == "" || *host.ProjectID == project)
+		if allowed && host.holder() != "" {
+			allowed, err = holderMayRun(q, host.holder(), project, director(q))
+			if err != nil {
+				return err
+			}
+		}
+		if !allowed {
 			return fail(400, fmt.Sprintf("Unknown or incompatible execution host %q for this project", *p.HostId))
 		}
 	}
@@ -110,6 +120,15 @@ func validateTaskPlacement(q *Request, project string, requirements []byte, p *c
 	roles := []string{"worker"}
 	if impact := designImpactOf(requirements); project == "fleet" && (impact == "visual" || impact == "unknown") {
 		roles = append(roles, "designer")
+		if host != nil {
+			platform, err := taskPlacementHostPlatform(q, host)
+			if err != nil {
+				return err
+			}
+			if platform != "" && !fleetDesignPlatformAllowed(platform) {
+				return fail(400, fmt.Sprintf("The designer role requires Linux, but host %q is %s", host.ID, platform))
+			}
+		}
 	}
 	mappings := presetSettingsOf(settings).Roles
 	for _, role := range roles {
@@ -156,6 +175,24 @@ func validateTaskPlacement(q *Request, project string, requirements []byte, p *c
 		}
 	}
 	return nil
+}
+
+// Prefer the same platform observation that dispatch uses. Registration can supply it before a host's first poll.
+func taskPlacementHostPlatform(q *Request, host *hostRecord) (string, error) {
+	return unscoped(q, func() (string, error) {
+		r, err := q.db().HostObservationOf(q.ctx(), host.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return deref(host.Platform), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		var seen hostSeen
+		if err := lenientDecode(r.Payload, &seen); err != nil {
+			return "", err
+		}
+		return firstString(seen.Platform, deref(host.Platform)), nil
+	})
 }
 
 func editTaskPlacement(q *Request, t db.Task, edit *contract.TaskPlacement, set *db.TaskUpdateFieldsParams) error {

@@ -670,7 +670,7 @@ ORDER BY t.seq;
 -- A live turn attached to the task after it was queued must settle first.
 SELECT EXISTS (
  SELECT 1 FROM execution e
- WHERE (e.task_id = @task_id OR (e.task_id IS NULL AND e.session_id IN (SELECT id FROM session WHERE task_id=@task_id)))
+ WHERE (e.task_id = @task_id OR (e.task_id IS NULL AND e.session_id IN (SELECT id FROM session WHERE task_id = @task_id)))
    AND e.kind IN ('agent_run','pipeline_run') AND e.state IN ('preparing','running','waiting')
    AND (e.host_id IS NOT NULL OR e.task_id IS NULL OR e.kind='pipeline_run' OR e.data->>'pipelineRunId' IS NOT NULL)
 )::boolean;

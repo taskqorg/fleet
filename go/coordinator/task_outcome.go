@@ -76,6 +76,9 @@ func taskStartWait(row db.TaskOutcomeInputsRow, showDetail bool) string {
 	if !row.StartWaits {
 		return ""
 	}
+	if !showDetail && jsonGiven(row.Task.Placement) && row.StartWaitKind == string(RefusalHostDiskBudget) {
+		return "No host assigned · Waiting for free disk space on an eligible host"
+	}
 	return preparingStallReason(db.WorkStallsViewRow{Reason: row.StartWaitKind, WaitDetail: row.StartWaitDetail,
 		QuotaWait: row.StartQuotaWait, PlacementCode: row.StartPlacementCode}, db.ExecutionUnhandedStartsRow{}, nowMs(), showDetail)
 }

@@ -9856,7 +9856,9 @@ func TestSQLRules(t *testing.T) {
 			caller.clientClaim = "fixture"
 			hub := &hubFleetCall{auth: &caller, sessionID: "ms_9z8yinvented.signature", started: time.Now()}
 			host := "invented-hub-placement"
-			e.registerHost(t, host)
+			if code, body := e.callJSON(t, "POST", "/api/ops/hosts_register", doc{"id": host, "holder": "agents@trial.test"}, e.ownerHeaders()); code != 200 {
+				t.Fatalf("register shared executor: HTTP %d (%v)", code, body["error"])
+			}
 			made, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_create", jsonBytes(doc{
 				"projectId": project, "title": "Invented outside task", "requestId": newID(), "placement": doc{"hostId": host},
 			}))
