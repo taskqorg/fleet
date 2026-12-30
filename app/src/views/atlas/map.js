@@ -947,6 +947,7 @@ export function createMap(extensions = {}, storage) {
       labels = "",
       edges = "",
       top = "";
+    const named = new Set();
     let focused = (r) => matches(r, f);
     const path = (d, c, o, z = 1) =>
       '<path fill="none" stroke="' +
@@ -1061,7 +1062,8 @@ export function createMap(extensions = {}, storage) {
         if (String(name).length > 24)
           name = String(b.k).slice(0, 15) + "… " + n;
         let padTitle = Math.min(w / 2, String(name).length * 3.4 + 6);
-        if ((R > 18 || bins.length <= 6) && y - R > 8)
+        if ((R > 18 || bins.length <= 6) && y - R > 8) {
+          named.add(b.k);
           labels += group(
             "group:" + b.k,
             b.k,
@@ -1074,6 +1076,7 @@ export function createMap(extensions = {}, storage) {
               550,
             ),
           );
+        }
       }
     }
     if (S.lens === "runs" && !deep) {
@@ -1120,7 +1123,11 @@ export function createMap(extensions = {}, storage) {
             n = Math.min(5, records.length);
           let obstacles = areas
             .filter((z) => z !== b)
-            .map((z) => [...screen([z.x, z.y]), z.r * S.z * 1.13 + 7]);
+            .map((z) => [
+              ...screen([z.x, z.y]),
+              z.r * S.z * 1.13 + 7,
+              named.has(z.k),
+            ]);
           let dist = Math.hypot(u[0] - mid[0], u[1] - mid[1]);
           // Score the rendered cubic, including the starting rim and both outside lanes.
           const lane = (bend, k, width) => {
@@ -1223,13 +1230,16 @@ export function createMap(extensions = {}, storage) {
               '"><rect width="100%" height="100%" fill="white"/>' +
               obstacles
                 .map(
-                  ([ox, oy, rad]) =>
+                  // Only a drawn caption hides the thread behind it.
+                  ([ox, oy, rad, caption]) =>
                     circle(ox, oy, ((rad - 7) / 1.13) * 1.07 + 1, "black") +
-                    '<rect x="' +
-                    (ox - 65) +
-                    '" y="' +
-                    (oy - (rad - 7) / 1.13 - 18) +
-                    '" width="130" height="16" fill="black"/>',
+                    (caption
+                      ? '<rect x="' +
+                        (ox - 65) +
+                        '" y="' +
+                        (oy - (rad - 7) / 1.13 - 18) +
+                        '" width="130" height="16" fill="black"/>'
+                      : ""),
                 )
                 .join("") +
               '</mask></defs><g mask="url(#' +
