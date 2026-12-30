@@ -372,6 +372,16 @@ Owner decision of 2026-12-24: both doors into Fleet give the same abilities. An 
 - **Sent once.** The host resends a request whose answer it did not read. A resent request joins the first call and gets the same answer. For a write grant Fleet also claims the call before it sends it, so after a coordinator restart the resent request is refused (409) with what to check, and the site never gets a write twice from one tool call.
 - **Record.** One execution per call, as for the hub, with the run as its parent and the run's task and session; it has no agent connection. The gateway's spool line adds `run: <execution id>` before the person. Params and replies are not recorded.
 
+### Request a scoped service configuration repair
+
+A server write grant can restart an enrolled service. It cannot change an environment file, and `server_release` requires an enrolled release command. For a service that exposes a dedicated repair operation in its [admin catalog](#outside-agent-site-operations), use a site grant for that operation. The protected configuration stays on its host.
+
+1. Confirm the exact service ID and its current state with `server_state`. Ask the coordinator to confirm that the target already has a reviewed repair endpoint. If the host lacks it, record the missing endpoint on the task and stop the repair there. A host operator must supply the endpoint and verification procedure using their existing authority before Fleet can offer the operation.
+2. Use a [site-only project HTTP connection](fleet-connections.md#project-http) open to this project. Its policy admits the catalog and the exact repair and status routes. Check that the catalog declares the repair as a write and status as a read. The host pins the write to the enrolled service and one retired public option and rejects caller-supplied parameters. The endpoint authenticates the connection before trusting the Fleet actor header and admits writes only for the approved actor and time window. It claims the fixed repair identity durably before changing state to refuse a second mutation even under a new Fleet call ID. It keeps that ID for correlation.
+3. Request `access_grant_ask` with `kind: "site"`, `level: "write"`, the project ID, the exact connection as `scope.target`, the repair operation and its read-only status operation in `scope.operations`, the named operator in `people`, a required future `expiresAt` in Unix milliseconds, and a stable `requestId`. In the reason name the host, service, retired public option, verification and rollback. Retain the grant question on the Fleet task and check its approval and ready state in `access_grants`.
+4. Call the approved operation once with `site_call` from that project. The endpoint must verify known preconditions, remove only the allowlisted assignment using the service's configuration format, preserve unrelated bytes and file protections, restart only that service, and prove both option absence and service recovery. The host keeps the original privately. If the post-change check fails, it restores the original and verifies the restarted service, or records an unknown outcome for the host operator if it cannot confirm recovery. This rollback is limited to the same repair.
+5. Record the grant, Fleet call ID, and the endpoint's status and verification results on the task. Use the status operation and `server_state` to reconcile a lost reply. A running service alone does not prove removal. If either check is unavailable, including when the grant has expired, retain the unknown result and hand it to the coordinator without resending the write. Record only the option name, result and service state. Keep values, file contents and backup data on the host.
+
 ## Outside-agent connections
 
 Owner decision of 2026-12-24: both doors into Fleet give the same abilities. An external agent uses its project's API connections and files grants through the hub, with no key and no local server on the person's machine ([agent_hub_connections.go](../../go/coordinator/agent_hub_connections.go)).
@@ -406,6 +416,8 @@ Owner decision of 2026-12-24 (one access through Fleet): agents do routine serve
 | `server_host {}` | Disk, memory, swap, load, start time. Whole-host grants only. | None |
 
 **Changes.** A grant of level `write` adds the two commands below. It names 1 to 100 services, never `["*"]`, and the people or groups who may use it; without anybody it serves nobody. Their runs and their external agents get the commands. A read-only run, a reviewer, a pipeline step and a [bot's run](../contracts/persistent-bots.md) do not.
+
+For an allowlisted environment-file repair, see [Request a scoped service configuration repair](#request-a-scoped-service-configuration-repair).
 
 | Tool | What it does | Right on the server |
 |---|---|---|
