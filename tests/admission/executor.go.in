@@ -193,22 +193,22 @@ func mixChrome(ctx context.Context, e *executor) error {
 	defer file.Close()
 	var prev int
 	for !mixExists("B.end") {
-		reply, err := tool("evaluate", M{"expression": "() => window.framesDone"})
+		reply, err := tool("evaluate", M{"expression": "window.framesDone"})
 		if err != nil {
 			return err
 		}
 		var result struct {
-			Result     int
+			Result     *int
 			Title, URL string
 		}
-		if json.Unmarshal([]byte(reply), &result) != nil || result.Title != "admission-fixture" || result.URL != srv.URL+"/" {
+		if json.Unmarshal([]byte(reply), &result) != nil || result.Title != "admission-fixture" || result.URL != srv.URL+"/" || result.Result == nil || *result.Result <= 0 {
 			return fmt.Errorf("invalid render progress: %.240s", reply)
 		}
-		if result.Result > prev {
-			if _, err = fmt.Fprintln(file, time.Now().UnixNano(), result.Result); err != nil {
+		if *result.Result > prev {
+			if _, err = fmt.Fprintln(file, time.Now().UnixNano(), *result.Result); err != nil {
 				return err
 			}
-			prev = result.Result
+			prev = *result.Result
 		}
 		select {
 		case <-ctx.Done():
