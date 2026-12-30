@@ -60,19 +60,23 @@ async function getIdentity() {
   json(prefix + '-identity', identity);
 }
 
-async function documentVersion(route) {
+async function documentVersion(route, name) {
   const [document, ui, health] = await Promise.all([
     fetch(origin + route), fetch(origin + '/ui-release.json'), fetch(origin + '/api/health'),
   ]);
-  for (const res of [document, ui, health]) assert.equal(res.status, 200, new URL(res.url).pathname);
+  const statuses = Object.fromEntries([document, ui, health].map(res => [new URL(res.url).pathname, res.status]));
+  json(name + '-versions', { statuses, release: document.headers.get('x-fleet-document-release') });
+  for (const [resource, status] of Object.entries(statuses)) assert.equal(status, 200, resource);
   const html = await document.text();
   const release = document.headers.get('x-fleet-document-release');
   const uiRelease = await ui.json(), coordinator = await health.json();
+  const observation = { statuses, release, uiRelease, coordinator, indexSHA256: checksum(html), etag: document.headers.get('etag') };
+  json(name + '-versions', observation);
   assert.equal(release, [fixture.version, fixture.head, fixture.version, fixture.head].join(':'));
   assert.equal(coordinator.version, fixture.version);
   assert.equal(coordinator.database, 'ok');
   assert.deepEqual(uiRelease, { kind:'bundled', version:fixture.version, backendVersion:fixture.version });
-  return { release, uiRelease, coordinator, indexSHA256: checksum(html), etag: document.headers.get('etag') };
+  return observation;
 }
 
 const wait = async (read, ready) => {
@@ -130,7 +134,8 @@ function queueText(snapshot, surface) {
 
 async function capture(tool, surface, theme, zoom) {
   const route = surface === 'live' ? '/live' : '/system/hosts/' + fixture.host;
-  const version = await documentVersion(route);
+  const name = `${prefix}-${surface}-${theme}-${zoom}`;
+  const version = await documentVersion(route, name);
   const opened = await tool('navigate', { url: origin + route });
   assert.equal(opened.url, origin + route);
   const evaluate = async expression => (await tool('evaluate', { expression })).result;
@@ -144,7 +149,6 @@ async function capture(tool, surface, theme, zoom) {
   assert.equal(browserResponse.roleStatus, 200);
   assert.equal(browserResponse.identity.email, fixture.email);
   assert.equal(browserResponse.status, 200);
-  const name = `${prefix}-${surface}-${theme}-${zoom}`;
   const seen = JSON.parse(browserResponse.body);
   const index = seen.hosts.findIndex(host => host.hostId === fixture.host);
   assert(index >= 0);
@@ -219,7 +223,10 @@ async function main() {
             await tool('emulate', { viewport:'desktop', colorScheme:theme });
             await capture(tool, surface, theme, zoom);
           } catch (error) {
-            errors.push(`${surface}/${theme}/${zoom}: ${error.message}`);
+            const failure = { surface, theme, zoom, message: error.message };
+            errors.push(failure);
+            json(prefix + '-errors', errors);
+            console.error(`capture failure ${prefix} ${JSON.stringify(failure)}`);
           } finally {
             assert.equal(await tool('close'),'Browser closed');
           }
@@ -227,7 +234,7 @@ async function main() {
       }
     }
   });
-  assert.deepEqual(errors, []);
+  if (errors.length) throw Error(`${errors.length} captures failed. See retained browser errors.`);
 }
 
 main().catch(error => {
