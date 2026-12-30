@@ -139,3 +139,6 @@ CREATE TABLE heavy_command_reservation (
 );
 CREATE INDEX heavy_command_live ON heavy_command_reservation(state)
   WHERE state IN ('prepared', 'start-intent');
+
+-- version 18
+ALTER TABLE heavy_command_reservation ADD COLUMN closing_at INTEGER;

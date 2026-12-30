@@ -20,6 +20,7 @@ type Stdio struct {
 	Name, Version, Instructions string
 	Tools                       func() any
 	Call                        func(name string, arguments json.RawMessage) (any, error)
+	CallWithID                  func(id json.RawMessage, name string, arguments json.RawMessage) (any, error)
 	Concurrent                  bool
 	Closed                      func()
 }
@@ -108,7 +109,13 @@ func (s Stdio) answer(id json.RawMessage, method string, raw json.RawMessage) st
 	case "tools/list":
 		return stdioReply{ID: id, Result: map[string]any{"tools": s.Tools()}}
 	case "tools/call":
-		out, err := s.Call(p.Name, p.Arguments)
+		var out any
+		var err error
+		if s.CallWithID != nil {
+			out, err = s.CallWithID(id, p.Name, p.Arguments)
+		} else {
+			out, err = s.Call(p.Name, p.Arguments)
+		}
 		if err != nil {
 			return stdioReply{ID: id, Error: &rpcError{-32602, strings.TrimSpace(err.Error())}}
 		}

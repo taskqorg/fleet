@@ -28,11 +28,19 @@ func load1() (float64, bool) {
 	return v, err == nil
 }
 
-// memory reports the available and total bytes usable within the Linux memory domain.
-func memory() (free, total float64, ok bool) {
+func physicalMemory() (free, total float64, ok bool) {
 	m, ok := meminfo("MemAvailable", "MemTotal")
 	free, total = m["MemAvailable"], m["MemTotal"]
 	if !ok || total <= 0 {
+		return 0, 0, false
+	}
+	return free, total, true
+}
+
+// memory reports the available and total bytes usable within the Linux memory domain.
+func memory() (free, total float64, ok bool) {
+	free, total, ok = physicalMemory()
+	if !ok {
 		return 0, 0, false
 	}
 	const root = "/sys/fs/cgroup"

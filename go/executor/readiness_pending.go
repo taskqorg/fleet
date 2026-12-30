@@ -172,6 +172,11 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 		return err
 	}
 	e.recheckProjectSites(payload, project.AgentSiteAccess)
+	if e.heavyJournalPath != "" {
+		if err := e.receipt(pending.command, "started", ""); err != nil {
+			return err
+		}
+	}
 	deadline := time.UnixMilli(pending.deadline)
 	hostCtx := e.baseCtx()
 	ctx, cancel := context.WithDeadline(hostCtx, deadline)
@@ -184,7 +189,14 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 		ctx, span := readinessSpan(ctx, pending.command)
 		result := collectReadiness(ctx, payload, host, registry, denied, nil)
 		if ctx.Err() == nil && slices.ContainsFunc(result.Checks, requiresBrowserLaunch) {
-			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait))
+			var reason string
+			if e.heavyJournalPath != "" {
+				if err := e.probeReadinessBrowser(ctx, pending.command.ExecutionId(), id); err != nil {
+					reason = "browser-runtime-unready"
+				}
+			} else {
+				reason = waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait), e.probeLocalBrowser)
+			}
 			for i, before := range result.Checks {
 				switch {
 				case !requiresBrowserLaunch(before):
@@ -201,7 +213,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	return nil
 }
 
-func waitReadinessBrowser(ctx, hostCtx context.Context, health *localBrowserHealth, acceptedAt time.Time) string {
+func waitReadinessBrowser(ctx, hostCtx context.Context, health *localBrowserHealth, acceptedAt time.Time, probe func(context.Context, localBrowserRuntime) error) string {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -209,7 +221,7 @@ func waitReadinessBrowser(ctx, hostCtx context.Context, health *localBrowserHeal
 		if ctx.Err() != nil {
 			break
 		}
-		pending, reason := sampleBrowserProof(hostCtx, health, runtime, true, acceptedAt)
+		pending, reason := sampleBrowserProof(hostCtx, health, runtime, true, acceptedAt, probe)
 		if !pending {
 			return reason
 		}
@@ -276,4 +288,64 @@ func (e *executor) readinessForExecution(execution string) (string, *pendingRead
 		}
 	}
 	return "", nil
+}
+
+// This command originates in the accepted readiness job. All of the runtime
+// probe's browser children inherit the single reservation's scope.
+func (e *executor) probeReadinessBrowser(ctx context.Context, execution, command string) error {
+	if execution == "" || command == "" {
+		return errors.New("browser readiness execution identity unavailable")
+	}
+	binding := e.heavyLocalBinding()
+	if binding == nil {
+		return errors.New("browser readiness admission binding unavailable")
+	}
+	runtime := configuredLocalBrowser()
+	if runtime.node == "" {
+		return errors.New("browser runtime unavailable")
+	}
+	owner := mcpOwner{execution: execution}
+	err := owner.withHeavyLocalGrant(ctx, binding, "chrome",
+		heavyInvocation{ID: command, Generation: 1}, func(reply heavyLocalReply) error {
+			if reply.Ticket == nil {
+				return probeLocalBrowser(ctx, runtime)
+			}
+			db, err := openHeavyCommandJournal(reply.Journal)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
+				journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
+			cmd := obs.Command(exe(), "scoped-browser-readiness").Cmd
+			cmd.Stderr = os.Stderr // Preserve the fixed probe error in the executor log.
+			if _, err := client.scopeCommand(ctx, *reply.Ticket, cmd); err != nil {
+				return err
+			}
+			if err := boundedRunContext(ctx, cmd, browserReadinessWait); err != nil {
+				return errors.Join(err, client.stopLocalScope(*reply.Ticket))
+			}
+			return nil
+		})
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil || configuredLocalBrowser() != runtime {
+		return errors.New("browser runtime changed during readiness")
+	}
+	h := &e.browserLaunch
+	h.Lock()
+	defer h.Unlock()
+	if !h.stopped {
+		h.cancelSample()
+		h.runtime, h.last = runtime, time.Now()
+	}
+	return nil
+}
+
+func runScopedBrowserReadiness(args []string) error {
+	if len(args) != 0 || !insideHeavyCommand() {
+		return errors.New("browser readiness requires an admitted worker scope")
+	}
+	return probeLocalBrowser(context.Background(), configuredLocalBrowser())
 }

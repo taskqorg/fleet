@@ -26,6 +26,8 @@ type Request struct {
 	Execution    string
 	OriginHost   string
 	Continuation string
+	// Capture is an internal fixed renderer child, owned by the designer's execution.
+	Capture bool `json:",omitempty"`
 	// Hosts are actual execution hosts. Each entry is the host's combined
 	// upper bound for the complete bundle, including nested steps.
 	Hosts map[string]Demand
@@ -33,6 +35,10 @@ type Request struct {
 
 func (e Entry) Parked() bool {
 	return !e.Stop && (e.State == Waiting || e.State == Preparing || e.State == Aborting)
+}
+
+func (e Entry) blocksSweep(maxBypass uint64) bool {
+	return e.Bypasses >= maxBypass || e.Reason == string(Unmeasured)
 }
 
 type State string
@@ -71,19 +77,23 @@ type HostResult struct {
 	LimitedBy  string
 }
 
+// OriginLaunchRecorded is the authenticated origin's journal evidence after cleanup.
+const OriginLaunchRecorded = "origin-launch-recorded"
+
 type Entry struct {
 	Request
-	State     State
-	QueuedAt  time.Time
-	ChangedAt time.Time
-	Round     uint64
-	TriedIn   uint64
-	Bypasses  uint64
-	Reason    string
-	Responses map[string]HostResult
-	Released  map[string]bool
-	ReleaseAt map[string]time.Time `json:",omitempty"`
-	Stop      bool
+	State                State
+	QueuedAt             time.Time
+	ChangedAt            time.Time
+	Round                uint64
+	TriedIn              uint64
+	Bypasses             uint64
+	Reason               string
+	Responses            map[string]HostResult
+	Released             map[string]bool
+	ReleaseAt            map[string]time.Time `json:",omitempty"`
+	OriginLaunchRecorded bool                 `json:",omitempty"`
+	Stop                 bool
 }
 
 // Queue is the durable coordinator state of one admission group. Its owner
@@ -163,7 +173,7 @@ func (q *Queue) Next(now time.Time) *Entry {
 			continue
 		}
 		if e.TriedIn == q.Sweep {
-			if e.Bypasses >= q.MaxBypass || e.Reason == string(Unmeasured) {
+			if e.blocksSweep(q.MaxBypass) {
 				return nil
 			}
 			continue
@@ -173,6 +183,7 @@ func (q *Queue) Next(now time.Time) *Entry {
 		e.Responses = make(map[string]HostResult, len(e.Hosts))
 		e.Released = make(map[string]bool, len(e.Hosts))
 		e.ReleaseAt = nil
+		e.OriginLaunchRecorded = false
 		e.Reason = ""
 		return e
 	}
@@ -180,6 +191,39 @@ func (q *Queue) Next(now time.Time) *Entry {
 }
 
 func (q *Queue) ObserveChange() { q.Sweep = max(q.Sweep, 1) + 1 }
+
+// ResampleWaiting reopens an exhausted sweep on a participant's sampling tick.
+// Let each eligible command in the current sweep have its turn first.
+func (q *Queue) ResampleWaiting(host string) {
+	if !q.Enabled {
+		return
+	}
+	for _, e := range q.Entries {
+		if e.State == Preparing || e.State == Aborting {
+			return
+		}
+	}
+	relevant := false
+	for _, e := range q.Entries {
+		if e.State != Waiting {
+			continue
+		}
+		if e.TriedIn != q.Sweep || q.Sweep == 0 {
+			return
+		}
+		_, participates := e.Hosts[host]
+		if e.blocksSweep(q.MaxBypass) {
+			if participates {
+				q.ObserveChange()
+			}
+			return
+		}
+		relevant = relevant || participates
+	}
+	if relevant {
+		q.ObserveChange()
+	}
+}
 
 func (q *Queue) entry(key Key) (*Entry, error) {
 	for i := range q.Entries {
@@ -193,8 +237,18 @@ func (q *Queue) entry(key Key) (*Entry, error) {
 // Command returns a copy scoped to the original execution and host. Adapters
 // resolve the caller's execution first and keep the continuation opaque.
 func (q *Queue) Command(key Key, execution, host string) (Entry, bool) {
+	return q.command(key, execution, host)
+}
+
+// RecoveryCommand reads a ticket after the coordinator authenticates the
+// execution's current host. It grants no right to start or stop on that host.
+func (q *Queue) RecoveryCommand(key Key, execution string) (Entry, bool) {
+	return q.command(key, execution, "")
+}
+
+func (q *Queue) command(key Key, execution, host string) (Entry, bool) {
 	e, err := q.entry(key)
-	if err != nil || e.Execution != execution || e.OriginHost != host {
+	if err != nil || e.Execution != execution || host != "" && e.OriginHost != host {
 		return Entry{}, false
 	}
 	copy := *e
@@ -265,6 +319,9 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 			e.ReleaseAt = make(map[string]time.Time)
 		}
 		e.ReleaseAt[host] = now
+		if host == e.OriginHost && answer.Condition == OriginLaunchRecorded {
+			e.OriginLaunchRecorded = true
+		}
 		e.ChangedAt = now
 		if len(e.Released) == len(e.Hosts) {
 			if e.Stop || e.State == Draining {

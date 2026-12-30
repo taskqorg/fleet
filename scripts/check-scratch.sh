@@ -18,8 +18,12 @@ require_disk() {
   echo "check scratch: $path on $fs, $((blocks * block_size)) bytes free"
 }
 
+original_args=("$@")
 with_pg=false
-if [[ ${1:-} == --pg ]]; then with_pg=true; shift; fi
+resource=go
+case ${1:-} in
+  --pg) with_pg=true; resource=scratch-pg; shift ;;
+esac
 [[ ${1:-} == -- && $# -gt 1 ]] || usage
 shift
 if [[ $(uname -s) != Linux ]]; then
@@ -36,6 +40,13 @@ if [[ -n ${FLEET_GO_TEST_OUT:-} ]]; then
   output=$FLEET_GO_TEST_OUT
   while [[ ! -e $output && ! -L $output ]]; do output=$(dirname -- "$output"); done
   require_disk "$output"
+fi
+
+if [[ -n ${FLEET_HEAVY_CONTROL:-} ]]; then
+  [[ -x ${FLEET_HEAVY_EXECUTOR:-} ]] || refuse "heavy command launcher unavailable"
+  if ! "$FLEET_HEAVY_EXECUTOR" heavy-local held "$resource" 2>/dev/null; then
+    exec "$FLEET_HEAVY_EXECUTOR" heavy-local "$resource" -- "$(realpath -e -- "$0")" "${original_args[@]}"
+  fi
 fi
 
 scratch=$(mktemp -d "$base/fleet-check.XXXXXXXX")

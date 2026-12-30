@@ -125,7 +125,7 @@ func (r *reviewCopy) answer(command string) M {
 	if err := r.prepare(); err != nil {
 		return M{"status": "not run", "reason": err.Error()}
 	}
-	out, code, err := r.closed(command)
+	out, code, err := r.closedCommand(command, true)
 	if err != nil {
 		return M{"status": "not run", "reason": err.Error(), "output": out}
 	}
@@ -328,6 +328,23 @@ func (r *reviewCopy) goFetch(program, dir, toolchain, proxy string, sumDB bool, 
 // the command and never the review. The exit code is the one that bwrap reports of the command itself: without it systemd
 // or the sandbox failed, which says nothing about the head.
 func (r *reviewCopy) closed(command string) (string, int, error) {
+	return r.closedCommand(command, false)
+}
+
+func (r *reviewCopy) closedCommand(command string, admit bool) (string, int, error) {
+	var lease heavyLocalReply
+	launchCtx := context.Background()
+	if admit && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+		reply, socket, err := askHeavyLocal(launchCtx, "review")
+		if err != nil {
+			return "", 0, err
+		}
+		defer socket.Close()
+		lease = reply
+		var endLease func()
+		launchCtx, endLease = observeHeavyOwner(launchCtx, socket, lease.Ticket)
+		defer endLease()
+	}
 	// No process outlives a command, so its /tmp and HOME (a PostgreSQL of the tests) start empty.
 	if err := errors.Join(removeTree(r.at("tmp")), os.MkdirAll(r.at("tmp/home"), 0o700)); err != nil {
 		return "", 0, err
@@ -344,8 +361,27 @@ func (r *reviewCopy) closed(command string) (string, int, error) {
 	c.ExtraFiles = []*os.File{status} // --json-status-fd 3
 	r.runs++
 	unit := fmt.Sprintf("%s#%d", r.dir, r.runs)
-	scopeWorkerCommand(c, unit, fmt.Sprintf("--property=MemoryMax=%d", reviewRunMemory), "--property=MemorySwapMax=0")
-	out, _, err := r.bounded(c, reviewRunWait)
+	properties := []string{fmt.Sprintf("--property=MemoryMax=%d", reviewRunMemory), "--property=MemorySwapMax=0"}
+	var holder heavyCommandClient
+	if lease.Ticket == nil {
+		scopeWorkerCommand(c, unit, properties...)
+	} else {
+		db, err := openHeavyCommandJournal(lease.Journal)
+		if err != nil {
+			return "", 0, err
+		}
+		defer db.Close()
+		holder = heavyCommandClient{slice: lease.Slice, scopeProperties: properties,
+			journal: heavyCommandJournal{db: db, path: lease.Journal, enabled: true}}
+		unit, err = holder.scopeCommand(launchCtx, *lease.Ticket, c)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+	out, _, err := r.boundedContext(launchCtx, c, reviewRunWait)
+	if lease.Ticket != nil && launchCtx.Err() != nil {
+		return out, 0, errors.Join(context.Cause(launchCtx), holder.stopLocalScope(*lease.Ticket), err)
+	}
 	code, ended := commandExit(r.at("status"))
 	if ended && err == nil && code == 0 {
 		return out, 0, nil
@@ -441,6 +477,10 @@ func hasPostgreSQLFixtureTools() bool {
 // bounded runs one program of the copy, with the run marker so that the end of the run ends it too. It stops the program
 // when the host's free disk space falls to its floor.
 func (r *reviewCopy) bounded(c *exec.Cmd, wait time.Duration) (string, int, error) {
+	return r.boundedContext(context.Background(), c, wait)
+}
+
+func (r *reviewCopy) boundedContext(ctx context.Context, c *exec.Cmd, wait time.Duration) (string, int, error) {
 	var out tailBuffer
 	c.Stderr = &out
 	if c.Stdout == nil {
@@ -450,6 +490,9 @@ func (r *reviewCopy) bounded(c *exec.Cmd, wait time.Duration) (string, int, erro
 	setEnv(c, runOwnerKey, r.Root)
 	if r.diskLow() {
 		return "", 0, errReviewDisk
+	}
+	if err := context.Cause(ctx); err != nil {
+		return "", 0, err
 	}
 	p, err := supervise.Spawn(supervise.Spec{Cmd: c, Deadline: wait, KillLeftovers: true})
 	if err != nil {
@@ -462,6 +505,10 @@ func (r *reviewCopy) bounded(c *exec.Cmd, wait time.Duration) (string, int, erro
 		select {
 		case <-p.Done():
 			done = true
+		case <-ctx.Done():
+			p.End(context.Cause(ctx))
+			_ = p.Wait()
+			return out.String(), 0, context.Cause(ctx)
 		case <-tick.C:
 			if r.diskLow() {
 				low = true

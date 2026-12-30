@@ -17,6 +17,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/phaseadmission"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -41,6 +42,8 @@ type designCaptureBaseBundle struct {
 }
 
 const designCaptureBaseLimit = 60 << 20
+const designCapturePermitWindow = 15 * time.Minute
+const designCaptureAdmissionBytes = 2 << 30 // deploy/design-verifier/fleet-design-host-capture.service
 
 type designCapturePayload struct {
 	Command         string                        `json:"command"`
@@ -48,6 +51,8 @@ type designCapturePayload struct {
 	TimeoutMs       int                           `json:"timeout_ms"`
 	Inputs          []contract.InputArtifact      `json:"inputs"`
 	DesignCapture   contract.DesignCaptureCommand `json:"designCapture"`
+	HeavyAdmission  bool                          `json:"heavyAdmission,omitempty"`
+	HeavyTicket     *contract.HeavyCommandTicket  `json:"heavyCaptureTicket,omitempty"`
 }
 
 func designCaptureJobID(execution string) string {
@@ -330,7 +335,7 @@ func designCapture(q *Request, r *contract.DesignCaptureRequest) (contract.Desig
 		return out, err
 	}
 	out.State = e.State
-	if e.State == "preparing" && !isTrue(e.StopRequested) && p.PermitExpiresAt <= time.Now().Unix() {
+	if e.State == "preparing" && !isTrue(e.StopRequested) && capturePermitExpired(p, time.Now()) {
 		if err := stopDesignerCapture(q, scope.Execution, "design-capture-permit-expired"); err != nil {
 			return out, err
 		}
@@ -410,7 +415,7 @@ func startDesignCapture(q *Request, scope contract.DesignCaptureScope, r *contra
 	if !request.Valid() {
 		return out, fail(409, "Invalid capture job identity")
 	}
-	expires := time.Now().Add(15 * time.Minute).Unix()
+	expires := time.Now().Add(designCapturePermitWindow).Unix()
 	launch := contract.DesignCaptureCommand{RequestID: r.RequestId, OriginHost: q.hostID(), Request: request, Producer: cfg.Producer, Runtime: cfg.Runtime, LaunchSHA256: cfg.LaunchSHA256}
 	if _, err := capturePermit(launch, expires); err != nil {
 		return out, err
@@ -533,6 +538,81 @@ func stopDesignerCapture(q *Request, execution, reason string) error {
 
 func init() { op("design_capture", designCapture) }
 
+func capturePermitExpired(p designCapturePayload, now time.Time) bool {
+	return (!p.HeavyAdmission || p.HeavyTicket != nil) && p.PermitExpiresAt <= now.Unix()
+}
+
+func prepareCaptureAdmission(q *Request, cmd *agentCommand, capture *designCapturePayload, caps []string) (bool, error) {
+	job := capture.DesignCapture
+	host := cmd.HostID
+	group, err := q.db().HeavyCommandGroupForHost(q.ctx(), host)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	now := time.Now()
+	active, wait, stopped := false, false, false
+	if group != "" {
+		err = changeHeavyCommandGroup(q, group, func(tx *Request, queue *phaseadmission.Queue) error {
+			active = queue.Enabled
+			if !active {
+				return nil
+			}
+			wait = true
+			if !contract.HasCapability(caps, contract.DesignCaptureAdmissionCapability) {
+				return nil
+			}
+			key := phaseadmission.Key{ID: job.Request.Job, Generation: 1}
+			request := phaseadmission.Request{Key: key, Execution: job.Request.Execution, OriginHost: job.OriginHost,
+				Continuation: job.Request.Digest(), Capture: true,
+				Hosts: map[string]phaseadmission.Demand{host: {Bytes: designCaptureAdmissionBytes}}}
+			if err := queue.Submit(request, now); err != nil {
+				return err
+			}
+			if err := reconcileHeavyCommandOwners(tx, queue, now); err != nil {
+				return err
+			}
+			queue.Next(now)
+			entry, _ := queue.Command(key, request.Execution, request.OriginHost)
+			stopped = entry.Stop || entry.State == phaseadmission.Settled
+			changed := !capture.HeavyAdmission
+			if changed {
+				capture.HeavyAdmission = true
+				capture.PermitExpiresAt = 0
+			}
+			if entry.State == phaseadmission.Granted && !stopped {
+				wait = false
+				granted := contract.HeavyCommandTicket{RequestId: key.ID, Generation: int64(key.Generation), Round: int64(entry.Round)}
+				if capture.HeavyTicket == nil {
+					capture.HeavyTicket = &granted
+					capture.PermitExpiresAt = now.Add(designCapturePermitWindow).Unix()
+					changed = true
+				} else if *capture.HeavyTicket != granted {
+					stopped = true
+				}
+			}
+			if changed {
+				cmd.Payload = jsonBytes(capture)
+				return commandPut(tx, cmd)
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, phaseadmission.ErrDisabled) {
+			return false, err
+		}
+	}
+	if !active && job.OriginHost != host {
+		active, err = heavyCommandEnabledOnHost(q, job.OriginHost)
+		if err != nil {
+			return false, err
+		}
+		stopped = active
+	}
+	if stopped || !active && capture.HeavyAdmission {
+		return false, stopDesignerCapture(q, job.Request.Execution, "design-capture-heavy-admission-unavailable")
+	}
+	return !wait, nil
+}
+
 // Only the host poll delivers the permit to the executor for broker admission.
 // The stored command, executor journal and designer-facing replies omit it.
 func capturePermit(job contract.DesignCaptureCommand, expires int64) (contract.DesignCapturePermit, error) {
@@ -560,13 +640,16 @@ func capturePermit(job contract.DesignCaptureCommand, expires int64) (contract.D
 	return contract.DesignCapturePermit{ExpiresAt: expires, InstallationSHA256: installation, Signature: hex.EncodeToString(signature)}, nil
 }
 
-func withCapturePermit(cmd *contract.Command, permit contract.DesignCapturePermit) *contract.Command {
+func withCapturePermit(cmd *contract.Command, permit contract.DesignCapturePermit, ticket *contract.HeavyCommandTicket) *contract.Command {
 	out, script, payload := *cmd, *cmd.Script, *cmd.Script.Payload
 	payload.Rest = maps.Clone(payload.Rest)
 	if payload.Rest == nil {
 		payload.Rest = make(map[string]json.RawMessage)
 	}
 	payload.Rest["designCapturePermit"] = jsonBytes(permit)
+	if ticket != nil {
+		payload.Rest["heavyCaptureTicket"] = jsonBytes(ticket)
+	}
 	script.Payload, out.Script = &payload, &script
 	out.Raw = nil // Serialize the updated script instead of the cached original JSON.
 	return &out

@@ -13,14 +13,17 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/phaseadmission"
 )
 
 const captureBrokerSocket = "/run/fleet-design-capture/broker.sock"
 const captureReceiptLimit = 8192
+const captureJournalPrefix = "protected-capture:"
 
 var errCaptureBusy = errors.New("fixed Fleet design capture renderer is busy")
 var errCaptureStageUnavailable = errors.New("the designer input directory no longer supports atomic capture publication")
@@ -136,6 +139,110 @@ type captureUploadAuthority struct {
 	OriginHost string                       `json:"originHost"`
 	StageInput string                       `json:"stageInput,omitempty"`
 	Permit     contract.DesignCapturePermit `json:"permit"`
+	Admission  *captureAdmissionBinding     `json:"admission,omitempty"`
+}
+
+type captureAdmissionBinding struct {
+	Journal string
+	Ticket  contract.HeavyCommandTicket
+	Digest  string
+	Expires int64
+}
+
+func validCaptureDigest(digest string) bool {
+	raw, err := hex.DecodeString(digest)
+	return err == nil && len(raw) == sha256.Size && digest == strings.ToLower(digest)
+}
+
+func (b captureAdmissionBinding) claim(ctx context.Context, job string) error {
+	if b.Ticket.RequestId != job || b.Ticket.Generation != 1 || b.Ticket.Round <= 0 || !validCaptureDigest(b.Digest) {
+		return errors.New("invalid protected capture admission binding")
+	}
+	db, err := openHeavyCommandJournal(b.Journal)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	journal := heavyCommandJournal{db: db, enabled: true}
+	ticket := phaseadmission.Ticket{Key: phaseadmission.Key{ID: job, Generation: uint64(b.Ticket.Generation)}, Round: uint64(b.Ticket.Round)}
+	scope := captureJournalPrefix + b.Digest
+	if b.Expires > 0 {
+		scope += ":" + strconv.FormatInt(b.Expires, 10)
+	}
+	claimed, err := journal.stageStart(ctx, ticket, scope, false)
+	if err == nil && !claimed {
+		return errors.New("protected capture ticket is no longer available")
+	}
+	return err
+}
+
+func captureCleanupConfirmed(ctx context.Context, job, binding string, dial func() (net.Conn, error)) (bool, error) {
+	digest, expiry, hasExpiry := strings.Cut(binding, ":")
+	var expires int64
+	if hasExpiry {
+		v, err := strconv.ParseInt(expiry, 10, 64)
+		if err != nil || v <= 0 {
+			return false, errors.New("invalid protected capture cleanup expiry")
+		}
+		expires = v
+	}
+	confirmed, err := queryCaptureCleanup(ctx, job, digest, expires, dial)
+	if errors.Is(err, errCaptureBusy) {
+		return false, nil
+	}
+	return confirmed, err
+}
+
+func queryCaptureCleanup(ctx context.Context, job, digest string, expires int64, dial func() (net.Conn, error)) (bool, error) {
+	if !captureID.MatchString(job) || !validCaptureDigest(digest) {
+		return false, errors.New("invalid protected capture cleanup identity")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	conn, err := dial()
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	if limit, ok := ctx.Deadline(); ok {
+		deadline = minTime(deadline, limit)
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return false, err
+	}
+	var frame [4]byte
+	if _, err := io.ReadFull(conn, frame[:]); err != nil {
+		return false, err
+	}
+	switch string(frame[:]) {
+	case "FDB1":
+		return false, errCaptureBusy
+	case "FDCA":
+	default:
+		return false, errors.New("invalid protected capture broker greeting")
+	}
+	query := "FDQ1" + job + digest
+	if expires > 0 {
+		var expiry [8]byte
+		binary.BigEndian.PutUint64(expiry[:], uint64(expires))
+		query = "FDQ2" + job + digest + string(expiry[:])
+	}
+	if _, err := io.WriteString(conn, query); err != nil {
+		return false, err
+	}
+	if _, err := io.ReadFull(conn, frame[:]); err != nil {
+		return false, err
+	}
+	switch string(frame[:]) {
+	case "FDCY":
+		return true, nil
+	case "FDCU":
+		return false, nil
+	default:
+		return false, errors.New("invalid protected capture cleanup response")
+	}
 }
 
 func (a captureUploadAuthority) validStageBinding() bool {
@@ -187,8 +294,22 @@ func captureBrokerCLI(args []string) error {
 	client.accessHosts = auth.Stores
 	auth.Token, auth.Access = "", nil
 	jobDeadline := time.Now().Add(time.Duration(contract.DesignCaptureTimeoutMS) * time.Millisecond)
+	permitDeadline := time.Unix(auth.Permit.ExpiresAt, 0)
+	beforeSend := func() error {
+		if !auth.redemptionReady(captureStageReady) {
+			return captureFailure("check_destination", "unavailable")
+		}
+		if auth.Admission != nil {
+			ctx, cancel := context.WithDeadline(context.Background(), minTime(jobDeadline, permitDeadline))
+			defer cancel()
+			if auth.Admission.claim(ctx, auth.Execution) != nil {
+				return captureFailure("claim_admission", "ticket_unavailable")
+			}
+		}
+		return nil
+	}
 	conn, receipt, archive, err := awaitCaptureBroker(dialCaptureBroker, args[0], permit,
-		time.Unix(auth.Permit.ExpiresAt, 0), jobDeadline, 2*time.Second, func() bool { return auth.redemptionReady(captureStageReady) })
+		permitDeadline, jobDeadline, 2*time.Second, beforeSend)
 	if err == nil {
 		defer conn.Close()
 		err = uploadCaptureResponse(client, auth.Execution, conn, receipt, archive, jobDeadline)
@@ -210,14 +331,14 @@ func captureBrokerCLI(args []string) error {
 
 // Only explicit pre-admission busy is retried. Once the broker admits the job,
 // any transport failure is terminal because the permit may have been spent.
-func awaitCaptureBroker(dial func() (net.Conn, error), input string, permit []byte, expires, deadline time.Time, interval time.Duration, ready func() bool) (net.Conn, int64, int64, error) {
+func awaitCaptureBroker(dial func() (net.Conn, error), input string, permit []byte, expires, deadline time.Time, interval time.Duration, beforeSend func() error) (net.Conn, int64, int64, error) {
 	until := minTime(expires, deadline)
 	for time.Now().Before(until) {
 		conn, err := dial()
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		receipt, archive, err := captureBrokerResponse(conn, input, permit, until, deadline, ready)
+		receipt, archive, err := captureBrokerResponse(conn, input, permit, until, deadline, beforeSend)
 		if err == nil {
 			return conn, receipt, archive, nil
 		}
@@ -237,7 +358,7 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func captureBrokerResponse(conn net.Conn, input string, permit []byte, until, deadline time.Time, ready func() bool) (int64, int64, error) {
+func captureBrokerResponse(conn net.Conn, input string, permit []byte, until, deadline time.Time, beforeSend func() error) (int64, int64, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		return 0, 0, captureIOFailure("set_deadline", err)
 	}
@@ -275,12 +396,12 @@ func captureBrokerResponse(conn net.Conn, input string, permit []byte, until, de
 	if len(permit) == 0 || len(permit) > 1024 {
 		return 0, 0, captureFailure("validate_permit", "invalid_permit")
 	}
-	// Check after broker admission and immediately before sending any permit.
-	if !ready() {
-		return 0, 0, captureFailure("check_destination", "unavailable")
-	}
 	if !time.Now().Before(until) {
 		return 0, 0, captureFailure("await_admission", "permit_expired")
+	}
+	// Claim after broker admission and immediately before sending any permit.
+	if err := beforeSend(); err != nil {
+		return 0, 0, err
 	}
 	if _, err := io.WriteString(conn, "FDC1"); err != nil {
 		return 0, 0, captureIOFailure("send_preamble", err)

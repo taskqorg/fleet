@@ -86,6 +86,9 @@ func startTestCluster(bin, dir string, port int) error {
 	if testPGReady(bin, dir, port) {
 		return nil
 	}
+	if os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+		return errors.New("start scratch PostgreSQL through scripts/check-scratch.sh --pg in this execution")
+	}
 	if _, err := os.Stat(filepath.Join(dir, "PG_VERSION")); err != nil {
 		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			return err

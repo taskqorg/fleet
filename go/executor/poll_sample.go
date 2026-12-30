@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sync"
@@ -67,13 +68,26 @@ func (b *boundedCall[T]) isBusy() bool {
 const pollProbeBound = time.Second
 
 var (
-	captureBrokerCall = &boundedCall[bool]{name: "capture-broker"}
-	captureStageCall  = &boundedCall[[]string]{name: "capture-stages"}
+	captureBrokerCall    = &boundedCall[bool]{name: "capture-broker"}
+	captureAdmissionCall = &boundedCall[bool]{name: "capture-admission-broker"}
+	captureStageCall     = &boundedCall[[]string]{name: "capture-stages"}
 )
 
 // captureBrokerReadyBounded: the broker socket check, unknown (false: not advertised) when it does not answer in time.
 func captureBrokerReadyBounded() bool {
 	v, _ := captureBrokerCall.run(pollProbeBound, captureBrokerReady)
+	return v
+}
+
+func captureAdmissionReadyBounded() bool {
+	v, _ := captureAdmissionCall.run(pollProbeBound, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), pollProbeBound)
+		defer cancel()
+		// This query cannot redeem a permit or advance the broker clock.
+		_, err := queryCaptureCleanup(ctx, "00000000-0000-0000-0000-000000000000",
+			"0000000000000000000000000000000000000000000000000000000000000000", 1<<62, dialCaptureBroker)
+		return err == nil
+	})
 	return v
 }
 

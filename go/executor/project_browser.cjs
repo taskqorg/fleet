@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
 const net = require('node:net');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { crc32 } = require('node:zlib');
 const runFile = require('node:util').promisify(require('node:child_process').execFile);
@@ -92,6 +93,35 @@ function bounded(promise, onTimeout) {
    reject(new BrowserProblem('timeout'));
  },timeout);})]).finally(()=>clearTimeout(timer));
 }
+const operationClock = new AsyncLocalStorage();
+function browserOperation(req, abort, progress) {
+  if(!process.env.FLEET_HEAVY_CONTROL) return bounded(call(req,abort.signal,progress),()=>abort.abort());
+  let timer, runningSince, remaining=timeout, finished=false;
+  const clock = {
+    signal: abort.signal,
+    pause() {
+      if(!timer)return;
+      clearTimeout(timer);
+      timer=undefined;
+      remaining=Math.max(0,remaining-(performance.now()-runningSince));
+    },
+    resume() {
+      if(finished || timer)return;
+      runningSince=performance.now();
+      timer=setTimeout(()=>{
+        abort.abort();
+        rejectTimeout(new BrowserProblem('timeout'));
+      },remaining);
+    }
+  };
+  let rejectTimeout;
+  const expiry=new Promise((_,reject)=>{rejectTimeout=reject;});
+  clock.resume();
+  return Promise.race([operationClock.run(clock,()=>call(req,abort.signal,progress)),expiry]).finally(()=>{
+    finished=true;
+    clock.pause();
+  });
+}
 const previews = new Set(cfg.previewOrigins);
 const matrixEnabled = cfg.captureMatrix === true && previews.size > 0 && !damOrigin;
 // Only the isolated full-Chrome smoke supplies this configuration. No project binding or tool argument sets it.
@@ -173,6 +203,7 @@ async function openScene(args, signal) {
       hash('fleet:preview-recipe:v1\0' + JSON.stringify(recipe)) !== recipeDigest ||
       !html.includes('data-preview-recipe="' + recipeDigest + '"')) throw new BrowserProblem('scene', true);
 
+  await requireLegacyBrowserService(signal);
   await close();
   signal.throwIfAborted();
   const scene = {documentURL:'https://fleet-scene.invalid/' + randomUUID()};
@@ -668,9 +699,27 @@ async function prepareBrowser(production) {
     throw new BrowserProblem('launch');
   }
 }
+
+async function requireLegacyBrowserService(signal) {
+  if (!process.env.FLEET_HEAVY_CONTROL) return;
+  try {
+    await runFile(process.env.FLEET_HEAVY_EXECUTOR,['heavy-local','require-disabled'],{signal});
+  } catch {
+    throw new BrowserProblem('launch', true);
+  }
+}
+
 async function launchChromium() {
-  profileDir=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'fleet-browser-'));
-  if (pageZoom !== 100) {
+  const owned=Boolean(process.env.FLEET_MCP_GENERATION);
+  const admitted=Boolean(process.env.FLEET_HEAVY_CONTROL);
+  const executable=owned ? cfg.ownedExecutor : cfg.executable;
+  const signal=operationClock.getStore()?.signal;
+  signal?.throwIfAborted();
+  if(!executable)throw Error('browser-owned-dependency-unready');
+  if(admitted && !owned)throw Error('browser-admission-launch-unavailable');
+  const temp=require('node:os').tmpdir();
+  profileDir=admitted ? path.join(temp,'fleet-browser-'+randomUUID()) : fs.mkdtempSync(path.join(temp,'fleet-browser-'));
+  if (!admitted && pageZoom !== 100) {
     const profile = path.join(profileDir,'Default');
     const level = Math.log(pageZoom / 100) / Math.log(1.2);
     fs.mkdirSync(profile,{mode:0o700});
@@ -678,24 +727,48 @@ async function launchChromium() {
       partition:{default_zoom_level:{x:level}}
     }),{mode:0o600,flag:'wx'});
   }
-  const owned=Boolean(process.env.FLEET_MCP_GENERATION);
-  const executable=owned ? cfg.ownedExecutor : cfg.executable;
-  if(!executable)throw Error('browser-owned-dependency-unready');
   starting='no DevTools endpoint before timeout';
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
-  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
+  const flags=['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'];
+  const spawn=require('node:child_process').spawn;
+  const launchArgs=cfg.ownerBrowserLaunch
+    ? ['owner-heavy-browser',String(pageZoom),...flags]
+    : ['heavy-local','chrome','--',executable,'heavy-browser',profileDir,String(pageZoom),...flags];
+  launched=admitted
+    ? spawn(process.env.FLEET_HEAVY_EXECUTOR,launchArgs,{stdio:['ignore','pipe','pipe']})
+    : spawn(executable,flags,{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
   launched.on('error',()=>failClosed('launch'));
   stderrChunks=[];stderrSize=0;launchDir=profileDir;
   launched.stderr?.on('data',collectStderr);
   launched.stderr?.on('error',()=>{});
   const endpointFile=path.join(profileDir,'DevToolsActivePort');
   const child=launched;
+  const cancelLaunch=()=>child.kill('SIGTERM');
+  signal?.addEventListener('abort',cancelLaunch,{once:true});
   let watcher;
   let stop;
   let exit;
   let spawnError;
   let endpoint;
   try {
+    if(admitted) {
+      const output=readline.createInterface({input:child.stdout});
+      const lines=output[Symbol.asyncIterator]();
+      const clock=operationClock.getStore();
+      try {
+        clock?.pause();
+        const grant=await lines.next();
+        signal?.throwIfAborted();
+        clock?.resume();
+        if(grant.done || grant.value!=='admission-ready')throw new BrowserLaunchProblem('browser admission failed');
+        const ready=await lines.next();
+        if(ready.done || ready.value!=='profile-ready')throw new BrowserLaunchProblem('admitted browser did not create a profile');
+      } finally {
+        clock?.resume();
+        output.close();
+        child.stdout.resume();
+      }
+    }
     endpoint=await bounded(new Promise((resolve,reject)=>{
       stop=()=>reject(Error('browser-launch-failed'));
       // Only process status crosses the adapter boundary. Paths, messages and stderr stay private.
@@ -734,6 +807,7 @@ async function launchChromium() {
     child.kill('SIGKILL');
     throw new BrowserLaunchProblem(error instanceof BrowserProblem && error.reason==='timeout'?'no DevTools endpoint before timeout':'no DevTools endpoint',stderrTail());
   } finally {
+    signal?.removeEventListener('abort',cancelLaunch);
     watcher?.close();
     child.removeAllListeners('exit');
     child.off('error',spawnError);
@@ -746,6 +820,9 @@ async function open(production = false) {
   if(liveZoom && !production)throw new BrowserProblem('zoomOrigin', true);
   if(browser && (cfg.production?.managed || damOrigin) && production !== productionContext)await close();
   if(browser)return;
+  if (production && cfg.checkManagedIdentityOnOpen && !process.env.FLEET_HEAVY_CONTROL)
+    throw new BrowserProblem('launch', true);
+  if(liveZoom && production)await requireLegacyBrowserService();
   productionContext=production;
   if(production && cfg.checkGeneration) {
     await requireGeneration();
@@ -795,6 +872,15 @@ async function open(production = false) {
   page=context.pages()[0] || await context.newPage();
   observePage(page);
   await applyEmulation(page);
+  if (production && cfg.production?.managed && cfg.checkManagedIdentityOnOpen) {
+    try {
+      await bounded(checkProduction(cfg.production));
+      await requireGeneration();
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
   starting=undefined;
 }
 function actionTool(name, description, properties, required) {
@@ -2007,6 +2093,7 @@ async function zoomReplay(args, signal) {
   } catch (error) {
     return textResult({status:'refused', reason:error.code ?? error.message});
   }
+  await requireLegacyBrowserService(signal);
   // A listener on the host's loopback that the replay must not reach.
   let reached = 0;
   const probe = net.createServer(socket => { reached++; socket.destroy(); });
@@ -2252,6 +2339,7 @@ async function checkProduction(grant) {
     result = await page.evaluate(probeInPage,args);
   }
   if (result !== 'verified') {
+    if (process.argv[2] !== 'check') throw new BrowserProblem('rejected', true);
     if (['auth_rejected','identity_mismatch','unexpected_status'].includes(result)) {
       process.stdout.write(result+'\n');
     }
@@ -2268,17 +2356,16 @@ async function checkProduction(grant) {
     throw error;
   } finally{await close();}return;}
  const input=readline.createInterface({input:process.stdin});
- try { for await(const line of input) {
-   let req; try { req=JSON.parse(line); } catch {continue;}
-   if(!('id' in req))continue;
+ const pending=new Map();
+ async function handle(req,abort) {
    let reply={jsonrpc:'2.0',id:req.id};
-   const abort = new AbortController();
    const progress = {};
    const previousPage = page;
    try {
+     abort.signal.throwIfAborted();
      // The replay unit ends itself (RuntimeMaxSec); eight browser starts outlast one page operation's bound.
      reply.result=await (req.params?.name==='zoom_replay' ? call(req,abort.signal,progress)
-       : bounded(call(req,abort.signal,progress),()=>abort.abort()));
+       : browserOperation(req,abort,progress));
    } catch (error) {
      const problem = describeFailure(error, req.params?.name, previousPage);
      if (!problem.beforeAction) try {await close();} catch {}
@@ -2299,5 +2386,21 @@ async function checkProduction(grant) {
      browserFault = starting = undefined;
    }
    process.stdout.write(JSON.stringify(reply)+'\n');
- }} finally{await close();}
+ }
+ try {
+   let work=Promise.resolve();
+   for await(const line of input) {
+     let req; try { req=JSON.parse(line); } catch {continue;}
+     if (!req || typeof req!=='object') continue;
+     if(req.method==='notifications/cancelled' && !('id' in req)) {
+       pending.get(req.params?.requestId)?.abort();
+       continue;
+     }
+     if(!('id' in req) || pending.has(req.id))continue;
+     const abort=new AbortController();
+     pending.set(req.id,abort);
+     work=work.then(()=>handle(req,abort)).finally(()=>pending.delete(req.id));
+   }
+   await work;
+ } finally{await close();}
 })().catch(async()=>{try {await close();}catch {}process.exitCode=1;});

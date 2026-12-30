@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -48,6 +49,7 @@ type codeSpec struct {
 	ReadReal     []string           `json:"readReal"` // the same roots with their links resolved, once, at launch
 	Write        bool               `json:"write"`
 	Edit         bool               `json:"edit"`
+	DeliveryDir  string             `json:"deliveryDir"` // private receipts for this execution
 	RunFile      string             `json:"runFile"`
 	Connections  []jsonValue        `json:"connections"` // the bridged connection servers' specs
 	Node         string             `json:"node"`
@@ -399,32 +401,40 @@ type codeCall struct {
 }
 
 type codeJob struct {
-	id     string
-	rt     *codeRuntime
-	output strings.Builder // output not yet replied
-	calls  []codeCall      // calls not yet replied
-	busy   int             // bridged calls in flight
-	ended  *[3]any         // the runtime's done line (ok, value, error) while calls are in flight
-	done   chan struct{}
-	ok     bool
-	value  any
-	err    any
+	id              string
+	launchNamespace string
+	rt              *codeRuntime
+	output          strings.Builder // output not yet replied
+	calls           []codeCall      // calls not yet replied
+	busy            int             // bridged calls in flight
+	ended           *[3]any         // the runtime's done line (ok, value, error) while calls are in flight
+	done            chan struct{}
+	ok              bool
+	value           any
+	err             any
+}
+
+// A delivery retains only the job identity and source digest after its
+// output is consumed. A lost reply never makes the source runnable again.
+type codeDelivery struct {
+	JobID  string   `json:"jobId"`
+	Source [32]byte `json:"sourceDigest"`
 }
 
 type codeServer struct {
-	spec   codeSpec
-	ctx    any     // open JSON: the fleet server context, read by the delegation server's handlers
-	db     *sql.DB // the executor journal, nil without Fleet tools
-	fleet  map[string]bool
-	conns  map[string]codeConn // connection name -> spec
-	mu     sync.Mutex
-	jobs   map[string]*codeJob
-	order  []string
-	rt     *codeRuntime
-	seq    int
-	closed bool                     // the server is shutting down: no new runtime
-	procs  map[*supervise.Proc]bool // running sh commands, killed by reset and shutdown
-	tmp    string                   // the private /tmp of Linux sh commands, removed at shutdown
+	spec       codeSpec
+	ctx        any     // open JSON: the fleet server context, read by the delegation server's handlers
+	db         *sql.DB // the executor journal, nil without Fleet tools
+	fleet      map[string]bool
+	conns      map[string]codeConn // connection name -> spec
+	mu         sync.Mutex
+	jobs       map[string]*codeJob
+	deliveries map[string]codeDelivery
+	order      []string
+	rt         *codeRuntime
+	closed     bool                     // the server is shutting down: no new runtime
+	procs      map[*supervise.Proc]bool // running sh commands, killed by reset and shutdown
+	tmp        string                   // the private /tmp of Linux sh commands, removed at shutdown
 }
 
 type codeRuntime struct {
@@ -510,11 +520,11 @@ func codeMCP(file any, in io.Reader, w io.Writer) error {
 			tools[0].(M)["description"] = codeDescription(s.spec)
 			return tools
 		},
-		Call: func(name string, arguments json.RawMessage) (any, error) {
+		CallWithID: func(id json.RawMessage, name string, arguments json.RawMessage) (any, error) {
 			args := typedRaw[codeArgs](arguments)
 			switch name {
 			case "code":
-				return s.code(args.Source, seconds(args.DetachAfterSeconds.V)), nil
+				return s.code(string(id), args.Source, seconds(args.DetachAfterSeconds.V)), nil
 			case "poll":
 				if args.Reset {
 					s.stop()
@@ -536,18 +546,48 @@ func seconds(v any) time.Duration {
 	return 25 * time.Second
 }
 
-func (s *codeServer) code(source string, detach time.Duration) M {
+func (s *codeServer) code(deliveryID, source string, detach time.Duration) M {
 	if strings.TrimSpace(source) == "" {
 		return codeNote(M{"error": "source required"}, true)
 	}
+	var id any
+	if json.Unmarshal([]byte(deliveryID), &id) != nil || id == nil {
+		return codeNote(M{"error": "code requires a request ID"}, true)
+	}
+	switch id.(type) {
+	case string, float64:
+	default:
+		return codeNote(M{"error": "code requires a string or number request ID"}, true)
+	}
+	// Canonicalize escaped string IDs without rounding numeric IDs.
+	if value, ok := id.(string); ok {
+		deliveryID = enc(value)
+	}
+	digest := sha256.Sum256([]byte(source))
 	s.mu.Lock()
+	delivery := codeDelivery{JobID: "job-" + newID(), Source: digest}
+	prior, err := s.claimDelivery(deliveryID, delivery)
+	if err != nil {
+		s.mu.Unlock()
+		return codeNote(M{"error": "Code Mode delivery receipt unavailable"}, true)
+	}
+	if prior != nil {
+		j := s.jobs[prior.JobID]
+		s.mu.Unlock()
+		if prior.Source != digest {
+			return codeNote(M{"error": "request ID already belongs to different code"}, true)
+		}
+		if j == nil {
+			return codeNote(M{"jobId": prior.JobID, "error": "original job unavailable; execution outcome may be unknown"}, true)
+		}
+		return codeReply(s.wait(j, detach))
+	}
 	rt, started, err := s.runtime()
 	if err != nil {
 		s.mu.Unlock()
 		return codeNote(M{"error": "runtime did not start: " + err.Error()}, true)
 	}
-	s.seq++
-	j := &codeJob{id: fmt.Sprintf("job-%d", s.seq), rt: rt, done: make(chan struct{})}
+	j := &codeJob{id: delivery.JobID, launchNamespace: delivery.JobID, rt: rt, done: make(chan struct{})}
 	s.jobs[j.id] = j
 	s.order = append(s.order, j.id)
 	s.mu.Unlock()
@@ -563,6 +603,34 @@ func (s *codeServer) code(source string, detach time.Duration) M {
 		r.NewRuntime = true
 	}
 	return codeReply(r)
+}
+
+// claimDelivery runs under s.mu. An exclusive, synced receipt fences delivery
+// even when the runtime and in-memory jobs have been lost.
+func (s *codeServer) claimDelivery(id string, delivery codeDelivery) (*codeDelivery, error) {
+	if s.spec.DeliveryDir == "" {
+		if prior, exists := s.deliveries[id]; exists {
+			return &prior, nil
+		}
+		if s.deliveries == nil {
+			s.deliveries = make(map[string]codeDelivery)
+		}
+		s.deliveries[id] = delivery
+		return nil, nil
+	}
+	path := filepath.Join(s.spec.DeliveryDir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(id))))
+	if err := recordExclusiveReceipt(path, delivery); !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var prior codeDelivery
+	if err := json.Unmarshal(b, &prior); err != nil || prior.JobID == "" {
+		return nil, errors.New("invalid Code Mode delivery receipt")
+	}
+	return &prior, nil
 }
 
 func (s *codeServer) poll(id string, wait time.Duration) M {
@@ -963,7 +1031,7 @@ func (s *codeServer) line(rt *codeRuntime, line []byte) {
 func (s *codeServer) call(rt *codeRuntime, j *codeJob, m codeLine) {
 	start := time.Now()
 	server, tool, args := m.Server, m.Tool, m.Args.V
-	value, fail := s.bridge(rt, server, tool, args)
+	value, fail := s.bridgeInvocation(rt, server, tool, args, j.launchNamespace, m.key())
 	label := callLabel(server, tool)
 	call := codeCall{Tool: label, Outcome: "ok"}
 	if fail != nil {
@@ -1019,6 +1087,10 @@ func callError(outcome, code string, output any) *codeCallError {
 }
 
 func (s *codeServer) bridge(rt *codeRuntime, server, tool string, args any) (any, *codeCallError) {
+	return s.bridgeInvocation(rt, server, tool, args, "", "")
+}
+
+func (s *codeServer) bridgeInvocation(rt *codeRuntime, server, tool string, args any, namespace, callID string) (any, *codeCallError) {
 	if !truth(args) {
 		args = M{}
 	}
@@ -1028,7 +1100,10 @@ func (s *codeServer) bridge(rt *codeRuntime, server, tool string, args any) (any
 		}
 		switch tool {
 		case "sh":
-			return s.sh(rt, args)
+			if namespace == "" {
+				return s.sh(rt, args)
+			}
+			return s.shInvocation(rt, args, namespace, callID)
 		case "write", "edit":
 			return codeFile(s.spec.Dir, tool, args)
 		}
@@ -1213,6 +1288,7 @@ func probeCodeHost() (node, sandbox string, err error) {
 // removeRunFiles removes an execution's private files under runs/: its run token file and its code server spec.
 func removeRunFiles(root, execution string) {
 	os.Remove(filepath.Join(root, "runs", execution+".env"))
+	os.RemoveAll(codeSpecFile(root, execution) + ".deliveries")
 	os.Remove(codeSpecFile(root, execution))
 	os.Remove(fleetContextFile(root, execution))
 }
@@ -1372,6 +1448,10 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 			delete(servers, codeConnOf(c).name)
 		}
 	}
+	if err := os.MkdirAll(specFile+".deliveries", 0o700); err != nil {
+		return err
+	}
+	spec["deliveryDir"] = specFile + ".deliveries"
 	if err := writeCodeSpec(specFile, enc(spec)); err != nil {
 		return err
 	}

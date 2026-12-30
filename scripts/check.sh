@@ -17,6 +17,14 @@ if [[ -n ${FLEET_EXECUTION_ID:-} && ${FLEET_CHECK_SCRATCH:-} != 1 ]]; then
     go|go-test|smoke|all) exec scripts/check-scratch.sh --pg -- scripts/check.sh "$@" ;;
   esac
 fi
+if [[ -n ${FLEET_HEAVY_CONTROL:-} && ${FLEET_CHECK_SCRATCH:-} == 1 ]]; then
+  case ${1:-all} in
+    go|smoke|all)
+      "${FLEET_HEAVY_EXECUTOR:?missing heavy command launcher}" heavy-local held scratch-pg ||
+        { echo "check: Go and browser smoke requires the complete scratch PostgreSQL reservation" >&2; exit 1; }
+      ;;
+  esac
+fi
 step() {
   local t=$SECONDS
   echo "check: starting $*"

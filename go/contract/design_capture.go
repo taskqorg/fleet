@@ -14,6 +14,7 @@ import (
 const DesignCaptureScript = "@fleet-design-capture/v1"
 const DesignCaptureHost = "pds18-native"
 const DesignCaptureCapability = "design-capture-broker-v2"
+const DesignCaptureAdmissionCapability = "design-capture-admission-v1"
 
 const designCaptureStageCapabilityPrefix = "design-capture-stage-linux-v2:"
 

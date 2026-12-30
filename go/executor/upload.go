@@ -234,7 +234,11 @@ func ioFailure(err error) *failure {
 }
 
 func (c *transferClient) post(route string, body any) (json.RawMessage, *failure) {
-	a := hostDelivery(context.Background(), c.coordinator, c.url, c.token, route, body)
+	return c.postContext(context.Background(), route, body)
+}
+
+func (c *transferClient) postContext(ctx context.Context, route string, body any) (json.RawMessage, *failure) {
+	a := hostDelivery(ctx, c.coordinator, c.url, c.token, route, body)
 	observe(route, a)
 	switch a.kind {
 	case answerOK:

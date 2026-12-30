@@ -115,9 +115,9 @@ func liveHeavyReservations(ctx context.Context, conn *sql.Conn) (map[phaseadmiss
 	return live, scopes, rows.Err()
 }
 
-// stageStart records a grant before spawn. An executor that lost its launcher
-// can retry the same scope until a child records its identity in recordLaunch.
-func (j heavyCommandJournal) stageStart(ctx context.Context, ticket phaseadmission.Ticket, scope string) (bool, error) {
+// stageStart records a grant before spawn. Only scopes whose child must call
+// recordLaunch can retry a staged start after losing the launcher.
+func (j heavyCommandJournal) stageStart(ctx context.Context, ticket phaseadmission.Ticket, scope string, retryScopedLaunch bool) (bool, error) {
 	if !j.enabled {
 		return false, phaseadmission.ErrDisabled
 	}
@@ -130,8 +130,9 @@ func (j heavyCommandJournal) stageStart(ctx context.Context, ticket phaseadmissi
 		r, err := conn.ExecContext(ctx, `UPDATE heavy_command_reservation SET state='start-intent',scope=?,
 			start_intent_at=coalesce(start_intent_at,?),changed_at=coalesce(start_intent_at,?)
 			WHERE request_id=? AND generation=? AND round=? AND pid IS NULL
-			AND (state='prepared' OR (state='start-intent' AND scope=?))`,
-			scope, now, now, ticket.ID, ticket.Generation, ticket.Round, scope)
+			AND closing_at IS NULL
+			AND (state='prepared' OR (? AND state='start-intent' AND scope=?))`,
+			scope, now, now, ticket.ID, ticket.Generation, ticket.Round, retryScopedLaunch, scope)
 		if err != nil {
 			return err
 		}
@@ -154,7 +155,8 @@ func (j heavyCommandJournal) recordLaunch(ctx context.Context, ticket phaseadmis
 	}
 	return j.write(ctx, func(conn *sql.Conn) error {
 		result, err := conn.ExecContext(ctx, `UPDATE heavy_command_reservation SET pid=?,process_identity=?,changed_at=?
-			WHERE request_id=? AND generation=? AND round=? AND state='start-intent' AND scope=? AND pid IS NULL`,
+			WHERE request_id=? AND generation=? AND round=? AND state='start-intent' AND scope=? AND pid IS NULL
+			AND closing_at IS NULL`,
 			launch.PID, launch.Identity, nowMs(), ticket.ID, ticket.Generation, ticket.Round, launch.Scope)
 		if err != nil {
 			return err
@@ -167,23 +169,45 @@ func (j heavyCommandJournal) recordLaunch(ctx context.Context, ticket phaseadmis
 	})
 }
 
+// Do not settle locally when the owner disappears. Seal before touching the
+// scope and keep the demand visible to all later prepare observations.
+func (j heavyCommandJournal) fenceStart(ctx context.Context, ticket phaseadmission.Ticket) (string, error) {
+	var scope string
+	err := j.write(ctx, func(conn *sql.Conn) error {
+		err := conn.QueryRowContext(ctx, `UPDATE heavy_command_reservation SET closing_at=coalesce(closing_at,?)
+			WHERE request_id=? AND generation=? AND round=? AND state IN ('prepared','start-intent')
+			RETURNING coalesce(scope,'')`, nowMs(), ticket.ID, ticket.Generation, ticket.Round).Scan(&scope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return scope, err
+}
+
 // release seals the ticket against a delayed prepare or start. For an intent,
 // only the trusted process owner can prove cleanup or fenced non-start. Proof
 // must also fence a launcher that has claimed the intent but has yet to spawn.
 func (j heavyCommandJournal) release(ctx context.Context, ticket phaseadmission.Ticket, prove func(heavyCommandLaunch) (bool, error)) (bool, error) {
 	var released bool
+	var proofErr error
 	err := j.write(ctx, func(conn *sql.Conn) error {
 		var launch heavyCommandLaunch
 		err := conn.QueryRowContext(ctx, `SELECT scope,coalesce(pid,0),coalesce(process_identity,'') FROM heavy_command_reservation
 			WHERE request_id=? AND generation=? AND round=? AND state='start-intent'`,
 			ticket.ID, ticket.Generation, ticket.Round).Scan(&launch.Scope, &launch.PID, &launch.Identity)
 		if err == nil {
-			if prove == nil {
-				return nil
+			_, err := conn.ExecContext(ctx, `UPDATE heavy_command_reservation SET closing_at=coalesce(closing_at,?)
+				WHERE request_id=? AND generation=? AND round=?`, nowMs(), ticket.ID, ticket.Generation, ticket.Round)
+			if err != nil || prove == nil {
+				return err
 			}
 			ok, err := prove(launch)
 			if err != nil || !ok {
-				return err
+				// Keep the fence even when stopping or inspecting the scope
+				// fails. A later cleanup pass can reconcile the same ticket.
+				proofErr = err
+				return nil
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -195,5 +219,15 @@ func (j heavyCommandJournal) release(ctx context.Context, ticket phaseadmission.
 		released = err == nil
 		return err
 	})
-	return released && err == nil, err
+	return released && err == nil, errors.Join(err, proofErr)
+}
+
+// releasedLaunch reads the sealed record; release retains PID and birth
+// identity even after the host has proved its scope empty.
+func (j heavyCommandJournal) releasedLaunch(ctx context.Context, ticket phaseadmission.Ticket) (bool, error) {
+	var recorded bool
+	err := j.db.QueryRowContext(ctx, `SELECT pid IS NOT NULL AND coalesce(process_identity,'')<>''
+		FROM heavy_command_reservation WHERE request_id=? AND generation=? AND round=? AND state='released'`,
+		ticket.ID, ticket.Generation, ticket.Round).Scan(&recorded)
+	return recorded, err
 }

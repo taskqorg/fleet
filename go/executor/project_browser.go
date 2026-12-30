@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -281,6 +282,63 @@ func browserCommand(config any, home string, check bool) *exec.Cmd {
 	return browserNodeCommand("node", config, home, check)
 }
 
+// The scoped launcher calls this command after recording its process identity.
+// Keep the existing managed dependency validation and browser flags.
+func runHeavyBrowser(args []string) error {
+	if len(args) < 3 || os.Getenv("FLEET_MCP_GENERATION") == "" {
+		return errors.New("managed browser generation unavailable")
+	}
+	if os.Getenv("FLEET_HEAVY_CONTROL") != "" && !heldHeavyLocal("chrome") {
+		return errors.New("managed browser launch has no admitted process scope")
+	}
+	dir, zoom, args := args[0], args[1], args[2:]
+	percent, err := strconv.Atoi(zoom)
+	if err != nil || (percent != 100 && percent != 125 && percent != 200) {
+		return errors.New("managed browser zoom is invalid")
+	}
+	if filepath.Dir(dir) != filepath.Clean(os.TempDir()) || !strings.HasPrefix(filepath.Base(dir), "fleet-browser-") {
+		return errors.New("browser profile outside execution scratch")
+	}
+	validated, err := ownedBrowserProfileFromArgs(args)
+	if err != nil || validated != dir {
+		return errors.New("managed browser launch arguments do not match its profile")
+	}
+	if err := createHeavyBrowserProfile(dir, percent); err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := fmt.Fprintln(os.Stdout, "profile-ready"); err != nil {
+		return err
+	}
+	os.Args = append([]string{"fleet-browser-chromium"}, args...)
+	return mcpOwnedCommand()
+}
+
+func createHeavyBrowserProfile(dir string, percent int) (err error) {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	if percent != 100 {
+		profile := filepath.Join(dir, "Default")
+		if err := os.Mkdir(profile, 0o700); err != nil {
+			return err
+		}
+		preferences, err := json.Marshal(M{"partition": M{"default_zoom_level": M{"x": math.Log(float64(percent)/100) / math.Log(1.2)}}})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(profile, "Preferences"), preferences, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func sceneChromiumCommand(chrome *exec.Cmd, stderr io.Writer) *exec.Cmd {
 	cmd := obs.Command(exe(), append([]string{"scene-chromium", chrome.Path}, chrome.Args[1:]...)...)
 	cmd.Dir, cmd.Env = os.Getenv("HOME"), mcpChildEnv(os.Getenv("PATH"))
@@ -291,14 +349,18 @@ func sceneChromiumCommand(chrome *exec.Cmd, stderr io.Writer) *exec.Cmd {
 }
 
 func browserNodeCommand(node string, config any, home string, check bool) *exec.Cmd {
+	// Linux limits each individual argument to 128 KiB. Split the trusted
+	// embedded adapter on a line boundary and restore its CLI arguments in Node.
+	cut := strings.LastIndexByte(projectBrowserScript[:len(projectBrowserScript)/2], '\n') + 1
+	const loadAdapter = "eval(process.argv.splice(1, 2).join(''))"
 	args := []string{"--import", "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(zoomUnitScript)),
-		"-e", projectBrowserScript, enc(config)}
+		"-e", loadAdapter, projectBrowserScript[:cut], projectBrowserScript[cut:], enc(config)}
 	if check {
 		args = append(args, "check")
 	}
 	c := obs.Command(node, args...)
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + os.TempDir()}
-	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION", mcpOwnerPIDKey} {
+	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION", mcpOwnerPIDKey, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"} {
 		if value := os.Getenv(key); value != "" {
 			c.Env = append(c.Env, key+"="+value)
 		}
@@ -335,10 +397,20 @@ func serveProjectBrowser(arg string) error {
 		if err != nil {
 			return err
 		}
-		if obj, _ := cfg.(M); obj["production"] != nil || jIsTrue(obj, "privateScenes") {
+		obj, ok := cfg.(M)
+		if !ok || obj["production"] != nil || jIsTrue(obj, "privateScenes") {
 			return errors.New("managed browser authority is ungranted")
 		}
-		cmd = browserCommand(cfg, os.Getenv("HOME"), false)
+		if generation := os.Getenv("FLEET_MCP_GENERATION"); generation != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+			binding, lease, err := mcpOwnerCall(os.Getenv("FLEET_MCP_OWNER"),
+				M{"action": "lookup", "generation": generation, "dependency": "fleet-browser-chromium"})
+			if err != nil {
+				return err
+			}
+			lease.Close()
+			obj["ownerBrowserLaunch"] = binding["runInOwner"] == true
+		}
+		cmd = browserCommand(obj, os.Getenv("HOME"), false)
 	}
 	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
 	return obs.RunCmd(cmd)
@@ -366,6 +438,33 @@ func browserProbe(config M, home string, authority *browserAuthority) error {
 		cmd.ExtraFiles = []*os.File{r}
 	}
 	return browserProbeCommand(context.Background(), cmd, authority != nil)
+}
+
+func (e *executor) browserAdmissionEnabled(ctx context.Context) (bool, error) {
+	if e.heavyJournalPath == "" {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeWait)
+	defer cancel()
+	c := heavyCommandClient{host: e.host, transport: newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))}
+	mode, err := c.exchange(ctx, contract.HeavyCommandRequest{Action: "poll"})
+	return mode.Enabled, err
+}
+
+// Probes with no owning command may use only the disabled legacy path.
+func (e *executor) allowLegacyBrowserProbe(ctx context.Context) error {
+	enabled, err := e.browserAdmissionEnabled(ctx)
+	if err != nil || enabled {
+		return browserProbeError("browser-readiness-admission-unavailable")
+	}
+	return nil
+}
+
+func (e *executor) browserProbe(config M, home string, authority *browserAuthority) error {
+	if err := e.allowLegacyBrowserProbe(e.baseCtx()); err != nil {
+		return err
+	}
+	return browserProbe(config, home, authority)
 }
 
 func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, production bool) error {
@@ -552,7 +651,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 	if productionErr == nil && (local || access.Production != nil || projectID == contract.ProductionBrowserProject) {
 		if authority, err := newBrowserAuthority(payload, access); err != nil {
 			productionErr = err
-		} else if err := browserProbe(authority.Config, home, authority); err != nil {
+		} else if err := e.browserProbe(authority.Config, home, authority); err != nil {
 			productionErr = errors.New("browser-production-probe-unready")
 			if projectID == contract.ProductionBrowserProject {
 				productionErr = errors.New("browser-production-identity-unready")
@@ -568,7 +667,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 		}
 		return nil, nil, err
 	}
-	return config, nil, browserProbe(config, home, nil)
+	return config, nil, e.browserProbe(config, home, nil)
 }
 
 const browserReadinessInterval = 10 * time.Minute
@@ -674,12 +773,12 @@ func configuredLocalBrowser() localBrowserRuntime {
 // sampleLocalBrowser shares one physical probe. awaiting distinguishes pending work
 // from a completed readiness reason. A runtime sample conveys no site authority.
 func (e *executor) sampleLocalBrowser(runtime localBrowserRuntime, start bool) (awaiting bool, reason string) {
-	return sampleBrowserProof(e.baseCtx(), &e.browserLaunch, runtime, start, time.Time{})
+	return sampleBrowserProof(e.baseCtx(), &e.browserLaunch, runtime, start, time.Time{}, e.probeLocalBrowser)
 }
 
 // An explicit command accepts only an attempt completed since its acceptance.
 // It shares a pending attempt and does not change the passive refresh cadence.
-func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime localBrowserRuntime, start bool, freshAfter time.Time) (awaiting bool, reason string) {
+func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime localBrowserRuntime, start bool, freshAfter time.Time, probe func(context.Context, localBrowserRuntime) error) (awaiting bool, reason string) {
 	h.Lock()
 	defer h.Unlock()
 	if h.stopped || hostCtx.Err() != nil || runtime.node == "" {
@@ -697,7 +796,7 @@ func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime 
 		h.attempt = attempt
 		errtrack.Go("browser.local.check", func() {
 			defer cancel()
-			err := probeLocalBrowser(ctx, runtime)
+			err := probe(ctx, runtime)
 			if ctx.Err() == nil && configuredLocalBrowser() != runtime {
 				cancel() // The result belongs to an incarnation that is no longer installed.
 			}
@@ -711,6 +810,13 @@ func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime 
 		return false, ""
 	}
 	return true, "browser-runtime-unready"
+}
+
+func (e *executor) probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
+	if err := e.allowLegacyBrowserProbe(ctx); err != nil {
+		return err
+	}
+	return probeLocalBrowser(ctx, runtime)
 }
 
 func (h *localBrowserHealth) finish(ctx context.Context, attempt *localBrowserAttempt, err error) {
@@ -1093,7 +1199,7 @@ func (e *executor) probeProductionBrowser() (bool, string) {
 		return false, "Production browser probe could not prepare an isolated home"
 	}
 	defer os.RemoveAll(home)
-	if err := browserProbe(authority.Config, home, authority); err != nil {
+	if err := e.browserProbe(authority.Config, home, authority); err != nil {
 		var launch browserLaunchProbeError
 		if errors.As(err, &launch) {
 			return false, "Production browser launch failed: " + string(launch)
