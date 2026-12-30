@@ -312,7 +312,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 				Capabilities:    capabilities,
 				ProtocolVersion: proto,
 				ServerInfo:      hubServerInfo{Name: "fleet", Version: "1"},
-				Instructions:    agentHubServerInstruction,
+				Instructions:    fdesignInstructions("") + "\n\nFor other requests, follow the usual Hub instructions. " + agentHubServerInstruction,
 			},
 		})
 		return
@@ -574,11 +574,14 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			},
 			mcpserve.Tool{
 				Name:        "project_context",
-				Description: "Read a granted project's resolved context, rules, roles and setup.",
+				Description: "Read a granted project's resolved context, rules, roles and setup. Pass fdesign: true to retrieve the current fdesign instruction bundle for that project.",
 				InputSchema: jsonBytes(hubToolSchema{
-					Type:       "object",
-					Required:   []string{"projectId"},
-					Properties: map[string]hubSchemaProp{"projectId": hubProjectProp(allIDs)},
+					Type:     "object",
+					Required: []string{"projectId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"fdesign":   {Type: "boolean", Description: "Read the fdesign instruction bundle, release and digest."},
+					},
 				}),
 			},
 			mcpserve.Tool{
@@ -1462,6 +1465,7 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		View      string   `json:"view"`
 		Search    string   `json:"search"`
 		Limit     *int     `json:"limit"`
+		Fdesign   bool     `json:"fdesign"`
 	}
 	if err := json.Unmarshal(rawArgs, &base); err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
@@ -1579,6 +1583,13 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 	res, err := a.runOp(q, opName, opBody, nil)
 	if err != nil {
 		return hubToolOutcome{projectID: &pid}, err
+	}
+	if tool == "project_context" && base.Fdesign {
+		bundle, err := resolvedFdesign(pid)
+		if err != nil {
+			return hubToolOutcome{projectID: &pid}, fail(503, "Fleet fdesign instructions are unavailable in this release")
+		}
+		return hubToolOutcome{projectID: &pid, result: bundle}, nil
 	}
 	// Verify single-object reads belong to the authorized project (runOp refreshes roster access).
 	// Both TaskGetReply and SessionGetReply return projectId at the top level.

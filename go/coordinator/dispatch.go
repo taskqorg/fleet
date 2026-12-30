@@ -4155,7 +4155,12 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, err
 		}
 	}
-	p.Skills, p.WebRoute = dp.Skills, strPtr(dp.WebRoute)
+	// Older saved profiles and queued turns may still select fdesign. It is
+	// delivered once as inline text without requesting a native skill tool.
+	p.Skills = slices.DeleteFunc(dp.Skills, func(raw json.RawMessage) bool {
+		return agentView[pipelineSkill](raw).ID == fdesignSkill
+	})
+	p.WebRoute = strPtr(dp.WebRoute)
 	if snapshot != nil {
 		instruction := ""
 		if p.Instructions != nil {
@@ -4441,6 +4446,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + sandboxInstruction + "\n\n" + readerInstruction))
 	}
+	p.Instructions = ptr(fdesignInstructions(deref(p.ProjectId)) + "\n\n" + deref(p.Instructions))
 	if noCheckout { // last: every step above reads the project as it is
 		if err := withoutCheckout(p, host); err != nil {
 			return none, err

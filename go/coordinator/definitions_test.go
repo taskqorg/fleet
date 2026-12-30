@@ -79,10 +79,52 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 			}
 		}
 	}
+	// Discovery advertises one way to read fdesign. Resolution supplies the
+	// portable material in every scope and the Fleet workflow only in Fleet.
+	library, err := skillsListOf(nil, []definitionRow{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := 0
+	for _, skill := range library.Skills {
+		if strings.HasPrefix(skill.Id, "fdesign") {
+			entries++
+			if skill.Id != "fdesign" || skill.Name != "fdesign" {
+				t.Errorf("unexpected fdesign registration: %s (%s)", skill.Id, skill.Name)
+			}
+		}
+	}
+	if entries != 1 {
+		t.Fatalf("fdesign has %d Library entries", entries)
+	}
+	discovery := 0
+	for _, tool := range hubToolCatalog([]agentHubProject{{ID: "fleet"}, {ID: "invented-project"}}, &Person{}) {
+		if strings.Contains(string(tool.InputSchema), `"fdesign":`) {
+			discovery++
+			if tool.Name != "project_context" {
+				t.Errorf("fdesign is advertised through %s", tool.Name)
+			}
+		}
+	}
+	if discovery != 1 {
+		t.Fatalf("fdesign has %d Hub discovery entries", discovery)
+	}
+	for _, project := range []string{"", "fleet", "invented-project"} {
+		bundle, err := resolvedFdesign(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bundle.ProjectID != project || bundle.Revision == "" || bundle.Release == "" ||
+			bundle.SHA256 != sha256Text(bundle.Text) || strings.Count(bundle.Text, "\n# fdesign\n") != 1 ||
+			!strings.Contains(bundle.Text, "fdesign revision") || !strings.Contains(bundle.Text, "Fork the retained design") ||
+			strings.Contains(bundle.Text, "# Fleet fdesign workflow") != (project == "fleet") {
+			t.Errorf("incomplete or out-of-scope fdesign bundle for project %q", project)
+		}
+	}
 	// Use the loader that supplies worker and reviewer execution payloads. These roles share
 	// the handoff instructions through their existing skill, including on saved profiles.
 	for profile, skill := range map[string]string{
-		"codex-designer":  "fdesign",
+		"codex-designer":  "design-first-ui",
 		"coding-worker":   "design-first-ui",
 		"claude-reviewer": "design-first-ui",
 		"codex-reviewer":  "design-first-ui",

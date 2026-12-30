@@ -312,6 +312,16 @@ An installed harness executable may be reused. Account access is supplied separa
 
 Later launches use current definitions unless a version or draft is selected; edits are not injected into a running session. Supplying an instruction does not prove it was followed: assess adherence from run history, tool calls, results and checks.
 
+### fdesign skill delivery
+
+The one advertised [fdesign entry](../config/skills/fdesign/SKILL.md) and its internal references ship from Fleet's release configuration. Say `Use fdesign for <task and project>`. For a capability-only check, say `fdesign revision`. The agent reports the loaded entry's revision and stops before reading a project or launching work. An unknown or ambiguous project requires clarification before project work.
+
+Managed agent launches load the entry and portable references in their resolved instructions, including on the next turn of a resumed conversation. The coordinator adds the internal Fleet workflow only to runs bound to `fleet`. The entry also works for profiles without a skill list. An already issued launch keeps its instructions. Start a fresh turn after the coordinator update to read the new revision. A legacy profile that lists `fdesign` uses the same delivery and does not load a second copy.
+
+External clients discover the entry in Fleet Hub's initialization instructions. For work, they call `project_context {projectId, fdesign: true}` for one authorized project. The response includes the exact assembled text, SHA-256, entry revision and coordinator release. A client checks the authenticated Fleet origin, project and digest before using the reply. It reads the operation again on resumption to check the current release and retains the pinned revision and inputs of any design already in progress. See [external client refresh and limitations](contracts/external-agents.md#fdesign-in-external-chats).
+
+Instruction delivery leaves tool grants, project access, implementation scope and decision authority with their existing owners. Project rules govern the work. The portable references describe verified transfer and replay. Archived kits may retain their original paths.
+
 ## Different kinds of settings
 
 | Kind | Resolution |
@@ -357,7 +367,7 @@ A catalogue is saved or a Lab method promoted only when each method that is not 
 
 Use `recommendation_set_scoped` to save an unambiguous method for a named capability. Use `recommendation_set` to update the unscoped project selection. Changing capability requires a new request ID. Omitting capability uses the catalogue’s base capability for automatic selection. If the base has no valid saved project selection, unscoped calls honor a valid legacy selection first, then a uniquely configured project pipeline, including a method from another capability.
 
-For Fleet UI, PM and designer profiles carry [fdesign](../config/skills/fdesign/SKILL.md). The PM links the task and the designer submits the retained previews through the [native decision workflow](design-system/README.md#design-first). An independent pipeline run cannot stand in for the task-bound owner decision. The Fleet-only `fdesign` method has no pipeline and names the official designer profile. Select it by design capability and start the project designer role on the task under `pm-tasks`; `pipeline_run` refuses this task-bound method. Project selections persist independently by capability. The unscoped catalogue and legacy `pipeline_run` retain the base `search-basic` default when they have no applicable project recommendation.
+For Fleet UI, the [internal fdesign workflow](../config/skills/fdesign/references/fleet.md) governs the authorized PM, designer and writer. The PM links the task and the designer submits the retained previews through the [native decision workflow](design-system/README.md#design-first). An independent pipeline run cannot stand in for the task-bound owner decision. The Fleet-only `fdesign` method has no pipeline and names the official designer profile. Select it by design capability and start the project designer role on the task under `pm-tasks`; `pipeline_run` refuses this task-bound method. Project selections persist independently by capability. The unscoped catalogue and legacy `pipeline_run` retain the base `search-basic` default when they have no applicable project recommendation.
 
 ### Pipeline development
 
