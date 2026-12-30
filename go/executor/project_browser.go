@@ -440,17 +440,21 @@ func browserProbe(config M, home string, authority *browserAuthority) error {
 	return browserProbeCommand(context.Background(), cmd, authority != nil)
 }
 
-// This legacy probe launches outside any worker ticket. Keep it available
-// only after the configured host confirms that its admission group is off.
-func (e *executor) allowLegacyBrowserProbe(ctx context.Context) error {
+func (e *executor) browserAdmissionEnabled(ctx context.Context) (bool, error) {
 	if e.heavyJournalPath == "" {
-		return nil
+		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeWait)
 	defer cancel()
 	c := heavyCommandClient{host: e.host, transport: newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))}
 	mode, err := c.exchange(ctx, contract.HeavyCommandRequest{Action: "poll"})
-	if err != nil || mode.Enabled {
+	return mode.Enabled, err
+}
+
+// Probes with no owning command may use only the disabled legacy path.
+func (e *executor) allowLegacyBrowserProbe(ctx context.Context) error {
+	enabled, err := e.browserAdmissionEnabled(ctx)
+	if err != nil || enabled {
 		return browserProbeError("browser-readiness-admission-unavailable")
 	}
 	return nil

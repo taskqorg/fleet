@@ -399,16 +399,17 @@ type codeCall struct {
 }
 
 type codeJob struct {
-	id     string
-	rt     *codeRuntime
-	output strings.Builder // output not yet replied
-	calls  []codeCall      // calls not yet replied
-	busy   int             // bridged calls in flight
-	ended  *[3]any         // the runtime's done line (ok, value, error) while calls are in flight
-	done   chan struct{}
-	ok     bool
-	value  any
-	err    any
+	id              string
+	launchNamespace string
+	rt              *codeRuntime
+	output          strings.Builder // output not yet replied
+	calls           []codeCall      // calls not yet replied
+	busy            int             // bridged calls in flight
+	ended           *[3]any         // the runtime's done line (ok, value, error) while calls are in flight
+	done            chan struct{}
+	ok              bool
+	value           any
+	err             any
 }
 
 type codeServer struct {
@@ -547,7 +548,7 @@ func (s *codeServer) code(source string, detach time.Duration) M {
 		return codeNote(M{"error": "runtime did not start: " + err.Error()}, true)
 	}
 	s.seq++
-	j := &codeJob{id: fmt.Sprintf("job-%d", s.seq), rt: rt, done: make(chan struct{})}
+	j := &codeJob{id: fmt.Sprintf("job-%d", s.seq), launchNamespace: newID(), rt: rt, done: make(chan struct{})}
 	s.jobs[j.id] = j
 	s.order = append(s.order, j.id)
 	s.mu.Unlock()
@@ -963,7 +964,7 @@ func (s *codeServer) line(rt *codeRuntime, line []byte) {
 func (s *codeServer) call(rt *codeRuntime, j *codeJob, m codeLine) {
 	start := time.Now()
 	server, tool, args := m.Server, m.Tool, m.Args.V
-	value, fail := s.bridge(rt, server, tool, args)
+	value, fail := s.bridgeInvocation(rt, server, tool, args, j.launchNamespace, m.key())
 	label := callLabel(server, tool)
 	call := codeCall{Tool: label, Outcome: "ok"}
 	if fail != nil {
@@ -1019,6 +1020,10 @@ func callError(outcome, code string, output any) *codeCallError {
 }
 
 func (s *codeServer) bridge(rt *codeRuntime, server, tool string, args any) (any, *codeCallError) {
+	return s.bridgeInvocation(rt, server, tool, args, "", "")
+}
+
+func (s *codeServer) bridgeInvocation(rt *codeRuntime, server, tool string, args any, namespace, callID string) (any, *codeCallError) {
 	if !truth(args) {
 		args = M{}
 	}
@@ -1028,7 +1033,10 @@ func (s *codeServer) bridge(rt *codeRuntime, server, tool string, args any) (any
 		}
 		switch tool {
 		case "sh":
-			return s.sh(rt, args)
+			if namespace == "" {
+				return s.sh(rt, args)
+			}
+			return s.shInvocation(rt, args, namespace, callID)
 		case "write", "edit":
 			return codeFile(s.spec.Dir, tool, args)
 		}

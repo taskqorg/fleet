@@ -6,10 +6,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,6 +36,10 @@ import (
 // stderr; a non-zero exit is a result, not a failure. rt is the runtime that sent the call: once a reset stopped it, no
 // new command starts for it.
 func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
+	return s.shInvocation(rt, arguments, "", "")
+}
+
+func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, callID string) (any, *codeCallError) {
 	// sh(cmd, {cwd, timeoutMs, args}); a field of another type reads as its zero value.
 	args := typed[struct {
 		Command   string      `json:"command"`
@@ -116,7 +122,35 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 				}
 			})
 		}
-		reply, socket, err := askHeavyLocal(launchCtx, tool)
+		var reply heavyLocalReply
+		var socket *net.UnixConn
+		if namespace == "" {
+			reply, socket, err = askHeavyLocal(launchCtx, tool)
+		} else {
+			if callID == "" || callID == "null" {
+				return nil, callError("error", "heavy-admission", "missing Code Mode call identity")
+			}
+			invocation := heavyInvocation{
+				ID:         fmt.Sprintf("%x", sha256.Sum256([]byte(namespace+"\x1f"+callID))),
+				Generation: 1,
+			}
+			output, _ := envLookup(cmd.Env, "FLEET_OUTPUT_DIR")
+			record := heavyInvocationOutputPath(output, invocation)
+			if record == "" {
+				return nil, callError("error", "heavy-admission", "missing Code Mode invocation receipt directory")
+			}
+			if err := recordHeavyInvocation(record, invocation); err != nil {
+				if !errors.Is(err, os.ErrExist) {
+					return nil, callError("error", "heavy-admission", err.Error())
+				}
+				invocation.Recover = true
+			}
+			reply, socket, err = askHeavyInvocation(launchCtx, tool, invocation)
+			if err == nil && invocation.Recover {
+				defer socket.Close()
+				return M{"state": reply.State, "launch": reply.Launch}, nil
+			}
+		}
 		if err != nil {
 			return nil, callError("error", "heavy-admission", err.Error())
 		}

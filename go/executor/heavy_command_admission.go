@@ -161,6 +161,13 @@ func (c heavyCommandClient) reconcile(ctx context.Context, work contract.HeavyCo
 			return err
 		}
 		observed.Result = phaseadmission.Released
+		recorded, err := c.journal.releasedLaunch(ctx, ticket)
+		if err != nil {
+			return err
+		}
+		if recorded {
+			observed.Condition = phaseadmission.OriginLaunchRecorded
+		}
 	default:
 		return errors.New("unknown heavy command directive")
 	}

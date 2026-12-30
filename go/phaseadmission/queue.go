@@ -77,19 +77,23 @@ type HostResult struct {
 	LimitedBy  string
 }
 
+// OriginLaunchRecorded is the authenticated origin's journal evidence after cleanup.
+const OriginLaunchRecorded = "origin-launch-recorded"
+
 type Entry struct {
 	Request
-	State     State
-	QueuedAt  time.Time
-	ChangedAt time.Time
-	Round     uint64
-	TriedIn   uint64
-	Bypasses  uint64
-	Reason    string
-	Responses map[string]HostResult
-	Released  map[string]bool
-	ReleaseAt map[string]time.Time `json:",omitempty"`
-	Stop      bool
+	State                State
+	QueuedAt             time.Time
+	ChangedAt            time.Time
+	Round                uint64
+	TriedIn              uint64
+	Bypasses             uint64
+	Reason               string
+	Responses            map[string]HostResult
+	Released             map[string]bool
+	ReleaseAt            map[string]time.Time `json:",omitempty"`
+	OriginLaunchRecorded bool                 `json:",omitempty"`
+	Stop                 bool
 }
 
 // Queue is the durable coordinator state of one admission group. Its owner
@@ -179,6 +183,7 @@ func (q *Queue) Next(now time.Time) *Entry {
 		e.Responses = make(map[string]HostResult, len(e.Hosts))
 		e.Released = make(map[string]bool, len(e.Hosts))
 		e.ReleaseAt = nil
+		e.OriginLaunchRecorded = false
 		e.Reason = ""
 		return e
 	}
@@ -314,6 +319,9 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 			e.ReleaseAt = make(map[string]time.Time)
 		}
 		e.ReleaseAt[host] = now
+		if host == e.OriginHost && answer.Condition == OriginLaunchRecorded {
+			e.OriginLaunchRecorded = true
+		}
 		e.ChangedAt = now
 		if len(e.Released) == len(e.Hosts) {
 			if e.Stop || e.State == Draining {

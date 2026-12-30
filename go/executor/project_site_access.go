@@ -277,16 +277,27 @@ func (e *executor) prepareExecutionBrowser(payload any, execution, home string, 
 		reason := "runtime_unavailable"
 		authority, err := newBrowserAuthority(payload, reply)
 		if err == nil {
-			reason = managedSiteProbeReason(e.browserProbe(authority.Config, home, authority))
-			if reason == "verified" {
-				request.Generation, request.TargetId = reply.Generation, reply.TargetId
-				fence := &siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request, Capture: siteManaged(reply.Capture)}
-				if fence.current() {
-					e.recordSiteProbe(project, execution, reply, reason, time.Since(started))
+			admitted, err := e.browserAdmissionEnabled(e.baseCtx())
+			if err == nil {
+				if !admitted {
+					reason = managedSiteProbeReason(browserProbe(authority.Config, home, authority))
+				}
+				if admitted || reason == "verified" {
+					request.Generation, request.TargetId = reply.Generation, reply.TargetId
+					fence := &siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request, Capture: siteManaged(reply.Capture)}
+					if !fence.current() {
+						return e.siteBrowserPreview(payload, home)
+					}
+					if admitted {
+						// The worker has not started yet. Its first admitted
+						// production browser must check identity before any action.
+						authority.Config["checkManagedIdentityOnOpen"] = true
+					} else {
+						e.recordSiteProbe(project, execution, reply, reason, time.Since(started))
+					}
 					authority.Fence = fence
 					return authority.Config, authority, nil
 				}
-				return e.siteBrowserPreview(payload, home)
 			}
 		}
 		e.recordSiteProbe(project, execution, reply, reason, time.Since(started))

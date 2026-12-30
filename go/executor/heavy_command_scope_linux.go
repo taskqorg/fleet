@@ -116,24 +116,37 @@ func (c heavyCommandClient) clean(ctx context.Context, ticket phaseadmission.Tic
 	}
 	defer root.Close()
 	name := filepath.Base(scope)
+	populated, err := heavyScopePopulated(root, name)
+	if err != nil || !populated {
+		return !populated && err == nil, err
+	}
+	if err := stopWorkerScope(ctx, dir); err != nil {
+		// A short-lived scope can exit between the population read and
+		// systemd's stop. Prove emptiness again before settling its fence.
+		populated, observedErr := heavyScopePopulated(root, name)
+		if observedErr == nil && !populated {
+			return true, nil
+		}
+		return false, errors.Join(err, observedErr)
+	}
+	return false, nil
+}
+
+func heavyScopePopulated(root *os.Root, name string) (bool, error) {
 	data, err := root.ReadFile(filepath.Join(name, "cgroup.events"))
 	if errors.Is(err, os.ErrNotExist) {
-		_, err = root.Stat(name)
-		return errors.Is(err, os.ErrNotExist), nil
+		_, statErr := root.Stat(name)
+		if errors.Is(statErr, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, errors.Join(err, statErr)
 	}
 	if err != nil {
 		return false, err
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if value, ok := strings.CutPrefix(line, "populated "); ok {
-			populated, err := strconv.ParseBool(value)
-			if err != nil {
-				return false, err
-			}
-			if populated {
-				return false, stopWorkerScope(ctx, dir)
-			}
-			return true, nil
+			return strconv.ParseBool(value)
 		}
 	}
 	return false, errors.New("heavy command scope population unavailable")

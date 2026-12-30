@@ -318,6 +318,7 @@ func (e *executor) probeReadinessBrowser(ctx context.Context, execution, command
 			client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
 				journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
 			cmd := obs.Command(exe(), "scoped-browser-readiness").Cmd
+			cmd.Stderr = os.Stderr // Preserve the fixed probe error in the executor log.
 			if _, err := client.scopeCommand(ctx, *reply.Ticket, cmd); err != nil {
 				return err
 			}

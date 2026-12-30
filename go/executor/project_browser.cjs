@@ -820,6 +820,8 @@ async function open(production = false) {
   if(liveZoom && !production)throw new BrowserProblem('zoomOrigin', true);
   if(browser && (cfg.production?.managed || damOrigin) && production !== productionContext)await close();
   if(browser)return;
+  if (production && cfg.checkManagedIdentityOnOpen && !process.env.FLEET_HEAVY_CONTROL)
+    throw new BrowserProblem('launch', true);
   if(liveZoom && production)await requireLegacyBrowserService();
   productionContext=production;
   if(production && cfg.checkGeneration) {
@@ -870,6 +872,15 @@ async function open(production = false) {
   page=context.pages()[0] || await context.newPage();
   observePage(page);
   await applyEmulation(page);
+  if (production && cfg.production?.managed && cfg.checkManagedIdentityOnOpen) {
+    try {
+      await bounded(checkProduction(cfg.production));
+      await requireGeneration();
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
   starting=undefined;
 }
 function actionTool(name, description, properties, required) {

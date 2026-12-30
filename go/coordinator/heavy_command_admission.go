@@ -157,6 +157,9 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			if ok {
 				reply.State, reply.Reason, reply.Continuation = new(string(entry.State)), new(entry.Reason), new(entry.Continuation)
 				reply.QueuedAt, reply.ChangedAt = new(entry.QueuedAt.UnixMilli()), new(entry.ChangedAt.UnixMilli())
+				if readMoved && entry.OriginLaunchRecorded {
+					reply.Reason = new(phaseadmission.OriginLaunchRecorded)
+				}
 			}
 		}
 		for _, work := range queue.Work(host) {

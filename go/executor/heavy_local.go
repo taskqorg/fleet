@@ -280,6 +280,9 @@ func (o *mcpOwner) recoverHeavyLocal(ctx context.Context, client heavyCommandCli
 	if reply.State == nil || str0(reply.Continuation) != invocation.ID {
 		return errors.New("original heavy command state unavailable")
 	}
+	if str0(reply.Reason) == phaseadmission.OriginLaunchRecorded {
+		return use(heavyLocalReply{State: *reply.State, Launch: "recorded"})
+	}
 	db, err := openHeavyCommandJournal(binding.Journal)
 	if err != nil {
 		return err

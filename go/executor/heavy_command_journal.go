@@ -221,3 +221,13 @@ func (j heavyCommandJournal) release(ctx context.Context, ticket phaseadmission.
 	})
 	return released && err == nil, errors.Join(err, proofErr)
 }
+
+// releasedLaunch reads the sealed record; release retains PID and birth
+// identity even after the host has proved its scope empty.
+func (j heavyCommandJournal) releasedLaunch(ctx context.Context, ticket phaseadmission.Ticket) (bool, error) {
+	var recorded bool
+	err := j.db.QueryRowContext(ctx, `SELECT pid IS NOT NULL AND coalesce(process_identity,'')<>''
+		FROM heavy_command_reservation WHERE request_id=? AND generation=? AND round=? AND state='released'`,
+		ticket.ID, ticket.Generation, ticket.Round).Scan(&recorded)
+	return recorded, err
+}
