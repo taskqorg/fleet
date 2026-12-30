@@ -31,6 +31,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	const host, execution = "browser-fixture", "zoom-smoke"
 	q := phaseadmission.Queue{Enabled: true}
 	var mu sync.Mutex
+	var siteAccess contract.BrowserAccessReply
 	queued := make(chan phaseadmission.Key, 2)
 	stopped := make(chan phaseadmission.Ticket, 2)
 	allow := make(chan struct{}, 2)
@@ -38,6 +39,23 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path == contract.RouteBrowserAccess.Path {
+			var req contract.BrowserAccessRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				http.Error(w, "bad browser access request", 400)
+				return
+			}
+			access := siteAccess
+			if req.Generation != nil {
+				if str0(req.Generation) != str0(access.Generation) {
+					http.Error(w, "revoked", 403)
+					return
+				}
+				access.Production = nil
+			}
+			_ = json.NewEncoder(w).Encode(access)
+			return
+		}
 		var req contract.HeavyCommandRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", 400)
@@ -49,6 +67,10 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		if req.Ticket != nil {
 			key = phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)}
 		}
+		boundExecution := str0(req.ExecutionId)
+		if req.ExecutionId == nil {
+			boundExecution = "browser-readiness:" + key.ID
+		}
 		var err error
 		switch req.Action {
 		case "poll":
@@ -57,12 +79,12 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 				return
 			}
 		case "submit":
-			if req.HostId != host || str0(req.ExecutionId) != execution || len(req.Demands) != 1 ||
+			if req.HostId != host || req.ExecutionId != nil && boundExecution != execution || len(req.Demands) != 1 ||
 				req.Demands[0].HostId != host || req.Demands[0].Bytes != zoomBrowserMemory {
 				http.Error(w, "unexpected admission binding", 400)
 				return
 			}
-			err = q.Submit(phaseadmission.Request{Key: key, Execution: execution, OriginHost: host,
+			err = q.Submit(phaseadmission.Request{Key: key, Execution: boundExecution, OriginHost: host,
 				Continuation: str0(req.Continuation), Hosts: map[string]phaseadmission.Demand{host: {Bytes: zoomBrowserMemory}}}, now)
 			if err == nil {
 				queued <- key
@@ -88,7 +110,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 			}
 		case "stop":
 			err = q.Stop(key, "fixture completion", now)
-			if entry, ok := q.Command(key, execution, host); ok && err == nil {
+			if entry, ok := q.Command(key, boundExecution, host); ok && err == nil {
 				stopped <- phaseadmission.Ticket{Key: key, Round: entry.Round}
 			}
 		default:
@@ -99,7 +121,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 			http.Error(w, err.Error(), 409)
 			return
 		}
-		if entry, ok := q.Command(key, execution, host); ok {
+		if entry, ok := q.Command(key, boundExecution, host); ok {
 			reply.State, reply.Continuation = new(string(entry.State)), &entry.Continuation
 			if entry.State == phaseadmission.Granted {
 				reply.Work = append(reply.Work, contract.HeavyCommandWork{Action: "start",
@@ -122,7 +144,8 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	defer func() { _ = owner.close(); removeMCPOwnerDir(owner.dir) }()
 	secret := filepath.Join(dir, "host")
 	noErr(t, os.WriteFile(secret, []byte("invented-browser-fixture-not-a-secret"), 0o600))
-	owner.heavyLocal = &heavyLocalBinding{Host: host, URL: gateway.URL, SecretFile: secret, Journal: journalPath, Slice: "/fixture"}
+	slice := os.Getenv("FLEET_BROWSER_SMOKE_SLICE")
+	owner.heavyLocal = &heavyLocalBinding{Host: host, URL: gateway.URL, SecretFile: secret, Journal: journalPath, Slice: slice, ChromeBytes: zoomBrowserMemory}
 	owner.readyOnce.Do(func() { close(owner.ready) })
 	t.Setenv("FLEET_HEAVY_CONTROL", owner.socket)
 	t.Setenv("FLEET_HEAVY_EXECUTOR", candidate)
@@ -194,13 +217,16 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		}
 		return false
 	}
-	grant := func() phaseadmission.Key {
+	grant := func(before ...func()) phaseadmission.Key {
 		select {
 		case key := <-queued:
 			var starts int
 			noErr(t, db.QueryRow("SELECT count(*) FROM heavy_command_reservation WHERE request_id=? AND pid IS NOT NULL", key.ID).Scan(&starts))
 			if starts != 0 || hasNewActiveUnit() {
 				t.Fatal("unit started before the grant")
+			}
+			for _, check := range before {
+				check()
 			}
 			allow <- struct{}{}
 			return key
@@ -209,7 +235,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 			return phaseadmission.Key{}
 		}
 	}
-	settle := func(family string, key phaseadmission.Key) {
+	settle := func(family string, key phaseadmission.Key, refused ...bool) {
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		var ticket phaseadmission.Ticket
@@ -221,12 +247,16 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		var scope string
 		var pid, starts int
 		noErr(t, db.QueryRow("SELECT count(*),coalesce(max(scope),''),coalesce(max(pid),0) FROM heavy_command_reservation WHERE request_id=?", key.ID).Scan(&starts, &scope, &pid))
-		if ticket.Key != key || starts != 1 || pid == 0 || !strings.HasPrefix(scope, "private-zoom:") {
+		if ticket.Key != key || starts != 1 || (pid == 0) != (len(refused) > 0) || scope == "" {
 			t.Fatalf("%s: expected one recorded launch on the original ticket", family)
 		}
 		for {
 			ok, err := journal.release(ctx, ticket, func(launch heavyCommandLaunch) (bool, error) {
-				return cleanZoomUnit(ctx, strings.TrimPrefix(launch.Scope, "private-zoom:"))
+				if scope, ok := strings.CutPrefix(launch.Scope, "private-zoom:"); ok {
+					return cleanZoomUnit(ctx, scope)
+				}
+				client := heavyCommandClient{slice: slice, journal: journal}
+				return client.clean(ctx, ticket, launch.Scope)
 			})
 			noErr(t, err)
 			if ok {
@@ -234,7 +264,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 				err := q.Report(ticket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, time.Now())
 				mu.Unlock()
 				noErr(t, err)
-				t.Logf("%s: waited, one launch (round %d, PID %d), inactive/empty unit, reservation released", family, ticket.Round, pid)
+				t.Logf("%s: waited, round %d, recorded launch PID %d (zero means no start), cleanup verified and reservation released", family, ticket.Round, pid)
 				return
 			}
 			select {
@@ -314,4 +344,15 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		}
 	}
 	t.Log("unknown admission mode refused replay before creating a unit")
+
+	mu.Lock()
+	modeOverride = ""
+	mu.Unlock()
+	browserSceneAdmissionSmoke(t, owner, dir, captures, grant, settle)
+	t.Setenv("FLEET_HEAVY_CONTROL", "")
+	browserPassiveAdmissionSmoke(t, dir, owner.heavyLocal, grant, settle, func(access contract.BrowserAccessReply) {
+		mu.Lock()
+		defer mu.Unlock()
+		siteAccess = access
+	})
 }
