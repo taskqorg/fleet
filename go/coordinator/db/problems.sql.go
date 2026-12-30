@@ -1579,13 +1579,14 @@ func (q *Queries) ProblemOpenQuestions(ctx context.Context, arg ProblemOpenQuest
 	return items, nil
 }
 
-const problemOwnerInfo = `-- name: ProblemOwnerInfo :one
-SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
+const problemOwnerInfo = `-- name: ProblemOwnerInfo :many
+SELECT b.id, s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
-WHERE b.id = $1
+WHERE b.id = ANY($1::text[])
 `
 
 type ProblemOwnerInfoRow struct {
+	ID           string
 	Name         string
 	Unavailable  bool
 	Paused       bool
@@ -1594,17 +1595,31 @@ type ProblemOwnerInfoRow struct {
 }
 
 // A problem owner's display name, availability (problemOut) and what the waiting list says of it (problemWaiting): one light read, not the bot page's.
-func (q *Queries) ProblemOwnerInfo(ctx context.Context, id string) (ProblemOwnerInfoRow, error) {
-	row := q.db.QueryRow(ctx, problemOwnerInfo, id)
-	var i ProblemOwnerInfoRow
-	err := row.Scan(
-		&i.Name,
-		&i.Unavailable,
-		&i.Paused,
-		&i.WakesFailing,
-		&i.Director,
-	)
-	return i, err
+func (q *Queries) ProblemOwnerInfo(ctx context.Context, ids []string) ([]ProblemOwnerInfoRow, error) {
+	rows, err := q.db.Query(ctx, problemOwnerInfo, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemOwnerInfoRow
+	for rows.Next() {
+		var i ProblemOwnerInfoRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Unavailable,
+			&i.Paused,
+			&i.WakesFailing,
+			&i.Director,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const problemOwnerName = `-- name: ProblemOwnerName :one

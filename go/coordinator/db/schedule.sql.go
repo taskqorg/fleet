@@ -50,9 +50,6 @@ SELECT 'task'::text AS kind, t.id::text AS id, coalesce(t.code, '')::text AS cod
        t.title::text AS title, t.not_before::timestamptz AS due_at, coalesce(t.created_by, '')::text AS set_by
 FROM task t WHERE t.state IN ('queued', 'waiting') AND t.not_before > now()
 UNION ALL
-SELECT 'problem'::text, p.id::text, ('P-' || p.seq)::text, coalesce(p.project_id, '')::text, ''::text, p.snoozed_until::timestamptz, ''::text
-FROM problem p WHERE p.state = 'open' AND p.phase = 'snoozed' AND p.snoozed_until > now()
-UNION ALL
 SELECT 'key'::text, k.id::text, ''::text, coalesce(k.project_id, '')::text, k.connection_id::text, (k.payload->>'expiresAt')::date::timestamptz, ''::text
 FROM connection_key k WHERE k.state = 'active' AND k.payload->>'expiresAt' ~ '^\d{4}-\d{2}-\d{2}$'
 UNION ALL
@@ -76,9 +73,8 @@ type ScheduleDatesRow struct {
 	SetBy     string
 }
 
-// The dates that other records carry, soonest first (schedule_view): a task's start time, the end of a Problem's
-// snooze, the end day of an active connection key, the end of a balancing setting. Each table's row security decides
-// what the caller sees. A Problem gives its code, never its words.
+// The dates that other records carry, soonest first (schedule_view): a task's start time, the
+// end day of an active connection key, the end of a balancing setting. Each table's row security decides what the caller sees.
 func (q *Queries) ScheduleDates(ctx context.Context) ([]ScheduleDatesRow, error) {
 	rows, err := q.db.Query(ctx, scheduleDates)
 	if err != nil {
@@ -166,6 +162,90 @@ func (q *Queries) ScheduleOperationRuns(ctx context.Context, arg ScheduleOperati
 			&i.At,
 			&i.Failed,
 			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scheduleReturningProblems = `-- name: ScheduleReturningProblems :many
+SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, problem.lifecycle, problem.target_kind, problem.target_id, problem.defect_class, problem.disposition_until, problem.observation
+FROM problem
+WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until > now()
+  AND ($1::text = '' OR project_id = $1 OR ($2::bool AND project_id IS NULL))
+ORDER BY snoozed_until, seq
+`
+
+type ScheduleReturningProblemsParams struct {
+	ProjectID     string
+	IncludeSystem bool
+}
+
+type ScheduleReturningProblemsRow struct {
+	Problem Problem
+}
+
+func (q *Queries) ScheduleReturningProblems(ctx context.Context, arg ScheduleReturningProblemsParams) ([]ScheduleReturningProblemsRow, error) {
+	rows, err := q.db.Query(ctx, scheduleReturningProblems, arg.ProjectID, arg.IncludeSystem)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScheduleReturningProblemsRow
+	for rows.Next() {
+		var i ScheduleReturningProblemsRow
+		if err := rows.Scan(
+			&i.Problem.ID,
+			&i.Problem.Seq,
+			&i.Problem.Cause,
+			&i.Problem.Source,
+			&i.Problem.Rule,
+			&i.Problem.ProjectID,
+			&i.Problem.Text,
+			&i.Problem.Data,
+			&i.Problem.State,
+			&i.Problem.Phase,
+			&i.Problem.OwnerBotID,
+			&i.Problem.Note,
+			&i.Problem.Work,
+			&i.Problem.QuestionID,
+			&i.Problem.Count,
+			&i.Problem.Misses,
+			&i.Problem.QuietWakes,
+			&i.Problem.Reopened,
+			&i.Problem.OpenedAt,
+			&i.Problem.SeenAt,
+			&i.Problem.PhaseAt,
+			&i.Problem.ClosedAt,
+			&i.Problem.CloseReason,
+			&i.Problem.TombstonedAt,
+			&i.Problem.WokenAt,
+			&i.Problem.WakeReason,
+			&i.Problem.StallSince,
+			&i.Problem.StallStage,
+			&i.Problem.StallDeadline,
+			&i.Problem.StallPassID,
+			&i.Problem.Severity,
+			&i.Problem.SnoozedUntil,
+			&i.Problem.WatchNoisyAt,
+			&i.Problem.SeenReadAt,
+			&i.Problem.NoteAt,
+			&i.Problem.HeldBy,
+			&i.Problem.HeldAt,
+			&i.Problem.HeldNeed,
+			&i.Problem.GivenTo,
+			&i.Problem.EmptyRunBy,
+			&i.Problem.Lifecycle,
+			&i.Problem.TargetKind,
+			&i.Problem.TargetID,
+			&i.Problem.DefectClass,
+			&i.Problem.DispositionUntil,
+			&i.Problem.Observation,
 		); err != nil {
 			return nil, err
 		}

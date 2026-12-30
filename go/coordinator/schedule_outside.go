@@ -23,10 +23,10 @@ func init() { op("schedule_outside", scheduleOutside) }
 const scheduleOutsideLimit = 8 * time.Second
 
 // The fixed workflow sources in Fleet's repository (.github/workflows).
-var scheduleWorkflows = []struct{ file, event, cadence string }{
-	{"pins.yml", "schedule", "Every day 03:43 UTC"},
-	{"vuln.yml", "schedule", "Every day 04:17 UTC"},
-	{deliveryReleaseWorkflowFile, "workflow_dispatch", "On release dispatch"},
+var scheduleWorkflows = []struct{ file, scheduledCadence string }{
+	{"pins.yml", "Every day 03:43 UTC"},
+	{"vuln.yml", "Every day 04:17 UTC"},
+	{deliveryReleaseWorkflowFile, ""},
 }
 
 func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.ScheduleOutsideReply, error) {
@@ -43,21 +43,19 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 			if entry != "" && entry != "workflow:"+w.file {
 				continue
 			}
-			wf := row("workflow:"+w.file, w.file, "GitHub runs this workflow of "+ciOwner+"/"+ciRepo, w.cadence)
-			if w.event == "workflow_dispatch" {
-				wf.Group = contract.ScheduleGroupNotify
-			}
+			wf := row("workflow:"+w.file, w.file, "GitHub runs this workflow of "+ciOwner+"/"+ciRepo, "Trigger unknown")
 			wf.ProjectId, wf.Source, wf.Target, wf.HasHistory = ptr(ciProject), ptr("GitHub"), ptr(ciOwner+"/"+ciRepo), ptr(true)
 			if entry != "" {
-				out.History = scheduleWorkflowHistory(ctx, q.app, w.file, w.event, deref(r.RunId), now)
+				out.History = scheduleWorkflowHistory(ctx, q.app, w.file, deref(r.RunId), now)
 				out.Rows = append(out.Rows, wf)
 				break
 			}
-			last, err := lastScheduledRun(ctx, q.app, w.file, w.event, now)
+			last, err := lastScheduleWorkflowRun(ctx, q.app, w.file, now)
 			if err != nil {
 				wf.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindUnavailable, "GitHub could not be read")
 			} else if at, err := time.Parse(time.RFC3339, last.CreatedAt); err == nil {
 				run := scheduleGitHubRun(last)
+				wf.Group, wf.When = scheduleWorkflowTrigger(last.Event, w.file, w.scheduledCadence)
 				wf.LastAt, wf.State, wf.LastResult, wf.Open = formatTimeOpt(&at), contract.ScheduleStateOk, &run, run.Open
 				if failedRequiredCI(deref(last.Conclusion)) {
 					wf.State = contract.ScheduleStateFailed
@@ -131,6 +129,19 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 	return out, nil
 }
 
+func scheduleWorkflowTrigger(event, workflow, scheduledCadence string) (contract.ScheduleGroup, string) {
+	switch event {
+	case "schedule":
+		return contract.ScheduleGroupRepeating, firstString(scheduledCadence, "Scheduled")
+	case "workflow_dispatch":
+		return contract.ScheduleGroupNotify, "On " + strings.TrimSuffix(workflow, ".yml") + " dispatch"
+	case "":
+		return contract.ScheduleGroupOutside, "Trigger unknown"
+	default:
+		return contract.ScheduleGroupNotify, "On event · " + strings.ReplaceAll(event, "_", " ")
+	}
+}
+
 func scheduleOutsideReason(at time.Time, kind contract.ScheduleReasonKind, text string) *contract.ScheduleReason {
 	return &contract.ScheduleReason{Kind: kind, Text: text, ObservedAt: *formatTimeOpt(&at)}
 }
@@ -151,7 +162,7 @@ func scheduleGitHubRun(run dhRun) contract.ScheduleRun {
 	return row
 }
 
-func scheduleWorkflowHistory(ctx context.Context, a *App, workflow, event, runID string, now time.Time) *contract.ScheduleHistory {
+func scheduleWorkflowHistory(ctx context.Context, a *App, workflow, runID string, now time.Time) *contract.ScheduleHistory {
 	first := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -6)
 	out := &contract.ScheduleHistory{
 		From: first.Format(time.DateOnly), Through: *formatTimeOpt(&now), Complete: true, Runs: []contract.ScheduleRun{},
@@ -176,7 +187,7 @@ func scheduleWorkflowHistory(ctx context.Context, a *App, workflow, event, runID
 			var result struct {
 				Runs []dhRun `json:"workflow_runs"`
 			}
-			if err := read(&result, "workflow_runs_day", "workflow", workflow, "event", event,
+			if err := read(&result, "schedule_workflow_runs_day", "workflow", workflow,
 				"date", day.Format(time.DateOnly), "page", strconv.Itoa(page)); err != nil {
 				out.Complete = false
 				break
@@ -219,11 +230,11 @@ func scheduleWorkflowHistory(ctx context.Context, a *App, workflow, event, runID
 	return out
 }
 
-// lastScheduledRun: the newest finished run for this event, today or yesterday; none: a zero run.
-func lastScheduledRun(ctx context.Context, a *App, workflow, event string, now time.Time) (last dhRun, err error) {
+// lastScheduleWorkflowRun reads the newest finished run today or yesterday, regardless of its event.
+func lastScheduleWorkflowRun(ctx context.Context, a *App, workflow string, now time.Time) (last dhRun, err error) {
 	for day := 0; day < 2 && last.ID == 0; day++ {
-		raw, err := githubReadKeyed(ctx, a, ciProject, "workflow_runs_day", map[string]string{"owner": ciOwner, "repo": ciRepo,
-			"workflow": workflow, "event": event, "date": now.AddDate(0, 0, -day).Format(time.DateOnly), "page": "1"})
+		raw, err := githubReadKeyed(ctx, a, ciProject, "schedule_workflow_runs_day", map[string]string{"owner": ciOwner, "repo": ciRepo,
+			"workflow": workflow, "date": now.AddDate(0, 0, -day).Format(time.DateOnly), "page": "1"})
 		if err != nil {
 			return last, err
 		}

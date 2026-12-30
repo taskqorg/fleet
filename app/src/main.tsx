@@ -424,7 +424,8 @@ function App() {
   return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={loc() + '?' + query()} nav={nav()} current={activeNav()} title={shellTitle()} onGo={openSection} pins={pins()} onPins={savePins} search={isOpen() && !viewer() ? search : []} ready={shown()} wall={wall()} pinnedZone={isOpen() ? railPinned : undefined}
     onTalk={isOpen() && !viewer() && !wall() ? talk : undefined}
     searchIdle={<FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} />}
-    focus={isOpen() && !viewer() ? <Focus go={go} outside={outside()} /> : undefined}
+    focus={isOpen() && !viewer() && current() !== 'schedule' && !(current() === 'projects' && new URLSearchParams(query()).get('facet') === 'schedule')
+      ? <Focus go={go} outside={outside()} /> : undefined}
     widths={geometry().widths} onWidth={setWidth} panels={geometry().panels} onPanel={setPanel}
     // Logout clears this person's stored data first (at most 2 s: a blocked IndexedDB delete must not keep the person signed in), then ends the Cloudflare Access session.
     user={isOpen() && user() ? { name: user()!, onLogout: () => { Promise.race([Promise.all([forget(), clearAll(true)]), new Promise(r => setTimeout(r, 2000))]).finally(() => location.assign('/cdn-cgi/access/logout')); }, version: versionInfo() } : undefined}>
