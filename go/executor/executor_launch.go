@@ -808,7 +808,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			writable = append([]any{cache}, gitRoots...)
 		}
 		auth := codeAuthorityFor(name, cfg, work, codeReadRoots, writable, sp.GitNetwork != nil && *sp.GitNetwork, readOnly, e.root)
-		auth.env = M{"FLEET_INPUT_DIR": inputDir, "FLEET_OUTPUT_DIR": outputDir}
+		auth.env = M{"FLEET_INPUT_DIR": inputDir, "FLEET_OUTPUT_DIR": outputDir, runMarkerKey: execution}
 		if bunDir != "" && auth.shell != nil {
 			auth.shell["toolDir"] = bunDir
 			if jAt(auth.shell, "sandbox") == true {

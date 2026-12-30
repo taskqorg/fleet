@@ -1,0 +1,52 @@
+name: Go and scratch admission evidence
+on:
+  pull_request:
+    paths:
+      - '.github/cover/**'
+      - '.github/workflows/cover-admission.yml'
+permissions:
+  contents: read
+jobs:
+  cover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check isolated runner provenance
+        env:
+          RUNNER_PROVENANCE: ${{ runner.environment }}
+        run: |
+          test "$RUNNER_PROVENANCE" = github-hosted
+          test "$GITHUB_REPOSITORY" = taskqorg/fleet
+          systemd-detect-virt --vm
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          test "$(id -u)" != 0
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up disposable Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap postgresql
+          sudo systemctl stop postgresql.service
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          # Permit only bubblewrap to create the namespaces the executor requests on Ubuntu.
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile cover-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' |
+            sudo apparmor_parser -r
+      - name: Trace base then candidate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/cover/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cover-admission-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cover-evidence/
+          if-no-files-found: error
