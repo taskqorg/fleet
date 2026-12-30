@@ -61,8 +61,9 @@ func init() {
 		code := 503 // still starting until startAll ran
 		if a := healthApp; a != nil {
 			waiters, oldest := a.store.globalQueue.waiting()
+			dbWaiters, dbOldest := a.store.globalDBWait.waiting()
 			out.Writes = &healthWrites{
-				Waiters: waiters, OldestWaitMs: oldest.Milliseconds(), PoolInUse: a.store.pool.Stat().AcquiredConns(),
+				Waiters: waiters + dbWaiters, OldestWaitMs: max(oldest, dbOldest).Milliseconds(), PoolInUse: a.store.pool.Stat().AcquiredConns(),
 			}
 			code = 200
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
