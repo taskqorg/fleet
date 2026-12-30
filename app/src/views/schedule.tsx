@@ -5,7 +5,7 @@ import { op, writeOnce, type Ops } from '../api.ts';
 import { prefs } from '../prefs.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp, useView } from '../store.ts';
-import { problemTitle } from './problem-signals.ts';
+import { returningProblemTitle } from './problem-signals.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
 import { ScheduleEditor, ScheduleQuickInterval, initialSchedule, scheduleTiming, type ScheduleDraft } from './schedule-editor.tsx';
 
@@ -47,7 +47,7 @@ const nextTime = (r: Row, date: ReturnType<typeof catalogTimeLabels>['format']) 
   return 'Time unknown';
 };
 const groups = ['Needs a look', 'On change', 'Recurring', 'On event', 'On demand', returning, 'Once', 'Outside Fleet', systemTimers, 'Paused'];
-const rowName = (r: Row) => r.group === 'returning' ? problemTitle(r.name) || r.problemCode || r.name : r.name;
+const rowName = (r: Row) => r.group === 'returning' ? returningProblemTitle(r.name) || r.problemCode || r.name : r.name;
 const rowProject = (r: Row) => r.projectId || 'System';
 const cadence = (r: Row, timeZone: string) => {
   if (r.timing?.when === 'at') return 'Once';
@@ -138,10 +138,18 @@ export function Schedule(props: { project?: string }) {
       (!relevant.some(t => !t.exclude) || relevant.some(t => !t.exclude && t.value === v));
   });
   const tokens = () => text().toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const filtered = createMemo(() => all().filter(r => matches(r) && (field() || tokens().every(token =>
-    [r.name, r.target, r.does, r.when, r.problemCode, r.group === 'returning' ? rowProject(r) : r.projectId,
-      r.source, r.setBy, triggerGroup(r), stateWord[r.state], reason(r), availableFilters['Last result'](r)]
-      .some(v => v?.toLowerCase().includes(token))))));
+  const filtered = createMemo(() => {
+    const query = tokens();
+    return all().filter(r => {
+      if (!matches(r)) return false;
+      if (field() || !query.length) return true;
+      const isReturn = r.group === 'returning';
+      const values = [r.name, isReturn ? rowName(r) : undefined, r.target, r.does, r.when, r.problemCode,
+        isReturn ? rowProject(r) : r.projectId, r.source, r.setBy, triggerGroup(r), stateWord[r.state], reason(r),
+        availableFilters['Last result'](r)];
+      return query.every(token => values.some(v => v?.toLowerCase().includes(token)));
+    });
+  });
   const shown = () => filtered().filter(r => (r.state === 'paused') === paused());
   const returnsOpen = () => returningOpen() ?? !!(tokens().length && !field() || terms().length);
   const closeSearch = () => { setOffers(false); setField(undefined); editTerm(undefined); };
