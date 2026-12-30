@@ -115,7 +115,10 @@ func reviewerAdmissionFixture(args []string) error {
 			}
 		}
 	}()
-	note(M{"sample": sample, "slice": e.workerSlicePath})
+	// The initial capacity diagnostic has no per-ticket charges. Sample.Charged
+	// has struct keys that the JSON encoder cannot represent, even when empty.
+	note(M{"sample": M{"at": sample.At, "free": sample.Free, "ceiling": sample.Ceiling, "limitedBy": sample.LimitedBy},
+		"slice": e.workerSlicePath})
 	command := func(kind, run, session string, payload M) error {
 		body := M{"kind": kind, "id": kind + "-" + run, "executionId": run, "sessionId": session}
 		if payload != nil {

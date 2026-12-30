@@ -23,6 +23,11 @@ def ns(utc):
 
 events = lines("coordinator.ndjson")
 host = lines("host.ndjson")
+# Older traces emitted a null first row for the optional capacity diagnostic.
+# Every other row must be an object. None can stand in for required evidence.
+if host and host[0] is None:
+    host = host[1:]
+assert all(isinstance(row, dict) for row in host), "invalid host evidence row"
 launches = {}
 settlements = {}
 for run in ("bot-first", "review", "bot-resume"):
@@ -40,6 +45,7 @@ for run in ("bot-first", "review", "bot-resume"):
     final = scope_rows[-1]
     assert final["state"] == "released" and final["birth"]
     assert final["scopeAbsent"] or "populated 0" in final["cgroupEvents"]
+    assert final["intent"]["Valid"] and final["changed"]["Valid"]
     # changed_at is written only after local cleanup proof, before host report.
     assert final["intent"]["Int64"] >= ns(grant["ChangedAt"]) // 10**6 - 1
     assert final["changed"]["Int64"] <= ns(settled["ReleaseAt"][host_id]) // 10**6
@@ -81,7 +87,11 @@ busy_entry = busy[0]["entry"]
 reading = busy_entry["Responses"][host_id]
 assert reading["Remaining"] < busy_entry["Hosts"][host_id]["Bytes"] <= reading["Free"]
 assert settlements["review"] < next(e["seq"] for e in resumed if e["entry"]["State"] == "granted")
-assert all(r["pid"] == 0 for r in host if r.get("id") == busy_entry["ID"] and r.get("round") == busy_entry["Round"])
+busy_rows = [
+    r for r in host if r.get("id") == busy_entry["ID"] and r.get("round") == busy_entry["Round"]
+    and r.get("generation") == busy_entry["Generation"]
+]
+assert busy_rows and all(r["pid"] == 0 for r in busy_rows)
 
 first, continuation = read("bot-first.peer.json"), read("bot-resume.peer.json")
 assert first["method"] == "thread/start" and continuation["method"] == "thread/resume"
