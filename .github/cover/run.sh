@@ -24,7 +24,9 @@ for arm in base head; do
   (
     set -e
     cd "$source/go"
-    export COVER_BIN="$RUNNER_TEMP/executor-$arm"
+    release="$RUNNER_TEMP/cover-install-$arm/releases/$sha"
+    mkdir -p "$release"
+    export COVER_BIN="$release/fleet-executor"
     export COVER_PROOF="$RUNNER_TEMP/cover-proof-$arm"
     export GOCACHE="$RUNNER_TEMP/cover-go-cache-$arm"
     go build -o "$COVER_BIN" ./executor
@@ -44,9 +46,14 @@ for arm in base head; do
           COVER_DRIVER="$COVER_DRIVER" GOCACHE="$GOCACHE" \
           "$COVER_PROOF" -test.v -test.run "^TestCoverAdmission$" -test.timeout 240s
       '
-  ) 2>&1 | tee "$COVER_EVIDENCE/run.log"
+  ) > "$COVER_EVIDENCE/run.log" 2>&1
   result=$?
   set -e
-  if (( result != 0 )); then status=1; fi
+  if (( result != 0 )); then
+    status=1
+    # Keep full originals in the artifact. Put the failing scenarios near
+    # the end of the job log for the managed CI diagnostic's bounded tail.
+    awk '/^=== RUN/ { scenario=$0; detail="" } /MCP result:|worker start=/ { detail=substr($0,1,900) } /unavailable|outside its ticket|outside ticket|scratch directories remain|mode channel directories remain|admission observation differs|no base regression|^#|undefined:|panic:/ { print scenario "\n" detail "\n" $0 } /--- FAIL/ { print }' "$COVER_EVIDENCE/run.log"
+  fi
 done
 exit "$status"

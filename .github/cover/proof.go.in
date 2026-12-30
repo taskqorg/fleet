@@ -74,6 +74,9 @@ func TestCoverAdmission(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			taskDir := filepath.Join(root, "data")
+			execution := "cover-" + tc.name
+			workTemp := runTempDir(taskDir, execution)
 			work := filepath.Join(root, "work")
 			dir := filepath.Join(root, "worker")
 			home := filepath.Join(root, "home")
@@ -200,7 +203,7 @@ func TestStage(t *testing.T) {
 						if _, err := os.Stat(compilerTrace); !os.IsNotExist(err) {
 							early = true
 						}
-						files, err := filepath.Glob(filepath.Join(root, "data", "run-tmp", "cover-"+tc.name, "fleet-check.*"))
+						files, err := coverScratchPaths(workTemp)
 						if err != nil || len(files) != 0 {
 							early = true
 						}
@@ -239,9 +242,7 @@ func TestStage(t *testing.T) {
 			}))
 			defer server.Close()
 
-			guard := &installSet{Paths: []string{filepath.Join(home, "releases")}}
-			taskDir := filepath.Join(root, "data")
-			execution := "cover-" + tc.name
+			guard := &installSet{Paths: []string{filepath.Dir(filepath.Dir(bin))}}
 			spec := workerSpec{Kind: "script", Execution: execution, DataDir: taskDir, Dir: dir, Work: work, Root: work,
 				CmdPath: "/bin/bash", CmdArgs: []string{"/bin/bash", "-c", tc.command}, CmdDir: work, Guard: guard, ProjectID: "cover",
 				HeavyLocal: &heavyLocalBinding{Host: "cover-host", URL: server.URL, SecretFile: token, Journal: journalPath,
@@ -355,7 +356,7 @@ func TestStage(t *testing.T) {
 				}
 				write(filepath.Join(store, "stage.cgroup"), string(content), 0600)
 			}
-			found, err := filepath.Glob(filepath.Join(taskDir, "run-tmp", execution, "fleet-check.*"))
+			found, err := coverScratchPaths(workTemp)
 			if err != nil || len(found) != 0 {
 				t.Fatalf("scratch directories remain: %v %v", found, err)
 			}
@@ -423,4 +424,15 @@ func TestStage(t *testing.T) {
 	if base && differences == 0 {
 		t.Fatal("no base regression reproduced")
 	}
+}
+
+// The sandbox mounts its own backing directory as /tmp. The scratch runner
+// creates the same fleet-check directory under either form of TMPDIR.
+func coverScratchPaths(runTemp string) ([]string, error) {
+	native, err := filepath.Glob(filepath.Join(runTemp, "fleet-check.*"))
+	if err != nil {
+		return nil, err
+	}
+	sandbox, err := filepath.Glob(filepath.Join(runTemp, "fleet-code-tmp-*", "fleet-check.*"))
+	return append(native, sandbox...), err
 }
