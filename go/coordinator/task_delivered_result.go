@@ -415,7 +415,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 		return err
 	}
 	before, exists := deliveredTaskResultOf(t)
-	if exists && !data.HumanOnly && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
+	if exists && !data.HumanOnly && data.RepresentOriginals == nil && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
 		return nil
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
@@ -477,6 +477,43 @@ func sameOffer(a, b questionData) bool {
 	return string(jsonBytes(a)) == string(jsonBytes(b))
 }
 
+type representedAcceptanceRead struct {
+	resultID string
+	files    []representedOriginalRead
+}
+
+// Recheck the bytes before acquiring the task acceptance write lock. The
+// acceptance transaction binds this observation to the current offer and rows.
+func prepareRepresentedAcceptance(q *Request, taskID, resultID string) error {
+	q.representedAcceptance = nil
+	if !idOK(taskID) || !idOK(resultID) {
+		return nil
+	}
+	return q.app.store.Read(q.ctx(), q, func(sub *Request) error {
+		if err := authorizeOp(sub, "task_accept"); err != nil {
+			return err
+		}
+		t, err := taskLoad(sub, taskID)
+		if err != nil {
+			return err
+		}
+		offer, ok := deliveredTaskResultOf(t)
+		if !ok || offer.RepresentOriginals == nil || offer.ResultID != resultID || offer.PausedProof != "" ||
+			t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
+			return nil
+		}
+		if !maySettleDeliveredResult(sub, t, true) {
+			return fail(403, "This actor cannot settle the delivered result")
+		}
+		files, err := readRepresentedOriginals(sub, offer.ArtifactIds, true)
+		if err != nil {
+			return err
+		}
+		q.representedAcceptance = &representedAcceptanceRead{resultID: resultID, files: files}
+		return nil
+	})
+}
+
 func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reopen bool) (contract.TaskDetail, error) {
 	var empty contract.TaskDetail
 	if !idOK(r.TaskId) {
@@ -514,6 +551,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
+	}
+	if offer.RepresentOriginals != nil && (r.VisualReview != nil || strings.TrimSpace(deref(r.NotOccurred)) != "") {
+		return empty, fail(409, "A re-presented result requires ordinary acceptance with every verified original")
 	}
 	if offer.Departure != "" && !answersInPerson(q) && ownerDecision == nil {
 		return empty, fail(403, "A person must decide the reported departure from the approved design.")
@@ -618,6 +658,18 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	if basis.reviewed = reviewed; r.VisualReview != nil && r.VisualReview.NotChecked != "" {
 		basis.gap, basis.gapDetail = true, strings.TrimSpace(basis.gapDetail+" Not checked by the accepting agent: "+r.VisualReview.NotChecked)
+	}
+	if offer.RepresentOriginals != nil {
+		files, err := readRepresentedOriginals(q, offer.ArtifactIds, false)
+		if err != nil {
+			return empty, err
+		}
+		observed := q.representedAcceptance
+		if len(ids) != len(offer.ArtifactIds) || observed == nil || observed.resultID != offer.ResultID ||
+			!slices.Equal(observed.files, files) || !slices.Equal(offer.RepresentedFiles, files) {
+			return empty, fail(409, "Acceptance needs the complete, unchanged set of re-presented originals")
+		}
+		basis.reviewed = append(basis.reviewed, "re-presented originals verified, historical relationship unknown")
 	}
 	if unseen := strings.TrimSpace(deref(r.NotOccurred)); unseen != "" {
 		basis.reviewed = append(basis.reviewed, notSeenLive+unseen)

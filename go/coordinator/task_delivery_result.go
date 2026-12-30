@@ -2432,7 +2432,7 @@ func offeredDelivery(q *Request, t db.Task, ref *deliveryMergedPR) (*deliveryMer
 }
 
 func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
-	if data.MergeOriginals {
+	if data.MergeOriginals || data.RepresentOriginals != nil {
 		t, err := taskLoad(q, taskID)
 		if err != nil {
 			return taskAcceptanceResult{}, err
@@ -2440,7 +2440,7 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 		if data.Delivery == nil {
 			return taskAcceptanceResult{}, errAcceptanceDeliveryProof
 		}
-		result, err := mergeOriginalsResult(q, t, data.ArtifactIds, pending, data.Delivery)
+		result, err := mergeOriginalsResult(q, t, data.ArtifactIds, pending, data.Delivery, data.RepresentOriginals)
 		if err == nil && result.id == "" {
 			err = errRetainedResultReconciliation
 		}

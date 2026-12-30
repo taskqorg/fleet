@@ -611,6 +611,8 @@ type Request struct {
 	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
 	stallsRead   *workStallsRead
 
+	representedAcceptance *representedAcceptanceRead // verified before task_accept takes its write lock
+
 	questionPublication    *questionPublicationRead // Scoped to one read-only eligibility calculation.
 	questionListTiming     *questionListTiming      // Owned by a traced questions_list request.
 	ownerStallRetryPreview bool                     // Generic work-stall card eligibility projection.
