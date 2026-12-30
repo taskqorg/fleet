@@ -16,7 +16,7 @@ const ticket = (requestId: string, round: number) => ({requestId, generation: 1,
 const issued = (reply: {work: {action: string, ticket: ReturnType<typeof ticket>}[]}, requestId: string, action: string) =>
   reply.work.find(work => work.ticket.requestId === requestId && work.action === action)?.ticket.round ?? 0;
 
-async function createAndEnable(w: World) {
+async function createAndEnable(w: World, twoHosts = false) {
   const {c, op, until} = w;
   const projectId = 'admission-wait-regression';
   await op('project_create', {id: projectId, requestId: randomUUID(), content: {settings: {
@@ -30,9 +30,21 @@ async function createAndEnable(w: World) {
   const executionId = await until('running execution with receipt', 30_000, () =>
     c.sql(`SELECT id FROM execution WHERE task_id=${lit(task.id)} AND kind='agent_run' AND state='running' AND started_at IS NOT NULL`).trim());
   const group = (name: string, fields: object = {}) => op('heavy_command_group_' + name, {groupId, ...fields});
-  const plan = await group('preview', {hosts: [HOST]});
+  const other = 'wait-other-host';
+  const hosts = [HOST];
+  let otherSecret: string | undefined;
+  if (twoHosts) {
+    const origin = await group('preview', {hosts});
+    otherSecret = (await op('hosts_register', {id: other})).secret;
+    w.ok('observe second host', await w.host('poll', {
+      hostId: other, platform: 'linux', version: origin.hosts[0].version, capabilities: [],
+      stores: [], problems: [], activeExecutions: [], projectRoots: [], gitConnections: [],
+    }, otherSecret));
+    hosts.push(other);
+  }
+  const plan = await group('preview', {hosts});
   const created = await group('change', {
-    action: 'create', hosts: [HOST], requestId: 'create', revision: plan.revision, planToken: plan.planToken,
+    action: 'create', hosts, requestId: 'create', revision: plan.revision, planToken: plan.planToken,
   });
   assert.equal(created.result.mode, 'disabled');
   const observed = await group('preview');
@@ -43,8 +55,8 @@ async function createAndEnable(w: World) {
   };
   const enabled = await group('change', enable);
   assert.equal(enabled.result.mode, 'enabled');
-  const exchange = async (message: object) =>
-    w.ok('heavy-command', await w.host('heavy-command', {hostId: HOST, ...message}));
+  const exchange = async (message: object, secondHost = false) => w.ok('heavy-command', await w.host(
+    'heavy-command', {hostId: secondHost ? other : HOST, ...message}, secondHost ? otherSecret : undefined));
   const state = () => JSON.parse(c.sql(`SELECT state FROM heavy_command_group WHERE id=${lit(groupId)}`));
   return {
     exchange, state,
@@ -55,20 +67,21 @@ async function createAndEnable(w: World) {
       assert.equal(replay.replayed, true);
       assert.deepEqual(replay.result, enabled.result);
     },
-    submit: (id: string, gibibytes: number) => exchange({
+    submit: (id: string, gibibytes: number, multiHost = false) => exchange({
       action: 'submit', executionId, ticket: ticket(id, 0), continuation: id,
-      demands: [{hostId: HOST, bytes: gibibytes * gib, unknown: false}],
+      demands: (multiHost ? hosts : [HOST]).map(hostId => ({hostId, bytes: gibibytes * gib, unknown: false})),
     }),
     report: (id: string, round: number, result: 'busy' | 'prepared' | 'unmeasured' | 'released',
-      remaining = 7, freshness: 'current' | 'legacy' | 'legacy-expired' | 'expired' = 'current') => {
+      remaining = 7, freshness: 'current' | 'legacy' | 'legacy-expired' | 'expired' | 'overlong' = 'current',
+      secondHost = false) => {
       const observedAt = Date.now();
       return exchange({action: 'report', ticket: ticket(id, round), answer: {
         result, condition: 'Invented CI host reply', free: remaining * gib, remaining: remaining * gib, limitedBy: '',
         observedAt: result === 'released' || result === 'unmeasured' ? 0
-          : observedAt - (freshness === 'legacy-expired' ? 121_000 : 1000),
+          : observedAt - (freshness === 'legacy-expired' || freshness === 'overlong' ? 121_000 : 1000),
         ...((result === 'busy' || result === 'prepared') && !freshness.startsWith('legacy')
           ? {freshUntil: freshness === 'expired' ? observedAt - 1 : observedAt + 119_000} : {}),
-      }});
+      }}, secondHost);
     },
     stop: (id: string) => exchange({action: 'stop', executionId, ticket: ticket(id, 0)}),
   };
@@ -129,12 +142,23 @@ async function verifyBypass(queue: Awaited<ReturnType<typeof createAndEnable>>, 
   await queue.report('next', 1, 'released');
   await queue.stop('old');
   await queue.report('old', round, 'released');
-  assert.deepEqual(queue.state().Entries.map((e: {State: string}) => e.State), ['settled', 'settled', 'settled']);
+  assert.deepEqual(['old', 'fit', 'next'].map(id => queue.entry(id).State), ['settled', 'settled', 'settled']);
 }
 
 async function verifyCurrent(w: World) {
-  const fresh = await createAndEnable(w);
+  const fresh = await createAndEnable(w, true);
   assert.equal(fresh.state().MaxBypass, 1);
+  assert.equal(issued(await fresh.submit('both-hosts', 8, true), 'both-hosts', 'prepare'), 1);
+  assert.equal(issued(await fresh.exchange({action: 'poll'}, true), 'both-hosts', 'prepare'), 1);
+  await fresh.submit('smaller', 7);
+  await fresh.report('both-hosts', 1, 'busy');
+  await fresh.report('both-hosts', 1, 'unmeasured', 0, 'current', true);
+  assert.equal(issued(await fresh.report('both-hosts', 1, 'released'), 'smaller', 'prepare'), 0);
+  await fresh.report('both-hosts', 1, 'released', 0, 'current', true);
+  assert.equal(issued(await fresh.exchange({action: 'poll'}), 'smaller', 'prepare'), 0);
+  assert.equal(fresh.entry('both-hosts').Reason, 'unmeasured');
+  await fresh.stop('smaller');
+  await fresh.stop('both-hosts');
   assert.equal(issued(await fresh.submit('old', 8), 'old', 'prepare'), 1);
   await fresh.submit('fit', 7);
   await fresh.report('old', 1, 'unmeasured');
@@ -146,7 +170,10 @@ async function verifyCurrent(w: World) {
   await fresh.report('old', 3, 'busy', 7, 'legacy-expired');
   assert.equal(issued(await fresh.report('old', 3, 'released'), 'fit', 'prepare'), 0);
   assert.equal(issued(await fresh.exchange({action: 'resample'}), 'old', 'prepare'), 4);
-  await verifyBypass(fresh, 4);
+  await fresh.report('old', 4, 'busy', 7, 'overlong');
+  assert.equal(issued(await fresh.report('old', 4, 'released'), 'fit', 'prepare'), 0);
+  assert.equal(issued(await fresh.exchange({action: 'resample'}), 'old', 'prepare'), 5);
+  await verifyBypass(fresh, 5);
   assert.equal((await w.ask('heavy_command_group_preview', {groupId}, MEMBER)).status, 403);
   console.log('WAIT candidate: Unmeasured and expired Busy fenced younger; refusal spent zero, grant spent one; older went next');
 }

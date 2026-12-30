@@ -47,8 +47,9 @@ func (e Entry) blocksSweep(maxBypass uint64, now time.Time) bool {
 		if answer.Result != Busy {
 			continue
 		}
-		if answer.FreshUntil.IsZero() {
-			answer.FreshUntil = answer.ObservedAt.Add(HostSampleMaxAge)
+		limit := answer.ObservedAt.Add(HostSampleMaxAge)
+		if answer.FreshUntil.IsZero() || answer.FreshUntil.After(limit) {
+			answer.FreshUntil = limit
 		}
 		if answer.fresh(now) {
 			return false
@@ -361,7 +362,14 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 		}
 		return nil
 	}
-	if e.State == Aborting || e.Released[host] {
+	if e.State == Aborting {
+		// A participant already preparing can report missing measurements during rollback.
+		if !e.Stop && e.Reason == string(Busy) && answer.Result == Unmeasured {
+			e.Responses[host], e.Reason, e.ChangedAt = answer, string(Unmeasured), now
+		}
+		return nil
+	}
+	if e.Released[host] {
 		return nil // The rollback decision has already fenced the preparation.
 	}
 	if e.State != Preparing {

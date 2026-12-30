@@ -264,6 +264,7 @@ jobs:
             git archive "$base" | tar -x -C "$TMPDIR/wait-base"
             (cd "$TMPDIR/wait-base/go" && CGO_ENABLED=0 go build -mod=readonly -o "$TMPDIR/wait-base-coordinator" ./coordinator)
             test -x go/bin/fleet-coordinator
+            node tests/trial/admission-bypass.ts
             FLEET_TRIAL_SERVER="$TMPDIR/wait-base-coordinator" node tests/trial/admission-bypass.ts --upgrade
           '
       - uses: actions/cache/save@v4
