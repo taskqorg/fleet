@@ -36,6 +36,11 @@ finish() {
   if [[ -n $(find "$work" -name postmaster.pid -o -type d -name 'fleet-browser-*' -o -type d -name 'fleet-check.*') ]]; then
     cleanup=failed
   fi
+  # Staging seals the tool tree read-only. Restore owner directory writes
+  # only inside this run's staging tree so it can be removed as the runner.
+  if [[ -d $work/tools ]]; then
+    find "$work/tools" -type d -exec chmod u+w {} + || cleanup=failed
+  fi
   rm -rf -- "$work" || cleanup=failed
   [[ ! -e $work ]] || cleanup=failed
   printf 'fixtureExit=%s\nnamespaceProcesses=%s\ncleanup=%s\n' "$status" "$processes" "$cleanup" > "$evidence/cleanup.txt"

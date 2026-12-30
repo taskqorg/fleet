@@ -41,7 +41,6 @@ func TestResourceQueueCI(t *testing.T) {
 		!strings.HasPrefix(os.Getenv("PGHOST"), "/proc/") || !strings.HasSuffix(os.Getenv("PGHOST"), "/fd/8/pg") {
 		t.Fatal("requires check-scratch's private PostgreSQL socket")
 	}
-	appRoutes()
 	e := openTestCoordinator(t, false)
 	healthApp = e.app
 	if !strings.HasPrefix(e.server.URL, "http://127.0.0.1:") {
