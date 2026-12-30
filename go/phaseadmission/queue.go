@@ -90,6 +90,8 @@ type Entry struct {
 // ticket or grant. Admission is disabled unless Enabled is explicitly set.
 type Queue struct {
 	Enabled   bool
+	Draining  bool
+	Revision  int64
 	MaxBypass uint64
 	Entries   []Entry
 	Sweep     uint64
@@ -139,6 +141,9 @@ func (q *Queue) Submit(r Request, now time.Time) error {
 func (q *Queue) Next(now time.Time) *Entry {
 	if !q.Enabled {
 		for _, e := range q.Entries {
+			if q.Draining && e.State == Granted {
+				continue
+			}
 			_ = q.Stop(e.Key, ErrDisabled.Error(), now)
 		}
 		return nil
@@ -219,7 +224,7 @@ func (q *Queue) Work(host string) []HostWork {
 				action = "prepare"
 			}
 		case Granted:
-			if q.Enabled {
+			if q.Enabled || q.Draining {
 				action = "start"
 			}
 		case Aborting, Draining:

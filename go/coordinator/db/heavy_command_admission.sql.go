@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
 const heavyCommandExecuting = `-- name: HeavyCommandExecuting :many
@@ -38,6 +39,18 @@ func (q *Queries) HeavyCommandExecuting(ctx context.Context, ids []string) ([]He
 		return nil, err
 	}
 	return items, nil
+}
+
+const heavyCommandGroupCreate = `-- name: HeavyCommandGroupCreate :execrows
+INSERT INTO heavy_command_group(id) VALUES($1) ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) HeavyCommandGroupCreate(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, heavyCommandGroupCreate, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const heavyCommandGroupEventAdd = `-- name: HeavyCommandGroupEventAdd :exec
@@ -76,6 +89,17 @@ func (q *Queries) HeavyCommandGroupLock(ctx context.Context, id string) ([]byte,
 	return state, err
 }
 
+const heavyCommandGroupRead = `-- name: HeavyCommandGroupRead :one
+SELECT state FROM heavy_command_group WHERE id=$1
+`
+
+func (q *Queries) HeavyCommandGroupRead(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, heavyCommandGroupRead, id)
+	var state []byte
+	err := row.Scan(&state)
+	return state, err
+}
+
 const heavyCommandGroupUpdate = `-- name: HeavyCommandGroupUpdate :exec
 UPDATE heavy_command_group SET state=$2 WHERE id=$1
 `
@@ -90,8 +114,50 @@ func (q *Queries) HeavyCommandGroupUpdate(ctx context.Context, arg HeavyCommandG
 	return err
 }
 
+const heavyCommandLockHostObservations = `-- name: HeavyCommandLockHostObservations :many
+SELECT id FROM host_observation WHERE id=ANY($1::text[])
+ORDER BY id FOR SHARE
+`
+
+func (q *Queries) HeavyCommandLockHostObservations(ctx context.Context, hosts []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, heavyCommandLockHostObservations, hosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const heavyCommandMemberAdd = `-- name: HeavyCommandMemberAdd :execrows
+INSERT INTO heavy_command_member(host_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING
+`
+
+type HeavyCommandMemberAddParams struct {
+	HostID  string
+	GroupID string
+}
+
+func (q *Queries) HeavyCommandMemberAdd(ctx context.Context, arg HeavyCommandMemberAddParams) (int64, error) {
+	result, err := q.db.Exec(ctx, heavyCommandMemberAdd, arg.HostID, arg.GroupID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const heavyCommandMembers = `-- name: HeavyCommandMembers :many
-SELECT host_id FROM heavy_command_member WHERE group_id=$1
+SELECT host_id FROM heavy_command_member WHERE group_id=$1 ORDER BY host_id
 `
 
 func (q *Queries) HeavyCommandMembers(ctx context.Context, groupID string) ([]string, error) {
@@ -112,6 +178,65 @@ func (q *Queries) HeavyCommandMembers(ctx context.Context, groupID string) ([]st
 		return nil, err
 	}
 	return items, nil
+}
+
+const heavyCommandOperatorHosts = `-- name: HeavyCommandOperatorHosts :many
+SELECT h.host_id, h.state, o.last_seen_at,
+ coalesce(o.payload->>'platform','')::text AS platform,
+ coalesce(o.payload->>'version','')::text AS version
+FROM host h LEFT JOIN host_observation o ON o.id=h.host_id AND o.tombstoned_at IS NULL
+WHERE h.host_id=ANY($1::text[]) ORDER BY h.host_id
+`
+
+type HeavyCommandOperatorHostsRow struct {
+	HostID     string
+	State      string
+	LastSeenAt *time.Time
+	Platform   string
+	Version    string
+}
+
+func (q *Queries) HeavyCommandOperatorHosts(ctx context.Context, hosts []string) ([]HeavyCommandOperatorHostsRow, error) {
+	rows, err := q.db.Query(ctx, heavyCommandOperatorHosts, hosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeavyCommandOperatorHostsRow
+	for rows.Next() {
+		var i HeavyCommandOperatorHostsRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.State,
+			&i.LastSeenAt,
+			&i.Platform,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const heavyCommandOperatorReceipt = `-- name: HeavyCommandOperatorReceipt :one
+SELECT value FROM audit_log WHERE target=$1 AND field='heavy-command-group'
+ AND value->'mutation'->>'requestId'=$2::text ORDER BY seq DESC LIMIT 1
+`
+
+type HeavyCommandOperatorReceiptParams struct {
+	Target    string
+	RequestID string
+}
+
+func (q *Queries) HeavyCommandOperatorReceipt(ctx context.Context, arg HeavyCommandOperatorReceiptParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, heavyCommandOperatorReceipt, arg.Target, arg.RequestID)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }
 
 const heavyCommandWaitPut = `-- name: HeavyCommandWaitPut :execrows

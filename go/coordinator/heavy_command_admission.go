@@ -48,7 +48,8 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			queue.ObserveChange()
 		case "submit":
 			if !queue.Enabled {
-				return nil
+				// A retry may be recovering an already granted ticket while its group drains.
+				break
 			}
 			if req.Ticket == nil || ticket.Round != 0 || deref(req.ExecutionId) == "" || deref(req.Continuation) == "" {
 				return fail(400, "Expected heavy command identity and continuation")
@@ -163,54 +164,63 @@ func reconcileHeavyCommandOwners(q *Request, queue *phaseadmission.Queue, now ti
 // group binding before reaching it. Raw group state is never an agent reply.
 func (a *App) changeHeavyCommandGroup(ctx context.Context, group string, apply func(*Request, *phaseadmission.Queue) error) error {
 	return a.store.Write(ctx, nil, []string{NOLOCK}, func(q *Request) error {
-		raw, err := q.db().HeavyCommandGroupLock(q.ctx(), group)
+		queue, err := lockHeavyCommandGroup(q, group)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return phaseadmission.ErrDisabled
 		}
 		if err != nil {
 			return err
 		}
-		var queue phaseadmission.Queue
-		if err := json.Unmarshal(raw, &queue); err != nil {
-			return err
-		}
-		previous := jsonBytes(queue)
-		before := make([][]byte, len(queue.Entries))
-		for i := range queue.Entries {
-			before[i] = jsonBytes(queue.Entries[i])
-		}
-		if err := apply(q, &queue); err != nil {
-			return err
-		}
-		for i, entry := range queue.Entries {
-			current := jsonBytes(entry)
-			if i < len(before) && slices.Equal(before[i], current) {
-				continue
-			}
-			if err := q.db().HeavyCommandGroupEventAdd(q.ctx(), db.HeavyCommandGroupEventAddParams{GroupID: group, Entry: current}); err != nil {
-				return err
-			}
-			if entry.Parked() {
-				n, err := q.db().HeavyCommandWaitPut(q.ctx(), db.HeavyCommandWaitPutParams{
-					GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
-					ExecutionID: entry.Execution, HostID: new(entry.OriginHost),
-				})
-				if err != nil {
-					return err
-				}
-				if n == 0 && i == len(before) {
-					return fail(409, "The execution no longer owns the heavy command")
-				}
-			} else if err := q.db().HeavyCommandWaitResume(q.ctx(), db.HeavyCommandWaitResumeParams{
-				GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
-			}); err != nil {
-				return err
-			}
-		}
-		state := jsonBytes(queue)
-		if slices.Equal(state, previous) {
-			return nil
-		}
-		return q.db().HeavyCommandGroupUpdate(q.ctx(), db.HeavyCommandGroupUpdateParams{ID: group, State: state})
+		return applyHeavyCommandGroup(q, group, &queue, apply)
 	})
+}
+
+func lockHeavyCommandGroup(q *Request, group string) (phaseadmission.Queue, error) {
+	raw, err := q.db().HeavyCommandGroupLock(q.ctx(), group)
+	var queue phaseadmission.Queue
+	if err == nil {
+		err = json.Unmarshal(raw, &queue)
+	}
+	return queue, err
+}
+
+func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queue, apply func(*Request, *phaseadmission.Queue) error) error {
+	previous := jsonBytes(queue)
+	before := make([][]byte, len(queue.Entries))
+	for i := range queue.Entries {
+		before[i] = jsonBytes(queue.Entries[i])
+	}
+	if err := apply(q, queue); err != nil {
+		return err
+	}
+	for i, entry := range queue.Entries {
+		current := jsonBytes(entry)
+		if i < len(before) && slices.Equal(before[i], current) {
+			continue
+		}
+		if err := q.db().HeavyCommandGroupEventAdd(q.ctx(), db.HeavyCommandGroupEventAddParams{GroupID: group, Entry: current}); err != nil {
+			return err
+		}
+		if entry.Parked() {
+			n, err := q.db().HeavyCommandWaitPut(q.ctx(), db.HeavyCommandWaitPutParams{
+				GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
+				ExecutionID: entry.Execution, HostID: new(entry.OriginHost),
+			})
+			if err != nil {
+				return err
+			}
+			if n == 0 && i == len(before) {
+				return fail(409, "The execution no longer owns the heavy command")
+			}
+		} else if err := q.db().HeavyCommandWaitResume(q.ctx(), db.HeavyCommandWaitResumeParams{
+			GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
+		}); err != nil {
+			return err
+		}
+	}
+	state := jsonBytes(queue)
+	if slices.Equal(state, previous) {
+		return nil
+	}
+	return q.db().HeavyCommandGroupUpdate(q.ctx(), db.HeavyCommandGroupUpdateParams{ID: group, State: state})
 }

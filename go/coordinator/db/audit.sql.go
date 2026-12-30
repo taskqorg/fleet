@@ -747,16 +747,18 @@ SELECT seq, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target',
 FROM audit_log
 WHERE ($1::text = '' OR target = $1::text)
  AND ($2::boolean OR target <> 'people' AND (split_part(target, ':', 1) <> 'person-group' OR target = ANY($3::text[])))
- AND ($4::bigint IS NULL OR seq < $4::bigint)
-ORDER BY seq DESC LIMIT $5::int
+ AND ($4::boolean OR split_part(target, ':', 1) <> 'heavy-command-group')
+ AND ($5::bigint IS NULL OR seq < $5::bigint)
+ORDER BY seq DESC LIMIT $6::int
 `
 
 type AuditRecordsParams struct {
-	Target string
-	Owner  bool
-	Groups []string
-	Before *int64
-	Lim    int32
+	Target    string
+	Owner     bool
+	Groups    []string
+	Architect bool
+	Before    *int64
+	Lim       int32
 }
 
 type AuditRecordsRow struct {
@@ -771,6 +773,7 @@ func (q *Queries) AuditRecords(ctx context.Context, arg AuditRecordsParams) ([]A
 		arg.Target,
 		arg.Owner,
 		arg.Groups,
+		arg.Architect,
 		arg.Before,
 		arg.Lim,
 	)
