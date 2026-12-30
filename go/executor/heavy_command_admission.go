@@ -47,6 +47,11 @@ func (c heavyCommandClient) exchange(ctx context.Context, req contract.HeavyComm
 	if failure != nil {
 		return reply, failure
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil ||
+		string(fields["enabled"]) != "true" && string(fields["enabled"]) != "false" {
+		return reply, errors.New("heavy command admission mode unavailable")
+	}
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		return reply, err
 	}

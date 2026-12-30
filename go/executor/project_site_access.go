@@ -40,7 +40,11 @@ type siteBrowserFence struct {
 }
 
 func (f *siteBrowserFence) current() bool {
-	reply, status := requestBrowserAccess(context.Background(), f.Coordinator, f.Token, f.Request)
+	return f.currentContext(context.Background())
+}
+
+func (f *siteBrowserFence) currentContext(ctx context.Context) bool {
+	reply, status := requestBrowserAccess(ctx, f.Coordinator, f.Token, f.Request)
 	return status == http.StatusOK && siteManaged(reply.Managed) &&
 		reply.Generation != nil && *reply.Generation == str0(f.Request.Generation) && (!f.Capture || siteManaged(reply.Capture))
 }
@@ -142,9 +146,9 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	}
 	started := time.Now()
 	reason := "runtime_unavailable"
+	request.Generation = reply.Generation
+	fence := siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request}
 	record := func() {
-		request.Generation = reply.Generation
-		fence := siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request}
 		if e.baseCtx().Err() == nil && request.Generation != nil && fence.current() {
 			e.recordSiteProbe(ref.ProjectId, "", reply, reason, time.Since(started))
 		}
@@ -157,11 +161,12 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 		record()
 		return
 	}
-	if reply.Production == nil {
+	if reply.Production == nil || reply.Generation == nil {
 		return
 	}
 	authority, err := newBrowserAuthority(M{"projectId": ref.ProjectId}, reply)
 	if err == nil {
+		authority.Fence = &fence
 		home, err := os.MkdirTemp("", "fleet-site-access-check-")
 		if err == nil {
 			defer os.RemoveAll(home)

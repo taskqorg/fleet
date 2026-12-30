@@ -438,6 +438,9 @@ func browserProbeWith(ctx context.Context, binding *heavyLocalBinding, config M,
 		cmd.ExtraFiles = []*os.File{r}
 	}
 	return withBrowserProbeScope(ctx, binding, "", newHeavyInvocation(), cmd, func(bool) error {
+		if authority != nil && authority.Fence != nil && !authority.Fence.currentContext(ctx) {
+			return browserProbeError("authority-changed")
+		}
 		return browserProbeCommand(ctx, cmd, authority != nil)
 	})
 }
@@ -768,9 +771,13 @@ func (h *localBrowserHealth) ready() bool {
 	return !h.last.IsZero() && time.Since(h.last) < browserReadinessInterval+probeWait && h.err == nil
 }
 
-func (e *executor) browserCapabilityReady(productionReady bool) bool {
+func (e *executor) browserCapabilityReady() bool {
 	runtime := configuredLocalBrowser()
-	productionReady = productionReady && e.browserHealth.proves(runtime)
+	e.browserHealth.Lock()
+	e.browserHealth.current = runtime
+	e.browserHealth.Unlock()
+	ready, _ := e.productionBrowserStatus()
+	productionReady := ready != nil && *ready && e.browserHealth.proves(runtime)
 	_, reason := e.sampleLocalBrowser(runtime, runtime.bindingOK && !productionReady)
 	return e.baseCtx().Err() == nil && (productionReady && runtime.node != "" || runtime.bindingOK && reason == "")
 }
@@ -1171,6 +1178,7 @@ type productionBrowserHealth struct {
 	detail  string
 	ready   bool
 	runtime localBrowserRuntime
+	current localBrowserRuntime
 }
 
 func (h *productionBrowserHealth) proves(runtime localBrowserRuntime) bool {
@@ -1188,7 +1196,8 @@ func (e *executor) productionBrowserStatus() (*bool, []contract.EdgeProblem) {
 	if h.detail == productionBrowserTimeout {
 		interval = time.Minute
 	}
-	if !h.busy && time.Since(h.last) >= interval {
+	staleRuntime := h.runtime != h.current
+	if !h.busy && (staleRuntime || time.Since(h.last) >= interval) {
 		h.busy = true
 		errtrack.Go("browser.production.check", func() {
 			runtime := configuredLocalBrowser()
@@ -1200,7 +1209,7 @@ func (e *executor) productionBrowserStatus() (*bool, []contract.EdgeProblem) {
 		})
 	}
 	// Keep the last observation while one refresh can still finish within its own deadlines.
-	if time.Since(h.last) > browserReadinessInterval+outboxClient.Timeout+probeWait {
+	if staleRuntime || h.ready && h.current.node == "" || time.Since(h.last) > browserReadinessInterval+outboxClient.Timeout+probeWait {
 		return nil, nil
 	}
 	ready := h.ready

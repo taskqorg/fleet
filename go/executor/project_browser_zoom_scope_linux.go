@@ -85,7 +85,10 @@ func recordZoomUnit(ctx context.Context, backend net.Conn, reply heavyLocalReply
 	birth, err := processIdentity(pid)
 	program, pathErr := processExecutable(pid)
 	image, imageErr := filepath.EvalSymlinks(exe())
-	if err != nil || pathErr != nil || imageErr != nil || program != image {
+	// Detached workers retain their release while socket activation follows
+	// the trusted current link in the same release installation.
+	current, currentErr := filepath.EvalSymlinks(filepath.Join(filepath.Dir(filepath.Dir(image)), "current", filepath.Base(image)))
+	if err != nil || pathErr != nil || imageErr != nil || program != image && (currentErr != nil || program != current) {
 		return errors.New("zoom replay: unit executable not verified")
 	}
 	cgroup, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
@@ -94,6 +97,10 @@ func recordZoomUnit(ctx context.Context, backend net.Conn, reply heavyLocalReply
 	if err != nil || !ok || filepath.Clean(scope) != scope || !zoomCgroup.MatchString(scope) ||
 		memoryBytes(cgroupValue(scope, "memory.max")) != zoomBrowserMemory {
 		return errors.New("zoom replay: unit cgroup or memory bound not verified")
+	}
+	privateTmp, err := zoomPrivateTmp(pid, filepath.Base(scope))
+	if err != nil {
+		return err
 	}
 	if now, err := processIdentity(pid); err != nil || now != birth {
 		return errors.New("zoom replay: unit identity changed")
@@ -105,7 +112,7 @@ func recordZoomUnit(ctx context.Context, backend net.Conn, reply heavyLocalReply
 	defer db.Close()
 	journal := heavyCommandJournal{db: db, path: reply.Journal, enabled: true}
 	ticket := *reply.Ticket
-	launch := heavyCommandLaunch{Scope: zoomJournalPrefix + scope, PID: pid, Identity: birth}
+	launch := heavyCommandLaunch{Scope: zoomJournalPrefix + scope + "\n" + privateTmp, PID: pid, Identity: birth}
 	if ok, err := journal.stageStart(ctx, ticket, launch.Scope, false); err != nil || !ok {
 		return errors.Join(errors.New("zoom replay: unit start is no longer available"), err)
 	}
@@ -119,8 +126,35 @@ func recordZoomUnit(ctx context.Context, backend net.Conn, reply heavyLocalReply
 	return err
 }
 
-func cleanZoomUnit(ctx context.Context, scope string) (bool, error) {
-	if filepath.Clean(scope) != scope || !zoomCgroup.MatchString(scope) {
+func zoomPrivateTmp(pid int, unit string) (string, error) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", pid))
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 || fields[4] != "/tmp" || filepath.Base(fields[3]) != "tmp" {
+			continue
+		}
+		// mountinfo escapes the backslashes in systemd's unit names.
+		name := strings.ReplaceAll(filepath.Base(filepath.Dir(fields[3])), "\\134", "\\")
+		path := filepath.Join("/tmp", name)
+		if st, err := os.Lstat(path); validZoomPrivateTmp(path, unit) && err == nil && st.IsDir() && owner(st) == 0 {
+			return path, nil
+		}
+	}
+	return "", errors.New("zoom replay: private profile backing directory not verified")
+}
+
+func validZoomPrivateTmp(path, unit string) bool {
+	name := filepath.Base(path)
+	return filepath.Dir(path) == "/tmp" && strings.HasPrefix(name, "systemd-private-") &&
+		strings.Contains(name, "-"+unit+"-")
+}
+
+func cleanZoomUnit(ctx context.Context, binding string) (bool, error) {
+	scope, privateTmp, ok := strings.Cut(binding, "\n")
+	if !ok || filepath.Clean(scope) != scope || !zoomCgroup.MatchString(scope) || !validZoomPrivateTmp(privateTmp, filepath.Base(scope)) {
 		return false, errors.New("zoom replay: unverified cleanup scope")
 	}
 	root, err := os.OpenRoot("/sys/fs/cgroup")
@@ -132,8 +166,10 @@ func cleanZoomUnit(ctx context.Context, scope string) (bool, error) {
 	if populated, err := heavyScopePopulated(root, name); err != nil || populated {
 		return false, err
 	}
-	// The unit owns PrivateTmp, which systemd removes on stop. An empty
-	// cgroup can precede that step, so wait for the unit's terminal state too.
+	// systemd removes PrivateTmp asynchronously after the unit stops.
+	if _, err := os.Lstat(privateTmp); !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
 	cmd := newCmd("/usr/bin/systemctl", "")
 	cmd.Args = append(cmd.Args, "show", "--property=ActiveState", "--value", "--", filepath.Base(scope))
 	status, err := boundedOutputContext(ctx, cmd, workerControlTimeout)

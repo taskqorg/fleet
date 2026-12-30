@@ -22,6 +22,7 @@ import (
 // SQLite journal, candidate launcher, unit and Chromium are the real code.
 func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	dir := t.TempDir()
+	noErr(t, os.Chmod(dir, 0o700))
 	journalPath := filepath.Join(dir, "admission.sqlite")
 	db, err := openHeavyCommandJournal(journalPath)
 	noErr(t, err)
@@ -52,7 +53,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		switch req.Action {
 		case "poll":
 			if modeUnavailable {
-				http.Error(w, "fixture mode unavailable", http.StatusForbidden)
+				fmt.Fprint(w, `{"work":[]}`)
 				return
 			}
 		case "submit":
@@ -138,7 +139,9 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	defer page.Close()
 	build, captures := filepath.Join(dir, "build"), filepath.Join(dir, "captures")
 	if evidence := os.Getenv("FLEET_BROWSER_SMOKE_EVIDENCE"); evidence != "" {
-		captures = filepath.Join(evidence, "admitted")
+		root := filepath.Join(evidence, "admitted")
+		noErr(t, os.Mkdir(root, 0o700))
+		build, captures = filepath.Join(root, "build"), filepath.Join(root, "captures")
 	}
 	noErr(t, os.Mkdir(build, 0o700))
 	noErr(t, os.Mkdir(captures, 0o700))
