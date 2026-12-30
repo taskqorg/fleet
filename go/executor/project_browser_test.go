@@ -450,6 +450,9 @@ func browserLiveZoomSmoke(t *testing.T) {
 // The installed replay unit, reached through the tool as a run reaches it.
 func browserZoomReplaySmoke(t *testing.T) {
 	t.Run("live", browserLiveZoomSmoke)
+	if candidate := os.Getenv("FLEET_BROWSER_SMOKE_ADMISSION"); candidate != "" {
+		t.Run("admitted", func(t *testing.T) { browserZoomAdmissionSmoke(t, candidate) })
+	}
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	captureDir := filepath.Join(dir, "captures")

@@ -117,9 +117,19 @@ jobs:
           sudo systemctl start fleet-browser-zoom-replay.socket
           test "$(stat -c '%a %U' /run/fleet-browser-zoom-replay)" = '711 root'
           test "$(stat -c '%a %U' /run/fleet-browser-zoom-replay/replay.sock)" = "600 $USER"
+          mkdir -p "$RUNNER_TEMP/fleet-browser-proof"
+          { git rev-parse HEAD; sha256sum "$root/fleet-executor"; } > "$RUNNER_TEMP/fleet-browser-proof/candidate.txt"
           if ! env FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
+              FLEET_BROWSER_SMOKE_ADMISSION="$root/fleet-executor" \
+              FLEET_BROWSER_SMOKE_EVIDENCE="$RUNNER_TEMP/fleet-browser-proof" \
               FLEET_BROWSER_SMOKE_EXECUTABLE="$full" \
-              "$RUNNER_TEMP/executor.test" -test.run '^TestProjectBrowser$/^Linux_zoom_replay$' -test.v -test.timeout 300s; then
+              "$RUNNER_TEMP/executor.test" -test.run '^TestProjectBrowser$/^Linux_zoom_replay$' -test.v -test.timeout 300s |
+              tee "$RUNNER_TEMP/fleet-browser-proof/smoke.log"; then
             sudo journalctl --no-pager -n 100 -u 'fleet-browser-zoom-replay@*'
             exit 1
           fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: managed-browser-fixture
+          path: ${{ runner.temp }}/fleet-browser-proof/
