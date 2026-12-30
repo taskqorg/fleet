@@ -1,0 +1,327 @@
+// Package phaseadmission contains the command admission protocol shared by
+// Fleet's coordinator and executors.
+package phaseadmission
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"time"
+)
+
+type Key struct {
+	ID         string
+	Generation uint64
+}
+
+type Demand struct {
+	Bytes uint64
+	// Unknown denotes an estimate with Bytes as a proven upper bound.
+	Unknown bool
+}
+
+type Request struct {
+	Key
+	Execution    string
+	OriginHost   string
+	Continuation string
+	// Hosts are actual execution hosts. Each entry is the host's combined
+	// upper bound for the complete bundle, including nested steps.
+	Hosts map[string]Demand
+}
+
+func (e Entry) Parked() bool {
+	return !e.Stop && (e.State == Waiting || e.State == Preparing || e.State == Aborting)
+}
+
+type State string
+
+const (
+	Waiting   State = "waiting"
+	Preparing State = "preparing"
+	Aborting  State = "aborting"
+	Granted   State = "granted"
+	Draining  State = "draining"
+	Settled   State = "settled"
+)
+
+type Result string
+
+const (
+	Prepared   Result = "prepared"
+	Busy       Result = "busy"
+	Unmeasured Result = "unmeasured"
+	Impossible Result = "impossible"
+	Released   Result = "released"
+)
+
+type Ticket struct {
+	Key
+	Round uint64
+}
+
+type HostResult struct {
+	Result     Result
+	Condition  string
+	ObservedAt time.Time
+	Free       uint64
+	Remaining  uint64
+	LimitedBy  string
+}
+
+type Entry struct {
+	Request
+	State     State
+	QueuedAt  time.Time
+	ChangedAt time.Time
+	Round     uint64
+	TriedIn   uint64
+	Bypasses  uint64
+	Reason    string
+	Responses map[string]HostResult
+	Released  map[string]bool
+	Stop      bool
+}
+
+// Queue is the durable coordinator state of one admission group. Its owner
+// reads, mutates, and commits it under the same group fence before exposing a
+// ticket or grant. Admission is disabled unless Enabled is explicitly set.
+type Queue struct {
+	Enabled   bool
+	MaxBypass uint64
+	Entries   []Entry
+	Sweep     uint64
+}
+
+var ErrDisabled = errors.New("heavy command admission disabled")
+
+func (q *Queue) Submit(r Request, now time.Time) error {
+	if r.ID == "" || r.Generation == 0 || r.Execution == "" || r.Continuation == "" || len(r.Hosts) == 0 {
+		return errors.New("incomplete heavy command request")
+	}
+	previous := uint64(0)
+	for _, e := range q.Entries {
+		if e.ID != r.ID {
+			continue
+		}
+		if e.Key == r.Key {
+			if !reflect.DeepEqual(e.Request, r) {
+				return errors.New("heavy command identity reused with different binding")
+			}
+			return nil
+		}
+		if e.State != Settled {
+			return errors.New("prior heavy command generation not reconciled")
+		}
+		previous = max(previous, e.Generation)
+	}
+	if !q.Enabled {
+		return ErrDisabled
+	}
+	if r.Generation <= previous {
+		return errors.New("stale heavy command generation")
+	}
+	for host, demand := range r.Hosts {
+		if host == "" || demand.Bytes == 0 && !demand.Unknown {
+			return errors.New("missing heavy command host or demand")
+		}
+	}
+	r.Hosts = maps.Clone(r.Hosts)
+	q.Entries = append(q.Entries, Entry{Request: r, State: Waiting, QueuedAt: now, ChangedAt: now})
+	return nil
+}
+
+// Next offers the first eligible command. A sweep tries older commands before
+// younger ones. The owner starts another sweep on an observation or a release.
+// An unavailable measurement fences younger work until a fresh sweep.
+func (q *Queue) Next(now time.Time) *Entry {
+	if !q.Enabled {
+		return nil
+	}
+	for _, e := range q.Entries {
+		if e.State == Preparing || e.State == Aborting {
+			return nil
+		}
+	}
+	if q.Sweep == 0 {
+		q.Sweep = 1
+	}
+	for i := range q.Entries {
+		e := &q.Entries[i]
+		if e.State != Waiting {
+			continue
+		}
+		if e.TriedIn == q.Sweep {
+			if e.Bypasses >= q.MaxBypass || e.Reason == string(Unmeasured) {
+				return nil
+			}
+			continue
+		}
+		e.State, e.ChangedAt, e.TriedIn = Preparing, now, q.Sweep
+		e.Round++
+		e.Responses = make(map[string]HostResult, len(e.Hosts))
+		e.Released = make(map[string]bool, len(e.Hosts))
+		e.Reason = ""
+		return e
+	}
+	return nil
+}
+
+func (q *Queue) ObserveChange() { q.Sweep = max(q.Sweep, 1) + 1 }
+
+func (q *Queue) entry(key Key) (*Entry, error) {
+	for i := range q.Entries {
+		if q.Entries[i].Key == key {
+			return &q.Entries[i], nil
+		}
+	}
+	return nil, errors.New("unknown heavy command")
+}
+
+// Command returns a copy scoped to the original execution and host. Adapters
+// resolve the caller's execution first and keep the continuation opaque.
+func (q *Queue) Command(key Key, execution, host string) (Entry, bool) {
+	e, err := q.entry(key)
+	if err != nil || e.Execution != execution || e.OriginHost != host {
+		return Entry{}, false
+	}
+	copy := *e
+	copy.Hosts = maps.Clone(e.Hosts)
+	copy.Responses = maps.Clone(e.Responses)
+	copy.Released = maps.Clone(e.Released)
+	return copy, true
+}
+
+type HostWork struct {
+	Ticket
+	Action string
+	Demand Demand
+}
+
+// Work sends only the local share of each operation to an actual participant.
+// The reservation owner may replay the directive after a dropped reply.
+func (q *Queue) Work(host string) []HostWork {
+	var out []HostWork
+	for _, e := range q.Entries {
+		demand, participant := e.Hosts[host]
+		if !participant || e.Released[host] {
+			continue
+		}
+		var action string
+		switch e.State {
+		case Preparing:
+			if _, reported := e.Responses[host]; q.Enabled && !reported {
+				action = "prepare"
+			}
+		case Granted:
+			if q.Enabled {
+				action = "start"
+			}
+		case Aborting, Draining:
+			action = "release"
+		}
+		if action != "" {
+			out = append(out, HostWork{Ticket: Ticket{Key: e.Key, Round: e.Round}, Action: action, Demand: demand})
+		}
+	}
+	return out
+}
+
+// Report receives an authenticated host's answer for exactly one bundle round.
+// Prepared does not authorize even that host to start.
+func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) error {
+	e, err := q.entry(t.Key)
+	if err != nil {
+		return err
+	}
+	if _, ok := e.Hosts[host]; !ok || t.Round == 0 || t.Round > e.Round {
+		return errors.New("answer outside the heavy command ticket")
+	}
+	if t.Round < e.Round {
+		return nil // A later round was possible only after this one was cleaned up.
+	}
+	if answer.Result == Released {
+		if e.Released[host] {
+			return nil
+		}
+		if e.State != Aborting && e.State != Draining {
+			return errors.New("unsolicited heavy command release")
+		}
+		e.Released[host] = true
+		e.ChangedAt = now
+		if len(e.Released) == len(e.Hosts) {
+			if e.Stop || e.State == Draining {
+				e.State = Settled
+			} else {
+				e.State = Waiting
+			}
+			if e.State == Settled {
+				q.ObserveChange()
+			}
+		}
+		return nil
+	}
+	if prior, ok := e.Responses[host]; ok {
+		if prior != answer {
+			return errors.New("conflicting heavy command host answer")
+		}
+		return nil
+	}
+	if e.State == Aborting || e.Released[host] {
+		return nil // The rollback decision has already fenced the preparation.
+	}
+	if e.State != Preparing {
+		return errors.New("heavy command round is not preparing")
+	}
+	switch answer.Result {
+	case Prepared, Busy, Unmeasured, Impossible:
+	default:
+		return fmt.Errorf("invalid heavy command response %q", answer.Result)
+	}
+	e.Responses[host], e.ChangedAt = answer, now
+	if answer.Result != Prepared || !q.Enabled {
+		e.State, e.Reason = Aborting, string(answer.Result)
+		e.Stop = answer.Result == Impossible || !q.Enabled
+		if !q.Enabled {
+			e.Reason = ErrDisabled.Error()
+		}
+		return nil
+	}
+	if len(e.Responses) == len(e.Hosts) {
+		e.State = Granted
+		for i := range q.Entries {
+			older := &q.Entries[i]
+			if older == e {
+				break
+			}
+			if older.State == Waiting {
+				older.Bypasses++
+			}
+		}
+	}
+	return nil
+}
+
+// Stop begins reconciliation for the exact request. A granted bundle may have
+// started on any participant, even when no start acknowledgement arrived.
+func (q *Queue) Stop(key Key, reason string, now time.Time) error {
+	e, err := q.entry(key)
+	if err != nil {
+		return err
+	}
+	if e.State == Settled || e.Stop {
+		return nil
+	}
+	e.Stop, e.ChangedAt, e.Reason = true, now, reason
+	switch e.State {
+	case Waiting:
+		e.State = Settled
+		q.ObserveChange()
+	case Preparing:
+		e.State = Aborting
+	case Granted:
+		e.State = Draining
+	}
+	return nil
+}

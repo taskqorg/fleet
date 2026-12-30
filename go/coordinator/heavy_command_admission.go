@@ -1,0 +1,213 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/phaseadmission"
+)
+
+func init() { hostRoute(contract.RouteHeavyCommand, heavyCommandRoute) }
+
+func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.HeavyCommandReply, error) {
+	out := contract.HeavyCommandReply{Work: []contract.HeavyCommandWork{}}
+	host := q.hostID()
+	if req.HostId != host {
+		return out, fail(403, "Host rejected")
+	}
+	group, err := connDB(q.ctx(), q.app).HeavyCommandGroupForHost(q.ctx(), host)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	now := time.Now().UTC()
+	var ticket phaseadmission.Ticket
+	if req.Ticket != nil {
+		if req.Ticket.RequestId == "" || req.Ticket.Generation <= 0 || req.Ticket.Round < 0 {
+			return out, fail(400, "Invalid heavy command ticket")
+		}
+		ticket = phaseadmission.Ticket{
+			Key:   phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)},
+			Round: uint64(req.Ticket.Round),
+		}
+	}
+	err = q.app.changeHeavyCommandGroup(q.ctx(), group, func(tx *Request, queue *phaseadmission.Queue) error {
+		reply := contract.HeavyCommandReply{Enabled: queue.Enabled, Work: []contract.HeavyCommandWork{}}
+		switch req.Action {
+		case "poll":
+		case "resample":
+			queue.ObserveChange()
+		case "submit":
+			if !queue.Enabled {
+				return nil
+			}
+			if req.Ticket == nil || ticket.Round != 0 || deref(req.ExecutionId) == "" || deref(req.Continuation) == "" {
+				return fail(400, "Expected heavy command identity and continuation")
+			}
+			run, err := executionMaybe(tx, *req.ExecutionId)
+			if err != nil {
+				return err
+			}
+			if run == nil || deref(run.HostID) != host || run.State != "running" || isTrue(run.StopRequested) {
+				return fail(404, "Heavy command execution unavailable")
+			}
+			members, err := tx.db().HeavyCommandMembers(tx.ctx(), group)
+			if err != nil {
+				return err
+			}
+			bundle := make(map[string]phaseadmission.Demand, len(req.Demands))
+			for _, demand := range req.Demands {
+				_, duplicate := bundle[demand.HostId]
+				if !slices.Contains(members, demand.HostId) || duplicate || demand.Bytes < 0 || demand.Bytes == 0 && !demand.Unknown {
+					return fail(400, "Invalid heavy command participant or demand")
+				}
+				bundle[demand.HostId] = phaseadmission.Demand{Bytes: uint64(demand.Bytes), Unknown: demand.Unknown}
+			}
+			if err := queue.Submit(phaseadmission.Request{Key: ticket.Key, Execution: run.ID, OriginHost: host,
+				Continuation: *req.Continuation, Hosts: bundle}, now); err != nil {
+				return fail(409, err.Error())
+			}
+		case "report":
+			if req.Ticket == nil || req.Answer == nil || req.Answer.Free < 0 || req.Answer.Remaining < 0 {
+				return fail(400, "Expected heavy command host observation")
+			}
+			answer := phaseadmission.HostResult{Result: phaseadmission.Result(req.Answer.Result), Condition: req.Answer.Condition,
+				Free: uint64(req.Answer.Free), Remaining: uint64(req.Answer.Remaining), LimitedBy: req.Answer.LimitedBy}
+			if req.Answer.ObservedAt != 0 {
+				answer.ObservedAt = time.UnixMilli(req.Answer.ObservedAt).UTC()
+			}
+			if err := queue.Report(ticket, host, answer, now); err != nil {
+				return fail(409, err.Error())
+			}
+		case "status", "stop":
+			if req.Ticket == nil {
+				return fail(400, "Expected heavy command identity")
+			}
+			if _, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host); !ok {
+				return fail(404, "Heavy command unavailable")
+			}
+			if req.Action == "stop" {
+				if err := queue.Stop(ticket.Key, "command completion or cancellation", now); err != nil {
+					return err
+				}
+			}
+		default:
+			return fail(400, "Unknown heavy command action")
+		}
+		if err := reconcileHeavyCommandOwners(tx, queue, now); err != nil {
+			return err
+		}
+		queue.Next(now)
+		if req.Action == "status" || req.Action == "submit" || req.Action == "stop" {
+			if entry, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host); ok {
+				reply.State, reply.Reason, reply.Continuation = new(string(entry.State)), new(entry.Reason), new(entry.Continuation)
+				reply.QueuedAt, reply.ChangedAt = new(entry.QueuedAt.UnixMilli()), new(entry.ChangedAt.UnixMilli())
+			}
+		}
+		for _, work := range queue.Work(host) {
+			reply.Work = append(reply.Work, contract.HeavyCommandWork{Action: work.Action,
+				Ticket: contract.HeavyCommandTicket{RequestId: work.ID, Generation: int64(work.Generation), Round: int64(work.Round)},
+				Demand: contract.HeavyCommandDemand{HostId: host, Bytes: int64(work.Demand.Bytes), Unknown: work.Demand.Unknown}})
+		}
+		out = reply
+		return nil
+	})
+	if errors.Is(err, phaseadmission.ErrDisabled) {
+		return out, nil
+	}
+	return out, err
+}
+
+func reconcileHeavyCommandOwners(q *Request, queue *phaseadmission.Queue, now time.Time) error {
+	var ids []string
+	for _, entry := range queue.Entries {
+		if entry.State != phaseadmission.Settled && !entry.Stop {
+			ids = append(ids, entry.Execution)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	runs, err := q.db().HeavyCommandExecuting(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	live := make(map[string]string, len(runs))
+	for _, run := range runs {
+		live[run.ID] = run.HostID
+	}
+	for _, entry := range queue.Entries {
+		if entry.State != phaseadmission.Settled && !entry.Stop && live[entry.Execution] != entry.OriginHost {
+			if err := queue.Stop(entry.Key, "execution ended, moved or requested cancellation", now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// changeHeavyCommandGroup is the coordinator's internal state owner. The
+// trusted host adapters must confirm execution ownership, actual host and
+// group binding before reaching it. Raw group state is never an agent reply.
+func (a *App) changeHeavyCommandGroup(ctx context.Context, group string, apply func(*Request, *phaseadmission.Queue) error) error {
+	return a.store.Write(ctx, nil, []string{NOLOCK}, func(q *Request) error {
+		raw, err := q.db().HeavyCommandGroupLock(q.ctx(), group)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return phaseadmission.ErrDisabled
+		}
+		if err != nil {
+			return err
+		}
+		var queue phaseadmission.Queue
+		if err := json.Unmarshal(raw, &queue); err != nil {
+			return err
+		}
+		previous := jsonBytes(queue)
+		before := make([][]byte, len(queue.Entries))
+		for i := range queue.Entries {
+			before[i] = jsonBytes(queue.Entries[i])
+		}
+		if err := apply(q, &queue); err != nil {
+			return err
+		}
+		for i, entry := range queue.Entries {
+			current := jsonBytes(entry)
+			if i < len(before) && slices.Equal(before[i], current) {
+				continue
+			}
+			if err := q.db().HeavyCommandGroupEventAdd(q.ctx(), db.HeavyCommandGroupEventAddParams{GroupID: group, Entry: current}); err != nil {
+				return err
+			}
+			if entry.Parked() {
+				n, err := q.db().HeavyCommandWaitPut(q.ctx(), db.HeavyCommandWaitPutParams{
+					GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
+					ExecutionID: entry.Execution, HostID: new(entry.OriginHost),
+				})
+				if err != nil {
+					return err
+				}
+				if n == 0 && i == len(before) {
+					return fail(409, "The execution no longer owns the heavy command")
+				}
+			} else if err := q.db().HeavyCommandWaitRemove(q.ctx(), db.HeavyCommandWaitRemoveParams{
+				GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
+			}); err != nil {
+				return err
+			}
+		}
+		state := jsonBytes(queue)
+		if slices.Equal(state, previous) {
+			return nil
+		}
+		return q.db().HeavyCommandGroupUpdate(q.ctx(), db.HeavyCommandGroupUpdateParams{ID: group, State: state})
+	})
+}

@@ -1970,6 +1970,115 @@ func (v *HarnessVersion) Validate() error {
 	return nil
 }
 
+type HeavyCommandDemand struct {
+	Bytes   int64  `json:"bytes"`
+	HostId  string `json:"hostId"`
+	Unknown bool   `json:"unknown"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HeavyCommandDemand) Validate() error {
+	return nil
+}
+
+type HeavyCommandHostAnswer struct {
+	Condition  string `json:"condition"`
+	Free       int64  `json:"free"`
+	LimitedBy  string `json:"limitedBy"`
+	ObservedAt int64  `json:"observedAt"`
+	Remaining  int64  `json:"remaining"`
+	Result     string `json:"result"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HeavyCommandHostAnswer) Validate() error {
+	return nil
+}
+
+type HeavyCommandReply struct {
+	ChangedAt    *int64             `json:"changedAt,omitempty"`
+	Continuation *string            `json:"continuation,omitempty"`
+	Enabled      bool               `json:"enabled"`
+	QueuedAt     *int64             `json:"queuedAt,omitempty"`
+	Reason       *string            `json:"reason,omitempty"`
+	State        *string            `json:"state,omitempty"`
+	Work         []HeavyCommandWork `json:"work"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HeavyCommandReply) Validate() error {
+	if v.Work == nil {
+		return Missing("work")
+	}
+	for i := range v.Work {
+		if err := Check(&v.Work[i], "work"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HeavyCommandRequest struct {
+	Action       string                  `json:"action"`
+	Answer       *HeavyCommandHostAnswer `json:"answer,omitempty"`
+	Continuation *string                 `json:"continuation,omitempty"`
+	Demands      []HeavyCommandDemand    `json:"demands,omitempty"`
+	ExecutionId  *string                 `json:"executionId,omitempty"`
+	HostId       string                  `json:"hostId"`
+	Ticket       *HeavyCommandTicket     `json:"ticket,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HeavyCommandRequest) Validate() error {
+	if v.Answer != nil {
+		if err := Check(v.Answer, "answer"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Demands {
+		if err := Check(&v.Demands[i], "demands"); err != nil {
+			return err
+		}
+	}
+	if v.Ticket != nil {
+		if err := Check(v.Ticket, "ticket"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*HeavyCommandRequest) Closed() bool { return true }
+
+type HeavyCommandTicket struct {
+	Generation int64  `json:"generation"`
+	RequestId  string `json:"requestId"`
+	Round      int64  `json:"round"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HeavyCommandTicket) Validate() error {
+	return nil
+}
+
+type HeavyCommandWork struct {
+	Action string             `json:"action"`
+	Demand HeavyCommandDemand `json:"demand"`
+	Ticket HeavyCommandTicket `json:"ticket"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HeavyCommandWork) Validate() error {
+	if err := Check(&v.Demand, "demand"); err != nil {
+		return err
+	}
+	if err := Check(&v.Ticket, "ticket"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // HostArtifactGetRequest: executionId (the reader's execution) or commandId (its open tool command) names why this host may read
 type HostArtifactGetRequest struct {
 	ArtifactId  string  `json:"artifactId"`
@@ -5061,6 +5170,7 @@ var (
 	RouteEvents                   = HostRoute[HostEvents, OkReply]{Path: "/api/hosts/events", Long: true, Plain: true}
 	RouteForgeReview              = HostRoute[ForgeReviewRequest, ForgeReviewReply]{Path: "/api/hosts/forge/review", Long: true, Plain: false}
 	RouteGitRead                  = HostRoute[GitReadRequest, GitReadReply]{Path: "/api/hosts/git-read", Long: true, Plain: false}
+	RouteHeavyCommand             = HostRoute[HeavyCommandRequest, HeavyCommandReply]{Path: "/api/hosts/heavy-command", Long: true, Plain: false}
 	RouteInventory                = HostRoute[HostInventoryRequest, HostInventoryReply]{Path: "/api/hosts/inventory", Long: true, Plain: false}
 	RoutePoll                     = HostRoute[PollRequest, PollReply]{Path: "/api/hosts/poll", Long: true, Plain: true}
 	RoutePollStartup              = HostRoute[StartupPollRequest, PollReply]{Path: "/api/hosts/poll/startup", Long: true, Plain: false}
@@ -5098,6 +5208,7 @@ var HostRoutes = []string{
 	"/api/hosts/events",
 	"/api/hosts/forge/review",
 	"/api/hosts/git-read",
+	"/api/hosts/heavy-command",
 	"/api/hosts/inventory",
 	"/api/hosts/poll",
 	"/api/hosts/poll/startup",

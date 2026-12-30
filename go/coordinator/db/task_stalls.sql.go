@@ -631,6 +631,12 @@ WITH signals AS (
            WHEN ex.state='cancelled' AND ex.observation='confirmed' AND ex.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
            WHEN ex.state='running'
+             AND NOT EXISTS (
+               SELECT 1 FROM heavy_command_wait w JOIN host_observation h ON h.id=w.host_id
+               WHERE w.execution_id=ex.id AND w.host_id=ex.host_id
+                 AND h.last_seen_at > $2::timestamptz - interval '5 minutes'
+                 AND h.payload->'activeExecutions' ? ex.id
+             )
              AND GREATEST(coalesce(last_ev.at, ex.started_at, ex.updated_at), $4::timestamptz) <= $2::timestamptz - make_interval(secs => $6::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ex.state='running' THEN 'The run sent no progress for an hour'

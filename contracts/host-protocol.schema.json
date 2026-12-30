@@ -12,6 +12,7 @@
     "/api/hosts/delegations": {"$comment": "answers the child request's record", "request": "ChildReceipt", "long": true, "decode": "checked"},
     "/api/hosts/events": {"$comment": "each event's identity is read from the batch as sent", "request": "HostEvents", "reply": "OkReply", "long": true, "decode": "plain"},
     "/api/hosts/spans": {"request": "SpanBatchRequest", "reply": "SpanBatchReply", "long": true, "decode": "plain"},
+    "/api/hosts/heavy-command": {"request": "HeavyCommandRequest", "reply": "HeavyCommandReply", "long": true, "decode": "checked"},
     "/api/hosts/inventory": {"$comment": "hourly: the session directories that hold a worktree and the disk reading (docs/designs/fleet-host-cleanup.md#11-inventory-reconcile)", "request": "HostInventoryRequest", "reply": "HostInventoryReply", "long": true, "decode": "checked"},
     "/api/hosts/agent-tools": {"$comment": "answers the raw JSON-RPC reply", "request": "AgentToolsRequest", "long": true, "decode": "plain"},
     "/api/hosts/accounts": {"$comment": "answers the account record", "request": "AccountObservation", "long": false, "decode": "checked"},
@@ -38,6 +39,55 @@
     "/api/hosts/stores/report": {"$comment": "host store reachability and capacity report independent of ordinary polls", "request": "StoreReportRequest", "reply": "OkReply", "long": true, "decode": "checked"}
   },
   "$defs": {
+    "HeavyCommandTicket": {
+      "type": "object", "additionalProperties": false,
+      "required": ["requestId", "generation", "round"],
+      "properties": {"requestId": {"type": "string"}, "generation": {"type": "integer"}, "round": {"type": "integer"}}
+    },
+    "HeavyCommandDemand": {
+      "type": "object", "additionalProperties": false,
+      "required": ["hostId", "bytes", "unknown"],
+      "properties": {"hostId": {"type": "string"}, "bytes": {"type": "integer"}, "unknown": {"type": "boolean"}}
+    },
+    "HeavyCommandHostAnswer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["result", "condition", "observedAt", "free", "remaining", "limitedBy"],
+      "properties": {
+        "result": {"type": "string", "enum": ["prepared", "busy", "unmeasured", "impossible", "released"]},
+        "condition": {"type": "string"}, "observedAt": {"type": "integer"},
+        "free": {"type": "integer"}, "remaining": {"type": "integer"}, "limitedBy": {"type": "string"}
+      }
+    },
+    "HeavyCommandWork": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ticket", "action", "demand"],
+      "properties": {
+        "ticket": {"$ref": "#/$defs/HeavyCommandTicket"},
+        "action": {"type": "string", "enum": ["prepare", "start", "release"]},
+        "demand": {"$ref": "#/$defs/HeavyCommandDemand"}
+      }
+    },
+    "HeavyCommandRequest": {
+      "type": "object", "additionalProperties": false, "unevaluatedProperties": false,
+      "required": ["hostId", "action"],
+      "properties": {
+        "hostId": {"type": "string"},
+        "action": {"type": "string", "enum": ["poll", "resample", "submit", "status", "stop", "report"]},
+        "ticket": {"$ref": "#/$defs/HeavyCommandTicket"},
+        "executionId": {"type": "string"}, "continuation": {"type": "string"},
+        "demands": {"type": "array", "items": {"$ref": "#/$defs/HeavyCommandDemand"}},
+        "answer": {"$ref": "#/$defs/HeavyCommandHostAnswer"}
+      }
+    },
+    "HeavyCommandReply": {
+      "type": "object", "additionalProperties": false,
+      "required": ["enabled", "work"],
+      "properties": {
+        "enabled": {"type": "boolean"}, "work": {"type": "array", "items": {"$ref": "#/$defs/HeavyCommandWork"}},
+        "state": {"type": "string"}, "reason": {"type": "string"}, "continuation": {"type": "string"},
+        "queuedAt": {"type": "integer"}, "changedAt": {"type": "integer"}
+      }
+    },
     "AntigravityQuotaRequest": {
       "type": "object", "additionalProperties": false,
       "required": ["hostId", "binding"],

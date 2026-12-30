@@ -164,6 +164,9 @@ WHERE e.state = 'running' AND (e.kind = 'agent_run' OR ($1::boolean AND e.kind =
     ELSE h.payload->'activeExecutions' ? e.id
   END
   AND ($4::text IS NULL OR e.id = $4::text)
+  AND ($1::boolean OR NOT EXISTS (
+    SELECT 1 FROM heavy_command_wait w WHERE w.execution_id=e.id AND w.host_id=e.host_id
+  ))
   AND NOT EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= $2::timestamptz
       AND fleet_run_activity(ev.type, ev.delta, ev.payload)

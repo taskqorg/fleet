@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"fleet/phaseadmission"
 )
 
 type capacityPhase string
@@ -29,6 +31,7 @@ const (
 type capacitySnapshot struct {
 	At        time.Time
 	Free      uint64
+	Ceiling   uint64
 	LimitedBy string
 }
 
@@ -51,7 +54,7 @@ func observeCapacity(root, slice string, hostFree uint64, at time.Time) (capacit
 	if !filepath.IsAbs(root) || root == "/" || !strings.HasPrefix(slice, root+"/") || filepath.Base(slice) != workerSlice {
 		return capacitySnapshot{}, errors.New("unknown Fleet work slice")
 	}
-	s := capacitySnapshot{At: at, Free: hostFree, LimitedBy: "host"}
+	s := capacitySnapshot{At: at, Free: hostFree, Ceiling: ^uint64(0), LimitedBy: "host"}
 	for dir := slice; dir != root; dir = filepath.Dir(dir) {
 		limit := ^uint64(0)
 		for _, key := range []string{"memory.high", "memory.max"} {
@@ -60,6 +63,9 @@ func observeCapacity(root, slice string, hostFree uint64, at time.Time) (capacit
 				return capacitySnapshot{}, err
 			}
 			limit = min(limit, v)
+			if key == "memory.max" {
+				s.Ceiling = min(s.Ceiling, v)
+			}
 		}
 		if limit == ^uint64(0) {
 			continue
@@ -168,8 +174,7 @@ func (g *phaseGate) Try(phase capacityPhase, request phaseLease, now func() time
 	remaining := s.Free
 	for id, l := range g.live {
 		// Only the uncharged part of each reservation competes with memory.current.
-		pending := l.Demand - min(l.Demand, s.Charged[id])
-		remaining -= min(remaining, pending)
+		remaining = phaseadmission.Unreserved(remaining, l.Demand, s.Charged[id])
 	}
 	if request.Demand > remaining {
 		if len(g.live) == 0 {
