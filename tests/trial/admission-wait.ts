@@ -157,15 +157,28 @@ function ageNativeEvents(run: Run, minutes: number) {
   return {minutes, original, seeded: nativeTimes(run)};
 }
 
-async function rulesPass(run: Run, expected: boolean, after = Date.now()) {
-  const read = await until('a fresh completed rules pass', 25_000, async () => {
-    const value = await op('telemetry_findings', {projectId: project});
-    if (!value.stale && Date.parse(value.rulesLastRun) > after) return value;
-  });
-  const findings = read.findings.filter((f: any) => f.rule === 'stuck' && f.executionId === run.id);
-  record('short-rules.ndjson', {stage: 'pass', execution: run.id, rulesLastRun: read.rulesLastRun, findings,
-    nativeTimes: nativeTimes(run), expectedStuck: expected});
-  assert.equal(findings.length, expected ? 1 : 0);
+async function rulesPass(run: Run, expected: boolean) {
+  // The span store is off. A fresh, unparked control produces a durable
+  // Problem in the same PostgreSQL rules transaction that judges the waiter.
+  const control = expected ? run.id : randomUUID();
+  if (!expected) {
+    sql(`INSERT INTO execution(id,kind,state,observation,project_id,started_at,last_seen_at,data)
+      VALUES (${lit(control)},'agent_run','running','confirmed',${lit(project)},now()-interval '31 minutes',now(),'{}');`);
+  }
+  try {
+    const read = await until('PostgreSQL rules pass writes the positive control', 25_000, () => {
+      const problems = json(`SELECT coalesce(json_agg(p),'[]') FROM
+        (SELECT cause,rule,source,state,opened_at,data->>'executionId' AS execution
+         FROM problem WHERE source='rules' AND rule='stuck' AND state='open'
+         AND data->>'executionId' IN (${lit(control)},${lit(run.id)})) p`);
+      if (problems.some((p: any) => p.execution === control)) return problems;
+    });
+    record('short-rules.ndjson', {stage: 'pass', execution: run.id, control, problems: read,
+      nativeTimes: nativeTimes(run), expectedStuck: expected});
+    assert.equal(read.some((p: any) => p.execution === run.id), expected);
+  } finally {
+    if (!expected) sql(`DELETE FROM execution WHERE id=${lit(control)};`);
+  }
 }
 
 function waitBindingControls(run: Run, call: Invocation) {
