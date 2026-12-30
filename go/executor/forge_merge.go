@@ -112,7 +112,7 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 	}
 	p.Repository = true
 	p.DeleteSourceBranch = repo.DeleteSourceBranch
-	declared := a.declaresNoMergeQueue(ctx, base)
+	smena := base == "main" && contract.SmenaPublishingRepo(ctx.ProjectId, contract.RepoRef{Provider: "github", Host: a.ghHost(), Slug: ctx.Repo})
 	p = projectpublisher.ObserveGitHubMerge(ctx.Repo, base, p, func(query string, vars map[string]any, out any) error {
 		var reply struct {
 			Data   json.RawMessage
@@ -126,7 +126,7 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		return nil
 	}, func(path string, out any) error {
 		err := forgeRead(ctx, "gh", a.ghHost(), strings.TrimPrefix(path, "/"), out)
-		if declared && errors.Is(err, errGitHubRulesPlanUnavailable) {
+		if smena && errors.Is(err, errGitHubRulesPlanUnavailable) {
 			return json.Unmarshal([]byte("[]"), out)
 		}
 		return err

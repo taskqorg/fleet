@@ -1281,7 +1281,11 @@ func (a githubAdapter) markReady(ctx forgeContext, pr pubView) error {
 }
 
 func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string) error {
+	smena := contract.SmenaPublishingRepo(ctx.ProjectId, contract.RepoRef{Provider: "github", Host: a.ghHost(), Slug: ctx.Repo})
 	if pr.AutoMergeEnabled {
+		if smena {
+			return errors.New("declared Smena no-queue delivery found an active merge request; read status before retry")
+		}
 		return nil
 	}
 	base := firstStr(pr.BaseRefName, ctx.Base)
@@ -1289,7 +1293,10 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		return errors.New("project pull request merge identity unavailable")
 	}
 	var queue bool
-	if pr.NoQueueAdmitted {
+	if smena {
+		if !pr.NoQueueAdmitted || method != contract.SmenaNoQueueMergeMethod || pr.BaseRefName != "main" {
+			return errors.New("declared Smena no-queue delivery requires admitted squash into main")
+		}
 		info, err := a.mergeQueueInfo(ctx, pr.Number)
 		if err != nil {
 			return err
@@ -1299,7 +1306,7 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 			current.IsMergeQueueEnabled == nil || *current.IsMergeQueueEnabled || current.MergeQueueEntry != nil {
 			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the admitted pull request, base, head and queue policy")
 		}
-	} else {
+	} else if !pr.NoQueueAdmitted {
 		var err error
 		queue, err = a.baseHasMergeQueue(ctx, base)
 		if err != nil {
@@ -1359,8 +1366,11 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 				BaseRefName string `json:"baseRefName"`
 			} `json:"pullRequest"`
 		}](*raw).PullRequest
-		if merged.ID != pr.NodeID || merged.State != "MERGED" || merged.HeadRefOid != pr.HeadRefOid || merged.BaseRefName != base {
-			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected head merged into the admitted base")
+		if smena && (merged.ID != pr.NodeID || merged.BaseRefName != base) {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected pull request and head merged into main; read status before retry")
+		}
+		if merged.State != "MERGED" || merged.HeadRefOid != pr.HeadRefOid {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected head merged")
 		}
 		pr.State = merged.State
 	}

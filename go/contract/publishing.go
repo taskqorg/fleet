@@ -20,18 +20,18 @@ type RepoRef struct {
 }
 
 const DeclaredNoQueueCIJob = "check"
+const SmenaNoQueueMergeMethod = "squash"
+
+func SmenaPublishingRepo(project string, ref RepoRef) bool {
+	return project == "smena" && ref.Provider == "github" && ref.Host == "github.com" &&
+		strings.EqualFold(ref.Slug, "taskqorg/smena")
+}
 
 // DeclaresNoMergeQueue reports owner-approved delivery policy for an exact publishing target.
 func DeclaresNoMergeQueue(project string, ref RepoRef, base string) bool {
-	if ref.Provider != "github" || ref.Host != "github.com" || base != "main" {
-		return false
-	}
-	switch project {
-	case "lead-assistant", "smena":
-		return strings.EqualFold(ref.Slug, "taskqorg/"+project)
-	default:
-		return false
-	}
+	return SmenaPublishingRepo(project, ref) && base == "main" ||
+		project == "lead-assistant" && ref.Provider == "github" && ref.Host == "github.com" &&
+			strings.EqualFold(ref.Slug, "taskqorg/lead-assistant") && base == "main"
 }
 
 // PublishingHostCapability returns the capability string for a publishing grant on a host.
