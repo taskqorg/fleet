@@ -14,9 +14,18 @@ import (
 // Every executor competing for that machine must use the same file. There is
 // no fallback to an execution-private journal.
 type heavyCommandJournal struct {
-	db      *sql.DB
-	path    string
-	enabled bool
+	db           *sql.DB
+	path         string
+	enabled      bool
+	onMemoryBusy func(context.Context, heavyMemoryRefusal)
+}
+
+type heavyMemoryRefusal struct {
+	ticket     phaseadmission.Ticket
+	boundary   string
+	deficit    uint64
+	free       uint64
+	freshUntil time.Time
 }
 
 func (j heavyCommandJournal) write(ctx context.Context, fn func(*sql.Conn) error) error {
@@ -42,6 +51,7 @@ func (j heavyCommandJournal) write(ctx context.Context, fn func(*sql.Conn) error
 
 func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.Ticket, demand phaseadmission.Demand, maxAge time.Duration, sample func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error)) (phaseadmission.HostResult, error) {
 	var answer phaseadmission.HostResult
+	var refusal heavyMemoryRefusal
 	if !j.enabled {
 		return answer, phaseadmission.ErrDisabled
 	}
@@ -76,6 +86,9 @@ func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.
 			answer = phaseadmission.HostResult{Result: phaseadmission.Unmeasured, Condition: "await host and work group sample"}
 		} else {
 			answer = phaseadmission.Fit(demand, live, reading, time.Now(), maxAge)
+			if answer.Result == phaseadmission.Busy && answer.Condition == phaseadmission.AwaitMemoryCondition {
+				refusal = heavyMemoryRefusal{ticket, reading.LimitPath, demand.Bytes - answer.Remaining, answer.Free, answer.FreshUntil}
+			}
 		}
 		state = "refused"
 		if answer.Result == phaseadmission.Prepared {
@@ -85,6 +98,9 @@ func (j heavyCommandJournal) prepare(ctx context.Context, ticket phaseadmission.
 			VALUES(?,?,?,?,?,?,?)`, ticket.ID, ticket.Generation, ticket.Round, state, enc(demand), enc(answer), nowMs())
 		return err
 	})
+	if err == nil && j.onMemoryBusy != nil && refusal.deficit != 0 {
+		j.onMemoryBusy(ctx, refusal)
+	}
 	return answer, err
 }
 

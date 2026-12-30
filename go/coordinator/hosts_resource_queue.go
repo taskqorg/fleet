@@ -226,7 +226,7 @@ func resourceWaitDetail(entry phaseadmission.Entry, answer phaseadmission.HostRe
 	}
 	if entry.Reason == string(answer.Result) && answer.Condition != "" {
 		switch answer.Condition {
-		case "await available memory":
+		case phaseadmission.AwaitMemoryCondition:
 			return new("Insufficient available memory"), new("Enough memory is available")
 		case "await cleanup before using an uncertain estimate":
 			return new("The estimate needs an exclusive reservation"), new("Existing reservations are released")

@@ -255,6 +255,7 @@ func (e *executor) startHeavyCommandReconciliation(ctx context.Context) {
 		}
 		defer db.Close()
 		client := e.heavyCommandClient(heavyCommandJournal{db: db, enabled: true}, phaseadmission.HostSampleMaxAge)
+		client.journal.onMemoryBusy = e.heavyCacheReclaim(client.journal.path)
 		beat := time.NewTicker(snapshotEvery)
 		defer beat.Stop()
 		for ctx.Err() == nil {
