@@ -231,19 +231,7 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	if err != nil || !hasDesignSelection(design) || strings.HasPrefix(deref(design.AnsweredBy), "execution:") {
 		return none, err
 	}
-	unsealed, err := unsealedDesignRecord(design)
-	if err != nil {
-		return none, err
-	}
-	if unsealed != nil && unsealed.Delegation != nil {
-		if err := unsealedBuildSource(q, design, unsealed, fleetDesignRepository); err != nil {
-			var wait *designBuildWait
-			if errors.As(err, &wait) {
-				return none, nil
-			}
-			return none, err
-		}
-	} else if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
+	if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
 		return none, err
 	}
 	return visualReviewSubject{design: design, conditions: project.visualConditions, change: installedChangeRef(pr),

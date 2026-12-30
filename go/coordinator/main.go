@@ -388,7 +388,7 @@ func personRow(raw json.RawMessage) (*Person, error) {
 	}
 	for _, g := range p.Grants {
 		if !((g.Kind == "project" && g.ID != "" && !strings.ContainsAny(g.ID, ",\r\n\t ")) ||
-			(g.Kind == "lab" && g.ID == "personal") || (g.Kind == designSelectGrant && g.ID == fleetDesignProject) || g.Kind == "*") {
+			(g.Kind == "lab" && g.ID == "personal") || g.Kind == "*") {
 			return nil, errors.New("grants of " + p.Email + " must be [{kind, id}]")
 		}
 	}

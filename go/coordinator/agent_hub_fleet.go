@@ -37,7 +37,7 @@ var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask", "access_grant_check",
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"task_delivery_check", "task_delivery_check_request",
-	"questions_list", "question_ask", "question_answer", "design_unsealed_get", "problem_update", "problem_recover", "problem_history",
+	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
 	"signals_read", "signals_ack",
@@ -100,12 +100,6 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			}
 			scope = []string{tightCleanupProject}
 		}
-		if name == "design_unsealed_get" {
-			if !slices.Contains(projects, fleetDesignProject) {
-				continue
-			}
-			scope = []string{fleetDesignProject}
-		}
 		if name == releaseStartOp {
 			if !slices.Contains(projects, ciProject) {
 				continue
@@ -145,9 +139,6 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			required = append(required, "fplanRound", "taskId")
 		}
 		description := op.Description
-		if name == "question_answer" {
-			description += " For an unsealed Fleet design card, use the exact offered answer from task_get or questions_list. Selection requires Fleet owner authority or the scoped design_select grant. If supplied, artifactIds must match the offered draft."
-		}
 		if name == "task_create" {
 			description += " Use task_release to start work."
 		}
@@ -278,11 +269,6 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Use the exact projectId from tools/list")
 	}
 	switch name {
-	case "design_unsealed_get":
-		if project != fleetDesignProject {
-			return hubToolOutcome{}, errNotFound
-		}
-		delete(body, "projectId")
 	case "session_start":
 		if !hubFleetVerificationAllowed(call.auth.person, body) {
 			return hubToolOutcome{}, fail(403, "Only task-linked read-only Fleet web verification is available")

@@ -1,5 +1,5 @@
-// The design selection records the authorized choice of pictures the designer took in its own run.
-// It admits one implementation writer and is the one path of a visual task.
+// The design selection is the Fleet owner's recorded choice of pictures the designer took in its own run (owner
+// decisions of 2026-11-30 and 2026-12-09). It admits one implementation writer and is the one path of a visual task.
 // The stored record keeps its "unsealed" names. A sealed offer of the retired sealed path still reads and admits.
 package main
 
@@ -17,16 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	designUnsealedAnswer = "Use this unsealed draft"
-	designSelectGrant    = "design_select"
-	fleetDesignProject   = "fleet"
-)
-
-type delegatedDesignChoice struct {
-	QuestionID string `json:"questionId"`
-	Option     string `json:"option"`
-}
+const designUnsealedAnswer = "Use this unsealed draft"
 
 type unsealedDesign struct {
 	Unsealed bool `json:"unsealed"`
@@ -37,7 +28,6 @@ type unsealedDesign struct {
 	Repository     string                            `json:"repository"`
 	Artifacts      []contract.DesignUnsealedArtifact `json:"artifacts"`
 	Note           string                            `json:"note,omitempty"`
-	Delegation     *delegatedDesignChoice            `json:"delegation,omitempty"`
 }
 type unsealedDesignData struct {
 	Selection *unsealedDesign `json:"designUnsealedSelection,omitempty"`
@@ -78,65 +68,17 @@ func designChosenWithAuthority(q *Request, answeredBy string) (bool, error) {
 }
 
 func designChooser(q *Request, answeredBy string) (*Person, error) {
-	email, err := designActorPrincipal(q, answeredBy)
-	if err != nil || email == "" {
-		return nil, err
+	chooser := answeredBy
+	if id, run := strings.CutPrefix(answeredBy, "execution:"); run {
+		// The answering run may be projectless or belong to another project than the caller sees.
+		// Its authority is the principal it acted for, as agent tools resolve it.
+		e, err := unscoped(q, func() (*dispatchExecution, error) { return executionMaybeAs[dispatchExecution](q, id) })
+		if err != nil || e == nil {
+			return nil, err
+		}
+		chooser = firstString(rawText(e.TakenFrom), deref(e.DirectedBy))
 	}
-	return q.peopleSnapshot().person(email), nil
-}
-
-func designActorPrincipal(q *Request, actor string) (string, error) {
-	id, run := strings.CutPrefix(actor, "execution:")
-	if !run {
-		return actor, nil
-	}
-	// Provenance can belong to a different project than the caller sees.
-	e, err := unscoped(q, func() (*dispatchExecution, error) { return executionMaybeAs[dispatchExecution](q, id) })
-	if err != nil || e == nil {
-		return "", err
-	}
-	return firstString(rawText(e.TakenFrom), deref(e.DirectedBy)), nil
-}
-
-func maySelectDelegatedDesign(p *Person, project string) bool {
-	return project == fleetDesignProject && mayWriteIn(p, project) &&
-		slices.Contains(p.Grants, personGrant{Kind: designSelectGrant, ID: project})
-}
-
-// unsealedChoicePrincipal uses the live Hub read principal only for a card in the bound project.
-func unsealedChoicePrincipal(q *Request, project string) *Person {
-	if q.hubReader != nil && q.hubProject == project {
-		return q.hubReader
-	}
-	return q.person
-}
-
-func delegatedChoiceStillAuthorized(q *Request, row db.Question, s *unsealedDesign) (bool, error) {
-	p, err := resolvePersonLive(q, deref(row.AnsweredBy))
-	if err != nil || !maySelectDelegatedDesign(p, deref(row.ProjectID)) {
-		return false, err
-	}
-	source, err := q.db().TaskQuestion(q.ctx(), s.Delegation.QuestionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if source.State != db.QuestionStateAnswered || source.Kind != db.QuestionKindOperatorDecision ||
-		deref(source.ProjectID) != deref(row.ProjectID) || deref(source.TaskID) != deref(row.TaskID) ||
-		deref(source.Answer) != s.Delegation.Option || deref(source.AnsweredBy) != deref(row.AnsweredBy) {
-		return false, nil
-	}
-	var data productChoiceData
-	if err := json.Unmarshal(source.Data, &data); err != nil {
-		return false, err
-	}
-	if data.Choice == nil || !slices.Contains(data.Choice.Options, s.Delegation.Option) {
-		return false, nil
-	}
-	return slices.EqualFunc(data.Choice.UnsealedArtifacts[s.Delegation.Option], s.Artifacts,
-		func(id string, artifact contract.DesignUnsealedArtifact) bool { return id == artifact.ArtifactId }), nil
+	return q.peopleSnapshot().person(chooser), nil
 }
 
 // unsealedDesignInForce answers the newest unsealed selection of task, and whether no sealed offer was answered after it.
@@ -162,15 +104,7 @@ func unsealedDesignArtifacts(q *Request, project, task string, ids []string) ([]
 }
 
 func readUnsealedDesignArtifacts(q *Request, project, task string, ids []string, lock bool) ([]contract.DesignUnsealedArtifact, bool, error) {
-	rows, ok, err := readUnsealedArtifactRows(q, project, task, ids, lock)
-	if err != nil || !ok {
-		return nil, ok, err
-	}
-	return unsealedArtifactEvidence(rows), true, nil
-}
-
-func readUnsealedArtifactRows(q *Request, project, task string, ids []string, lock bool) ([]db.Artifact, bool, error) {
-	out := make([]db.Artifact, 0, len(ids))
+	out := []contract.DesignUnsealedArtifact{}
 	for _, id := range ids {
 		var a db.Artifact
 		var err error
@@ -182,46 +116,12 @@ func readUnsealedArtifactRows(q *Request, project, task string, ids []string, lo
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, false, err
 		}
-		if err != nil || id == "" || a.ID != id || a.State != "stored" || a.DeletedAt != nil || a.TombstonedAt != nil || deref(a.TaskID) != task || deref(a.ProjectID) != project || a.Size <= 0 || !validDesignHash(a.ContentHash) {
+		if err != nil || id == "" || a.ID != id || a.State != "stored" || a.DeletedAt != nil || deref(a.TaskID) != task || deref(a.ProjectID) != project || a.Size <= 0 || !validDesignHash(a.ContentHash) {
 			return nil, false, nil
 		}
-		out = append(out, a)
-	}
-	return out, true, nil
-}
-
-func unsealedArtifactEvidence(rows []db.Artifact) []contract.DesignUnsealedArtifact {
-	out := make([]contract.DesignUnsealedArtifact, 0, len(rows))
-	for _, a := range rows {
 		out = append(out, contract.DesignUnsealedArtifact{ArtifactId: a.ID, Code: a.Code, Name: a.Name, Sha256: a.ContentHash})
 	}
-	return out
-}
-
-func independentDesignDelegate(q *Request, email string, card db.Question, artifacts []db.Artifact) error {
-	actors := []string{deref(card.AskedBy)}
-	if card.ExecutionID != nil {
-		actors = append(actors, "execution:"+*card.ExecutionID)
-	}
-	for _, artifact := range artifacts {
-		if artifact.ExecutionID == nil || *artifact.ExecutionID == "" {
-			return fail(409, "The selected draft must retain its producing execution")
-		}
-		actors = append(actors, "execution:"+*artifact.ExecutionID)
-	}
-	for _, actor := range unique(actors) {
-		principal, err := designActorPrincipal(q, actor)
-		if err != nil {
-			return err
-		}
-		if principal == "" {
-			return fail(409, "The design author's identity is unavailable")
-		}
-		if principal == email {
-			return fail(403, "A delegated chooser must be independent of the card and draft authors")
-		}
-	}
-	return nil
+	return out, true, nil
 }
 
 func sameUnsealedArtifact(a, b contract.DesignUnsealedArtifact) bool {
@@ -270,21 +170,11 @@ func unsealedWriterActive(q *Request, task, except string) (bool, error) {
 	return false, nil
 }
 
-// unsealedBuildSource rechecks the unsealed selection at every claim and publication, as selectedBuildSource does for a seal.
+// unsealedBuildSource rechecks the owner's unsealed selection at every claim and publication, as selectedBuildSource does for a seal.
 func unsealedBuildSource(q *Request, row db.Question, s *unsealedDesign, repo string) error {
+	chooser := q.peopleSnapshot().person(deref(row.AnsweredBy))
 	if !s.Unsealed || row.State != db.QuestionStateAnswered || deref(row.Answer) != designUnsealedAnswer || row.AnsweredBy == nil ||
-		deref(row.AnsweredBy) != deref(row.AskedBy) {
-		return &designBuildWait{designWaitsForOwner}
-	}
-	if s.Delegation != nil {
-		ok, err := delegatedChoiceStillAuthorized(q, row, s)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return &designBuildWait{"The delegated design selection no longer has authority or matching card evidence"}
-		}
-	} else if chooser := q.peopleSnapshot().person(deref(row.AnsweredBy)); chooser == nil || !fullAccess(chooser) {
+		deref(row.AnsweredBy) != deref(row.AskedBy) || chooser == nil || !fullAccess(chooser) {
 		return &designBuildWait{designWaitsForOwner}
 	}
 	if repo != s.Repository {
@@ -294,7 +184,7 @@ func unsealedBuildSource(q *Request, row db.Question, s *unsealedDesign, repo st
 	for _, a := range s.Artifacts {
 		ids = append(ids, a.ArtifactId)
 	}
-	current, ok, err := readUnsealedDesignArtifacts(q, deref(row.ProjectID), deref(row.TaskID), ids, txWrites(q.tx))
+	current, ok, err := unsealedDesignArtifacts(q, deref(row.ProjectID), deref(row.TaskID), ids)
 	if err != nil {
 		return err
 	}
@@ -374,34 +264,14 @@ type unsealedChoicePlan struct {
 }
 
 // planUnsealedChoice checks the same selection in a read snapshot or under the writer's locks.
-func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, card *db.Question, option string, lock bool) (unsealedChoicePlan, error) {
-	var delegation *delegatedDesignChoice
-	if card == nil {
-		if !designChoiceAuthority(q) {
-			return unsealedChoicePlan{}, fail(403, "Direct selection requires Fleet owner authority")
-		}
-	} else {
-		project := deref(card.ProjectID)
-		if project != fleetDesignProject || q.hubProject != "" && q.hubProject != project ||
-			card.State != db.QuestionStateOpen || card.Kind != db.QuestionKindOperatorDecision || deref(card.TaskID) != r.TaskId {
-			return unsealedChoicePlan{}, fail(403, "Design selection requires an open card in the task's Fleet project")
-		}
-		p := unsealedChoicePrincipal(q, project)
-		if p == nil || !fullAccess(p) {
-			if q.agent != "" || q.caller != nil || !maySelectDelegatedDesign(p, project) {
-				return unsealedChoicePlan{}, fail(403, "Design selection requires Fleet owner authority or the Fleet design_select grant")
-			}
-			if lock {
-				live, err := resolvePersonLive(q, p.Email)
-				if err != nil {
-					return unsealedChoicePlan{}, err
-				}
-				if !maySelectDelegatedDesign(live, project) {
-					return unsealedChoicePlan{}, fail(403, "The Fleet design_select grant is no longer active")
-				}
-			}
-			delegation = &delegatedDesignChoice{QuestionID: card.ID, Option: option}
-		}
+func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, lock bool) (unsealedChoicePlan, error) {
+	authorized := designChoiceAuthority(q)
+	if !lock && q.hubProject == "fleet" && q.hubReader != nil {
+		// Project-scoped Hub reads retain the live person for authority projections.
+		authorized = fullAccess(q.hubReader)
+	}
+	if !authorized {
+		return unsealedChoicePlan{}, fail(403, "Selecting an unsealed design draft requires Fleet owner authority")
 	}
 	note := strings.TrimSpace(deref(r.Note))
 	ids := slices.Clone(r.ArtifactIds)
@@ -413,7 +283,7 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, car
 	if err != nil {
 		return unsealedChoicePlan{}, err
 	}
-	if deref(t.ProjectID) != fleetDesignProject {
+	if deref(t.ProjectID) != "fleet" {
 		return unsealedChoicePlan{}, fail(400, "An unsealed design selection is a Fleet task decision")
 	}
 	// The party whose work is judged does not judge it: a run of this task cannot select its own draft.
@@ -428,9 +298,9 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, car
 	}
 	var activeErr error
 	if lock {
-		activeErr = activeDesignTask(q, t.ID, fleetDesignProject)
+		activeErr = activeDesignTask(q, t.ID, "fleet")
 	} else {
-		activeErr = readActiveDesignTask(q, t.ID, fleetDesignProject)
+		activeErr = readActiveDesignTask(q, t.ID, "fleet")
 	}
 	if activeErr != nil {
 		return unsealedChoicePlan{}, activeErr
@@ -474,21 +344,15 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, car
 			}
 		}
 	}
-	artifacts, ok, err := readUnsealedArtifactRows(q, fleetDesignProject, t.ID, r.ArtifactIds, lock)
+	artifacts, ok, err := readUnsealedDesignArtifacts(q, "fleet", t.ID, r.ArtifactIds, lock)
 	if err != nil {
 		return unsealedChoicePlan{}, err
 	}
 	if !ok {
 		return unsealedChoicePlan{}, fail(409, "Each selected artifact must be a stored artifact of this task")
 	}
-	if delegation != nil {
-		if err := independentDesignDelegate(q, q.person.Email, *card, artifacts); err != nil {
-			return unsealedChoicePlan{}, err
-		}
-	}
 	var replaced any
-	s := unsealedDesign{Unsealed: true, Revision: 1, SealedRevision: sealedRevision, Repository: fleetDesignRepository,
-		Artifacts: unsealedArtifactEvidence(artifacts), Note: note, Delegation: delegation}
+	s := unsealedDesign{Unsealed: true, Revision: 1, SealedRevision: sealedRevision, Repository: fleetDesignRepository, Artifacts: artifacts, Note: note}
 	prior, inForce, err := unsealedDesignInForce(q, t.ID)
 	if err != nil {
 		return unsealedChoicePlan{}, err
@@ -503,8 +367,7 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, car
 		}
 		s.Revision = p.Revision
 		// A retry of the same choice by the same owner answers the record while it is still in force.
-		if inForce && deref(prior.AnsweredBy) == q.person.Email &&
-			p.Delegation == nil && s.Delegation == nil && sameUnsealedChoice(p, &s) {
+		if inForce && deref(prior.AnsweredBy) == q.person.Email && sameUnsealedChoice(p, &s) {
 			return unsealedChoicePlan{previous: &prior, selection: *p}, nil
 		}
 		s.Revision++
@@ -517,15 +380,11 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, car
 }
 
 func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (contract.DesignUnsealedSelectReply, error) {
-	plan, err := planUnsealedChoice(q, r, nil, "", true)
-	if err != nil {
-		return contract.DesignUnsealedSelectReply{}, err
-	}
-	return recordUnsealedDesign(q, plan)
-}
-
-func recordUnsealedDesign(q *Request, plan unsealedChoicePlan) (contract.DesignUnsealedSelectReply, error) {
 	var out contract.DesignUnsealedSelectReply
+	plan, err := planUnsealedChoice(q, r, true)
+	if err != nil {
+		return out, err
+	}
 	if plan.previous != nil {
 		return plan.selection.reply(q, *plan.previous, true)
 	}
@@ -553,11 +412,7 @@ func recordUnsealedDesign(q *Request, plan unsealedChoicePlan) (contract.DesignU
 	if !moved {
 		return out, fail(409, "The unsealed design selection could not be recorded")
 	}
-	auditDetail := auditExtra{ProjectID: t.ProjectID, Note: "question:" + id}
-	if s.Delegation != nil {
-		auditDetail.Reason = designSelectGrant + ":" + fleetDesignProject
-	}
-	if err := audit(q, "task:"+t.ID, "designUnsealedSelection", replaced, s, auditDetail); err != nil {
+	if err := audit(q, "task:"+t.ID, "designUnsealedSelection", replaced, s, auditExtra{ProjectID: t.ProjectID, Note: "question:" + id}); err != nil {
 		return out, err
 	}
 	wakeDispatchAfter(q)
@@ -576,7 +431,7 @@ func getUnsealedDesign(q *Request, r *contract.DesignUnsealedGetRequest) (contra
 	if err != nil {
 		return nil, err
 	}
-	if q.hubProject != "" && deref(t.ProjectID) != q.hubProject || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+	if !mayAccessProjectID(q.person, deref(t.ProjectID)) {
 		return nil, errNotFound
 	}
 	row, inForce, err := unsealedDesignInForce(q, t.ID)
