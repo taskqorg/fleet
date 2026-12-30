@@ -1,7 +1,0 @@
-package main
-
-import "testing"
-
-func witnessHook(*testing.T, *executor, *heavyCommandJournal, string) func() {
-	return func() {}
-}
