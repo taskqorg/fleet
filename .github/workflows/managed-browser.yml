@@ -134,7 +134,7 @@ jobs:
           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
           scope=$(systemd-run --user --scope --quiet --slice=fleetwork.slice --property=OOMPolicy=kill cat /proc/self/cgroup)
           slice="/sys/fs/cgroup${scope#0::}"
-          if ! env FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
+          if ! env PATH="$root/node/bin:$PATH" FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
               FLEET_BROWSER_SMOKE_ADMISSION="$root/fleet-executor" \
               FLEET_BROWSER_SMOKE_SLICE="${slice%/*}" \
               FLEET_BROWSER_SMOKE_EVIDENCE="$RUNNER_TEMP/fleet-browser-proof" \

@@ -219,7 +219,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		}
 		return false
 	}
-	grant := func(before ...func()) phaseadmission.Key {
+	grant := func(earlyResult <-chan string, before ...func()) phaseadmission.Key {
 		select {
 		case key := <-queued:
 			var starts int
@@ -234,6 +234,9 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 			return key
 		case <-time.After(15 * time.Second):
 			t.Fatal("no admission request from the browser")
+			return phaseadmission.Key{}
+		case detail := <-earlyResult:
+			t.Fatalf("browser readiness returned before admission: %s", detail)
 			return phaseadmission.Key{}
 		}
 	}
@@ -282,7 +285,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		t.Fatal("live zoom not configured")
 	}
 	send("navigate", M{"url": page.URL})
-	live := grant()
+	live := grant(nil)
 	if !strings.Contains(read(), "admitted") {
 		t.Fatal("live page not reached")
 	}
@@ -328,7 +331,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	settle("live zoom", live)
 
 	send("zoom_replay", M{"builds": []string{build}})
-	replay := grant()
+	replay := grant(nil)
 	if result := decM(read()); result["status"] != "replayed" ||
 		jStr(result, "isolation", "hostLoopback") != "unreachable" ||
 		len(jArr(result, "builds")) != 1 || jStr(jArr(result, "builds")[0], "reset") != "verified" {

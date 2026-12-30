@@ -19,7 +19,7 @@ import (
 	"fleet/phaseadmission"
 )
 
-func browserSceneAdmissionSmoke(t *testing.T, owner *mcpOwner, dir, captures string, grant func(...func()) phaseadmission.Key, settle func(string, phaseadmission.Key, ...bool)) {
+func browserSceneAdmissionSmoke(t *testing.T, owner *mcpOwner, dir, captures string, grant func(<-chan string, ...func()) phaseadmission.Key, settle func(string, phaseadmission.Key, ...bool)) {
 	t.Helper()
 	t.Setenv("FLEET_PLAYWRIGHT_MODULE", os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"))
 	t.Setenv("FLEET_BROWSER_EXECUTABLE", os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE"))
@@ -64,7 +64,7 @@ func browserSceneAdmissionSmoke(t *testing.T, owner *mcpOwner, dir, captures str
 		t.Fatal("private scene accepted mismatched HTML")
 	}
 	send("open_scene", M{"name": "fixture", "recipeDigest": digest, "htmlSha256": htmlSHA})
-	key := grant()
+	key := grant(nil)
 	if reply := read(); reply["error"] != nil {
 		t.Fatalf("private scene start: %v", reply["error"])
 	}
@@ -83,7 +83,7 @@ func browserSceneAdmissionSmoke(t *testing.T, owner *mcpOwner, dir, captures str
 	settle("private scene", key)
 
 	send("open_scene", M{"name": "fixture", "recipeDigest": digest, "htmlSha256": htmlSHA})
-	key = grant()
+	key = grant(nil)
 	if reply := read(); reply["error"] != nil {
 		t.Fatalf("private scene start before transport loss: %v", reply["error"])
 	}
@@ -92,7 +92,7 @@ func browserSceneAdmissionSmoke(t *testing.T, owner *mcpOwner, dir, captures str
 	settle("private scene after MCP transport loss", key)
 }
 
-func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalBinding, grant func(...func()) phaseadmission.Key, settle func(string, phaseadmission.Key, ...bool), setAccess func(contract.BrowserAccessReply)) {
+func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalBinding, grant func(<-chan string, ...func()) phaseadmission.Key, settle func(string, phaseadmission.Key, ...bool), setAccess func(contract.BrowserAccessReply)) {
 	t.Helper()
 	t.Setenv("FLEET_HEAVY_COMMAND_JOURNAL", binding.Journal)
 	t.Setenv("FLEET_HOST_SECRET_FILE", binding.SecretFile)
@@ -123,7 +123,7 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 	if attempt == nil {
 		t.Fatal("aged browser proof did not schedule refresh")
 	}
-	key := grant()
+	key := grant(nil)
 	<-attempt.done
 	_, reason := e.sampleLocalBrowser(runtime, false)
 	if reason != "" {
@@ -156,6 +156,12 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 		Production: &contract.BrowserProductionAccess{Origin: target.URL, Headers: []contract.BrowserSecretHeader{},
 			ReadinessProbe: contract.BrowserProductionProbe{Path: "/me", Method: "GET", IdentityField: new("email"), ExpectedIdentity: new("invented-fixture")}}}
 	setAccess(access)
+	resolved, status := e.browserAccess(t.Context(), contract.ProductionBrowserProject)
+	if status != http.StatusOK {
+		t.Fatalf("passive production fixture authority response: status %d", status)
+	}
+	_, err := newBrowserAuthority(M{"projectId": contract.ProductionBrowserProject}, resolved)
+	noErr(t, err)
 	productionDone := make(chan string, 1)
 	productionRuntime := configuredLocalBrowser()
 	go func() {
@@ -165,9 +171,9 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 		}
 		productionDone <- detail
 	}()
-	key = grant()
+	key = grant(productionDone)
 	settle("passive production identity probe", key)
-	key = grant()
+	key = grant(productionDone)
 	if detail := <-productionDone; detail != "" || identities.Load() != 1 {
 		t.Fatalf("passive production readiness failed: %s", detail)
 	}
@@ -176,7 +182,7 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 	ref := contract.BrowserTargetRef{ProjectId: "fixture", TargetId: "fixture"}
 	siteDone := make(chan struct{})
 	go func() { e.probeSiteTarget(ref); close(siteDone) }()
-	key = grant()
+	key = grant(nil)
 	<-siteDone
 	settle("passive site identity probe", key)
 	observation := e.siteHealth.proof[siteObservationKey{project: ref.ProjectId, target: ref.TargetId}]
@@ -188,7 +194,7 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 	// of the fixture's wait gate.
 	siteDone = make(chan struct{})
 	go func() { e.probeSiteTarget(ref); close(siteDone) }()
-	key = grant(func() {
+	key = grant(nil, func() {
 		access.Generation = new("generation-2")
 		setAccess(access)
 	})
