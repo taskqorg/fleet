@@ -84,6 +84,7 @@ type ownerRequest struct {
 	Scene             string            `json:"scene"`
 	HTMLSHA           string            `json:"htmlSha256"`
 	Path              string            `json:"path"` // browser-call: the target page the browser loaded
+	HeavyInvocation   *heavyInvocation  `json:"heavyInvocation,omitempty"`
 	Tool              string            `json:"tool"` // project-env: the tool and its arguments
 	Arguments         map[string]any    `json:"arguments"`
 	Dependencies      map[string]string `json:"dependencies"`
@@ -196,7 +197,7 @@ func (o *mcpOwner) accept() {
 				return
 			}
 			if request.Action == "heavy-local" {
-				o.serveHeavyLocal(c, request.Tool)
+				o.serveHeavyLocal(c, request)
 				return
 			}
 

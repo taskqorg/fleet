@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +53,18 @@ func (e *executor) heavyLocalBinding() *heavyLocalBinding {
 	}
 }
 
+type heavyInvocation struct {
+	ID         string `json:"id"`
+	Generation int64  `json:"generation"`
+	Recover    bool   `json:"recover,omitempty"`
+}
+
+func newHeavyInvocation() heavyInvocation {
+	return heavyInvocation{ID: newID(), Generation: 1}
+}
+
 type heavyLocalReply struct {
+	State, Launch   string
 	Error           string
 	Enabled         bool
 	Journal, Slice  string
@@ -125,15 +137,15 @@ func heldHeavyLocal(tool string) bool {
 	return insideHeavyCommand() && (kind == tool || kind == "scratch-pg" && tool == "go")
 }
 
-func (o *mcpOwner) serveHeavyLocal(socket *net.UnixConn, tool string) {
+func (o *mcpOwner) serveHeavyLocal(socket *net.UnixConn, request ownerRequest) {
 	_ = socket.SetReadDeadline(time.Time{})
-	if err := o.runHeavyLocalLease(socket, tool); err != nil {
+	if err := o.runHeavyLocalLease(socket, request); err != nil {
 		_ = socket.SetWriteDeadline(time.Now().Add(probeWait))
 		_ = json.NewEncoder(socket).Encode(heavyLocalReply{Error: err.Error()})
 	}
 }
 
-func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, tool string) error {
+func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, request ownerRequest) error {
 	o.mu.Lock()
 	binding := o.heavyLocal
 	pid, uid, err := mcpPeer(socket)
@@ -155,7 +167,11 @@ func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, tool string) error {
 		_, _ = io.Copy(io.Discard, socket)
 		cancel()
 	})
-	return o.withHeavyLocalGrant(ctx, binding, tool, func(reply heavyLocalReply) error {
+	invocation := heavyInvocation{}
+	if request.HeavyInvocation != nil {
+		invocation = *request.HeavyInvocation
+	}
+	return o.withHeavyLocalGrant(ctx, binding, request.Tool, invocation, func(reply heavyLocalReply) error {
 		_ = socket.SetWriteDeadline(time.Now().Add(probeWait))
 		if err := json.NewEncoder(socket).Encode(reply); err != nil {
 			return err
@@ -167,13 +183,19 @@ func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, tool string) error {
 	})
 }
 
-func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalBinding, tool string, use func(heavyLocalReply) error) error {
+func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalBinding, tool string, invocation heavyInvocation, use func(heavyLocalReply) error) error {
+	if invocation.Recover && (invocation.ID == "" || invocation.Generation <= 0) {
+		return errors.New("heavy command recovery requires the original request ID and generation")
+	}
 	if binding == nil {
+		if invocation.Recover {
+			return errors.New("heavy command recovery has no owner binding")
+		}
 		return use(heavyLocalReply{})
 	}
 	var demand int64
 	switch tool {
-	case "mode":
+	case "mode", "recover":
 	case "go":
 		demand = binding.GoBytes
 	case "scratch-pg":
@@ -190,6 +212,12 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		return errors.New("host admission credential unavailable")
 	}
 	client := heavyCommandClient{host: binding.Host, transport: newTransferClient(binding.URL, token, binding.Host, accessToken(accessFile()))}
+	if invocation.Recover {
+		return o.recoverHeavyLocal(ctx, client, binding, invocation, use)
+	}
+	if tool == "recover" {
+		return errors.New("heavy command recovery requires the original request ID and generation")
+	}
 	mode, err := client.exchange(ctx, contract.HeavyCommandRequest{Action: "poll"})
 	if err != nil {
 		return err
@@ -203,10 +231,12 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 	if binding.Slice == "" || demand <= 0 {
 		return errors.New("heavy command scope or demand unavailable")
 	}
-	id := newID()
+	if invocation.ID == "" || invocation.Generation != 1 {
+		return errors.New("heavy command launch requires a fresh caller identity")
+	}
 	request := contract.HeavyCommandRequest{
-		ExecutionId: &o.execution, Continuation: &id,
-		Ticket:  &contract.HeavyCommandTicket{RequestId: id, Generation: 1},
+		ExecutionId: &o.execution, Continuation: &invocation.ID,
+		Ticket:  &contract.HeavyCommandTicket{RequestId: invocation.ID, Generation: invocation.Generation},
 		Demands: []contract.HeavyCommandDemand{{HostId: binding.Host, Bytes: demand}},
 	}
 	defer func() {
@@ -235,6 +265,42 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		return errors.New("heavy command mode changed before launch")
 	}
 	return use(heavyLocalReply{Journal: binding.Journal, Slice: binding.Slice, Ticket: ticket, ScopeProperties: binding.ScopeProperties})
+}
+
+// Recovery never enters the grant path. The coordinator checks ownership of
+// the original ticket before this host reads its own launch journal.
+func (o *mcpOwner) recoverHeavyLocal(ctx context.Context, client heavyCommandClient, binding *heavyLocalBinding, invocation heavyInvocation, use func(heavyLocalReply) error) error {
+	reply, err := client.exchange(ctx, contract.HeavyCommandRequest{
+		Action: "status", ExecutionId: &o.execution,
+		Ticket: &contract.HeavyCommandTicket{RequestId: invocation.ID, Generation: invocation.Generation},
+	})
+	if err != nil {
+		return err
+	}
+	if reply.State == nil || str0(reply.Continuation) != invocation.ID {
+		return errors.New("original heavy command state unavailable")
+	}
+	db, err := openHeavyCommandJournal(binding.Journal)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var pid int
+	var birth string
+	err = db.QueryRowContext(ctx, `SELECT coalesce(pid,0), coalesce(process_identity,'')
+		FROM heavy_command_reservation WHERE request_id=? AND generation=? ORDER BY round DESC LIMIT 1`,
+		invocation.ID, invocation.Generation).Scan(&pid, &birth)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	result := heavyLocalReply{State: *reply.State, Launch: "unconfirmed"}
+	if pid > 0 && birth != "" {
+		result.Launch = "recorded"
+		if actual, err := processIdentity(pid); err == nil && actual == birth {
+			result.Launch = "running"
+		}
+	}
+	return use(result)
 }
 
 func (o *mcpOwner) beginHeavyWait() func() {
@@ -266,6 +332,39 @@ func (o *mcpOwner) heavyWaitElapsed() (time.Duration, bool) {
 // heavy-local runs inside the caller's original launch context. The owner
 // never executes the caller's argv or sends its credential.
 func runHeavyLocal(args []string) error {
+	if len(args) > 0 && args[0] == "--recover" {
+		if len(args) != 2 {
+			return errors.New("usage: heavy-local --recover <invocation-file>")
+		}
+		data, err := os.ReadFile(args[1])
+		if err != nil {
+			return fmt.Errorf("read original heavy invocation: %w", err)
+		}
+		var invocation heavyInvocation
+		if err := json.Unmarshal(data, &invocation); err != nil {
+			return fmt.Errorf("read original heavy invocation: %w", err)
+		}
+		if invocation.ID == "" || invocation.Generation <= 0 {
+			return errors.New("heavy command recovery requires the original request ID and generation")
+		}
+		invocation.Recover = true
+		ctx, cancel := context.WithTimeout(context.Background(), probeWait)
+		defer cancel()
+		reply, socket, err := askHeavyInvocation(ctx, "recover", invocation)
+		if err != nil {
+			return err
+		}
+		defer socket.Close()
+		return json.NewEncoder(os.Stdout).Encode(struct{ State, Launch string }{reply.State, reply.Launch})
+	}
+	var record string
+	if len(args) >= 2 && args[0] == "--record" {
+		record, args = args[1], args[2:]
+		if record == "" {
+			return errors.New("heavy command invocation file path is empty")
+		}
+	}
+
 	if len(args) == 1 && args[0] == "require-disabled" {
 		return requireLegacyHeavyLocal()
 	}
@@ -288,7 +387,16 @@ func runHeavyLocal(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	reply, socket, err := askHeavyLocal(ctx, args[0])
+	invocation := newHeavyInvocation()
+	if record == "" {
+		record = heavyInvocationOutputPath(os.Getenv("FLEET_OUTPUT_DIR"), invocation)
+	}
+	if record != "" {
+		if err := recordHeavyInvocation(record, invocation); err != nil {
+			return err
+		}
+	}
+	reply, socket, err := askHeavyInvocation(ctx, args[0], invocation)
 	if err != nil {
 		return err
 	}
@@ -341,6 +449,30 @@ func runHeavyLocal(args []string) error {
 	return proc.Wait()
 }
 
+func heavyInvocationOutputPath(output string, invocation heavyInvocation) string {
+	if output == "" {
+		return ""
+	}
+	return filepath.Join(output, "heavy-command-"+invocation.ID+".json")
+}
+
+// The caller owns the receipt path and can retain it beyond this process.
+func recordHeavyInvocation(path string, invocation heavyInvocation) error {
+	parent, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(json.NewEncoder(file).Encode(invocation), file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return parent.Sync()
+}
+
 func requireLegacyHeavyLocal() error {
 	if os.Getenv("FLEET_HEAVY_CONTROL") == "" {
 		return nil
@@ -383,6 +515,18 @@ func (c heavyCommandClient) stopLocalScope(ticket phaseadmission.Ticket) error {
 
 // The caller owns the connection after a reply. Closing it ends the lease.
 func askHeavyLocal(ctx context.Context, tool string) (heavyLocalReply, *net.UnixConn, error) {
+	invocation := newHeavyInvocation()
+	if tool != "mode" {
+		if record := heavyInvocationOutputPath(os.Getenv("FLEET_OUTPUT_DIR"), invocation); record != "" {
+			if err := recordHeavyInvocation(record, invocation); err != nil {
+				return heavyLocalReply{}, nil, err
+			}
+		}
+	}
+	return askHeavyInvocation(ctx, tool, invocation)
+}
+
+func askHeavyInvocation(ctx context.Context, tool string, invocation heavyInvocation) (heavyLocalReply, *net.UnixConn, error) {
 	var reply heavyLocalReply
 	socket, err := dialMCPOwner(os.Getenv("FLEET_HEAVY_CONTROL"))
 	if err != nil {
@@ -390,7 +534,7 @@ func askHeavyLocal(ctx context.Context, tool string) (heavyLocalReply, *net.Unix
 	}
 	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
 	defer stop()
-	err = json.NewEncoder(socket).Encode(ownerRequest{Action: "heavy-local", Tool: tool})
+	err = json.NewEncoder(socket).Encode(ownerRequest{Action: "heavy-local", Tool: tool, HeavyInvocation: &invocation})
 	if err == nil {
 		err = json.NewDecoder(socket).Decode(&reply)
 	}

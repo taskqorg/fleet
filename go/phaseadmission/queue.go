@@ -232,8 +232,18 @@ func (q *Queue) entry(key Key) (*Entry, error) {
 // Command returns a copy scoped to the original execution and host. Adapters
 // resolve the caller's execution first and keep the continuation opaque.
 func (q *Queue) Command(key Key, execution, host string) (Entry, bool) {
+	return q.command(key, execution, host)
+}
+
+// RecoveryCommand reads a ticket after the coordinator authenticates the
+// execution's current host. It grants no right to start or stop on that host.
+func (q *Queue) RecoveryCommand(key Key, execution string) (Entry, bool) {
+	return q.command(key, execution, "")
+}
+
+func (q *Queue) command(key Key, execution, host string) (Entry, bool) {
 	e, err := q.entry(key)
-	if err != nil || e.Execution != execution || e.OriginHost != host {
+	if err != nil || e.Execution != execution || host != "" && e.OriginHost != host {
 		return Entry{}, false
 	}
 	copy := *e

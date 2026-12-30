@@ -579,7 +579,7 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		_, _ = io.Copy(io.Discard, c)
 		cancel()
 	})
-	err = o.withHeavyLocalGrant(ctx, binding, "chrome", func(reply heavyLocalReply) error {
+	err = o.withHeavyLocalGrant(ctx, binding, "chrome", newHeavyInvocation(), func(reply heavyLocalReply) error {
 		if reply.Ticket != nil && zoom == 0 {
 			return errors.New("admitted owner browser requires a fresh profile")
 		}

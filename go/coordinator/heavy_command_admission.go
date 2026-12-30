@@ -63,6 +63,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 	err = q.app.changeHeavyCommandGroup(q.ctx(), group, func(tx *Request, queue *phaseadmission.Queue) error {
 		now := time.Now().UTC()
 		reply := contract.HeavyCommandReply{Enabled: queue.Enabled, Work: []contract.HeavyCommandWork{}}
+		readMoved := false
 		switch req.Action {
 		case "poll":
 		case "resample":
@@ -121,7 +122,20 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 				return fail(400, "Expected heavy command identity")
 			}
 			if _, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host); !ok {
-				return fail(404, "Heavy command unavailable")
+				if req.Action != "status" || deref(req.ExecutionId) == "" {
+					return fail(404, "Heavy command unavailable")
+				}
+				run, err := executionMaybe(tx, *req.ExecutionId)
+				if err != nil {
+					return err
+				}
+				if run == nil || deref(run.HostID) != host || run.State != "running" || isTrue(run.StopRequested) {
+					return fail(404, "Heavy command unavailable")
+				}
+				if _, exists := queue.RecoveryCommand(ticket.Key, run.ID); !exists {
+					return fail(404, "Heavy command unavailable")
+				}
+				readMoved = true
 			}
 			if req.Action == "stop" {
 				if err := queue.Stop(ticket.Key, "command completion or cancellation", now); err != nil {
@@ -136,7 +150,11 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		}
 		queue.Next(now)
 		if req.Action == "status" || req.Action == "submit" || req.Action == "stop" {
-			if entry, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host); ok {
+			entry, ok := queue.Command(ticket.Key, deref(req.ExecutionId), host)
+			if readMoved {
+				entry, ok = queue.RecoveryCommand(ticket.Key, deref(req.ExecutionId))
+			}
+			if ok {
 				reply.State, reply.Reason, reply.Continuation = new(string(entry.State)), new(entry.Reason), new(entry.Continuation)
 				reply.QueuedAt, reply.ChangedAt = new(entry.QueuedAt.UnixMilli()), new(entry.ChangedAt.UnixMilli())
 			}
