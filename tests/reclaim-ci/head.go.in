@@ -10,10 +10,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var witnessIntercept func(context.Context, string, string, heavyMemoryRefusal) cacheReclaimResult
+var witnessIntercept func(context.Context, string, string, heavyMemoryRefusal, uint64) cacheReclaimResult
 
-func reclaimExecutorCache(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal) cacheReclaimResult {
-	return witnessIntercept(ctx, slice, lock, refusal)
+func reclaimExecutorCache(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal, minimumClean uint64) cacheReclaimResult {
+	return witnessIntercept(ctx, slice, lock, refusal, minimumClean)
 }
 
 func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string) func() {
@@ -21,11 +21,32 @@ func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
 	done := make(chan cacheReclaimResult, 1)
-	witnessIntercept = func(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal) cacheReclaimResult {
+	witnessIntercept = func(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal, minimumClean uint64) cacheReclaimResult {
 		defer close(done)
 		close(entered)
 		<-unblock
-		result := witnessRealReclaim(ctx, slice, lock, refusal)
+		hostLock, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			done <- cacheReclaimResult{outcome: err.Error(), stop: true}
+			return cacheReclaimResult{stop: true}
+		}
+		if err := unix.Flock(int(hostLock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			hostLock.Close()
+			done <- cacheReclaimResult{outcome: err.Error(), stop: true}
+			return cacheReclaimResult{stop: true}
+		}
+		duplicate := witnessRealReclaim(ctx, slice, lock, refusal, minimumClean)
+		hostLock.Close()
+		if duplicate.outcome != "host-reclaim-active" {
+			done <- cacheReclaimResult{outcome: "duplicate: " + duplicate.outcome, stop: true}
+			return cacheReclaimResult{stop: true}
+		}
+		suppressed := witnessRealReclaim(ctx, slice, lock, refusal, ^uint64(0))
+		if suppressed.outcome != "no-effect-cache-unchanged" {
+			done <- cacheReclaimResult{outcome: "no-effect latch: " + suppressed.outcome, stop: true}
+			return cacheReclaimResult{stop: true}
+		}
+		result := witnessRealReclaim(ctx, slice, lock, refusal, minimumClean)
 		done <- result
 		return result
 	}
@@ -60,13 +81,13 @@ func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string
 		}
 		t.Logf("fresh committed Busy scheduled once; replay and release returned while reclaim was blocked; %s bytes=%d before=%d after=%d", result.outcome, result.requested, *result.before, *result.after)
 		simple := heavyMemoryRefusal{freshUntil: time.Now().Add(time.Minute), boundary: e.workerSlicePath, deficit: 1 << 20}
-		if got := witnessRealReclaim(t.Context(), e.workerSlicePath, filepath.Join(t.TempDir(), "lock"), simple); got.outcome != "boundary-not-shared" {
+		if got := witnessRealReclaim(t.Context(), e.workerSlicePath, filepath.Join(t.TempDir(), "lock"), simple, 0); got.outcome != "boundary-not-shared" {
 			t.Fatalf("outside shared bound: %+v", got)
 		}
 		dirty := "inactive_file 4096\nfile_dirty 4096\nfile_writeback 0\nshmem 0\n"
 		empty := "inactive_file 0\nfile_dirty 0\nfile_writeback 0\nshmem 0\n"
 		for _, stat := range []string{dirty, empty} {
-			if clean, ok := reclaimCleanInactive(stat); !ok || clean != 0 {
+			if _, clean, ok := reclaimCleanInactive(stat); !ok || clean != 0 {
 				t.Fatalf("unexpected clean cache %d (%t)", clean, ok)
 			}
 		}

@@ -28,6 +28,7 @@ func (e *executor) heavyCacheReclaim(journal string) func(context.Context, heavy
 	}
 	var active sync.Mutex
 	var next time.Time
+	var minimumClean uint64
 	stopped := false
 	return func(ctx context.Context, refusal heavyMemoryRefusal) {
 		if !active.TryLock() {
@@ -39,9 +40,12 @@ func (e *executor) heavyCacheReclaim(journal string) func(context.Context, heavy
 		}
 		errtrack.Go("heavy-command.cache-reclaim", func() {
 			defer active.Unlock()
-			result := reclaimExecutorCache(ctx, e.workerSlicePath, journal+".reclaim.lock", refusal)
+			result := reclaimExecutorCache(ctx, e.workerSlicePath, journal+".reclaim.lock", refusal, minimumClean)
 			next = time.Now().Add(reclaimInterval)
 			stopped = result.stop
+			if result.requested > 0 {
+				minimumClean = result.minimumClean
+			}
 			fmt.Fprintf(os.Stderr, "heavy command cache reclaim: request=%s generation=%d round=%d boundary=%q outcome=%s requestedBytes=%d leafCurrentBefore=%v leafCurrentAfter=%v\n",
 				refusal.ticket.ID, refusal.ticket.Generation, refusal.ticket.Round, refusal.boundary, result.outcome, result.requested,
 				reclaimReading(result.before), reclaimReading(result.after))
@@ -53,6 +57,7 @@ type cacheReclaimResult struct {
 	outcome       string
 	requested     uint64
 	before, after *uint64
+	minimumClean  uint64
 	stop          bool
 }
 
@@ -82,7 +87,7 @@ func executorServiceCgroup() string {
 	return ""
 }
 
-func reclaimExecutorCache(ctx context.Context, slice, lockPath string, refusal heavyMemoryRefusal) cacheReclaimResult {
+func reclaimExecutorCache(ctx context.Context, slice, lockPath string, refusal heavyMemoryRefusal, minimumClean uint64) cacheReclaimResult {
 	skip := func(reason string) cacheReclaimResult { return cacheReclaimResult{outcome: reason} }
 	stop := func(reason string) cacheReclaimResult { return cacheReclaimResult{outcome: reason, stop: true} }
 	leaf := executorServiceCgroup()
@@ -137,20 +142,34 @@ func reclaimExecutorCache(ctx context.Context, slice, lockPath string, refusal h
 	if reading.Free > refusal.free {
 		deficit -= min(deficit, reading.Free-refusal.free)
 	}
-	raw, err := group.ReadFile("memory.stat")
-	if err != nil {
-		return stop("cache-counters-unavailable")
-	}
-	clean, ok := reclaimCleanInactive(string(raw))
+	inactive, clean, ok := readInactiveCache(group)
 	if !ok {
 		return stop("cache-counters-unavailable")
+	}
+	if clean < minimumClean {
+		return skip("no-effect-cache-unchanged")
 	}
 	page := uint64(os.Getpagesize())
 	amount := min(deficit, clean, reclaimPortion) / page * page
 	if amount == 0 {
 		return skip("no-clean-cache-or-deficit")
 	}
-	return writeExecutorReclaim(ctx, group, lock, refusal.freshUntil, amount)
+	result := writeExecutorReclaim(ctx, group, lock, refusal.freshUntil, amount)
+	if !result.stop && result.after != nil && *result.after >= *result.before {
+		remaining, _, known := readInactiveCache(group)
+		switch {
+		case !known:
+			result.outcome += "-effect-unknown"
+			result.stop = true
+		case remaining < inactive:
+			result.outcome += "-cache-decreased-charge-unchanged"
+		default:
+			result.outcome += "-no-observed-effect"
+			// A fresh refusal can rearm only after at least another portion of clean cache appears.
+			result.minimumClean = clean + min(amount, ^uint64(0)-clean)
+		}
+	}
+	return result
 }
 
 func verifiedReclaimLeaf(group *os.Root) bool {
@@ -165,15 +184,24 @@ func verifiedReclaimLeaf(group *os.Root) bool {
 	return err == nil && ok && descendants == 0
 }
 
-func reclaimCleanInactive(stat string) (uint64, bool) {
+func readInactiveCache(group *os.Root) (inactive, clean uint64, ok bool) {
+	raw, err := group.ReadFile("memory.stat")
+	if err != nil {
+		return 0, 0, false
+	}
+	return reclaimCleanInactive(string(raw))
+}
+
+func reclaimCleanInactive(stat string) (inactive, clean uint64, ok bool) {
 	keys := []string{"inactive_file", "file_dirty", "file_writeback", "shmem"}
 	values := memoryValues{}
 	readMemoryValues(values, stat, keys)
-	clean := values["inactive_file"]
+	inactive = values["inactive_file"]
+	clean = inactive
 	for _, key := range keys[1:] {
 		clean -= min(clean, values[key])
 	}
-	return clean, len(values) == len(keys)
+	return inactive, clean, len(values) == len(keys)
 }
 
 func writeExecutorReclaim(ctx context.Context, group *os.Root, lock *os.File, until time.Time, amount uint64) cacheReclaimResult {
@@ -217,9 +245,6 @@ func writeExecutorReclaim(ctx context.Context, group *os.Root, lock *os.File, un
 	}
 	if readErr != nil {
 		result.outcome += "-effect-unknown"
-		result.stop = true
-	} else if *after >= *before {
-		result.outcome += "-no-observed-effect"
 		result.stop = true
 	}
 	return result
