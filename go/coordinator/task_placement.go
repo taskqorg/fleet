@@ -125,7 +125,7 @@ func validateTaskPlacement(q *Request, project string, requirements []byte, p *c
 			if err != nil {
 				return err
 			}
-			if platform != "" && !fleetDesignPlatformAllowed(platform) {
+			if contract.Platform(platform).Valid() && !fleetDesignPlatformAllowed(platform) {
 				return fail(400, fmt.Sprintf("The designer role requires Linux, but host %q is %s", host.ID, platform))
 			}
 		}
