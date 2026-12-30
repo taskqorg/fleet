@@ -413,6 +413,7 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 		return fail(409, "Use the complete proposal from an agreement round answered implement")
 	}
 	completedAmendment := task.State == db.TaskStateCompleted
+	previousGoalRequirements := fplanRequirements(task.ID, "", plan.GoalEvidenceRequirements)
 	if completedAmendment {
 		allowed, err := fplanAmendmentAllowed(q, plan, fplanRoundVersion(round, task))
 		if err != nil {
@@ -432,8 +433,8 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	if err := fplanValidateRequirements(goalRequirements); err != nil {
 		return err
 	}
-	goalRequirementsChanged := !reflect.DeepEqual(fplanRequirements(task.ID, "", plan.GoalEvidenceRequirements), goalRequirements)
-	if completedAmendment && len(plan.GoalEvidenceRequirements) > 0 && len(a.GoalEvidenceRequirements) == 0 {
+	goalRequirementsChanged := !reflect.DeepEqual(previousGoalRequirements, goalRequirements)
+	if completedAmendment && len(previousGoalRequirements) > 0 && len(a.GoalEvidenceRequirements) == 0 {
 		return fail(409, "Retain explicit evidence requirements for the goal")
 	}
 	requirementsChanged := goalRequirementsChanged
