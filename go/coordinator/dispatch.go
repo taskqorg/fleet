@@ -401,6 +401,7 @@ type candidate struct {
 	isHome             bool
 	probeWait          bool   // a home whose capability is absent with no failed probe: the execution times this wait
 	checkoutScope      string // the resource of this route's checkout defects: host, project and what of its checkouts the run needs
+	outsideRoute       bool   // missing environment on a host considered only by automatic placement
 	loginRecheck       bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	loginNoVerdict     string // what to do after login checks that say nothing about the login: no work for the owner
 	loginPaused        bool   // its subscription is paused: nobody needs this login now
@@ -1214,6 +1215,9 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
+			if code == RefusalHostReviewCheckout && c.outsideRoute {
+				continue
+			}
 			// One project's checkout: a start of other work on the host is no evidence about it (P-4742).
 			if (code == RefusalHostReviewCheckout || code == RefusalHostRoots) && c.checkoutScope != "" {
 				res = c.checkoutScope
@@ -1435,8 +1439,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
 	effort, _ := jsonText(e.Effort)
 	order := []string{}
-	if host := firstString(deref(x.Host), requiredHost); host != "" {
-		order = []string{host}
+	pinnedHost := firstString(deref(x.Host), requiredHost)
+	if pinnedHost != "" {
+		order = []string{pinnedHost}
 	} else {
 		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
 			if _, ok := k.hosts[id]; ok && !inList(order, id) {
@@ -1818,6 +1823,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				a.clearPlacementDefects(q, "forge", "forge readiness passed")
 			}
 			if projectID != nil && needsEnvironment && hostLacksEnvironment(cos, id) {
+				// Judge route membership before repository pinning. A declared host missing the requested repo can be a defect.
+				c.outsideRoute = pinnedHost == "" && home == "" && len(environments) != 0 && hostLacksEnvironment(environments, id)
 				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID, missingProjectEnvironmentCause(id))
 				continue
 			}
