@@ -333,6 +333,9 @@ func prepareInstructions(harness string, p M, projectInstructions string, contex
 	}
 	text := assembledInstructions(profileInstructions(base), p["skills"], projectInstructions, context)
 	text += workerFileRules
+	if _, err := exec.LookPath(pythonYAMLCommand); err == nil {
+		text += "\n\nFor Python scripts that import PyYAML (`yaml`), use `" + pythonYAMLCommand + "`."
+	}
 	if harness == "codex" && !contract.RunsWithoutCheckout(harness, []byte(enc(base))) {
 		text += `
 

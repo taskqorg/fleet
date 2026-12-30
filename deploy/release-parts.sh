@@ -27,7 +27,7 @@ coord_pkgs=$(pkgs ./coordinator ./gateway) && [ -n "$coord_pkgs" ] || { echo "re
 executor=$( {
   blobs $exec_pkgs
   trees go/go.mod go/go.sum config/executor-defaults.json deploy/hosts scripts/lab \
-    deploy/design-verifier scripts/app-originals-fixture.ts packages/ui/scripts/capture-scene.mjs \
+    deploy/design-verifier deploy/stage-python-yaml.sh scripts/app-originals-fixture.ts packages/ui/scripts/capture-scene.mjs \
     packages/view-url/view-url.ts contracts/vocabulary.json contracts/ops*.schema.json
 } | digest)
 coordinator=$( { blobs $coord_pkgs; trees go/go.mod go/go.sum config deploy; } | digest)

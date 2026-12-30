@@ -45,6 +45,7 @@ for target in "$@"; do
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-X main.version=$version" -o "$stage/fleet-$cmd" "./$cmd"
   done)
   cp -R dist/app dist/public-limits "$stage/dist/" && cp -R config deploy "$stage/" && mkdir -p "$stage/scripts" && cp -R scripts/lab "$stage/scripts/"
+  sh deploy/stage-python-yaml.sh "$os-$arch" "$stage"
   if [ -d "$work/capture" ]; then
     cp "$work/capture/"* "$stage/deploy/design-verifier/"
     if [ "$target" = linux/amd64 ]; then
