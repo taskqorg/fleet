@@ -157,8 +157,11 @@ async function verifyCurrent(w: World) {
   await fresh.report('both-hosts', 1, 'released', 0, 'current', true);
   assert.equal(issued(await fresh.exchange({action: 'poll'}), 'smaller', 'prepare'), 0);
   assert.equal(fresh.entry('both-hosts').Reason, 'unmeasured');
-  await fresh.stop('smaller');
+  assert.equal(issued(await fresh.stop('smaller'), 'both-hosts', 'prepare'), 2);
   await fresh.stop('both-hosts');
+  await fresh.report('both-hosts', 2, 'released');
+  await fresh.report('both-hosts', 2, 'released', 0, 'current', true);
+  assert.equal(fresh.entry('both-hosts').State, 'settled');
   assert.equal(issued(await fresh.submit('old', 8), 'old', 'prepare'), 1);
   await fresh.submit('fit', 7);
   await fresh.report('old', 1, 'unmeasured');
