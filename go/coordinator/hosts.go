@@ -59,6 +59,7 @@ type hostPayload struct {
 	Roles         []string                  `json:"roles"`
 	Harnesses     json.RawMessage           `json:"harnesses,omitempty"`
 	CreatedAt     *float64                  `json:"createdAt,omitempty"`
+	Registration  string                    `json:"registration,omitempty"`
 	AutoUpdate    json.RawMessage           `json:"autoUpdate,omitempty"`
 	FleetMaxBytes *int64                    `json:"fleetMaxBytes,omitempty"`
 	MaxConcurrent *int64                    `json:"maxConcurrent,omitempty"`
@@ -353,7 +354,7 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 	}
 	created := float64(nowMs())
 	h := hostRecord{ID: id, Holder: &holder, Intake: ptr("all"), SecretHash: &hash,
-		hostPayload: hostPayload{Availability: valueOr(b.Availability), Name: &name, Platform: &platform, Roles: roles, Harnesses: harnesses, MaxConcurrent: b.MaxConcurrent, FleetMaxBytes: b.FleetMaxBytes, CreatedAt: &created}}
+		hostPayload: hostPayload{Availability: valueOr(b.Availability), Name: &name, Platform: &platform, Roles: roles, Harnesses: harnesses, MaxConcurrent: b.MaxConcurrent, FleetMaxBytes: b.FleetMaxBytes, CreatedAt: &created, Registration: newID()}}
 	if err := q.db().HostRegister(q.ctx(), db.HostRegisterParams{ID: "host:" + id, HostID: id, Holder: h.Holder, Intake: h.Intake, SecretHash: h.SecretHash,
 		Payload: jsonBytes(h.hostPayload)}); err != nil {
 		return out, err

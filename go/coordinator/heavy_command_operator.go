@@ -73,15 +73,15 @@ func heavyCommandGroupPlan(q *Request, group string, exists bool, queue phaseadm
 		byHost[host.HostID] = host
 	}
 	now := nowMs()
-	registrations := make([]int64, 0, len(hosts))
+	registrations := make([]string, 0, len(hosts))
 	for _, id := range hosts {
 		host := byHost[id]
-		registrations = append(registrations, host.RegisteredAt)
+		registrations = append(registrations, host.Registration)
 		readiness := "observed"
 		switch {
 		case host.HostID == "" || host.State == "removed":
 			readiness = "missing"
-		case host.LastSeenAt == nil || host.LastSeenAt.UnixMilli() <= host.RegisteredAt ||
+		case host.LastSeenAt == nil || host.ObservedRegistration != host.Registration ||
 			now-host.LastSeenAt.UnixMilli() >= hostStaleMs || now < host.LastSeenAt.UnixMilli():
 			readiness = "unobserved"
 		case host.Platform != string(contract.PlatformLinux):
@@ -119,7 +119,7 @@ func heavyCommandGroupPlan(q *Request, group string, exists bool, queue phaseadm
 	// An unchanged heartbeat does not invalidate the preview.
 	out.PlanToken = sha256hex(jsonBytes(struct {
 		Plan          contract.HeavyCommandGroupPreviewReply
-		Registrations []int64
+		Registrations []string
 	}{out, registrations}))
 	return out, nil
 }

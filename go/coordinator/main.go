@@ -548,6 +548,7 @@ func secretHash(s string) string { h := sha256.Sum256([]byte(s)); return hex.Enc
 type authHost struct {
 	HostID        string `json:"hostId"`
 	Holder        string `json:"holder"`
+	Registration  string
 	TelemetryOnly bool
 	AutoUpdate    string `json:"autoUpdate"` // on, off or a hold until an RFC 3339 time (validAutoUpdate)
 }
@@ -920,13 +921,15 @@ func (a *App) hostFromSecret(ctx context.Context, secret string) (*authHost, err
 			return nil, err
 		}
 		var payload struct {
-			AutoUpdate json.RawMessage `json:"autoUpdate"`
-			Roles      []string        `json:"roles"`
+			AutoUpdate   json.RawMessage `json:"autoUpdate"`
+			Roles        []string        `json:"roles"`
+			Registration string          `json:"registration"`
 		}
 		_ = json.Unmarshal(row.Payload, &payload)
 		var autoUpdate string
 		_ = json.Unmarshal(payload.AutoUpdate, &autoUpdate)
-		h := authHost{HostID: row.HostID, Holder: deref(row.Holder), AutoUpdate: autoUpdate, TelemetryOnly: telemetryOnlyHost(payload.Roles)}
+		h := authHost{HostID: row.HostID, Holder: deref(row.Holder), Registration: payload.Registration,
+			AutoUpdate: autoUpdate, TelemetryOnly: telemetryOnlyHost(payload.Roles)}
 		s.authMu.Lock()
 		if s.authWrites == 0 && s.authGeneration == generation {
 			if len(s.authHosts) >= 1024 {

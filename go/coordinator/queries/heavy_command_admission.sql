@@ -18,7 +18,8 @@ SELECT host_id FROM heavy_command_member WHERE group_id=$1 ORDER BY host_id;
 
 -- name: HeavyCommandOperatorHosts :many
 SELECT h.host_id, h.state, o.last_seen_at,
- coalesce((h.payload->>'createdAt')::bigint, 0)::bigint AS registered_at,
+ coalesce(h.payload->>'registration','')::text AS registration,
+ coalesce(o.payload->>'registration','unobserved')::text AS observed_registration,
  coalesce(o.payload->>'platform','')::text AS platform,
  coalesce(o.payload->>'version','')::text AS version
 FROM host h LEFT JOIN host_observation o ON o.id=h.host_id AND o.tombstoned_at IS NULL
