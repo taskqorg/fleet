@@ -6,6 +6,7 @@ on:
       - config/tool-pins.json
       - deploy/infrastructure/fleet-browser-*
       - go/executor/project_browser*
+      - tests/browser/acp*
   # GitHub holds the run of a host tool proposal, because a workflow opened it: pins-kind.yml starts this one instead.
   workflow_dispatch:
 permissions: {}
@@ -144,8 +145,16 @@ jobs:
             sudo journalctl --no-pager -n 100 -u 'fleet-browser-zoom-replay@*'
             exit 1
           fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash ../tests/browser/acp-ci.sh "$update" "$RUNNER_TEMP/fleet-executor"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: managed-browser-fixture
           path: ${{ runner.temp }}/fleet-browser-proof/
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: managed-browser-acp-proof
+          path: ${{ runner.temp }}/fleet-acp-proof/

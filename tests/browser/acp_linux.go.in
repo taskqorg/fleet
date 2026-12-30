@@ -1,0 +1,541 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/phaseadmission"
+)
+
+// TestACPManagedChromium is compiled only by the managed-browser fixture job.
+// The external ACP peer and local coordinator acknowledgements are fixtures.
+// The worker, guard, MCP owner and guardian, Chromium, journal and scopes are real.
+func TestACPManagedChromium(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" ||
+		os.Getenv("GITHUB_JOB") != "fixture" || os.Getuid() == 0 || os.Getuid() != os.Geteuid() ||
+		os.Getenv("FLEET_EXECUTION_ID") != "" {
+		t.Fatal("requires the isolated GitHub-hosted Linux job")
+	}
+	links, err := net.Interfaces()
+	noErr(t, err)
+	if len(links) != 1 || links[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
+		t.Fatal("expected only active loopback")
+	}
+	dir := t.TempDir()
+	noErr(t, os.Chmod(dir, 0o700))
+	noErr(t, validPrivateOwnedDir(dir))
+	candidate := os.Getenv("ACP_FIXTURE_EXECUTOR")
+	chrome := os.Getenv("FLEET_BROWSER_EXECUTABLE")
+	module := os.Getenv("FLEET_PLAYWRIGHT_MODULE")
+	node, err := exec.LookPath("node")
+	noErr(t, err)
+	slice := os.Getenv("ACP_FIXTURE_SLICE")
+	if !filepath.IsAbs(slice) || filepath.Base(slice) != workerSlice {
+		t.Fatal("missing Fleet worker slice")
+	}
+	// Use the isolated HOME installation staged by acp-ci.sh. TestMain points
+	// FLEET_DATA_DIR at a disposable unit-test directory without install state.
+	t.Setenv("FLEET_DATA_DIR", "")
+	old := selfPath
+	selfPath = candidate
+	t.Cleanup(func() { selfPath = old })
+	for _, path := range []string{node, candidate, chrome, module} {
+		if !installed(path) || canonPath(path) != path {
+			t.Fatal("runtime must be in the canonical install set")
+		}
+		st, err := os.Stat(path)
+		noErr(t, err)
+		if !st.Mode().IsRegular() || owner(st) != 0 || st.Mode().Perm()&0o022 != 0 {
+			t.Fatal("runtime must be sealed")
+		}
+	}
+	digest, err := mcpFileHash(chrome)
+	noErr(t, err)
+	if digest != os.Getenv("ACP_FIXTURE_CHROME_SHA256") {
+		t.Fatal("installed Chromium digest differs from the staged pin")
+	}
+	db, err := openHeavyCommandJournal(filepath.Join(dir, "admission.sqlite"))
+	noErr(t, err)
+	defer db.Close()
+	journal := heavyCommandJournal{path: filepath.Join(dir, "admission.sqlite"), db: db, enabled: true}
+	secret := filepath.Join(dir, "host")
+	noErr(t, os.WriteFile(secret, []byte("invented-acp-fixture-not-a-secret"), 0o600))
+	for _, phase := range []string{"queued", "live"} {
+		t.Run(phase, func(t *testing.T) {
+			runACPBrowserProbe(t, t.TempDir(), candidate, node, chrome, module, digest, slice, secret, phase, journal)
+		})
+	}
+}
+
+func runACPBrowserProbe(t *testing.T, dir, candidate, node, chrome, module, digest, slice, secret, phase string, journal heavyCommandJournal) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	defer cancel()
+	const host = "acp-browser-fixture"
+	execution, marker := newID(), newID()
+	queued := make(chan phaseadmission.Key, 2)
+	stopped := make(chan phaseadmission.Ticket, 2)
+	peerReady := make(chan struct{}, 1)
+	disconnect := make(chan struct{})
+	finish := make(chan struct{})
+	allow := make(chan phaseadmission.Key, 1)
+	q := phaseadmission.Queue{Enabled: true}
+	var mu sync.Mutex
+	var reports int
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/fixture":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprintf(w, "<!doctype html><title>ACP</title><main>%s</main>", marker)
+			return
+		case r.Method == "POST" && r.URL.Path == "/disconnect":
+			peerReady <- struct{}{}
+			select {
+			case <-disconnect:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			case <-ctx.Done():
+			}
+			return
+		case r.Method == "POST" && r.URL.Path == "/finish":
+			select {
+			case <-finish:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			case <-ctx.Done():
+			}
+			return
+		case r.Method != "POST" || r.URL.Path != contract.RouteHeavyCommand.Path:
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		var req contract.HeavyCommandRequest
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.HostId != host {
+			http.Error(w, "bad admission request", 400)
+			return
+		}
+		reply := contract.HeavyCommandReply{Enabled: true, Work: []contract.HeavyCommandWork{}}
+		if req.Action == "poll" {
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
+		if req.Action == "resample" {
+			for _, work := range q.Work(host) {
+				reply.Work = append(reply.Work, contract.HeavyCommandWork{Action: work.Action,
+					Ticket: contract.HeavyCommandTicket{RequestId: work.ID, Generation: int64(work.Generation), Round: int64(work.Round)},
+					Demand: contract.HeavyCommandDemand{HostId: host, Bytes: int64(work.Demand.Bytes)}})
+			}
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
+		if req.Action == "report" {
+			reports++
+			if reports != 1 || req.Ticket == nil || req.Ticket.Generation != 1 || req.Ticket.Round != 1 ||
+				req.Answer == nil || req.Answer.Result != string(phaseadmission.Released) ||
+				req.Answer.Condition != phaseadmission.OriginLaunchRecorded {
+				http.Error(w, "unexpected host release report", 400)
+				return
+			}
+			key := phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)}
+			if err := q.Report(phaseadmission.Ticket{Key: key, Round: uint64(req.Ticket.Round)}, host,
+				phaseadmission.HostResult{Result: phaseadmission.Released, Condition: req.Answer.Condition}, time.Now()); err != nil {
+				http.Error(w, "host report does not match the active ticket", 409)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
+		if str0(req.ExecutionId) != execution || req.Ticket == nil || req.Ticket.Generation != 1 ||
+			req.Ticket.RequestId == "" || str0(req.Continuation) != req.Ticket.RequestId {
+			http.Error(w, "unexpected execution, generation or continuation", 403)
+			return
+		}
+		key := phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)}
+		now := time.Now()
+		var err error
+		switch req.Action {
+		case "submit":
+			if len(req.Demands) != 1 || req.Demands[0].HostId != host || req.Demands[0].Bytes != zoomBrowserMemory {
+				http.Error(w, "unexpected browser demand", 400)
+				return
+			}
+			err = q.Submit(phaseadmission.Request{Key: key, Execution: execution, OriginHost: host,
+				Continuation: key.ID, Hosts: map[string]phaseadmission.Demand{host: {Bytes: zoomBrowserMemory}}}, now)
+			if err == nil {
+				queued <- key
+			}
+		case "status":
+			select {
+			case permitted := <-allow:
+				entry := q.Next(now)
+				if entry == nil || entry.Key != key || key != permitted {
+					http.Error(w, "unexpected grant ticket", 409)
+					return
+				}
+				ticket := phaseadmission.Ticket{Key: key, Round: entry.Round}
+				var prepared phaseadmission.HostResult
+				prepared, err = journal.prepare(r.Context(), ticket, entry.Hosts[host], time.Minute,
+					func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error) {
+						return phaseadmission.Sample{At: time.Now(), Free: zoomBrowserMemory, Ceiling: zoomBrowserMemory}, nil
+					})
+				if err == nil {
+					err = q.Report(ticket, host, prepared, time.Now())
+				}
+			default:
+			}
+		case "stop":
+			err = q.Stop(key, "MCP transport lost", now)
+			if entry, ok := q.Command(key, execution, host); ok && err == nil {
+				stopped <- phaseadmission.Ticket{Key: key, Round: entry.Round}
+			}
+		default:
+			http.Error(w, "unexpected action", 400)
+			return
+		}
+		if err != nil {
+			http.Error(w, "fixture rejected admission transition", 409)
+			return
+		}
+		if entry, ok := q.Command(key, execution, host); ok {
+			reply.State, reply.Continuation = new(string(entry.State)), &entry.Continuation
+			if entry.State == phaseadmission.Granted {
+				reply.Work = append(reply.Work, contract.HeavyCommandWork{Action: "start",
+					Ticket: contract.HeavyCommandTicket{RequestId: key.ID, Generation: int64(key.Generation), Round: int64(entry.Round)},
+					Demand: contract.HeavyCommandDemand{HostId: host, Bytes: zoomBrowserMemory}})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	defer gateway.Close()
+
+	cfg := M{"module": module, "executable": chrome, "ownedExecutor": candidate, "previewOrigins": []any{gateway.URL},
+		"captureDir": filepath.Join(dir, "captures"), "timeoutMs": 30000}
+	servers := M{"project-browser": projectBrowserServer(cfg, true)}
+	target, expectedHash, ok := ownerBrowserExecutable(servers)
+	if !ok || target != chrome || expectedHash != digest {
+		t.Fatal("worker's ACP owner selection cannot use the staged Chromium")
+	}
+	spec := workerSpec{Kind: "harness", Harness: "acp", ACP: true, UseMCP: true, Scoped: true, Execution: execution,
+		DataDir: dir, Dir: dir, Work: dir, Root: dir, CmdDir: dir, CmdPath: node,
+		CmdArgs: []string{node, os.Getenv("ACP_FIXTURE_PEER"), gateway.URL, marker, candidate, phase}, CmdEnv: os.Environ(),
+		Profile: M{"harness": "acp", "model": "offline-fixture", "text": "Read the loopback fixture."}, Servers: servers,
+		HeavyLocal: &heavyLocalBinding{Host: host, URL: gateway.URL, SecretFile: secret, Journal: journal.path,
+			OutboxJournal: filepath.Join(dir, "outbox.sqlite"), Slice: slice, ChromeBytes: zoomBrowserMemory}}
+	workerDir := workerDirFor(dir, execution)
+	noErr(t, os.MkdirAll(workerDir, 0o700))
+	noErr(t, writeWorkerSpec(workerDir, spec))
+	ready, readyWriter, err := os.Pipe()
+	noErr(t, err)
+	defer ready.Close()
+	defer readyWriter.Close()
+	authority, err := browserPipe(&browserAuthority{Node: node, Config: cfg})
+	noErr(t, err)
+	defer authority.Close()
+	lock, err := lockWorker(workerDir)
+	noErr(t, err)
+	defer lock.Close()
+	cmd := exec.CommandContext(ctx, candidate, "run-worker", workerDir, "browser-authority")
+	cmd.Env = os.Environ()
+	cmd.ExtraFiles = []*os.File{readyWriter, authority, lock}
+	scopeWorkerCommand(cmd, workerDir)
+	baseline := acpBrowserScopes(t, slice, workerScope(workerDir))
+	noErr(t, cmd.Start())
+	waited := false
+	defer func() {
+		if !waited {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			_ = stopWorkerScope(stopCtx, workerDir)
+		}
+	}()
+	noErr(t, readyWriter.Close())
+	noErr(t, lock.Close())
+	var start workerStartReply
+	noErr(t, json.NewDecoder(bufio.NewReader(ready)).Decode(&start))
+	if !start.Ok {
+		t.Fatalf("ordinary guarded ACP worker refused launch: %s", strings.ReplaceAll(start.FailReason, os.TempDir(), "<fixture>"))
+	}
+	workerPIDText, err := os.ReadFile(filepath.Join(workerDir, "worker.pid"))
+	noErr(t, err)
+	workerPID, err := strconv.Atoi(string(workerPIDText))
+	noErr(t, err)
+	actual, err := processExecutable(workerPID)
+	noErr(t, err)
+	if actual != candidate || !descendant(start.Pid, workerPID) {
+		t.Fatal("expected candidate worker and its guarded ACP peer")
+	}
+	key := acpBrowserAwait(t, ctx, queued, "admission submit")
+	helper := acpBrowserProcess(t, ctx, start.Pid, candidate, "owner-heavy-browser", "")
+	noErr(t, validOwnedBrowserProfileDir(helper.profile, dir, execution))
+	acpBrowserAbsent(t, helper.profile)
+	acpBrowserNoChromium(t, chrome)
+	var rows int
+	count := func() int {
+		noErr(t, journal.db.QueryRow("SELECT count(*) FROM heavy_command_reservation WHERE request_id=? AND generation=?", key.ID, key.Generation).Scan(&rows))
+		return rows
+	}
+	if count() != 0 || !slices.Equal(baseline, acpBrowserScopes(t, slice, workerScope(workerDir))) {
+		t.Fatal("scope or launch appeared before grant")
+	}
+	t.Logf("ACP_BEFORE id=%s generation=%d helper=%d/%s scopes=unchanged profile=absent rows=0", key.ID, key.Generation, helper.pid, helper.birth)
+
+	var guardian, browser acpBrowserWitness
+	var scope, state string
+	var round uint64
+	row := func() {
+		noErr(t, journal.db.QueryRow("SELECT pid,process_identity,scope,round,state FROM heavy_command_reservation WHERE request_id=? AND generation=?", key.ID, key.Generation).
+			Scan(&guardian.pid, &guardian.birth, &scope, &round, &state))
+	}
+	if phase == "live" {
+		allow <- key
+		acpBrowserAwait(t, ctx, peerReady, "real navigation and document read")
+		row()
+		ticket := phaseadmission.Ticket{Key: key, Round: round}
+		want := filepath.Join(slice, workerScope(heavyCommandScope(journal.path, ticket)))
+		if count() != 1 || round != 1 || scope != want || state != "start-intent" || !descendant(guardian.pid, workerPID) || descendant(guardian.pid, start.Pid) {
+			t.Fatal("expected one owner-side start on the original ticket")
+		}
+		observed := acpBrowserProcess(t, ctx, workerPID, candidate, "mcp-guardian", scope)
+		if observed.pid != guardian.pid || observed.birth != guardian.birth {
+			t.Fatal("journaled guardian identity differs from /proc")
+		}
+		browser = acpBrowserProcess(t, ctx, guardian.pid, chrome, "", scope)
+		if browser.profile != helper.profile {
+			t.Fatal("scoped Chromium did not use the admitted profile")
+		}
+		noErr(t, validPrivateOwnedDir(browser.profile))
+		currentHash, err := mcpFileHash(chrome)
+		noErr(t, err)
+		if currentHash != digest {
+			t.Fatal("Chromium binary changed during launch")
+		}
+		t.Logf("ACP_LIVE id=%s generation=%d round=%d scope=%s guardian=%d/%s chromium=%d/%s sha256=%s navigation=verified",
+			key.ID, key.Generation, round, filepath.Base(scope), guardian.pid, guardian.birth, browser.pid, browser.birth, digest)
+	} else {
+		acpBrowserAwait(t, ctx, peerReady, "queued peer ready to disconnect")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("stop arrived before MCP loss")
+	default:
+	}
+	close(disconnect)
+	ticket := acpBrowserAwait(t, ctx, stopped, "stop after MCP loss")
+	if ticket.Key != key || ticket.Round != round {
+		t.Fatal("stop does not match the original ticket and round")
+	}
+	acpBrowserUntil(t, ctx, "MCP and Chromium process drainage after transport loss", func() bool {
+		return gone(helper.pid, helper.birth) && (phase != "live" || gone(guardian.pid, guardian.birth) && gone(browser.pid, browser.birth))
+	})
+	acpBrowserAbsent(t, helper.profile)
+	if phase == "live" {
+		token, err := hostSecret(secret)
+		noErr(t, err)
+		client := heavyCommandClient{host: host, transport: newTransferClient(gateway.URL, token, host, nil), slice: slice, journal: journal}
+		acpBrowserUntil(t, ctx, "scope cleanup and journal release", func() bool {
+			reply, err := client.exchange(ctx, contract.HeavyCommandRequest{Action: "resample"})
+			noErr(t, err)
+			if len(reply.Work) == 0 {
+				return true
+			}
+			if len(reply.Work) != 1 || reply.Work[0].Action != "release" || reply.Work[0].Ticket.RequestId != key.ID {
+				t.Fatal("coordinator did not return the original release directive")
+			}
+			noErr(t, client.reconcile(ctx, reply.Work[0]))
+			return false
+		})
+		mu.Lock()
+		entry, found := q.Command(key, execution, host)
+		mu.Unlock()
+		if !found || entry.State != phaseadmission.Settled || !entry.Released[host] {
+			t.Fatal("queue did not settle the reported release")
+		}
+		prior := guardian
+		row()
+		if count() != 1 || state != "released" || guardian != prior {
+			t.Fatal("release did not retain the original single start identity")
+		}
+		acpBrowserAbsent(t, heavyBrowserScratch(heavyCommandScope(journal.path, ticket)))
+	} else {
+		mu.Lock()
+		entry, found := q.Command(key, execution, host)
+		mu.Unlock()
+		if count() != 0 || !found || entry.State != phaseadmission.Settled || len(entry.Released) != 0 {
+			t.Fatal("cancelled wait did not settle at round zero without a launch")
+		}
+		state = "cancelled"
+	}
+	acpBrowserUntil(t, ctx, "original scope set", func() bool {
+		return slices.Equal(baseline, acpBrowserScopes(t, slice, workerScope(workerDir)))
+	})
+	if len(queued)+len(stopped)+len(allow) != 0 {
+		t.Fatal("fixture observed an extra admission transition")
+	}
+	if !descendant(start.Pid, workerPID) {
+		t.Fatal("ACP harness exited before MCP cleanup was observed")
+	}
+	acpBrowserAbsent(t, filepath.Join(workerDir, "exit.json"))
+	close(finish)
+	err = cmd.Wait()
+	waited = true
+	noErr(t, err)
+	exit, ok, err := readWorkerExit(workerDir)
+	noErr(t, err)
+	if !ok || !exit.Succeeded || exit.CleanupUnknown || exit.ProcessesUnresolved {
+		t.Fatal("ACP worker completion or cleanup is unconfirmed")
+	}
+	procs, err := markedProcesses(dir, execution)
+	noErr(t, err)
+	if len(procs) != 0 {
+		t.Fatal("execution still has live processes")
+	}
+	acpBrowserAbsent(t, start.MCPDir)
+	acpBrowserNoChromium(t, chrome)
+	cgroup, err := os.OpenRoot(slice)
+	noErr(t, err)
+	defer cgroup.Close()
+	populated, err := heavyScopePopulated(cgroup, workerScope(workerDir))
+	noErr(t, err)
+	if populated {
+		t.Fatal("guarded worker scope is still populated")
+	}
+	mu.Lock()
+	reportCount := reports
+	mu.Unlock()
+	if (phase == "live" && reportCount != 1) || (phase == "queued" && reportCount != 0) {
+		t.Fatal("unexpected number of release reports")
+	}
+	t.Logf("ACP_CLEAN phase=%s id=%s generation=%d round=%d rows=%d release_reports=%d state=%s profile=absent processes=gone scopes=unchanged",
+		phase, key.ID, key.Generation, round, rows, reportCount, state)
+}
+
+type acpBrowserWitness struct {
+	pid            int
+	birth, profile string
+}
+
+func acpBrowserProcess(t *testing.T, ctx context.Context, root int, executable, role, scope string) acpBrowserWitness {
+	t.Helper()
+	var witness acpBrowserWitness
+	acpBrowserUntil(t, ctx, "matching Linux process identity", func() bool {
+		dirs, err := os.ReadDir("/proc")
+		noErr(t, err)
+		for _, dir := range dirs {
+			pid, err := strconv.Atoi(dir.Name())
+			if err != nil || pid <= 1 || pid == root || !descendant(pid, root) {
+				continue
+			}
+			birth, err := identity(pid)
+			actual, exeErr := processExecutable(pid)
+			if err != nil || exeErr != nil || actual != executable {
+				continue
+			}
+			args, _ := os.ReadFile(filepath.Join("/proc", dir.Name(), "cmdline"))
+			argv := strings.Split(string(args), "\x00")
+			if len(argv) < 2 || role != "" && argv[1] != role {
+				continue
+			}
+			if scope != "" {
+				cgroup, _ := os.ReadFile(filepath.Join("/proc", dir.Name(), "cgroup"))
+				if string(cgroup) != "0::"+strings.TrimPrefix(scope, "/sys/fs/cgroup")+"\n" {
+					continue
+				}
+			}
+			for _, arg := range argv {
+				if path, ok := strings.CutPrefix(arg, "--user-data-dir="); ok {
+					witness.profile = path
+					break
+				}
+			}
+			if witness.profile == "" && role != "mcp-guardian" {
+				continue
+			}
+			if after, err := identity(pid); err == nil && after == birth && descendant(pid, root) {
+				witness.pid, witness.birth = pid, birth
+				return true
+			}
+			witness = acpBrowserWitness{}
+		}
+		return false
+	})
+	return witness
+}
+
+func acpBrowserNoChromium(t *testing.T, chrome string) {
+	t.Helper()
+	dirs, err := os.ReadDir("/proc")
+	noErr(t, err)
+	for _, dir := range dirs {
+		pid, err := strconv.Atoi(dir.Name())
+		if err != nil {
+			continue
+		}
+		if actual, err := processExecutable(pid); err == nil && actual == chrome {
+			t.Fatal("installed Chromium was observed outside the admitted interval")
+		}
+	}
+}
+
+func acpBrowserScopes(t *testing.T, slice, worker string) []string {
+	t.Helper()
+	dirs, err := os.ReadDir(slice)
+	noErr(t, err)
+	var scopes []string
+	for _, d := range dirs {
+		if d.IsDir() && d.Name() != worker {
+			scopes = append(scopes, d.Name())
+		}
+	}
+	return scopes
+}
+
+func acpBrowserAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); path == "" || !os.IsNotExist(err) {
+		t.Fatal("fixture path remains or absence is unconfirmed")
+	}
+}
+
+func acpBrowserAwait[T any](t *testing.T, ctx context.Context, ch <-chan T, phase string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.Done():
+		t.Fatalf("missing %s", phase)
+		var zero T
+		return zero
+	}
+}
+
+func acpBrowserUntil(t *testing.T, ctx context.Context, phase string, check func() bool) {
+	t.Helper()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !check() {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("missing %s", phase)
+		}
+	}
+}
