@@ -4151,6 +4151,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			if hasAgreement {
 				names = append(names, "fplan_apply")
+				if task != "" {
+					names = append(names, "entity_resolve")
+				}
 			}
 			ops := make([]agentOperation, 0, len(names))
 			for _, name := range names {
