@@ -15,7 +15,6 @@ jobs:
       matrix:
         version: [base, head]
     env:
-      WITNESS_ENV: ${{ runner.environment }}
       WITNESS_VERSION: ${{ matrix.version }}
       WITNESS_BASE: ${{ github.event.pull_request.base.sha }}
       WITNESS_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -29,6 +28,8 @@ jobs:
         with:
           name: go-test
       - name: Run in a disposable cgroup v2 guest
+        env:
+          WITNESS_ENV: ${{ runner.environment }}
         run: bash tests/reclaim-ci/run.sh
       - if: always()
         uses: actions/upload-artifact@v4
