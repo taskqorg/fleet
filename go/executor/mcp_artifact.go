@@ -1,8 +1,8 @@
 package main
 
 // Artifact tools of the delegation server: artifact_save spools a file from the working area (walked component by
-// component with openat O_NOFOLLOW, so no symlink can lead outside it; an absolute path must name the working area or
-// its resolved spelling, or the run's temporary directory), artifact_list (own execution by default, paged) and artifact_get queue transfers.
+// component with openat O_NOFOLLOW below the selected root) or inline text. artifact_list (own execution by
+// default, paged) and artifact_get also queue transfers.
 
 import (
 	"cmp"
@@ -36,6 +36,10 @@ var mimeTable = func() (t struct {
 }()
 
 const notLink = "path must be a regular file inside your working area, not a link"
+
+const artifactSaveInputs = "For a file, pass path as a string pointing to an existing file. For inline text, pass text, name and media_type (for example text/plain). Pass exactly one of path or text."
+
+const artifactStageFailure = "could not stage artifact bytes. Retry artifact_save and report a Fleet storage problem if it persists"
 
 // refusal is a tool-level refusal (isError result), as opposed to a journal error.
 type refusal string
@@ -74,7 +78,7 @@ func mime(name string) string {
 func openInside(workdir string, parts []string) (*os.File, error) {
 	fd, err := unix.Open(workdir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, refusal(notLink)
+		return nil, err
 	}
 	for i, p := range parts {
 		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC // O_NONBLOCK: a FIFO never blocks the open
@@ -84,7 +88,7 @@ func openInside(workdir string, parts []string) (*os.File, error) {
 		next, err := unix.Openat(fd, p, flags, 0)
 		unix.Close(fd)
 		if err != nil {
-			return nil, refusal(notLink)
+			return nil, err
 		}
 		fd = next
 	}
@@ -93,7 +97,7 @@ func openInside(workdir string, parts []string) (*os.File, error) {
 
 // pathParts: the components of a slash path without empty and "." ones; nil when one is "..".
 func pathParts(path string) []string {
-	var parts []string
+	parts := []string{}
 	for _, p := range strings.Split(path, "/") {
 		if p == ".." {
 			return nil
@@ -154,13 +158,19 @@ type artifactArgs struct {
 // artifactFile opens the file a path names and gives its name below its root, also with a refusal of that file.
 func artifactFile(ctx *delegationContext, path string) (*os.File, string, error) {
 	if ctx.Workdir == nil {
-		return nil, "", refusal("workdir")
+		return nil, "", refusal("no working area is available. Use inline text for a text artifact or retry in a run with a working area")
 	}
 	workdir := *ctx.Workdir
 	parts := pathParts(path)
-	rooted := false // an absolute path not through the working area keeps its former meaning: below the working area
-	if strings.HasPrefix(path, "/") && parts != nil {
-		rooted = true
+	if parts == nil {
+		return nil, "", refusal("path contains a '..' component. Rewrite it without '..' using a path relative to the working area or an expanded absolute path in an allowed root")
+	}
+	if len(parts) == 0 {
+		return nil, "", refusal("path does not name a file. Pass the path to an existing regular file")
+	}
+	legacyAbsolute := false // an unmatched absolute path keeps its former meaning: below the working area
+	if strings.HasPrefix(path, "/") {
+		legacyAbsolute = true
 		// The run's own temporary directory (TMPDIR, run-tmp/<execution>) holds files the agent made for this turn; its
 		// input folder (FLEET_INPUT_DIR) holds files Fleet handed it, a connection download (files_get) among them. Both
 		// are saved from there as from the working area, so a file never has to be copied into the worktree first.
@@ -174,62 +184,76 @@ func artifactFile(ctx *delegationContext, path string) (*os.File, string, error)
 			roots = append(roots, in)
 		}
 		if inside := insideParts(workdir, parts); inside != nil {
-			parts, rooted = inside, false
+			parts, legacyAbsolute = inside, false
 		} else {
 			for _, root := range roots {
 				if inside := insideParts(root, parts); inside != nil {
-					workdir, parts = root, inside
+					workdir, parts, legacyAbsolute = root, inside, false
 					break
 				}
 			}
 		}
 	}
-	if len(parts) == 0 {
-		return nil, "", refusal("path must be a file inside your working area")
-	}
+	name := strings.Join(parts, "/")
 	f, err := openInside(workdir, parts)
-	if err != nil && rooted {
-		return nil, strings.Join(parts, "/"), refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
-	}
 	if err != nil {
-		return nil, strings.Join(parts, "/"), err
+		switch {
+		case errors.Is(err, unix.ENOENT) && legacyAbsolute:
+			return nil, name, refusal("file was not found in an allowed location. Use a working-area-relative path or an expanded absolute path under the working area, the run's TMPDIR or FLEET_INPUT_DIR. Copy the file into the run's TMPDIR if it is outside those roots")
+		case errors.Is(err, unix.ENOENT):
+			return nil, name, refusal("file was not found. Check the path or regenerate the file there, then retry with its actual path")
+		case errors.Is(err, unix.ELOOP):
+			return nil, name, refusal("path points to a symlink. Copy the file to a regular file under an allowed root and pass the copy's path")
+		case errors.Is(err, unix.ENOTDIR):
+			return nil, name, refusal("a parent component is not a directory or is a symlink. Use real directories below an allowed root")
+		case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):
+			return nil, name, refusal("path is not readable by this run. Use a readable copy in the working area or the run's TMPDIR")
+		case errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENAMETOOLONG):
+			return nil, name, refusal("path has an invalid file or directory name. Use a valid, shorter path to the file")
+		default:
+			return nil, name, refusal("path could not be opened. Use a readable regular file under the working area, the run's TMPDIR or FLEET_INPUT_DIR")
+		}
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, strings.Join(parts, "/"), err
+		return nil, name, refusal("could not inspect the opened file. Regenerate the file or retry with a readable regular copy")
 	}
-	if !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
+	if !st.Mode().IsRegular() {
 		f.Close()
-		return nil, strings.Join(parts, "/"), refusal("path must be a regular file with one link")
+		return nil, name, refusal("path does not name a regular file. Pass a path to a regular file under an allowed root")
 	}
-	return f, strings.Join(parts, "/"), nil
+	if st.Sys().(*syscall.Stat_t).Nlink != 1 {
+		f.Close()
+		return nil, name, refusal("file has a link count other than one. Make a fresh copy under an allowed root and pass the copy's path")
+	}
+	return f, name, nil
 }
 
 func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error) {
 	diagnostic := q.Role == contract.BlockedDiagnosticRole
 	if q.Role != "" && (!diagnostic || q.Required) {
-		return nil, refusal("role must be blocked-diagnostic and requires an optional artifact")
+		return nil, refusal("role must be blocked-diagnostic for an optional artifact. Omit role for an ordinary artifact")
 	}
 	if diagnostic && str0(ctx.CommandId) == "" {
-		return nil, refusal("blocked diagnostics require this run's native command")
+		return nil, refusal("blocked diagnostics require this run's native command. Omit role to save an ordinary artifact")
 	}
 	if (q.Path == nil) == (q.Text == nil) {
-		return nil, refusal("pass exactly one of path or text")
+		return nil, refusal(artifactSaveInputs)
 	}
 	name, _ := valStr(q.Name)
 	media, _ := valStr(q.MediaType)
 	var input io.Reader
 	if q.Text != nil {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(media) == "" {
-			return nil, refusal("inline text requires name and media_type")
+			return nil, refusal("inline text requires a nonblank name and media_type. Supply a name and a MIME type such as text/plain")
 		}
 		base, params, err := mimetype.ParseMediaType(media)
 		if err != nil || base == "" || !strings.Contains(base, "/") {
-			return nil, refusal("invalid media_type")
+			return nil, refusal("invalid media_type. Use a MIME type such as text/plain")
 		}
 		if charset, set := params["charset"]; set && !strings.EqualFold(charset, "utf-8") {
-			return nil, refusal("inline text uses UTF-8")
+			return nil, refusal("inline text uses UTF-8. Remove the charset parameter or set it to utf-8")
 		} else if !set && strings.HasPrefix(base, "text/") {
 			media += "; charset=utf-8"
 		}
@@ -250,7 +274,7 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 	}
 	key := newID()
 	if ctx.Spool == nil {
-		return nil, refusal("spool")
+		return nil, refusal(artifactStageFailure)
 	}
 	spoolDir := *ctx.Spool
 	spool := filepath.Join(spoolDir, key)
@@ -305,12 +329,13 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 // refuseRequired journals a required file that artifact_save refused, so that the run cannot end without it unnoticed
 // (reportRefusedFiles), and tells the agent the name that settles it: the name given, or the one its path has.
 func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error) error {
-	why := notLink
+	why := artifactStageFailure
 	var rf refusal
 	if errors.As(err, &rf) {
 		why = string(rf)
 	}
 	name, _ := valStr(q.Name)
+	implicitAbsolute := strings.TrimSpace(name) == "" && q.Path != nil && filepath.IsAbs(*q.Path)
 	if strings.TrimSpace(name) == "" {
 		name = ""
 		if q.Path != nil {
@@ -329,6 +354,9 @@ func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error
 	}
 	if name == "" {
 		return refusal(why + "; the file is required: save it with required=true before the run ends, or the run fails")
+	}
+	if implicitAbsolute {
+		return refusal(why + "; the file is required: save it with required=true under the same artifact name before the run ends, or the run fails")
 	}
 	return refusal(why + "; the file is required: save it with the name " + enc(name) + " before the run ends, or the run fails")
 }
@@ -412,13 +440,17 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 	// A diagnostic is optional evidence, also when the call marks it required.
 	required := name == "artifact_save" && (args.Required || keys["required"] == "true") && args.Role != contract.BlockedDiagnosticRole
 	if bad {
-		if required {
-			err := refuseRequired(ctx, args, db, refusal("invalid arguments"))
-			var de dbError
-			if errors.As(err, &de) {
-				return nil, err
+		if name == "artifact_save" {
+			err := refusal("invalid arguments. " + artifactSaveInputs + " Use required as a boolean and omit unrecognized fields.")
+			if required {
+				savedErr := refuseRequired(ctx, args, db, err)
+				var de dbError
+				if errors.As(savedErr, &de) {
+					return nil, savedErr
+				}
+				return mcpText(M{"error": "artifact tool refused: " + savedErr.Error()}, &yes), nil
 			}
-			return mcpText(M{"error": "artifact tool refused: " + err.Error()}, &yes), nil
+			return nil, err
 		}
 		return nil, errors.New("Invalid artifact tool arguments")
 	}
@@ -427,7 +459,7 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 	if name == "artifact_save" {
 		for k, isText := range text {
 			if isText != (spec.Properties[k].Type == "string") {
-				err = refusal("invalid type for " + k)
+				err = refusal(k + " must be a " + spec.Properties[k].Type + ". " + artifactSaveInputs)
 			}
 		}
 		if err == nil {
@@ -497,6 +529,9 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 		return nil, err
 	case errors.As(err, &rf):
 		return mcpText(M{"error": "artifact tool refused: " + string(rf)}, &yes), nil
+	}
+	if name == "artifact_save" {
+		return mcpText(M{"error": "artifact tool refused: " + artifactStageFailure}, &yes), nil
 	}
 	return mcpText(M{"error": "artifact tool refused: " + notLink}, &yes), nil
 }
