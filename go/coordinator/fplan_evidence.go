@@ -13,6 +13,10 @@ func fplanRequirements(taskID, itemID string, agreed []contract.FplanEvidenceReq
 	if len(agreed) != 0 || taskID != "a1d434ed-703b-4ec3-8132-d75c32f02e74" {
 		return agreed
 	}
+	sampleControl := contract.FplanEvidenceRequirement{
+		Scenario: "agreement-evidence-controls", Mode: "isolated",
+		Sample: &contract.FplanEvidenceSample{Source: "FLT-137:original-16", Count: 16},
+	}
 	switch itemID {
 	case "":
 		return []contract.FplanEvidenceRequirement{
@@ -23,6 +27,7 @@ func fplanRequirements(taskID, itemID string, agreed []contract.FplanEvidenceReq
 			{Scenario: "natural-contention", Mode: "enforced"},
 			{Scenario: "single-slot-recovery", Mode: "isolated"},
 			{Scenario: "disabled-admission-control", Mode: "disabled"},
+			sampleControl,
 		}
 	case "ORDER":
 		return []contract.FplanEvidenceRequirement{{Scenario: "mixed-resource-order", Mode: "isolated"}}
@@ -36,7 +41,7 @@ func fplanRequirements(taskID, itemID string, agreed []contract.FplanEvidenceReq
 		return []contract.FplanEvidenceRequirement{{Scenario: "queue-and-host-readback", Mode: "isolated"}}
 	case "PROOF":
 		return []contract.FplanEvidenceRequirement{
-			{Scenario: "agreement-evidence-controls", Mode: "isolated"},
+			sampleControl,
 			{Scenario: "agreement-evidence-guard", Mode: "installed"},
 		}
 	}

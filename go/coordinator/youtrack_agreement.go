@@ -107,11 +107,11 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 		if err := fplanProjectStatus(q, &plan); err != nil {
 			return nil, err
 		}
-		observation := youtrackAgreementObservation(base, prefix, plan)
+		observation := youtrackAgreementObservation(base, prefix, plan, issue.Resolved)
 		observations = append(observations, observation)
 		fingerprint := observation
 		fingerprint.IssueUpdated = 0
-		cause := observation.BasisKey + ":" + sha256hex(jsonBytes(fingerprint))
+		cause := observation.BasisKey + ":" + sha256hex(jsonBytes([]any{issue.Resolved, fingerprint}))
 		for _, previous := range held {
 			if strings.HasPrefix(previous.Cause, observation.BasisKey+":") && previous.Cause != cause {
 				gone = append(gone, previous.ID)
@@ -151,7 +151,7 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 	return observations, problemsClear(q, gone, "The latest issue and agreement observation supersedes this discrepancy.")
 }
 
-func youtrackAgreementObservation(base youtrackAgreementObservationV1, prefix string, plan fplanSnapshot) youtrackAgreementObservationV1 {
+func youtrackAgreementObservation(base youtrackAgreementObservationV1, prefix string, plan fplanSnapshot, resolvedAt *int64) youtrackAgreementObservationV1 {
 	base.PlanID, base.AgreementVersion, base.PlanRevision = plan.TaskID, plan.AgreementVersion, plan.Revision
 	base.BasisKey = prefix + plan.TaskID
 	for _, item := range plan.Items {
@@ -180,6 +180,7 @@ func youtrackAgreementObservation(base youtrackAgreementObservationV1, prefix st
 	// Alex approved closing FLT-135 with these two gaps in version one.
 	// A new criterion or failure needs a new decision.
 	case base.IssueKey == "FLT-135" && plan.TaskID == "db6b6f02-88e9-4e0c-a83a-32ec2d585a1b" &&
+		resolvedAt != nil && *resolvedAt == 1798569383919 &&
 		plan.AgreementVersion == 1 && plan.GoalVersion == 1 && plan.GoalEvidence == nil &&
 		slices.Equal(base.OpenItems, []string{"LIFECYCLE (unverified)", "QUALIFY (awaiting_work)"}):
 		base.Reason = youtrackPlanException
