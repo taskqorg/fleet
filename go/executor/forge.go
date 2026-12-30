@@ -1195,7 +1195,7 @@ func declaredNoQueueAdmission(ctx forgeContext, ref contract.RepoRef, pr pubView
 	var ci, review bool
 	for _, check := range pr.GitHub.StatusCheckRollup {
 		switch {
-		case check.Type == "CheckRun" && check.WorkflowName == "CI" && check.Name == contract.LeadAssistantCIJob:
+		case check.Type == "CheckRun" && check.WorkflowName == "CI" && check.Name == contract.DeclaredNoQueueCIJob:
 			if check.Status != "COMPLETED" || check.Conclusion != "SUCCESS" {
 				return errors.New("required CI / check did not pass on the expected head")
 			}
@@ -1281,7 +1281,11 @@ func (a githubAdapter) markReady(ctx forgeContext, pr pubView) error {
 }
 
 func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string) error {
+	smena := contract.SmenaPublishingRepo(ctx.ProjectId, contract.RepoRef{Provider: "github", Host: a.ghHost(), Slug: ctx.Repo})
 	if pr.AutoMergeEnabled {
+		if smena {
+			return errors.New("declared Smena no-queue delivery found an active merge request; read status before retry")
+		}
 		return nil
 	}
 	base := firstStr(pr.BaseRefName, ctx.Base)
@@ -1289,7 +1293,20 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		return errors.New("project pull request merge identity unavailable")
 	}
 	var queue bool
-	if !pr.NoQueueAdmitted {
+	if smena {
+		if !pr.NoQueueAdmitted || method != contract.SmenaNoQueueMergeMethod || pr.BaseRefName != "main" {
+			return errors.New("declared Smena no-queue delivery requires admitted squash into main")
+		}
+		info, err := a.mergeQueueInfo(ctx, pr.Number)
+		if err != nil {
+			return err
+		}
+		current := info.Data.Repository.PullRequest
+		if current.ID != pr.NodeID || current.BaseRefName != base || current.HeadRefOid != pr.HeadRefOid ||
+			current.IsMergeQueueEnabled == nil || *current.IsMergeQueueEnabled || current.MergeQueueEntry != nil {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the admitted pull request, base, head and queue policy")
+		}
+	} else if !pr.NoQueueAdmitted {
 		var err error
 		queue, err = a.baseHasMergeQueue(ctx, base)
 		if err != nil {
@@ -1343,10 +1360,15 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		}
 		merged := typedRaw[struct {
 			PullRequest struct {
-				State      string `json:"state"`
-				HeadRefOid string `json:"headRefOid"`
+				ID          string `json:"id"`
+				State       string `json:"state"`
+				HeadRefOid  string `json:"headRefOid"`
+				BaseRefName string `json:"baseRefName"`
 			} `json:"pullRequest"`
 		}](*raw).PullRequest
+		if smena && (merged.ID != pr.NodeID || merged.BaseRefName != base) {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected pull request and head merged into main; read status before retry")
+		}
 		if merged.State != "MERGED" || merged.HeadRefOid != pr.HeadRefOid {
 			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected head merged")
 		}

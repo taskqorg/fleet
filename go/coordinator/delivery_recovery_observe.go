@@ -382,7 +382,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		o.readAt = readAt
 	}
 	absent := func() (deliveryRecoveryObservation, error) {
-		o.absentCI = []string{contract.LeadAssistantCIJob}
+		o.absentCI = []string{contract.DeclaredNoQueueCIJob}
 		o.requiredCIComplete = !startedAt.IsZero() && !readAt.Before(startedAt)
 		return o, nil
 	}
@@ -401,7 +401,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		}
 		o.sawCheck(check.Status == "COMPLETED", check.StartedAt, check.CompletedAt)
 		workflow := check.CheckSuite.WorkflowRun.Workflow
-		if check.Name != contract.LeadAssistantCIJob || workflow.Name != "CI" || workflow.ID == "" ||
+		if check.Name != contract.DeclaredNoQueueCIJob || workflow.Name != "CI" || workflow.ID == "" ||
 			check.CheckSuite.App.Slug != "github-actions" {
 			continue
 		}

@@ -64,11 +64,16 @@ func forgeResponse(raw []byte) (http.Header, []byte) {
 	return http.Header(headers), body
 }
 
+var errGitHubRulesPlanUnavailable = errors.New("HTTP 403")
+
 func forgeRead(ctx forgeContext, cli, host, path string, out any, extra ...string) error {
 	args := append([]string{"api", "--hostname", host, path}, extra...)
 	raw, stderr, err := forgeRunContext(ctx.observationContext(), forgeCommand(ctx, cli, args...), ctx.forgeProbeWait())
 	if err != nil {
 		if status := forgeStatus(stderr); status != 0 {
+			if cli == "gh" && projectpublisher.GitHubRulesPlanUnavailable(status, string(raw)+" "+stderr) {
+				return errGitHubRulesPlanUnavailable
+			}
 			return fmt.Errorf("HTTP %d", status)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -107,6 +112,7 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 	}
 	p.Repository = true
 	p.DeleteSourceBranch = repo.DeleteSourceBranch
+	smena := base == "main" && contract.SmenaPublishingRepo(ctx.ProjectId, contract.RepoRef{Provider: "github", Host: a.ghHost(), Slug: ctx.Repo})
 	p = projectpublisher.ObserveGitHubMerge(ctx.Repo, base, p, func(query string, vars map[string]any, out any) error {
 		var reply struct {
 			Data   json.RawMessage
@@ -119,7 +125,11 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		}
 		return nil
 	}, func(path string, out any) error {
-		return forgeRead(ctx, "gh", a.ghHost(), strings.TrimPrefix(path, "/"), out)
+		err := forgeRead(ctx, "gh", a.ghHost(), strings.TrimPrefix(path, "/"), out)
+		if smena && errors.Is(err, errGitHubRulesPlanUnavailable) {
+			return json.Unmarshal([]byte("[]"), out)
+		}
+		return err
 	})
 	if p.Actor == "" {
 		p.CanMerge, p.Reason = nil, "authenticated GitHub actor unavailable"
@@ -343,11 +353,7 @@ func gitLabRole(level int) string {
 	return fmt.Sprintf("%s (%d)", name, level)
 }
 
-func observeForgeMerge(repo contract.ProjectRepo, host string) contract.ForgeMergePermission {
-	return observeForgeMergeContext(context.Background(), repo, host)
-}
-
-func observeForgeMergeContext(parent context.Context, repo contract.ProjectRepo, host string) contract.ForgeMergePermission {
+func observeForgeMergeContext(parent context.Context, project string, repo contract.ProjectRepo, host string) contract.ForgeMergePermission {
 	remote := str0(repo.Remote)
 	ref, ok := contract.ParseRepoRemote(remote, str0(repo.Forge), str0(repo.Host))
 	if !ok || !forgeRepoGrantedRef(ref) {
@@ -367,7 +373,7 @@ func observeForgeMergeContext(parent context.Context, repo contract.ProjectRepo,
 		return *v.MergePermission
 	}
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
-	ctx := forgeContext{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Remote: remote,
+	ctx := forgeContext{ProjectId: project, Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Remote: remote,
 		Store: store, GlabStore: resolveGlabStore(store), CredentialHome: os.Getenv("HOME"),
 		Home: os.TempDir(), Workdir: os.TempDir(), observation: parent}
 	if !ctx.hasCredentialStore(ref.Provider) {
@@ -376,18 +382,14 @@ func observeForgeMergeContext(parent context.Context, repo contract.ProjectRepo,
 	return adapterFor(ref).mergePermission(ctx, base)
 }
 
-func forgeReadinessChecks(repo contract.ProjectRepo, host string) []contract.ReadinessCheck {
-	return forgeReadinessChecksContext(context.Background(), repo, host)
-}
-
-func forgeReadinessChecksContext(ctx context.Context, repo contract.ProjectRepo, host string) []contract.ReadinessCheck {
+func forgeReadinessChecksContext(ctx context.Context, project string, repo contract.ProjectRepo, host string) []contract.ReadinessCheck {
 	ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 	// Only the publisher host can observe the App repository's merge rule, and dispatch reads it from that host
 	// (mergeReadinessRoute). Any other host has nothing to report, so its readiness has no gap here.
 	if ok && projectpublisher.Required(ref) && host != projectpublisher.Executor {
 		return nil
 	}
-	p := observeForgeMergeContext(ctx, repo, host)
+	p := observeForgeMergeContext(ctx, project, repo, host)
 	merge := forgeMergeReadinessCheck(repo, p)
 	hygiene := check(contract.CheckForgeHygiene, merge.Target, "")
 	switch {

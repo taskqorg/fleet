@@ -114,6 +114,10 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 	if preflight && (msg != "" || projectpublisher.Required(ref)) {
 		return "", fail(403, "Merge permission preflight does not match the legacy publishing route")
 	}
+	if preflight && contract.SmenaPublishingRepo(project, ref) &&
+		(deref(b.BaseBranch) != "main" || deref(b.MergeMethod) != contract.SmenaNoQueueMergeMethod) {
+		return "", fail(409, "Declared Smena no-queue delivery requires squash into main")
+	}
 	if project == "" || (c.ProjectID != "" && c.ProjectID != project) || b.Number <= 0 || !contract.ValidPublishingSHA(b.HeadSha) ||
 		!validForgeBranch(b.Branch) || !validForgeBranch(deref(b.BaseBranch)) {
 		return "", fail(403, "Merge permission receipt is outside the command scope")

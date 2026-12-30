@@ -620,7 +620,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			base = "main"
 		}
 		if autoMerge {
-			if p := observeForgeMerge(*repo, e.host); p.CanMerge != nil && !*p.CanMerge {
+			if p := observeForgeMergeContext(context.Background(), str0(sp.ProjectId), *repo, e.host); p.CanMerge != nil && !*p.CanMerge {
 				check := forgeMergeReadinessCheck(*repo, p)
 				data := contract.Readiness{HostId: e.host, Ok: false, Checks: []contract.ReadinessCheck{check}}
 				if err := e.event(c, failSeq, contract.FleetEventTypeReadiness, data); err != nil {
