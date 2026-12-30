@@ -42,7 +42,8 @@
 
 .atlas-hidden { visibility: hidden; }
 .atlas-finder:focus-within { border-color: var(--id-sky); }
-.atlas-finder .search { flex: 1 1 110px; min-width: 0; }
+.atlas-finder .search { flex: 1 1 110px; min-width: 0; border-color: transparent; background: transparent; }
+.atlas-finder .search:focus-within { outline: none; }
 .atlas-finder .search input { width: 100%; background: transparent; border: 0; }
 .atlas-condition { display: inline-flex; align-items: center; max-width: 100%; background: var(--neutral-bg); border-radius: 5px; }
 .atlas-condition .btn { max-width: 20ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -216,6 +217,24 @@
   .atlas-choice-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .atlas-time-plot { height: 52px; }
   .atlas-time-labels time:nth-child(even) { display: none; }
+}
+
+@media (max-height: 460px) {
+  .work-route:has(> .atlas) { overflow-y: auto; }
+  .atlas {
+    height: auto;
+    min-height: 100%;
+    grid-template-rows: auto minmax(clamp(14rem, 70dvh, 18rem), 1fr) auto;
+  }
+  .atlas-world { grid-template-rows: auto minmax(0, 1fr); }
+  .atlas-lens {
+    position: relative;
+    inset: auto;
+    justify-self: end;
+    flex-wrap: wrap;
+  }
+  .atlas-map { --atlas-fit-captions: 1; }
+  .atlas-map[data-zoomed='false'] { touch-action: pan-y; }
 }
 
 @media (pointer: coarse) {
