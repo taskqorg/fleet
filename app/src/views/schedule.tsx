@@ -280,7 +280,8 @@ export function Schedule(props: { project?: string }) {
                       <Show when={r().group === 'returning'}><small>{r().problemCode} · {rowProject(r())}</small></Show>
                       <Show when={reason(r())}><small class={'schedule-' + r().state}>{reason(r())}</small></Show></span></span>
                     <span class="schedule-target">{r().source === 'GitHub' ? r().source : r().target || (r().group === 'returning' ? '—' : r().does)}</span>
-                    <span class="schedule-cadence"><Show when={r().timing?.ifChanged.length} fallback={r().group === 'returning' ? '' : cadence(r(), times().zone) || '—'}>
+                    <span class="schedule-cadence"><Show when={r().timing?.ifChanged.length && r().timing?.when !== 'daily' && r().timing?.when !== 'manual'} fallback={r().group === 'returning' ? '' : cadence(r(), times().zone) || '—'}>
+                      <Show when={r().timing?.when === 'at'}>Once · </Show>
                       {r().timing!.ifChanged.map(k => k.charAt(0).toUpperCase() + k.slice(1)).join(', ')}
                       <Show when={r().timing?.everyMs}><small class="schedule-change-interval">· {duration(r().timing!.everyMs! / 1000).text}</small></Show>
                     </Show></span>
@@ -438,7 +439,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
       <Show when={history()}>{h => <div class={['schedule-overview', { 'schedule-overview-pair': !!h().week }]}>
         <Show when={h().week}><Usage history={h()} /></Show>
         <div class="schedule-overview-chart">
-          <span><strong>{stateWord[r().state]}</strong><Show when={r().lastAt}> · Last wake {utcDate(r().lastAt)}</Show></span>
+          <span><strong>{stateWord[r().state]}</strong><Show when={r().lastAt}> · Last wake {utcDate(r().lastAt, false)}</Show></span>
           <Chart history={h()} day={day()} open={toHistory} />
         </div>
       </div>}</Show>
@@ -479,7 +480,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
           <DataTable label="Compare pin jobs" cls="schedule-job-comparison" keepColumns head={<tr><th scope="col">Job</th>
             <For each={compareReads}>{(read, i) => <th scope="col">
               <PickMenu label={'Run ' + (i() + 1)} icon="clock" value={comparison()[i()]}
-                options={history()!.runs.filter(v => v.id !== comparison()[1 - i()]).map(v => [v.id, utcDate(v.at)] as const)}
+                options={history()!.runs.filter(v => v.id !== comparison()[1 - i()]).map(v => [v.id, utcDate(v.at, false)] as const)}
                 onChange={value => setComparison(old => value === old[1 - i()] ? old : old.map((key, index) => index === i() ? value : key))} />
               <Show when={missingJobStatus(read) === 'Unavailable'}><small>Jobs unavailable or incomplete</small></Show>
               <Show when={missingJobStatus(read) === 'Loading…'}><small>Loading jobs…</small></Show>
@@ -499,16 +500,16 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
         </Show>
       </Show>
       <For each={filtered()}>{v => <div>
-        <Button label={utcDate(v.at)} kind="quiet" cls="schedule-run" expanded={runId() === v.id}
+        <Button label={utcDate(v.at, false)} kind="quiet" cls="schedule-run" expanded={runId() === v.id}
           onClick={e => { runOpener = (e.currentTarget as HTMLElement | null) ?? undefined; setRunId(runId() === v.id ? '' : v.id); }}>
-          <span><LiveChevron /> <time>{utcDate(v.at)}</time></span><span>{v.host ?? v.session}</span>
+          <span><LiveChevron /> <time>{utcDate(v.at, false)}</time></span><span>{v.host ?? v.session}</span>
           <strong class={failed(v) ? 'schedule-failed' : ''}>{result(v)}</strong>
         </Button>
         <Show when={runId() === v.id}>
           <div class="schedule-run-detail">
             <Show when={v.session}><span>Conversation {v.session}</span></Show>
             <Show when={failed(v)}><span>{v.reason || 'Failure details unavailable'}</span></Show>
-            <Show when={v.endedAt}><span>{isGit() ? 'Updated' : 'Finished'} {utcDate(v.endedAt)}</span></Show>
+            <Show when={v.endedAt}><span>{isGit() ? 'Updated' : 'Finished'} {utcDate(v.endedAt, false)}</span></Show>
             <Show when={v.verdict}><span>{v.verdict === 'true' ? 'No action' : v.verdict === 'false' ? 'Action recorded' : 'No verdict recorded'}</span></Show>
             <Show when={v.attempt}><span>Attempt {v.attempt}</span></Show>
             <Show when={isGit()}><WorkflowJobs history={jobs.data?.history} error={jobs.error} /></Show>
@@ -540,7 +541,10 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
       <Show when={r().canChange && r().timing}><Button label="Preview in editor" kind="quiet" onClick={editRule} /></Show>
       <Button label="Copy request" icon="copy" kind="quiet" onClick={async () => {
         const item = r(), selected = run();
-        const brief = ['Fleet Schedule · ' + item.name, item.projectId, 'Source · ' + (item.source ?? 'Fleet'),
+        const isReturn = item.group === 'returning';
+        const brief = ['Fleet Schedule · ' + (isReturn ? item.problemCode ?? item.name : item.name),
+          isReturn && item.problemCode && item.problemCode !== item.name ? item.name : undefined,
+          item.projectId, 'Source · ' + (item.source ?? 'Fleet'),
           item.triggerId && 'Rule ' + item.triggerId + ' · revision ' + item.revision, item.when, item.reason?.text,
           selected && 'Run · ' + (selected.open ?? selected.id) + ' · ' + selected.at + ' · ' + result(selected),
           ask().trim(), 'Verify current access, revision and evidence before acting.'].filter(Boolean).join('\n');

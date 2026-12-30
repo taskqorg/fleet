@@ -114,8 +114,11 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		if t.PresetID == youtrackPreset {
 			row.Group, row.Source = contract.ScheduleGroupNotify, ptr("YouTrack")
 		}
-		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
-			row.Group, row.NextCheck = contract.ScheduleGroupChange, ptr(true)
+		if len(t.IfChanged) > 0 && t.WhenKind != "manual" {
+			row.NextCheck = ptr(true)
+			if t.WhenKind == "every" {
+				row.Group = contract.ScheduleGroupChange
+			}
 		}
 		if t.SessionID != nil {
 			row.Open = ptr("/conversations/" + url.PathEscape(*t.SessionID))

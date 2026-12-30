@@ -1348,6 +1348,14 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo", "workflow", "event", "date", "page"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "workflow": {"type": "string"}, "event": {"type": "string"}, "date": {"type": "string"}, "page": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "workflow": "^[A-Za-z0-9_.-]+$", "event": "^[a-z_]+$", "date": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "page": "^[0-9]{1,3}$"}
    },
+   "schedule_workflow_runs_day": {
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs?created={date}&per_page=100&page={page}",
+    "coordinatorRequires": "workflow_runs_day", "serviceActor": "coordinator",
+    "unit": "requests", "charge": "free", "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^taskqorg$", "repo": "^fleet$", "workflow": "^[A-Za-z0-9_.-]+\\.yml$", "date": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "page": "^[0-9]{1,3}$"}
+   },
    "workflow_runs_sha": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs?head_sha={sha}&event={event}&per_page=100",
