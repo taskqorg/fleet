@@ -93,7 +93,7 @@ func (e *executor) readinessChecks(cmd contract.Command, payload any) (result co
 	req, _ := contractOf[contract.ProjectPayload](payload)
 	project, _ := projectContext(req.Project)
 	if len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1 {
-		result := contract.Readiness{HostId: e.host, Checks: forgeReadinessChecks(project.Repos[0], e.host)}
+		result := contract.Readiness{HostId: e.host, Checks: forgeReadinessChecksContext(ctx, obs.RunOf(ctx).ProjectID, project.Repos[0], e.host)}
 		result.Ok = result.HostPasses()
 		return result
 	}

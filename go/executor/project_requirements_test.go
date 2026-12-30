@@ -34,11 +34,11 @@ func TestReadinessHarnessNotOffered(t *testing.T) {
 	}
 	// An unobserved App merge rule is a gap only on the publisher host, the one host that can observe it.
 	app := contract.ProjectRepo{Remote: new("https://github.com/" + projectpublisher.Repo + ".git"), DefaultBranch: new("unobserved")}
-	if c := forgeReadinessChecks(app, "windows"); len(c) != 0 {
+	if c := forgeReadinessChecksContext(t.Context(), "fleet", app, "windows"); len(c) != 0 {
 		t.Errorf("other host: %s", enc(c))
 	}
 	t.Setenv("FLEET_FORGE_REPOSITORIES", "github.com/"+projectpublisher.Repo)
-	if c := forgeReadinessChecks(app, projectpublisher.Executor); len(c) != 2 || c[0].Check != "forge-merge" || c[0].Status != contract.CheckStatusUnknown ||
+	if c := forgeReadinessChecksContext(t.Context(), "fleet", app, projectpublisher.Executor); len(c) != 2 || c[0].Check != "forge-merge" || c[0].Status != contract.CheckStatusUnknown ||
 		c[1].Check != contract.CheckForgeHygiene || c[1].Status != contract.CheckStatusUnknown {
 		t.Errorf("publisher host: %s", enc(c))
 	}

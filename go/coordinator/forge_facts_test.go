@@ -294,14 +294,14 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			want                            fact
 		}{
 			{"passed", head, "CI", "SUCCESS", fact{work: deliveryMerge}},
-			{"failed beside a green namesake", head, "CI", "FAILURE", fact{work: deliveryCheckFailed, check: contract.LeadAssistantCIJob}},
+			{"failed beside a green namesake", head, "CI", "FAILURE", fact{work: deliveryCheckFailed, check: contract.DeclaredNoQueueCIJob}},
 			{"skipped", head, "CI", "SKIPPED", fact{err: "no passing conclusion"}},
 			{"of an older head", old, "CI", "SUCCESS", fact{err: "did not return declared CI"}},
 			{"only another workflow", head, "Other", "SUCCESS", fact{}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				run := func(workflow, conclusion string) doc {
-					return doc{"name": contract.LeadAssistantCIJob, "status": "COMPLETED", "conclusion": conclusion,
+					return doc{"name": contract.DeclaredNoQueueCIJob, "status": "COMPLETED", "conclusion": conclusion,
 						"checkSuite": doc{"app": doc{"slug": "github-actions"}, "workflowRun": doc{"workflow": doc{"id": workflow, "name": workflow}}}}
 				}
 				o, err := observeGitHubRecoveryChecks(t.Context(), target, func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {

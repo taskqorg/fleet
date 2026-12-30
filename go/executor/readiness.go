@@ -449,11 +449,15 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 		checks = append(checks, check("forge", host, forgeErr))
 	}
 	if execution.Forge != nil && *execution.Forge {
+		projectID := obs.RunOf(ctx).ProjectID
+		if projectID == "" {
+			_ = json.Unmarshal(pp.Rest["projectId"], &projectID)
+		}
 		for _, repo := range project.Repos {
 			if ctx.Err() != nil {
 				return contract.Readiness{}
 			}
-			checks = append(checks, forgeReadinessChecksContext(ctx, repo, host)...)
+			checks = append(checks, forgeReadinessChecksContext(ctx, projectID, repo, host)...)
 			ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 			if ok && projectpublisher.Required(ref) && host == projectpublisher.Executor {
 				// An older publisher answers nothing: no check, nothing was tested.

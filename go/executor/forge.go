@@ -1195,7 +1195,7 @@ func declaredNoQueueAdmission(ctx forgeContext, ref contract.RepoRef, pr pubView
 	var ci, review bool
 	for _, check := range pr.GitHub.StatusCheckRollup {
 		switch {
-		case check.Type == "CheckRun" && check.WorkflowName == "CI" && check.Name == contract.LeadAssistantCIJob:
+		case check.Type == "CheckRun" && check.WorkflowName == "CI" && check.Name == contract.DeclaredNoQueueCIJob:
 			if check.Status != "COMPLETED" || check.Conclusion != "SUCCESS" {
 				return errors.New("required CI / check did not pass on the expected head")
 			}
