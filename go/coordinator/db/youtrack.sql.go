@@ -12,6 +12,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const youtrackAgreementIssueIDs = `-- name: YoutrackAgreementIssueIDs :many
+SELECT DISTINCT p.issue_id::text AS issue_id
+FROM fplan_tracker p
+JOIN task t ON t.id=p.task_id AND t.project_id=p.project_id AND t.tombstoned_at IS NULL AND t.state <> 'cancelled'
+WHERE p.binding_id=$1 AND p.issue_id IS NOT NULL
+ORDER BY issue_id
+`
+
+func (q *Queries) YoutrackAgreementIssueIDs(ctx context.Context, bindingID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, youtrackAgreementIssueIDs, bindingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var issue_id string
+		if err := rows.Scan(&issue_id); err != nil {
+			return nil, err
+		}
+		items = append(items, issue_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const youtrackBindingAdvance = `-- name: YoutrackBindingAdvance :execrows
 UPDATE youtrack_binding SET cursor_ms = greatest(cursor_ms, $1)
 WHERE id = $2 AND cursor_ms = $3 AND revision = $4 AND NOT disconnected

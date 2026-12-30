@@ -90,6 +90,13 @@ WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL AND EXISTS (
       SELECT f.task_id FROM youtrack_follow_up f WHERE f.binding_id = l.binding_id AND f.issue_id = l.issue_id)))
 ORDER BY l.issue_id;
 
+-- name: YoutrackAgreementIssueIDs :many
+SELECT DISTINCT p.issue_id::text AS issue_id
+FROM fplan_tracker p
+JOIN task t ON t.id=p.task_id AND t.project_id=p.project_id AND t.tombstoned_at IS NULL AND t.state <> 'cancelled'
+WHERE p.binding_id=$1 AND p.issue_id IS NOT NULL
+ORDER BY issue_id;
+
 -- name: YoutrackTaskReserve :execrows
 INSERT INTO youtrack_task(instance,issue_id,binding_id,project_id,task_id,decision_ms,assignment_ms,assignment_authorized,issue_updated_ms,issue_resolved)
 VALUES ($1,$2,$3,$4,NULL,$5,$6,true,$7,false) ON CONFLICT DO NOTHING;

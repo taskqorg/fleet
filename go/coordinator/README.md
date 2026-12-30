@@ -233,7 +233,7 @@ Task cancellation and the lifecycle audit withdraw [task launch questions and un
 
 ## Agreement outcomes
 
-`fplan.go` owns agreement revisions, release admission and the evidence projection. Fleet exposes the same operations to project PMs, workers, reviewers and scoped Hub callers. `fplan_tracker_work.go` is the single YouTrack writer for each enrolled plan. Its send intent is independent of the ordinary issue correlation. See the [agreement outcome contract](../../docs/contracts/task-lifecycle.md#agreement-outcomes).
+`fplan.go` owns agreement revisions, release admission and the evidence projection. `fplan_evidence.go` compares structured facts with the accepted requirements for an item or goal. Fleet exposes the same operations to project PMs, workers, reviewers and scoped Hub callers. `fplan_tracker_work.go` is the single YouTrack writer for each enrolled plan. Its send intent is independent of the ordinary issue correlation. See the [agreement outcome contract](../../docs/contracts/task-lifecycle.md#agreement-outcomes).
 
 ## YouTrack project handoff
 
