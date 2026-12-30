@@ -1,4 +1,4 @@
-# Starts the release at once when a merge carries the label release:now or security, or when it changed the web alone
+# Starts the release at once for a host protocol schema change, a release:now or security label, or a web-only change
 # (docs/designs/fleet-delivery-pipeline.md#4-automatic-release). It needs GitHub alone, so a repair goes out while Fleet
 # is down. Every other merge waits for the Schedule entry "Fleet release". Like the entry, it respects FLEET_RELEASE_PAUSE.
 name: release-now
@@ -33,20 +33,28 @@ jobs:
             echo "#$n has the label $label: release started" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           done
-          [ -z "$unread" ] || { echo "::error::labels not read:$unread. If one of them is a repair, start the release by hand"; exit 1; }
-          echo "No label asks for a release at once"
+          echo "unread=$unread" >> "$GITHUB_OUTPUT"
           echo "wait=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.label.outputs.wait == 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The web alone does not wait for the hour. The gate of release.yml decides when its turn comes whether server changes
-      # wait too; then the web goes with them.
-      - if: steps.label.outputs.wait == 'true'
+      - name: Check host protocol and web changes
+        if: steps.label.outputs.wait == 'true'
         env:
           BEFORE: ${{ github.event.before }}
+          UNREAD: ${{ steps.label.outputs.unread }}
         run: |
+          urgency=$(deploy/release-urgency.sh "$BEFORE" "$GITHUB_SHA" --protocol-only)
+          if [[ "$urgency" == immediate\ * ]]; then
+            gh workflow run release.yml --ref main
+            echo "$urgency: release started" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [ -z "$UNREAD" ] || { echo "::error::labels not read:$UNREAD. If one of them is a repair, start the release by hand"; exit 1; }
+          echo "No label asks for a release at once"
+          # The release gate checks whether server changes are also waiting before it publishes the web.
           kind=$(bash .github/release-kind.sh "$BEFORE" "$GITHUB_SHA")
           echo "This push changed: $kind" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$kind" != ui ] || gh workflow run release.yml --ref main -f web=true
