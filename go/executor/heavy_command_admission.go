@@ -124,6 +124,11 @@ func (c heavyCommandClient) localGrant(ctx context.Context, req contract.HeavyCo
 			}
 			return nil, errors.New("heavy command grant is not bound to this launcher")
 		case phaseadmission.Waiting, phaseadmission.Preparing, phaseadmission.Aborting:
+		case phaseadmission.Settled:
+			if str0(reply.Reason) == string(phaseadmission.Impossible) {
+				return nil, errors.New(phaseadmission.ImpossibleCondition)
+			}
+			fallthrough
 		default:
 			return nil, errors.New("heavy command is no longer queued for launch")
 		}
