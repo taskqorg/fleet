@@ -167,8 +167,38 @@ func reviewerAdmissionFixture(args []string) error {
 		return err == nil
 	}
 
+	watchBotGo := func(run string, dump func(M)) (bool, error) {
+		if e.live[run] == nil {
+			return false, fmt.Errorf("%s ended before live Go observation", run)
+		}
+		ready, err := os.ReadFile(filepath.Join(evidence, run+".go-ready"))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var readyAt int64
+		var testPID int
+		if _, err := fmt.Sscan(string(ready), &readyAt, &testPID); err != nil {
+			return false, err
+		}
+		return observeAdmission(admissionDB, dump, run, testPID)
+	}
+	releaseBotGo := func(run string) error {
+		return os.WriteFile(filepath.Join(evidence, run+".go-continue"), nil, 0600)
+	}
+
 	bot := M{"harness": "codex", "projectId": "review-fixture", "botConversation": true, "text": "bot-first"}
 	if err := command("start", "bot-first", "fixture-bot", bot); err != nil {
+		return err
+	}
+	if err := wait("initial bot Go", func() (bool, error) {
+		return watchBotGo("bot-first", note)
+	}); err != nil {
+		return err
+	}
+	if err := releaseBotGo("bot-first"); err != nil {
 		return err
 	}
 	if err := wait("bot-first completion", func() (bool, error) {
@@ -200,7 +230,10 @@ func reviewerAdmissionFixture(args []string) error {
 	}
 	note(M{"legacyLock": "held"})
 	review := M{"harness": "codex", "projectId": "review-fixture", "branch": false, "readOnly": true,
-		"workingDirectory": repo, "text": "review", "project": M{"worktree": M{"baseRef": os.Getenv("FIXTURE_HEAD")}}}
+		"workingDirectory": repo, "text": "review", "project": M{"worktree": M{"baseRef": os.Getenv("FIXTURE_HEAD")},
+			// Actions supplied the exact commit. The offline clone has a filesystem
+			// origin, which production correctly refuses for freshness fetches.
+			"integration": M{"staleBaseDays": 0}}}
 	if err := command("start", "review", "fixture-review", review); err != nil {
 		return err
 	}
@@ -208,7 +241,7 @@ func reviewerAdmissionFixture(args []string) error {
 		if e.live["review"] == nil {
 			return false, errors.New("reviewer ended before closed-copy workload")
 		}
-		return observeAdmission(admissionDB, note, true)
+		return observeAdmission(admissionDB, note, "review", 0)
 	}); err != nil {
 		return err
 	}
@@ -218,7 +251,7 @@ func reviewerAdmissionFixture(args []string) error {
 		return err
 	}
 	if err := wait("bot continuation denied capacity", func() (bool, error) {
-		if e.live["bot-resume"] == nil || e.live["review"] == nil || seen("bot-resume.work") {
+		if e.live["bot-resume"] == nil || e.live["review"] == nil || seen("bot-resume.go-ready") {
 			return false, errors.New("lost overlap or work escaped admission")
 		}
 		var busy int
@@ -236,6 +269,14 @@ func reviewerAdmissionFixture(args []string) error {
 	if err := unix.Flock(int(legacyLock.Fd()), unix.LOCK_UN); err != nil {
 		return err
 	}
+	if err := wait("continued bot Go and PostgreSQL", func() (bool, error) {
+		return watchBotGo("bot-resume", note)
+	}); err != nil {
+		return err
+	}
+	if err := releaseBotGo("bot-resume"); err != nil {
+		return err
+	}
 	if err := wait("review completion and bot continuation allocation", func() (bool, error) {
 		if e.live["bot-resume"] == nil {
 			return false, errors.New("continued bot ended before stop")
@@ -243,7 +284,7 @@ func reviewerAdmissionFixture(args []string) error {
 		if !seen("bot-resume.work") || e.live["review"] != nil {
 			return false, nil
 		}
-		return observeAdmission(admissionDB, note, false)
+		return observeAdmission(admissionDB, note, "before-stop", 0)
 	}); err != nil {
 		return err
 	}
@@ -258,11 +299,11 @@ func reviewerAdmissionFixture(args []string) error {
 	}); err != nil {
 		return err
 	}
-	_, err = observeAdmission(admissionDB, note, false)
+	_, err = observeAdmission(admissionDB, note, "released", 0)
 	return err
 }
 
-func observeAdmission(db *sql.DB, note func(M), waitForLock bool) (bool, error) {
+func observeAdmission(db *sql.DB, note func(M), phase string, testPID int) (bool, error) {
 	rows, err := db.Query(`SELECT request_id,generation,round,state,coalesce(scope,''),coalesce(pid,0),
 		coalesce(process_identity,''),start_intent_at,closing_at,changed_at,demand,answer
 		FROM heavy_command_reservation ORDER BY request_id,round`)
@@ -315,10 +356,16 @@ func observeAdmission(db *sql.DB, note func(M), waitForLock bool) (bool, error) 
 			data["processes"] = members
 			identity, _ := processIdentity(pid)
 			data["sameLauncher"] = birth != "" && identity == birth
-			if children["postgres"] && ((!waitForLock && children["sleep"]) ||
-				(waitForLock && children["fleet-go-toolex"] && children["go"] && children["bwrap"] && !children["compile"] &&
-					data["memoryMax"] == strconv.FormatInt(reviewRunMemory, 10))) {
-				observed = true
+			data["phase"] = phase
+			switch phase {
+			case "review":
+				observed = observed || children["postgres"] && children["fleet-go-toolex"] && children["go"] &&
+					children["bwrap"] && !children["compile"] && data["memoryMax"] == strconv.FormatInt(reviewRunMemory, 10)
+			case "bot-first", "bot-resume":
+				_, testInScope := members[strconv.Itoa(testPID)]
+				observed = observed || children["go"] && testInScope && (phase == "bot-first" || children["postgres"])
+			case "before-stop":
+				observed = observed || children["postgres"] && children["sleep"]
 			}
 		}
 		note(data)

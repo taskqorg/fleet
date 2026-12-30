@@ -86,6 +86,13 @@ assert all(r["pid"] == 0 for r in host if r.get("id") == busy_entry["ID"] and r.
 first, continuation = read("bot-first.peer.json"), read("bot-resume.peer.json")
 assert first["method"] == "thread/start" and continuation["method"] == "thread/resume"
 assert first["thread"] == continuation["thread"] and first["pid"] != continuation["pid"]
+for run, expected in (("bot-first", {"go"}), ("bot-resume", {"go", "postgres"})):
+    ready, test_pid = (evidence / (run + ".go-ready")).read_text().split()
+    assert any(r.get("scope") == launches[run]["scope"] and r.get("round") == launches[run]["round"]
+               and r.get("state") == "start-intent" and r.get("phase") == run
+               and r.get("sameLauncher") and expected <= members(r)
+               and r.get("processes", {}).get(test_pid, {}).get("cgroup") == "0::" + r["scope"].removeprefix("/sys/fs/cgroup")
+               and ns(r["at"]) >= int(ready) - 1000 for r in host), run
 assert "admitted-go" in (evidence / "bot-first.work.log").read_text()
 assert "private-PG-ok" in (evidence / "bot-resume.work.log").read_text()
 assert "admitted-go" in (evidence / "bot-resume.work.log").read_text()

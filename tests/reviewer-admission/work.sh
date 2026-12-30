@@ -32,9 +32,14 @@ if [[ $case != bot-first ]]; then
 fi
 export GOENV=off GOPROXY=off GOTOOLCHAIN=local
 build=$(mktemp -d "$TMPDIR/fixture-go.XXXXXXXX")
-printf 'package main\nfunc main() { println("admitted-go") }\n' > "$build/main.go"
-go build -o "$build/work" "$build/main.go"
-test "$("$build/work" 2>&1)" = admitted-go
+if [[ $case == review ]]; then
+  printf 'package main\nfunc main() { println("admitted-go") }\n' > "$build/main.go"
+  go build -o "$build/work" "$build/main.go"
+  test "$("$build/work" 2>&1)" = admitted-go
+else
+  cp "$(dirname "$0")/go-probe.in" "$build/main_test.go"
+  FIXTURE_GO_GATE="$2/$case" go test -v -count=1 "$build/main_test.go"
+fi
 echo admitted-go
 if [[ $case != review ]]; then
   date -u +%FT%T.%NZ > "$2/$case.work"
