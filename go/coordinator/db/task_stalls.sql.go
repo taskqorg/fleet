@@ -325,8 +325,13 @@ func (q *Queries) TaskStallHasPublicationPrerequisite(ctx context.Context, arg T
 	return column_1, err
 }
 
-const taskStallObservationSchedules = `-- name: TaskStallObservationSchedules :many
-SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by, tr.task_project_id, tr.op, tr.op_input FROM trigger tr JOIN session s ON s.id=tr.session_id
+const taskStallObservationSchedulesFields = `-- name: TaskStallObservationSchedulesFields :many
+SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text,
+       tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since,
+       tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since,
+       tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires,
+       tr.delivery_watch, tr.shadow, tr.enabled_by, tr.op, tr.op_input
+FROM trigger tr JOIN session s ON s.id=tr.session_id
 WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
@@ -336,23 +341,58 @@ WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
 ORDER BY tr.id
 `
 
-type TaskStallObservationSchedulesParams struct {
+type TaskStallObservationSchedulesFieldsParams struct {
 	ProjectID          string
 	TaskID             string
 	ObservationPattern string
 }
 
+type TaskStallObservationSchedulesFieldsRow struct {
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
+	EnabledBy           string
+	Op                  string
+	OpInput             []byte
+}
+
 // A scheduled observation names its task and installed change. These
 // instructions can retain a wait and confer no work authority.
-func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskStallObservationSchedulesParams) ([]Trigger, error) {
-	rows, err := q.db.Query(ctx, taskStallObservationSchedules, arg.ProjectID, arg.TaskID, arg.ObservationPattern)
+func (q *Queries) TaskStallObservationSchedulesFields(ctx context.Context, arg TaskStallObservationSchedulesFieldsParams) ([]TaskStallObservationSchedulesFieldsRow, error) {
+	rows, err := q.db.Query(ctx, taskStallObservationSchedulesFields, arg.ProjectID, arg.TaskID, arg.ObservationPattern)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Trigger
+	var items []TaskStallObservationSchedulesFieldsRow
 	for rows.Next() {
-		var i Trigger
+		var i TaskStallObservationSchedulesFieldsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.SessionID,
@@ -384,7 +424,6 @@ func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskSta
 			&i.DeliveryWatch,
 			&i.Shadow,
 			&i.EnabledBy,
-			&i.TaskProjectID,
 			&i.Op,
 			&i.OpInput,
 		); err != nil {
