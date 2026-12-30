@@ -16,14 +16,15 @@ import (
 
 type deliveredTaskResult struct {
 	questionData
-	ResultID    string    `json:"resultId"`
-	ExecutionID string    `json:"executionId"`
-	OfferedBy   string    `json:"offeredBy"`
-	Summary     string    `json:"summary"`
-	At          time.Time `json:"at"`
-	PausedProof string    `json:"pausedProof,omitempty"` // marks a historical offer
-	Departure   string    `json:"departure,omitempty"`   // from the approved design, as an agent reported it: a person decides
-	DepartureOf string    `json:"departureOf,omitempty"` // the installed change it was seen on
+	ResultID        string    `json:"resultId"`
+	ExecutionID     string    `json:"executionId"`
+	OfferedBy       string    `json:"offeredBy"`
+	Summary         string    `json:"summary"`
+	At              time.Time `json:"at"`
+	PausedProof     string    `json:"pausedProof,omitempty"` // marks a historical offer
+	Departure       string    `json:"departure,omitempty"`   // from the approved design, as an agent reported it: a person decides
+	DepartureOf     string    `json:"departureOf,omitempty"` // the installed change it was seen on
+	DepartureDesign string    `json:"departureDesign,omitempty"`
 }
 
 var errResumeBeforeAcceptance = fail(409, "The task is paused. Resume first.")
@@ -51,14 +52,15 @@ func (s *storedTaskAcceptance) UnmarshalJSON(b []byte) error {
 }
 
 type acceptanceBasis struct {
-	delivery    *deliveryMergedPR
-	policy      string
-	liveCheck   string
-	executionID string
-	resultID    string
-	gap         bool // the close records a verification gap
-	gapDetail   string
-	reviewed    []string // the design, conditions and findings of an agent's acceptance, and what was not seen live
+	delivery      *deliveryMergedPR
+	policy        string
+	liveCheck     string
+	executionID   string
+	resultID      string
+	gap           bool // the close records a verification gap
+	gapDetail     string
+	reviewed      []string // the design, conditions and findings of an agent's acceptance, and what was not seen live
+	ownerDecision *contract.TaskVisualOwnerDecision
 }
 
 // record is what the task keeps of its acceptance: who acted, as the signature of now, and what was checked. The row's
@@ -77,6 +79,10 @@ func (b acceptanceBasis) record(q *Request, by string) (contract.TaskAcceptanceE
 	}
 	decided := q.person != nil && (by == q.person.Email && answersInPerson(q) || b.policy == "" && by == actor(q, q.person.Email))
 	out := contract.TaskAcceptanceEvidence{Actor: who, Checked: []string{}, ResultId: strPtr(b.resultID)}
+	if b.ownerDecision != nil {
+		out.OwnerDecision = b.ownerDecision
+		out.OnBehalfOf = ptr(q.person.Email)
+	}
 	if b.delivery != nil {
 		p := b.delivery
 		fact := fmt.Sprintf("%s change #%d, %s", p.Repo, p.Number, p.Stage)
@@ -237,6 +243,17 @@ func (s visualReviewSubject) chosen(q *Request) (string, error) {
 
 func installedChangeRef(pr deliveryMergedPR) string { return pr.URL + "@" + pr.MergeSHA }
 
+func visualReviewDesign(q *Request, t db.Task) (db.Question, error) {
+	design, err := designSelection(q, t)
+	if err != nil || !hasDesignSelection(design) || strings.HasPrefix(deref(design.AnsweredBy), "execution:") {
+		return db.Question{}, err
+	}
+	if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
+		return db.Question{}, err
+	}
+	return design, nil
+}
+
 // visualReviewOf: the approved design that an independent agent compares the installed result with, and the project's
 // conditions (integration.visualAcceptance, visualConditions). A person decides without such a design, when an execution
 // chose it, after a reported departure or a failed check, and when the project or the task asks for a person.
@@ -268,11 +285,8 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	if err != nil || !installed || check.verdict == "not_yet_proven" {
 		return none, err
 	}
-	design, err := designSelection(q, t)
-	if err != nil || !hasDesignSelection(design) || strings.HasPrefix(deref(design.AnsweredBy), "execution:") {
-		return none, err
-	}
-	if ok, err := designChosenWithAuthority(q, deref(design.AnsweredBy)); err != nil || !ok {
+	design, err := visualReviewDesign(q, t)
+	if err != nil || design.ID == "" {
 		return none, err
 	}
 	return visualReviewSubject{design: design, conditions: project.visualConditions, change: installedChangeRef(pr),
@@ -325,6 +339,10 @@ func deliveredDecision(q *Request, t db.Task, outcome *contract.TaskOutcomeFacts
 		return nil
 	}
 	person := offer.HumanOnly && minorUITask(t) || offer.Departure != "" || taskRequiresHuman(t) || visualByPerson(q, t)
+	if offer.Departure != "" && !taskRequiresHuman(t) && !visualByPerson(q, t) {
+		return &contract.TaskNextAction{Kind: contract.TaskNextActionKindAcceptance, Owner: firstString(ownerEmail(q), "coordinator"), Reference: offer.ResultID,
+			ReleaseCondition: "The owner decides the retained design departure. An independent outside agent on the owner's Hub connection can carry the owner's explicit decision with task_accept visualReview.ownerDecision."}
+	}
 	if !person {
 		// Evidence that cannot be read is incomplete, as for canSettle; task_get still answers.
 		gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
@@ -382,6 +400,7 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: summary,
 		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: canSettle, HumanOnly: humanOnly,
+		DepartureDigest: strPtr(visualDepartureDigest(offer)),
 	}
 }
 
@@ -421,7 +440,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 		if _, pr, _, err := retainedTaskInstallation(q, t, nil); err != nil {
 			return err
 		} else if installedChangeRef(pr) == before.DepartureOf {
-			offer.Departure, offer.DepartureOf = before.Departure, before.DepartureOf
+			offer.Departure, offer.DepartureOf, offer.DepartureDesign = before.Departure, before.DepartureOf, before.DepartureDesign
 		}
 	}
 	if exists && before.ExecutionID == executionID && sameOffer(before.questionData, data) {
@@ -476,9 +495,17 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if !maySettleDeliveredResult(q, t, true) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
+	var ownerDecision *contract.TaskVisualOwnerDecision
+	if r.VisualReview != nil {
+		if reopen || answersInPerson(q) {
+			return empty, fail(400, "visualReview belongs to an agent's task_accept")
+		}
+		ownerDecision = r.VisualReview.OwnerDecision
+	}
 	if !reopen && t.AcceptedAt != nil {
 		previous := taskAcceptanceEvidenceFor(t)
 		if previous != nil && deref(previous.ResultId) == r.ResultId &&
+			ownerDecision == nil && (previous.OwnerDecision == nil || answersInPerson(q)) &&
 			(r.ArtifactIds == nil || slices.Equal(r.ArtifactIds, t.AcceptedArtifactIds)) {
 			return taskDetail(q, t.ID)
 		}
@@ -487,14 +514,15 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
-	if r.VisualReview != nil && (reopen || answersInPerson(q)) {
-		return empty, fail(400, "visualReview belongs to an agent's task_accept")
-	}
-	if offer.Departure != "" && !answersInPerson(q) {
+	if offer.Departure != "" && !answersInPerson(q) && ownerDecision == nil {
 		return empty, fail(403, "A person must decide the reported departure from the approved design.")
 	}
 	var reviewed []string
-	if !reopen && !answersInPerson(q) {
+	if ownerDecision != nil {
+		if err := checkVisualDecisionAuthority(q, t, offer, r.VisualReview); err != nil {
+			return empty, err
+		}
+	} else if !reopen && !answersInPerson(q) {
 		review, record, err := checkVisualReview(q, t, offer, r.VisualReview)
 		if err != nil {
 			return empty, err
@@ -507,6 +535,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 			}
 			offer.Departure = strings.TrimSpace(*r.VisualReview.Departure) + " (reported by " + by + "; " + strings.Join(reviewed, "; ") + ")"
 			offer.DepartureOf = review.change
+			offer.DepartureDesign = review.design.ID
 			if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID, Result: jsonBytes(offer)}); err != nil {
 				return empty, err
 			}
@@ -575,6 +604,13 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	basis.resultID = offer.ResultID
 	basis.failedCheck(offer.FailedCheckExecutionID, offer.Summary)
 	basis.executionID = selected.id
+	if ownerDecision != nil {
+		reviewed, basis.liveCheck, err = delegatedVisualReview(q, t, offer, selected.delivery, r.VisualReview)
+		if err != nil {
+			return empty, err
+		}
+		basis.ownerDecision = ownerDecision
+	}
 	if offer.HumanOnly {
 		basis.gap, basis.gapDetail = true, offer.InstalledGap
 	}
@@ -586,6 +622,16 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
+	}
+	if ownerDecision != nil {
+		decision := struct {
+			ResultID string                            `json:"resultId"`
+			Decision *contract.TaskVisualOwnerDecision `json:"decision"`
+			Evidence []string                          `json:"evidence"`
+		}{offer.ResultID, ownerDecision, reviewed}
+		if err := audit(q, "task:"+t.ID, "visual_departure_accepted", nil, decision, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return empty, err
+		}
 	}
 	if offer.HumanOnly {
 		if err := recordDeliveredGap(q, t, deliveredGap{delivery: *selected.delivery, kind: gapDecider(q), detail: basis.gapDetail}); err != nil {
