@@ -12,7 +12,6 @@ jobs:
     timeout-minutes: 25
     env:
       FIXTURE_HEAD: ${{ github.event.pull_request.head.sha }}
-      FIXTURE_RUNNER: ${{ runner.environment }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +21,8 @@ jobs:
         with:
           name: test
       - name: Exercise reviewer and bot in a disposable guest
+        env:
+          FIXTURE_RUNNER: ${{ runner.environment }}
         run: bash tests/reviewer-admission/run.sh
       - name: Hash retained original
         if: always()
