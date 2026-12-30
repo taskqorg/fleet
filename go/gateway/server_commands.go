@@ -139,7 +139,11 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	if err := json.Unmarshal(body, &reply); err != nil && changes {
 		reply.Error, reply.Reason = unconfirmed, "unreadable answer from "+server+": read server_state of "+in.Service+" before you repeat it"
 	} else if err != nil {
-		return refused(502, "server-command-failed", "the command on "+server+" gave an unreadable answer", detail)
+		code := "server-command-failed"
+		if q.tool == "server_timers" {
+			code = "invalid-response"
+		}
+		return refused(502, code, "the command on "+server+" gave an unreadable answer", detail)
 	}
 	if reply.Error != "" {
 		status := 400
