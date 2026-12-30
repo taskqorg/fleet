@@ -39,8 +39,23 @@ func (e Entry) Parked() bool {
 	return !e.Stop && (e.State == Waiting || e.State == Preparing || e.State == Aborting)
 }
 
-func (e Entry) blocksSweep(maxBypass uint64) bool {
-	return e.Bypasses >= maxBypass || e.Reason == string(Unmeasured)
+func (e Entry) blocksSweep(maxBypass uint64, now time.Time) bool {
+	if e.Bypasses >= maxBypass || e.Reason != string(Busy) {
+		return true
+	}
+	for _, answer := range e.Responses {
+		if answer.Result != Busy {
+			continue
+		}
+		limit := answer.ObservedAt.Add(HostSampleMaxAge)
+		if answer.FreshUntil.IsZero() || answer.FreshUntil.After(limit) {
+			answer.FreshUntil = limit
+		}
+		if answer.fresh(now) {
+			return false
+		}
+	}
+	return true
 }
 
 type State string
@@ -77,6 +92,10 @@ type HostResult struct {
 	Free       uint64
 	Remaining  uint64
 	LimitedBy  string
+}
+
+func (r HostResult) fresh(now time.Time) bool {
+	return !r.ObservedAt.IsZero() && !r.ObservedAt.After(now) && r.FreshUntil.After(now)
 }
 
 // OriginLaunchRecorded is the authenticated origin's journal evidence after cleanup.
@@ -175,7 +194,7 @@ func (q *Queue) Next(now time.Time) *Entry {
 			continue
 		}
 		if e.TriedIn == q.Sweep {
-			if e.blocksSweep(q.MaxBypass) {
+			if e.blocksSweep(q.MaxBypass, now) {
 				return nil
 			}
 			continue
@@ -196,7 +215,7 @@ func (q *Queue) ObserveChange() { q.Sweep = max(q.Sweep, 1) + 1 }
 
 // ResampleWaiting reopens an exhausted sweep on a participant's sampling tick.
 // Let each eligible command in the current sweep have its turn first.
-func (q *Queue) ResampleWaiting(host string) {
+func (q *Queue) ResampleWaiting(host string, now time.Time) {
 	if !q.Enabled {
 		return
 	}
@@ -214,7 +233,7 @@ func (q *Queue) ResampleWaiting(host string) {
 			return
 		}
 		_, participates := e.Hosts[host]
-		if e.blocksSweep(q.MaxBypass) {
+		if e.blocksSweep(q.MaxBypass, now) {
 			if participates {
 				q.ObserveChange()
 			}
@@ -343,7 +362,14 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 		}
 		return nil
 	}
-	if e.State == Aborting || e.Released[host] {
+	if e.State == Aborting {
+		// A participant already preparing can report missing measurements during rollback.
+		if !e.Stop && e.Reason == string(Busy) && answer.Result == Unmeasured {
+			e.Responses[host], e.Reason, e.ChangedAt = answer, string(Unmeasured), now
+		}
+		return nil
+	}
+	if e.Released[host] {
 		return nil // The rollback decision has already fenced the preparation.
 	}
 	if e.State != Preparing {
@@ -365,7 +391,17 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 	}
 	if len(e.Responses) == len(e.Hosts) {
 		for _, prepared := range e.Responses {
-			if prepared.ObservedAt.IsZero() || prepared.ObservedAt.After(now) || !prepared.FreshUntil.After(now) {
+			if !prepared.fresh(now) {
+				e.State, e.Reason = Aborting, string(Unmeasured)
+				return nil
+			}
+		}
+		for i := range q.Entries {
+			older := &q.Entries[i]
+			if older == e {
+				break
+			}
+			if older.State == Waiting && older.blocksSweep(q.MaxBypass, now) {
 				e.State, e.Reason = Aborting, string(Unmeasured)
 				return nil
 			}

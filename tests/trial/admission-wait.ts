@@ -224,9 +224,7 @@ try {
   const preview = await op('heavy_command_group_preview', {groupId: group, hosts: [HOST]});
   await op('heavy_command_group_change', {groupId: group, hosts: [HOST], action: 'create', requestId: randomUUID(),
     revision: 0, planToken: preview.planToken});
-  // MaxBypass has no public mutator. Use the durable queue's supported positive value
-  // so the exercise distinguishes one successful bypass from unlimited or strict FIFO.
-  sql(`UPDATE heavy_command_group SET state=jsonb_set(state,'{MaxBypass}','1') WHERE id=${lit(group)}`);
+  assert.equal(queue().MaxBypass, 1);
   const plan = await op('heavy_command_group_preview', {groupId: group});
   assert.equal(plan.hosts[0].readiness, 'observed');
   await op('heavy_command_group_change', {groupId: group, action: 'enable', requestId: randomUUID(),

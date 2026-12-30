@@ -4,6 +4,10 @@ import "time"
 
 const ImpossibleCondition = "demand exceeds host or work group ceiling"
 
+// HostSampleMaxAge is the executor's admission sample window. Older executors
+// report only ObservedAt for Busy and use the same window.
+const HostSampleMaxAge = 2 * time.Minute
+
 // Sample is sourced on the actual host under its reservation fence. Ceiling
 // is the smallest known hard bound in bytes, or zero when none is known.
 type Sample struct {
@@ -39,6 +43,7 @@ func Fit(demand Demand, live map[Ticket]Demand, sample Sample, now time.Time, ma
 			exclusive = exclusive || reservation.Unknown
 		}
 		out.Remaining = remaining
+		out.FreshUntil = sample.At.Add(maxAge)
 		switch {
 		case exclusive && len(live) != 0:
 			out.Result, out.Condition = Busy, "await cleanup before using an uncertain estimate"
@@ -46,7 +51,6 @@ func Fit(demand Demand, live map[Ticket]Demand, sample Sample, now time.Time, ma
 			out.Result, out.Condition = Busy, "await available memory"
 		default:
 			out.Result = Prepared
-			out.FreshUntil = sample.At.Add(maxAge)
 		}
 	}
 	return out
