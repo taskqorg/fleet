@@ -34,6 +34,7 @@ type Store struct {
 	app              *App
 	globalQueue      transactionQueue
 	dispatchQueue    transactionQueue
+	pairedRetryQueue transactionQueue
 	workStallQueue   transactionQueue
 	balanceQueue     transactionQueue // balance_view: one read slot at a time, see heavyReadQueue
 	runnersQueue     transactionQueue // executions_runners: likewise
@@ -281,12 +282,14 @@ func acquireTxLocks(ctx context.Context, tx pgx.Tx, keys ...string) error {
 }
 
 var errAdvisoryBusy = errors.New("advisory lock busy")
-var errAuditDispatchBusy = errors.New("work-stall audit dispatch lock busy")
 
 type advisoryBusyError string
 
 func (e advisoryBusyError) Error() string { return fmt.Sprintf("%s: %q", errAdvisoryBusy, string(e)) }
 func (e advisoryBusyError) Unwrap() error { return errAdvisoryBusy }
+
+// Only an admission miss before the callback can wait on one key and re-enter, even for a single-attempt write.
+type writeAdmissionBusy struct{ advisoryBusyError }
 
 // advisoryTryBusyError signals that a companion try-lock was busy after waiting on another lock.
 // Callers must roll back the transaction immediately so the waited lock is released before retrying.
@@ -681,8 +684,16 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 			}()
 		}
 	}
+	tryLocks := len(sorted) > 1 && (sorted[0] == GLOBAL || sorted[0] == DISPATCH)
+	paired := tryLocks && sorted[0] == GLOBAL && sorted[1] == DISPATCH
+	var releasePair func()
+	defer func() {
+		if releasePair != nil {
+			releasePair()
+		}
+	}()
 	var stallBranch workStallBranch
-	if len(sorted) >= 2 && sorted[0] == GLOBAL && sorted[1] == DISPATCH {
+	if paired {
 		stallBranch = workStallBranchFrom(ctx)
 	}
 	for attempt := 0; ; attempt++ {
@@ -693,9 +704,9 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 			releaseGlobal, globalWait, _, err = s.globalQueue.enter(ctx, "tx.queue-wait.global")
 		}
 		if err == nil && slices.Contains(sorted, DISPATCH) {
-			releaseDispatch, dispatchWait, _, err = s.dispatchQueue.admit(ctx, "tx.queue-wait.dispatch", stallBranch != "")
+			releaseDispatch, dispatchWait, _, err = s.dispatchQueue.admit(ctx, "tx.queue-wait.dispatch", releaseGlobal != nil)
 			if err == nil && releaseDispatch == nil {
-				err = errAuditDispatchBusy
+				err = writeAdmissionBusy{advisoryBusyError(DISPATCH)}
 			}
 		}
 		release := func() {
@@ -712,13 +723,44 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		if err != nil {
 			release()
 		} else {
-			err = s.once(ctx, sc, write, sorted, timing, globalWait, stallBranch, release, fn)
+			err = s.once(ctx, sc, write, sorted, tryLocks, timing, globalWait, stallBranch, release, func(tx pgx.Tx) error {
+				if releasePair != nil {
+					releasePair()
+					releasePair = nil
+				}
+				return fn(tx)
+			})
 		}
-		if err == errAuditDispatchBusy {
-			// Wait for the current DISPATCH work without owning GLOBAL admission
-			// or its advisory lock. Reacquire in order and run the recheck only
-			// in the transaction that owns both.
-			if err := s.txLocks(ctx, nil, true, []string{DISPATCH}, retry, func(pgx.Tx) error { return nil }); err != nil {
+		var busy writeAdmissionBusy
+		if errors.As(err, &busy) {
+			// The probe has settled and released its local slots. Wait only in the
+			// busy lock's lane, then acquire the original set in order before writing.
+			waitCtx := ctx
+			start := time.Now()
+			key := string(busy.advisoryBusyError)
+			if key != GLOBAL && key != DISPATCH {
+				if releasePair != nil {
+					releasePair()
+					releasePair = nil
+				}
+			} else if paired && releasePair == nil {
+				// Keep one paired retry at a time across the single-key wait and
+				// re-entry, so paired writers cannot repeatedly swap that slot.
+				var err error
+				releasePair, _, _, err = s.pairedRetryQueue.enter(ctx, "tx.queue-wait.paired-retry")
+				if err != nil {
+					return err
+				}
+			}
+			if timing != nil {
+				// The empty transaction contributes admission time, never a committed write.
+				waitCtx = context.WithValue(ctx, storeWriteTimingKey{}, (*storeWriteTiming)(nil))
+			}
+			err := s.txLocks(waitCtx, nil, true, []string{key}, retry, func(pgx.Tx) error { return nil })
+			if timing != nil {
+				timing.writeAdmission += time.Since(start)
+			}
+			if err != nil {
 				return err
 			}
 			continue
@@ -748,7 +790,7 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 	}
 }
 
-func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, timing *storeWriteTiming, globalWait time.Duration, stallBranch workStallBranch, release func(), fn func(pgx.Tx) error) error {
+func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, tryLocks bool, timing *storeWriteTiming, globalWait time.Duration, stallBranch workStallBranch, release func(), fn func(pgx.Tx) error) error {
 	// A panic still rolls back through BeginTxFunc before releasing local admission.
 	defer func() {
 		if release != nil {
@@ -896,18 +938,16 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 				_, span = obs.Start(ctx, name, obs.KindInternal)
 			}
 			endAdmission := phase(ctx, "write.lock-admission")
-			var err error
-			if stallBranch == "" {
-				err = acquireTxLocks(ctx, tx, sortedLocks...)
-			} else if err = acquireTxLocks(ctx, tx, GLOBAL); err == nil {
-				err = acquireTxLocksMode(ctx, tx, true, DISPATCH)
-				if errors.Is(err, errAdvisoryBusy) {
-					err = errAuditDispatchBusy
-				} else if err == nil {
-					err = acquireTxLocks(ctx, tx, sortedLocks[2:]...)
-				}
-			}
+			err := acquireTxLocksMode(ctx, tx, tryLocks, sortedLocks...)
 			endAdmission()
+			var busy advisoryBusyError
+			if tryLocks && errors.As(err, &busy) {
+				if span != nil {
+					span.Outcome = obs.Refused
+				}
+				span.End(nil)
+				return writeAdmissionBusy{busy}
+			}
 			span.End(err)
 			if err != nil {
 				return err

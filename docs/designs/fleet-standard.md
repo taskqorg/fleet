@@ -53,6 +53,11 @@ commit or rollback only through `afterCommit(q, fn)` and `afterRollback(q, fn)` 
 `store.go` and `tx.go`). The auth cache is fenced and cleared only by writes holding `GLOBAL` (which all
 person, grant, initial-member and host writes hold). A background pass holds `GLOBAL` or `DISPATCH` for one
 unit of its work (one placement, one step), never for its whole queue: every write that needs them waits only that long.
+When a write declares a shared lock and a companion lock, admission releases its local slots and rolls back any partial
+acquisition before waiting for the busy lock on its own. The write starts in a fresh transaction after it acquires the
+full declared set in canonical order.
+Writers retrying the GLOBAL and DISPATCH pair take turns re-entering after a shared-lock miss. A wait on an entity lock
+does not hold the pair's retry slot.
 Host holder authorization reads live grants in the caller's transaction, temporarily widening row scope only for that
 read. It must not check out another connection while the caller holds one.
 
