@@ -131,6 +131,11 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				return res.reply, res.err
 			}
 		}
+		if name == "task_accept" {
+			if err := prepareRepresentedAcceptance(&sub, jsonPathString(b, "taskId"), jsonPathString(b, "resultId")); err != nil {
+				return nil, err
+			}
+		}
 		lock := GLOBAL
 		if l := opLocks[name]; l != nil {
 			if v := l(b); v != "" {

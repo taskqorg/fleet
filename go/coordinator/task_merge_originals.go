@@ -61,11 +61,16 @@ func representMergeOriginals(q *Request, r *contract.TaskRepresentOriginalsReque
 		}
 		initial = plan
 		replay = plan.replay
-		if replay {
-			out, err = taskDetail(sub, r.TaskId)
+		files, err = readRepresentedOriginals(sub, ids, true)
+		if err != nil {
 			return err
 		}
-		files, err = readRepresentedOriginals(sub, ids, true)
+		if replay {
+			if !slices.Equal(plan.before.RepresentedFiles, files) {
+				return fail(409, "The offered originals changed. Refresh the task.")
+			}
+			out, err = taskDetail(sub, r.TaskId)
+		}
 		return err
 	})
 	if err != nil || replay {
@@ -87,7 +92,11 @@ func representMergeOriginals(q *Request, r *contract.TaskRepresentOriginalsReque
 		if err != nil {
 			return err
 		}
-		if !plan.replay {
+		if plan.replay {
+			if !slices.Equal(plan.before.RepresentedFiles, files) {
+				return fail(409, "The offered originals changed during verification")
+			}
+		} else {
 			if plan.selected.id != initial.selected.id || plan.data.Delivery.Branch != initial.data.Delivery.Branch ||
 				!sameDeliveryRef(plan.data.Delivery, initial.data.Delivery) {
 				return fail(409, "The reviewed publication changed during verification")
@@ -261,6 +270,9 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		needsDesignSelection(t) || minorUITask(t) || len(ids) < 2 || t.ProjectID == nil {
 		return none, nil
 	}
+	if represent != nil && designImpactOf(t.CompletionRequirements) != "nonvisual" {
+		return none, fail(409, "Re-presenting originals requires an explicitly nonvisual task")
+	}
 	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
 		return none, cmp.Or(err, refused)
 	}
@@ -368,9 +380,13 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 			return none, refused
 		}
 		if id == recovery && represent != nil {
-			// The source satisfies the task-wide patterns. The recovery must
-			// retain its own obligations, including files saved under new names.
-			selected.required = append(selected.required, required...)
+			// No historical link distinguishes a required copy from another
+			// optional original of this turn. Keep the entire recovery set.
+			originals, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{TaskID: &t.ID, ExecutionID: &id})
+			if err != nil {
+				return none, err
+			}
+			selected.required = append(selected.required, originals...)
 		} else if id == source || id == recovery {
 			result, err := acceptanceExecutionResult(q, t, run, false, "")
 			if err != nil {
@@ -481,7 +497,12 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 			return "", "", errRetainedResultReconciliation
 		}
 		group.run = run.ID
-		group.files[content{name, a.ContentHash, a.Size}]++
+		key := content{name, a.ContentHash, a.Size}
+		if represent != nil {
+			group.files[key] = 1
+		} else {
+			group.files[key]++
+		}
 	}
 	if source.run == "" || recovery.run == "" || !maps.Equal(source.files, recovery.files) {
 		return "", "", errRetainedResultReconciliation

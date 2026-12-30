@@ -477,6 +477,43 @@ func sameOffer(a, b questionData) bool {
 	return string(jsonBytes(a)) == string(jsonBytes(b))
 }
 
+type representedAcceptanceRead struct {
+	resultID string
+	files    []representedOriginalRead
+}
+
+// Recheck the bytes before acquiring the task acceptance write lock. The
+// acceptance transaction binds this observation to the current offer and rows.
+func prepareRepresentedAcceptance(q *Request, taskID, resultID string) error {
+	q.representedAcceptance = nil
+	if !idOK(taskID) || !idOK(resultID) {
+		return nil
+	}
+	return q.app.store.Read(q.ctx(), q, func(sub *Request) error {
+		if err := authorizeOp(sub, "task_accept"); err != nil {
+			return err
+		}
+		t, err := taskLoad(sub, taskID)
+		if err != nil {
+			return err
+		}
+		offer, ok := deliveredTaskResultOf(t)
+		if !ok || offer.RepresentOriginals == nil || offer.ResultID != resultID || offer.PausedProof != "" ||
+			t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
+			return nil
+		}
+		if !maySettleDeliveredResult(sub, t, true) {
+			return fail(403, "This actor cannot settle the delivered result")
+		}
+		files, err := readRepresentedOriginals(sub, offer.ArtifactIds, true)
+		if err != nil {
+			return err
+		}
+		q.representedAcceptance = &representedAcceptanceRead{resultID: resultID, files: files}
+		return nil
+	})
+}
+
 func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reopen bool) (contract.TaskDetail, error) {
 	var empty contract.TaskDetail
 	if !idOK(r.TaskId) {
@@ -627,7 +664,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		if err != nil {
 			return empty, err
 		}
-		if len(ids) != len(offer.ArtifactIds) || !slices.Equal(offer.RepresentedFiles, files) {
+		observed := q.representedAcceptance
+		if len(ids) != len(offer.ArtifactIds) || observed == nil || observed.resultID != offer.ResultID ||
+			!slices.Equal(observed.files, files) || !slices.Equal(offer.RepresentedFiles, files) {
 			return empty, fail(409, "Acceptance needs the complete, unchanged set of re-presented originals")
 		}
 		basis.reviewed = append(basis.reviewed, "re-presented originals verified, historical relationship unknown")
