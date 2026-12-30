@@ -202,6 +202,15 @@ func wakeQuestionReply(q *Request, question db.Question) error {
 	if questionReplyOwnedByProblem(question) {
 		return nil
 	}
+	if question.TaskID != nil && jsonGiven(recOf(question.Data)[fplanAmendmentVersion]) {
+		task, err := q.db().TaskGet(q.ctx(), *question.TaskID)
+		if err != nil {
+			return err
+		}
+		if task.State == db.TaskStateCompleted {
+			return nil
+		}
+	}
 	if questionAskerSession(question) == "" && deref(question.TaskID) == "" {
 		return nil
 	}

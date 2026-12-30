@@ -42,7 +42,7 @@ func checkQuestionRecommendation(rec *contract.QuestionRecommendation, options [
 	return nil
 }
 
-func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *questionAsk) (string, error) {
+func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *questionAsk, amendment bool) (string, error) {
 	choice := r.Choice
 	if choice == nil {
 		if r.AddressedTo != nil || r.TaskId != nil {
@@ -69,7 +69,7 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 		if err != nil {
 			return "", err
 		}
-		if deref(task.ProjectID) != ask.ProjectID || !openTask[string(task.State)] {
+		if deref(task.ProjectID) != ask.ProjectID || !(openTask[string(task.State)] || amendment && task.State == db.TaskStateCompleted) {
 			return "", fail(409, "The task must be open in the choice's project")
 		}
 	}

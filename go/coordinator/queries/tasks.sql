@@ -443,7 +443,8 @@ UPDATE task SET delivered_result=sqlc.narg(result)::jsonb,updated_at=now() WHERE
 
 -- name: QuestionSetReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE question.id = @id AND question.state='open'
- AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id AND t.state IN ('completed','cancelled'));
+ AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id
+  AND (t.state='cancelled' OR t.state='completed' AND NOT (question.data ? 'fplanAmendmentVersion')));
 
 -- name: TaskQuestions :many
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions

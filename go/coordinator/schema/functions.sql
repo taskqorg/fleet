@@ -2972,7 +2972,7 @@ AS $function$
   -- 30-minute "nobody able to act" card, a stall card without actions). An agent's "only you" question is a decision.
   SELECT coalesce(kind IN ('acceptance', 'secret', 'agent_question', 'operator_decision')
     AND NOT (kind = 'operator_decision' AND (
-      coalesce(data ?| ARRAY['rule', 'cause', 'notice'], false)
+      coalesce(data ?| ARRAY['rule', 'cause', 'notice', 'fplanAmendmentVersion'], false)
       OR coalesce(asked_by = 'fleet' AND data->>'escalation' = 'only-you'
         AND NOT data ?| ARRAY['closedChange', 'deliveryAuthority', 'taskFailureTriage'], false))), false)
 $function$;
@@ -2982,8 +2982,8 @@ CREATE OR REPLACE FUNCTION public.question_subject_live(qid text, qtask text, qd
  LANGUAGE plpgsql
  STABLE
 AS $function$
--- Whether an open question's subject is live (T-FLT-1223): its task is not completed, cancelled or failed (a failure
--- triage card stays on a failed task) and not deleted, and its problem is open and not deleted. The answer does not
+-- Whether an open question's subject is live (T-FLT-1223): its task is active, a failed task with failure triage,
+-- or a completed anchor with a pinned fplan amendment. A linked problem must be open. The answer does not
 -- depend on the reader: project scope and tombstone visibility are widened for the lookup and restored after it. No
 -- exception block: an error aborts the (sub)transaction, which undoes these transaction-local settings, and a block per
 -- call would open a subtransaction for every open row a list reads. The task ids are one array so that the lookup uses
@@ -2993,7 +2993,9 @@ BEGIN
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  SELECT NOT EXISTS (SELECT 1 FROM problem p WHERE (p.question_id = qid OR p.id = qdata->>'problemId') AND (p.state <> 'open' OR p.tombstoned_at IS NOT NULL))
   AND NOT EXISTS (
-   SELECT 1 FROM task t WHERE (t.state IN ('completed', 'cancelled') OR t.state = 'failed' AND NOT qdata ? 'taskFailureTriage' OR t.tombstoned_at IS NOT NULL)
+   SELECT 1 FROM task t WHERE (t.state = 'cancelled'
+    OR t.state = 'completed' AND NOT coalesce(t.id = qtask AND qdata ? 'fplanAmendmentVersion', false)
+    OR t.state = 'failed' AND NOT qdata ? 'taskFailureTriage' OR t.tombstoned_at IS NOT NULL)
     AND t.id = ANY (ARRAY(SELECT qtask UNION ALL SELECT nullif(qdata->'stallKey'->>'TaskID', '')
      UNION ALL SELECT p.data->>'taskId' FROM problem p WHERE p.question_id = qid OR p.id = qdata->>'problemId'))) INTO live;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
@@ -3012,7 +3014,8 @@ AS $function$
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
  IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.class IN ('owner_action', 'owner_decision')
-  OR NOT question_blocks_work(q.holds_work OR coalesce(q.addressed_to, '') LIKE 'bot:%', q.id, q.task_id, q.data) THEN RETURN NULL; END IF;
+  OR NOT ((q.data ? 'fplanAmendmentVersion' AND question_subject_live(q.id, q.task_id, q.data))
+    OR question_blocks_work(q.holds_work OR coalesce(q.addressed_to, '') LIKE 'bot:%', q.id, q.task_id, q.data)) THEN RETURN NULL; END IF;
  IF coalesce(q.addressed_to, '') NOT LIKE 'bot:%' THEN RETURN q.asked_at; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, CASE WHEN b.paused THEN b.paused_at END),

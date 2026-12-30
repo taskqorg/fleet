@@ -74,6 +74,97 @@ func fplanTask(q *Request, id string) (db.Task, error) {
 	return task, err
 }
 
+const fplanAmendmentVersion = "fplanAmendmentVersion"
+
+// An amendment is pinned to the accepted decisions. Reports and verifications
+// may advance the plan revision while its agreement version stays current.
+func fplanAmendmentAllowed(q *Request, plan *fplanSnapshot, version int32) (bool, error) {
+	if version <= 0 || version != plan.AgreementVersion {
+		return false, nil
+	}
+	if err := fplanProjectStatus(q, plan); err != nil {
+		return false, err
+	}
+	return !plan.goalConfirmed, nil
+}
+
+func fplanRoundVersion(row db.Question, task db.Task) int32 {
+	if row.Kind != db.QuestionKindOperatorDecision || row.TombstonedAt != nil ||
+		deref(row.TaskID) != task.ID || deref(row.ProjectID) != deref(task.ProjectID) || task.ProjectID == nil {
+		return 0
+	}
+	version, _ := jsonAs[int32](recOf(row.Data)[fplanAmendmentVersion])
+	return version
+}
+
+func currentFplanAgreement(q *Request, taskID string) (fplanSnapshot, error) {
+	var plan fplanSnapshot
+	latest, err := q.db().FplanLatest(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return plan, nil
+	}
+	if err != nil {
+		return plan, err
+	}
+	err = json.Unmarshal(latest.Snapshot, &plan)
+	return plan, err
+}
+
+func keepCompletedFplanRound(q *Request, row db.Question, task db.Task) (bool, error) {
+	version := fplanRoundVersion(row, task)
+	if version <= 0 {
+		return false, nil
+	}
+	plan, err := currentFplanAgreement(q, task.ID)
+	if err != nil {
+		return false, err
+	}
+	return fplanAmendmentAllowed(q, &plan, version)
+}
+
+func prepareFplanRound(q *Request, r *contract.QuestionAskRequest) (int32, error) {
+	id := deref(r.TaskId)
+	if !idOK(id) {
+		return 0, fail(400, "Expected taskId")
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+		return 0, err
+	}
+	task, err := fplanTask(q, id)
+	if err != nil {
+		return 0, err
+	}
+	if deref(task.ProjectID) != r.ProjectId {
+		return 0, errNotFound
+	}
+	if !mayDecideTask(q, id) {
+		return 0, fail(403, "A task controller must record the agreement round")
+	}
+	if task.State == db.TaskStateCancelled {
+		return 0, fail(409, "A cancelled anchor cannot start an agreement round")
+	}
+	plan, err := currentFplanAgreement(q, id)
+	if err != nil {
+		return 0, err
+	}
+	if plan.AgreementVersion == 0 && deref(task.HoldReason) != holdReasonFplan {
+		return 0, fail(409, "The explicit anchor has no agreement")
+	}
+	if r.Choice == nil || len(r.Choice.UnsealedArtifacts) == 0 {
+		allowed, err := fplanAmendmentAllowed(q, &plan, plan.AgreementVersion)
+		if err != nil {
+			return 0, err
+		}
+		if allowed {
+			return plan.AgreementVersion, nil
+		}
+	}
+	if task.State == db.TaskStateCompleted {
+		return 0, fail(409, "A completed anchor requires an amendment of its current unconfirmed goal")
+	}
+	return 0, nil
+}
+
 func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, error) {
 	reply := contract.FplanGetReply{Plans: []json.RawMessage{}}
 	task, err := fplanTask(q, r.TaskId)
@@ -183,6 +274,11 @@ func fplanApply(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyR
 	if strings.TrimSpace(r.RequestId) == "" || q.caller != nil || q.person == nil || isViewer(q.person) {
 		return reply, fail(403, "An authorized caller and requestId are required")
 	}
+	if r.Action == "revise" && idOK(r.TaskId) {
+		if err := q.db().TaskLifecycleLock(q.ctx(), r.TaskId); err != nil {
+			return reply, err
+		}
+	}
 	task, err := fplanTask(q, r.TaskId)
 	if err != nil {
 		return reply, err
@@ -248,6 +344,9 @@ func fplanApply(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyR
 	plan.Revision = latest.Revision + 1
 	who := fplanActor(q)
 	if r.Agreement != nil {
+		if task.State == db.TaskStateCancelled {
+			return reply, fail(409, "A cancelled anchor cannot change its agreement")
+		}
 		if err := changeFplanAgreement(q, task, &plan, r.Agreement); err != nil {
 			return reply, err
 		}
@@ -313,6 +412,20 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	if !ok || fplanReplyKeepsHold(deref(round.Answer)) || !sameFplanDecisions(proposal, *a) {
 		return fail(409, "Use the complete proposal from an agreement round answered implement")
 	}
+	completedAmendment := task.State == db.TaskStateCompleted
+	previousGoalRequirements := fplanRequirements(task.ID, "", plan.GoalEvidenceRequirements)
+	if completedAmendment {
+		allowed, err := fplanAmendmentAllowed(q, plan, fplanRoundVersion(round, task))
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return fail(409, "A completed anchor requires a new round for its current agreement with an unconfirmed goal")
+		}
+		if !sameFplanAmendment(proposal, *a) {
+			return fail(409, "Submit the full approved amendment proposal")
+		}
+	}
 	if a.SummaryIssue != nil && !youtrackIssueKey.MatchString(*a.SummaryIssue) {
 		return fail(400, "Expected a YouTrack issue key")
 	}
@@ -320,7 +433,10 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	if err := fplanValidateRequirements(goalRequirements); err != nil {
 		return err
 	}
-	goalRequirementsChanged := !reflect.DeepEqual(fplanRequirements(task.ID, "", plan.GoalEvidenceRequirements), goalRequirements)
+	goalRequirementsChanged := !reflect.DeepEqual(previousGoalRequirements, goalRequirements)
+	if completedAmendment && len(previousGoalRequirements) > 0 && len(a.GoalEvidenceRequirements) == 0 {
+		return fail(409, "Retain explicit evidence requirements for the goal")
+	}
 	requirementsChanged := goalRequirementsChanged
 	previous, current := make(map[string]fplanItem), make(map[string]fplanItem)
 	for _, item := range plan.Items {
@@ -334,6 +450,9 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 		}
 		if _, exists := current[entry.Id]; exists {
 			return fail(400, "Duplicate outcome ID")
+		}
+		if completedAmendment && len(previous[entry.Id].EvidenceRequirements) > 0 && len(entry.EvidenceRequirements) == 0 {
+			return fail(409, "Retain explicit evidence requirements for "+entry.Id)
 		}
 		entry.EvidenceRequirements = fplanRequirements(task.ID, entry.Id, entry.EvidenceRequirements)
 		if err := fplanValidateRequirements(entry.EvidenceRequirements); err != nil {
@@ -382,13 +501,13 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 			seen[next] = true
 		}
 	}
-	if plan.AgreementVersion != 0 && requirementsChanged {
+	if plan.AgreementVersion != 0 && (requirementsChanged || completedAmendment) {
 		previousRound, err := q.db().TaskQuestion(q.ctx(), plan.RoundID)
 		if err != nil {
 			return err
 		}
 		if round.AnsweredAt == nil || previousRound.AnsweredAt == nil || !round.AnsweredAt.After(*previousRound.AnsweredAt) {
-			return fail(409, "An evidence requirement change needs a newly answered round")
+			return fail(409, "This amendment needs a newly answered round")
 		}
 	}
 	if plan.AgreementVersion != 0 && plan.RoundID == a.RoundId {
@@ -415,6 +534,15 @@ func changeFplanAgreement(q *Request, task db.Task, plan *fplanSnapshot, a *cont
 	plan.SummaryIssue = deref(a.SummaryIssue)
 	plan.Handoff, plan.SeparateCheck, plan.RequestSummary = isTrue(a.Handoff), isTrue(a.SeparateCheck), isTrue(a.RequestSummary)
 	return nil
+}
+
+func sameFplanAmendment(proposal, submitted contract.FplanAgreement) bool {
+	proposal.RoundId = submitted.RoundId
+	byID := func(a, b contract.FplanItem) int { return strings.Compare(a.Id, b.Id) }
+	proposal.Items, submitted.Items = slices.Clone(proposal.Items), slices.Clone(submitted.Items)
+	slices.SortFunc(proposal.Items, byID)
+	slices.SortFunc(submitted.Items, byID)
+	return reflect.DeepEqual(proposal, submitted)
 }
 
 // The controller interprets free text before calling implement. These structured

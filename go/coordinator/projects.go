@@ -29,7 +29,6 @@ import (
 	"fleet/harnessrelease"
 	"fleet/mcpserve"
 	"fleet/projectpublisher"
-	"github.com/jackc/pgx/v5"
 )
 
 func repoRoot() string {
@@ -1074,27 +1073,14 @@ func init() {
 			}
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = firstString(s.TaskID, ex.TaskID), &s.ID, &ex.ID, &q.agent
 		}
-		// PM and Hub rounds may be created from a conversation outside the held anchor.
+		// PM and Hub rounds may be created from a conversation outside the anchor.
+		var amendmentVersion int32
 		if fplanRound {
-			task, err := fplanTask(q, *taskID)
+			amendmentVersion, err = prepareFplanRound(q, r)
 			if err != nil {
 				return v, err
 			}
-			if deref(task.ProjectID) != r.ProjectId {
-				return v, errNotFound
-			}
-			if deref(task.HoldReason) != holdReasonFplan {
-				if _, err := q.db().FplanLatest(q.ctx(), task.ID); err != nil {
-					if errors.Is(err, pgx.ErrNoRows) {
-						return v, fail(409, "The explicit anchor has no agreement")
-					}
-					return v, err
-				}
-			}
-			if !mayDecideTask(q, task.ID) {
-				return v, fail(403, "A task controller must record the agreement round")
-			}
-			ask.TaskID = task.ID
+			ask.TaskID = *taskID
 		}
 		var holder string
 		if r.OwnerAction != nil {
@@ -1108,7 +1094,7 @@ func init() {
 				args.TaskId = nil // the agreement anchor was checked above
 				choiceArgs = &args
 			}
-			holder, err = configureProductChoice(q, choiceArgs, &ask)
+			holder, err = configureProductChoice(q, choiceArgs, &ask, amendmentVersion > 0)
 		}
 		if err != nil {
 			return v, err
@@ -1126,12 +1112,18 @@ func init() {
 		if fplanRound {
 			data := recOf(ask.Data)
 			data["fplanAgreement"] = jsonBytes(r.FplanAgreement)
+			if amendmentVersion > 0 {
+				data[fplanAmendmentVersion] = jsonBytes(amendmentVersion)
+			}
 			ask.Data = jsonBytes(data)
 		}
 		v.Hint = samePicturesHint(jsonPathString(ask.Data, "samePicturesAs"), v.Hint)
-		existing, err := reusableTaskDecision(q, ask, false)
-		if err != nil {
-			return v, err
+		var existing db.Question
+		if amendmentVersion == 0 {
+			existing, err = reusableTaskDecision(q, ask, false)
+			if err != nil {
+				return v, err
+			}
 		}
 		if taskLaunch {
 			if err := checkTaskLaunchQuestion(q, ask.TaskID, ask.ProjectID); err != nil {
