@@ -168,6 +168,9 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 		return fail(403, "Only the Fleet owner in person can answer this Problem decision")
 	}
 	data := recOf(row.Data)
+	if row.TaskID != nil && jsonGiven(data[fplanAmendmentVersion]) && !mayDecideTask(q, *row.TaskID) {
+		return fail(403, "A task controller must answer this agreement round")
+	}
 	if err := agentMayAnswer(q, data); err != nil {
 		return err
 	}

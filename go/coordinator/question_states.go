@@ -76,6 +76,8 @@ type committedRefusal struct{ reason string }
 
 func (e *committedRefusal) Error() string { return e.reason }
 
+const completedQuestionReason = "Task reached a terminal state: completed"
+
 func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
 	if reason, err := staleAgentPreferenceApproval(q, row); reason != "" || err != nil {
 		return reason, err
@@ -93,6 +95,15 @@ func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
 	var decision workStallDecision
 	_ = lenientDecode(row.Data, &decision)
 	closedChange := decision.ClosedChange != nil
+	if task.State == db.TaskStateCompleted && !closedChange {
+		keep, err := keepCompletedFplanRound(q, row, task)
+		if err != nil {
+			return "", err
+		}
+		if keep {
+			return "", nil
+		}
+	}
 	if task.State == db.TaskStateCompleted || task.State == db.TaskStateCancelled ||
 		(task.State == db.TaskStateFailed && closedChange) {
 		if closedChange {

@@ -30,7 +30,8 @@ func (q *Queries) QuestionRequestExists(ctx context.Context, arg QuestionRequest
 
 const questionSetReworkNote = `-- name: QuestionSetReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb($1::text)) WHERE question.id = $2 AND question.state='open'
- AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id AND t.state IN ('completed','cancelled'))
+ AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id
+  AND (t.state='cancelled' OR t.state='completed' AND NOT (question.data ? 'fplanAmendmentVersion')))
 `
 
 type QuestionSetReworkNoteParams struct {

@@ -367,6 +367,25 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 	var closeProblems []string
 	for _, row := range rows {
 		reason := row.Reason
+		if reason == completedQuestionReason {
+			card, err := q.db().TaskQuestion(q.ctx(), row.ID)
+			if err != nil {
+				return err
+			}
+			if card.TaskID != nil && jsonGiven(recOf(card.Data)[fplanAmendmentVersion]) {
+				task, err := q.db().TaskGet(q.ctx(), *card.TaskID)
+				if err != nil {
+					return err
+				}
+				keep, err := keepCompletedFplanRound(q, card, task)
+				if err != nil {
+					return err
+				}
+				if keep {
+					continue
+				}
+			}
+		}
 		if reason == "" {
 			card, err := q.db().TaskQuestion(q.ctx(), row.ID)
 			if err != nil {

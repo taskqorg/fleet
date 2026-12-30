@@ -2073,7 +2073,11 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 		}
 		return "", err
 	}
-	if reason, err := staleAgentPreferenceApproval(q, row); reason != "" || err != nil {
+	stale := staleAgentPreferenceApproval
+	if jsonGiven(recOf(row.Data)[fplanAmendmentVersion]) {
+		stale = staleQuestionAnswerReason
+	}
+	if reason, err := stale(q, row); reason != "" || err != nil {
 		return "unavailable", err
 	}
 	data, err := taskBlockerDataOf(row)
@@ -4576,8 +4580,17 @@ func init() {
 			if row.State == db.QuestionStateAnswered && questionAnswerWithReworkNote(row) != designRework+"\n"+note {
 				return none, fail(409, "Question already answered with a different rework note")
 			}
-			if err := q.db().QuestionSetReworkNote(q.ctx(), db.QuestionSetReworkNoteParams{ID: id, Note: note}); err != nil {
-				return none, err
+			var stale string
+			if row.State == db.QuestionStateOpen && jsonGiven(recOf(row.Data)[fplanAmendmentVersion]) {
+				stale, err = staleQuestionAnswerReason(q, row)
+				if err != nil {
+					return none, err
+				}
+			}
+			if stale == "" {
+				if err := q.db().QuestionSetReworkNote(q.ctx(), db.QuestionSetReworkNoteParams{ID: id, Note: note}); err != nil {
+					return none, err
+				}
 			}
 		}
 		rec, err := answerQuestion(q, id, answer, actor(q, "operator"), ids)

@@ -43,6 +43,18 @@ func closeTerminalTaskLinks(q *Request, t db.Task, state string) error {
 		reason := why
 		if s := specific[id]; s != "" {
 			reason += ": " + s
+		} else if state == "completed" {
+			card, err := q.db().TaskQuestion(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			keep, err := keepCompletedFplanRound(q, card, t)
+			if err != nil {
+				return err
+			}
+			if keep {
+				continue
+			}
 		}
 		if err := withdrawLifecycleDecision(q, id, t.ProjectID, reason); err != nil {
 			return err
