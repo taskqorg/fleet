@@ -228,13 +228,20 @@ func TestAuthority(t *testing.T) {
 		served := []string{}
 		for _, tool := range hubToolCatalog([]agentHubProject{{ID: project}}, p) {
 			served = append(served, tool.Name)
-			check(tool.Name+", closed to every agent, offered on the hub to "+p.Email, closedToAgents[tool.Name] != "" || contract.Operations[tool.Name].Agent == "no", false)
+			protected := closedToAgents[tool.Name] != "" && !(tool.Name == accessGrantPeopleOp && p.Owner)
+			check(tool.Name+", closed to every agent, offered on the hub to "+p.Email, protected || contract.Operations[tool.Name].Agent == "no", false)
 			refused := map[string]string{"access_grant_check": "provision"}[tool.Name]
 			check(tool.Name+" offers the refused field "+refused+" on the hub to "+p.Email, refused != "" && strings.Contains(tool.Description+string(tool.InputSchema), refused), false)
 		}
 		for name, want := range map[string]bool{"access_grant_check": true, "task_update": true, hubPeopleOp: p.Owner, capacitySet: fullAccess(p), "host_diagnose": false, "host_diagnosis": false, "task_live_check_attach": false, "catalogue": true, "pipeline_get": true, "pipeline_run": true, "pipeline_run_create": false} {
 			check(name+" offered on the hub to "+p.Email, slices.Contains(served, name), want)
 		}
+	}
+	for _, p := range []*Person{owner, service, architect, operator, viewer, colleague} {
+		offered := slices.ContainsFunc(hubFleetTools(p, []string{project}), func(tool mcpserve.Tool) bool { return tool.Name == accessGrantPeopleOp })
+		check("audience operation offered on the Hub to "+p.Email, offered, p == owner)
+		check("audience operation offered to a managed run of "+p.Email, slices.Contains(agentTools(p, false), accessGrantPeopleOp), false)
+		check("audience operation authorized for a managed run of "+p.Email, agentMayCall(&Request{person: p, agent: "execution:invented"}, accessGrantPeopleOp) == nil, false)
 	}
 	kept := hubPeopleGrants([]personGrant{{"project", project}, {"project", "closed"}, {"lab", "personal"}, {"project", "*"}, {"*", ""}}, []agentHubProject{{ID: project}})
 	check("a grant of a project closed to outside agents is left out of the people", slices.Equal(kept, []personGrant{{"project", project}, {"project", "*"}, {"*", ""}}), true)

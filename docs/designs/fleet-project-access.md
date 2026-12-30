@@ -204,6 +204,14 @@ viewer binding through the trusted operator. Fleet pause only stops future refre
 
 The agent reads the grant's state from `access_grants` with its `requestId`, like `approval_ask`. A grant the asker may not use is not listed there; `access_grant_ask` with the same `requestId` answers its state.
 
+### Change an existing grant audience through the Hub
+
+The human Fleet owner's authenticated Hub connection can call `access_grant_people` with the served `projectId`, the existing `grant` ID and direct `add` or `remove` entries for existing service identities. The write uses the current owner authority and grant in that project. Human and group assignments stay protected, including the implicit whole-project audience of an unnamed read grant. The existing audience operation applies its grant state, recipient project access, and last-assignment checks. A service identity cannot grant access on the owner's behalf. The ordinary human route keeps its existing authority and confirmation rules.
+
+1. Read `access_grants {projectId}` through the owner's Hub for the grant ID, connection and scope. The owner can also read the exact grant in project Setup › Access.
+2. Call `access_grant_people {projectId, grant, add: [serviceIdentity]}` or pass `remove`. The reply's `people` field lists the requested service identities that are now directly assigned. A repeated request against the same audience leaves it unchanged. The grant's history names the Hub actor and owner, and Fleet republishes the ordinary gateway snapshot on a change.
+3. Read the same grant in Setup › Access as the owner to verify the full audience and grant scope. Check effective tool access in a fresh run directed by the service identity when that grant is available to runs.
+
 ### Who reads connection details
 
 Owner decision 2026-12-13 (Problem P-2676), in force: `access_grants` returns only the caller's own usable grants with kind, level, scope, state and whether the check passed. Address, host key, credential and recipe are read only by the owner. Servers are listed only where the caller has a grant. One function decides it (`accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go)): the owner and a Fleet run directed by the owner read the full form; every other caller, every external agent connection included (the owner's too), reads the short form.

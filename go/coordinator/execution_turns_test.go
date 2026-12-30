@@ -11864,6 +11864,177 @@ func TestSQLRules(t *testing.T) {
 		// Other SQL scenarios leave pending placements that reserve memory on a newly eligible host.
 		checkDeliveryRepairWake(t, openTestCoordinator(t, false))
 	})
+
+	t.Run("owner Hub service audience", func(t *testing.T) {
+		checkHubServiceAudience(t, openTestCoordinator(t, false))
+	})
+}
+
+func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
+	const project, closedProject, service, server = "invented-audience", "invented-closed", "invented-service", "invented-host"
+	const connection, serviceToken = project + "-server", "invented-service-token-digest"
+	owner := e.ownerHeaders()
+	op := func(name string, body doc, headers map[string]string, want int) map[string]any {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/"+name, body, headers)
+		if code != want {
+			t.Fatalf("%s: status %d, want %d: %v", name, code, want, reply)
+		}
+		return reply
+	}
+	for _, id := range []string{project, closedProject} {
+		op("project_create", doc{"id": id, "requestId": id, "content": doc{
+			"contextFiles": []doc{}, "settings": doc{"id": id, "name": "Invented", "contextFiles": []string{}, "outsideAgents": id == project},
+		}}, owner, 200)
+	}
+	raw, err := os.ReadFile(e.app.peopleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roster []json.RawMessage
+	if err = json.Unmarshal(raw, &roster); err != nil {
+		t.Fatal(err)
+	}
+	roster = append(roster,
+		json.RawMessage(`{"email":"invented-service","name":"Invented service","roles":["operator"],"grants":[{"kind":"*"}],"accessCommonName":"invented.access"}`),
+		json.RawMessage(`{"email":"invented-unassigned","name":"Invented unassigned service","roles":["operator"],"accessCommonName":"unassigned.access"}`))
+	if err = os.WriteFile(e.app.peopleFile, jsonBytes(roster), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.app.refreshPeople(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "INSERT INTO access_server(id,address) VALUES ($1,'fixture.invented.test')", server)
+	lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('audience-client','Fixture',ARRAY['http://localhost/callback'])`)
+	for conn, email := range map[string]string{"owner-audience": testOwnerEmail, "full-audience": "agents@trial.test", "outsider-audience": "outsider@trial.test"} {
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'Fixture','audience-client','','')`, conn, email)
+		lifecycleSQL(t, e, `INSERT INTO oauth_token(id,sha256,kind,agent_connection_id,client_id,person_email,expires_at)
+			VALUES ($1,$2,'access',$1,'audience-client',$3,now()+interval '1 hour')`, conn, sha256hex([]byte("invented-oauth-"+conn)), email)
+	}
+	original := []string{testOwnerEmail, "agents@trial.test"}
+	createGrant := func(project, request string, people []string) string {
+		reply := op("access_grant_ask", doc{"projectId": project, "server": server, "kind": "server", "level": "read",
+			"scope": doc{"services": []string{"*"}}, "people": people, "reason": "Invented fixture grant", "requestId": request,
+		}, owner, 200)
+		op("question_answer", doc{"questionId": reply["questionId"], "answer": approvalYes}, owner, 200)
+		id := reply["id"].(string)
+		// Record a successful provision result using the same writer as the live access queue.
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			row, err := q.db().AccessGrantGet(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			return accessWorkRecord(q, time.Now(), accessGrantOf(row), "provision", accessOutcome{})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := createGrant(project, "named", original)
+	wholeProject := createGrant(project, "any-member", nil)
+	foreign := createGrant(closedProject, "other-grant", original)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return runTokenPut(q, runToken{ID: "run-token:audience-fixture", Sha256: serviceToken, ProjectID: new(project),
+			DirectedBy: new(service), Connections: []string{connection}, CreatedAt: jsonBytes(nowMs())})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	auth := func(conn string) *hubAuthContext {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/mcp", nil)
+		r.Header.Set("Authorization", "Bearer invented-oauth-"+conn)
+		w := httptest.NewRecorder()
+		p, ok := e.app.authenticateHubBearer(w, r)
+		if !ok {
+			t.Fatalf("Hub bearer: %d %s", w.Code, w.Body)
+		}
+		return p
+	}
+	hub := func(caller *hubAuthContext, body doc, want int) any {
+		t.Helper()
+		call := &hubFleetCall{auth: caller, sessionID: "ms_audience.signature", started: time.Now()}
+		out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), call, accessGrantPeopleOp, jsonBytes(body))
+		code := 200
+		if err != nil {
+			code, _, _ = errorAnswer(err)
+		}
+		if code != want {
+			t.Fatalf("Hub audience: status %d, want %d: %v", code, want, err)
+		}
+		return out.result
+	}
+	caller := auth("owner-audience")
+	read, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), caller, "access_grants", jsonBytes(doc{"projectId": project}))
+	if err != nil || !strings.Contains(string(jsonBytes(read.result)), id) || strings.Contains(string(jsonBytes(read.result)), foreign) {
+		t.Fatalf("scoped Hub read: %s, %v", jsonBytes(read.result), err)
+	}
+	args := doc{"projectId": project, "grant": id, "add": []string{service}}
+	hub(auth("full-audience"), args, 403)
+	hub(auth("outsider-audience"), args, 403)
+	hub(caller, doc{"projectId": project, "grant": foreign, "add": []string{service}}, 404)
+	hub(caller, doc{"projectId": closedProject, "grant": foreign, "add": []string{service}}, 403)
+	hub(caller, doc{"projectId": project, "grant": id, "add": []string{"invented-unassigned"}}, 400)
+	hub(caller, doc{"projectId": project, "grant": id, "add": []string{testOwnerEmail}}, 403)
+	hub(caller, doc{"projectId": project, "grant": id, "remove": []string{testOwnerEmail}}, 403)
+	hub(caller, doc{"projectId": project, "grant": id, "addGroups": []string{"invented-group"}}, 403)
+	hub(caller, doc{"projectId": project, "grant": wholeProject, "add": []string{service}}, 409)
+
+	dir := t.TempDir()
+	t.Setenv("FLEET_GATEWAY_DIR", dir)
+	readback := func(allowed bool, people []string) {
+		t.Helper()
+		var grants contract.AccessGrantsReply
+		e.opInto(t, "access_grants", doc{"projectId": project}, owner, &grants)
+		index := slices.IndexFunc(grants.Grants, func(g contract.AccessGrantRead) bool { return g.Id == id })
+		if index < 0 || !slices.Equal(grants.Grants[index].People, people) || grants.Grants[index].Level != "read" {
+			t.Fatalf("owner readback: %+v", grants.Grants)
+		}
+		if err := writeSnapshot(e.ctx, e.app, "audience-fixture", ""); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(filepath.Join(dir, "snapshot.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snap contract.GatewaySnapshot
+		if err := json.Unmarshal(body, &snap); err != nil {
+			t.Fatal(err)
+		}
+		index = slices.IndexFunc(snap.Tokens, func(token contract.GatewayRunToken) bool { return token.Sha256 == serviceToken })
+		if index < 0 || slices.Contains(snap.Tokens[index].Connections, connection) != allowed {
+			t.Fatalf("gateway snapshot access for the service identity does not match its audience")
+		}
+	}
+	readback(false, original)
+	for range 2 {
+		view := hub(caller, args, 200).(contract.AccessGrantView)
+		if !slices.Equal(view.People, []string{service}) || len(view.Effective)+len(view.Groups) != 0 ||
+			view.AskedBy != "" || view.Reason != "" || view.QuestionId != nil {
+			t.Fatalf("Hub exposed unexpected audience data: %+v", view)
+		}
+	}
+	readback(true, append(slices.Clone(original), service))
+	var count int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='people'
+		AND actor='agent-connection:owner-audience/ms_audience' AND on_behalf_of=$2`, "access-grant:"+id, testOwnerEmail).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected one attributed change after replay, got %d: %v", count, err)
+	}
+	removed := hub(caller, doc{"projectId": project, "grant": id, "remove": []string{service}}, 200).(contract.AccessGrantView)
+	if len(removed.People) != 0 {
+		t.Fatalf("Hub readback after removing a service: %+v", removed)
+	}
+	readback(false, original)
+	hub(caller, args, 200)
+	// The existing direct API still lets the service remove its own assignment.
+	serviceHeaders := maps.Clone(owner)
+	serviceHeaders["X-Fleet-Person"] = "invented.access"
+	op(accessGrantPeopleOp, doc{"grant": id, "remove": []string{service}}, serviceHeaders, 200)
+	readback(false, original)
+	op("agent_connection_disconnect", doc{"id": "owner-audience"}, owner, 200)
+	hub(caller, args, 403)
+	readback(false, original)
 }
 
 // countedTx counts the statements, and among them the reads of every subscription.
