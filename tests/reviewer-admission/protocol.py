@@ -30,6 +30,8 @@ def send(frame):
 def review():
     env = {k: os.environ[k] for k in settings["env_vars"] if k in os.environ}
     assert "FLEET_HEAVY_CONTROL" in env
+    shim = Path(env["FLEET_HEAVY_GO_DIR"])
+    assert Path(env["PATH"].split(os.pathsep)[0]) == shim and (shim / "go").is_symlink()
     with (evidence / "review.mcp.ndjson").open("w", buffering=1) as trace:
         proc = subprocess.Popen(
             [settings["command"], *settings["args"]], env=env,
