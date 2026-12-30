@@ -34,6 +34,7 @@ type Store struct {
 	app              *App
 	globalQueue      transactionQueue
 	dispatchQueue    transactionQueue
+	pairedRetryQueue transactionQueue
 	workStallQueue   transactionQueue
 	balanceQueue     transactionQueue // balance_view: one read slot at a time, see heavyReadQueue
 	runnersQueue     transactionQueue // executions_runners: likewise
@@ -684,8 +685,15 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		}
 	}
 	tryLocks := len(sorted) > 1 && (sorted[0] == GLOBAL || sorted[0] == DISPATCH)
+	paired := tryLocks && sorted[0] == GLOBAL && sorted[1] == DISPATCH
+	var releasePair func()
+	defer func() {
+		if releasePair != nil {
+			releasePair()
+		}
+	}()
 	var stallBranch workStallBranch
-	if len(sorted) >= 2 && sorted[0] == GLOBAL && sorted[1] == DISPATCH {
+	if paired {
 		stallBranch = workStallBranchFrom(ctx)
 	}
 	for attempt := 0; ; attempt++ {
@@ -715,7 +723,13 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		if err != nil {
 			release()
 		} else {
-			err = s.once(ctx, sc, write, sorted, tryLocks, timing, globalWait, stallBranch, release, fn)
+			err = s.once(ctx, sc, write, sorted, tryLocks, timing, globalWait, stallBranch, release, func(tx pgx.Tx) error {
+				if releasePair != nil {
+					releasePair()
+					releasePair = nil
+				}
+				return fn(tx)
+			})
 		}
 		var busy writeAdmissionBusy
 		if errors.As(err, &busy) {
@@ -723,11 +737,26 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 			// busy lock's lane, then acquire the original set in order before writing.
 			waitCtx := ctx
 			start := time.Now()
+			key := string(busy.advisoryBusyError)
+			if key != GLOBAL && key != DISPATCH {
+				if releasePair != nil {
+					releasePair()
+					releasePair = nil
+				}
+			} else if paired && releasePair == nil {
+				// Keep one paired retry at a time across the single-key wait and
+				// re-entry, so paired writers cannot repeatedly swap that slot.
+				var err error
+				releasePair, _, _, err = s.pairedRetryQueue.enter(ctx, "tx.queue-wait.paired-retry")
+				if err != nil {
+					return err
+				}
+			}
 			if timing != nil {
 				// The empty transaction contributes admission time, never a committed write.
 				waitCtx = context.WithValue(ctx, storeWriteTimingKey{}, (*storeWriteTiming)(nil))
 			}
-			err := s.txLocks(waitCtx, nil, true, []string{string(busy.advisoryBusyError)}, retry, func(pgx.Tx) error { return nil })
+			err := s.txLocks(waitCtx, nil, true, []string{key}, retry, func(pgx.Tx) error { return nil })
 			if timing != nil {
 				timing.writeAdmission += time.Since(start)
 			}

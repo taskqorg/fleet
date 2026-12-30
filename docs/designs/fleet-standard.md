@@ -56,6 +56,8 @@ unit of its work (one placement, one step), never for its whole queue: every wri
 When a write declares a shared lock and a companion lock, admission releases its local slots and rolls back any partial
 acquisition before waiting for the busy lock on its own. The write starts in a fresh transaction after it acquires the
 full declared set in canonical order.
+Writers retrying the GLOBAL and DISPATCH pair take turns re-entering after a shared-lock miss. A wait on an entity lock
+does not hold the pair's retry slot.
 Host holder authorization reads live grants in the caller's transaction, temporarily widening row scope only for that
 read. It must not check out another connection while the caller holds one.
 
