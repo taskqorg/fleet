@@ -229,51 +229,61 @@ func triggerUsage(q *Request, period string, now time.Time, triggers []db.Trigge
 		to = from.AddDate(0, 0, 1)
 	}
 	usage := make(map[string]*contract.TriggerUsage, len(triggers))
+	for _, row := range triggers {
+		usage[row.Trigger.ID] = newTriggerUsage()
+	}
+	rows, err := triggerUsageRows(q, from, to, triggers)
+	for _, bucket := range rows {
+		if u := usage[bucket.Dimensions["trigger"]]; u != nil {
+			addTriggerUsage(u, bucket)
+		}
+	}
+	return usage, err
+}
+
+func newTriggerUsage() *contract.TriggerUsage {
+	return &contract.TriggerUsage{ModelMs: ptr(0.0), SubscriptionUsd: ptr(0.0)}
+}
+
+// triggerUsageRows reads the runs of triggers once, split by verdict and by the further dimensions asked for.
+func triggerUsageRows(q *Request, from, to time.Time, triggers []db.TriggerOverviewRow, split ...contract.AnalyticsDimension) ([]contract.AnalyticsBucketRow, error) {
 	ids := make([]string, 0, len(triggers))
 	for _, row := range triggers {
-		id := row.Trigger.ID
-		ids = append(ids, id)
-		usage[id] = &contract.TriggerUsage{ModelMs: ptr(0.0), SubscriptionUsd: ptr(0.0)}
+		ids = append(ids, row.Trigger.ID)
 	}
 	if len(ids) == 0 {
-		return usage, nil
+		return nil, nil
 	}
 	result, err := readAnalytics(q, &contract.AnalyticsQueryRequest{
 		Window:     contract.AnalyticsWindow{From: jsonBytes(from), To: jsonBytes(to)},
-		Dimensions: []contract.AnalyticsDimension{contract.AnalyticsDimensionTrigger, contract.AnalyticsDimensionQuiet},
+		Dimensions: append([]contract.AnalyticsDimension{contract.AnalyticsDimensionTrigger, contract.AnalyticsDimensionQuiet}, split...),
 		Filters:    &contract.AnalyticsFilter{Trigger: ids, Kind: []string{"agent_run"}},
 		Measures:   []contract.AnalyticsMeasure{contract.AnalyticsMeasureExecutions, contract.AnalyticsMeasureApiMs, contract.AnalyticsMeasureCost},
 	}, true)
-	if err != nil {
-		return nil, err
+	return result.Rows, err
+}
+
+func addTriggerUsage(u *contract.TriggerUsage, bucket contract.AnalyticsBucketRow) {
+	runs := int64(*bucket.Measures["executions"].Value)
+	u.Runs += runs
+	switch bucket.Dimensions["quiet"] {
+	case "true":
+		u.NoAction += runs
+	case "unknown":
+		u.UnknownVerdicts += runs
 	}
-	for _, bucket := range result.Rows {
-		u := usage[bucket.Dimensions["trigger"]]
-		if u == nil {
-			continue
-		}
-		runs := int64(*bucket.Measures["executions"].Value)
-		u.Runs += runs
-		switch bucket.Dimensions["quiet"] {
-		case "true":
-			u.NoAction += runs
-		case "unknown":
-			u.UnknownVerdicts += runs
-		}
-		model := bucket.Measures["api_ms"]
-		if model.Basis == contract.ResourceBasisUnavailable || model.Value == nil {
-			u.ModelMs = nil
-		} else if u.ModelMs != nil {
-			*u.ModelMs += *model.Value
-		}
-		if len(bucket.Cost) != 1 || bucket.Cost[0].Basis != contract.ResourceBasisSubscription ||
-			deref(bucket.Cost[0].Currency) != "USD" || bucket.Cost[0].Value == nil {
-			u.SubscriptionUsd = nil
-		} else if u.SubscriptionUsd != nil {
-			*u.SubscriptionUsd += *bucket.Cost[0].Value
-		}
+	model := bucket.Measures["api_ms"]
+	if model.Basis == contract.ResourceBasisUnavailable || model.Value == nil {
+		u.ModelMs = nil
+	} else if u.ModelMs != nil {
+		*u.ModelMs += *model.Value
 	}
-	return usage, nil
+	if len(bucket.Cost) != 1 || bucket.Cost[0].Basis != contract.ResourceBasisSubscription ||
+		deref(bucket.Cost[0].Currency) != "USD" || bucket.Cost[0].Value == nil {
+		u.SubscriptionUsd = nil
+	} else if u.SubscriptionUsd != nil {
+		*u.SubscriptionUsd += *bucket.Cost[0].Value
+	}
 }
 
 // nightlyFailure names the step at which a nightly check stopped; nil after its acceptance. Until the limit it has no
