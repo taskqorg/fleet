@@ -596,7 +596,11 @@ func streamed(ctx context.Context, open func() (readCloser, error), media string
 		}
 		transferDone := startReadPhase(ctx, "result.transfer")
 		w.WriteHeader(code)
-		_, err = io.Copy(w, r)
+		// The client sets the pace of its download: the time its writes block is not Fleet's latency (obs/schema.sql
+		// latency_ns). Opening and reading the stored copy stay counted.
+		out := &clientWriter{ResponseWriter: w}
+		_, err = io.Copy(out, r)
+		setHTTPSpanAttr(ctx, "fleet.outside_wait_ns", strconv.FormatInt(out.wait.Nanoseconds(), 10))
 		transferDone(err)
 		if err != nil {
 			panic(http.ErrAbortHandler) // headers are out; do not finish a broken response

@@ -562,12 +562,6 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		gone()
 		return
 	}
-	// The client sets the pace of its download: the time its writes block is not Fleet's latency (obs/schema.sql
-	// latency_ns). Opening and reading the stored copy stay counted.
-	out := &clientWriter{ResponseWriter: w}
-	defer func() {
-		setHTTPSpanAttr(r.Context(), "fleet.outside_wait_ns", strconv.FormatInt(out.wait.Nanoseconds(), 10))
-	}()
 	err = streamed(r.Context(), open, "application/octet-stream", func(h http.Header) int {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
@@ -575,7 +569,7 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 		h.Set("Content-Disposition", `attachment; filename="`+hubFileName.ReplaceAllString(x.Name, "_")+`"`)
 		h.Set("Content-Length", strconv.FormatInt(x.Size, 10))
 		return http.StatusOK
-	})(out)
+	})(w)
 	if err != nil {
 		http.Error(w, "The file is not available now; try again in a minute", http.StatusServiceUnavailable)
 	}
