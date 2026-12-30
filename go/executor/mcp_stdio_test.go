@@ -22,13 +22,14 @@ func TestMain(m *testing.M) {
 	}
 	gitProtocols += ":file"    // the fixtures' remotes are folders
 	journalSynchronous = "OFF" // the test binary and its worker children: no fsync, see journalSynchronous
-	if mcpDependencyInvocation() || goToolexecInvocation() {
+	if mcpDependencyInvocation() || goToolexecInvocation() || heavyGoInvocation() {
 		main()
 		os.Exit(0)
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "mcp", "connection", "mcp-guardian", "code-shell", "shell-guard", "run-worker", "scene-chromium":
+		case "mcp", "connection", "mcp-guardian", "code-shell", "shell-guard", "run-worker", "scene-chromium",
+			"worker-scope-probe", "heavy-command-run", "heavy-local", "heavy-browser":
 			if os.Args[1] == "mcp" {
 				ownerCheckInterval = 20 * time.Millisecond
 			}

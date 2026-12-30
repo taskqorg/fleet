@@ -367,6 +367,7 @@ func runExecutor() error {
 		}
 	}
 	e.startSweep() // after reconcile: the journal's launches are the runs that may still need their session directory
+	e.startHeavyCommandReconciliation(stopCtx)
 	status("working", "")
 	<-firstReport.Done()
 	cancelStoreReport()
@@ -695,6 +696,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		}
 		if e.host == contract.DesignCaptureHost && captureBrokerReadyBounded() {
 			caps = append(caps, contract.DesignCaptureCapability)
+			if e.workerSlicePath != "" && filepath.IsAbs(os.Getenv("FLEET_HEAVY_COMMAND_JOURNAL")) && captureAdmissionReadyBounded() {
+				caps = append(caps, contract.DesignCaptureAdmissionCapability)
+			}
 		}
 	}
 	browserTargets := e.projectSiteStatus(active)

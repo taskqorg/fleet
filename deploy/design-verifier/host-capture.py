@@ -286,6 +286,7 @@ class Shim:
     send_all = staticmethod(send_all)
     client_alive = staticmethod(client_alive)
     attempt = staticmethod(attempt)
+    require_no_job_processes = staticmethod(require_no_job_processes)
 
 
 def serve(client, root=STATE):

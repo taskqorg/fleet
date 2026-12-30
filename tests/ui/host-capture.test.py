@@ -65,7 +65,10 @@ class HostCaptureTests(unittest.TestCase):
         self.procs = self.root / 'cgroup.procs'
         self.procs.write_text(f'{os.getpid()}\n')
         self.calls, self.errors = [], []
-        shim = type('Shim', (service.Shim,), {'attempt': staticmethod(lambda root: service.attempt(root, self.procs))})
+        shim = type('Shim', (service.Shim,), {
+            'attempt': staticmethod(lambda root: service.attempt(root, self.procs)),
+            'require_no_job_processes': staticmethod(lambda: service.require_no_job_processes(self.procs, 0.05)),
+        })
         self.shim = shim
 
     def signed(self, request=None, sign_request=None, mutation=None, expires=None):
@@ -138,13 +141,27 @@ class HostCaptureTests(unittest.TestCase):
 
     def test_valid_capture_returns_the_receipt_then_the_same_permit_is_refused(self):
         wire = self.wire()
+        query = b'FDQ1' + self.request['job'].encode('ascii')
+        digest = HASH(capture.encode(self.request)).encode('ascii')
+        self.assertEqual(self.exchange(query + digest), b'FDCU')
+        self.assertFalse(list(self.staging.iterdir()))
         self.assertEqual(self.exchange(wire), self.reply())
         self.assertEqual(self.calls, ['manifest', 'start'])
         self.assertFalse(list(self.staging.glob('run.*')))
+        self.assertEqual(self.exchange(query + digest), b'FDCY')
+        self.assertEqual(self.exchange(query + b'0' * 64), b'FDCU')
+        self.assertEqual(self.calls, ['manifest', 'start'])
         self.assertEqual(self.exchange(wire), b'')
         self.assertIsInstance(self.errors[-1], ValueError)
         self.assertRegex(str(self.errors[-1]), 'already been spent')
         self.assertEqual(self.calls.count('start'), 1)
+
+        # A response lost after the scope cleaned up is recoverable by identity.
+        lost_reply = self.root / 'lost-reply'
+        lost_reply.mkdir()
+        with patch.object(self.shim, 'send_all', side_effect=EOFError('invented lost response')):
+            self.assertEqual(self.exchange(wire, staging=lost_reply, runner=lambda *_: (0, self.reply())), b'')
+        self.assertEqual(self.exchange(query + digest, staging=lost_reply), b'FDCY')
 
         # The ledger row is on disk before the designer starts.
         def ledger(*_):
@@ -157,6 +174,19 @@ class HostCaptureTests(unittest.TestCase):
         self.assertEqual(self.exchange(self.wire(), staging=folder, runner=ledger), capture.REPLY.pack(b'FDE1', capture.FAIL_TOOLCHAIN, 0))
 
         # The ledger survives a wall clock rollback and refuses unsafe files.
+        abandoned = self.root / 'abandoned'
+        abandoned.mkdir()
+        expiry_query = b'FDQ2' + query[4:] + digest
+        self.assertEqual(self.exchange(expiry_query + struct.pack('>Q', self.expires), staging=abandoned), b'FDCU')
+        fence = abandoned / 'run.fence.fixture'
+        fence.mkdir()
+        expiry = int(time.time()) - 1
+        expired_query = expiry_query + struct.pack('>Q', expiry)
+        self.assertEqual(self.exchange(expired_query, staging=abandoned), b'FDCU')
+        fence.rmdir()
+        self.assertEqual(self.exchange(expired_query, staging=abandoned), b'FDCY')
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            host.spend_permit(abandoned, self.request['job'], expiry, expiry - 1)
         clock = self.root / 'clock'
         clock.mkdir()
         host.spend_permit(clock, self.request['job'], 110, 100)
@@ -192,6 +222,7 @@ class HostCaptureTests(unittest.TestCase):
 
         # Wrong input bytes: refused, and the spent permit is not reissued.
         ticket = b'FDC1' + self.signed()
+        cleanup_query = b'FDQ1' + self.request['job'].encode('ascii') + HASH(capture.encode(self.request)).encode('ascii')
         for name, payload in (
             ('input digest', frame(b'substituted') + b''.join(map(frame, self.files[1:]))),
             ('oversized bundle', struct.pack('>I', capture.FILES[1][1] + 1)),
@@ -199,6 +230,7 @@ class HostCaptureTests(unittest.TestCase):
         ):
             with self.subTest(name=name), tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
                 self.assertEqual(self.exchange(ticket + payload, staging=Path(directory)), b'')
+                self.assertEqual(self.exchange(cleanup_query, staging=Path(directory)), b'FDCY')
                 self.assertEqual(self.exchange(self.wire(), staging=Path(directory)), b'')
         self.assertEqual(self.calls, [])
 
@@ -243,6 +275,8 @@ class HostCaptureTests(unittest.TestCase):
             self.assertEqual(self.exchange(self.wire()), b'')
         self.assertIsInstance(self.errors[-1], service.CleanupUnconfirmed)
         self.assertEqual(len(list(self.staging.glob('run.fence.*'))), 1)
+        query = b'FDQ1' + self.request['job'].encode('ascii') + HASH(capture.encode(self.request)).encode('ascii')
+        self.assertEqual(self.exchange(query), b'FDCU')
 
         # A client that disconnects mid run kills the designer.
         mine, theirs = socket.socketpair()

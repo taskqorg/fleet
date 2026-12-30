@@ -2,7 +2,7 @@
 # Run one Linux Fleet check using only disposable, disk-backed scratch.
 set -euo pipefail
 
-usage() { echo "usage: scripts/check-scratch.sh [--pg] -- command [args...]" >&2; exit 64; }
+usage() { echo "usage: scripts/check-scratch.sh [--pg|--pg-suite] -- command [args...]" >&2; exit 64; }
 refuse() { echo "check scratch: $*" >&2; exit 1; }
 require_disk() {
   local path=$1 fs blocks block_size
@@ -18,8 +18,13 @@ require_disk() {
   echo "check scratch: $path on $fs, $((blocks * block_size)) bytes free"
 }
 
+original_args=("$@")
 with_pg=false
-if [[ ${1:-} == --pg ]]; then with_pg=true; shift; fi
+resource=go
+case ${1:-} in
+  --pg) with_pg=true; resource=scratch-pg; shift ;;
+  --pg-suite) with_pg=true; resource=scratch-pg-suite; shift ;;
+esac
 [[ ${1:-} == -- && $# -gt 1 ]] || usage
 shift
 if [[ $(uname -s) != Linux ]]; then
@@ -36,6 +41,20 @@ if [[ -n ${FLEET_GO_TEST_OUT:-} ]]; then
   output=$FLEET_GO_TEST_OUT
   while [[ ! -e $output && ! -L $output ]]; do output=$(dirname -- "$output"); done
   require_disk "$output"
+fi
+
+if [[ -n ${FLEET_HEAVY_CONTROL:-} ]]; then
+  [[ -x ${FLEET_HEAVY_EXECUTOR:-} ]] || refuse "heavy command launcher unavailable"
+  # A direct outer wrapper needs the same composite reservation as check.sh.
+  if [[ $resource == scratch-pg && ${1##*/} == check.sh &&
+        $(realpath -e -- "$1") == "$(dirname -- "$(realpath -e -- "$0")")/check.sh" ]]; then
+    case ${2:-all} in
+      go|smoke|all) resource=scratch-pg-suite ;;
+    esac
+  fi
+  if ! "$FLEET_HEAVY_EXECUTOR" heavy-local held "$resource" 2>/dev/null; then
+    exec "$FLEET_HEAVY_EXECUTOR" heavy-local "$resource" -- "$(realpath -e -- "$0")" "${original_args[@]}"
+  fi
 fi
 
 scratch=$(mktemp -d "$base/fleet-check.XXXXXXXX")

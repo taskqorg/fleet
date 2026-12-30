@@ -26,6 +26,8 @@ type Request struct {
 	Execution    string
 	OriginHost   string
 	Continuation string
+	// Capture is an internal fixed renderer child, owned by the designer's execution.
+	Capture bool `json:",omitempty"`
 	// Hosts are actual execution hosts. Each entry is the host's combined
 	// upper bound for the complete bundle, including nested steps.
 	Hosts map[string]Demand
@@ -33,6 +35,10 @@ type Request struct {
 
 func (e Entry) Parked() bool {
 	return !e.Stop && (e.State == Waiting || e.State == Preparing || e.State == Aborting)
+}
+
+func (e Entry) blocksSweep(maxBypass uint64) bool {
+	return e.Bypasses >= maxBypass || e.Reason == string(Unmeasured)
 }
 
 type State string
@@ -163,7 +169,7 @@ func (q *Queue) Next(now time.Time) *Entry {
 			continue
 		}
 		if e.TriedIn == q.Sweep {
-			if e.Bypasses >= q.MaxBypass || e.Reason == string(Unmeasured) {
+			if e.blocksSweep(q.MaxBypass) {
 				return nil
 			}
 			continue
@@ -180,6 +186,39 @@ func (q *Queue) Next(now time.Time) *Entry {
 }
 
 func (q *Queue) ObserveChange() { q.Sweep = max(q.Sweep, 1) + 1 }
+
+// ResampleWaiting reopens an exhausted sweep on a participant's sampling tick.
+// Let each eligible command in the current sweep have its turn first.
+func (q *Queue) ResampleWaiting(host string) {
+	if !q.Enabled {
+		return
+	}
+	for _, e := range q.Entries {
+		if e.State == Preparing || e.State == Aborting {
+			return
+		}
+	}
+	relevant := false
+	for _, e := range q.Entries {
+		if e.State != Waiting {
+			continue
+		}
+		if e.TriedIn != q.Sweep || q.Sweep == 0 {
+			return
+		}
+		_, participates := e.Hosts[host]
+		if e.blocksSweep(q.MaxBypass) {
+			if participates {
+				q.ObserveChange()
+			}
+			return
+		}
+		relevant = relevant || participates
+	}
+	if relevant {
+		q.ObserveChange()
+	}
+}
 
 func (q *Queue) entry(key Key) (*Entry, error) {
 	for i := range q.Entries {

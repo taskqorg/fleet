@@ -34,12 +34,13 @@ type mcpOwner struct {
 	browser                *browserAuthority
 	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
-	browserOutsideGuard    bool     // Linux ACP runs sit inside bwrap; run fleet-browser-chromium from the unguarded worker
-	browserExecutable      string   // host-bound Chromium path from spec.Servers["project-browser"], verified in installPaths
-	browserExecHash        string   // SHA-256 of browserExecutable at worker start
-	browserDataDir         string   // executor data dir for runTempDir validation
-	browserBaseEnv         []string // trusted host PATH/locale/TLS vars from worker spec.CmdEnv
+	browserOutsideGuard    bool              // Linux ACP runs sit inside bwrap; run fleet-browser-chromium from the unguarded worker
+	browserExecutable      string            // host-bound Chromium path from spec.Servers["project-browser"], verified in installPaths
+	browserExecHash        string            // SHA-256 of browserExecutable at worker start
+	browserDataDir         string            // executor data dir for runTempDir validation
+	browserBaseEnv         []string          // trusted host PATH/locale/TLS vars from worker spec.CmdEnv
 	projectEnv             *projectEnvConfig // the project environment this run may call; nil: none
+	heavyLocal             *heavyLocalBinding
 	local                  *workerMCPStore
 	execution, dir, socket string
 	listener               *net.UnixListener
@@ -84,6 +85,7 @@ type ownerRequest struct {
 	OwnedDependencies []string          `json:"ownedDependencies"`
 	Args              []string          `json:"args,omitempty"`
 	ChildHome         string            `json:"childHome,omitempty"`
+	BrowserZoom       int               `json:"browserZoom,omitempty"`
 
 	Capture *contract.BrowserCaptureObservation `json:"capture"`
 }
@@ -186,6 +188,10 @@ func (o *mcpOwner) accept() {
 			}
 			if request.Action == "run-browser" {
 				o.serveBrowserRun(c, request)
+				return
+			}
+			if request.Action == "heavy-local" {
+				o.serveHeavyLocal(c, request.Tool)
 				return
 			}
 
@@ -505,6 +511,10 @@ type mcpChild struct {
 }
 
 func startMCPChild(socket string, spec any, root string, input io.Reader, output io.Writer, direct bool, extraEnv ...string) (*mcpChild, error) {
+	return startMCPChildWith(nil, socket, spec, root, input, output, direct, extraEnv...)
+}
+
+func startMCPChildWith(start func(*exec.Cmd) (*supervise.Proc, error), socket string, spec any, root string, input io.Reader, output io.Writer, direct bool, extraEnv ...string) (*mcpChild, error) {
 	lease, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -569,7 +579,10 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 		// Only the browser adapter reads its owned Chromium's stderr; it redacts the tail and keeps it in private logs.
 		cmd.Stderr = os.Stderr
 	}
-	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
+	if start == nil {
+		start = func(cmd *exec.Cmd) (*supervise.Proc, error) { return supervise.Spawn(supervise.Spec{Cmd: cmd}) }
+	}
+	proc, err := start(cmd)
 	if err != nil {
 		return fail(err)
 	}

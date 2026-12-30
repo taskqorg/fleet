@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -281,6 +282,63 @@ func browserCommand(config any, home string, check bool) *exec.Cmd {
 	return browserNodeCommand("node", config, home, check)
 }
 
+// The scoped launcher calls this command after recording its process identity.
+// Keep the existing managed dependency validation and browser flags.
+func runHeavyBrowser(args []string) error {
+	if len(args) < 3 || os.Getenv("FLEET_MCP_GENERATION") == "" {
+		return errors.New("managed browser generation unavailable")
+	}
+	if os.Getenv("FLEET_HEAVY_CONTROL") != "" && !heldHeavyLocal("chrome") {
+		return errors.New("managed browser launch has no admitted process scope")
+	}
+	dir, zoom, args := args[0], args[1], args[2:]
+	percent, err := strconv.Atoi(zoom)
+	if err != nil || (percent != 100 && percent != 125 && percent != 200) {
+		return errors.New("managed browser zoom is invalid")
+	}
+	if filepath.Dir(dir) != filepath.Clean(os.TempDir()) || !strings.HasPrefix(filepath.Base(dir), "fleet-browser-") {
+		return errors.New("browser profile outside execution scratch")
+	}
+	validated, err := ownedBrowserProfileFromArgs(args)
+	if err != nil || validated != dir {
+		return errors.New("managed browser launch arguments do not match its profile")
+	}
+	if err := createHeavyBrowserProfile(dir, percent); err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := fmt.Fprintln(os.Stdout, "profile-ready"); err != nil {
+		return err
+	}
+	os.Args = append([]string{"fleet-browser-chromium"}, args...)
+	return mcpOwnedCommand()
+}
+
+func createHeavyBrowserProfile(dir string, percent int) (err error) {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	if percent != 100 {
+		profile := filepath.Join(dir, "Default")
+		if err := os.Mkdir(profile, 0o700); err != nil {
+			return err
+		}
+		preferences, err := json.Marshal(M{"partition": M{"default_zoom_level": M{"x": math.Log(float64(percent)/100) / math.Log(1.2)}}})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(profile, "Preferences"), preferences, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func sceneChromiumCommand(chrome *exec.Cmd, stderr io.Writer) *exec.Cmd {
 	cmd := obs.Command(exe(), append([]string{"scene-chromium", chrome.Path}, chrome.Args[1:]...)...)
 	cmd.Dir, cmd.Env = os.Getenv("HOME"), mcpChildEnv(os.Getenv("PATH"))
@@ -291,14 +349,18 @@ func sceneChromiumCommand(chrome *exec.Cmd, stderr io.Writer) *exec.Cmd {
 }
 
 func browserNodeCommand(node string, config any, home string, check bool) *exec.Cmd {
+	// Linux limits each individual argument to 128 KiB. Split the trusted
+	// embedded adapter on a line boundary and restore its CLI arguments in Node.
+	cut := strings.LastIndexByte(projectBrowserScript[:len(projectBrowserScript)/2], '\n') + 1
+	const loadAdapter = "eval(process.argv.splice(1, 2).join(''))"
 	args := []string{"--import", "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(zoomUnitScript)),
-		"-e", projectBrowserScript, enc(config)}
+		"-e", loadAdapter, projectBrowserScript[:cut], projectBrowserScript[cut:], enc(config)}
 	if check {
 		args = append(args, "check")
 	}
 	c := obs.Command(node, args...)
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + os.TempDir()}
-	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION", mcpOwnerPIDKey} {
+	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION", mcpOwnerPIDKey, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"} {
 		if value := os.Getenv(key); value != "" {
 			c.Env = append(c.Env, key+"="+value)
 		}
@@ -335,10 +397,20 @@ func serveProjectBrowser(arg string) error {
 		if err != nil {
 			return err
 		}
-		if obj, _ := cfg.(M); obj["production"] != nil || jIsTrue(obj, "privateScenes") {
+		obj, ok := cfg.(M)
+		if !ok || obj["production"] != nil || jIsTrue(obj, "privateScenes") {
 			return errors.New("managed browser authority is ungranted")
 		}
-		cmd = browserCommand(cfg, os.Getenv("HOME"), false)
+		if generation := os.Getenv("FLEET_MCP_GENERATION"); generation != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+			binding, lease, err := mcpOwnerCall(os.Getenv("FLEET_MCP_OWNER"),
+				M{"action": "lookup", "generation": generation, "dependency": "fleet-browser-chromium"})
+			if err != nil {
+				return err
+			}
+			lease.Close()
+			obj["ownerBrowserLaunch"] = binding["runInOwner"] == true
+		}
+		cmd = browserCommand(obj, os.Getenv("HOME"), false)
 	}
 	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
 	return obs.RunCmd(cmd)

@@ -2,13 +2,16 @@ package main
 
 // Selected trusted dependency launch: the same executor image, owner, guardian and journal; no shell or target argv.
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"fleet/errtrack"
+	"fleet/executor/supervise"
 )
 
 type mcpTarget struct{ path, hash string }
@@ -152,6 +156,8 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 			return nil, false, nil, errors.New("production browser authority changed")
 		}
 		authority := *o.browser
+		authority.Config = maps.Clone(o.browser.Config)
+		authority.Config["ownerBrowserLaunch"] = o.browserOutsideGuard
 		authority.Fence = nil
 		authority.Scene = nil
 		return M{"authority": authority, "fenced": o.browser.Fence != nil}, false, nil, nil
@@ -277,9 +283,17 @@ func mcpOwnedCommand() error {
 	}
 	if name == "fleet-browser-chromium" && answer["runInOwner"] == true {
 		lease.Close()
-		return runBrowserInOwner(socket, generation, os.Args[1:])
+		if insideHeavyCommand() {
+			return errors.New("browser owner is outside the admitted local scope")
+		}
+		return runBrowserInOwner(socket, generation, os.Args[1:], 0)
 	}
 	defer lease.Close()
+	if name == sceneChromium {
+		if err := requireLegacyHeavyLocal(); err != nil {
+			return err
+		}
+	}
 	args := []any{}
 	for _, arg := range os.Args[1:] {
 		args = append(args, arg)
@@ -305,7 +319,18 @@ func mcpOwnedCommand() error {
 	return mcpStdio(socket, spec, os.Stdin, os.Stdout, root, "owned-command", lease)
 }
 
-func runBrowserInOwner(socket, generation string, args []string) error {
+func runOwnerHeavyBrowser(args []string) error {
+	if len(args) < 2 || os.Getenv("FLEET_HEAVY_CONTROL") == "" {
+		return errors.New("owner browser admission unavailable")
+	}
+	percent, err := strconv.Atoi(args[0])
+	if err != nil || (percent != 100 && percent != 125 && percent != 200) {
+		return errors.New("managed browser zoom is invalid")
+	}
+	return runBrowserInOwner(os.Getenv("FLEET_MCP_OWNER"), os.Getenv("FLEET_MCP_GENERATION"), args[1:], percent)
+}
+
+func runBrowserInOwner(socket, generation string, args []string, zoom int) error {
 	c, err := dialMCPOwner(socket)
 	if err != nil {
 		return err
@@ -313,11 +338,12 @@ func runBrowserInOwner(socket, generation string, args []string) error {
 	defer c.Close()
 	c.SetWriteDeadline(time.Now().Add(probeWait))
 	err = json.NewEncoder(c).Encode(M{
-		"action":     "run-browser",
-		"generation": generation,
-		"dependency": "fleet-browser-chromium",
-		"args":       args,
-		"childHome":  os.Getenv("HOME"),
+		"action":      "run-browser",
+		"generation":  generation,
+		"dependency":  "fleet-browser-chromium",
+		"args":        args,
+		"childHome":   os.Getenv("HOME"),
+		"browserZoom": zoom,
 	})
 	if err != nil {
 		return err
@@ -325,8 +351,21 @@ func runBrowserInOwner(socket, generation string, args []string) error {
 	c.SetDeadline(time.Time{})
 	var raw json.RawMessage
 	var answer M
-	if err := json.NewDecoder(c).Decode(&raw); err != nil || json.Unmarshal(raw, &answer) != nil {
+	decoder := json.NewDecoder(c)
+	if err := decoder.Decode(&raw); err != nil || json.Unmarshal(raw, &answer) != nil {
 		return errors.New("owned browser result unknown; no replay")
+	}
+	if zoom != 0 && answer["profileReady"] == true {
+		if _, err := fmt.Fprintln(os.Stdout, "admission-ready\nprofile-ready"); err != nil {
+			return err
+		}
+		if err := decoder.Decode(&raw); err != nil {
+			return errors.New("owned browser result unknown; no replay")
+		}
+		answer = nil
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			return errors.New("owned browser result unknown; no replay")
+		}
 	}
 	if a := typed[ownerAnswer](answer); !a.Registered {
 		return errors.New("MCP ownership refused: " + a.Error)
@@ -361,6 +400,17 @@ func validPrivateOwnedDir(path string) error {
 
 // validOwnedBrowserArgs checks that args match project_browser.cjs's Chromium launch flags and returns its profile dir.
 func validOwnedBrowserArgs(args []string) (string, error) {
+	profile, err := ownedBrowserProfileFromArgs(args)
+	if err != nil {
+		return "", err
+	}
+	if err := validPrivateOwnedDir(profile); err != nil {
+		return "", err
+	}
+	return profile, nil
+}
+
+func ownedBrowserProfileFromArgs(args []string) (string, error) {
 	if len(args) < len(chromiumOwnedFlags) || !slices.Equal(args[:len(chromiumOwnedFlags)], chromiumOwnedFlags) {
 		return "", errors.New("owned browser launch flags invalid")
 	}
@@ -374,8 +424,8 @@ func validOwnedBrowserArgs(args []string) (string, error) {
 				return "", errors.New("duplicate browser profile directory")
 			}
 			dir := strings.TrimPrefix(arg, "--user-data-dir=")
-			if err := validPrivateOwnedDir(dir); err != nil {
-				return "", err
+			if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+				return "", errors.New("owned browser profile must use a clean absolute path")
 			}
 			profileDir = dir
 		default:
@@ -443,6 +493,7 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		_ = json.NewEncoder(c).Encode(M{"registered": false, "error": err.Error(), "executionId": o.execution})
 	}
 	o.mu.Lock()
+	binding := o.heavyLocal
 	var (
 		execPath   string
 		execHash   string
@@ -486,11 +537,17 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 			execPath, execHash = o.browserExecutable, o.browserExecHash
 		}
 	}
-	if err == nil {
+	zoom := request.BrowserZoom
+	if err == nil && zoom == 0 {
 		profileDir, err = validOwnedBrowserArgs(request.Args)
+	} else if err == nil {
+		profileDir, err = ownedBrowserProfileFromArgs(request.Args)
 	}
 	if err == nil {
 		err = validOwnedBrowserProfileDir(profileDir, o.browserDataDir, o.execution)
+	}
+	if err == nil && (zoom != 0 && zoom != 100 && zoom != 125 && zoom != 200 || zoom != 0 && binding == nil) {
+		err = errors.New("invalid owner browser admission request")
 	}
 	if err == nil {
 		home = profileDir
@@ -513,10 +570,55 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		o.mu.Unlock()
 	}()
 
-	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	c.SetDeadline(time.Time{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	peerDone := make(chan struct{})
+	errtrack.Go("mcp.browser-peer", func() {
+		defer close(peerDone)
+		_, _ = io.Copy(io.Discard, c)
+		cancel()
+	})
+	err = o.withHeavyLocalGrant(ctx, binding, "chrome", func(reply heavyLocalReply) error {
+		if reply.Ticket != nil && zoom == 0 {
+			return errors.New("admitted owner browser requires a fresh profile")
+		}
+		var start func(*exec.Cmd) (*supervise.Proc, error)
+		if reply.Ticket != nil {
+			db, err := openHeavyCommandJournal(reply.Journal)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
+				journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
+			start = func(cmd *exec.Cmd) (*supervise.Proc, error) {
+				return client.start(ctx, *reply.Ticket, cmd)
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if zoom != 0 {
+			if err := createHeavyBrowserProfile(profileDir, zoom); err != nil {
+				return err
+			}
+			defer os.RemoveAll(profileDir)
+		}
+		return runOwnerBrowserChild(ctx, c, peerDone, start, request, execPath, execHash, execution, socket, baseEnv, profileDir, home)
+	})
 	if err != nil {
 		fail(err)
-		return
+	}
+}
+
+func runOwnerBrowserChild(ctx context.Context, c *net.UnixConn, peerDone <-chan struct{},
+	start func(*exec.Cmd) (*supervise.Proc, error), request ownerRequest,
+	execPath, execHash, execution, socket string, baseEnv []string, profileDir, home string,
+) error {
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
 	}
 	defer devNull.Close()
 
@@ -544,20 +646,19 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		"TMPDIR="+filepath.Dir(profileDir),
 		mcpOwnerPIDKey+"="+strconv.Itoa(os.Getpid()),
 	)
-	child, err := startMCPChild(socket, spec, home, devNull, devNull, true, extraEnv...)
+	child, err := startMCPChildWith(start, socket, spec, home, devNull, devNull, true, extraEnv...)
 	if err != nil {
-		fail(err)
-		return
+		return err
 	}
 	defer child.close()
-
-	c.SetDeadline(time.Time{})
-	peerDone := make(chan struct{})
-	errtrack.Go("mcp.browser-peer", func() {
-		defer close(peerDone)
-		_, _ = io.Copy(io.Discard, c)
-		child.control.Close()
-	})
+	stop := context.AfterFunc(ctx, func() { child.control.Close() })
+	defer stop()
+	if request.BrowserZoom != 0 {
+		_ = c.SetWriteDeadline(time.Now().Add(probeWait))
+		if err := json.NewEncoder(c).Encode(M{"profileReady": true}); err != nil {
+			return err
+		}
+	}
 	status := readMCPStatus(child.status)
 	_ = c.SetReadDeadline(time.Now())
 	<-peerDone
@@ -570,5 +671,5 @@ func (o *mcpOwner) serveBrowserRun(c *net.UnixConn, request ownerRequest) {
 		answer["signal"] = sig
 	}
 	c.SetWriteDeadline(time.Now().Add(probeWait))
-	_ = json.NewEncoder(c).Encode(answer)
+	return json.NewEncoder(c).Encode(answer)
 }

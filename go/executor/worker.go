@@ -66,6 +66,7 @@ type workerSpec struct {
 	Scoped       bool            `json:"scoped,omitempty"`
 
 	BrowserTools *browserToolTelemetry `json:"browserTools,omitempty"`
+	HeavyLocal   *heavyLocalBinding    `json:"heavyLocal,omitempty"`
 }
 
 type workerStartReply struct {
@@ -512,7 +513,7 @@ func runWorker(args []string) error {
 
 	var mcp *mcpOwner
 	var mcpStore *workerMCPStore
-	if spec.UseMCP || len(spec.Servers) > 0 {
+	if spec.UseMCP || len(spec.Servers) > 0 || spec.HeavyLocal != nil {
 		mcpStore = &workerMCPStore{
 			groupsFile: filepath.Join(workerDir, "mcp_groups.jsonl"),
 			groups:     map[int]string{},
@@ -526,6 +527,9 @@ func runWorker(args []string) error {
 			return err
 		}
 		mcp.browser = authority
+		mcp.mu.Lock()
+		mcp.heavyLocal = spec.HeavyLocal
+		mcp.mu.Unlock()
 		if authority != nil && authority.Access.TargetId != nil {
 			target := *authority.Access.TargetId
 			var mu sync.Mutex
@@ -629,6 +633,14 @@ func runWorker(args []string) error {
 		}
 	}
 
+	if spec.HeavyLocal != nil && mcp != nil {
+		if err := installHeavyGoShim(cmd, mcp.dir); err != nil {
+			return err
+		}
+		setEnv(cmd, "FLEET_HEAVY_CONTROL", mcp.socket)
+		setEnv(cmd, "FLEET_HEAVY_EXECUTOR", exe())
+		setEnv(cmd, mcpOwnerPIDKey, strconv.Itoa(os.Getpid()))
+	}
 	if err := markRun(cmd, spec.DataDir, spec.Execution); err != nil {
 		sendReply(workerStartReply{Ok: false, FailReason: "run temporary directory: " + err.Error()})
 		return err
@@ -1351,7 +1363,7 @@ type liveWorker struct {
 	scopeOOM       uint64
 	scopeKillNoOOM bool
 	ancestorOOM    ancestorOOMSnapshot
-	noStartReply bool
+	noStartReply   bool
 }
 
 func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *browserAuthority) (*live, error) {
@@ -1360,6 +1372,9 @@ func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *b
 
 func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, authority *browserAuthority, capture *captureUploadAuthority) (*live, error) {
 	spec.Scoped = e.workerSlicePath != ""
+	if capture == nil {
+		spec.HeavyLocal = e.heavyLocalBinding()
+	}
 	spec.Traceparent = str0(c.Traceparent())
 	if spec.Kind == "harness" {
 		// The worker's environment carries no PATH: hand it the Git the executor finds.

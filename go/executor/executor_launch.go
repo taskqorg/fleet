@@ -1144,11 +1144,21 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	}
 	var captureJob contract.DesignCaptureCommand
 	var captureStageDir string
+	var captureAdmission *captureAdmissionBinding
 	var permit contract.DesignCapturePermit
 	if capture {
 		captureJob, permit, err = fixedCaptureCommand(c, e.host, execution)
 		if err != nil || !captureBrokerReady() {
 			return refuse(errCaptureBroker.Error())
+		}
+		if raw, exists := sp.Rest["heavyCaptureTicket"]; exists {
+			var ticket contract.HeavyCommandTicket
+			path := os.Getenv("FLEET_HEAVY_COMMAND_JOURNAL")
+			if json.Unmarshal(raw, &ticket) != nil || ticket.RequestId != execution ||
+				ticket.Generation != 1 || ticket.Round <= 0 || !filepath.IsAbs(path) {
+				return refuse("invalid protected capture ticket")
+			}
+			captureAdmission = &captureAdmissionBinding{Journal: path, Ticket: ticket, Digest: captureJob.Request.Digest(), Expires: permit.ExpiresAt}
 		}
 		if captureJob.OriginHost == e.host {
 			captureStageDir = e.captureStageInput(context.Background(), e.db, captureJob.Request.Execution, captureJob.Request.Session)
@@ -1271,7 +1281,8 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	var captureAuthority *captureUploadAuthority
 	if capture {
 		captureAuthority = &captureUploadAuthority{URL: e.url, Token: e.token, Access: accessToken(accessFile()),
-			Execution: execution, OriginHost: captureJob.OriginHost, StageInput: captureStageDir, Permit: permit, Stores: storeAccessHosts()}
+			Execution: execution, OriginHost: captureJob.OriginHost, StageInput: captureStageDir, Permit: permit, Stores: storeAccessHosts(),
+			Admission: captureAdmission}
 	}
 	l, err := e.spawnWorkerWithCapture(c, spec, nil, captureAuthority)
 	if err != nil {

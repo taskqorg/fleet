@@ -164,6 +164,9 @@ var subcommands = map[string]func(args []string) error{
 	"design-capture-client": captureBrokerCLI,
 	"health-reporter":       runHealthReporter,
 	"heavy-command-run":     runHeavyCommand,
+	"heavy-local":           runHeavyLocal,
+	"heavy-browser":         runHeavyBrowser,
+	"owner-heavy-browser":   runOwnerHeavyBrowser,
 	"project-publisher":     func([]string) error { return projectpublisher.Serve() },
 
 	"mcp":                func(args []string) error { return runMCP(args) }, // part E2
@@ -217,7 +220,9 @@ func main() {
 		childSpans(os.Args[1])
 	}
 	run := runExecutor
-	if mcpDependencyInvocation() {
+	if heavyGoInvocation() {
+		run = func() error { return runHeavyGo(os.Args[1:]) }
+	} else if mcpDependencyInvocation() {
 		run = mcpOwnedCommand
 	} else if len(os.Args) > 1 {
 		h, ok := subcommands[os.Args[1]]

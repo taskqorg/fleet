@@ -23,29 +23,44 @@ func heavyCommandScope(journal string, ticket phaseadmission.Ticket) string {
 	return filepath.Join(filepath.Dir(journal), fmt.Sprintf("heavy-%x", sha256.Sum256([]byte(enc(ticket)))))
 }
 
-func (c heavyCommandClient) start(ctx context.Context, ticket phaseadmission.Ticket, cmd *exec.Cmd) error {
+func (c heavyCommandClient) start(ctx context.Context, ticket phaseadmission.Ticket, cmd *exec.Cmd) (*supervise.Proc, error) {
+	if _, err := c.scopeCommand(ctx, ticket, cmd); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return supervise.Spawn(supervise.Spec{Cmd: cmd, Context: ctx})
+}
+
+func (c heavyCommandClient) scopeCommand(ctx context.Context, ticket phaseadmission.Ticket, cmd *exec.Cmd) (string, error) {
 	if cmd == nil || len(cmd.Args) == 0 || !filepath.IsAbs(cmd.Path) || !filepath.IsAbs(c.journal.path) ||
 		!filepath.IsAbs(c.slice) || filepath.Base(c.slice) != workerSlice {
-		return errors.New("missing scoped heavy command launch binding")
+		return "", errors.New("missing scoped heavy command launch binding")
 	}
 	dir := heavyCommandScope(c.journal.path, ticket)
 	scope := filepath.Join(c.slice, workerScope(dir))
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return "", err
 	}
-	ok, err := c.journal.stageStart(ctx, ticket, scope)
-	if err != nil || !ok {
-		return err
+	ok, err := c.journal.stageStart(ctx, ticket, scope, true)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("heavy command start is no longer available")
 	}
 	// The scope launcher never runs the tool directly. The child checks the
 	// journal after joining the verified scope, so a late launcher cannot
 	// start after cleanup sealed the ticket.
 	cmd.Args = append([]string{exe, "heavy-command-run", c.journal.path, enc(ticket), cmd.Path}, cmd.Args...)
 	cmd.Path = exe
-	scopeWorkerCommand(cmd, dir)
-	_, err = supervise.Spawn(supervise.Spec{Cmd: cmd, Context: ctx})
-	return err
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	scopeWorkerCommand(cmd, dir, c.scopeProperties...)
+	return dir, nil
 }
 
 func runHeavyCommand(args []string) error {
@@ -75,7 +90,19 @@ func runHeavyCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := os.Setenv("FLEET_HEAVY_COMMAND_SCOPE", heavyCommandScope(args[0], ticket)); err != nil {
+		return err
+	}
 	return syscall.Exec(args[2], args[3:], os.Environ())
+}
+
+func insideHeavyCommand() bool {
+	dir := os.Getenv("FLEET_HEAVY_COMMAND_SCOPE")
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(filepath.Base(dir), "heavy-") {
+		return false
+	}
+	_, err := verifyWorkerScope(dir)
+	return err == nil
 }
 
 func (c heavyCommandClient) clean(ctx context.Context, ticket phaseadmission.Ticket, scope string) (bool, error) {

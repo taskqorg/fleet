@@ -712,14 +712,29 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string,
 				}
 			}
 			var permit *contract.DesignCapturePermit
+			var captureTicket *contract.HeavyCommandTicket
 			if cv.Kind == "script" && host == contract.DesignCaptureHost {
 				cmd, err := commandGet(wq, cv.ID)
 				if err != nil {
 					return err
 				}
 				if capture, ok := captureCommandPayload(cmd); ok {
+					locked, err := wq.db().HostPollLockExecution(wq.ctx(), cmd.ExecutionID)
+					if err != nil {
+						return err
+					}
+					if !locked {
+						continue
+					}
+					status, err := commandStatus(wq, cmd.ID)
+					if err != nil {
+						return err
+					}
+					if status != "pending" {
+						continue
+					}
 					request := capture.DesignCapture.Request
-					expired := capture.PermitExpiresAt <= time.Now().Unix()
+					expired := capturePermitExpired(capture, time.Now())
 					if expired {
 						if err := stopDesignerCapture(wq, request.Execution, "design-capture-permit-expired"); err != nil {
 							return err
@@ -773,6 +788,19 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string,
 						if err := stopDesignerCapture(wq, request.Execution, "design-capture-installation-changed"); err != nil {
 							return err
 						}
+						continue
+					}
+					if !isTrue(cmd.HandedOut) {
+						ready, err := prepareCaptureAdmission(wq, &cmd, &capture, caps)
+						if err != nil {
+							return err
+						}
+						if !ready {
+							continue
+						}
+					}
+					captureTicket = capture.HeavyTicket
+					if captureTicket != nil && !contract.HasCapability(caps, contract.DesignCaptureAdmissionCapability) {
 						continue
 					}
 					p, err := capturePermit(capture.DesignCapture, capture.PermitExpiresAt)
@@ -833,7 +861,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string,
 			pollCommandWaits.forget(cv.ID) // prepared: no longer waiting on an error
 			if fresh != nil {
 				if permit != nil {
-					fresh = withCapturePermit(fresh, *permit)
+					fresh = withCapturePermit(fresh, *permit, captureTicket)
 				}
 				out = append(out, *fresh)
 			}

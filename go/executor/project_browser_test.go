@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/phaseadmission"
 )
 
 const (
@@ -230,6 +231,54 @@ func browserInteractionSmoke(t *testing.T) {
 	defer fixture.Close()
 	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "executable": executable,
 		"previewOrigins": []string{fixture.URL}, "timeoutMs": 6000}
+	// Exercise the local grant consumer before this smoke starts the real
+	// adapter. The HTTP fixture supplies coordinator directives only.
+	request := contract.HeavyCommandRequest{
+		ExecutionId:  new("fixture-browser-run"),
+		Continuation: new("fixture-browser-command"),
+		Ticket:       &contract.HeavyCommandTicket{RequestId: "fixture-browser", Generation: 2},
+		Demands:      []contract.HeavyCommandDemand{{HostId: "fixture-host", Bytes: 1}},
+	}
+	var calls atomic.Int32
+	grantServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got contract.HeavyCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil ||
+			r.URL.Path != contract.RouteHeavyCommand.Path || got.Ticket == nil ||
+			*got.Ticket != *request.Ticket || got.HostId != "fixture-host" ||
+			str0(got.ExecutionId) != *request.ExecutionId {
+			http.Error(w, "incorrect fixture admission binding", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		reply := contract.HeavyCommandReply{Enabled: true, Continuation: request.Continuation, Work: []contract.HeavyCommandWork{}}
+		switch {
+		case calls.Add(1) == 1 && got.Action == "submit":
+			reply.State = new(string(phaseadmission.Waiting))
+		case got.Action == "status":
+			profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*"))
+			if err != nil || len(profiles) != 0 {
+				http.Error(w, "browser profile before grant", http.StatusConflict)
+				return
+			}
+			reply.State = new(string(phaseadmission.Granted))
+			reply.Work = []contract.HeavyCommandWork{
+				{Action: "start", Demand: request.Demands[0], Ticket: contract.HeavyCommandTicket{RequestId: "fixture-browser", Generation: 1, Round: 4}},
+				{Action: "start", Demand: request.Demands[0], Ticket: contract.HeavyCommandTicket{RequestId: "fixture-browser", Generation: 2, Round: 5}},
+			}
+		default:
+			http.Error(w, "incorrect fixture admission action", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	defer grantServer.Close()
+	client := heavyCommandClient{host: "fixture-host",
+		transport: newTransferClient(grantServer.URL, "invented-fixture-token", "fixture-host", nil)}
+	ticket, err := client.localGrant(t.Context(), request)
+	noErr(t, err)
+	if ticket == nil || ticket.ID != "fixture-browser" || ticket.Generation != 2 || ticket.Round != 5 {
+		t.Fatalf("incorrect browser launch ticket: %+v", ticket)
+	}
 	navigate := func(path string) browserStep {
 		return browserStep{"navigate", M{"url": fixture.URL + path}, fmt.Sprintf(`{"result":null,"url":%q,"title":"Browser smoke"}`, fixture.URL+path)}
 	}

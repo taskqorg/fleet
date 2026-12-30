@@ -16,6 +16,27 @@ import (
 
 func init() { hostRoute(contract.RouteHeavyCommand, heavyCommandRoute) }
 
+// The fixed renderer runs outside the executor's owned ticket scope. Read
+// the group's decision in the dispatch transaction before handing out a permit.
+func heavyCommandEnabledOnHost(q *Request, host string) (bool, error) {
+	group, err := q.db().HeavyCommandGroupForHost(q.ctx(), host)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	raw, err := q.db().HeavyCommandGroupLock(q.ctx(), group)
+	if err != nil {
+		return false, err
+	}
+	var mode struct{ Enabled bool }
+	if err := json.Unmarshal(raw, &mode); err != nil {
+		return false, err
+	}
+	return mode.Enabled, nil
+}
+
 func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.HeavyCommandReply, error) {
 	out := contract.HeavyCommandReply{Work: []contract.HeavyCommandWork{}}
 	host := q.hostID()
@@ -45,7 +66,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		switch req.Action {
 		case "poll":
 		case "resample":
-			queue.ObserveChange()
+			queue.ResampleWaiting(host)
 		case "submit":
 			if !queue.Enabled {
 				// A retry may be recovering an already granted ticket while its group drains.
@@ -150,7 +171,18 @@ func reconcileHeavyCommandOwners(q *Request, queue *phaseadmission.Queue, now ti
 		live[run.ID] = run.HostID
 	}
 	for _, entry := range queue.Entries {
-		if entry.State != phaseadmission.Settled && !entry.Stop && live[entry.Execution] != entry.OriginHost {
+		if entry.State == phaseadmission.Settled || entry.Stop {
+			continue
+		}
+		stopped := live[entry.Execution] != entry.OriginHost
+		if entry.Capture && !stopped {
+			child, err := executionMaybe(q, entry.ID)
+			if err != nil {
+				return err
+			}
+			stopped = child == nil || child.terminal() || isTrue(child.StopRequested)
+		}
+		if stopped {
 			if err := queue.Stop(entry.Key, "execution ended, moved or requested cancellation", now); err != nil {
 				return err
 			}
@@ -164,15 +196,19 @@ func reconcileHeavyCommandOwners(q *Request, queue *phaseadmission.Queue, now ti
 // group binding before reaching it. Raw group state is never an agent reply.
 func (a *App) changeHeavyCommandGroup(ctx context.Context, group string, apply func(*Request, *phaseadmission.Queue) error) error {
 	return a.store.Write(ctx, nil, []string{NOLOCK}, func(q *Request) error {
-		queue, err := lockHeavyCommandGroup(q, group)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return phaseadmission.ErrDisabled
-		}
-		if err != nil {
-			return err
-		}
-		return applyHeavyCommandGroup(q, group, &queue, apply)
+		return changeHeavyCommandGroup(q, group, apply)
 	})
+}
+
+func changeHeavyCommandGroup(q *Request, group string, apply func(*Request, *phaseadmission.Queue) error) error {
+	queue, err := lockHeavyCommandGroup(q, group)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return phaseadmission.ErrDisabled
+	}
+	if err != nil {
+		return err
+	}
+	return applyHeavyCommandGroup(q, group, &queue, apply)
 }
 
 func lockHeavyCommandGroup(q *Request, group string) (phaseadmission.Queue, error) {
