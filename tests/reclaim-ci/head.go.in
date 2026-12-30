@@ -163,7 +163,8 @@ func witnessCancelWaiting(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"enabled":true,"state":"waiting","continuation":%q}`, id)
+		fmt.Fprintf(w, `{"enabled":true,"state":"waiting","continuation":%q,"work":[]}`, id)
+		w.(http.Flusher).Flush()
 		if request.Action == "submit" {
 			submitted <- struct{}{}
 		}

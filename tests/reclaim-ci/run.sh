@@ -14,7 +14,7 @@ git worktree add --quiet --detach "$work/tree" "$sha"
 cp tests/reclaim-ci/common.go.in "$work/tree/go/executor/reclaim_witness_test.go"
 cp "tests/reclaim-ci/$WITNESS_VERSION.go.in" "$work/tree/go/executor/reclaim_variant_witness_test.go"
 if [[ $WITNESS_VERSION == head ]]; then
-  # Halt the background work at its entry so reporting and cleanup can be checked independently.
+  # Intercept the background write boundary so reporting and cleanup can be checked independently.
   sed -i \
     -e 's/^func reclaimExecutorCache(/func witnessRealReclaim(/' \
     -e 's/^func readInactiveCache(/func witnessRealReadCache(/' \
