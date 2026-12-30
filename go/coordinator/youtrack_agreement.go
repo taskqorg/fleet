@@ -84,11 +84,8 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 		return []youtrackAgreementObservationV1{base}, nil
 	}
 	prefix := youtrackAgreementSource + ":" + b.ID + ":" + issue.ID + ":"
-	// Always evaluate after the binding and visibility checks, in the same
-	// transaction as reconciliation. Both periodic and event reads use it.
-	if err := kitLock(q, prefix); err != nil {
-		return nil, err
-	}
+	// Both reconciliation paths already hold the binding bot's lock while
+	// checking current agreements and writing Problems.
 	held, err := q.db().YoutrackEarlyProblems(q.ctx(), db.YoutrackEarlyProblemsParams{Source: youtrackAgreementSource, Prefix: prefix})
 	if err != nil {
 		return nil, err
