@@ -2306,6 +2306,87 @@ func (v *HostRecord) Validate() error {
 	return nil
 }
 
+type HostResourceQueue struct {
+	Host                string                    `json:"host"`
+	HostId              string                    `json:"hostId"`
+	Mode                string                    `json:"mode"`
+	Offline             bool                      `json:"offline"`
+	OutsideCount        *int64                    `json:"outsideCount,omitempty"`
+	OutsideReservations *int64                    `json:"outsideReservations,omitempty"`
+	ReleasedAt          *int64                    `json:"releasedAt,omitempty"`
+	Requests            []HostResourceRequest     `json:"requests"`
+	Reservations        []HostResourceReservation `json:"reservations"`
+	Sample              *HostResourceQueueSample  `json:"sample,omitempty"`
+	WaitingCount        *int64                    `json:"waitingCount,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostResourceQueue) Validate() error {
+	if v.Requests == nil {
+		return Missing("requests")
+	}
+	for i := range v.Requests {
+		if err := Check(&v.Requests[i], "requests"); err != nil {
+			return err
+		}
+	}
+	if v.Reservations == nil {
+		return Missing("reservations")
+	}
+	for i := range v.Reservations {
+		if err := Check(&v.Reservations[i], "reservations"); err != nil {
+			return err
+		}
+	}
+	if v.Sample != nil {
+		if err := Check(v.Sample, "sample"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostResourceQueueSample struct {
+	FreshUntil     *int64 `json:"freshUntil,omitempty"`
+	ObservedAt     int64  `json:"observedAt"`
+	RemainingBytes int64  `json:"remainingBytes"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostResourceQueueSample) Validate() error {
+	return nil
+}
+
+type HostResourceRequest struct {
+	Condition         *string `json:"condition,omitempty"`
+	EstimateUncertain bool    `json:"estimateUncertain"`
+	Generation        int64   `json:"generation"`
+	Id                string  `json:"id"`
+	Phase             string  `json:"phase"`
+	QueuedAt          int64   `json:"queuedAt"`
+	Reason            *string `json:"reason,omitempty"`
+	RequestId         string  `json:"requestId"`
+	RequestedBytes    *int64  `json:"requestedBytes,omitempty"`
+	TaskCode          *string `json:"taskCode,omitempty"`
+	Title             string  `json:"title"`
+	WorkType          *string `json:"workType,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostResourceRequest) Validate() error {
+	return nil
+}
+
+type HostResourceReservation struct {
+	Id       string  `json:"id"`
+	TaskCode *string `json:"taskCode,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostResourceReservation) Validate() error {
+	return nil
+}
+
 // HostRow: One host as the Hosts screen shows it: configured, observed, or both; problems only while it polls; pollError only while its polls fail.
 type HostRow struct {
 	AutoUpdate          json.RawMessage      `json:"autoUpdate"`
@@ -2741,6 +2822,35 @@ type HostsRemoveRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HostsRemoveRequest) Validate() error {
+	return nil
+}
+
+type HostsResourceQueueReply struct {
+	Hosts        []HostResourceQueue `json:"hosts"`
+	Unconfigured *bool               `json:"unconfigured,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostsResourceQueueReply) Validate() error {
+	if v.Hosts == nil {
+		return Missing("hosts")
+	}
+	for i := range v.Hosts {
+		if err := Check(&v.Hosts[i], "hosts"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostsResourceQueueRequest struct {
+	ExcludeProjectIds []string `json:"excludeProjectIds,omitempty"`
+	HostId            *string  `json:"hostId,omitempty"`
+	ProjectIds        []string `json:"projectIds,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostsResourceQueueRequest) Validate() error {
 	return nil
 }
 
@@ -4926,6 +5036,7 @@ func init() {
 		"hosts_list":                  {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "List hosts, current readings and the Fleet data volume free-space trend, burn rate and time to full when observed. includeRemoved also lists removed hosts.", Changes: []string{"host", "execution", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"includeRemoved: also hosts removed by hosts_remove (state removed).\",\"additionalProperties\":true,\"properties\":{\"includeRemoved\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"hosts_register":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "no", Description: "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.\",\"additionalProperties\":true,\"properties\":{\"availability\":{\"$comment\":\"Defaults to always_on when absent.\",\"enum\":[\"always_on\",\"intermittent\"],\"type\":\"string\"},\"fleetMaxBytes\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"harnesses\":{},\"holder\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"maxConcurrent\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"name\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"hosts_remove":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder of the host: remove a host (id, preview). Preview first: running executions, open sessions, artifacts with no other copy; confirm cancels its running work and drops its secret and settings; the record stays for history until system_purge", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host (fleet-system-management.md, Hosts). preview true changes nothing and returns the counts; false removes: running work is cancelled, the secret and settings are dropped, the host record stays as a tombstone (state removed) for history.\",\"properties\":{\"id\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"preview\"],\"type\":\"object\"}")},
+		"hosts_resource_queue":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Current heavy-command admission state from the coordinator journal. With hostId, read one actual execution host. Otherwise list configured admission hosts. Project scope filters visible work. Work outside access is aggregate only.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"hostId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"hosts_rotate_secret":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Owner only.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only.\",\"additionalProperties\":true,\"properties\":{\"id\":{\"type\":\"string\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"hosts_update":                {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:host", Agent: "tool", Description: "Owner, or the holder for their own host.", InputSchema: json.RawMessage("{\"$comment\":\"Owner, or the holder for their own host.\",\"additionalProperties\":true,\"properties\":{\"autoUpdate\":{},\"availability\":{\"$comment\":\"Defaults to always_on when absent.\",\"enum\":[\"always_on\",\"intermittent\"],\"type\":\"string\"},\"fleetMaxBytes\":{},\"harnesses\":{},\"id\":{\"type\":\"string\"},\"intake\":{\"type\":\"string\"},\"maxConcurrent\":{},\"name\":{\"description\":\"Display name only: 1 to 40 printable characters, no space at either end. The host id does not change.\",\"type\":\"string\"},\"rescueTaskId\":{\"description\":\"Task UUID approved for recovery: its runs may take one slot over the host limit; null ends it.\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"live_delivery_history":       {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "bound:focus", Description: "Authorized Fleet delivery history. Applies the caller's saved ignored projects and agent focus before computing the series or baselines. Send hours (24 or 168) and an exclusive UTC-hour end (toMs) for hourly aggregates. Opt in with seriesVersion 1 to get the prior-12 per-hour baseline, sample count, spike flag and covered project IDs. Empty coverage means the selected scope has no supported series. Omit seriesVersion for legacy mode and omit both window fields for six-hour aggregates.", View: true, Changes: []string{"delivery:delivery-pr:", "delivery:delivery-run:", "delivery:delivery-release:", "delivery:delivery-check:", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"hours\":{\"type\":\"integer\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"seriesVersion\":{\"type\":\"integer\"},\"toMs\":{\"type\":\"integer\"}},\"type\":\"object\"}")},

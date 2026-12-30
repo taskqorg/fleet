@@ -23,6 +23,8 @@ An open event pushed out of the newest 20 by new arrivals stays after those rows
 
 ### Waiting rows
 
+On normal Live, **Waiting for resources** follows In work. A request shows the wait reason and age beside its title and expands to show the task, work type, requested memory, actual host, sampled remaining memory, wait start and continuation condition. Use the same [admission queue readback](../../contracts/execution-and-dispatch.md#admission-queue-readback) as Hosts and the agent.
+
 A row reads condition first: under the task code (its `×N` runs quiet beside it) and title, what is waited for, who watches, who does what next and `Held`; on the right only a due time. A `reviewAt` in the past reads `13h 28m late` in the danger tone with a clock; `observeUntil` is a plain date and is never late. No time leaves the place empty. A gating `blocks` predecessor in a project the viewer can access replaces the stated condition; another project's stays unnamed. A wait without stated facts reads neutrally from the task's state.
 
 The yellow `Answer` with the question text appears only for an open `owner_action` or `owner_decision` question of the same task, with `answerEligibility: eligible` in the viewer's own `questions_list`, on a task with `asksYou`, addressed to nobody or to the viewer. It opens the question; the row opens the task. Those rows come first. A viewer and the wall get none.
