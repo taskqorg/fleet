@@ -1,0 +1,48 @@
+name: Admission fixture
+on:
+  pull_request:
+    paths:
+      - .github/workflows/admission-fixture.yml
+      - tests/admission/**
+permissions:
+  contents: read
+jobs:
+  mixed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      MIX_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check guest provenance
+        env:
+          MIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$GITHUB_REPOSITORY" = taskqorg/fleet
+          test "$MIX_RUNNER_ENVIRONMENT" = github-hosted
+          test "$(systemd-detect-virt --vm)" != none
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          test "$(id -u)" != 0
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/go-cached
+        with:
+          name: test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exercise admission in a disposable guest
+        env:
+          MIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash tests/admission/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admission-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/admission-evidence/
+          retention-days: 90
+          if-no-files-found: error

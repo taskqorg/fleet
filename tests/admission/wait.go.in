@@ -1,0 +1,88 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fleet/phaseadmission"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type mixWaitTrace struct {
+	file    *os.File
+	key     phaseadmission.Key
+	busy    int64
+	busyAt  time.Time
+	pid     int
+	held    bool
+	probed  bool
+	resumed bool
+}
+
+// Use the same PG session as the event observer. Stage C cannot signal A
+// before a real unresumed row is seen after the busy response.
+func (w *mixWaitTrace) observe(ctx context.Context, c *pgxpool.Conn, root, host string) error {
+	if w.busy == 0 || w.resumed {
+		return nil
+	}
+	// The post-query must start after the client's decoded reply AND the
+	// owner receipt. A mere filesystem read cannot satisfy the WAIT gate.
+	post := false
+	if w.held {
+		_, clientErr := os.Stat(filepath.Join(root, "C.light.client"))
+		_, ownerErr := os.Stat(filepath.Join(root, "C.light.owner"))
+		post = clientErr == nil && ownerErr == nil
+	}
+	var serverTime time.Time
+	var resumed *time.Time
+	var backend int
+	var execution, binding, name, group string
+	var generation int64
+	err := c.QueryRow(ctx, "SELECT clock_timestamp(),pg_backend_pid(),group_id,request_id,generation,execution_id,host_id,resumed_at FROM heavy_command_wait WHERE group_id='mixed' AND request_id=$1 AND generation=$2 AND execution_id='runC' AND host_id=$3", w.key.ID, int64(w.key.Generation), host).
+		Scan(&serverTime, &backend, &group, &name, &generation, &execution, &binding, &resumed)
+	if err != nil {
+		return fmt.Errorf("read wait record: %w", err)
+	}
+	if backend != w.pid || name != w.key.ID || uint64(generation) != w.key.Generation || binding != host || execution != "runC" || group != "mixed" || serverTime.Before(w.busyAt) {
+		return errors.New("wait binding or chronology changed")
+	}
+	if err = json.NewEncoder(w.file).Encode(map[string]any{"observedAt": serverTime.UTC(), "pid": backend, "group": group, "request": name, "generation": generation, "execution": execution, "host": binding, "resumedAt": resumed, "busySeq": w.busy}); err != nil {
+		return err
+	}
+	if resumed == nil {
+		if !w.held {
+			if _, err = os.Stat(filepath.Join(root, "A.end")); !os.IsNotExist(err) {
+				return errors.New("wait observation too late")
+			}
+			if err = w.file.Sync(); err != nil {
+				return err
+			}
+			tmp := filepath.Join(root, "C.busy.pending")
+			if err = os.WriteFile(tmp, []byte(fmt.Sprint(w.busy)), 0600); err != nil {
+				return err
+			}
+			if err = os.Rename(tmp, filepath.Join(root, "C.busy")); err != nil {
+				return err
+			}
+			w.held = true
+		} else if post && !w.probed {
+			if err = w.file.Sync(); err != nil {
+				return err
+			}
+			if err = os.WriteFile(filepath.Join(root, "C.light.post"), []byte(fmt.Sprint(serverTime.UnixNano())), 0600); err != nil {
+				return err
+			}
+			w.probed = true
+		}
+	} else {
+		if !w.held || !w.probed || resumed.Before(w.busyAt) || resumed.After(serverTime) {
+			return errors.New("resume without observed wait")
+		}
+		w.resumed = true
+	}
+	return nil
+}

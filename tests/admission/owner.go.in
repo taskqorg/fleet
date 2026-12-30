@@ -1,0 +1,192 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Only the disposable overlay registers this execution root. Its sole scratch
+// child remains blocked on the owner's existing grant while the root asks mode.
+func init() { subcommands["admission-smoke-c"] = mixCSession }
+
+func mixLightReceipt(name string, data map[string]any) error {
+	root := os.Getenv("MIX_ROOT")
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(root, name+".pending")
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(encoded)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(root, name))
+}
+
+func mixLightBusy() (int64, error) {
+	data, err := os.ReadFile(filepath.Join(os.Getenv("MIX_ROOT"), "C.busy"))
+	if err != nil {
+		return 0, err
+	}
+	seq, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil || seq <= 0 || mixExists("A.end_ns") || mixExists("A.end") || mixExists("C.launch") {
+		return 0, errors.New("outside C wait")
+	}
+	return seq, nil
+}
+
+// Bind the authenticated scratch launcher to the original C request before
+// the grant. An ordinary mode read must use the same root and owner.
+func mixLightBind(o *mcpOwner, b *heavyLocalBinding, tool string, inv heavyInvocation, peer int) {
+	if o.execution != "runC" || tool != "scratch-pg" {
+		return
+	}
+	root, birth, fenced := o.local.rootState()
+	launcher, err := identity(peer)
+	ownerID, ownerErr := identity(os.Getpid())
+	if err != nil || ownerErr != nil || fenced || root <= 1 || peer == root || !descendant(peer, root) ||
+		inv.ID == "" || inv.Generation != 1 || inv.Recover || mixExists("C.heavy") {
+		_ = mixWrite("C.failed", "unbound scratch invocation")
+		return
+	}
+	if err = mixLightReceipt("C.heavy", map[string]any{
+		"execution": o.execution, "host": b.Host, "peer": root, "peerID": birth, "owner": os.Getpid(), "ownerID": ownerID,
+		"request": inv.ID, "generation": inv.Generation, "heavyPeer": peer, "heavyPeerID": launcher, "requestNs": time.Now().UnixNano(),
+	}); err != nil {
+		_ = mixWrite("C.failed", "heavy binding unavailable")
+	}
+}
+
+// Receipt only, immediately before writing the authenticated mode reply.
+// The client receipt additionally requires a successful decode. No change to poll, grant, reservation or reply.
+func mixLightObserve(o *mcpOwner, b *heavyLocalBinding, tool string, inv heavyInvocation, peer int, reply heavyLocalReply) {
+	if o.execution != "runC" || tool != "mode" {
+		return
+	}
+	root, birth, fenced := o.local.rootState()
+	if peer != root {
+		return
+	} // exclude the scratch child's own preflight
+	at := time.Now().UnixNano()
+	elapsed, waiting := o.heavyWaitElapsed()
+	seq, err := mixLightBusy()
+	id, idErr := identity(peer)
+	ownerID, ownerErr := identity(os.Getpid())
+	if err != nil || idErr != nil || ownerErr != nil || id != birth || fenced || !waiting || elapsed <= 0 ||
+		!reply.Enabled || reply.Error != "" || reply.Ticket != nil || inv.ID == "" || inv.Generation != 1 || inv.Recover ||
+		b.Host != "mixed-linux" || seq <= 0 || mixExists("C.light.owner") {
+		_ = mixWrite("C.failed", "invalid mode response or owner outside wait")
+		return
+	}
+	if err = mixLightReceipt("C.light.owner", map[string]any{
+		"execution": o.execution, "host": b.Host, "busySeq": seq, "peer": peer, "peerID": birth,
+		"owner": os.Getpid(), "ownerID": ownerID, "modeID": inv.ID, "modeGeneration": inv.Generation,
+		"responseNs": at, "waitingNs": elapsed.Nanoseconds(), "enabled": reply.Enabled, "ticketed": reply.Ticket != nil,
+	}); err != nil {
+		_ = mixWrite("C.failed", "owner receipt missing")
+	}
+}
+
+func mixCSession(args []string) error {
+	if len(args) != 0 || os.Getenv("MIX_ROOT") == "" || os.Getenv("FLEET_HEAVY_CONTROL") == "" ||
+		os.Getenv(mcpOwnerPIDKey) != strconv.Itoa(os.Getppid()) || os.Getenv("FLEET_OUTPUT_DIR") != filepath.Join(os.Getenv("MIX_ROOT"), "C") {
+		return errors.New("requires registered private C root")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, filepath.Join(os.Getenv("MIX_REPO"), "scripts/check-scratch.sh"), "--pg", "--", "bash", filepath.Join(os.Getenv("MIX_OVERLAY"), "postgres.sh"), "C")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	child.WaitDelay = 10 * time.Second
+	if err := child.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	tick := time.NewTicker(30 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return errors.Join(errors.New("C exited before owner probe"), err)
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), <-done)
+		case <-tick.C:
+			if !mixExists("C.busy") {
+				continue
+			}
+			if err := mixLightCall(ctx, child.Process.Pid); err != nil {
+				_ = mixWrite("C.failed", "mode probe failed")
+				cancel()
+				return errors.Join(err, <-done)
+			}
+			return <-done
+		}
+	}
+}
+
+func mixLightCall(ctx context.Context, child int) error {
+	seq, err := mixLightBusy()
+	if err != nil {
+		return err
+	}
+	birth, err := identity(os.Getpid())
+	if err != nil {
+		return err
+	}
+	launcher, err := identity(child)
+	if err != nil {
+		return err
+	}
+	invocation := newHeavyInvocation()
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now().UnixNano()
+	reply, socket, err := askHeavyInvocation(probe, "mode", invocation)
+	if err != nil {
+		return err
+	}
+	defer socket.Close()
+	received := time.Now().UnixNano()
+	owner, uid, err := mcpPeer(socket)
+	if err != nil || owner != os.Getppid() || uid != os.Geteuid() || !reply.Enabled || reply.Ticket != nil ||
+		reply.Error != "" || reply.Journal != "" || reply.Slice != "" || reply.State != "" || reply.Launch != "" || len(reply.ScopeProperties) > 0 {
+		return errors.New("C probe did not return enabled mode alone via the original owner")
+	}
+	ownerID, err := identity(owner)
+	if err != nil {
+		return err
+	}
+	if current, err := identity(child); err != nil || current != launcher {
+		return errors.New("C launcher changed during mode read")
+	}
+	if current, err := mixLightBusy(); err != nil || current != seq {
+		return errors.New("wait boundary changed")
+	}
+	if err = probe.Err(); err != nil {
+		return err
+	}
+	return mixLightReceipt("C.light.client", map[string]any{
+		"busySeq": seq, "peer": os.Getpid(), "peerID": birth, "owner": owner, "ownerID": ownerID,
+		"launcher": child, "launcherID": launcher, "modeID": invocation.ID, "modeGeneration": invocation.Generation,
+		"startNs": start, "receivedNs": received, "enabled": reply.Enabled, "ticketed": reply.Ticket != nil,
+	})
+}
