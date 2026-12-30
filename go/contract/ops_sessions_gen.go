@@ -850,11 +850,12 @@ const (
 	ScheduleGroupRepeating ScheduleGroup = "repeating"
 	ScheduleGroupChange    ScheduleGroup = "change"
 	ScheduleGroupNotify    ScheduleGroup = "notify"
+	ScheduleGroupReturning ScheduleGroup = "returning"
 	ScheduleGroupOutside   ScheduleGroup = "outside"
 )
 
 // ScheduleGroupValues lists every ScheduleGroup in schema order.
-var ScheduleGroupValues = []ScheduleGroup{ScheduleGroupNext, ScheduleGroupRepeating, ScheduleGroupChange, ScheduleGroupNotify, ScheduleGroupOutside}
+var ScheduleGroupValues = []ScheduleGroup{ScheduleGroupNext, ScheduleGroupRepeating, ScheduleGroupChange, ScheduleGroupNotify, ScheduleGroupReturning, ScheduleGroupOutside}
 
 // Valid: v is one of the schema's values.
 func (v ScheduleGroup) Valid() bool {
@@ -1015,6 +1016,7 @@ type ScheduleRow struct {
 	LastResult     *ScheduleRun    `json:"lastResult,omitempty"`
 	Name           string          `json:"name"`
 	NextAt         *string         `json:"nextAt,omitempty"`
+	NextCheck      *bool           `json:"nextCheck,omitempty"`
 	Open           *string         `json:"open,omitempty"`
 	ProblemCode    *string         `json:"problemCode,omitempty"`
 	ProjectId      *string         `json:"projectId,omitempty"`

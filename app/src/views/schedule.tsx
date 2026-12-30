@@ -1,10 +1,11 @@
 // Schedule uses the same catalog, filters and editor on both routes.
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { Button, Choice, createDraft, DataTable, Disclosure, duration, Empty, ErrorBanner, GroupHeader, Icon, LiveChevron, liveChartLabels, money, utcDayLabel, utcClock, PickMenu, ShellActions, Skeleton, TextField, timeOf, utcExact } from '../../../packages/ui/src/index.ts';
+import { Button, catalogTimeLabels, Choice, createDraft, DataTable, Disclosure, duration, Empty, ErrorBanner, GroupHeader, Icon, LiveChevron, money, PickMenu, ShellActions, Skeleton, TextField, timeOf, utcExact } from '../../../packages/ui/src/index.ts';
 import { op, writeOnce, type Ops } from '../api.ts';
 import { prefs } from '../prefs.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp, useView } from '../store.ts';
+import { problemTitle } from './problem-signals.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
 import { ScheduleEditor, ScheduleQuickInterval, initialSchedule, scheduleTiming, type ScheduleDraft } from './schedule-editor.tsx';
 
@@ -21,34 +22,41 @@ const resultWords: Record<string, string> = { failure: 'Failed', failed: 'Failed
 const failed = (r: Run) => ['failure', 'failed', 'timed_out', 'action_required', 'startup_failure'].includes(r.state);
 const passed = (r?: Run) => ['success', 'succeeded', 'completed'].includes(r?.state ?? '');
 const result = (r: Run) => (resultWords[r.state] ?? 'Unknown') + (r.observation === 'unconfirmed' ? ' · Unconfirmed' : '');
-const date = (value?: string, utc = false, clockToday = false) => {
+const utcDate = (value?: string, showZone = true) => {
   const t = timeOf(value);
-  if (t == null) return '—';
-  if (utc) return utcExact(t);
-  const labels = liveChartLabels(prefs.value.timezone || undefined);
-  if (clockToday && labels.day(t) === labels.day(Date.now()) && Math.abs(t - Date.now()) < 86400000) return labels.hour(t);
-  if (prefs.value.timezone === 'UTC') return utcDayLabel(new Date(t)) + ' ' + utcClock(t).slice(0, 5);
-  return labels.day(t) + ' ' + labels.hour(t);
+  return t == null ? '—' : showZone ? utcExact(t) : utcExact(t).slice(0, -4);
 };
 const reason = (r: Row) => r.reason?.text ?? ({ failed: 'Failure details unavailable', late: 'Expected check is overdue', unknown: 'Observation unavailable' } as const)[r.state as 'failed' | 'late' | 'unknown'];
 const rank = (r: Row) => r.state === 'failed' ? 0 : r.state === 'late' ? 1 :
   r.state === 'unknown' && r.reason?.revision === r.revision &&
     (r.reason?.kind === 'required_check_missed' || r.reason?.kind === 'actionable_problem') ? 2 : 3;
-const group = (r: Row) => r.state === 'paused' ? 'Paused' : rank(r) < 3 ? 'Needs a look' :
-  r.system ? 'Timers of the operating system' : r.group === 'next' ? 'Once' : r.group === 'change' ? 'On change' :
-    r.source === 'GitHub' ? 'Recurring' : r.group === 'notify' ? 'On event' : r.group === 'outside' ? 'Outside Fleet' : r.timing?.when === 'manual' ? 'On demand' : 'Recurring';
-const nextTime = (r: Row) => {
+const returning = 'Returning problems';
+const systemTimers = 'Timers of the operating system';
+const triggerGroup = (r: Row) => r.system ? systemTimers : r.group === 'returning' ? returning :
+  r.group === 'next' ? 'Once' : r.group === 'change' ? 'On change' : r.group === 'notify' ? 'On event' :
+    r.group === 'outside' ? 'Outside Fleet' : r.timing?.when === 'manual' ? 'On demand' : 'Recurring';
+const group = (r: Row) => r.state === 'paused' ? 'Paused' : rank(r) < 3 ? 'Needs a look' : triggerGroup(r);
+const checks = (r: Row) => r.nextCheck || r.group === 'change';
+const nextTime = (r: Row, date: ReturnType<typeof catalogTimeLabels>['format']) => {
   if (r.state === 'paused') return 'Paused';
   if (r.state === 'late' && r.reason?.dueAt) return 'Due ' + date(r.reason.dueAt);
-  if (r.nextAt) return r.group === 'change' ? 'Check ' + date(r.nextAt, false, true) : date(r.nextAt);
+  if (r.nextAt) return (checks(r) ? 'Check ' : '') + date(r.nextAt);
   if (r.group === 'notify') return 'On event';
   if (r.timing?.when === 'manual') return 'On demand';
-  return r.source === 'GitHub' ? 'Time unknown' : '—';
+  if (r.group === 'next' && r.lastAt) return '—';
+  return 'Time unknown';
 };
-const groups = ['Needs a look', 'Once', 'On change', 'On event', 'Recurring', 'On demand', 'Outside Fleet', 'Timers of the operating system', 'Paused'];
+const groups = ['Needs a look', 'On change', 'Recurring', 'On event', 'On demand', returning, 'Once', 'Outside Fleet', systemTimers, 'Paused'];
+const rowName = (r: Row) => r.group === 'returning' ? problemTitle(r.name) || r.problemCode || r.name : r.name;
+const rowProject = (r: Row) => r.projectId || 'System';
+const cadence = (r: Row, timeZone: string) => {
+  if (r.timing?.when === 'at') return 'Once';
+  const zone = r.timing?.dailyZone ?? (r.source === 'GitHub' && r.group === 'repeating' ? 'UTC' : undefined);
+  return zone === timeZone ? r.when.replace(' ' + zone, '') : r.when;
+};
 const availableFilters = {
   Health: (r: Row) => stateWord[r.state],
-  Trigger: (r: Row) => r.group === 'change' ? 'On change' : r.group === 'notify' || r.source === 'YouTrack' ? 'On event' : group({ ...r, state: 'ok' }),
+  Trigger: triggerGroup,
   Target: (r: Row) => r.target || r.does,
   'Last result': (r: Row) => r.lastResult ? result(r.lastResult) : r.lastAt ? 'Woke' : 'No records',
 };
@@ -81,6 +89,8 @@ export function Schedule(props: { project?: string }) {
 
   const [paused, setPaused] = createSignal(false);
   const [systemOpen, setSystemOpen] = createSignal(false);
+  const [returningOpen, setReturningOpen] = createSignal<boolean>();
+  const times = createMemo(() => catalogTimeLabels(prefs.value.timezone || undefined));
   const [selected, select] = createSignal('');
   const [text, setText] = createSignal('');
   const [terms, setTerms] = createSignal<Term[]>([]);
@@ -127,11 +137,15 @@ export function Schedule(props: { project?: string }) {
     return !relevant.some(t => t.exclude && t.value === v) &&
       (!relevant.some(t => !t.exclude) || relevant.some(t => !t.exclude && t.value === v));
   });
-  const shown = createMemo(() => base().filter(r => matches(r) && (field() || text().toLowerCase().trim().split(/\s+/).every(token =>
-    [r.name, r.target, r.does, r.when, r.projectId, r.source, r.setBy, stateWord[r.state], reason(r), availableFilters['Last result'](r)]
+  const tokens = () => text().toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const filtered = createMemo(() => all().filter(r => matches(r) && (field() || tokens().every(token =>
+    [r.name, r.target, r.does, r.when, r.problemCode, r.group === 'returning' ? rowProject(r) : r.projectId,
+      r.source, r.setBy, triggerGroup(r), stateWord[r.state], reason(r), availableFilters['Last result'](r)]
       .some(v => v?.toLowerCase().includes(token))))));
+  const shown = () => filtered().filter(r => (r.state === 'paused') === paused());
+  const returnsOpen = () => returningOpen() ?? !!(tokens().length && !field() || terms().length);
   const closeSearch = () => { setOffers(false); setField(undefined); editTerm(undefined); };
-  const resetSelection = () => { select(''); pane()?.scrollTo({ top: 0 }); };
+  const resetSelection = () => { select(''); setReturningOpen(undefined); pane()?.scrollTo({ top: 0 }); };
   const changeTerms = (next: Term[]) => { setTerms(next); closeSearch(); resetSelection(); };
   const addTerm = (f: Field, value: string, exclude = false) => {
     setText('');
@@ -151,7 +165,7 @@ export function Schedule(props: { project?: string }) {
   const entries = createMemo(() => groups.map(name => ({
     name,
     rows: shown().filter(r => group(r) === name).sort((a, b) => name === 'Needs a look' ? rank(a) - rank(b)
-      : name === 'Once' ? (timeOf(a.nextAt) ?? Infinity) - (timeOf(b.nextAt) ?? Infinity) : 0),
+      : name === 'Once' || name === returning ? (timeOf(a.nextAt) ?? Infinity) - (timeOf(b.nextAt) ?? Infinity) : 0),
   })));
 
   const refresh = () => read.refresh();
@@ -204,8 +218,9 @@ export function Schedule(props: { project?: string }) {
       </header>
       <div class="schedule-bar schedule-counts">
         <span role="status">{shown().length} {shown().length === 1 ? 'rule' : 'rules'}</span>
-        <Button kind="quiet" label={'Paused ' + all().filter(r => r.state === 'paused').length} pressed={paused()}
+        <Button kind="quiet" label={'Paused ' + filtered().filter(r => r.state === 'paused').length} pressed={paused()}
           onClick={() => { setPaused(!paused()); resetSelection(); closeSearch(); }} />
+        <span>{times().zone}</span>
       </div>
       <Show when={unavailableSources().length}>
         <ErrorBanner text={'Server timers · ' + unavailableSources().map(s => s.source + ': ' + (sourceCause[s.cause] ?? sourceCause.unavailable)).join(' · ')} />
@@ -227,12 +242,20 @@ export function Schedule(props: { project?: string }) {
         <div class="schedule-columns" aria-hidden="true"><span>Rule</span><span>Target</span><span>Trigger</span><span>Last run / wake</span><span>Next</span></div>
         <For each={groups}>{name => {
           const rows = () => entries().find(g => g.name === name)?.rows ?? [];
+          const disclosure = name === returning || name === systemTimers;
+          const groupOpen = name === returning ? returnsOpen : systemOpen;
+          const toggle = () => {
+            if (name === returning) setReturningOpen(!returnsOpen());
+            else setSystemOpen(!systemOpen());
+            select('');
+          };
           return <Show when={rows().length}>
-          <section class="schedule-group" aria-label={name}>
-            <Show when={name === 'Timers of the operating system'} fallback={<h2>{name} <span>{rows().length}</span></h2>}>
-              <GroupHeader label={name} count={rows().length} open={systemOpen()} onToggle={() => setSystemOpen(!systemOpen())} icon="clock" />
+          <section class={['schedule-group', { 'schedule-returns': name === returning }]} aria-label={name}>
+            <Show when={disclosure} fallback={<h2>{name} <span>{rows().length}</span></h2>}>
+              <GroupHeader label={name} count={rows().length} open={groupOpen()} onToggle={toggle} icon="clock"
+                trailing={name === returning ? <time datetime={rows()[0]?.nextAt}>{times().format(rows()[0]?.nextAt)}</time> : undefined} />
             </Show>
-            <Show when={name !== 'Timers of the operating system' || systemOpen()}>
+            <Show when={!disclosure || groupOpen()}>
               <For each={rows().map(row => row.id)}>{id => {
                 const r = () => rowById(id)!;
                 let opener!: HTMLDivElement;
@@ -243,7 +266,7 @@ export function Schedule(props: { project?: string }) {
                   if (e.defaultPrevented || e.key !== 'Escape' || !expanded() || !(e.target as HTMLElement).closest('.schedule-row')) return;
                   e.stopPropagation(); close();
                 }}>
-                  <Button label={r().name} kind="quiet" cls="schedule-row schedule-columns" expanded={expanded()}
+                  <Button label={rowName(r())} kind="quiet" cls="schedule-row schedule-columns" expanded={expanded()}
                     onClick={() => {
                       if (expanded()) { close(); return; }
                       beforeOpen = pane()?.scrollTop;
@@ -253,17 +276,18 @@ export function Schedule(props: { project?: string }) {
                         if (bottom > (pane()?.getBoundingClientRect().bottom ?? Infinity)) opener.querySelector('button')?.scrollIntoView({ block: 'start' });
                       });
                     }}>
-                    <span class="schedule-name"><LiveChevron /><span><strong>{r().name}</strong>
+                    <span class="schedule-name"><LiveChevron /><span><strong class={r().group === 'returning' ? 'clamp' : undefined}>{rowName(r())}</strong>
+                      <Show when={r().group === 'returning'}><small>{r().problemCode} · {rowProject(r())}</small></Show>
                       <Show when={reason(r())}><small class={'schedule-' + r().state}>{reason(r())}</small></Show></span></span>
-                    <span class="schedule-target">{r().source === 'GitHub' ? r().source : r().target || r().does}</span>
-                    <span class="schedule-cadence"><Show when={r().timing?.ifChanged.length} fallback={r().when || '—'}>
+                    <span class="schedule-target">{r().source === 'GitHub' ? r().source : r().target || (r().group === 'returning' ? '—' : r().does)}</span>
+                    <span class="schedule-cadence"><Show when={r().timing?.ifChanged.length} fallback={r().group === 'returning' ? '' : cadence(r(), times().zone) || '—'}>
                       {r().timing!.ifChanged.map(k => k.charAt(0).toUpperCase() + k.slice(1)).join(', ')}
-                      <Show when={r().timing?.everyMs}><small> · {duration(r().timing!.everyMs! / 1000).text}</small></Show>
+                      <Show when={r().timing?.everyMs}><small class="schedule-change-interval">· {duration(r().timing!.everyMs! / 1000).text}</small></Show>
                     </Show></span>
                     <span class="schedule-result"><b class={r().state === 'ok' && r().lastResult && failed(r().lastResult!) ? 'schedule-failed'
                         : r().state === 'ok' && passed(r().lastResult) ? 'schedule-completed' : 'schedule-' + r().state}><Show when={r().state === 'ok' && passed(r().lastResult)}><Icon name="check" /> </Show>{r().state !== 'ok' ? stateWord[r().state] : r().lastResult ? result(r().lastResult!) : r().lastAt ? r().readOnlyTarget || r().source === 'Server timer' ? 'Ran' : 'Woke' : '—'}</b>
-                      <Show when={r().lastResult?.at || r().lastAt}><time datetime={r().lastResult?.at || r().lastAt} title={r().lastResult?.at || r().lastAt}>{date(r().lastResult?.at || r().lastAt)}</time></Show></span>
-                    <span class="schedule-next" title={r().nextAt}>{nextTime(r())}</span>
+                      <Show when={r().lastResult?.at || r().lastAt}><time datetime={r().lastResult?.at || r().lastAt} title={r().lastResult?.at || r().lastAt}>{times().format(r().lastResult?.at || r().lastAt)}</time></Show></span>
+                    <span class="schedule-next" title={r().nextAt}>{nextTime(r(), times().format)}</span>
                   </Button>
                   <Show when={expanded()}><ScheduleDetails row={r} project={project()} close={close}
                     edit={value => launch(value, r())} draft={drafts().find(d => d.rowId === id)}
@@ -397,7 +421,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
   }}>
     <div class="schedule-bar">
       <Show when={view() === 'Overview' || view() === 'History'} fallback={<Button label={back()} icon="arrow-left" kind="quiet" onClick={toPrevious} />}>
-        <Show when={history()?.runs.length} fallback={<strong>{stateWord[r().state]}</strong>}>
+        <Show when={history()?.runs.length} fallback={<strong>{r().group === 'returning' ? 'Snoozed' : stateWord[r().state]}</strong>}>
           <Choice label="Schedule view" options={[{ id: 'Overview', label: 'Overview' }, { id: 'History', label: 'History' }]}
             value={view()} onChange={v => v === 'History' ? toHistory() : setView('Overview')} />
         </Show>
@@ -414,21 +438,31 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
       <Show when={history()}>{h => <div class={['schedule-overview', { 'schedule-overview-pair': !!h().week }]}>
         <Show when={h().week}><Usage history={h()} /></Show>
         <div class="schedule-overview-chart">
-          <span><strong>{stateWord[r().state]}</strong><Show when={r().lastAt}> · Last wake {date(r().lastAt, true)}</Show></span>
+          <span><strong>{stateWord[r().state]}</strong><Show when={r().lastAt}> · Last wake {utcDate(r().lastAt)}</Show></span>
           <Chart history={h()} day={day()} open={toHistory} />
         </div>
       </div>}</Show>
       <Disclosure summary="Details"><div class="schedule-info">
-        <span><strong>{r().target || r().does}</strong> · {r().source ?? 'Fleet'}</span>
-        <span>{r().when || r().does}</span><Show when={r().projectId}><span>Project {r().projectId}</span></Show>
-        <span>{r().setBy ? 'Set by ' + r().setBy : 'Initiator not recorded'}</span>
-        <span>Last wake {date(r().lastAt, true)}</span>
-        <span>Last run {date(history()?.runs[0]?.at || r().lastResult?.at, true)}</span>
-        <span>Next {date(r().nextAt, true)}</span>
-        <span>{r().canChange ? 'Can change' : 'Read only'}<Show when={r().revision !== undefined}> · Revision {r().revision}</Show></span>
-        <Show when={r().reason}><span>Observed {date(r().reason?.observedAt, true)}</span></Show>
-        <Show when={r().evidence && r().evidence !== r().reason?.text && !/^https?:/.test(r().evidence!)}><span>{r().evidence}</span></Show>
-        <Show when={r().reason?.dueAt}><span>Due {date(r().reason?.dueAt, true)}</span></Show>
+        <Show when={r().group !== 'returning'} fallback={
+          <>
+            <p class="schedule-problem-text">{r().name}</p>
+            <span>{rowProject(r())}</span><Show when={r().target}><span>{r().target}</span></Show><span>Returns {utcDate(r().nextAt)}</span>
+          </>
+        }>
+          <span><strong>{r().target || r().does}</strong> · {r().source ?? 'Fleet'}</span>
+          <span>{r().timing?.when === 'at' && r().timing?.at ? 'Once at ' + utcDate(r().timing?.at, false) : cadence(r(), 'UTC') || r().does}<Show when={checks(r()) && r().group === 'repeating' && r().timing?.everyMs}>
+            {' · Checks every ' + duration(r().timing!.everyMs! / 1000).long}
+          </Show></span><Show when={r().projectId}><span>Project {r().projectId}</span></Show>
+          <span>{r().setBy ? 'Set by ' + r().setBy : 'Initiator not recorded'}</span>
+          <span>Times in UTC</span>
+          <span>Last wake {utcDate(r().lastAt, false)}</span>
+          <span>Last run {utcDate(history()?.runs[0]?.at || r().lastResult?.at, false)}</span>
+          <span>{checks(r()) ? 'Next check' : 'Next'} {r().nextAt ? utcDate(r().nextAt, false) : nextTime(r(), () => 'Time unknown')}</span>
+          <span>{r().canChange ? 'Can change' : 'Read only'}<Show when={r().revision !== undefined}> · Revision {r().revision}</Show></span>
+          <Show when={r().reason}><span>Observed {utcDate(r().reason?.observedAt, false)}</span></Show>
+          <Show when={r().evidence && r().evidence !== r().reason?.text && !/^https?:/.test(r().evidence!)}><span>{r().evidence}</span></Show>
+          <Show when={r().reason?.dueAt}><span>Due {utcDate(r().reason?.dueAt, false)}</span></Show>
+        </Show>
       </div>{links()}</Disclosure>
     </Show>
     <Show when={view() === 'History' && history()}>
@@ -445,7 +479,7 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
           <DataTable label="Compare pin jobs" cls="schedule-job-comparison" keepColumns head={<tr><th scope="col">Job</th>
             <For each={compareReads}>{(read, i) => <th scope="col">
               <PickMenu label={'Run ' + (i() + 1)} icon="clock" value={comparison()[i()]}
-                options={history()!.runs.filter(v => v.id !== comparison()[1 - i()]).map(v => [v.id, date(v.at, true)] as const)}
+                options={history()!.runs.filter(v => v.id !== comparison()[1 - i()]).map(v => [v.id, utcDate(v.at)] as const)}
                 onChange={value => setComparison(old => value === old[1 - i()] ? old : old.map((key, index) => index === i() ? value : key))} />
               <Show when={missingJobStatus(read) === 'Unavailable'}><small>Jobs unavailable or incomplete</small></Show>
               <Show when={missingJobStatus(read) === 'Loading…'}><small>Loading jobs…</small></Show>
@@ -465,16 +499,16 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
         </Show>
       </Show>
       <For each={filtered()}>{v => <div>
-        <Button label={date(v.at, true)} kind="quiet" cls="schedule-run" expanded={runId() === v.id}
+        <Button label={utcDate(v.at)} kind="quiet" cls="schedule-run" expanded={runId() === v.id}
           onClick={e => { runOpener = (e.currentTarget as HTMLElement | null) ?? undefined; setRunId(runId() === v.id ? '' : v.id); }}>
-          <span><LiveChevron /> <time>{date(v.at, true)}</time></span><span>{v.host ?? v.session}</span>
+          <span><LiveChevron /> <time>{utcDate(v.at)}</time></span><span>{v.host ?? v.session}</span>
           <strong class={failed(v) ? 'schedule-failed' : ''}>{result(v)}</strong>
         </Button>
         <Show when={runId() === v.id}>
           <div class="schedule-run-detail">
             <Show when={v.session}><span>Conversation {v.session}</span></Show>
             <Show when={failed(v)}><span>{v.reason || 'Failure details unavailable'}</span></Show>
-            <Show when={v.endedAt}><span>{isGit() ? 'Updated' : 'Finished'} {date(v.endedAt, true)}</span></Show>
+            <Show when={v.endedAt}><span>{isGit() ? 'Updated' : 'Finished'} {utcDate(v.endedAt)}</span></Show>
             <Show when={v.verdict}><span>{v.verdict === 'true' ? 'No action' : v.verdict === 'false' ? 'Action recorded' : 'No verdict recorded'}</span></Show>
             <Show when={v.attempt}><span>Attempt {v.attempt}</span></Show>
             <Show when={isGit()}><WorkflowJobs history={jobs.data?.history} error={jobs.error} /></Show>

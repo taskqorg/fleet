@@ -2617,6 +2617,18 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
   }
   .schedule-group h2 span { margin-inline-start: var(--space-1); }
   .schedule-group[aria-label="Needs a look"] h2 { color: var(--attention-fg); }
+  .schedule-returns > .group-h {
+    min-block-size: var(--size-control);
+    gap: var(--space-1);
+    border-block-end: 1px solid var(--line);
+    padding-inline: var(--space-1) 0;
+    text-align: start;
+  }
+  .schedule-returns > .group-h .num { margin-inline-start: 0; }
+  .schedule-returns > .group-h time { margin-inline-start: auto; text-align: end; color: var(--fg-muted); }
+  .schedule-returns .schedule-cadence { visibility: hidden; }
+  .schedule-problem-text { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+  .schedule-change-interval { display: block; color: var(--fg-muted); }
   .schedule-failed, .schedule .btn.schedule-failed { color: var(--danger-fg); }
   .schedule-late { color: var(--attention-fg); }
   .schedule-unknown, .schedule-paused { color: var(--fg-muted); }
@@ -2738,6 +2750,9 @@ button.dv-stage-value:is(:hover,:focus-visible) { text-decoration: underline; }
     .schedule-columns[aria-hidden=true] { display: none; }
     .schedule-row { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr); gap: var(--space-1) var(--space-2); padding-block: var(--space-2); }
     .schedule-target, .schedule-next { text-align: end; }
+    .schedule-returns > .group-h { min-block-size: var(--size-hit-phone); }
+    .schedule-returns .schedule-row { grid-template-columns: minmax(0, 1fr) minmax(0, .5fr); }
+    .schedule-returns .schedule-cadence { display: none; }
     .schedule-cadence { grid-column: 1 / -1; padding-inline-start: var(--space-5); color: var(--fg-muted); }
     .schedule-result { padding-inline-start: var(--space-5); }
     .schedule-detail, .schedule-run-detail { padding-inline: var(--space-2); }

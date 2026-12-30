@@ -44,9 +44,7 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 				continue
 			}
 			wf := row("workflow:"+w.file, w.file, "GitHub runs this workflow of "+ciOwner+"/"+ciRepo, w.cadence)
-			if w.event == "workflow_dispatch" {
-				wf.Group = contract.ScheduleGroupNotify
-			}
+			wf.Group = scheduleWorkflowGroup(w.event)
 			wf.ProjectId, wf.Source, wf.Target, wf.HasHistory = ptr(ciProject), ptr("GitHub"), ptr(ciOwner+"/"+ciRepo), ptr(true)
 			if entry != "" {
 				out.History = scheduleWorkflowHistory(ctx, q.app, w.file, w.event, deref(r.RunId), now)
@@ -58,6 +56,7 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 				wf.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindUnavailable, "GitHub could not be read")
 			} else if at, err := time.Parse(time.RFC3339, last.CreatedAt); err == nil {
 				run := scheduleGitHubRun(last)
+				wf.Group = scheduleWorkflowGroup(firstString(last.Event, w.event))
 				wf.LastAt, wf.State, wf.LastResult, wf.Open = formatTimeOpt(&at), contract.ScheduleStateOk, &run, run.Open
 				if failedRequiredCI(deref(last.Conclusion)) {
 					wf.State = contract.ScheduleStateFailed
@@ -129,6 +128,13 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 		out.Rows = append(out.Rows, rows...)
 	}
 	return out, nil
+}
+
+func scheduleWorkflowGroup(event string) contract.ScheduleGroup {
+	if event == "schedule" {
+		return contract.ScheduleGroupRepeating
+	}
+	return contract.ScheduleGroupNotify
 }
 
 func scheduleOutsideReason(at time.Time, kind contract.ScheduleReasonKind, text string) *contract.ScheduleReason {

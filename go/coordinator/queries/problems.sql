@@ -646,11 +646,11 @@ FOR SHARE OF p, q NOWAIT;
 -- A problem owner's display name (problemOut): one light read, not the bot page's.
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
 
--- name: ProblemOwnerInfo :one
+-- name: ProblemOwnerInfo :many
 -- A problem owner's display name, availability (problemOut) and what the waiting list says of it (problemWaiting): one light read, not the bot page's.
-SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
+SELECT b.id, s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
-WHERE b.id = $1;
+WHERE b.id = ANY(@ids::text[]);
 
 -- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind

@@ -100,7 +100,10 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			}
 			row.Does = triggerDoes(t)
 			row.Target, row.ReadOnlyTarget = ptr("Fleet"), ptr(true)
-			if state == "scheduled" && t.Op == "fleet_job" && jsonPathString(json.RawMessage(t.OpInput), "job") == releaseJob {
+			if t.Op == "fleet_job" && jsonPathString(json.RawMessage(t.OpInput), "job") == releaseJob {
+				row.NextCheck = ptr(true)
+			}
+			if state == "scheduled" && valueOr(row.NextCheck) {
 				queue, err := readReleaseQueue(q)
 				if err != nil {
 					return out, err
@@ -112,7 +115,7 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 			row.Group, row.Source = contract.ScheduleGroupNotify, ptr("YouTrack")
 		}
 		if len(t.IfChanged) > 0 && t.WhenKind == "every" {
-			row.Group = contract.ScheduleGroupChange
+			row.Group, row.NextCheck = contract.ScheduleGroupChange, ptr(true)
 		}
 		if t.SessionID != nil {
 			row.Open = ptr("/conversations/" + url.PathEscape(*t.SessionID))
@@ -194,15 +197,19 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		switch d.Kind {
 		case "task":
 			row.Name, row.Does, row.Open = d.Title, "Starts task "+d.Code, ptr("/tasks/"+url.PathEscape(d.Code))
-		case "problem":
-			row.Name, row.Does, row.Open = d.Code, "The Problem returns to its owner", ptr("/problems/"+url.PathEscape(d.Code))
-			row.Target, row.When = ptr("Problem owner"), "Snooze ends"
 		case "key":
 			row.Name, row.Does = "Key of connection "+d.Title+" ends", "Fleet opens a Problem 30 days before"
 		case "balance":
 			row.Name, row.Does = "Balancing setting "+d.Title+" ends", "The setting returns to its fallback value"
 		}
 		out.Rows = append(out.Rows, row)
+	}
+	if entry == "" {
+		returns, err := scheduleReturningProblems(q, project)
+		if err != nil {
+			return out, err
+		}
+		out.Rows = append(out.Rows, returns...)
 	}
 	var setters []*string
 	for i := range out.Rows {
@@ -218,6 +225,49 @@ func scheduleView(q *Request, r *contract.ScheduleViewRequest) (contract.Schedul
 		out.WaitingBots, err = pausedBotRequests(q, nil, false)
 	}
 	return out, err
+}
+
+func scheduleReturningProblems(q *Request, project string) ([]contract.ScheduleRow, error) {
+	problems, err := q.db().ScheduleReturningProblems(q.ctx(), db.ScheduleReturningProblemsParams{
+		ProjectID: project, IncludeSystem: q.hubFleetOwn,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, item := range problems {
+		p := item.Problem
+		if p.OwnerBotID != nil && !(q.hubFleetOwn && p.ProjectID == nil) {
+			ids = append(ids, *p.OwnerBotID)
+		}
+	}
+	owners := make(map[string]db.ProblemOwnerInfoRow)
+	if len(ids) != 0 {
+		rows, err := q.db().ProblemOwnerInfo(q.ctx(), ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, owner := range rows {
+			owners[owner.ID] = owner
+		}
+	}
+	out := make([]contract.ScheduleRow, 0, len(problems))
+	for _, item := range problems {
+		p := item.Problem
+		code := problemCode(p.Seq)
+		row := contract.ScheduleRow{
+			Id: "problem:" + p.ID, Group: contract.ScheduleGroupReturning, Name: code,
+			Does: "Snooze ends", When: "Snooze ends", State: contract.ScheduleStateOk,
+			ProjectId: p.ProjectID, NextAt: formatTimeOpt(p.SnoozedUntil), Source: ptr("Fleet"),
+			ProblemCode: &code,
+		}
+		if !(q.hubFleetOwn && p.ProjectID == nil) {
+			text, _ := problemVisibleContent(q, p)
+			row.Name, row.Target = firstString(text, code), problemOwnerName(p, owners[deref(p.OwnerBotID)])
+		}
+		out = append(out, row)
+	}
+	return out, nil
 }
 
 // The read derives attention from scheduler and Problem records, never from error strings.
@@ -366,7 +416,7 @@ func scheduleWhen(t db.Trigger) string {
 		switch jsonPathString(json.RawMessage(t.OpInput), "job") {
 		case releaseJob:
 			if t.WhenKind == "every" {
-				return "Merged change · " + scheduleDuration(releasePatience) + " wait · check every " + every
+				return "Merged change · " + scheduleDuration(releasePatience) + " wait"
 			}
 		case "daily-summary":
 			if t.WhenKind == "daily" {

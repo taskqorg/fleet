@@ -980,7 +980,7 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 		Reopened: int64(p.Reopened), Lifecycle: &p.Lifecycle, TargetKind: &p.TargetKind, TargetId: &p.TargetID,
 		DefectClass: &p.DefectClass, RecurrenceCount: ptr(int64(p.Reopened)), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
-	out.Text, out.Data = visibleHandoffStall(q, p)
+	out.Text, out.Data = problemVisibleContent(q, p)
 	out.Observation = problemObservation(p)
 	if q.hubFleetOwn && p.ProjectID == nil {
 		out.FleetOwn = ptr(true)
@@ -1000,19 +1000,14 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 	if p.Rule == subscriptionStallRule && !fullAccess(q.person) {
 		out.Data = visibleWaitingRuns(q.person, p.Data)
 	}
-	if p.Rule == readinessCommonRule {
-		out.Text, out.Data = visibleCommonReadiness(q.person, p.Data)
-	}
 	if p.Rule != "" {
 		out.Rule = &p.Rule
 	}
 	out.WaitsFor = optStr(waits)
-	if p.Source == connectionHealthSource && p.OwnerBotID == nil {
-		out.OwnerName = optStr(jsonPathString(p.Data, "reader"))
-	}
+	out.OwnerName = problemOwnerName(p, db.ProblemOwnerInfoRow{})
 	if p.OwnerBotID != nil {
 		if owner, ok := problemOwnerInfo(q, *p.OwnerBotID, owners); ok {
-			out.OwnerName = &owner.Name
+			out.OwnerName = problemOwnerName(p, owner)
 			if owner.Unavailable {
 				out.OwnerPaused = ptr(true)
 			}
@@ -1084,15 +1079,30 @@ func hubProblem(q *Request, p contract.ProblemRow) (contract.ProblemRow, error) 
 	return p, err
 }
 
+func problemVisibleContent(q *Request, p db.Problem) (string, json.RawMessage) {
+	if p.Rule == readinessCommonRule {
+		return visibleCommonReadiness(q.person, p.Data)
+	}
+	return visibleHandoffStall(q, p)
+}
+
+func problemOwnerName(p db.Problem, owner db.ProblemOwnerInfoRow) *string {
+	if p.OwnerBotID == nil && p.Source == connectionHealthSource {
+		return optStr(jsonPathString(p.Data, "reader"))
+	}
+	return optStr(owner.Name)
+}
+
 func problemOwnerInfo(q *Request, id string, owners map[string]db.ProblemOwnerInfoRow) (db.ProblemOwnerInfoRow, bool) {
 	if owner, ok := owners[id]; ok {
 		return owner, true
 	}
-	owner, err := q.db().ProblemOwnerInfo(q.ctx(), id)
-	if err == nil {
-		owners[id] = owner
+	rows, err := q.db().ProblemOwnerInfo(q.ctx(), []string{id})
+	if err != nil || len(rows) == 0 {
+		return db.ProblemOwnerInfoRow{}, false
 	}
-	return owner, err == nil
+	owners[id] = rows[0]
+	return rows[0], true
 }
 
 // problemsSubject: the owner bot's conversation for its batches of problems (one message per pass).

@@ -166,13 +166,14 @@ export function FacetChips(p: {
 
 /* ---------- Group header row for grouped lists ---------- */
 
-export function GroupHeader(p: { icon: IconName; label: string; count: number; open: boolean; onToggle: () => void; tone?: Tone }) {
+export function GroupHeader(p: { icon: IconName; label: string; count: number; open: boolean; onToggle: () => void; tone?: Tone; trailing?: JSX.Element }) {
   return (
     <button type="button" class={['group-h', `t-${p.tone ?? 'neutral'}`]} aria-expanded={p.open ? 'true' : 'false'} onClick={() => p.onToggle()}>
       <span class={['chev', { open: p.open }]}><Icon name="chevron-down" /></span>
       <Icon name={p.icon} />
       <b>{p.label}</b>
       <span class="num">{p.count.toLocaleString('en')}</span>
+      {p.trailing}
     </button>
   );
 }

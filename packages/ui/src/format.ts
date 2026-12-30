@@ -130,6 +130,25 @@ export function liveChartLabels(timeZone?: string) {
   return { day: day.format, hour: hour.format, dayRange: (from: number, to: number) => day.formatRange(from, to) };
 }
 
+/** Compact catalog times share a zone label and keep the year when a date crosses the year boundary. */
+export function catalogTimeLabels(timeZone?: string) {
+  const labels = liveChartLabels(timeZone);
+  const day = new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short' });
+  const year = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric' });
+  return {
+    zone: day.resolvedOptions().timeZone,
+    format(value?: string) {
+      const t = timeOf(value);
+      if (t == null) return 'Time unknown';
+      const now = Date.now();
+      const sameYear = year.format(t) === year.format(now);
+      const clock = labels.hour(t);
+      if (sameYear && labels.day(t) === labels.day(now)) return clock;
+      return day.format(t) + (sameYear ? '' : ' ' + year.format(t)) + ' ' + clock;
+    },
+  };
+}
+
 /** Time left until a future moment (a reset countdown): 40s, 4m, 2h, 3d, then the date; "now" when it has passed. */
 export function countdown(t: number, now: number): Formatted {
   const s = Math.floor((t - now) / 1000);
