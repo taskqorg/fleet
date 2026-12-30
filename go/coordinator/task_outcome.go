@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -141,6 +143,30 @@ func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, poli
 // Spending needs the same installation decision and milestone without the separate live-check verdict.
 func taskOutcomeInstallation(q *Request, t db.Task, retained db.TaskDeliveryResult) (string, deliveryMergedPR, time.Time, error) {
 	return taskOutcomeInstallationWithPolicy(q, t, retained, nil)
+}
+
+// taskMergedChange reads the task's retained merge even after the repository
+// leaves the recent Delivery list.
+func taskMergedChange(q *Request, id string, project *string) (*contract.TaskMergedChange, error) {
+	if project == nil || q.hubProject != "" && *project != q.hubProject {
+		return nil, nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && deref(proof.ProjectID) != *project {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := taskLoad(q, id)
+	if err != nil || deref(t.ProjectID) != *project {
+		return nil, err
+	}
+	state, pr, _, err := taskOutcomeInstallation(q, t, proof)
+	if err != nil || state != "merged" && state != "installed" || pr.URL == "" {
+		return nil, err
+	}
+	return &contract.TaskMergedChange{ChangeUrl: pr.URL, HeadSha: pr.HeadSHA, MergeSha: pr.MergeSHA}, nil
 }
 
 func taskOutcomeInstallationWithPolicy(q *Request, t db.Task, retained db.TaskDeliveryResult, policyOf func(string) deliveryProjectPolicy) (string, deliveryMergedPR, time.Time, error) {

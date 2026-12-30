@@ -602,7 +602,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 			},
 			mcpserve.Tool{
 				Name:        "task_get",
-				Description: "Read one task of a granted project by its exact task UUID copied verbatim from tasks_list. Never reconstruct, pad or recall a UUID from memory; on a not-found error, re-run tasks_list and pass its exact returned id.",
+				Description: "Read one task of a granted project by its exact task UUID copied verbatim from tasks_list. The optional mergedChange gives the exact retained changeUrl, headSha and mergeSha. Never reconstruct, pad or recall a UUID from memory; on a not-found error, re-run tasks_list and pass its exact returned id.",
 				InputSchema: jsonBytes(hubToolSchema{
 					Type:     "object",
 					Required: []string{"projectId", "taskId"},
