@@ -52,8 +52,10 @@ function listLayout(values: unknown[]): string[] | null {
 function rebaseProjectValue(base: unknown, edited: unknown, saved: unknown, lists: ListReconciliation, field: string): unknown {
   if (canonical(edited) === canonical(base)) return saved;
   if (canonical(saved) === canonical(base) || canonical(saved) === canonical(edited)) return edited;
-  if (isRec(base) && isRec(edited) && isRec(saved)) {
-    if (field !== 'artifact_rules') return rebaseProjectFields(base, edited, saved, lists, field);
+  // An inherited integration has no authored fields, so a draft can add one without replacing the saved section.
+  const baseFields = isRec(base) ? base : field === 'integration' && base == null ? {} : null;
+  if (baseFields && isRec(edited) && isRec(saved)) {
+    if (field !== 'artifact_rules') return rebaseProjectFields(baseFields, edited, saved, lists, field);
     // A retention rule's scope, action and destination must stay consistent.
     lists.fields.add(field);
     return lists.useDraft ? edited : saved;
