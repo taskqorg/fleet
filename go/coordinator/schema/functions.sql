@@ -629,7 +629,7 @@ BEGIN
   ELSIF k = 'release' AND r.field = 'update' THEN ttl := 'Update to ' || coalesce(r.value->>'version', '');
   ELSE ttl := r.target || ' ' || r.field; END IF;
   INSERT INTO activity (at, kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
-  VALUES (coalesce(event_at, now()), k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),
+  VALUES (coalesce(event_at, clock_timestamp()), k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),
    pid, tid, sid, hid, bid, xid, hold, gk, det);
  EXCEPTION WHEN OTHERS THEN
   PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true); RAISE;

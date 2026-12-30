@@ -109,6 +109,7 @@ func projectPrepareCheckout(q *Request, r *contract.ProjectPrepareCheckoutReques
 		}
 		callerSession = caller.SessionID
 	}
+	defer sendsPersonDecision(q)()
 	found := false
 	for _, host := range hosts {
 		if r.HostId != nil && *r.HostId != host.ID {
