@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -117,9 +118,25 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 		if bundle.ProjectID != project || bundle.Revision == "" || bundle.Release == "" ||
 			bundle.SHA256 != sha256Text(bundle.Text) || strings.Count(bundle.Text, "\n# fdesign\n") != 1 ||
 			!strings.Contains(bundle.Text, "fdesign revision") || !strings.Contains(bundle.Text, "Fork the retained design") ||
+			!strings.Contains(bundle.Text, "## Before showing a comparison") ||
 			strings.Contains(bundle.Text, "# Fleet fdesign workflow") != (project == "fleet") {
 			t.Errorf("incomplete or out-of-scope fdesign bundle for project %q", project)
 		}
+	}
+	// The shipped designer delegates the workflow to the shared entry. Its
+	// profile must not bring back a separate decision path.
+	designer := agentView[struct {
+		Instructions string `json:"instructions"`
+	}](json.RawMessage(byID["agent/codex-designer"].raw))
+	if !strings.Contains(designer.Instructions, "fdesign") || strings.Contains(designer.Instructions, "question_ask") {
+		t.Error("codex-designer must use the shared fdesign entry for design decisions")
+	}
+	designerSkills, err := profileSkills(json.RawMessage(byID["agent/codex-designer"].raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(designerSkills, func(skill pipelineSkill) bool { return skill.ID == "modern-web-guidance" }) {
+		t.Error("codex-designer must load modern-web-guidance")
 	}
 	// Use the loader that supplies worker and reviewer execution payloads. These roles share
 	// the handoff instructions through their existing skill, including on saved profiles.
