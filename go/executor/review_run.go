@@ -255,6 +255,10 @@ func (r *reviewCopy) goModules() error {
 		return errors.New("this head has no Go module, and only Go is supported")
 	}
 	host, err := exec.LookPath("go")
+	if os.Getenv(heavyGoShimEnv) != "" {
+		// goFetch clears the launch environment, so discovery must use Go itself.
+		host, err = underlyingGo()
+	}
 	if err != nil {
 		host = "/usr/local/go/bin/go"
 	}

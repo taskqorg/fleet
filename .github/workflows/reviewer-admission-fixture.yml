@@ -1,0 +1,37 @@
+name: Reviewer and bot admission fixture
+on:
+  pull_request:
+    paths:
+      - .github/workflows/reviewer-admission-fixture.yml
+      - tests/reviewer-admission/**
+permissions:
+  contents: read
+jobs:
+  closed-copy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      FIXTURE_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/go-cached
+        with:
+          name: test
+      - name: Exercise reviewer and bot in a disposable guest
+        env:
+          FIXTURE_RUNNER: ${{ runner.environment }}
+        run: bash tests/reviewer-admission/run.sh
+      - name: Hash retained original
+        if: always()
+        working-directory: ${{ runner.temp }}/reviewer-admission
+        run: find . -maxdepth 1 -type f ! -name originals.sha256 -print0 | sort -z | xargs -0 -r sha256sum > originals.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reviewer-admission-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reviewer-admission/
+          retention-days: 90
+          if-no-files-found: error

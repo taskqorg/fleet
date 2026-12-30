@@ -1,0 +1,103 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A scratch coordinator authenticates the real host exchange and persists its
+// own events. Only the host and execution identities are seeded here.
+func TestReviewerAdmissionFixture(t *testing.T) {
+	root := os.Getenv("FIXTURE_ROOT")
+	if root == "" || os.Getenv("FLEET_CHECK_SCRATCH") != "1" ||
+		!strings.HasPrefix(os.Getenv("PGHOST"), "/proc/") || !strings.HasSuffix(os.Getenv("PGHOST"), "/fd/8/pg") {
+		t.Fatal("requires a fresh check-scratch --pg coordinator")
+	}
+	env := openTestCoordinator(t, false)
+	const host = "review-admission-linux"
+	secret := env.registerHost(t, host)
+	lifecycleSQL(t, env, "INSERT INTO heavy_command_group(id,state) VALUES('review-fixture','{\"Enabled\":true}')")
+	lifecycleSQL(t, env, "INSERT INTO heavy_command_member(host_id,group_id) VALUES($1,'review-fixture')", host)
+	lifecycleTask(t, env, "fixture-bot-task", "fixture-bot", "bot-first", "running")
+	lifecycleTask(t, env, "fixture-review-task", "fixture-review", "review", "running")
+	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at)
+		VALUES('bot-resume','agent_run','running','confirmed','fixture-bot-task','fixture-bot',$1,now())`, testOwnerEmail)
+	lifecycleSQL(t, env, "UPDATE execution SET host_id=$1 WHERE id IN ('bot-first','review','bot-resume')", host)
+	credential := filepath.Join(root, "fixture-key")
+	if err := os.WriteFile(credential, []byte(secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(credential)
+	evidence, err := os.Create(filepath.Join(os.Getenv("FIXTURE_EVIDENCE"), "coordinator.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evidence.Close()
+	ctx, cancel := context.WithTimeout(env.ctx, 330*time.Second)
+	defer cancel()
+	cmd := osexec.CommandContext(ctx, filepath.Join(root, "executor"), "review-admission-fixture", env.server.URL)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	for _, name := range []string{"PATH", "LANG", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+		"FIXTURE_ROOT", "FIXTURE_EVIDENCE", "FIXTURE_CHECKOUT", "FIXTURE_HEAD", "FIXTURE_MODULES"} {
+		cmd.Env = append(cmd.Env, name+"="+os.Getenv(name))
+	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+filepath.Join(root, "tmp"))
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var runErr error
+	active := true
+	for active {
+		select {
+		case runErr = <-done:
+			active = false
+		case <-ticker.C:
+			if _, err := os.Stat(filepath.Join(os.Getenv("FIXTURE_EVIDENCE"), "all-settled")); err == nil {
+				continue
+			}
+			var count int
+			err := env.ownerStore.pool.QueryRow(ctx, `SELECT count(*) FROM heavy_command_group,
+				jsonb_array_elements(coalesce(state->'Entries','[]')) AS entry
+				WHERE id='review-fixture' AND entry->>'State'='settled'`).Scan(&count)
+			if err == nil && count == 3 {
+				if err := os.WriteFile(filepath.Join(os.Getenv("FIXTURE_EVIDENCE"), "all-settled"), []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0600); err != nil {
+					t.Error(err)
+					cancel()
+				}
+			}
+		}
+	}
+	rows, err := env.ownerStore.pool.Query(env.ctx, "SELECT seq, at, entry FROM heavy_command_group_event WHERE group_id='review-fixture' ORDER BY seq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int64
+		var at time.Time
+		var entry json.RawMessage
+		if err := rows.Scan(&seq, &at, &entry); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(evidence).Encode(map[string]any{"seq": seq, "at": at.UTC(), "entry": entry}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+}

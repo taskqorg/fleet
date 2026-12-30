@@ -107,10 +107,11 @@ func heavyGoBuild(args []string) bool {
 	return len(args) > 0 && (args[0] == "build" || args[0] == "test")
 }
 
-func runHeavyGo(args []string) error {
+// underlyingGo finds the first host Go executable after skipping Fleet's own launch shim.
+func underlyingGo() (string, error) {
 	self, err := os.Stat(exe())
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if !filepath.IsAbs(dir) {
@@ -121,21 +122,28 @@ func runHeavyGo(args []string) error {
 			continue
 		}
 		info, err := os.Stat(goTool)
-		if err != nil || os.SameFile(info, self) {
-			continue
+		if err == nil && !os.SameFile(info, self) {
+			return goTool, nil
 		}
-		if heavyGoBuild(args) && os.Getenv("FLEET_HEAVY_CONTROL") != "" && !heldHeavyLocal("go") {
-			if modeDir := os.Getenv(codeGoModeEnv); modeDir != "" {
-				if err := requireDisabledCodeGo(modeDir); err != nil {
-					return err
-				}
-			} else {
-				return runHeavyLocal(append([]string{"go", "--", goTool}, args...))
-			}
-		}
-		return syscall.Exec(goTool, append([]string{goTool}, args...), os.Environ())
 	}
-	return errors.New("underlying Go executable unavailable on PATH")
+	return "", errors.New("underlying Go executable unavailable on PATH")
+}
+
+func runHeavyGo(args []string) error {
+	goTool, err := underlyingGo()
+	if err != nil {
+		return err
+	}
+	if heavyGoBuild(args) && os.Getenv("FLEET_HEAVY_CONTROL") != "" && !heldHeavyLocal("go") {
+		if modeDir := os.Getenv(codeGoModeEnv); modeDir != "" {
+			if err := requireDisabledCodeGo(modeDir); err != nil {
+				return err
+			}
+		} else {
+			return runHeavyLocal(append([]string{"go", "--", goTool}, args...))
+		}
+	}
+	return syscall.Exec(goTool, append([]string{goTool}, args...), os.Environ())
 }
 
 func heldHeavyLocal(tool string) bool {
