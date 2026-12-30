@@ -7,13 +7,21 @@ ON CONFLICT (trigger_id, revision) DO NOTHING;
 
 -- Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
 
--- name: TriggerGet :one
-SELECT * FROM trigger WHERE id = $1;
+-- name: TriggerGetFields :one
+SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
+       daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires,
+       last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at,
+       observed_schedule_day, scheduled_fires, delivery_watch, shadow, enabled_by, op, op_input
+FROM trigger WHERE id = $1;
 
--- name: TriggerList :many
+-- name: TriggerListFields :many
 -- The triggers of one target with the last wake each one caused (bot targets only): the run of its newest message in the
 -- bot's conversations, or its newest skipped wake (trigger_log), whichever is later.
-SELECT sqlc.embed(t),
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind,
+       t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor,
+       t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error,
+       t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch,
+       t.shadow, t.enabled_by, t.op, t.op_input,
        coalesce(r.state, '')::text AS last_state,
        coalesce(r.observation, '')::text AS last_observation,
        coalesce(r.reason, '')::text AS last_reason,
@@ -53,9 +61,13 @@ WHERE (sqlc.narg(session_id)::text IS NOT NULL AND t.session_id = sqlc.narg(sess
    OR (sqlc.narg(bot_id)::text IS NOT NULL AND t.bot_id = sqlc.narg(bot_id))
 ORDER BY lower(t.name), t.id;
 
--- name: TriggerDue :many
+-- name: TriggerDueFields :many
 -- Enabled timed triggers whose target is live; the pass decides from the time and zone which are due.
-SELECT t.*
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind,
+       t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor,
+       t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error,
+       t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch,
+       t.shadow, t.enabled_by, t.op, t.op_input
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id
 LEFT JOIN bot b ON b.id = t.bot_id
@@ -181,9 +193,13 @@ SELECT coalesce(bot_id, '')::text AS bot_id, coalesce(subject, '')::text AS subj
 -- name: TriggerSubjectTasks :many
 SELECT task_id FROM bot_task WHERE session_id = $1 AND tombstoned_at IS NULL;
 
--- name: TriggerOverview :many
+-- name: TriggerOverviewFields :many
 -- A visible trigger must also have a visible, live target, or call an operation. Do not return the trigger's message text to the client.
-SELECT sqlc.embed(t),
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind,
+       t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor,
+       t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error,
+       t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch,
+       t.shadow, t.enabled_by, t.op, t.op_input,
        coalesce(nullif(br.name, ''), nullif(b.code, ''), nullif(s.title, ''), nullif(s.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
        coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,

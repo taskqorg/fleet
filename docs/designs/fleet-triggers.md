@@ -52,6 +52,8 @@ A session trigger on a bot's conversation for one subject (a problem's) limits t
 
 Focus for the condition: a session target uses the session's focus (`focus_set` projects, else every project its director may see), as watch does today. A bot target uses the bot's project.
 
+Coordinator reads use the canonical trigger fields and do not require the retired `trigger.task_project_id` column. Keep the column through the compatibility release. Remove it only after verifying that the rollback coordinator can serve Schedule and run the trigger and stall reads without it.
+
 ## Pass
 
 One single-flight pass runs every `FLEET_TRIGGER_TICK_MS` (default 15000; a setting, not a limit) and also when the change stream wakes, which the bot pass does today. For each enabled trigger whose time has come:

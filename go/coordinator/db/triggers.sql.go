@@ -216,8 +216,12 @@ func (q *Queries) TriggerDeleteIDs(ctx context.Context, ids []string) error {
 	return err
 }
 
-const triggerDue = `-- name: TriggerDue :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by, t.task_project_id, t.op, t.op_input
+const triggerDueFields = `-- name: TriggerDueFields :many
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind,
+       t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor,
+       t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error,
+       t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch,
+       t.shadow, t.enabled_by, t.op, t.op_input
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id
 LEFT JOIN bot b ON b.id = t.bot_id
@@ -227,16 +231,51 @@ WHERE t.enabled AND t.when_kind <> 'manual'
 ORDER BY t.id
 `
 
+type TriggerDueFieldsRow struct {
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
+	EnabledBy           string
+	Op                  string
+	OpInput             []byte
+}
+
 // Enabled timed triggers whose target is live; the pass decides from the time and zone which are due.
-func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
-	rows, err := q.db.Query(ctx, triggerDue)
+func (q *Queries) TriggerDueFields(ctx context.Context) ([]TriggerDueFieldsRow, error) {
+	rows, err := q.db.Query(ctx, triggerDueFields)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Trigger
+	var items []TriggerDueFieldsRow
 	for rows.Next() {
-		var i Trigger
+		var i TriggerDueFieldsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.SessionID,
@@ -268,7 +307,6 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 			&i.DeliveryWatch,
 			&i.Shadow,
 			&i.EnabledBy,
-			&i.TaskProjectID,
 			&i.Op,
 			&i.OpInput,
 		); err != nil {
@@ -282,15 +320,54 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 	return items, nil
 }
 
-const triggerGet = `-- name: TriggerGet :one
+const triggerGetFields = `-- name: TriggerGetFields :one
 
-SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at, observed_schedule_day, scheduled_fires, delivery_watch, shadow, enabled_by, task_project_id, op, op_input FROM trigger WHERE id = $1
+SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
+       daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires,
+       last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at,
+       observed_schedule_day, scheduled_fires, delivery_watch, shadow, enabled_by, op, op_input
+FROM trigger WHERE id = $1
 `
 
+type TriggerGetFieldsRow struct {
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
+	EnabledBy           string
+	Op                  string
+	OpInput             []byte
+}
+
 // Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
-func (q *Queries) TriggerGet(ctx context.Context, id string) (Trigger, error) {
-	row := q.db.QueryRow(ctx, triggerGet, id)
-	var i Trigger
+func (q *Queries) TriggerGetFields(ctx context.Context, id string) (TriggerGetFieldsRow, error) {
+	row := q.db.QueryRow(ctx, triggerGetFields, id)
+	var i TriggerGetFieldsRow
 	err := row.Scan(
 		&i.ID,
 		&i.SessionID,
@@ -322,7 +399,6 @@ func (q *Queries) TriggerGet(ctx context.Context, id string) (Trigger, error) {
 		&i.DeliveryWatch,
 		&i.Shadow,
 		&i.EnabledBy,
-		&i.TaskProjectID,
 		&i.Op,
 		&i.OpInput,
 	)
@@ -363,8 +439,12 @@ func (q *Queries) TriggerLegacyWakeExists(ctx context.Context, arg TriggerLegacy
 	return exists, err
 }
 
-const triggerList = `-- name: TriggerList :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by, t.task_project_id, t.op, t.op_input,
+const triggerListFields = `-- name: TriggerListFields :many
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind,
+       t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor,
+       t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error,
+       t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch,
+       t.shadow, t.enabled_by, t.op, t.op_input,
        coalesce(r.state, '')::text AS last_state,
        coalesce(r.observation, '')::text AS last_observation,
        coalesce(r.reason, '')::text AS last_reason,
@@ -405,64 +485,94 @@ WHERE ($1::text IS NOT NULL AND t.session_id = $1)
 ORDER BY lower(t.name), t.id
 `
 
-type TriggerListParams struct {
+type TriggerListFieldsParams struct {
 	SessionID *string
 	BotID     *string
 }
 
-type TriggerListRow struct {
-	Trigger         Trigger
-	LastState       string
-	LastObservation string
-	LastReason      string
-	LastRunAt       pgtype.Timestamptz
+type TriggerListFieldsRow struct {
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
+	EnabledBy           string
+	Op                  string
+	OpInput             []byte
+	LastState           string
+	LastObservation     string
+	LastReason          string
+	LastRunAt           pgtype.Timestamptz
 }
 
 // The triggers of one target with the last wake each one caused (bot targets only): the run of its newest message in the
 // bot's conversations, or its newest skipped wake (trigger_log), whichever is later.
-func (q *Queries) TriggerList(ctx context.Context, arg TriggerListParams) ([]TriggerListRow, error) {
-	rows, err := q.db.Query(ctx, triggerList, arg.SessionID, arg.BotID)
+func (q *Queries) TriggerListFields(ctx context.Context, arg TriggerListFieldsParams) ([]TriggerListFieldsRow, error) {
+	rows, err := q.db.Query(ctx, triggerListFields, arg.SessionID, arg.BotID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TriggerListRow
+	var items []TriggerListFieldsRow
 	for rows.Next() {
-		var i TriggerListRow
+		var i TriggerListFieldsRow
 		if err := rows.Scan(
-			&i.Trigger.ID,
-			&i.Trigger.SessionID,
-			&i.Trigger.BotID,
-			&i.Trigger.ProjectID,
-			&i.Trigger.Revision,
-			&i.Trigger.Name,
-			&i.Trigger.PresetID,
-			&i.Trigger.Text,
-			&i.Trigger.WhenKind,
-			&i.Trigger.EveryMs,
-			&i.Trigger.DailyTime,
-			&i.Trigger.DailyZone,
-			&i.Trigger.IfChanged,
-			&i.Trigger.Enabled,
-			&i.Trigger.EffectiveSince,
-			&i.Trigger.ChangeCursor,
-			&i.Trigger.NextAt,
-			&i.Trigger.LastSlot,
-			&i.Trigger.Fires,
-			&i.Trigger.LastFireAt,
-			&i.Trigger.QuietChecks,
-			&i.Trigger.QuietSince,
-			&i.Trigger.LastError,
-			&i.Trigger.LimitsSignaled,
-			&i.Trigger.CreatedAt,
-			&i.Trigger.ObservedScheduleDay,
-			&i.Trigger.ScheduledFires,
-			&i.Trigger.DeliveryWatch,
-			&i.Trigger.Shadow,
-			&i.Trigger.EnabledBy,
-			&i.Trigger.TaskProjectID,
-			&i.Trigger.Op,
-			&i.Trigger.OpInput,
+			&i.ID,
+			&i.SessionID,
+			&i.BotID,
+			&i.ProjectID,
+			&i.Revision,
+			&i.Name,
+			&i.PresetID,
+			&i.Text,
+			&i.WhenKind,
+			&i.EveryMs,
+			&i.DailyTime,
+			&i.DailyZone,
+			&i.IfChanged,
+			&i.Enabled,
+			&i.EffectiveSince,
+			&i.ChangeCursor,
+			&i.NextAt,
+			&i.LastSlot,
+			&i.Fires,
+			&i.LastFireAt,
+			&i.QuietChecks,
+			&i.QuietSince,
+			&i.LastError,
+			&i.LimitsSignaled,
+			&i.CreatedAt,
+			&i.ObservedScheduleDay,
+			&i.ScheduledFires,
+			&i.DeliveryWatch,
+			&i.Shadow,
+			&i.EnabledBy,
+			&i.Op,
+			&i.OpInput,
 			&i.LastState,
 			&i.LastObservation,
 			&i.LastReason,
@@ -573,8 +683,12 @@ func (q *Queries) TriggerMonitorWake(ctx context.Context) error {
 	return err
 }
 
-const triggerOverview = `-- name: TriggerOverview :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by, t.task_project_id, t.op, t.op_input,
+const triggerOverviewFields = `-- name: TriggerOverviewFields :many
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind,
+       t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor,
+       t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error,
+       t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch,
+       t.shadow, t.enabled_by, t.op, t.op_input,
        coalesce(nullif(br.name, ''), nullif(b.code, ''), nullif(s.title, ''), nullif(s.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
        coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
@@ -599,60 +713,90 @@ WHERE s.id IS NOT NULL OR b.id IS NOT NULL OR t.op <> ''
 ORDER BY lower(t.name), t.id
 `
 
-type TriggerOverviewRow struct {
-	Trigger      Trigger
-	TargetName   string
-	BotPaused    bool
-	OverdueSeq   int64
-	RunawaySeq   int64
-	OverdueOwner string
-	RunawayOwner string
+type TriggerOverviewFieldsRow struct {
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
+	EnabledBy           string
+	Op                  string
+	OpInput             []byte
+	TargetName          string
+	BotPaused           bool
+	OverdueSeq          int64
+	RunawaySeq          int64
+	OverdueOwner        string
+	RunawayOwner        string
 }
 
 // A visible trigger must also have a visible, live target, or call an operation. Do not return the trigger's message text to the client.
-func (q *Queries) TriggerOverview(ctx context.Context) ([]TriggerOverviewRow, error) {
-	rows, err := q.db.Query(ctx, triggerOverview)
+func (q *Queries) TriggerOverviewFields(ctx context.Context) ([]TriggerOverviewFieldsRow, error) {
+	rows, err := q.db.Query(ctx, triggerOverviewFields)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TriggerOverviewRow
+	var items []TriggerOverviewFieldsRow
 	for rows.Next() {
-		var i TriggerOverviewRow
+		var i TriggerOverviewFieldsRow
 		if err := rows.Scan(
-			&i.Trigger.ID,
-			&i.Trigger.SessionID,
-			&i.Trigger.BotID,
-			&i.Trigger.ProjectID,
-			&i.Trigger.Revision,
-			&i.Trigger.Name,
-			&i.Trigger.PresetID,
-			&i.Trigger.Text,
-			&i.Trigger.WhenKind,
-			&i.Trigger.EveryMs,
-			&i.Trigger.DailyTime,
-			&i.Trigger.DailyZone,
-			&i.Trigger.IfChanged,
-			&i.Trigger.Enabled,
-			&i.Trigger.EffectiveSince,
-			&i.Trigger.ChangeCursor,
-			&i.Trigger.NextAt,
-			&i.Trigger.LastSlot,
-			&i.Trigger.Fires,
-			&i.Trigger.LastFireAt,
-			&i.Trigger.QuietChecks,
-			&i.Trigger.QuietSince,
-			&i.Trigger.LastError,
-			&i.Trigger.LimitsSignaled,
-			&i.Trigger.CreatedAt,
-			&i.Trigger.ObservedScheduleDay,
-			&i.Trigger.ScheduledFires,
-			&i.Trigger.DeliveryWatch,
-			&i.Trigger.Shadow,
-			&i.Trigger.EnabledBy,
-			&i.Trigger.TaskProjectID,
-			&i.Trigger.Op,
-			&i.Trigger.OpInput,
+			&i.ID,
+			&i.SessionID,
+			&i.BotID,
+			&i.ProjectID,
+			&i.Revision,
+			&i.Name,
+			&i.PresetID,
+			&i.Text,
+			&i.WhenKind,
+			&i.EveryMs,
+			&i.DailyTime,
+			&i.DailyZone,
+			&i.IfChanged,
+			&i.Enabled,
+			&i.EffectiveSince,
+			&i.ChangeCursor,
+			&i.NextAt,
+			&i.LastSlot,
+			&i.Fires,
+			&i.LastFireAt,
+			&i.QuietChecks,
+			&i.QuietSince,
+			&i.LastError,
+			&i.LimitsSignaled,
+			&i.CreatedAt,
+			&i.ObservedScheduleDay,
+			&i.ScheduledFires,
+			&i.DeliveryWatch,
+			&i.Shadow,
+			&i.EnabledBy,
+			&i.Op,
+			&i.OpInput,
 			&i.TargetName,
 			&i.BotPaused,
 			&i.OverdueSeq,

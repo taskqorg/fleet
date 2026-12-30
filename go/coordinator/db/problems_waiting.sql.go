@@ -1058,8 +1058,13 @@ func (q *Queries) WaitingTaskStallExternalDecisions(ctx context.Context, taskIds
 	return items, nil
 }
 
-const waitingTaskStallObservationSchedules = `-- name: WaitingTaskStallObservationSchedules :many
-SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by, tr.task_project_id, tr.op, tr.op_input, coalesce(s.task_id, '')::text AS session_task_id
+const waitingTaskStallObservationSchedulesFields = `-- name: WaitingTaskStallObservationSchedulesFields :many
+SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text,
+       tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since,
+       tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since,
+       tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires,
+       tr.delivery_watch, tr.shadow, tr.enabled_by, tr.op, tr.op_input,
+       coalesce(s.task_id, '')::text AS session_task_id
 FROM trigger tr JOIN session s ON s.id=tr.session_id
 WHERE tr.project_id = ANY($1::text[]) AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
@@ -1070,59 +1075,89 @@ WHERE tr.project_id = ANY($1::text[]) AND s.project_id=tr.project_id
 ORDER BY tr.id
 `
 
-type WaitingTaskStallObservationSchedulesParams struct {
+type WaitingTaskStallObservationSchedulesFieldsParams struct {
 	ProjectIds []string
 	TaskIds    []string
 }
 
-type WaitingTaskStallObservationSchedulesRow struct {
-	Trigger       Trigger
-	SessionTaskID string
+type WaitingTaskStallObservationSchedulesFieldsRow struct {
+	ID                  string
+	SessionID           *string
+	BotID               *string
+	ProjectID           *string
+	Revision            int32
+	Name                string
+	PresetID            string
+	Text                string
+	WhenKind            string
+	EveryMs             *int64
+	DailyTime           string
+	DailyZone           string
+	IfChanged           []string
+	Enabled             bool
+	EffectiveSince      time.Time
+	ChangeCursor        int64
+	NextAt              *time.Time
+	LastSlot            string
+	Fires               int64
+	LastFireAt          *time.Time
+	QuietChecks         int64
+	QuietSince          *time.Time
+	LastError           *string
+	LimitsSignaled      []string
+	CreatedAt           time.Time
+	ObservedScheduleDay *string
+	ScheduledFires      []time.Time
+	DeliveryWatch       []byte
+	Shadow              bool
+	EnabledBy           string
+	Op                  string
+	OpInput             []byte
+	SessionTaskID       string
 }
 
-func (q *Queries) WaitingTaskStallObservationSchedules(ctx context.Context, arg WaitingTaskStallObservationSchedulesParams) ([]WaitingTaskStallObservationSchedulesRow, error) {
-	rows, err := q.db.Query(ctx, waitingTaskStallObservationSchedules, arg.ProjectIds, arg.TaskIds)
+func (q *Queries) WaitingTaskStallObservationSchedulesFields(ctx context.Context, arg WaitingTaskStallObservationSchedulesFieldsParams) ([]WaitingTaskStallObservationSchedulesFieldsRow, error) {
+	rows, err := q.db.Query(ctx, waitingTaskStallObservationSchedulesFields, arg.ProjectIds, arg.TaskIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WaitingTaskStallObservationSchedulesRow
+	var items []WaitingTaskStallObservationSchedulesFieldsRow
 	for rows.Next() {
-		var i WaitingTaskStallObservationSchedulesRow
+		var i WaitingTaskStallObservationSchedulesFieldsRow
 		if err := rows.Scan(
-			&i.Trigger.ID,
-			&i.Trigger.SessionID,
-			&i.Trigger.BotID,
-			&i.Trigger.ProjectID,
-			&i.Trigger.Revision,
-			&i.Trigger.Name,
-			&i.Trigger.PresetID,
-			&i.Trigger.Text,
-			&i.Trigger.WhenKind,
-			&i.Trigger.EveryMs,
-			&i.Trigger.DailyTime,
-			&i.Trigger.DailyZone,
-			&i.Trigger.IfChanged,
-			&i.Trigger.Enabled,
-			&i.Trigger.EffectiveSince,
-			&i.Trigger.ChangeCursor,
-			&i.Trigger.NextAt,
-			&i.Trigger.LastSlot,
-			&i.Trigger.Fires,
-			&i.Trigger.LastFireAt,
-			&i.Trigger.QuietChecks,
-			&i.Trigger.QuietSince,
-			&i.Trigger.LastError,
-			&i.Trigger.LimitsSignaled,
-			&i.Trigger.CreatedAt,
-			&i.Trigger.ObservedScheduleDay,
-			&i.Trigger.ScheduledFires,
-			&i.Trigger.DeliveryWatch,
-			&i.Trigger.Shadow,
-			&i.Trigger.EnabledBy,
-			&i.Trigger.TaskProjectID,
-			&i.Trigger.Op,
-			&i.Trigger.OpInput,
+			&i.ID,
+			&i.SessionID,
+			&i.BotID,
+			&i.ProjectID,
+			&i.Revision,
+			&i.Name,
+			&i.PresetID,
+			&i.Text,
+			&i.WhenKind,
+			&i.EveryMs,
+			&i.DailyTime,
+			&i.DailyZone,
+			&i.IfChanged,
+			&i.Enabled,
+			&i.EffectiveSince,
+			&i.ChangeCursor,
+			&i.NextAt,
+			&i.LastSlot,
+			&i.Fires,
+			&i.LastFireAt,
+			&i.QuietChecks,
+			&i.QuietSince,
+			&i.LastError,
+			&i.LimitsSignaled,
+			&i.CreatedAt,
+			&i.ObservedScheduleDay,
+			&i.ScheduledFires,
+			&i.DeliveryWatch,
+			&i.Shadow,
+			&i.EnabledBy,
+			&i.Op,
+			&i.OpInput,
 			&i.SessionTaskID,
 		); err != nil {
 			return nil, err
