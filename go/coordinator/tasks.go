@@ -1541,12 +1541,13 @@ func withdrawSettledIdleDecision(q *Request, id string, pending bool) error {
 }
 
 type taskAcceptanceResult struct {
-	id           string
-	artifacts    []string
-	required     []string
-	liveEvidence []Artifact
-	delivery     *deliveryMergedPR
-	requireHuman bool
+	id               string
+	artifacts        []string
+	required         []string
+	liveEvidence     []Artifact
+	delivery         *deliveryMergedPR
+	requireHuman     bool
+	remainderThrough string
 }
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
@@ -1778,12 +1779,13 @@ func (r taskAcceptanceResult) matches(selected []string) bool {
 
 // acceptTask: the task an acceptance is asked for; EarlierResult selects its latest successful run over its latest.
 type acceptTask struct {
-	ID, Title              string
-	ProjectID              *string
-	EarlierResult          bool
-	AutoAccept             bool
-	FailedCheckExecutionID string
-	FailedCheckSummary     string
+	ID, Title               string
+	ProjectID               *string
+	EarlierResult           bool
+	ReconcileMergeOriginals bool
+	AutoAccept              bool
+	FailedCheckExecutionID  string
+	FailedCheckSummary      string
 }
 
 // requestAcceptance asks the task's acceptance question with the given artifacts (default: its stored originals). An open
@@ -1829,6 +1831,23 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	} else {
 		selected, err = eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", resultDelivery)
 	}
+	reconciled := false
+	if t.ReconcileMergeOriginals && (errors.Is(err, errRetainedResultReconciliation) ||
+		err == nil && !selected.matches(artifactIDs)) {
+		row, readErr := taskLoad(q, t.ID)
+		if readErr != nil {
+			return "", readErr
+		}
+		merged, reconcileErr := mergeOriginalsResult(q, row, artifactIDs, pending, nil)
+		if reconcileErr != nil {
+			return "", reconcileErr
+		}
+		if merged.id != "" {
+			selected, err = merged, nil
+			reconciled, t.EarlierResult = true, true
+		}
+	}
+
 	if err != nil {
 		return "", err
 	}
@@ -1884,12 +1903,13 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		return "", err
 	}
 	data := struct {
+		MergeOriginals         bool              `json:"mergeOriginals,omitempty"`
 		ArtifactIds            []string          `json:"artifactIds"`
 		EarlierResult          bool              `json:"earlierResult,omitempty"`
 		Delivery               *deliveryMergedPR `json:"delivery,omitempty"`
 		FailedCheckExecutionID string            `json:"failedCheckExecutionId,omitempty"`
 		FailedCheckSummary     string            `json:"failedCheckSummary,omitempty"`
-	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, FailedCheckExecutionID: t.FailedCheckExecutionID, FailedCheckSummary: t.FailedCheckSummary}
+	}{MergeOriginals: reconciled, ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, FailedCheckExecutionID: t.FailedCheckExecutionID, FailedCheckSummary: t.FailedCheckSummary}
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
 	// A site check without browser-session proof waits for a person instead of an automatic acceptance.
@@ -1972,6 +1992,7 @@ type questionData struct {
 	Blocker                string             `json:"blocker,omitempty"`
 	Need                   string             `json:"need,omitempty"` // what only the owner can give (classify_question)
 	SiteAccessKeys         []string           `json:"siteAccessKeys,omitempty"`
+	MergeOriginals         bool               `json:"mergeOriginals,omitempty"`
 	EarlierResult          bool               `json:"earlierResult"`
 	Idle                   bool               `json:"idle"`
 	StallEscalation        bool               `json:"stallEscalation,omitempty"`
@@ -2615,7 +2636,7 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
-	if err := carryRemainder(q, id, basis.executionID); err != nil {
+	if err := carryRemainder(q, id, firstString(basis.remainderThrough, basis.executionID)); err != nil {
 		return err
 	}
 	evidence, err := basis.record(q, by)
@@ -4295,6 +4316,7 @@ func init() {
 			}
 		}
 		offer := acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}
+		offer.ReconcileMergeOriginals = len(r.ArtifactIds) >= 2 && mayWriteIn(q.person, deref(t.ProjectID)) && mayDecideTask(q, t.ID)
 		var delivery *deliveryMergedPR
 		if q.hubFleet != nil || q.agent != "" {
 			offer.AutoAccept, delivery, err = requestedAutoAcceptance(q, t)

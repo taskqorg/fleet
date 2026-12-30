@@ -52,15 +52,16 @@ func (s *storedTaskAcceptance) UnmarshalJSON(b []byte) error {
 }
 
 type acceptanceBasis struct {
-	delivery      *deliveryMergedPR
-	policy        string
-	liveCheck     string
-	executionID   string
-	resultID      string
-	gap           bool // the close records a verification gap
-	gapDetail     string
-	reviewed      []string // the design, conditions and findings of an agent's acceptance, and what was not seen live
-	ownerDecision *contract.TaskVisualOwnerDecision
+	delivery         *deliveryMergedPR
+	policy           string
+	liveCheck        string
+	executionID      string
+	remainderThrough string
+	resultID         string
+	gap              bool // the close records a verification gap
+	gapDetail        string
+	reviewed         []string // the design, conditions and findings of an agent's acceptance, and what was not seen live
+	ownerDecision    *contract.TaskVisualOwnerDecision
 }
 
 // record is what the task keeps of its acceptance: who acted, as the signature of now, and what was checked. The row's
@@ -604,6 +605,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	basis.resultID = offer.ResultID
 	basis.failedCheck(offer.FailedCheckExecutionID, offer.Summary)
 	basis.executionID = selected.id
+	basis.remainderThrough = selected.remainderThrough
 	if ownerDecision != nil {
 		reviewed, basis.liveCheck, err = delegatedVisualReview(q, t, offer, selected.delivery, r.VisualReview)
 		if err != nil {
