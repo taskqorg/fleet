@@ -10,6 +10,8 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type deliveredTaskResult struct {
@@ -177,8 +179,32 @@ func visualResultGap(q *Request, t db.Task, executionID string, offer questionDa
 		return true, nil
 	}
 	missing, err := taskSiteProofMissing(q, t, executionID)
-	if err != nil || missing {
-		return missing, err
+	if err != nil {
+		return false, err
+	}
+	if missing && offer.Delivery != nil {
+		// An installed check in its own session can carry the browser proof.
+		// The fresh writer's report remains the implementation result.
+		_, handoffErr := q.db().TaskReopenedVisualWriter(q.ctx(), db.TaskReopenedVisualWriterParams{TaskID: t.ID, ExecutionID: executionID})
+		switch {
+		case errors.Is(handoffErr, pgx.ErrNoRows):
+		case handoffErr != nil:
+			return false, handoffErr
+		default:
+			check, pr, installed, err := currentInstalledCheck(q, t)
+			if err != nil {
+				return false, err
+			}
+			if installed && sameDeliveryRef(offer.Delivery, &pr) && check.verdict == "proven" && check.by == "" {
+				missing, err = taskSiteProofMissing(q, t, check.id)
+				if err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+	if missing {
+		return true, nil
 	}
 	// A pass that counts for the task can still leave a failure to whoever attached it.
 	if last, _, _, err := currentInstalledCheck(q, t); err != nil || last.verdict == "not_yet_proven" || offer.Delivery != nil {
@@ -222,6 +248,21 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 	project := deliveryPolicyForProject(q, deref(t.ProjectID))
 	if project.visualByPerson {
 		return none, nil
+	}
+	if offer.HumanOnly && offer.Delivery != nil {
+		publisher, err := exactVisualPublisher(q, t, *offer.Delivery)
+		if err != nil {
+			return none, err
+		}
+		if publisher != "" {
+			_, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return none, fail(409, "Request a current offer for the installed implementation. "+offer.InstalledGap)
+			}
+			if err != nil {
+				return none, err
+			}
+		}
 	}
 	check, pr, installed, err := currentInstalledCheck(q, t)
 	if err != nil || !installed || check.verdict == "not_yet_proven" {
@@ -481,7 +522,11 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, fail(403, "An independent project operator must decide this offer. Only the Fleet owner, or an agent acting for the owner, can waive minor-UI evidence.")
 	}
 	if reopen {
-		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		transition := "reopened_by_agent"
+		if answersInPerson(q) {
+			transition = "reopened_in_person"
+		}
+		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID, Transition: transition}); err != nil {
 			return empty, err
 		}
 		if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID}); err != nil {

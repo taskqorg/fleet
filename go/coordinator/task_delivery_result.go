@@ -1983,6 +1983,9 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	}
 	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publication.Execution})
 	if errors.Is(err, pgx.ErrNoRows) {
+		if needsDesignSelection(t) && taskDeliveryInstalled(pr) {
+			return reopenedVisualPublishedResult(q, t, pr, publication.Execution)
+		}
 		return none, fail(409, "No eligible implementation published the exact delivered head")
 	}
 	if err != nil {
