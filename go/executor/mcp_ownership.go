@@ -533,6 +533,9 @@ func startMCPChildWith(start func(*exec.Cmd) (*supervise.Proc, error), socket st
 	}
 	cmd := newCmd(exe(), root)
 	cmd.Env = mcpChildEnv(os.Getenv("PATH"))
+	if typed[mcpLaunch](spec).codeMode() {
+		passEnv(cmd, runMarkerKey)
+	}
 	for _, kv := range extraEnv {
 		if k, v, ok := strings.Cut(kv, "="); ok {
 			setEnv(cmd, k, v)

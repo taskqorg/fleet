@@ -191,6 +191,10 @@ type mcpLaunch struct {
 	OwnerSocket  string      `json:"ownerSocket"`
 }
 
+func (spec mcpLaunch) codeMode() bool {
+	return len(spec.Args) >= 2 && spec.Args[0].V == "mcp" && spec.Args[1].V == "code"
+}
+
 func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 	spec := typed[mcpLaunch](v)
 	command, err := trustedMCPExecutable(spec.Command)
@@ -213,7 +217,7 @@ func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 	}
 	cmd := obs.Command(command, args...)
 	cmd.Env = mcpChildEnv(spec.ChildPath)
-	if len(args) >= 2 && args[0] == "mcp" && args[1] == "code" {
+	if spec.codeMode() {
 		passEnv(cmd.Cmd, runMarkerKey)
 	}
 	if home := spec.ChildHome; home != "" {
