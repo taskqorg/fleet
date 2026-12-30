@@ -34,7 +34,7 @@ func (c heavyCommandClient) start(ctx context.Context, ticket phaseadmission.Tic
 	if err != nil {
 		return err
 	}
-	ok, err := c.journal.claimStart(ctx, ticket, scope)
+	ok, err := c.journal.stageStart(ctx, ticket, scope)
 	if err != nil || !ok {
 		return err
 	}

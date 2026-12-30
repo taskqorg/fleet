@@ -115,30 +115,31 @@ func liveHeavyReservations(ctx context.Context, conn *sql.Conn) (map[phaseadmiss
 	return live, scopes, rows.Err()
 }
 
-// claimStart is called by the trusted adapter after checking the coordinator's
-// full bundle grant. The scope is chosen before spawn and owned exclusively by
-// this ticket. A retry cannot become a second launcher.
-func (j heavyCommandJournal) claimStart(ctx context.Context, ticket phaseadmission.Ticket, scope string) (bool, error) {
+// stageStart records a grant before spawn. An executor that lost its launcher
+// can retry the same scope until a child records its identity in recordLaunch.
+func (j heavyCommandJournal) stageStart(ctx context.Context, ticket phaseadmission.Ticket, scope string) (bool, error) {
 	if !j.enabled {
 		return false, phaseadmission.ErrDisabled
 	}
 	if scope == "" {
 		return false, errors.New("missing heavy command process scope")
 	}
-	var claimed bool
+	var allowed bool
 	err := j.write(ctx, func(conn *sql.Conn) error {
 		now := nowMs()
-		r, err := conn.ExecContext(ctx, `UPDATE heavy_command_reservation SET state='start-intent',scope=?,start_intent_at=?,changed_at=?
-			WHERE request_id=? AND generation=? AND round=? AND state='prepared'`,
-			scope, now, now, ticket.ID, ticket.Generation, ticket.Round)
+		r, err := conn.ExecContext(ctx, `UPDATE heavy_command_reservation SET state='start-intent',scope=?,
+			start_intent_at=coalesce(start_intent_at,?),changed_at=coalesce(start_intent_at,?)
+			WHERE request_id=? AND generation=? AND round=? AND pid IS NULL
+			AND (state='prepared' OR (state='start-intent' AND scope=?))`,
+			scope, now, now, ticket.ID, ticket.Generation, ticket.Round, scope)
 		if err != nil {
 			return err
 		}
 		n, err := r.RowsAffected()
-		claimed = n == 1
+		allowed = n == 1
 		return err
 	})
-	return claimed && err == nil, err
+	return allowed && err == nil, err
 }
 
 type heavyCommandLaunch struct {

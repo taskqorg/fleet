@@ -47,7 +47,7 @@ func (c heavyCommandClient) exchange(req contract.HeavyCommandRequest) (contract
 
 // apply acts only on work received directly from the coordinator. A persisted
 // host observation can be resent until acknowledged. The grant reply may also
-// be resent, but only the journal's first start claimant may launch.
+// be resent, but only the launcher that records its identity may exec the tool.
 func (c heavyCommandClient) apply(ctx context.Context, work contract.HeavyCommandWork, command *exec.Cmd) error {
 	if work.Ticket.RequestId == "" || work.Ticket.Generation <= 0 || work.Ticket.Round <= 0 || work.Demand.HostId != c.host {
 		return errors.New("heavy command directive is not bound to this host")
