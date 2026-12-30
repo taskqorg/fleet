@@ -48,6 +48,9 @@ func TestACPManagedChromium(t *testing.T) {
 	if !filepath.IsAbs(slice) || filepath.Base(slice) != workerSlice {
 		t.Fatal("missing Fleet worker slice")
 	}
+	// Use the isolated HOME installation staged by acp-ci.sh. TestMain points
+	// FLEET_DATA_DIR at a disposable unit-test directory without install state.
+	t.Setenv("FLEET_DATA_DIR", "")
 	old := selfPath
 	selfPath = candidate
 	t.Cleanup(func() { selfPath = old })
