@@ -139,7 +139,9 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	pid := os.Getpid()
 	rootID, err := identity(pid)
 	noErr(t, err)
-	owner, err := newLocalMCPOwner(&workerMCPStore{root: pid, rootID: rootID}, execution)
+	owner, err := newLocalMCPOwner(&workerMCPStore{
+		root: pid, rootID: rootID, groupsFile: filepath.Join(dir, "mcp_groups.jsonl"), groups: map[int]string{},
+	}, execution)
 	noErr(t, err)
 	defer func() { _ = owner.close(); removeMCPOwnerDir(owner.dir) }()
 	secret := filepath.Join(dir, "host")
