@@ -3,7 +3,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSet
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  Button, Choice, CodeEditor, DetailSection, Disclosure, Empty, ErrorBanner, IdentityPicker, KvRow, Skeleton, StatusLine, TextField, focusOnMount,
+  Button, Choice, CodeEditor, DetailSection, Disclosure, Empty, ErrorBanner, IdentityPicker, KvRow, Skeleton, StatusLine, SwitchField, TextField, focusOnMount,
   ProjectRoleEditor, editRoleProfile, pickRoleMode, roleDraftProblem, type RoleAssignments, type RoleMode, type RoleModes,
 } from '../../../packages/ui/src/index.ts';
 import {
@@ -24,6 +24,14 @@ type Readiness = Ops['project_readiness']['reply'];
 export const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const recs = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRec) : []);
+
+const MERGE: Record<string, string> = { squash: 'squash', merge: 'merge commit', rebase: 'rebase' };
+
+export function projectChanges(integration: Record<string, unknown>, repos: Record<string, unknown>[]) {
+  const request = repos.length > 0 && repos.every(r => r.forge === 'gitlab') ? 'merge request' : 'pull request';
+  const method = str(integration.mergeMethod) || 'squash';
+  return { direct: integration.mode === 'direct', request, method: MERGE[method] ?? method, autoMerge: integration.autoMerge !== false };
+}
 
 /** Who accepts a visible result (go/coordinator/projects.go settingsDefaults, docs/contracts/task-lifecycle.md). */
 export function visualAcceptance(settings: Record<string, unknown>) {
@@ -111,6 +119,7 @@ export function ProjectEditor(props: {
   /** Inside a project's Setup facet: the project head above names it, so the editor shows no title of its own (OR-17). */
   embedded?: boolean;
   retentionOnly?: boolean;
+  repositoriesFirst?: boolean;
   /** Setup's Who works pencil: the editor shows only the agent roles and saves them (Save roles). */
   rolesOnly?: boolean;
   /** The name as edited, before Save: the project head shows it while the editor is open. */
@@ -356,11 +365,23 @@ export function ProjectEditor(props: {
     }
   };
 
+  const integration = () => {
+    const value = bundle().settings.integration;
+    return isRec(value) ? value : {};
+  };
+  const changes = createMemo(() => projectChanges(integration(), recs(bundle().settings.repos)));
   const renderBindings = (kind: 'repos' | 'environments', title: string, keys: string[]) => {
     const items = () => recs(bundle().settings[kind]);
     const change = (i: number, k: string, v: string) => setting(kind, items().map((item, n) => (n === i ? { ...item, [k]: v } : item)));
     return (
       <DetailSection title={title}>
+        <Show when={kind === 'repos' && props.repositoriesFirst && !changes().direct}>
+          <SwitchField label="Auto-merge" checked={changes().autoMerge}
+            description={(changes().request === 'merge request' ? 'Merge request' : 'Pull request') + ' · ' + changes().method}
+            onChange={autoMerge => setBundle(b => ({ ...b, settings: {
+              ...b.settings, integration: { ...(isRec(b.settings.integration) ? b.settings.integration : {}), autoMerge },
+            } }))} />
+        </Show>
         <For each={items()} keyed={false}>
           {(item, i) => (
             <div>
@@ -552,6 +573,9 @@ export function ProjectEditor(props: {
           <Show when={sourceState() === 'repository-changed'}>
             <p>Source configuration changed. Saving keeps this edited project version.</p>
           </Show>
+          <Show when={props.repositoriesFirst}>
+            {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
+          </Show>
           <Show when={props.id} keyed>
             {pid => (
               <DetailSection title="Readiness">
@@ -604,7 +628,9 @@ export function ProjectEditor(props: {
             </For>
             <KvRow icon="folder-open" label="Saved version" value={revision() ? String(revision()) : 'Not saved'} />
           </DetailSection>
-          {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
+          <Show when={!props.repositoriesFirst}>
+            {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
+          </Show>
           <DetailSection title="Visible results">
             <KvRow label="Accepted by" value={<Choice label="Accepted by" value={visual().person ? 'person' : 'agent'}
               options={[{ id: 'agent', label: 'Another agent' }, { id: 'person', label: 'A person' }]} onChange={id => setVisual('visualAcceptance', id)} />} />

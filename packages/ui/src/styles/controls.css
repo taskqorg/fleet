@@ -1,5 +1,47 @@
 /* Shared UI controls: buttons, badges, numbers, lists, filters, forms, charts, and editors. */
 @layer controls {
+  .switch-field { margin-block: 0.5rem 1rem; }
+  .switch-field p { margin: 0; }
+  .switch-field-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-block-size: 2.75rem;
+    max-inline-size: 20rem;
+    cursor: pointer;
+  }
+  .switch-field-row > :first-child { overflow-wrap: anywhere; }
+  .switch-field-state { margin-inline-start: auto; }
+  .switch-field-row input {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    flex: none;
+    inline-size: 2.5rem;
+    block-size: 1.375rem;
+    margin: 0;
+    padding: 0.13rem;
+    border: 1px solid var(--fg);
+    border-radius: 2rem;
+    background: var(--surface);
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .switch-field-row input::before {
+    content: '';
+    inline-size: 0.95rem;
+    block-size: 0.95rem;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .switch-field-row input:checked {
+    justify-content: end;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+  .switch-field-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
   /* Icon & Button */
   .icon { display: inline-flex; width: var(--size-icon); height: var(--size-icon); flex: none; }
   .rail.mini .nav-count.glyph .icon { display: none; }

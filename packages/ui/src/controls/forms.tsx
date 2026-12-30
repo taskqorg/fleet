@@ -41,6 +41,22 @@ export function TextField(p: {
   );
 }
 
+/** A binary draft field with a stable accessible label and a visible state. */
+export function SwitchField(p: {
+  label: string; checked: boolean; onChange: (checked: boolean) => void; description?: string;
+}) {
+  return (
+    <div class="switch-field" data-ui="switch-field">
+      <label class="switch-field-row">
+        <span>{p.label}</span>
+        <span aria-hidden="true" class="switch-field-state">{p.checked ? 'On' : 'Off'}</span>
+        <input type="checkbox" role="switch" checked={p.checked} onChange={e => p.onChange(e.currentTarget.checked)} />
+      </label>
+      <Show when={p.description}><p class="muted">{p.description}</p></Show>
+    </div>
+  );
+}
+
 /* ---------- Setting field ---------- */
 
 type SettingProps = {

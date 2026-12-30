@@ -19,7 +19,7 @@ import { projectIdOf, projectSegment, type ListFacet } from '../routes.ts';
 import type { Frame } from '../list-page.tsx';
 import { isCode } from '../codes.ts';
 import { idOf } from './delivery-model.tsx';
-import { ProjectEditor, str, visualAcceptance, visualAcceptanceScope, type ProjectDetailData } from './projects-editor.tsx';
+import { ProjectEditor, projectChanges, str, visualAcceptance, visualAcceptanceScope, type ProjectDetailData } from './projects-editor.tsx';
 import { Tasks } from './tasks.tsx';
 import { Results } from './results.tsx';
 import { Delivery } from './delivery.tsx';
@@ -444,14 +444,10 @@ function remoteParts(remote: string): { host: string; path: string } {
 }
 
 const FORGE: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab' };
-const MERGE: Record<string, string> = { squash: 'squash', merge: 'merge commit', rebase: 'rebase' };
-
 /** How a change lands, in words: "merge request, squash, merged automatically", or "pushed to the default branch". */
-function changesLine(integration: Record<string, unknown>, forges: string[]): string {
-  if (str(integration.mode) === 'direct') return 'pushed to the default branch';
-  const request = forges.length > 0 && forges.every(f => f === 'gitlab') ? 'merge request' : 'pull request';
-  const method = MERGE[str(integration.mergeMethod) || 'squash'] ?? str(integration.mergeMethod);
-  return [request, method, integration.autoMerge === false ? 'merged by hand' : 'merged automatically'].join(', ');
+function changesLine(integration: Record<string, unknown>, repos: Record<string, unknown>[]): string {
+  const { direct, request, method, autoMerge } = projectChanges(integration, repos);
+  return direct ? 'pushed to the default branch' : [request, method, autoMerge ? 'merged automatically' : 'merged by hand'].join(', ');
 }
 
 /** Settings that Setup reads as its own sections (Code, Where agents work, Who works) or that the Pipelines facet shows. */
@@ -532,7 +528,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const closeSource = () => closeWork(setupPath());
   return (
     <Show when={!editing() || !doc.data?.canEdit} fallback={
-      <ProjectEditor id={props.projectId} rolesOnly={editing() === 'agent roles'} retentionOnly={editing() === 'result retention'} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
+      <ProjectEditor id={props.projectId} rolesOnly={editing() === 'agent roles'} retentionOnly={editing() === 'result retention'} repositoriesFirst={editing() === 'repositories'} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
     }>
       <article class="detail configuration-pane" data-ui="project-setup" tabindex={-1} aria-label="Setup">
         <Show when={editing() && doc.data && !doc.data.canEdit}>
@@ -612,7 +608,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 </For>
                 <div class="pw-line">
                   <span class="pw-k">Changes</span>
-                  <span class="pw-line-m">{changesLine(integration(), repos().map(r => str(r.forge) || 'github'))}</span>
+                  <span class="pw-line-m">{changesLine(integration(), repos())}</span>
                 </div>
               </div>
             </DetailSection>
