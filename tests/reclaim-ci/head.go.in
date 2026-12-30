@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+var witnessIntercept func(context.Context, string, string, heavyMemoryRefusal) cacheReclaimResult
+
+func reclaimExecutorCache(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal) cacheReclaimResult {
+	return witnessIntercept(ctx, slice, lock, refusal)
+}
+
+func witnessHook(t *testing.T, e *executor, j *heavyCommandJournal, group string) func() {
+	t.Helper()
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	done := make(chan cacheReclaimResult, 1)
+	witnessIntercept = func(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal) cacheReclaimResult {
+		defer close(done)
+		close(entered)
+		<-unblock
+		result := witnessRealReclaim(ctx, slice, lock, refusal)
+		done <- result
+		return result
+	}
+	hook := e.heavyCacheReclaim(filepath.Join(t.TempDir(), "shared.sqlite"))
+	if hook == nil {
+		t.Fatal("native Linux hook missing")
+	}
+	calls := 0
+	j.onMemoryBusy = func(ctx context.Context, refusal heavyMemoryRefusal) {
+		calls++
+		// Read through a separate connection and prove the Busy is already committed.
+		var state string
+		if err := j.db.QueryRowContext(ctx, "SELECT state FROM heavy_command_reservation WHERE request_id=? AND generation=? AND round=?", refusal.ticket.ID, refusal.ticket.Generation, refusal.ticket.Round).Scan(&state); err != nil || state != "refused" {
+			t.Fatalf("post-commit record %q: %v", state, err)
+		}
+		hook(ctx, refusal)
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("background reclaim never scheduled")
+		}
+		hook(ctx, refusal) // a second fresh signal while busy also cannot run in parallel
+	}
+	return func() {
+		if calls != 1 {
+			t.Fatalf("hook called %d times across replay", calls)
+		}
+		close(unblock)
+		result := <-done
+		if result.stop || result.requested == 0 || result.after == nil || result.before == nil || *result.after >= *result.before {
+			t.Fatalf("real reclaim outcome=%s bytes=%d before=%s after=%s", result.outcome, result.requested, reclaimReading(result.before), reclaimReading(result.after))
+		}
+		t.Logf("fresh committed Busy scheduled once; replay and release returned while reclaim was blocked; %s bytes=%d before=%d after=%d", result.outcome, result.requested, *result.before, *result.after)
+		simple := heavyMemoryRefusal{freshUntil: time.Now().Add(time.Minute), boundary: e.workerSlicePath, deficit: 1 << 20}
+		if got := witnessRealReclaim(t.Context(), e.workerSlicePath, filepath.Join(t.TempDir(), "lock"), simple); got.outcome != "boundary-not-shared" {
+			t.Fatalf("outside shared bound: %+v", got)
+		}
+		dirty := "inactive_file 4096\nfile_dirty 4096\nfile_writeback 0\nshmem 0\n"
+		empty := "inactive_file 0\nfile_dirty 0\nfile_writeback 0\nshmem 0\n"
+		for _, stat := range []string{dirty, empty} {
+			if clean, ok := reclaimCleanInactive(stat); !ok || clean != 0 {
+				t.Fatalf("unexpected clean cache %d (%t)", clean, ok)
+			}
+		}
+		if reclaimControlError(unix.EINVAL) != "control-unavailable" || reclaimControlError(unix.EIO) != "control-error" {
+			t.Fatal("kernel errors misclassified")
+		}
+		partialLock := filepath.Join(t.TempDir(), "partial.lock")
+		t.Cleanup(func() {
+			root, err := os.OpenRoot(filepath.Join(group, "fleet-executor.service"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			lock, err := os.Create(partialLock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			window := time.Now().Add(time.Minute)
+			// This intentionally oversized request exercises the kernel's real EAGAIN after the positive path.
+			// It still only targets this disposable fixture's own leaf with swappiness=0.
+			result := writeExecutorReclaim(context.Background(), root, lock, window, reclaimPortion)
+			if result.outcome != "partial" {
+				t.Errorf("expected partial EAGAIN with effect, got %s", result.outcome)
+			}
+			t.Log("dirty-only/empty, unrelated boundary, duplicate and errors checked")
+		})
+	}
+}
+
+func TestIsolatedReclaimDenied(t *testing.T) {
+	group := os.Getenv("WITNESS_GROUP")
+	root, err := os.OpenRoot(filepath.Join(group, "fleet-executor.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	got := writeExecutorReclaim(t.Context(), root, lock, time.Now().Add(time.Minute), 4096)
+	if got.outcome != "control-denied" || !got.stop || got.requested != 0 {
+		t.Fatalf("permission denial not fenced: %+v", got)
+	}
+	t.Log("actual kernel permission denial stopped reclaim before a write")
+}

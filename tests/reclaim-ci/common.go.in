@@ -1,0 +1,175 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"fleet/phaseadmission"
+)
+
+func witnessFill(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "fixture-cache")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	buf := make([]byte, 1<<20)
+	for i := 0; i < 256; i++ {
+		if _, err := f.Write(buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestIsolatedCacheReclaim(t *testing.T) {
+	group := os.Getenv("WITNESS_GROUP")
+	if group == "" {
+		t.Fatal("guest group required")
+	}
+	leaf := filepath.Join(group, "fleet-executor.service")
+	e := &executor{workerSlicePath: filepath.Join(group, "fleetwork.slice")}
+	db, err := openHeavyCommandJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	j := heavyCommandJournal{db: db, enabled: true}
+	fixtureFile := witnessFill(t)
+	before, err := readPhaseBytes(leaf, "memory.current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := readPhaseBytes(group, "memory.current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before < 224<<20 {
+		t.Fatalf("fixture file was not charged to the service: %d", before)
+	}
+	if err := os.WriteFile(filepath.Join(group, "memory.high"), []byte(strconv.FormatUint(parent+(64<<20), 10)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finish := witnessHook(t, e, &j, group)
+	ctx := t.Context()
+	key := phaseadmission.Key{ID: "fixture-ordinary", Generation: 1}
+	first := phaseadmission.Ticket{Key: key, Round: 1}
+	demand := phaseadmission.Demand{Bytes: 128 << 20}
+	prepare := func(ticket phaseadmission.Ticket) phaseadmission.HostResult {
+		t.Helper()
+		v, err := j.prepare(ctx, ticket, demand, time.Minute, e.heavyCommandSample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if got := prepare(first); got.Result != phaseadmission.Busy || got.Condition != "await available memory" {
+		t.Fatalf("initial observation: %+v", got)
+	} else {
+		t.Logf("initial Busy: %+v", got)
+	}
+	// The same ticket replays its durable Busy, even while the background call is blocked.
+	if got := prepare(first); got.Result != phaseadmission.Busy {
+		t.Fatalf("replay: %+v", got)
+	}
+	if released, err := j.release(ctx, first, nil); err != nil || !released {
+		t.Fatalf("release in flight: %v %v", released, err)
+	}
+	if got := prepare(first); got.Result != phaseadmission.Released {
+		t.Fatalf("sealed replay: %+v", got)
+	}
+	finish()
+	after, err := readPhaseBytes(leaf, "memory.current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := phaseadmission.Ticket{Key: key, Round: 2}
+	got := prepare(second)
+	scope := filepath.Join(e.workerSlicePath, "witness.scope")
+	started, err := j.stageStart(ctx, second, scope, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("real leaf charge before=%d after=%d; new Fit=%+v; start allowed=%t", before, after, got, started)
+	if os.Getenv("WITNESS_VERSION") == "base" {
+		if got.Result != phaseadmission.Busy || started {
+			t.Fatal("base unexpectedly admitted the waiting fixture")
+		}
+		return
+	}
+	if got.Result != phaseadmission.Prepared || !started || after >= before {
+		t.Fatal("head did not admit after a real charge reduction")
+	}
+	run := exec.CommandContext(ctx, "/bin/sh", "-ec", `echo $$ > "$1/cgroup.procs"; kill -STOP $$; echo started >> "$2"`, "sh", scope, fixtureFile+".starts")
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if run.ProcessState == nil {
+			_ = run.Process.Kill()
+			_ = run.Wait()
+		}
+	}()
+	until := time.Now().Add(5 * time.Second)
+	pid := strconv.Itoa(run.Process.Pid)
+	for {
+		pids, _ := os.ReadFile(filepath.Join(scope, "cgroup.procs"))
+		if string(pids) == pid+"\n" {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("fixture did not enter work scope")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	identity, err := processIdentity(run.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := heavyCommandLaunch{Scope: scope, PID: run.Process.Pid, Identity: identity}
+	if err := j.recordLaunch(ctx, second, launch); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := j.stageStart(ctx, second, scope, true); err != nil || started {
+		t.Fatalf("duplicate start: %t %v", started, err)
+	}
+	// SIGCONT after the shell has stopped, so nobody can run before the journaled launch.
+	for {
+		state, _ := os.ReadFile("/proc/" + pid + "/status")
+		if strings.Contains(string(state), "State:\tT ") {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("fixture did not stop before launch")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := run.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	starts, err := os.ReadFile(fixtureFile + ".starts")
+	if err != nil || string(starts) != "started\n" {
+		t.Fatalf("start markers %q: %v", starts, err)
+	}
+	if released, err := j.release(ctx, second, func(heavyCommandLaunch) (bool, error) {
+		pids, err := os.ReadFile(filepath.Join(scope, "cgroup.procs"))
+		return len(pids) == 0, err
+	}); err != nil || !released {
+		t.Fatalf("post-start release: %t %v", released, err)
+	}
+	t.Log("exactly one scoped start and confirmed release")
+}
