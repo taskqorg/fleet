@@ -4,9 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fleet/phaseadmission"
-	"fmt"
 	"os"
-	"os/exec"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,7 +96,7 @@ func TestAdmissionMixed(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(env.ctx, 210*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(root, "executor"), "admission-smoke", env.server.URL)
+	cmd := osexec.CommandContext(ctx, filepath.Join(root, "executor"), "admission-smoke", env.server.URL)
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Dir = os.Getenv("MIX_REPO")
