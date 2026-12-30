@@ -86,6 +86,18 @@ jobs:
           run_browser "$shell" 0
           run_browser "$full" 1
 
+          # The passive MCP readiness probe uses the real shell guard.
+          if [ ! -x /usr/bin/bwrap ]; then
+            sudo apt-get install -y -qq bubblewrap ||
+              { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; }
+          fi
+          # Match ci.yml's disposable Go runner user-namespace setup. The
+          # shell guard, Chromium sandbox and zoom unit stay in use.
+          userns_restriction=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+          trap 'sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$userns_restriction"; sudo apparmor_parser -R "$profile"' EXIT
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          /usr/bin/bwrap --dev-bind / / /bin/true
+
           # The installed form of the zoom replay: the repository's own units under systemd, with the release
           # paths and user replaced. The test reaches the socket as the service user.
           root=/opt/fleet-zoom-ci
@@ -117,9 +129,23 @@ jobs:
           sudo systemctl start fleet-browser-zoom-replay.socket
           test "$(stat -c '%a %U' /run/fleet-browser-zoom-replay)" = '711 root'
           test "$(stat -c '%a %U' /run/fleet-browser-zoom-replay/replay.sock)" = "600 $USER"
-          if ! env FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
+          mkdir -p "$RUNNER_TEMP/fleet-browser-proof"
+          { git rev-parse HEAD; sha256sum "$root/fleet-executor"; } > "$RUNNER_TEMP/fleet-browser-proof/candidate.txt"
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          scope=$(systemd-run --user --scope --quiet --slice=fleetwork.slice --property=OOMPolicy=kill cat /proc/self/cgroup)
+          slice="/sys/fs/cgroup${scope#0::}"
+          if ! env PATH="$root/node/bin:$PATH" FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
+              FLEET_BROWSER_SMOKE_ADMISSION="$root/fleet-executor" \
+              FLEET_BROWSER_SMOKE_SLICE="${slice%/*}" \
+              FLEET_BROWSER_SMOKE_EVIDENCE="$RUNNER_TEMP/fleet-browser-proof" \
               FLEET_BROWSER_SMOKE_EXECUTABLE="$full" \
-              "$RUNNER_TEMP/executor.test" -test.run '^TestProjectBrowser$/^Linux_zoom_replay$' -test.v -test.timeout 300s; then
+              "$RUNNER_TEMP/executor.test" -test.run '^TestProjectBrowser$/^Linux_zoom_replay$' -test.v -test.timeout 300s |
+              tee "$RUNNER_TEMP/fleet-browser-proof/smoke.log"; then
             sudo journalctl --no-pager -n 100 -u 'fleet-browser-zoom-replay@*'
             exit 1
           fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: managed-browser-fixture
+          path: ${{ runner.temp }}/fleet-browser-proof/

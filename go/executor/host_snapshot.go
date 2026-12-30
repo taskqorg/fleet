@@ -99,8 +99,7 @@ func (e *executor) refreshSnapshot() {
 
 func (e *executor) refreshCapabilities(versions []contract.HarnessVersion) {
 	probeField(&e.snapshot, &e.snapshot.caps, "capabilities", snapshotBound, func() []string {
-		ready, _ := e.productionBrowserStatus()
-		return capabilities(e.browserCapabilityReady(ready != nil && *ready), versions)
+		return capabilities(e.browserCapabilityReady(), versions)
 	})
 }
 

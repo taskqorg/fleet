@@ -47,9 +47,22 @@ func (c heavyCommandClient) exchange(ctx context.Context, req contract.HeavyComm
 	if failure != nil {
 		return reply, failure
 	}
-	if err := json.Unmarshal(raw, &reply); err != nil {
+	if err := exactKeys(raw, "enabled", "work", "state", "reason", "continuation", "queuedAt", "changedAt",
+		"action", "ticket", "demand", "requestId", "generation", "round", "hostId", "bytes", "unknown"); err != nil {
+		return reply, errors.New("ambiguous heavy command admission reply")
+	}
+	var wire struct {
+		contract.HeavyCommandReply
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return reply, err
 	}
+	if wire.Enabled == nil {
+		return reply, errors.New("heavy command admission mode unavailable")
+	}
+	reply = wire.HeavyCommandReply
+	reply.Enabled = *wire.Enabled
 	return reply, reply.Validate()
 }
 
@@ -58,7 +71,8 @@ func (c heavyCommandClient) exchange(ctx context.Context, req contract.HeavyComm
 // the disabled-mode result of the initial submission only.
 func (c heavyCommandClient) localGrant(ctx context.Context, req contract.HeavyCommandRequest) (*phaseadmission.Ticket, error) {
 	if req.Ticket == nil || req.Ticket.RequestId == "" || req.Ticket.Generation <= 0 ||
-		req.Ticket.Round != 0 || str0(req.ExecutionId) == "" || str0(req.Continuation) == "" {
+		req.Ticket.Round != 0 || str0(req.Continuation) == "" ||
+		req.ExecutionId == nil && (*req.Continuation != req.Ticket.RequestId || req.Ticket.Generation != 1) {
 		return nil, errors.New("missing heavy command identity or continuation")
 	}
 	req.Action = "submit"
@@ -149,6 +163,9 @@ func (c heavyCommandClient) reconcile(ctx context.Context, work contract.HeavyCo
 		}
 	case "release":
 		ok, err := c.journal.release(ctx, ticket, func(launch heavyCommandLaunch) (bool, error) {
+			if scope, zoom := strings.CutPrefix(launch.Scope, zoomJournalPrefix); zoom {
+				return cleanZoomUnit(ctx, scope)
+			}
 			if digest, capture := strings.CutPrefix(launch.Scope, captureJournalPrefix); capture {
 				if c.host != contract.DesignCaptureHost || launch.PID != 0 || launch.Identity != "" {
 					return false, errors.New("invalid protected capture cleanup binding")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"os"
@@ -15,6 +16,8 @@ import (
 const (
 	zoomReplaySocketPath = "/run/fleet-browser-zoom-replay/replay.sock"
 	fullChromeZoomSHA256 = "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e"
+	zoomJournalPrefix    = "private-zoom:"
+	zoomBrowserMemory    = 2 << 30 // MemoryMax of the installed private zoom service.
 )
 
 //go:embed project_browser_zoom_replay.cjs
@@ -31,6 +34,15 @@ func zoomReplaySocket() string {
 
 // runZoomReplayWorker serves one request on stdin and stdout, which systemd connects to the accepted socket.
 func runZoomReplayWorker([]string) error {
+	admitted, err := waitZoomAdmission()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if admitted {
+		watchZoomSocket(cancel)
+	}
 	if err := useManagedTools(); err != nil {
 		return err
 	}
@@ -48,5 +60,10 @@ func runZoomReplayWorker([]string) error {
 		enc(M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": chrome}))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "LANG=C.UTF-8"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if admitted {
+		// systemd owns the unit's whole cgroup, including detached Chrome
+		// helpers. End the worker promptly if its admitted peer disappears.
+		return boundedRunContext(ctx, cmd.Cmd, 0)
+	}
 	return obs.RunCmd(cmd.Cmd)
 }

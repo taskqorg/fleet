@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"slices"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"fleet/obs"
 )
 
-const browserReadinessWait = 2*probeWait + 5*time.Second
+const browserReadinessWait = contract.BrowserReadinessWait
 
 // pendingReadiness is owned by the command loop. The existing journal payload
 // and its deadline survive restart. The read-only checks are process-local.
@@ -304,29 +305,7 @@ func (e *executor) probeReadinessBrowser(ctx context.Context, execution, command
 	if runtime.node == "" {
 		return errors.New("browser runtime unavailable")
 	}
-	owner := mcpOwner{execution: execution}
-	err := owner.withHeavyLocalGrant(ctx, binding, "chrome",
-		heavyInvocation{ID: command, Generation: 1}, func(reply heavyLocalReply) error {
-			if reply.Ticket == nil {
-				return probeLocalBrowser(ctx, runtime)
-			}
-			db, err := openHeavyCommandJournal(reply.Journal)
-			if err != nil {
-				return err
-			}
-			defer db.Close()
-			client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
-				journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
-			cmd := obs.Command(exe(), "scoped-browser-readiness").Cmd
-			cmd.Stderr = os.Stderr // Preserve the fixed probe error in the executor log.
-			if _, err := client.scopeCommand(ctx, *reply.Ticket, cmd); err != nil {
-				return err
-			}
-			if err := boundedRunContext(ctx, cmd, browserReadinessWait); err != nil {
-				return errors.Join(err, client.stopLocalScope(*reply.Ticket))
-			}
-			return nil
-		})
+	err := scopedLocalBrowserProbe(ctx, runtime, binding, execution, heavyInvocation{ID: command, Generation: 1}, false)
 	if err != nil {
 		return err
 	}
@@ -338,14 +317,67 @@ func (e *executor) probeReadinessBrowser(ctx context.Context, execution, command
 	defer h.Unlock()
 	if !h.stopped {
 		h.cancelSample()
-		h.runtime, h.last = runtime, time.Now()
+		h.runtime, h.last, h.err = runtime, time.Now(), nil
 	}
 	return nil
 }
 
+func scopedLocalBrowserProbe(ctx context.Context, runtime localBrowserRuntime, binding *heavyLocalBinding, execution string, invocation heavyInvocation, asRun bool) error {
+	if runtime.node == "" {
+		return errors.New("browser-runtime-unready")
+	}
+	cmd := obs.Command(exe(), "scoped-browser-readiness").Cmd
+	if asRun {
+		cmd.Args = append(cmd.Args, "as-run")
+	}
+	cmd.Stderr = os.Stderr // Preserve the fixed probe error in the executor log.
+	admission, cancel := context.WithTimeout(ctx, browserReadinessWait)
+	defer cancel()
+	err := withBrowserProbeScope(admission, binding, execution, invocation, cmd, func(scoped bool) error {
+		if !scoped {
+			return probeLocalBrowser(ctx, runtime, asRun)
+		}
+		return boundedRunContext(admission, cmd, browserReadinessWait)
+	})
+	if err == nil && configuredLocalBrowser() != runtime {
+		return errors.New("browser-runtime-unready")
+	}
+	return err
+}
+
+func withBrowserProbeScope(ctx context.Context, binding *heavyLocalBinding, execution string, invocation heavyInvocation, cmd *exec.Cmd, run func(bool) error) error {
+	owner := mcpOwner{execution: execution}
+	return owner.withHeavyLocalGrant(ctx, binding, "chrome", invocation, func(reply heavyLocalReply) (err error) {
+		if reply.Ticket == nil {
+			return run(false)
+		}
+		db, err := openHeavyCommandJournal(reply.Journal)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
+			journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		setEnv(cmd, "FLEET_HEAVY_BROWSER_SCRATCH", "1")
+		if _, err := client.scopeCommand(ctx, *reply.Ticket, cmd); err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, client.stopLocalScope(*reply.Ticket)) }()
+		return run(true)
+	})
+}
+
 func runScopedBrowserReadiness(args []string) error {
-	if len(args) != 0 || !insideHeavyCommand() {
+	asRun := len(args) == 1 && args[0] == "as-run"
+	if len(args) != 0 && !asRun || !insideHeavyCommand() {
 		return errors.New("browser readiness requires an admitted worker scope")
 	}
-	return probeLocalBrowser(context.Background(), configuredLocalBrowser())
+	runtime := configuredLocalBrowser()
+	if runtime.node == "" {
+		return errors.New("browser-runtime-unready")
+	}
+	return probeLocalBrowser(context.Background(), runtime, asRun)
 }

@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/phaseadmission"
+)
+
+// The HTTP transport stands in for the coordinator. The queue, owner,
+// SQLite journal, candidate launcher, unit and Chromium are the real code.
+func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
+	dir := t.TempDir()
+	noErr(t, os.Chmod(dir, 0o700))
+	journalPath := filepath.Join(dir, "admission.sqlite")
+	db, err := openHeavyCommandJournal(journalPath)
+	noErr(t, err)
+	defer db.Close()
+	journal := heavyCommandJournal{path: journalPath, db: db, enabled: true}
+	const host, execution = "browser-fixture", "zoom-smoke"
+	q := phaseadmission.Queue{Enabled: true}
+	var mu sync.Mutex
+	var siteAccess contract.BrowserAccessReply
+	queued := make(chan phaseadmission.Key, 2)
+	stopped := make(chan phaseadmission.Ticket, 2)
+	allow := make(chan struct{}, 2)
+	modeOverride := ""
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == contract.RouteBrowserAccess.Path {
+			var req contract.BrowserAccessRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				http.Error(w, "bad browser access request", 400)
+				return
+			}
+			access := siteAccess
+			if req.Generation != nil {
+				if str0(req.Generation) != str0(access.Generation) {
+					http.Error(w, "revoked", 403)
+					return
+				}
+				access.Production = nil
+			}
+			_ = json.NewEncoder(w).Encode(access)
+			return
+		}
+		var req contract.HeavyCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		reply := contract.HeavyCommandReply{Enabled: true, Work: []contract.HeavyCommandWork{}}
+		now := time.Now()
+		var key phaseadmission.Key
+		if req.Ticket != nil {
+			key = phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)}
+		}
+		boundExecution := str0(req.ExecutionId)
+		if req.ExecutionId == nil {
+			boundExecution = "browser-readiness:" + key.ID
+		}
+		var err error
+		switch req.Action {
+		case "poll":
+			if modeOverride != "" {
+				fmt.Fprint(w, modeOverride)
+				return
+			}
+		case "submit":
+			if req.HostId != host || req.ExecutionId != nil && boundExecution != execution || len(req.Demands) != 1 ||
+				req.Demands[0].HostId != host || req.Demands[0].Bytes != zoomBrowserMemory {
+				http.Error(w, "unexpected admission binding", 400)
+				return
+			}
+			err = q.Submit(phaseadmission.Request{Key: key, Execution: boundExecution, OriginHost: host,
+				Continuation: str0(req.Continuation), Hosts: map[string]phaseadmission.Demand{host: {Bytes: zoomBrowserMemory}}}, now)
+			if err == nil {
+				queued <- key
+			}
+		case "status":
+			select {
+			case <-allow:
+				e := q.Next(now)
+				if e == nil || e.Key != key {
+					http.Error(w, "unexpected continuation", 409)
+					return
+				}
+				ticket := phaseadmission.Ticket{Key: key, Round: e.Round}
+				var prepared phaseadmission.HostResult
+				prepared, err = journal.prepare(r.Context(), ticket, e.Hosts[host], time.Minute,
+					func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error) {
+						return phaseadmission.Sample{At: time.Now(), Free: zoomBrowserMemory, Ceiling: zoomBrowserMemory}, nil
+					})
+				if err == nil {
+					err = q.Report(ticket, host, prepared, time.Now())
+				}
+			default:
+			}
+		case "stop":
+			err = q.Stop(key, "fixture completion", now)
+			if entry, ok := q.Command(key, boundExecution, host); ok && err == nil {
+				stopped <- phaseadmission.Ticket{Key: key, Round: entry.Round}
+			}
+		default:
+			http.Error(w, "unexpected admission action", 400)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		if entry, ok := q.Command(key, boundExecution, host); ok {
+			reply.State, reply.Continuation = new(string(entry.State)), &entry.Continuation
+			if entry.State == phaseadmission.Granted {
+				reply.Work = append(reply.Work, contract.HeavyCommandWork{Action: "start",
+					Ticket: contract.HeavyCommandTicket{RequestId: key.ID, Generation: int64(key.Generation), Round: int64(entry.Round)},
+					Demand: contract.HeavyCommandDemand{HostId: host, Bytes: zoomBrowserMemory}})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	defer gateway.Close()
+
+	old := selfPath
+	selfPath = candidate
+	defer func() { selfPath = old }()
+	pid := os.Getpid()
+	rootID, err := identity(pid)
+	noErr(t, err)
+	owner, err := newLocalMCPOwner(&workerMCPStore{
+		root: pid, rootID: rootID, groupsFile: filepath.Join(dir, "mcp_groups.jsonl"), groups: map[int]string{},
+	}, execution)
+	noErr(t, err)
+	defer func() { _ = owner.close(); removeMCPOwnerDir(owner.dir) }()
+	secret := filepath.Join(dir, "host")
+	noErr(t, os.WriteFile(secret, []byte("invented-browser-fixture-not-a-secret"), 0o600))
+	slice := os.Getenv("FLEET_BROWSER_SMOKE_SLICE")
+	owner.heavyLocal = &heavyLocalBinding{Host: host, URL: gateway.URL, SecretFile: secret, Journal: journalPath, Slice: slice, ChromeBytes: zoomBrowserMemory}
+	owner.readyOnce.Do(func() { close(owner.ready) })
+	t.Setenv("FLEET_HEAVY_CONTROL", owner.socket)
+	t.Setenv("FLEET_HEAVY_EXECUTOR", candidate)
+	t.Setenv("TMPDIR", dir)
+
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("X-DAM-Verification-Token") != browserTestToken {
+			http.Error(w, "refused", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<!doctype html><meta name=viewport content='width=device-width'><title>admitted</title><main>admitted</main>")
+	}))
+	defer page.Close()
+	build, captures := filepath.Join(dir, "build"), filepath.Join(dir, "captures")
+	if evidence := os.Getenv("FLEET_BROWSER_SMOKE_EVIDENCE"); evidence != "" {
+		root := filepath.Join(evidence, "admitted")
+		noErr(t, os.Mkdir(root, 0o700))
+		build, captures = filepath.Join(root, "build"), filepath.Join(root, "captures")
+	}
+	noErr(t, os.Mkdir(build, 0o700))
+	noErr(t, os.Mkdir(captures, 0o700))
+	noErr(t, os.WriteFile(filepath.Join(build, "index.html"), []byte("<!doctype html><main>admitted</main>"), 0o600))
+	cfg := M{"module": os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT"), "captureDir": captures,
+		"previewOrigins": []string{browserTestPreview}, "zoomReplaySocket": zoomReplaySocket(),
+		"production": M{"origin": page.URL, "managed": true, "fleetReadOnly": true, "capture": true}}
+	cmd := browserCommand(cfg, dir, false)
+	access, err := browserPipe(browserTestAccess(page.URL))
+	noErr(t, err)
+	defer access.Close()
+	cmd.ExtraFiles = []*os.File{access}
+	in, err := cmd.StdinPipe()
+	noErr(t, err)
+	out, err := cmd.StdoutPipe()
+	noErr(t, err)
+	noErr(t, cmd.Start())
+	defer func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	reader := bufio.NewReader(out)
+	send := func(name string, args M) {
+		_, err := fmt.Fprintln(in, enc(M{"id": 1, "method": "tools/call", "params": M{"name": name, "arguments": args}}))
+		noErr(t, err)
+	}
+	read := func() string {
+		line, err := reader.ReadString('\n')
+		noErr(t, err)
+		reply := decM(line)
+		content := jArr(reply, "result", "content")
+		if len(content) != 1 {
+			t.Fatalf("admitted tool failed: %v", reply["error"])
+		}
+		return jStr(content[0], "text")
+	}
+	// Comparing active unit lists complements the journal: a premature
+	// socket connection could start a unit without writing a launch row.
+	activeUnits := func() string {
+		cmd := newCmd("/usr/bin/systemctl", "")
+		cmd.Args = append(cmd.Args, "list-units", "--state=activating,active", "--no-legend", "--plain", "fleet-browser-zoom-replay@*.service")
+		out, err := boundedOutputContext(t.Context(), cmd, probeWait)
+		noErr(t, err)
+		return string(out)
+	}
+	initialUnits := activeUnits()
+	hasNewActiveUnit := func() bool {
+		for _, line := range strings.Split(activeUnits(), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 && !strings.Contains(initialUnits, fields[0]) {
+				return true
+			}
+		}
+		return false
+	}
+	grant := func(earlyResult <-chan string, before ...func()) phaseadmission.Key {
+		select {
+		case key := <-queued:
+			var starts int
+			noErr(t, db.QueryRow("SELECT count(*) FROM heavy_command_reservation WHERE request_id=? AND pid IS NOT NULL", key.ID).Scan(&starts))
+			if starts != 0 || hasNewActiveUnit() {
+				t.Fatal("unit started before the grant")
+			}
+			for _, check := range before {
+				check()
+			}
+			allow <- struct{}{}
+			return key
+		case <-time.After(15 * time.Second):
+			t.Fatal("no admission request from the browser")
+			return phaseadmission.Key{}
+		case detail := <-earlyResult:
+			t.Fatalf("browser readiness returned before admission: %s", detail)
+			return phaseadmission.Key{}
+		}
+	}
+	settle := func(family string, key phaseadmission.Key, refused ...bool) {
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		var ticket phaseadmission.Ticket
+		select {
+		case ticket = <-stopped:
+		case <-ctx.Done():
+			t.Fatalf("%s: no stop request", family)
+		}
+		var scope string
+		var pid, starts int
+		noErr(t, db.QueryRow("SELECT count(*),coalesce(max(scope),''),coalesce(max(pid),0) FROM heavy_command_reservation WHERE request_id=?", key.ID).Scan(&starts, &scope, &pid))
+		if ticket.Key != key || starts != 1 || (pid == 0) != (len(refused) > 0) || scope == "" {
+			t.Fatalf("%s: expected one recorded launch on the original ticket", family)
+		}
+		for {
+			ok, err := journal.release(ctx, ticket, func(launch heavyCommandLaunch) (bool, error) {
+				if scope, ok := strings.CutPrefix(launch.Scope, "private-zoom:"); ok {
+					return cleanZoomUnit(ctx, scope)
+				}
+				client := heavyCommandClient{slice: slice, journal: journal}
+				return client.clean(ctx, ticket, launch.Scope)
+			})
+			noErr(t, err)
+			if ok {
+				mu.Lock()
+				err := q.Report(ticket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, time.Now())
+				mu.Unlock()
+				noErr(t, err)
+				t.Logf("%s: waited, round %d, recorded launch PID %d (zero means no start), cleanup verified and reservation released", family, ticket.Round, pid)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("%s: cleanup unconfirmed", family)
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+
+	send("zoom", M{"percent": 125})
+	if !strings.Contains(read(), "configured") {
+		t.Fatal("live zoom not configured")
+	}
+	send("navigate", M{"url": page.URL})
+	live := grant(nil)
+	if !strings.Contains(read(), "admitted") {
+		t.Fatal("live page not reached")
+	}
+	send("evaluate", M{"expression": "[innerWidth, devicePixelRatio, visualViewport.scale]"})
+	measurement := read()
+	if !strings.Contains(measurement, "[1152,1.25,1]") {
+		t.Fatal("live Chromium zoom did not measure 125%")
+	}
+	t.Logf("live zoom measurement: %s", measurement)
+	send("screenshot", M{})
+	line, err := reader.ReadString('\n')
+	noErr(t, err)
+	if !strings.Contains(jStr(decM(line), "error", "message"), "[capture-denied]") {
+		t.Fatal("live fixture without a generation fence permitted site capture")
+	}
+	send("zoom_replay", M{"builds": []string{build}})
+	var cancelled phaseadmission.Key
+	select {
+	case cancelled = <-queued:
+	case <-time.After(15 * time.Second):
+		t.Fatal("replay did not queue while the live zoom was open")
+	}
+	_, err = fmt.Fprintln(in, enc(M{"method": "notifications/cancelled", "params": M{"requestId": 1}}))
+	noErr(t, err)
+	if decM(read())["status"] != "failed" {
+		t.Fatal("cancelled replay unexpectedly ran")
+	}
+	select {
+	case ticket := <-stopped:
+		if ticket.Key != cancelled || ticket.Round != 0 {
+			t.Fatal("cancelled replay started a round")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("cancelled replay did not stop")
+	}
+	send("read", M{})
+	if !strings.Contains(read(), "admitted") {
+		t.Fatal("cancelling replay closed the live page")
+	}
+	t.Log("replay cancelled while queued behind the open live page; page remained readable")
+	send("close", M{})
+	read()
+	settle("live zoom", live)
+
+	send("zoom_replay", M{"builds": []string{build}})
+	replay := grant(nil)
+	if result := decM(read()); result["status"] != "replayed" ||
+		jStr(result, "isolation", "hostLoopback") != "unreachable" ||
+		len(jArr(result, "builds")) != 1 || jStr(jArr(result, "builds")[0], "reset") != "verified" {
+		t.Fatal("admitted replay measurements or network isolation missing")
+	}
+	settle("zoom replay", replay)
+
+	for _, raw := range []string{`{"work":[]}`, `{"enabled":true,"Enabled":false,"work":[]}`, `{"enabled":true,"enabled":false,"work":[]}`} {
+		mu.Lock()
+		modeOverride = raw
+		mu.Unlock()
+		send("zoom_replay", M{"builds": []string{build}})
+		if result := decM(read()); result["status"] != "failed" || hasNewActiveUnit() {
+			t.Fatalf("ambiguous or unavailable admission mode allowed replay to start: %s", raw)
+		}
+	}
+	t.Log("unknown admission mode refused replay before creating a unit")
+
+	mu.Lock()
+	modeOverride = ""
+	mu.Unlock()
+	browserSceneAdmissionSmoke(t, owner, dir, captures, grant, settle)
+	t.Setenv("FLEET_HEAVY_CONTROL", "")
+	browserPassiveAdmissionSmoke(t, dir, owner.heavyLocal, grant, settle, func(access contract.BrowserAccessReply) {
+		mu.Lock()
+		defer mu.Unlock()
+		siteAccess = access
+	})
+}

@@ -177,6 +177,7 @@ var subcommands = map[string]func(args []string) error{
 	"scene-chromium":     runSceneChromium,
 	"run-worker":         runWorker,
 	"zoom-replay-worker": runZoomReplayWorker,
+	"zoom-transport":     runZoomTransport,
 	"reproject":          func([]string) error { return reproject() },
 	"selftest":           selftest,
 	"connection":         connectionCLI, // connection call <connection> <tool> [spec file]

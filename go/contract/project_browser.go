@@ -20,6 +20,7 @@ const (
 	ProductionBrowserIdentity = "site-agents"
 	BrowserAccessBytes        = 4096
 	SiteAccessRefresh         = 10 * time.Minute
+	BrowserReadinessWait      = 125 * time.Second
 	SiteAccessEvidenceAge     = SiteAccessRefresh + time.Minute
 	SiteScreenshotMediaType   = "image/png; fleet-personal-data=possible"
 )
