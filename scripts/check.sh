@@ -111,6 +111,7 @@ smoke_checks() {
   step pnpm exec playwright install chromium
   step pnpm run app:bundle
   step node tests/trial/run.ts
+  step node tests/trial/admission-bypass.ts
   step node tests/ui/app.check.ts --stability-only
 }
 go_test_checks() {

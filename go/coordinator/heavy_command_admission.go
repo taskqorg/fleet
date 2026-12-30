@@ -74,7 +74,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		switch req.Action {
 		case "poll":
 		case "resample":
-			queue.ResampleWaiting(host)
+			queue.ResampleWaiting(host, now)
 		case "submit":
 			if !queue.Enabled {
 				// A retry may be recovering an already granted ticket while its group drains.
@@ -296,6 +296,10 @@ func fenceHeavyCommandHostChange(q *Request, host string) error {
 
 func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queue, apply func(*Request, *phaseadmission.Queue) error) error {
 	previous := jsonBytes(queue)
+	// This is the fenced writer for both new groups and existing zero-value queues.
+	if queue.MaxBypass == 0 {
+		queue.MaxBypass = 1
+	}
 	before := make([][]byte, len(queue.Entries))
 	for i := range queue.Entries {
 		before[i] = jsonBytes(queue.Entries[i])
