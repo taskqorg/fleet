@@ -4277,7 +4277,12 @@ func init() {
 		if !idOK(r.TaskId) {
 			return contract.TaskDetail{}, fail(400, "Expected taskId")
 		}
-		return taskDetail(q, r.TaskId)
+		detail, err := taskDetail(q, r.TaskId)
+		if err != nil {
+			return detail, err
+		}
+		detail.MergedChange, err = taskMergedChange(q, r.TaskId, detail.ProjectId)
+		return detail, err
 	})
 	op("task_accept", func(q *Request, r *contract.TaskAcceptRequest) (contract.TaskDetail, error) {
 		return settleDeliveredResult(q, r, false)

@@ -65,7 +65,7 @@ func representMergeOriginals(q *Request, r *contract.TaskRepresentOriginalsReque
 		if err != nil {
 			return err
 		}
-		if replay {
+		if replay && sub.hubFleet == nil {
 			if !slices.Equal(plan.before.RepresentedFiles, files) {
 				return fail(409, "The offered originals changed. Refresh the task.")
 			}
@@ -73,7 +73,7 @@ func representMergeOriginals(q *Request, r *contract.TaskRepresentOriginalsReque
 		}
 		return err
 	})
-	if err != nil || replay {
+	if err != nil || replay && q.hubFleet == nil {
 		return out, err
 	}
 	err = q.app.store.Write(q.ctx(), q, nil, func(sub *Request) error {
@@ -113,7 +113,7 @@ func representMergeOriginals(q *Request, r *contract.TaskRepresentOriginalsReque
 			}
 		}
 		out, err = taskDetail(sub, r.TaskId)
-		if err == nil && !plan.replay && sub.hubFleet != nil {
+		if err == nil && sub.hubFleet != nil {
 			return recordHubFleetWrite(sub, representOriginalsOp, out)
 		}
 		return err
@@ -126,6 +126,9 @@ func planRepresentedOriginals(q *Request, taskID string, ids []string, request *
 	t, err := taskLoad(q, taskID)
 	if err != nil {
 		return plan, err
+	}
+	if q.hubProject != "" && deref(t.ProjectID) != q.hubProject {
+		return plan, errNotFound
 	}
 	if !mayWriteIn(q.person, deref(t.ProjectID)) || !mayDecideTask(q, t.ID) {
 		return plan, fail(403, "An independent project operator must re-present originals")

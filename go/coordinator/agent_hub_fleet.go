@@ -36,7 +36,7 @@ const hubPeopleOp = "people_list"
 var hubFleetOps = []string{
 	"project_update", "project_readiness", "access_grant_ask", "access_grant_check", accessGrantPeopleOp,
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
-	"task_delivery_check", "task_delivery_check_request",
+	"task_delivery_check", "task_delivery_check_request", representOriginalsOp,
 	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
 	"session_start",
 	"bot_directive_get", "bot_directive_save",
@@ -53,7 +53,7 @@ var hubFleetVerificationFields = []string{"projectId", "siteTargetId", "taskId",
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && (!op.Long || name == hubPipelineRun || name == releaseStartOp)
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(hubUnboundOps, name) || slices.Contains(hubLoginOps, name) || name == hubPeopleOp || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && (!op.Long || name == hubPipelineRun || name == releaseStartOp || name == representOriginalsOp)
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
@@ -94,6 +94,9 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			continue
 		}
 		scope := projects
+		if name == representOriginalsOp && (!mayWriteProject(person) || isViewer(person)) {
+			continue
+		}
 		if name == tightCleanupOperation {
 			if !person.Owner || !slices.Contains(projects, tightCleanupProject) {
 				continue
