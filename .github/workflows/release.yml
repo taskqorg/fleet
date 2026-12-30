@@ -1,5 +1,5 @@
 # Release train (docs/designs/fleet-delivery-pipeline.md#4-automatic-release). Fleet starts it (the Schedule entry
-# "Fleet release", publishing_release_start), release-now.yml starts it for a labelled merge, or a person does. Each native batch
+# "Fleet release", publishing_release_start), release-now.yml starts it for an urgent or web-only push, or a person does. Each native batch
 # publishes one tarball per target, SHA256SUMS signed with the release key (Ed25519, checked by
 # fleet-update), latest.json and GitHub build provenance. The version 1.<UTC yymmdd>.<M> comes from the commit
 # (deploy/release-version.sh); nobody tags. The build, Linux selftests and migration check run here, after the merge
