@@ -210,7 +210,7 @@ func openHeavyCommandJournal(path string) (*sql.DB, error) {
 }
 
 func (e *executor) startHeavyCommandReconciliation(ctx context.Context) {
-	path := os.Getenv("FLEET_HEAVY_COMMAND_JOURNAL")
+	path := e.heavyJournalPath
 	if path == "" {
 		return
 	}

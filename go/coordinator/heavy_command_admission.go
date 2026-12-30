@@ -79,6 +79,9 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			if err != nil {
 				return err
 			}
+			if run != nil && deref(run.HostID) == host && run.State == "preparing" && !isTrue(run.StopRequested) {
+				return fail(503, "Await execution start receipt before heavy command admission")
+			}
 			if run == nil || deref(run.HostID) != host || run.State != "running" || isTrue(run.StopRequested) {
 				return fail(404, "Heavy command execution unavailable")
 			}

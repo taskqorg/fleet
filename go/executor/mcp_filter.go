@@ -7,8 +7,83 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
+
+// The filter serializes ordinary browser calls. Cancellation can accompany a
+// call already sent upstream, or wait for that call to reach the wire.
+type browserCancelRelay struct {
+	mu       sync.Mutex
+	upstream *json.Encoder
+	active   string
+	pending  map[string]json.RawMessage
+}
+
+func (r *browserCancelRelay) input(raw json.RawMessage) bool {
+	if exactKeys(raw, "id", "method", "params", "requestId") != nil {
+		return false
+	}
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(raw, &msg) != nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if msg.ID != nil {
+		key := enc(plainJSON(msg.ID))
+		if _, ok := r.pending[key]; !ok {
+			r.pending[key] = nil
+		}
+		return false
+	}
+	if msg.Method != "notifications/cancelled" || msg.Params.RequestID == nil {
+		return false
+	}
+	key := enc(plainJSON(msg.Params.RequestID))
+	if _, ok := r.pending[key]; ok {
+		notification := json.RawMessage(enc(M{"jsonrpc": "2.0", "method": "notifications/cancelled",
+			"params": M{"requestId": plainJSON(msg.Params.RequestID)}}))
+		if key == r.active {
+			_ = r.upstream.Encode(notification)
+		} else {
+			r.pending[key] = notification
+		}
+	}
+	return true
+}
+
+func (r *browserCancelRelay) send(v any, request mcpRequest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.upstream.Encode(v); err != nil {
+		return err
+	}
+	if !request.ID.Set {
+		return nil
+	}
+	r.active = enc(request.ID.V)
+	if notification := r.pending[r.active]; notification != nil {
+		return r.upstream.Encode(notification)
+	}
+	return nil
+}
+
+func (r *browserCancelRelay) finish(request mcpRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := enc(request.ID.V)
+	delete(r.pending, key)
+	if r.active == key {
+		r.active = ""
+	}
+}
 
 // mcpRequest is what the filter reads of a JSON-RPC request, by exact key (typed); the request goes upstream as the
 // value it was checked on (re-encoded), never as the bytes it came in.
@@ -61,11 +136,15 @@ func plainJSON(raw json.RawMessage) any {
 	return v
 }
 
-func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io.Reader, root string, tools []any, policy string, browserTools *browserToolTelemetry, markListed func()) error {
+func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io.Reader, root string, tools []any, policy string, browserTools *browserToolTelemetry, markListed func(), cancelRelay ...*browserCancelRelay) error {
 	from := json.NewDecoder(input)
 	to := json.NewEncoder(output)
 	server := json.NewDecoder(replies)
 	send := json.NewEncoder(upstream)
+	var relay *browserCancelRelay
+	if len(cancelRelay) != 0 {
+		relay = cancelRelay[0]
+	}
 	for {
 		var raw json.RawMessage
 		if err := from.Decode(&raw); err != nil {
@@ -84,6 +163,9 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 		id := request.ID.V
 		if err := mcpAllowed(value, root, tools, policy); err != nil {
 			if hasID {
+				if relay != nil {
+					relay.finish(request)
+				}
 				if err := to.Encode(M{"jsonrpc": "2.0", "id": id, "error": M{"code": -32602, "message": err.Error()}}); err != nil {
 					return err
 				}
@@ -91,7 +173,11 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 			continue
 		}
 		started := time.Now()
-		if err := send.Encode(value); err != nil {
+		sendRequest := send.Encode
+		if relay != nil {
+			sendRequest = func(v any) error { return relay.send(v, request) }
+		}
+		if err := sendRequest(value); err != nil {
 			return errors.New("MCP request delivery failed; outcome unknown")
 		}
 		if !hasID {
@@ -109,6 +195,9 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 			} // Never forward server logs or unsolicited notifications into model/history.
 			if enc(plainJSON(replyID)) != enc(id) {
 				return errors.New("MCP response identity mismatch")
+			}
+			if relay != nil {
+				relay.finish(request)
 			}
 			var out any = reply
 			listedTools := false

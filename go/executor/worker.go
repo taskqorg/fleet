@@ -1205,6 +1205,17 @@ func runWorker(args []string) error {
 			}
 			mu.Unlock()
 		case <-deadlineC:
+			if spec.Kind == "script" && spec.HeavyLocal != nil && mcp != nil {
+				waited, parked := mcp.heavyWaitElapsed()
+				remaining := time.Until(l.deadline) + waited
+				if parked || remaining > 0 {
+					if parked {
+						remaining = max(remaining, tickEvery)
+					}
+					deadlineTimer.Reset(remaining)
+					continue
+				}
+			}
 			deadlineC = nil
 			mu.Lock()
 			if !l.exitedNow() && !l.stopped {

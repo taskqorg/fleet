@@ -98,6 +98,7 @@ function browserOperation(req, abort, progress) {
   if(!process.env.FLEET_HEAVY_CONTROL) return bounded(call(req,abort.signal,progress),()=>abort.abort());
   let timer, runningSince, remaining=timeout, finished=false;
   const clock = {
+    signal: abort.signal,
     pause() {
       if(!timer)return;
       clearTimeout(timer);
@@ -712,6 +713,8 @@ async function launchChromium() {
   const owned=Boolean(process.env.FLEET_MCP_GENERATION);
   const admitted=Boolean(process.env.FLEET_HEAVY_CONTROL);
   const executable=owned ? cfg.ownedExecutor : cfg.executable;
+  const signal=operationClock.getStore()?.signal;
+  signal?.throwIfAborted();
   if(!executable)throw Error('browser-owned-dependency-unready');
   if(admitted && !owned)throw Error('browser-admission-launch-unavailable');
   const temp=require('node:os').tmpdir();
@@ -740,6 +743,8 @@ async function launchChromium() {
   launched.stderr?.on('error',()=>{});
   const endpointFile=path.join(profileDir,'DevToolsActivePort');
   const child=launched;
+  const cancelLaunch=()=>child.kill('SIGTERM');
+  signal?.addEventListener('abort',cancelLaunch,{once:true});
   let watcher;
   let stop;
   let exit;
@@ -753,6 +758,7 @@ async function launchChromium() {
       try {
         clock?.pause();
         const grant=await lines.next();
+        signal?.throwIfAborted();
         clock?.resume();
         if(grant.done || grant.value!=='admission-ready')throw new BrowserLaunchProblem('browser admission failed');
         const ready=await lines.next();
@@ -801,6 +807,7 @@ async function launchChromium() {
     child.kill('SIGKILL');
     throw new BrowserLaunchProblem(error instanceof BrowserProblem && error.reason==='timeout'?'no DevTools endpoint before timeout':'no DevTools endpoint',stderrTail());
   } finally {
+    signal?.removeEventListener('abort',cancelLaunch);
     watcher?.close();
     child.removeAllListeners('exit');
     child.off('error',spawnError);
@@ -2337,14 +2344,13 @@ async function checkProduction(grant) {
     throw error;
   } finally{await close();}return;}
  const input=readline.createInterface({input:process.stdin});
- try { for await(const line of input) {
-   let req; try { req=JSON.parse(line); } catch {continue;}
-   if(!('id' in req))continue;
+ const pending=new Map();
+ async function handle(req,abort) {
    let reply={jsonrpc:'2.0',id:req.id};
-   const abort = new AbortController();
    const progress = {};
    const previousPage = page;
    try {
+     abort.signal.throwIfAborted();
      // The replay unit ends itself (RuntimeMaxSec); eight browser starts outlast one page operation's bound.
      reply.result=await (req.params?.name==='zoom_replay' ? call(req,abort.signal,progress)
        : browserOperation(req,abort,progress));
@@ -2368,5 +2374,21 @@ async function checkProduction(grant) {
      browserFault = starting = undefined;
    }
    process.stdout.write(JSON.stringify(reply)+'\n');
- }} finally{await close();}
+ }
+ try {
+   let work=Promise.resolve();
+   for await(const line of input) {
+     let req; try { req=JSON.parse(line); } catch {continue;}
+     if (!req || typeof req!=='object') continue;
+     if(req.method==='notifications/cancelled' && !('id' in req)) {
+       pending.get(req.params?.requestId)?.abort();
+       continue;
+     }
+     if(!('id' in req) || pending.has(req.id))continue;
+     const abort=new AbortController();
+     pending.set(req.id,abort);
+     work=work.then(()=>handle(req,abort)).finally(()=>pending.delete(req.id));
+   }
+   await work;
+ } finally{await close();}
 })().catch(async()=>{try {await close();}catch {}process.exitCode=1;});

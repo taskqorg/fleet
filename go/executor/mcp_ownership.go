@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,10 @@ type mcpOwner struct {
 	browserBaseEnv         []string          // trusted host PATH/locale/TLS vars from worker spec.CmdEnv
 	projectEnv             *projectEnvConfig // the project environment this run may call; nil: none
 	heavyLocal             *heavyLocalBinding
+	heavyWaitMu            sync.Mutex
+	heavyWaiters           int
+	heavyWaitSince         time.Time
+	heavyWaitTotal         time.Duration
 	local                  *workerMCPStore
 	execution, dir, socket string
 	listener               *net.UnixListener
@@ -728,13 +733,17 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 	defer ownedOutput.Close()
 	var closing, unexpectedExit atomic.Bool
 	var observedStatus atomic.Value
+	var relay *browserCancelRelay
+	if slices.Contains(owned, any("fleet-browser-chromium")) {
+		relay = &browserCancelRelay{upstream: json.NewEncoder(child.in), pending: map[string]json.RawMessage{}}
+	}
 	queued, err := newMCPInput(source, func() {
 		closing.Store(true)
 		child.proc.Ending(context.Canceled) // the client closed its server
 		child.control.Close()
 		child.out.Close()
 		ownedOutput.Close()
-	})
+	}, relay)
 	if err != nil {
 		return err
 	}
@@ -766,7 +775,7 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 		}
 	}()
 	phase = "forward"
-	err = filterMCP(queued, ownedOutput, child.in, child.out, root, s.Tools, policy, browserTools, markListed)
+	err = filterMCP(queued, ownedOutput, child.in, child.out, root, s.Tools, policy, browserTools, markListed, relay)
 	if unexpectedExit.Load() {
 		return errors.Join(err, errors.New("MCP server exited or status was lost; outcome unknown; no replay"))
 	}
@@ -842,7 +851,7 @@ type mcpInput struct {
 	done     chan struct{}
 }
 
-func newMCPInput(source io.ReadCloser, closed func()) (*mcpInput, error) {
+func newMCPInput(source io.ReadCloser, closed func(), cancellation ...*browserCancelRelay) (*mcpInput, error) {
 	file, ok := source.(*os.File)
 	if !ok {
 		return nil, errors.New("MCP input requires an owned file descriptor")
@@ -856,6 +865,28 @@ func newMCPInput(source io.ReadCloser, closed func()) (*mcpInput, error) {
 
 	errtrack.Go("mcp.queue", func() {
 		defer close(q.done)
+		if len(cancellation) != 0 && cancellation[0] != nil {
+			decoder := json.NewDecoder(q.source)
+			for {
+				var raw json.RawMessage
+				err := decoder.Decode(&raw)
+				if err == nil && cancellation[0].input(raw) {
+					continue
+				}
+				q.mu.Lock()
+				if err == nil {
+					q.buffer.Write(raw)
+					q.buffer.WriteByte('\n')
+				}
+				q.err = err
+				q.cond.Broadcast()
+				q.mu.Unlock()
+				if err != nil {
+					closed()
+					return
+				}
+			}
+		}
 		buffer := make([]byte, 32*1024)
 		for {
 			n, err := q.source.Read(buffer)

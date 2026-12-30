@@ -31,6 +31,8 @@ import (
 var shutdown atomic.Bool
 
 type executor struct {
+	heavyJournalPath string // host-owned admission journal, read once at startup
+
 	updateDrain   updatedrain.Gate
 	stopCtx       context.Context
 	db            *sql.DB
@@ -268,6 +270,7 @@ func runExecutor() error {
 	gitReads.url, gitReads.hostToken = url, token
 	logStatus(db, host)
 	e := &executor{db: db, ex: db, root: root, url: url, token: token, host: host, live: map[string]*live{}, sessions: sessions, harnessCache: map[string]M{}, storeCfg: storeConfig(), startedAt: logStarted.UnixMicro()}
+	e.heavyJournalPath = os.Getenv("FLEET_HEAVY_COMMAND_JOURNAL")
 	if runtime.GOOS == "linux" {
 		e.initWorkerScope()
 	}
@@ -696,7 +699,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		}
 		if e.host == contract.DesignCaptureHost && captureBrokerReadyBounded() {
 			caps = append(caps, contract.DesignCaptureCapability)
-			if e.workerSlicePath != "" && filepath.IsAbs(os.Getenv("FLEET_HEAVY_COMMAND_JOURNAL")) && captureAdmissionReadyBounded() {
+			if e.workerSlicePath != "" && filepath.IsAbs(e.heavyJournalPath) && captureAdmissionReadyBounded() {
 				caps = append(caps, contract.DesignCaptureAdmissionCapability)
 			}
 		}

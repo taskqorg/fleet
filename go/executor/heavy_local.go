@@ -19,16 +19,17 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/executor/supervise"
+	"fleet/obs"
 	"fleet/phaseadmission"
 )
 
 // Only host paths and estimates enter the worker specification. The owner
 // authenticates to the coordinator. The caller keeps its own launch context.
 type heavyLocalBinding struct {
-	Host, URL, SecretFile, Journal, Slice       string
-	OutboxJournal                               string
-	GoBytes, PGBytes, PGSuiteBytes, ChromeBytes int64
-	ScopeProperties                             []string
+	Host, URL, SecretFile, Journal, Slice string
+	OutboxJournal                         string
+	GoBytes, PGSuiteBytes, ChromeBytes    int64
+	ScopeProperties                       []string
 }
 
 func (e *executor) heavyLocalBinding() *heavyLocalBinding {
@@ -45,9 +46,9 @@ func (e *executor) heavyLocalBinding() *heavyLocalBinding {
 		Journal: journal, Slice: e.workerSlicePath,
 		OutboxJournal:   filepath.Join(e.root, "journal.sqlite"),
 		ScopeProperties: e.workerScopeProperties,
-		GoBytes:         bytes("FLEET_HEAVY_GO_BYTES"), PGBytes: bytes("FLEET_HEAVY_SCRATCH_PG_BYTES"),
-		ChromeBytes:  bytes("FLEET_HEAVY_CHROME_BYTES"),
-		PGSuiteBytes: bytes("FLEET_HEAVY_SCRATCH_PG_SUITE_BYTES"),
+		GoBytes:         bytes("FLEET_HEAVY_GO_BYTES"),
+		ChromeBytes:     bytes("FLEET_HEAVY_CHROME_BYTES"),
+		PGSuiteBytes:    bytes("FLEET_HEAVY_SCRATCH_PG_SUITE_BYTES"),
 	}
 }
 
@@ -121,9 +122,7 @@ func runHeavyGo(args []string) error {
 
 func heldHeavyLocal(tool string) bool {
 	kind := os.Getenv("FLEET_HEAVY_COMMAND_KIND")
-	return insideHeavyCommand() && (kind == tool ||
-		kind == "scratch-pg" && tool == "go" ||
-		kind == "scratch-pg-suite" && (tool == "go" || tool == "scratch-pg"))
+	return insideHeavyCommand() && (kind == tool || kind == "scratch-pg" && tool == "go")
 }
 
 func (o *mcpOwner) serveHeavyLocal(socket *net.UnixConn, tool string) {
@@ -178,8 +177,6 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 	case "go":
 		demand = binding.GoBytes
 	case "scratch-pg":
-		demand = binding.PGBytes
-	case "scratch-pg-suite":
 		demand = binding.PGSuiteBytes
 	case "review":
 		demand = reviewRunMemory
@@ -228,7 +225,9 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 			}
 		}
 	}()
+	endWait := o.beginHeavyWait()
 	ticket, err := client.localGrant(ctx, request)
+	endWait()
 	if err != nil {
 		return err
 	}
@@ -236,6 +235,32 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		return errors.New("heavy command mode changed before launch")
 	}
 	return use(heavyLocalReply{Journal: binding.Journal, Slice: binding.Slice, Ticket: ticket, ScopeProperties: binding.ScopeProperties})
+}
+
+func (o *mcpOwner) beginHeavyWait() func() {
+	o.heavyWaitMu.Lock()
+	if o.heavyWaiters == 0 {
+		o.heavyWaitSince = time.Now()
+	}
+	o.heavyWaiters++
+	o.heavyWaitMu.Unlock()
+	return func() {
+		o.heavyWaitMu.Lock()
+		defer o.heavyWaitMu.Unlock()
+		o.heavyWaiters--
+		if o.heavyWaiters == 0 {
+			o.heavyWaitTotal += time.Since(o.heavyWaitSince)
+		}
+	}
+}
+
+func (o *mcpOwner) heavyWaitElapsed() (time.Duration, bool) {
+	o.heavyWaitMu.Lock()
+	defer o.heavyWaitMu.Unlock()
+	if o.heavyWaiters > 0 {
+		return o.heavyWaitTotal + time.Since(o.heavyWaitSince), true
+	}
+	return o.heavyWaitTotal, false
 }
 
 // heavy-local runs inside the caller's original launch context. The owner
@@ -251,10 +276,10 @@ func runHeavyLocal(args []string) error {
 		return errors.New("no enclosing heavy command scope")
 	}
 	if len(args) < 3 || args[1] != "--" {
-		return errors.New("usage: heavy-local <go|scratch-pg|scratch-pg-suite|chrome> -- <command> [args...]")
+		return errors.New("usage: heavy-local <go|scratch-pg|chrome> -- <command> [args...]")
 	}
 	switch args[0] {
-	case "go", "scratch-pg", "scratch-pg-suite", "chrome":
+	case "go", "scratch-pg", "chrome":
 	default:
 		return errors.New("unknown local heavy command")
 	}
@@ -280,7 +305,7 @@ func runHeavyLocal(args []string) error {
 			return err
 		}
 	}
-	cmd := exec.Command(args[2], args[3:]...)
+	cmd := obs.Command(args[2], args[3:]...).Cmd
 	cmd.Env = os.Environ()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	var proc *supervise.Proc
