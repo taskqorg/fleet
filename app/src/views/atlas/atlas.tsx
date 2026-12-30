@@ -264,9 +264,14 @@ export function Atlas(props: { extensions?: Extensions }) {
   };
   const empty = () => feed.error ? 'Atlas unavailable' : snapshot() ? 'No records in this window' : 'Reading Atlas…';
   const relationName = () => relation()?.kind === 'pipelineStepId' ? 'Pipeline step' : 'Pipeline run';
+  const camera = createMemo((previous?: Camera): Camera => {
+    const { z, cx, cy } = view();
+    const next = { z, cx, cy };
+    return previous && sameCamera(previous, next) ? previous : next;
+  });
   const art = createMemo(() => {
     if (size().width < 20 || size().height < 20) return '';
-    const { z, cx, cy } = paintCamera();
+    const { z, cx, cy } = inside() ? camera() : paintCamera();
     return map.paint({
       ...size(), start: start(), from: from(), span: span(), lens: lens(),
       marks: visible(), focus: focus(), inside: inside(), event: event(),
@@ -516,22 +521,17 @@ export function Atlas(props: { extensions?: Extensions }) {
       cy: clamp(current.cy + (y - .5) * (1 / current.z - 1 / z), edge, 1 - edge),
     };
   };
-  // While the camera moves, reuse the last drawing. Render the exact glyphs,
-  // caption fit and thread routes at the final camera when the gesture settles.
+  // Reuse the overview drawing while the camera moves. A drilldown has
+  // separate camera rules for the open cell and its neighbours, so draw it directly.
   function projectCamera() {
     const svg = canvas?.querySelector('svg');
-    if (!svg) return;
+    if (!svg || inside()) return;
     const camera = view(), painted = paintCamera();
     const zoom = camera.z / painted.z;
     const x = (painted.cx - camera.cx) * size().width * camera.z;
     const y = (painted.cy - camera.cy) * size().height * camera.z;
     svg.style.transform = sameCamera(camera, painted) ? '' : 'translate(' + x + 'px,' + y + 'px) scale(' + zoom + ')';
   }
-  const camera = createMemo((previous?: Camera): Camera => {
-    const { z, cx, cy } = view();
-    const next = { z, cx, cy };
-    return previous && sameCamera(previous, next) ? previous : next;
-  });
   createEffect(camera, () => projectCamera());
   const moveCamera = (next: Camera) => {
     patch(next);
@@ -729,7 +729,11 @@ export function Atlas(props: { extensions?: Extensions }) {
           <Button label="Zoom in" icon="plus" iconOnly kind="quiet" disabledReason={view().z >= 8 ? "Maximum map zoom" : undefined} onClick={() => zoom(1.5)} />
           <span class="atlas-wheel-hint">Scroll to zoom</span>
           <Button cls="atlas-drawer" label="Observations" icon="list" iconOnly kind="quiet" expanded={view().panel}
-            onClick={() => { patch({ panel: !view().panel }); if (view().panel) requestAnimationFrame(() => panel?.querySelector<HTMLElement>('button')?.focus()); }} />
+            onClick={e => {
+              if (!view().panel) push(e.currentTarget as HTMLButtonElement);
+              patch({ panel: !view().panel });
+              if (view().panel) requestAnimationFrame(() => panel?.querySelector<HTMLElement>('button')?.focus());
+            }} />
         </div>
         <div class="atlas-map" aria-label="Event map" tabindex={0} data-zoomed={view().z > 1} ref={el => { canvas = el; }}
           onClick={e => {
