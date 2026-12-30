@@ -110,6 +110,12 @@ Host tools become managed the way CLIs did. `fleet-update` caches the pinned pay
 
 ffmpeg, Podman itself and OS packages stay with the host's holder. They are system packages, need root, and are shared with whatever else the machine runs. Fleet reads their versions into capabilities and compatibility facts. A capability the executor cannot find is shown as missing, with its reason (conflict 4).
 
+### Python with PyYAML
+
+Fleet agent shells use `fleet-python-yaml` for scripts that import `yaml`, for example `fleet-python-yaml -c 'import yaml; print(yaml.safe_load("ready: true"))'`. It uses the release's managed Python and a pinned pure-Python PyYAML distribution shipped in the signed release. The launcher supplies the package path to that process. Existing `python`, `python3` and `pip` invocations keep their interpreter and package search behavior.
+
+PDS18 and the Windows executor's WSL jobs use the `linux-amd64` Python pin. The owner's Mac uses `darwin-arm64`. The executor exposes the launcher on PATH when both its release payload and managed interpreter are available.
+
 ## 4. Options
 
 ### A. Where model-level qualification of agent CLIs runs (step 4): A1 chosen

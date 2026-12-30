@@ -29,6 +29,8 @@ type harnessRelease struct {
 	err    error
 }
 
+const pythonYAMLCommand = "fleet-python-yaml"
+
 var releaseHarnesses = sync.OnceValue(func() harnessRelease {
 	exe, err := os.Executable()
 	if err != nil {
@@ -101,7 +103,15 @@ func managedToolDirs(root string) ([]string, map[string]string, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("managed tool manifest: %w", err)
 	}
-	return managedTools(root, assets)
+	dirs, env, err := managedTools(root, assets)
+	if python, ok := assets["python"]; ok && isFile(filepath.Join(root, python.Executable("python"))) {
+		dir := filepath.Join(filepath.Dir(exe), "deploy", "python-yaml")
+		bin := filepath.Join(dir, "bin")
+		if isFile(filepath.Join(bin, pythonYAMLCommand)) && isFile(filepath.Join(dir, "lib", "yaml", "__init__.py")) {
+			dirs = append(dirs, bin)
+		}
+	}
+	return dirs, env, err
 }
 
 func managedTools(root string, assets map[string]harnessrelease.Asset) ([]string, map[string]string, error) {
