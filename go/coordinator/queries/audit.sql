@@ -147,19 +147,23 @@ SELECT EXISTS (
 -- name: AuditForgeMergeVeto :one
 -- Apply intent order. A receipt without intent can represent a legacy veto only
 -- when it came from a coordinator cancellation command, not a worker turn.
-WITH history AS (
+WITH history AS MATERIALIZED (
  SELECT seq, field, value FROM audit_log
  WHERE target = @target::text AND project_id = @project_id::text
-   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request', 'merge_stopped')
+   -- Use the publishing identity index while retaining the exact target match.
+   AND publishing_target = lower(@target::text)
+   AND field IN ('merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request', 'merge_stopped')
    AND value->>'error' IS NULL
 ), binding AS (
- SELECT value->>'number' AS number, value->>'branch' AS branch
- FROM history
- WHERE field IN ('publish_draft', 'republish_draft', 'status', 'cancel_merge_request')
-   AND nullif(value->>'number', '') IS NOT NULL AND value->>'number' <> '0'
+ SELECT value->>'branch' AS branch
+ FROM audit_log
+ WHERE target = @target::text AND project_id = @project_id::text
+   AND publishing_target = lower(@target::text)
+   AND field IN ('publish_draft', 'republish_draft', 'status', 'cancel_merge_request')
+   AND value->>'error' IS NULL
+   AND publishing_number NOT IN ('', '0')
    AND nullif(value->>'branch', '') IS NOT NULL
-   AND (@number::text = '' OR value->>'number' = @number::text)
-   AND (@branch::text = '' OR value->>'branch' = @branch::text)
+   AND (@number::text = '' OR publishing_number = @number::text)
  ORDER BY seq DESC LIMIT 1
 ), scope AS (
  SELECT nullif(@number::text, '') AS number,
