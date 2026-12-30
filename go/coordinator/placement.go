@@ -594,7 +594,7 @@ func reconcilePurges(ctx context.Context, a *App) error {
 	return nil
 }
 
-// wakeArtifactWaits nudges the artifact-waits pass when a host reports a permanent upload failure.
+// wakeArtifactWaits nudges the pass to reconcile execution receipts after an artifact report.
 func (a *App) wakeArtifactWaits() {
 	if a == nil {
 		return

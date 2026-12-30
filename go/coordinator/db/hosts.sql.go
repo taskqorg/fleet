@@ -754,6 +754,18 @@ func (q *Queries) HostRemovedByHostID(ctx context.Context, hostID string) (bool,
 	return exists, err
 }
 
+const hostRemovedForArtifactCommand = `-- name: HostRemovedForArtifactCommand :one
+SELECT coalesce((SELECT state='removed' FROM host WHERE id=$1 FOR SHARE NOWAIT), false)::boolean
+`
+
+// Serialize with the tombstone before hosts_remove enumerates open executions and pending commands.
+func (q *Queries) HostRemovedForArtifactCommand(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostRemovedForArtifactCommand, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const hostRemovedSecretCount = `-- name: HostRemovedSecretCount :one
 SELECT count(*) FROM host WHERE removed_secret_hash=$1
 `

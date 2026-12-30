@@ -25,7 +25,7 @@ func init() {
 // replying to the executor. Duplicate receipts for the same digest share the work.
 func queueLegacyVerification(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, digest string) (contract.ArtifactStateReply, error) {
 	state := "unknown"
-	err := txCtx(ctx, a, func(tx pgx.Tx) error {
+	err := writeArtifactReservation(ctx, a, x, s, func(tx pgx.Tx) error {
 		q := backgroundRequest(ctx, a, tx)
 		current, err := copyOf(q.ctx(), a, x.ID, s.ID)
 		if err != nil || c.StagingKey == nil || !c.sameReservation(current) {
