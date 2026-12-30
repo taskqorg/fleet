@@ -54,11 +54,12 @@ type fplanSnapshot struct {
 	GoalVersion              int32                               `json:"goalVersion"`
 	GoalEvidence             *fplanEvidence                      `json:"goalEvidence,omitempty"`
 	GoalStatusReason         string                              `json:"goalStatusReason,omitempty"`
-	Confirmed                bool                                `json:"confirmed"`
-	SummaryIssue             string                              `json:"summaryIssue,omitempty"`
-	Handoff                  bool                                `json:"handoff"`
-	SeparateCheck            bool                                `json:"separateCheck"`
-	RequestSummary           bool                                `json:"requestSummary"`
+	goalConfirmed            bool
+	Confirmed                bool   `json:"confirmed"`
+	SummaryIssue             string `json:"summaryIssue,omitempty"`
+	Handoff                  bool   `json:"handoff"`
+	SeparateCheck            bool   `json:"separateCheck"`
+	RequestSummary           bool   `json:"requestSummary"`
 }
 
 func fplanTask(q *Request, id string) (db.Task, error) {
@@ -563,12 +564,13 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 	plan.GoalEvidenceRequirements = fplanRequirements(plan.TaskID, "", plan.GoalEvidenceRequirements)
 	plan.GoalStatusReason = ""
-	plan.Confirmed = plan.GoalEvidence != nil && plan.GoalEvidence.Outcome == "passed" &&
+	plan.goalConfirmed = plan.GoalEvidence != nil && plan.GoalEvidence.Outcome == "passed" &&
 		plan.GoalEvidence.AgreementVersion == int64(plan.GoalVersion)
-	if plan.Confirmed {
+	if plan.goalConfirmed {
 		plan.GoalStatusReason = fplanEvidenceGap(plan.GoalEvidenceRequirements, &plan.GoalEvidence.FplanCheck)
-		plan.Confirmed = plan.GoalStatusReason == ""
+		plan.goalConfirmed = plan.GoalStatusReason == ""
 	}
+	allItemsConfirmed := true
 	type workState struct {
 		unavailable bool
 		startedAt   *time.Time
@@ -615,8 +617,8 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 			case state.startedAt != nil && state.startedAt.After(item.Evidence.CheckedAt):
 				valid, item.StatusReason = false, "A work task ran again after the check of "+item.Evidence.CheckedAt.UTC().Format("2 January, 15:04 UTC")
 			}
-			if plan.Confirmed && state.startedAt != nil && state.startedAt.After(plan.GoalEvidence.CheckedAt) {
-				plan.Confirmed = false
+			if plan.goalConfirmed && (state.unavailable || state.startedAt != nil && state.startedAt.After(plan.GoalEvidence.CheckedAt)) {
+				plan.goalConfirmed = false
 			}
 		}
 		if valid {
@@ -625,8 +627,9 @@ func fplanProjectStatus(q *Request, plan *fplanSnapshot) error {
 				item.Status = "confirmed"
 			}
 		}
-		plan.Confirmed = plan.Confirmed && item.Status == "confirmed"
+		allItemsConfirmed = allItemsConfirmed && item.Status == "confirmed"
 	}
+	plan.Confirmed = allItemsConfirmed && plan.goalConfirmed
 	return nil
 }
 

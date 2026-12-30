@@ -142,7 +142,8 @@ func youtrackEnabled(q *Request, b db.YoutrackBinding) (db.Trigger, botFull, err
 }
 
 type youtrackRef struct {
-	ID string `json:"id"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type youtrackVisibility struct {
@@ -405,13 +406,18 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		return nil
 	}
 	wholeProject := len(b.IssueIds) == 0
-	var linked []string
+	var linked, agreements []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		if err := youtrackGrant(q, b.ProjectID, wholeProject); err != nil || !wholeProject {
+		if err := youtrackGrant(q, b.ProjectID, wholeProject); err != nil {
 			return err
 		}
 		var err error
-		linked, err = q.db().YoutrackLinkedIssueIDs(q.ctx(), b.ID)
+		if agreements, err = q.db().YoutrackAgreementIssueIDs(q.ctx(), &b.ID); err != nil {
+			return err
+		}
+		if wholeProject {
+			linked, err = q.db().YoutrackLinkedIssueIDs(q.ctx(), b.ID)
+		}
 		return err
 	}); err != nil {
 		return err
@@ -469,12 +475,23 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	}
 	// Linked issues can change outside the activity stream or before its saved cursor.
 	var resolutionErr error
-	for _, id := range linked {
+	seen := make(map[string]bool)
+	for _, issue := range observed {
+		seen[issue.ID] = true
+	}
+	for _, id := range append(agreements, linked...) {
+		if seen[id] || !youtrackScopeContains(b, id) {
+			continue
+		}
+		seen[id] = true
 		if checked[id] {
 			continue
 		}
 		issue, err := youtrackReadIssue(ctx, call, b, id)
 		if errors.Is(err, errNotFound) {
+			if slices.Contains(agreements, id) {
+				resolutionErr = errors.Join(resolutionErr, fmt.Errorf("YouTrack agreement issue %s is unavailable", id))
+			}
 			continue
 		}
 		if err != nil {
@@ -506,6 +523,9 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		cursor = b.CursorMs // Commit verified metadata without consuming failed activity.
 	}
 	err = a.store.Write(ctx, nil, locks, func(q *Request) error {
+		if err := youtrackGrant(q, b.ProjectID, wholeProject); err != nil {
+			return err
+		}
 		if wholeProject {
 			if _, _, err := youtrackEnabled(q, b); err != nil {
 				return err
@@ -524,6 +544,11 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		if err := early.write(q); err != nil {
 			return err
+		}
+		for _, issue := range observed {
+			if _, err := youtrackReconcileAgreement(q, b, issue); err != nil {
+				return err
+			}
 		}
 		for _, id := range missing {
 			if err := queueYoutrackOutcome(q, id, ""); err != nil {
@@ -638,7 +663,11 @@ func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.
 		if err != nil {
 			return err
 		}
-		return early.write(q)
+		if err := early.write(q); err != nil {
+			return err
+		}
+		_, err = youtrackReconcileAgreement(q, b, issue)
+		return err
 	})
 }
 

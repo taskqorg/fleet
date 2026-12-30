@@ -513,6 +513,20 @@ The YouTrack project endpoint checks membership and visibility at comment time. 
 
 Read `summaryPreview` from one `fplan_get` reply to compare the three modes on one observed version and task state without writing to YouTrack. A null preview means the mode omits the summary.
 
+YouTrack reconciliation also checks observed Done issues against their current linked agreements, including issues linked only by an agreement summary. It records a project-scoped Problem for MASTER with the issue, plan version and revision, remaining items, goal state and next action. The same discrepancy produces one signal. A confirmed plan or an approved closure exception produces none. Replaced items are skipped and their current successors count. An unavailable issue or State is a read gap that leaves any last discrepancy open. An issue with no linked agreement has no agreement to check. Fleet leaves the issue status and agreement history intact.
+
+### YouTrack agreement reconciliation result v1
+
+`youtrackReconcileAgreement` owns the decision. It returns one typed observation per current issue and plan, including the immutable YouTrack issue ID, observed issue revision, plan anchor ID, agreement version and plan revision. The basis key is stable for the same binding, issue and anchor while their observations change. It identifies the specific Done-versus-agreement discrepancy. Issue display keys, Problem IDs, presentation text and revisions do not define the basis key.
+
+- `discrepancy` with reason `done_unconfirmed` confirms that the observed Done issue has open agreement evidence. Current replacement mappings name the old item and its successor.
+- `resolved` names that same basis and gives the reason `agreement_confirmed`, `approved_exception` or `issue_returned`. An exception cites its approved decision. A return requires a successfully observed non-Done State, a cleared YouTrack resolution timestamp and a readable current plan for the same anchor.
+- `unknown` covers unavailable State, another closed State, absent plan, read failure or unavailable issue. It conveys no resolution. A provider or access error before the call, an empty result, a closed Problem or an absent signal provides no authority to remove a label.
+
+The reconciler supplies the result without changing YouTrack. Any label consumer uses the v1 result from the installed implementation, fences writes on the observed issue and plan, and acts only on a label it owns for the exact matching basis. Replacing an item leaves its successor's check in force. Resolving one plan's basis says nothing about other bases on the same issue.
+
+For [FLT-135](https://youtrack.ufobe.com/issue/FLT-135#focus=Comments-7-5612.0-0), Alex approved closure on 29 December with the version-one LIFECYCLE and QUALIFY observations and the corresponding end-to-end proof outstanding. The exception applies only to that closure, those criteria and an unverified goal. A failed check or a different gap remains reportable.
+
 ## YouTrack project handoff
 
 The Connect YouTrack project preset binds a granted YouTrack project, or an explicit set of its immutable issue IDs, to one project PM bot.
