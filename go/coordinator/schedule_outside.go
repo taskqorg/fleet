@@ -1,8 +1,8 @@
 package main
 
 // schedule_outside (docs/designs/fleet-triggers.md "Schedule"): the entries that run outside Fleet, read from where
-// they run when somebody asks. Nothing polls it, and schedule_view stays on the database. A source that does not
-// answer in time gives one row that says so.
+// they run when somebody asks. Nothing polls it, and schedule_view stays on the database. Failed server reads
+// are reported separately from schedules.
 
 import (
 	"context"
@@ -34,12 +34,6 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 	now := time.Now().UTC()
 	row := func(id, name, does, when string) contract.ScheduleRow {
 		return contract.ScheduleRow{Id: id, Group: contract.ScheduleGroupOutside, Name: name, Does: does, When: when, State: contract.ScheduleStateUnknown}
-	}
-	unread := func(id, source string) contract.ScheduleRow {
-		u := row(id, source+" could not be read", "Its entries are not shown", "")
-		u.Source = &source
-		u.Reason = scheduleOutsideReason(now, contract.ScheduleReasonKindUnavailable, "Source unavailable")
-		return u
 	}
 	want := deref(r.ProjectId)
 	entry := deref(r.EntryId)
@@ -125,10 +119,12 @@ func scheduleOutside(q *Request, r *contract.ScheduleOutsideRequest) (contract.S
 	}
 	for _, id := range order {
 		ctx, cancel := context.WithTimeout(q.ctx(), scheduleOutsideLimit)
-		rows, err := serverTimerRows(ctx, q, id, servers[id].connection, servers[id].project, row)
+		rows, cause := serverTimerRows(ctx, q, id, servers[id].connection, servers[id].project, row)
 		cancel()
-		if err != nil {
-			rows = []contract.ScheduleRow{unread("server:"+id, "Server "+id)}
+		if cause != "" {
+			out.UnavailableSources = append(out.UnavailableSources, contract.ScheduleUnavailableSource{
+				Source: id, Cause: cause, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			})
 		}
 		out.Rows = append(out.Rows, rows...)
 	}
@@ -255,19 +251,34 @@ var systemTimers = []string{"apt-daily", "apt-daily-upgrade", "atop-rotate", "dp
 	"logrotate", "man-db", "mdcheck_continue", "mdcheck_start", "mdmonitor-oneshot", "motd-news", "plocate-updatedb", "sysstat-collect",
 	"sysstat-rotate", "sysstat-summary", "systemd-tmpfiles-clean", "ua-timer", "update-notifier-download", "update-notifier-motd"}
 
-func serverTimerRows(ctx context.Context, q *Request, server, connection, project string, row func(id, name, does, when string) contract.ScheduleRow) ([]contract.ScheduleRow, error) {
+func serverTimerRows(ctx context.Context, q *Request, server, connection, project string, row func(id, name, does, when string) contract.ScheduleRow) ([]contract.ScheduleRow, contract.ScheduleSourceCause) {
 	token, release, err := readTokenForPerson(ctx, q.app, connection, project, q.person.Email)
 	if err != nil {
-		return nil, err
+		var denied *HTTPError
+		if errors.Is(err, errConnUnavailable) || errors.As(err, &denied) && denied.Code == 403 {
+			return nil, contract.ScheduleSourceCauseAuthorization
+		}
+		return nil, contract.ScheduleSourceCauseUnavailable
 	}
 	defer release()
 	line := gatewayCall(ctx, token, connection, "server_timers", json.RawMessage(`{}`), true)
+	return scheduleTimerReply(server, line, row)
+}
+
+func scheduleTimerReply(server string, line contract.CallLine, row func(id, name, does, when string) contract.ScheduleRow) ([]contract.ScheduleRow, contract.ScheduleSourceCause) {
 	if line.Outcome != contract.CallOutcomeOk {
-		return nil, errors.New(firstString(deref(line.ErrorCode), string(line.Outcome)))
+		if line.Status == 401 || line.Status == 403 {
+			return nil, contract.ScheduleSourceCauseAuthorization
+		}
+		if deref(line.ErrorCode) == "invalid-response" {
+			return nil, contract.ScheduleSourceCauseUnreadable
+		}
+		return nil, contract.ScheduleSourceCauseUnavailable
 	}
 	var reply struct {
 		Timers []struct {
 			Timer        string     `json:"timer"`
+			Service      string     `json:"service"`
 			NextAt       *time.Time `json:"next"`
 			LastAt       *time.Time `json:"last"`
 			ServiceState struct {
@@ -275,12 +286,15 @@ func serverTimerRows(ctx context.Context, q *Request, server, connection, projec
 			} `json:"serviceState"`
 		} `json:"timers"`
 	}
-	if err := json.Unmarshal(line.Output, &reply); err != nil {
-		return nil, err
+	if err := json.Unmarshal(line.Output, &reply); err != nil || reply.Timers == nil {
+		return nil, contract.ScheduleSourceCauseUnreadable
 	}
 	rows := []contract.ScheduleRow{}
 	for _, t := range reply.Timers {
-		if t.Timer == "" { // an entry of a user's service, which has no timer
+		if t.Timer == "" {
+			if t.Service == "" {
+				return nil, contract.ScheduleSourceCauseUnreadable
+			}
 			continue
 		}
 		r := row("timer:"+server+"/"+t.Timer, strings.TrimSuffix(t.Timer, ".timer"), "Timer on server "+server, "Set on the server")
@@ -300,5 +314,5 @@ func serverTimerRows(ctx context.Context, q *Request, server, connection, projec
 		}
 		rows = append(rows, r)
 	}
-	return rows, nil
+	return rows, ""
 }

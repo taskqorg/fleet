@@ -558,7 +558,7 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 				object := recOf(schema)
 				object["required"] = jsonBytes([]string{"projectId"})
 				schema = jsonBytes(object)
-				description = "The entries of a granted project that run outside Fleet, read from where they run: for project fleet the scheduled GitHub workflows of Fleet's own repository. A server's timers are not listed here: read them with server_timers. A source that does not answer gives one row that says it could not be read, with the time."
+				description = "The entries of a granted project that run outside Fleet, read from where they run: for project fleet the scheduled GitHub workflows of Fleet's own repository. A workflow read failure is reported on its row. Read server timers with server_timers."
 			}
 			tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: schema})
 		}

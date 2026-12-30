@@ -14,6 +14,7 @@ type History = NonNullable<Ops['schedule_view']['reply']['history']>;
 type Run = History['runs'][number];
 type View = 'Overview' | 'History' | 'Actions' | 'Agent';
 const stateWord = { ok: 'On time', late: 'Late', failed: 'Failed', paused: 'Paused', unknown: 'Unknown' };
+const sourceCause = { authorization: 'Read authorization unavailable', unavailable: 'Source unavailable', unreadable: 'Timer response unreadable' };
 const resultWords: Record<string, string> = { failure: 'Failed', failed: 'Failed', timed_out: 'Timed out', action_required: 'Action required',
   success: 'Passed', succeeded: 'Completed', skipped: 'Skipped', cancelled: 'Cancelled', queued: 'Queued', preparing: 'Preparing',
   running: 'Running', completed: 'Completed', unknown: 'Unknown', in_progress: 'Running' };
@@ -69,10 +70,12 @@ export function Schedule(props: { project?: string }) {
   const project = createMemo(() => props.project ?? new URLSearchParams(search()).get('project') ?? '');
   const scope = () => ({ projectId: project() || undefined });
   const read = useView('schedule_view', scope);
-  const outside = useOp('schedule_outside', scope);
+  const outside = useOp('schedule_outside', scope, { liveObservation: true });
+  const currentOutside = () => outside.error || outside.stale || outside.restored ? undefined : outside.data;
+  const unavailableSources = () => currentOutside()?.unavailableSources ?? [];
   const projects = useOp('project_list', {});
   const all = createMemo(() => {
-    const rows = [...(read.data?.rows ?? []), ...(outside.data?.rows ?? [])];
+    const rows = [...(read.data?.rows ?? []), ...(currentOutside()?.rows ?? [])];
     return [...new Map(rows.map(r => [r.id, r])).values()];
   });
 
@@ -204,6 +207,9 @@ export function Schedule(props: { project?: string }) {
         <Button kind="quiet" label={'Paused ' + all().filter(r => r.state === 'paused').length} pressed={paused()}
           onClick={() => { setPaused(!paused()); resetSelection(); closeSearch(); }} />
       </div>
+      <Show when={unavailableSources().length}>
+        <ErrorBanner text={'Server timers · ' + unavailableSources().map(s => s.source + ': ' + (sourceCause[s.cause] ?? sourceCause.unavailable)).join(' · ')} />
+      </Show>
       <Show when={notice()}><p role="status">{notice()}</p></Show>
       <For each={visibleDrafts()}>{draft => <div class="schedule-saved">
         <Button label={draft.value.name} cls="schedule-draft" kind="quiet" onClick={e => launch(draft, undefined, (e.currentTarget as HTMLElement | null) ?? undefined)}>
@@ -277,9 +283,9 @@ export function Schedule(props: { project?: string }) {
           </section>
         </Show>; }}</For>
         <Show when={!shown().length}><Empty text="No matching rules" /></Show>
-        <Show when={!outside.data && !outside.error}><Skeleton rows={2} /></Show>
+        <Show when={!currentOutside() && !outside.error}><Skeleton rows={2} /></Show>
         <Show when={outside.error}><ErrorBanner text="The entries outside Fleet could not be read." onRetry={outside.reload} /></Show>
-        <Show when={outside.data?.note}><p class="muted">{outside.data!.note}</p></Show>
+        <Show when={currentOutside()?.note}>{note => <p class="muted">{note()}</p>}</Show>
         <Show when={props.project === undefined && !!read.data?.passes}>
           <p class="muted">{read.data?.passes} internal passes</p>
         </Show>

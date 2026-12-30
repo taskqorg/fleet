@@ -923,9 +923,10 @@ func (v *ScheduleJob) Validate() error {
 }
 
 type ScheduleOutsideReply struct {
-	History *ScheduleHistory `json:"history,omitempty"`
-	Note    *string          `json:"note,omitempty"`
-	Rows    []ScheduleRow    `json:"rows"`
+	History            *ScheduleHistory            `json:"history,omitempty"`
+	Note               *string                     `json:"note,omitempty"`
+	Rows               []ScheduleRow               `json:"rows"`
+	UnavailableSources []ScheduleUnavailableSource `json:"unavailableSources,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -940,6 +941,11 @@ func (v *ScheduleOutsideReply) Validate() error {
 	}
 	for i := range v.Rows {
 		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
+	}
+	for i := range v.UnavailableSources {
+		if err := Check(&v.UnavailableSources[i], "unavailableSources"); err != nil {
 			return err
 		}
 	}
@@ -1070,6 +1076,27 @@ func (v *ScheduleRun) Validate() error {
 	return nil
 }
 
+type ScheduleSourceCause string
+
+const (
+	ScheduleSourceCauseAuthorization ScheduleSourceCause = "authorization"
+	ScheduleSourceCauseUnavailable   ScheduleSourceCause = "unavailable"
+	ScheduleSourceCauseUnreadable    ScheduleSourceCause = "unreadable"
+)
+
+// ScheduleSourceCauseValues lists every ScheduleSourceCause in schema order.
+var ScheduleSourceCauseValues = []ScheduleSourceCause{ScheduleSourceCauseAuthorization, ScheduleSourceCauseUnavailable, ScheduleSourceCauseUnreadable}
+
+// Valid: v is one of the schema's values.
+func (v ScheduleSourceCause) Valid() bool {
+	for _, x := range ScheduleSourceCauseValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
 type ScheduleState string
 
 const (
@@ -1108,6 +1135,20 @@ func (v *ScheduleTiming) Validate() error {
 		return Missing("ifChanged")
 	}
 	if err := Check(&v.When, "when"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ScheduleUnavailableSource struct {
+	Cause      ScheduleSourceCause `json:"cause"`
+	ObservedAt string              `json:"observedAt"`
+	Source     string              `json:"source"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ScheduleUnavailableSource) Validate() error {
+	if err := Check(&v.Cause, "cause"); err != nil {
 		return err
 	}
 	return nil
@@ -3628,7 +3669,7 @@ func init() {
 		"recommendation_set":        {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Set methodId as the unscoped recommendation for projectId.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"methodId\"],\"type\":\"object\"}")},
 		"recommendation_set_scoped": {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "Set methodId as the recommendation for one capability in projectId.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"capability\":{\"type\":\"string\"},\"methodId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"methodId\",\"capability\"],\"type\":\"object\"}")},
 		"reply":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Answer an agent question using its id from questions. Host agents can reply in their own session or one they started. A bot can also reply in its own bot sessions or in sessions attached to tasks it created or manages. An unknown, hidden or other-kind question ID returns 404. If the asking session is visible but outside that scope, Fleet returns 403 Session belongs to another agent. For an independently authorized task or project answer, use questions_answer if available.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{},\"questionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"schedule_outside":          {Read: true, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The entries that run outside Fleet, read from where they run when the page is opened or an agent asks; nothing polls it. Listed: the scheduled GitHub workflows of Fleet's own repository, for a reader of project fleet; the timers of every server that has a server connection, for a person with full access only, never for an agent's run, which reads them with server_timers in its own project (note says so to others). A source that does not answer gives one row that says it could not be read, with the time.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"entryId\":{\"type\":\"string\"},\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"schedule_outside":          {Read: true, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The entries that run outside Fleet, read from where they run when the page is opened or an agent asks; nothing polls it. Listed: the scheduled GitHub workflows of Fleet's own repository, for a reader of project fleet; the timers of every server that has a server connection, for a person with full access only, never for an agent's run, which reads them with server_timers in its own project (note says so to others). Failed server reads appear in unavailableSources alongside the available rows.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"entryId\":{\"type\":\"string\"},\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"},\"runId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"schedule_view":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Everything set to happen at a time or repeatedly, as the Schedule section lists it: one row per entry with its group, state, schedule in words, next and last time and who set it. Listed so far: triggers, and the dates on tasks, Problems, connection keys and balancing settings, and Fleet's own daily jobs; host timers and scheduled GitHub workflows are read by schedule_outside, and by an outside agent with server_timers and the GitHub tools. projectId narrows it to one project. passes counts the coordinator's own passes, which are not listed.", View: true, Changes: []string{"trigger", "session", "bot", "problem", "execution", "task"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"entryId\":{\"description\":\"One visible catalog row with its execution history and usage.\",\"type\":\"string\"},\"projectId\":{\"description\":\"Only the entries of this project.\",\"type\":\"string\"}},\"type\":\"object\"}")},
 		"session_archive":           {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Archive a session (sessionId): it leaves the lists and its worktree is torn down", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\"],\"type\":\"object\"}")},
 		"session_command":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Run a composer command for a session (sessionId): text such as `/trigger conversation-check every 10m if changed: <message>` (also pause, resume, run, delete, and `/trigger new <preset> [as <name>] ...`), through trigger_save, trigger_delete or trigger_run. With baseRevision (the preview's) and triggerId, answers 409 when that trigger changed since. A trigger is named by its name in the session (lower case, spaces as '-'), else by its id; a name two triggers share asks for the id. session_command_preview shows what it will do first.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"minimum\":1,\"type\":\"integer\"},\"sessionId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"triggerId\":{\"$comment\":\"the trigger baseRevision is of; another trigger named by text is not checked\",\"type\":\"string\"}},\"required\":[\"sessionId\",\"text\"],\"type\":\"object\"}")},
