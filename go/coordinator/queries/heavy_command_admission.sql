@@ -1,11 +1,37 @@
 -- name: HeavyCommandGroupLock :one
 SELECT state FROM heavy_command_group WHERE id=$1 FOR UPDATE;
 
+-- name: HeavyCommandGroupRead :one
+SELECT state FROM heavy_command_group WHERE id=$1;
+
+-- name: HeavyCommandGroupCreate :execrows
+INSERT INTO heavy_command_group(id) VALUES($1) ON CONFLICT DO NOTHING;
+
+-- name: HeavyCommandMemberAdd :execrows
+INSERT INTO heavy_command_member(host_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING;
+
 -- name: HeavyCommandGroupForHost :one
 SELECT group_id FROM heavy_command_member WHERE host_id=$1;
 
 -- name: HeavyCommandMembers :many
-SELECT host_id FROM heavy_command_member WHERE group_id=$1;
+SELECT host_id FROM heavy_command_member WHERE group_id=$1 ORDER BY host_id;
+
+-- name: HeavyCommandOperatorHosts :many
+SELECT h.host_id, h.state, o.last_seen_at,
+ coalesce(h.payload->>'registration','')::text AS registration,
+ coalesce(o.payload->>'registration','unobserved')::text AS observed_registration,
+ coalesce(o.payload->>'platform','')::text AS platform,
+ coalesce(o.payload->>'version','')::text AS version
+FROM host h LEFT JOIN host_observation o ON o.id=h.host_id AND o.tombstoned_at IS NULL
+WHERE h.host_id=ANY(sqlc.arg(hosts)::text[]) ORDER BY h.host_id;
+
+-- name: HeavyCommandLockHostObservations :many
+SELECT id FROM host_observation WHERE id=ANY(sqlc.arg(hosts)::text[])
+ORDER BY id FOR SHARE;
+
+-- name: HeavyCommandOperatorReceipt :one
+SELECT value FROM audit_log WHERE target=sqlc.arg(target) AND field='heavy-command-group'
+ AND value->'mutation'->>'requestId'=sqlc.arg(request_id)::text ORDER BY seq DESC LIMIT 1;
 
 -- name: HeavyCommandExecuting :many
 SELECT id, coalesce(host_id,'')::text AS host_id FROM execution

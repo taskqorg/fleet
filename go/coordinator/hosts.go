@@ -59,6 +59,7 @@ type hostPayload struct {
 	Roles         []string                  `json:"roles"`
 	Harnesses     json.RawMessage           `json:"harnesses,omitempty"`
 	CreatedAt     *float64                  `json:"createdAt,omitempty"`
+	Registration  string                    `json:"registration,omitempty"`
 	AutoUpdate    json.RawMessage           `json:"autoUpdate,omitempty"`
 	FleetMaxBytes *int64                    `json:"fleetMaxBytes,omitempty"`
 	MaxConcurrent *int64                    `json:"maxConcurrent,omitempty"`
@@ -304,6 +305,9 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 		}
 		return out, err
 	}
+	if err := fenceHeavyCommandHostChange(q, id); err != nil {
+		return out, err
+	}
 	holder := q.person.Email
 	if b.Holder != nil {
 		holder = strings.ToLower(*b.Holder)
@@ -350,7 +354,7 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 	}
 	created := float64(nowMs())
 	h := hostRecord{ID: id, Holder: &holder, Intake: ptr("all"), SecretHash: &hash,
-		hostPayload: hostPayload{Availability: valueOr(b.Availability), Name: &name, Platform: &platform, Roles: roles, Harnesses: harnesses, MaxConcurrent: b.MaxConcurrent, FleetMaxBytes: b.FleetMaxBytes, CreatedAt: &created}}
+		hostPayload: hostPayload{Availability: valueOr(b.Availability), Name: &name, Platform: &platform, Roles: roles, Harnesses: harnesses, MaxConcurrent: b.MaxConcurrent, FleetMaxBytes: b.FleetMaxBytes, CreatedAt: &created, Registration: newID()}}
 	if err := q.db().HostRegister(q.ctx(), db.HostRegisterParams{ID: "host:" + id, HostID: id, Holder: h.Holder, Intake: h.Intake, SecretHash: h.SecretHash,
 		Payload: jsonBytes(h.hostPayload)}); err != nil {
 		return out, err
@@ -561,6 +565,9 @@ func hostsRotateSecret(q *Request, b *contract.HostsRotateSecretRequest) (contra
 	}
 	if h == nil {
 		return out, fail(404, "Unknown host")
+	}
+	if err := fenceHeavyCommandHostChange(q, h.ID); err != nil {
+		return out, err
 	}
 	hash, secret, err := secretOf(q, b.SecretSha256, h.ID)
 	if err != nil {

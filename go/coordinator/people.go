@@ -326,7 +326,8 @@ func init() {
 			given = *r.Limit
 		}
 		limit := pageLimit(given, 100)
-		rs, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: target, Owner: owner, Groups: groups, Before: r.Before, Lim: int32(limit + 1)})
+		rs, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: target, Owner: owner, Architect: operatorOnly(q) == nil,
+			Groups: groups, Before: r.Before, Lim: int32(limit + 1)})
 		out := contract.SettingChangesReply{Changes: []map[string]json.RawMessage{}}
 		var acts []contract.HistoryEntry
 		for i, row := range rs {

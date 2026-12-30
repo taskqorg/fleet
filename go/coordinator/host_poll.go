@@ -1685,6 +1685,8 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
+	// The registration is the one authenticated before reading the poll body.
+	obs.Registration = &q.host.Registration
 	obs.Version, obs.Drain = b.Version, b.Drain
 	obs.AntigravitySandboxProbe = b.AntigravitySandboxProbe
 	if b.Readiness != nil {
@@ -2255,6 +2257,7 @@ func projectEnvironments(q *Request) (map[string][]string, error) {
 
 // hostPollObservationPayload holds the payload fields of a host observation (host_observation.payload).
 type hostPollObservationPayload struct {
+	Registration        *string                                `json:"registration,omitempty"`
 	Outbox              *contract.OutboxSnapshot               `json:"outbox,omitempty"`
 	BrowserTargets      []contract.BrowserTargetObservation    `json:"browserTargets,omitempty"`
 	Platform            string                                 `json:"platform,omitempty"`
