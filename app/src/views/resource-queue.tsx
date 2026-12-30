@@ -38,10 +38,12 @@ export function ResourceQueues(props: {
 
 function queueModel(host: HostResourceQueue, now: number, historical: boolean): ResourceQueueModel {
   const offline = historical || host.offline;
+  const sample = host.sample;
+  const current = !offline && sample?.freshUntil != null && sample.observedAt <= now && now < sample.freshUntil;
   return {
     host: host.host, now, mode: host.mode, offline,
-    observedAt: host.sample?.observedAt ?? null,
-    remaining: host.sample ? { bytes: host.sample.remainingBytes, freshness: 'last-observed' } : null,
+    observedAt: sample?.observedAt ?? null,
+    remaining: sample ? { bytes: sample.remainingBytes, freshness: current ? 'current' : 'last-observed' } : null,
     waitingCount: offline ? null : host.waitingCount ?? null,
     outsideCount: offline ? null : host.outsideCount ?? null,
     reservations: host.reservations.map(reservation => ({ id: reservation.id, taskCode: reservation.taskCode ?? null })),

@@ -50,7 +50,9 @@ export function ResourceQueue(props: { surface: 'live' | 'hosts'; model: Resourc
   const availability = () => {
     const sample = props.model?.remaining;
     if (!sample) return 'Unknown';
-    return (sample.freshness === 'last-observed' || props.model?.offline ? 'Last observed ' : '') + bytes(sample.bytes).text;
+    const amount = bytes(sample.bytes).text;
+    if (sample.freshness === 'current' && !props.model?.offline) return amount;
+    return <>Unknown · Last observed {amount} at <Time at={props.model?.observedAt ?? null} /></>;
   };
 
   return <div class="resource-queue" data-resource-queue={props.surface}>
