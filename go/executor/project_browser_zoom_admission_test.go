@@ -34,7 +34,7 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	queued := make(chan phaseadmission.Key, 2)
 	stopped := make(chan phaseadmission.Ticket, 2)
 	allow := make(chan struct{}, 2)
-	modeUnavailable := false
+	modeOverride := ""
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -52,8 +52,8 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		var err error
 		switch req.Action {
 		case "poll":
-			if modeUnavailable {
-				fmt.Fprint(w, `{"work":[]}`)
+			if modeOverride != "" {
+				fmt.Fprint(w, modeOverride)
 				return
 			}
 		case "submit":
@@ -255,12 +255,16 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 		t.Fatal("live page not reached")
 	}
 	send("evaluate", M{"expression": "[innerWidth, devicePixelRatio, visualViewport.scale]"})
-	if !strings.Contains(read(), "[1152,1.25,1]") {
+	measurement := read()
+	if !strings.Contains(measurement, "[1152,1.25,1]") {
 		t.Fatal("live Chromium zoom did not measure 125%")
 	}
+	t.Logf("live zoom measurement: %s", measurement)
 	send("screenshot", M{})
-	if !strings.Contains(read(), ".png") {
-		t.Fatal("live zoom original missing")
+	line, err := reader.ReadString('\n')
+	noErr(t, err)
+	if !strings.Contains(jStr(decM(line), "error", "message"), "[capture-denied]") {
+		t.Fatal("live fixture without a generation fence permitted site capture")
 	}
 	send("zoom_replay", M{"builds": []string{build}})
 	var cancelled phaseadmission.Key
@@ -300,12 +304,14 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	}
 	settle("zoom replay", replay)
 
-	mu.Lock()
-	modeUnavailable = true
-	mu.Unlock()
-	send("zoom_replay", M{"builds": []string{build}})
-	if result := decM(read()); result["status"] != "failed" || hasNewActiveUnit() {
-		t.Fatal("unavailable admission mode allowed replay to start")
+	for _, raw := range []string{`{"work":[]}`, `{"enabled":true,"Enabled":false,"work":[]}`, `{"enabled":true,"enabled":false,"work":[]}`} {
+		mu.Lock()
+		modeOverride = raw
+		mu.Unlock()
+		send("zoom_replay", M{"builds": []string{build}})
+		if result := decM(read()); result["status"] != "failed" || hasNewActiveUnit() {
+			t.Fatalf("ambiguous or unavailable admission mode allowed replay to start: %s", raw)
+		}
 	}
 	t.Log("unknown admission mode refused replay before creating a unit")
 }

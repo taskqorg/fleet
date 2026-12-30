@@ -47,14 +47,22 @@ func (c heavyCommandClient) exchange(ctx context.Context, req contract.HeavyComm
 	if failure != nil {
 		return reply, failure
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil ||
-		string(fields["enabled"]) != "true" && string(fields["enabled"]) != "false" {
-		return reply, errors.New("heavy command admission mode unavailable")
+	if err := exactKeys(raw, "enabled", "work", "state", "reason", "continuation", "queuedAt", "changedAt",
+		"action", "ticket", "demand", "requestId", "generation", "round", "hostId", "bytes", "unknown"); err != nil {
+		return reply, errors.New("ambiguous heavy command admission reply")
 	}
-	if err := json.Unmarshal(raw, &reply); err != nil {
+	var wire struct {
+		contract.HeavyCommandReply
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return reply, err
 	}
+	if wire.Enabled == nil {
+		return reply, errors.New("heavy command admission mode unavailable")
+	}
+	reply = wire.HeavyCommandReply
+	reply.Enabled = *wire.Enabled
 	return reply, reply.Validate()
 }
 
