@@ -90,6 +90,18 @@ Shared limits across all clients:
 | **Server commands & Files** | `server_state`, `server_logs`, `server_timers`, `server_host`, `server_restart`, `server_release` under ready server grants; `files_list`/`files_get` via `outsideConnections` when audience covers whole project | Read-only `files` grants via personal token | Unchanged. |
 | **Diagnostics & Repair** | `my_access`, `access_grants`, `problems_list`, `problem_get`, `delivery_status` | `local-agent doctor` and `repair` (four layers per connection); `local_agents` reports token state, last success/failure, and drift | `Not built:` per-chat evidence for local connector calls. |
 
+Hub task placement uses the same [required task placement](execution-and-dispatch.md#required-task-placement) fields as Fleet. The following examples use a Fleet coding project and existing Fleet identifiers. Use `hosts_list` in Fleet for host IDs and `project_detail` for the project roles. Check the mapped profile or model class for its exact candidates.
+
+```json
+{"title":"Check the build notes","projectId":"fleet","held":true,"completionRequirements":{"visualImpact":"nonvisual"},"placement":{"harness":"claude"}}
+```
+
+Send this to `task_create`. Other valid `placement` objects for the same request include `{"hostId":"pds18-native"}`, `{"model":"gpt-6.2-sol"}` and `{"hostId":"pds18-native","harness":"codex","model":"gpt-6.2-sol"}`. Availability still depends on the project's eligible routes.
+
+On a held task, send `task_update` with `{"projectId":"fleet","taskId":"<id from task_create>","placement":{"hostId":"pds18-native"}}` to change only the host. An empty string clears a selector. Send `task_release` with the project and task IDs to enqueue the work.
+
+After installation, read `https://fleet.ufobe.com/api/health` for the coordinator revision and reconnect to Hub to read the current tool schemas. Use `task_get` with the project and an existing task's ID to read `placement`, `waitReason` and the execution's host, harness and model. The Hub's `tasks_list` also includes the request and queue wait.
+
 ## 5. Authority, attribution and safety rules
 
 - **Live evaluation:** allowed projects, grants, `outsideAgents` (default `false` for `data: "personal"`, `true` otherwise), `outsideConnections` (default `[]`), grant expiry, and role are computed on every `tools/list` and `tools/call`.

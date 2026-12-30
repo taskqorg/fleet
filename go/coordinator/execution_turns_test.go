@@ -9860,13 +9860,33 @@ func TestSQLRules(t *testing.T) {
 			caller := *auth
 			caller.clientClaim = "fixture"
 			hub := &hubFleetCall{auth: &caller, sessionID: "ms_9z8yinvented.signature", started: time.Now()}
-			made, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_create", jsonBytes(doc{"projectId": project, "title": "Invented outside task", "requestId": newID()}))
+			host := "invented-hub-placement"
+			if code, body := e.callJSON(t, "POST", "/api/ops/hosts_register", doc{"id": host, "holder": "agents@trial.test"}, e.ownerHeaders()); code != 200 {
+				t.Fatalf("register shared executor: HTTP %d (%v)", code, body["error"])
+			}
+			made, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_create", jsonBytes(doc{
+				"projectId": project, "title": "Invented outside task", "requestId": newID(), "placement": doc{"hostId": host},
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			task := made.result.(taskCreateReply).Id
-			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{"projectId": project, "taskId": task, "title": "Invented outside task, edited"})); err != nil {
+			if _, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_update", jsonBytes(doc{
+				"projectId": project, "taskId": task, "title": "Invented outside task, edited", "placement": doc{"harness": "codex"},
+			})); err != nil {
 				t.Fatal(err)
+			}
+			wantPlacement := doc{"hostId": host, "harness": "codex"}
+			var saved []byte
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT placement FROM task WHERE id=$1", task).Scan(&saved); err != nil || !sameJSON(saved, jsonBytes(wantPlacement)) {
+				t.Fatalf("task placement from Hub writes: %s, %v", saved, err)
+			}
+			read, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, "task_get", jsonBytes(doc{"projectId": project, "taskId": task}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := read.result.(contract.TaskDetail).Placement; !sameJSON(jsonBytes(got), saved) {
+				t.Errorf("Hub task_get placement: %s, want %s", jsonBytes(got), saved)
 			}
 			// The status answers for the project of the call only.
 			if out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "publishing_status", jsonBytes(doc{"projectId": project, "taskId": task})); err != nil {

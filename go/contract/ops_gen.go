@@ -1073,6 +1073,7 @@ type TaskRow struct {
 	OpenQuestions     int64             `json:"openQuestions"`
 	Outcome           *TaskOutcomeFacts `json:"outcome,omitempty"`
 	PauseReason       *string           `json:"pauseReason"`
+	Placement         *TaskPlacement    `json:"placement,omitempty"`
 	Priority          string            `json:"priority"`
 	ProjectId         *string           `json:"projectId"`
 	RunBudgetRuns     *int64            `json:"runBudgetRuns,omitempty"`
@@ -1092,6 +1093,11 @@ type TaskRow struct {
 func (v *TaskRow) Validate() error {
 	if v.Outcome != nil {
 		if err := Check(v.Outcome, "outcome"); err != nil {
+			return err
+		}
+	}
+	if v.Placement != nil {
+		if err := Check(v.Placement, "placement"); err != nil {
 			return err
 		}
 	}

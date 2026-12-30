@@ -153,6 +153,37 @@ func TestPlacement(t *testing.T) {
 		}
 	})
 
+	t.Run("task model selectors before preference", func(t *testing.T) {
+		class := contract.ModelClassDefinition{Id: codingClass, Candidates: []contract.ModelClassCandidate{
+			{Harness: contract.ProfileHarnessClaude, Model: "sonnet"},
+			{Harness: contract.ProfileHarnessCodex, Model: "gpt-6.2-sol"},
+			{Harness: contract.ProfileHarnessAntigravity, Model: "gemini-4-neon-medium"},
+		}}
+		prefs := contract.PersonSettings{HarnessPreferences: map[string]contract.BalancePreferenceSetting{
+			"codex": {Value: contract.BalancePreferencePrefer},
+		}}
+		for _, tc := range []struct {
+			name     string
+			required *contract.TaskPlacement
+			want     string
+		}{
+			{"default", nil, "gpt-6.2-sol,sonnet,gemini-4-neon-medium"},
+			{"host only", &contract.TaskPlacement{HostId: ptr("invented-host")}, "gpt-6.2-sol,sonnet,gemini-4-neon-medium"},
+			{"mandatory harness despite preference", &contract.TaskPlacement{Harness: ptr("claude")}, "sonnet"},
+			{"model only", &contract.TaskPlacement{Model: ptr("gemini-4-neon-medium")}, "gemini-4-neon-medium"},
+			{"compatible combination", &contract.TaskPlacement{HostId: ptr("invented-host"), Harness: ptr("claude"), Model: ptr("sonnet")}, "sonnet"},
+			{"conflicting combination", &contract.TaskPlacement{Harness: ptr("codex"), Model: ptr("sonnet")}, ""},
+		} {
+			var models []string
+			for _, c := range orderedTaskModels(class, tc.required, prefs, 0) {
+				models = append(models, c.Model)
+			}
+			if got := strings.Join(models, ","); got != tc.want {
+				t.Errorf("%s: eligible models %q, want %q", tc.name, got, tc.want)
+			}
+		}
+	})
+
 	// Models.
 	offers := accountBinding{Models: []string{"opus", "gemini-4-neon-medium"}}
 	for _, c := range []struct {

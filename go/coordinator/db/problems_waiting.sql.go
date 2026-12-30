@@ -1197,7 +1197,7 @@ func (q *Queries) WaitingTaskUnscopedFlags(ctx context.Context, taskIds []string
 
 const waitingTasksByIDs = `-- name: WaitingTasksByIDs :many
 
-SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, not_before, requirement_rows, repository_id FROM task WHERE id = ANY($1::text[])
+SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, not_before, requirement_rows, repository_id, placement FROM task WHERE id = ANY($1::text[])
 `
 
 // Set-based reads for problems_list.waiting recovery eligibility (T-FLT-1678).
@@ -1249,6 +1249,7 @@ func (q *Queries) WaitingTasksByIDs(ctx context.Context, ids []string) ([]Task, 
 			&i.NotBefore,
 			&i.RequirementRows,
 			&i.RepositoryID,
+			&i.Placement,
 		); err != nil {
 			return nil, err
 		}

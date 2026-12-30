@@ -1175,6 +1175,7 @@ type dispatchExecution struct {
 	// requireProbedModels marks a ranking trial of one standard coding tier candidate (rankModelTier), where an unprobed
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
+	taskPlacement       *contract.TaskPlacement         // read from the task on every ranking, never stored on the run
 	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
 	postgreSQLFixture   bool
 	hostTools           []string
@@ -1408,6 +1409,23 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	requiredHost := ""
+	if p := e.taskPlacement; p != nil {
+		if !taskModelMatches(p, harness, e.Model) {
+			return taskPlacementWait(p, fmt.Sprintf("The %s profile runs %q on %q. Use a compatible profile or edit the held task.", firstString(sessionRole, prof.ID), e.Model, harness)), nil
+		}
+		if p.HostId != nil {
+			required := *p.HostId
+			if pin := deref(x.Host); pin != "" && pin != required {
+				return taskPlacementWait(p, fmt.Sprintf("The session or step pins host %q. Continue from a compatible session or edit the held task.", pin)), nil
+			}
+			if last := deref(x.Last); last != "" && last != required &&
+				(x.nativeFork || deref(x.WorkspaceKey) != "" || deref(x.WorkingDirectory) != "") {
+				return taskPlacementWait(p, fmt.Sprintf("The retained workspace or native fork is bound to %q. Continue from a compatible session or edit the held task.", last)), nil
+			}
+			requiredHost = required
+		}
+	}
 	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
 	// Detached, read-only code reviewers do not inherit the task's browser requirement; an explicit siteTargetId still applies.
 	needsBrowser = needsBrowser || siteTargetID != "" || !reviewSkipsTaskBrowser && taskNeedsBrowser(q, e.TaskID, ambientSiteAccess(deref(projectID), settings.AgentSiteAccess))
@@ -1417,8 +1435,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
 	effort, _ := jsonText(e.Effort)
 	order := []string{}
-	if deref(x.Host) != "" {
-		order = []string{*x.Host}
+	if host := firstString(deref(x.Host), requiredHost); host != "" {
+		order = []string{host}
 	} else {
 		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
 			if _, ok := k.hosts[id]; ok && !inList(order, id) {
@@ -1778,7 +1796,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			if design && hv.Platform != string(contract.PlatformLinux) {
+			if design && !fleetDesignPlatformAllowed(hv.Platform) {
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
 				continue
 			}
@@ -2210,6 +2228,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				c.Warnings = append(c.Warnings, "ACP-driven harness: provider terms note (terms research §2)")
 			}
 		}
+	}
+	if len(out) == 0 && e.taskPlacement != nil {
+		return taskPlacementWait(e.taskPlacement, "No compatible host and login are available. Check the host and the project's eligible logins."), nil
 	}
 	rankSubscriptionPreferences(out, k, limitNow)
 	// The director's order setting (section 8): soonest_reset uses limit about to reset first, with the terms warning.
@@ -3032,7 +3053,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return nil
 		}
-		if e.Dispatch != nil && e.Dispatch.OOMRetry != nil {
+		if e.taskPlacement == nil && e.Dispatch != nil && e.Dispatch.OOMRetry != nil {
 			reason := e.Dispatch.OOMRetry.noRouteReason()
 			if held != nil && slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" }) {
 				reason += ". The retained workspace prevents moving this turn"
@@ -3070,14 +3091,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
 		// was queued is read by then. A Lab trial keeps its own rule and wording.
-		pinned := deref(e.ExperimentID) == "" && (deref(e.WaitDetail) == reason || strings.HasPrefix(deref(e.WaitDetail), reason+" · ")) &&
+		pinned := e.taskPlacement == nil && deref(e.ExperimentID) == "" && (deref(e.WaitDetail) == reason || strings.HasPrefix(deref(e.WaitDetail), reason+" · ")) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && pinnedHostLacks(&e, cs)
 		// A run that only static host refusals keep from starting (a missing path, root, platform, tool or capability
 		// version) ends after 30 minutes with those reasons instead of waiting forever (T-FLT-1142).
 		// A pipeline agent step ends the same way; its step reads the failure from the execution (pipeline_steps.go).
 		// A start marked for checkout origin verification is held, never ended, while hosts lack checkout-origin-v1:
 		// the compatibility contract keeps it queued until a capable executor polls.
-		staticBlocked := deref(e.ExperimentID) == "" && e.CreatedAt > 0 &&
+		staticBlocked := e.taskPlacement == nil && deref(e.ExperimentID) == "" && e.CreatedAt > 0 &&
 			nowMs()-e.CreatedAt >= int64((30*time.Minute)/time.Millisecond) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && !checkoutOriginMarked(&e) && staticPlacementRefusals(cs)
 		if staticBlocked {

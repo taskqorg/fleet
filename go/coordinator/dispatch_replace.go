@@ -43,6 +43,7 @@ func (a *App) placementProbe(q *Request, e *dispatchExecution, k *dispatchContex
 	if err != nil {
 		return nil, err
 	}
+	e.taskPlacement = probe.taskPlacement
 	return cs, refreshPlacementLimits(q, cs, k)
 }
 
@@ -69,7 +70,7 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 	if err != nil {
 		return false, err
 	}
-	if !staticRefusal(cs) {
+	if e.taskPlacement != nil || !staticRefusal(cs) {
 		// Mixed static and transient refusals: still name every host's refusal while the run waits.
 		// The assigned host's own refusals, whatever other hosts could take the run.
 		var own []*candidate
@@ -112,7 +113,7 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 	if k, err = loadDispatchContext(q, q.ctx()); err != nil {
 		return false, err
 	}
-	if cs, err = a.placementProbe(q, e, k, false); err != nil || !staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
+	if cs, err = a.placementProbe(q, e, k, false); err != nil || e.taskPlacement != nil || !staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
 		return false, err
 	}
 	return a.blockUnhandedStart(q, e, "every eligible host refuses this work: "+staticRefusalReason(cs), true)

@@ -1022,6 +1022,18 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	// A fork keeps its source's profile, project, preset (presets.go), access, branch and starter.
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), ForkOf: &fo, DirectedBy: source.DirectedBy, Account: account, ProjectID: source.ProjectID, Preset: source.Preset,
 		Access: source.Access, Branch: source.Branch, Starter: source.Starter, Effort: source.Effort}
+	if task := firstString(source.DeliveryID, source.TaskID); task != "" && source.Role != "reviewer" && source.ReviewHead == "" && source.ReviewChoice == "" && source.ReviewRecovery == nil {
+		t, err := taskLoad(q, task)
+		if err != nil && !errors.Is(err, errNotFound) {
+			return none, err
+		}
+		if err == nil && jsonGiven(t.Placement) {
+			s.TaskID, s.DeliveryID, s.Role, s.StartRepo = source.TaskID, source.DeliveryID, source.Role, source.StartRepo
+			if binding := source.rest[taskWriterRepositoryField]; jsonGiven(binding) {
+				s.rest = recordRest{taskWriterRepositoryField: binding}
+			}
+		}
+	}
 	if jsonGiven(source.AgentConfig) {
 		s.AgentConfig, s.ModelBinding = source.AgentConfig, source.ModelBinding
 	}
@@ -1427,14 +1439,15 @@ func sessionAttach(q *Request, r *contract.SessionTaskAttachRequest) (contract.S
 		return none, err
 	}
 	if active {
-		if s.ProjectID == "fleet" {
-			if err := q.db().TaskLifecycleLock(q.ctx(), tid); err != nil {
-				return none, err
-			}
+		if err := q.db().TaskLifecycleLock(q.ctx(), tid); err != nil {
+			return none, err
 		}
 		t, err := taskLoad(q, tid)
 		if err != nil {
 			return none, err
+		}
+		if jsonGiven(t.Placement) {
+			return none, fail(409, "Wait for this turn to settle or start a new task-bound conversation to apply the task placement")
 		}
 		prof, _ := s.profile()
 		if s.Access != "read" && !fleetDesigner(s.ProjectID, prof.ID) {

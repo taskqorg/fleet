@@ -72,6 +72,10 @@ func retireOrphanedDesignWriter(q *Request, e *dispatchExecution, reason string)
 const minorUIImpact = "minor-ui"
 const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before-<head>.png, ui-after-<head>.png and ui-regression-<head>.md in this execution for the full candidate commit SHA. Capture a before and after pair for every affected state and retain any additional pairs with the task. Use the same route, state, fixture, viewport and theme on base and candidate. Run the regression tests on the candidate and record the revisions, screenshots, commands and passing results in the report."
 
+func fleetDesignPlatformAllowed(platform string) bool {
+	return platform == string(contract.PlatformLinux)
+}
+
 func designImpactOf(requirements json.RawMessage) string {
 	cr, err := normalizeCompletionRequirements(requirements)
 	if err != nil {

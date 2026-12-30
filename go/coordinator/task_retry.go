@@ -69,6 +69,9 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		if host == "" {
 			return none, fail(400, "avoidHost must name a registered host")
 		}
+		if p := taskPlacementOf(t.Placement); p != nil && host == deref(p.HostId) {
+			return none, fail(409, fmt.Sprintf("Retry cannot avoid host %q because the task requires it. Retry without the avoidance.", host))
+		}
 		if ok, err := unscoped(q, func() (bool, error) {
 			return q.db().HostRegisteredInProject(q.ctx(), db.HostRegisteredInProjectParams{HostID: host, ProjectID: deref(t.ProjectID)})
 		}); err != nil {

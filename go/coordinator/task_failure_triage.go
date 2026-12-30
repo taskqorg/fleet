@@ -82,9 +82,10 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 		}
 		brief := fmt.Sprintf("Recovery of %s after failure recorded in %s. Read the predecessor's last verified step, retained artifacts, current decision and stop reason. Confirm the next action and the state of any publication before editing or publishing.\n\n%s",
 			firstString(deref(task.Code), task.ID), firstString(deref(row.Code), row.ID), deref(task.ExpectedOutcome))
+		placement := taskPlacementOf(task.Placement)
 		id, err := insertTask(q, newTask{ProjectID: task.ProjectID, Title: failureTaskTitle(task.Title), ExpectedOutcome: &brief,
 			Priority: &task.Priority, CompletionRequirements: task.CompletionRequirements, ResultDestination: task.ResultDestination,
-			RepositoryID: task.RepositoryID, CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), q.person.Email)})
+			RepositoryID: task.RepositoryID, Placement: placement, Carries: placement != nil, CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), q.person.Email)})
 		if err != nil {
 			return nil, err
 		}

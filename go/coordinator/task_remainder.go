@@ -141,6 +141,9 @@ func remainderCarrier(q *Request, t db.Task, ref string) (*db.Task, error) {
 	if successor.ID == t.ID || deref(successor.ProjectID) != deref(t.ProjectID) || !openTask[string(successor.State)] {
 		return nil, nil
 	}
+	if !includesTaskPlacement(taskPlacementOf(successor.Placement), taskPlacementOf(t.Placement)) {
+		return nil, nil
+	}
 	if held, err := holdYoutrackIssue(q, t.ID, successor.ID); err != nil || !held {
 		return nil, err
 	}
@@ -171,7 +174,7 @@ func remainderFollowUp(q *Request, t db.Task, parts []string) (db.Task, error) {
 		requirements["visualImpact"] = jsonBytes(impact)
 	}
 	id, err := insertTask(q, newTask{ProjectID: t.ProjectID, Title: truncateRunes("Remainder of "+name+": "+t.Title, 500), ExpectedOutcome: &outcome,
-		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: t.RepositoryID,
+		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: t.RepositoryID, Placement: taskPlacementOf(t.Placement),
 		CreatedBy: "fleet", DirectedBy: deref(t.DirectedBy), Carries: true})
 	if err != nil {
 		return db.Task{}, err
