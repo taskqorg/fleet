@@ -49,6 +49,7 @@ type codeSpec struct {
 	ReadReal     []string           `json:"readReal"` // the same roots with their links resolved, once, at launch
 	Write        bool               `json:"write"`
 	Edit         bool               `json:"edit"`
+	DeliveryDir  string             `json:"deliveryDir"` // private receipts for this execution
 	RunFile      string             `json:"runFile"`
 	Connections  []jsonValue        `json:"connections"` // the bridged connection servers' specs
 	Node         string             `json:"node"`
@@ -416,8 +417,8 @@ type codeJob struct {
 // A delivery retains only the job identity and source digest after its
 // output is consumed. A lost reply never makes the source runnable again.
 type codeDelivery struct {
-	jobID  string
-	source [32]byte
+	JobID  string   `json:"jobId"`
+	Source [32]byte `json:"sourceDigest"`
 }
 
 type codeServer struct {
@@ -431,7 +432,6 @@ type codeServer struct {
 	deliveries map[string]codeDelivery
 	order      []string
 	rt         *codeRuntime
-	seq        int
 	closed     bool                     // the server is shutting down: no new runtime
 	procs      map[*supervise.Proc]bool // running sh commands, killed by reset and shutdown
 	tmp        string                   // the private /tmp of Linux sh commands, removed at shutdown
@@ -565,14 +565,20 @@ func (s *codeServer) code(deliveryID, source string, detach time.Duration) M {
 	}
 	digest := sha256.Sum256([]byte(source))
 	s.mu.Lock()
-	if delivery, exists := s.deliveries[deliveryID]; exists {
-		j := s.jobs[delivery.jobID]
+	delivery := codeDelivery{JobID: "job-" + newID(), Source: digest}
+	prior, err := s.claimDelivery(deliveryID, delivery)
+	if err != nil {
 		s.mu.Unlock()
-		if delivery.source != digest {
+		return codeNote(M{"error": "Code Mode delivery receipt unavailable"}, true)
+	}
+	if prior != nil {
+		j := s.jobs[prior.JobID]
+		s.mu.Unlock()
+		if prior.Source != digest {
 			return codeNote(M{"error": "request ID already belongs to different code"}, true)
 		}
 		if j == nil {
-			return codeNote(M{"jobId": delivery.jobID, "error": "result already returned"}, true)
+			return codeNote(M{"jobId": prior.JobID, "error": "original job unavailable; execution outcome may be unknown"}, true)
 		}
 		return codeReply(s.wait(j, detach))
 	}
@@ -581,13 +587,8 @@ func (s *codeServer) code(deliveryID, source string, detach time.Duration) M {
 		s.mu.Unlock()
 		return codeNote(M{"error": "runtime did not start: " + err.Error()}, true)
 	}
-	s.seq++
-	j := &codeJob{id: fmt.Sprintf("job-%d", s.seq), launchNamespace: newID(), rt: rt, done: make(chan struct{})}
+	j := &codeJob{id: delivery.JobID, launchNamespace: delivery.JobID, rt: rt, done: make(chan struct{})}
 	s.jobs[j.id] = j
-	if s.deliveries == nil {
-		s.deliveries = make(map[string]codeDelivery)
-	}
-	s.deliveries[deliveryID] = codeDelivery{jobID: j.id, source: digest}
 	s.order = append(s.order, j.id)
 	s.mu.Unlock()
 	// The send may block while the runtime does not read (a job that never yields); the reply still comes at detach,
@@ -602,6 +603,34 @@ func (s *codeServer) code(deliveryID, source string, detach time.Duration) M {
 		r.NewRuntime = true
 	}
 	return codeReply(r)
+}
+
+// claimDelivery runs under s.mu. An exclusive, synced receipt fences delivery
+// even when the runtime and in-memory jobs have been lost.
+func (s *codeServer) claimDelivery(id string, delivery codeDelivery) (*codeDelivery, error) {
+	if s.spec.DeliveryDir == "" {
+		if prior, exists := s.deliveries[id]; exists {
+			return &prior, nil
+		}
+		if s.deliveries == nil {
+			s.deliveries = make(map[string]codeDelivery)
+		}
+		s.deliveries[id] = delivery
+		return nil, nil
+	}
+	path := filepath.Join(s.spec.DeliveryDir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(id))))
+	if err := recordExclusiveReceipt(path, delivery); !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var prior codeDelivery
+	if err := json.Unmarshal(b, &prior); err != nil || prior.JobID == "" {
+		return nil, errors.New("invalid Code Mode delivery receipt")
+	}
+	return &prior, nil
 }
 
 func (s *codeServer) poll(id string, wait time.Duration) M {
@@ -1259,6 +1288,7 @@ func probeCodeHost() (node, sandbox string, err error) {
 // removeRunFiles removes an execution's private files under runs/: its run token file and its code server spec.
 func removeRunFiles(root, execution string) {
 	os.Remove(filepath.Join(root, "runs", execution+".env"))
+	os.RemoveAll(codeSpecFile(root, execution) + ".deliveries")
 	os.Remove(codeSpecFile(root, execution))
 	os.Remove(fleetContextFile(root, execution))
 }
@@ -1418,6 +1448,10 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 			delete(servers, codeConnOf(c).name)
 		}
 	}
+	if err := os.MkdirAll(specFile+".deliveries", 0o700); err != nil {
+		return err
+	}
+	spec["deliveryDir"] = specFile + ".deliveries"
 	if err := writeCodeSpec(specFile, enc(spec)); err != nil {
 		return err
 	}

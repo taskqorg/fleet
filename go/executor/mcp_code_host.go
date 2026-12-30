@@ -139,7 +139,7 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 			if record == "" {
 				return nil, callError("error", "heavy-admission", "missing Code Mode invocation receipt directory")
 			}
-			if err := recordHeavyInvocation(record, invocation); err != nil {
+			if err := recordExclusiveReceipt(record, invocation); err != nil {
 				if !errors.Is(err, os.ErrExist) {
 					return nil, callError("error", "heavy-admission", err.Error())
 				}

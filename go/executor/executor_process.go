@@ -954,6 +954,14 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 	}
 	specs, _ := filepath.Glob(filepath.Join(e.root, "runs", "*.code.json"))
 	contexts, _ := filepath.Glob(filepath.Join(e.root, "runs", "*.fleet.json"))
+	deliveries, _ := filepath.Glob(filepath.Join(e.root, "runs", "*.code.json.deliveries"))
+	for _, dir := range deliveries {
+		if !unresolved[strings.TrimSuffix(filepath.Base(dir), ".code.json.deliveries")] {
+			if err := os.RemoveAll(dir); err != nil {
+				return launchCount, time.Since(cleanupStart), err
+			}
+		}
+	}
 	cleanupAtStart(e.root, unresolved)
 	for _, f := range append(append(files, specs...), contexts...) {
 		if !unresolved[strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(f), ".env"), ".code.json"), ".fleet.json")] {

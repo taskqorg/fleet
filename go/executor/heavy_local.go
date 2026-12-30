@@ -395,7 +395,7 @@ func runHeavyLocal(args []string) error {
 		record = heavyInvocationOutputPath(os.Getenv("FLEET_OUTPUT_DIR"), invocation)
 	}
 	if record != "" {
-		if err := recordHeavyInvocation(record, invocation); err != nil {
+		if err := recordExclusiveReceipt(record, invocation); err != nil {
 			return err
 		}
 	}
@@ -460,7 +460,7 @@ func heavyInvocationOutputPath(output string, invocation heavyInvocation) string
 }
 
 // The caller owns the receipt path and can retain it beyond this process.
-func recordHeavyInvocation(path string, invocation heavyInvocation) error {
+func recordExclusiveReceipt(path string, value any) error {
 	parent, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -470,7 +470,7 @@ func recordHeavyInvocation(path string, invocation heavyInvocation) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(json.NewEncoder(file).Encode(invocation), file.Sync(), file.Close()); err != nil {
+	if err := errors.Join(json.NewEncoder(file).Encode(value), file.Sync(), file.Close()); err != nil {
 		return err
 	}
 	return parent.Sync()
@@ -521,7 +521,7 @@ func askHeavyLocal(ctx context.Context, tool string) (heavyLocalReply, *net.Unix
 	invocation := newHeavyInvocation()
 	if tool != "mode" {
 		if record := heavyInvocationOutputPath(os.Getenv("FLEET_OUTPUT_DIR"), invocation); record != "" {
-			if err := recordHeavyInvocation(record, invocation); err != nil {
+			if err := recordExclusiveReceipt(record, invocation); err != nil {
 				return heavyLocalReply{}, nil, err
 			}
 		}
