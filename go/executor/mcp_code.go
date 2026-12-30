@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -412,20 +413,28 @@ type codeJob struct {
 	err             any
 }
 
+// A delivery retains only the job identity and source digest after its
+// output is consumed. A lost reply never makes the source runnable again.
+type codeDelivery struct {
+	jobID  string
+	source [32]byte
+}
+
 type codeServer struct {
-	spec   codeSpec
-	ctx    any     // open JSON: the fleet server context, read by the delegation server's handlers
-	db     *sql.DB // the executor journal, nil without Fleet tools
-	fleet  map[string]bool
-	conns  map[string]codeConn // connection name -> spec
-	mu     sync.Mutex
-	jobs   map[string]*codeJob
-	order  []string
-	rt     *codeRuntime
-	seq    int
-	closed bool                     // the server is shutting down: no new runtime
-	procs  map[*supervise.Proc]bool // running sh commands, killed by reset and shutdown
-	tmp    string                   // the private /tmp of Linux sh commands, removed at shutdown
+	spec       codeSpec
+	ctx        any     // open JSON: the fleet server context, read by the delegation server's handlers
+	db         *sql.DB // the executor journal, nil without Fleet tools
+	fleet      map[string]bool
+	conns      map[string]codeConn // connection name -> spec
+	mu         sync.Mutex
+	jobs       map[string]*codeJob
+	deliveries map[string]codeDelivery
+	order      []string
+	rt         *codeRuntime
+	seq        int
+	closed     bool                     // the server is shutting down: no new runtime
+	procs      map[*supervise.Proc]bool // running sh commands, killed by reset and shutdown
+	tmp        string                   // the private /tmp of Linux sh commands, removed at shutdown
 }
 
 type codeRuntime struct {
@@ -511,11 +520,11 @@ func codeMCP(file any, in io.Reader, w io.Writer) error {
 			tools[0].(M)["description"] = codeDescription(s.spec)
 			return tools
 		},
-		Call: func(name string, arguments json.RawMessage) (any, error) {
+		CallWithID: func(id json.RawMessage, name string, arguments json.RawMessage) (any, error) {
 			args := typedRaw[codeArgs](arguments)
 			switch name {
 			case "code":
-				return s.code(args.Source, seconds(args.DetachAfterSeconds.V)), nil
+				return s.code(string(id), args.Source, seconds(args.DetachAfterSeconds.V)), nil
 			case "poll":
 				if args.Reset {
 					s.stop()
@@ -537,11 +546,36 @@ func seconds(v any) time.Duration {
 	return 25 * time.Second
 }
 
-func (s *codeServer) code(source string, detach time.Duration) M {
+func (s *codeServer) code(deliveryID, source string, detach time.Duration) M {
 	if strings.TrimSpace(source) == "" {
 		return codeNote(M{"error": "source required"}, true)
 	}
+	var id any
+	if json.Unmarshal([]byte(deliveryID), &id) != nil || id == nil {
+		return codeNote(M{"error": "code requires a request ID"}, true)
+	}
+	switch id.(type) {
+	case string, float64:
+	default:
+		return codeNote(M{"error": "code requires a string or number request ID"}, true)
+	}
+	// Canonicalize escaped string IDs without rounding numeric IDs.
+	if value, ok := id.(string); ok {
+		deliveryID = enc(value)
+	}
+	digest := sha256.Sum256([]byte(source))
 	s.mu.Lock()
+	if delivery, exists := s.deliveries[deliveryID]; exists {
+		j := s.jobs[delivery.jobID]
+		s.mu.Unlock()
+		if delivery.source != digest {
+			return codeNote(M{"error": "request ID already belongs to different code"}, true)
+		}
+		if j == nil {
+			return codeNote(M{"jobId": delivery.jobID, "error": "result already returned"}, true)
+		}
+		return codeReply(s.wait(j, detach))
+	}
 	rt, started, err := s.runtime()
 	if err != nil {
 		s.mu.Unlock()
@@ -550,6 +584,10 @@ func (s *codeServer) code(source string, detach time.Duration) M {
 	s.seq++
 	j := &codeJob{id: fmt.Sprintf("job-%d", s.seq), launchNamespace: newID(), rt: rt, done: make(chan struct{})}
 	s.jobs[j.id] = j
+	if s.deliveries == nil {
+		s.deliveries = make(map[string]codeDelivery)
+	}
+	s.deliveries[deliveryID] = codeDelivery{jobID: j.id, source: digest}
 	s.order = append(s.order, j.id)
 	s.mu.Unlock()
 	// The send may block while the runtime does not read (a job that never yields); the reply still comes at detach,

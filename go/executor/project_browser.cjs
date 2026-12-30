@@ -2339,6 +2339,7 @@ async function checkProduction(grant) {
     result = await page.evaluate(probeInPage,args);
   }
   if (result !== 'verified') {
+    if (process.argv[2] !== 'check') throw new BrowserProblem('rejected', true);
     if (['auth_rejected','identity_mismatch','unexpected_status'].includes(result)) {
       process.stdout.write(result+'\n');
     }
