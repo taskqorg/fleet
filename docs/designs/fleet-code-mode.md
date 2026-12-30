@@ -60,6 +60,8 @@ Input: `{source: string, detachAfterSeconds?: number}`.
 
 The tool description follows Claude Code's own rules: few, full scripts; batch all operations of a step into one call; `Promise.all` for parallel work; the last expression is the result; `fleet.$tools()` only to look up a name or schema. Its example reads several files, greps, calls a connection and returns a compact object. It names only the host functions this execution has.
 
+When a connection lists both `server_logs` and `server_state`, the compact listing includes the provider's guidance for the log `service` argument. Call `server_state({})` on that connection and copy an exact returned service ID into `server_logs`.
+
 #### Reply
 
 The reply is MCP text parts, so the agent reads the value itself, not an escaped JSON string:
