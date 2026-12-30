@@ -184,7 +184,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 		ctx, span := readinessSpan(ctx, pending.command)
 		result := collectReadiness(ctx, payload, host, registry, denied, nil)
 		if ctx.Err() == nil && slices.ContainsFunc(result.Checks, requiresBrowserLaunch) {
-			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait))
+			reason := waitReadinessBrowser(ctx, hostCtx, health, deadline.Add(-browserReadinessWait), e.probeLocalBrowser)
 			for i, before := range result.Checks {
 				switch {
 				case !requiresBrowserLaunch(before):
@@ -201,7 +201,7 @@ func (e *executor) startReadinessWork(id string, pending *pendingReadiness) erro
 	return nil
 }
 
-func waitReadinessBrowser(ctx, hostCtx context.Context, health *localBrowserHealth, acceptedAt time.Time) string {
+func waitReadinessBrowser(ctx, hostCtx context.Context, health *localBrowserHealth, acceptedAt time.Time, probe func(context.Context, localBrowserRuntime) error) string {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -209,7 +209,7 @@ func waitReadinessBrowser(ctx, hostCtx context.Context, health *localBrowserHeal
 		if ctx.Err() != nil {
 			break
 		}
-		pending, reason := sampleBrowserProof(hostCtx, health, runtime, true, acceptedAt)
+		pending, reason := sampleBrowserProof(hostCtx, health, runtime, true, acceptedAt, probe)
 		if !pending {
 			return reason
 		}

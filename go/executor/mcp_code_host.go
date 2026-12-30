@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"fleet/errtrack"
 	"fleet/executor/supervise"
 	"fleet/obs"
+	"fleet/phaseadmission"
 )
 
 // sh runs one command for the code: bash -c in the worktree or cwd, under the execution's shell policy, with the code
@@ -97,6 +99,48 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 	cmd.ExtraFiles = files
 	cmd.Dir = cwd
 	cmd.Env = shellEnv(s.spec.Env, policy)
+	launchCtx := context.Background()
+	var holder heavyCommandClient
+	var ticket *phaseadmission.Ticket
+	if tool := codeHeavyTool(command); tool != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+		var cancel context.CancelFunc
+		launchCtx, cancel = context.WithCancel(launchCtx)
+		defer cancel()
+		if rt != nil && rt.dead != nil {
+			waitCtx := launchCtx
+			errtrack.Go("code.heavy-request", func() {
+				select {
+				case <-rt.dead:
+					cancel()
+				case <-waitCtx.Done():
+				}
+			})
+		}
+		reply, socket, err := askHeavyLocal(launchCtx, tool)
+		if err != nil {
+			return nil, callError("error", "heavy-admission", err.Error())
+		}
+		defer socket.Close()
+		ticket = reply.Ticket
+		if ticket == nil {
+			setEnv(cmd.Cmd, "FLEET_HEAVY_CONTROL", "")
+		} else {
+			var endLease func()
+			launchCtx, endLease = observeHeavyOwner(launchCtx, socket, ticket)
+			defer endLease()
+			db, err := openHeavyCommandJournal(reply.Journal)
+			if err != nil {
+				return nil, callError("error", "heavy-admission", err.Error())
+			}
+			defer db.Close()
+			holder = heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
+				journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
+			setEnv(cmd.Cmd, "FLEET_HEAVY_COMMAND_KIND", tool)
+			if _, err := holder.scopeCommand(launchCtx, *ticket, cmd.Cmd); err != nil {
+				return nil, callError("error", "heavy-admission", err.Error())
+			}
+		}
+	}
 	if s.spec.GitEnv != nil {
 		gitApply(cmd.Cmd, *s.spec.GitEnv)
 	}
@@ -115,7 +159,7 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 		return nil, callError("error", "job-ended", "the runtime was reset or the code server is stopping")
 	}
 	// What the command left running in its group is killed when it exits, before the reap (supervise.Spawn).
-	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, Deadline: deadline, KillLeftovers: true})
+	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd.Cmd, Context: launchCtx, Deadline: deadline, KillLeftovers: true})
 	if err != nil {
 		s.mu.Unlock()
 		return nil, callError("error", "sh-start", err.Error())
@@ -123,6 +167,11 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 	s.procs[p] = true
 	s.mu.Unlock()
 	p.Wait()
+	if ticket != nil && launchCtx.Err() != nil {
+		if err := holder.stopLocalScope(*ticket); err != nil {
+			fmt.Fprintln(os.Stderr, "code shell admission cleanup:", err)
+		}
+	}
 	s.mu.Lock()
 	delete(s.procs, p)
 	s.mu.Unlock()
@@ -136,6 +185,39 @@ func (s *codeServer) sh(rt *codeRuntime, arguments any) (any, *codeCallError) {
 		r["code"] = cmd.ProcessState.ExitCode()
 	}
 	return r, nil
+}
+
+// Only literal standard entry points can be classified before the shell is
+// launched. The sandbox and its socket filter stay in the original argv.
+func codeHeavyTool(command string) string {
+	if strings.ContainsAny(command, ";&|<>\n\r`$'\"\\(){}*?[]~#") {
+		return ""
+	}
+	args := strings.Fields(command)
+	if len(args) == 0 {
+		return ""
+	}
+	switch strings.TrimPrefix(args[0], "./") {
+	case "go":
+		if heavyGoBuild(args[1:]) {
+			return "go"
+		}
+	case "scripts/check.sh":
+		if len(args) == 1 || slices.Contains([]string{"go", "go-test", "smoke", "all"}, args[1]) {
+			return "scratch-pg"
+		}
+		if args[1] == "go-build" {
+			return "go"
+		}
+	case "scripts/check-scratch.sh":
+		if len(args) > 1 && args[1] == "--pg" {
+			return "scratch-pg"
+		}
+		if len(args) > 1 && args[1] == "--" {
+			return "go"
+		}
+	}
+	return ""
 }
 
 // codeShellGuardian owns the shell group and kills it when the server's lease closes, including after SIGKILL.

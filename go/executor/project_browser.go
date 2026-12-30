@@ -440,6 +440,29 @@ func browserProbe(config M, home string, authority *browserAuthority) error {
 	return browserProbeCommand(context.Background(), cmd, authority != nil)
 }
 
+// This legacy probe launches outside any worker ticket. Keep it available
+// only after the configured host confirms that its admission group is off.
+func (e *executor) allowLegacyBrowserProbe(ctx context.Context) error {
+	if e.heavyJournalPath == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeWait)
+	defer cancel()
+	c := heavyCommandClient{host: e.host, transport: newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))}
+	mode, err := c.exchange(ctx, contract.HeavyCommandRequest{Action: "poll"})
+	if err != nil || mode.Enabled {
+		return browserProbeError("browser-readiness-admission-unavailable")
+	}
+	return nil
+}
+
+func (e *executor) browserProbe(config M, home string, authority *browserAuthority) error {
+	if err := e.allowLegacyBrowserProbe(e.baseCtx()); err != nil {
+		return err
+	}
+	return browserProbe(config, home, authority)
+}
+
 func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, production bool) error {
 	if out, err := boundedOutputContext(ctx, cmd, probeWait); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
@@ -624,7 +647,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 	if productionErr == nil && (local || access.Production != nil || projectID == contract.ProductionBrowserProject) {
 		if authority, err := newBrowserAuthority(payload, access); err != nil {
 			productionErr = err
-		} else if err := browserProbe(authority.Config, home, authority); err != nil {
+		} else if err := e.browserProbe(authority.Config, home, authority); err != nil {
 			productionErr = errors.New("browser-production-probe-unready")
 			if projectID == contract.ProductionBrowserProject {
 				productionErr = errors.New("browser-production-identity-unready")
@@ -640,7 +663,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 		}
 		return nil, nil, err
 	}
-	return config, nil, browserProbe(config, home, nil)
+	return config, nil, e.browserProbe(config, home, nil)
 }
 
 const browserReadinessInterval = 10 * time.Minute
@@ -746,12 +769,12 @@ func configuredLocalBrowser() localBrowserRuntime {
 // sampleLocalBrowser shares one physical probe. awaiting distinguishes pending work
 // from a completed readiness reason. A runtime sample conveys no site authority.
 func (e *executor) sampleLocalBrowser(runtime localBrowserRuntime, start bool) (awaiting bool, reason string) {
-	return sampleBrowserProof(e.baseCtx(), &e.browserLaunch, runtime, start, time.Time{})
+	return sampleBrowserProof(e.baseCtx(), &e.browserLaunch, runtime, start, time.Time{}, e.probeLocalBrowser)
 }
 
 // An explicit command accepts only an attempt completed since its acceptance.
 // It shares a pending attempt and does not change the passive refresh cadence.
-func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime localBrowserRuntime, start bool, freshAfter time.Time) (awaiting bool, reason string) {
+func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime localBrowserRuntime, start bool, freshAfter time.Time, probe func(context.Context, localBrowserRuntime) error) (awaiting bool, reason string) {
 	h.Lock()
 	defer h.Unlock()
 	if h.stopped || hostCtx.Err() != nil || runtime.node == "" {
@@ -769,7 +792,7 @@ func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime 
 		h.attempt = attempt
 		errtrack.Go("browser.local.check", func() {
 			defer cancel()
-			err := probeLocalBrowser(ctx, runtime)
+			err := probe(ctx, runtime)
 			if ctx.Err() == nil && configuredLocalBrowser() != runtime {
 				cancel() // The result belongs to an incarnation that is no longer installed.
 			}
@@ -783,6 +806,13 @@ func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime 
 		return false, ""
 	}
 	return true, "browser-runtime-unready"
+}
+
+func (e *executor) probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
+	if err := e.allowLegacyBrowserProbe(ctx); err != nil {
+		return err
+	}
+	return probeLocalBrowser(ctx, runtime)
 }
 
 func (h *localBrowserHealth) finish(ctx context.Context, attempt *localBrowserAttempt, err error) {
@@ -1165,7 +1195,7 @@ func (e *executor) probeProductionBrowser() (bool, string) {
 		return false, "Production browser probe could not prepare an isolated home"
 	}
 	defer os.RemoveAll(home)
-	if err := browserProbe(authority.Config, home, authority); err != nil {
+	if err := e.browserProbe(authority.Config, home, authority); err != nil {
 		var launch browserLaunchProbeError
 		if errors.As(err, &launch) {
 			return false, "Production browser launch failed: " + string(launch)

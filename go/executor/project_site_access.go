@@ -144,7 +144,7 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	reason := "runtime_unavailable"
 	if reply.ReasonCode != nil {
 		// The coordinator signed in and keeps the credential; this host adds that its browser starts.
-		if reason = *reply.ReasonCode; reason == "verified" && probeLocalBrowser(e.baseCtx(), configuredLocalBrowser()) != nil {
+		if reason = *reply.ReasonCode; reason == "verified" && e.probeLocalBrowser(e.baseCtx(), configuredLocalBrowser()) != nil {
 			reason = "runtime_unavailable"
 		}
 		if e.baseCtx().Err() == nil {
@@ -160,7 +160,7 @@ func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 		home, err := os.MkdirTemp("", "fleet-site-access-check-")
 		if err == nil {
 			defer os.RemoveAll(home)
-			reason = managedSiteProbeReason(browserProbe(authority.Config, home, authority))
+			reason = managedSiteProbeReason(e.browserProbe(authority.Config, home, authority))
 		}
 	}
 	if e.baseCtx().Err() == nil {
@@ -277,7 +277,7 @@ func (e *executor) prepareExecutionBrowser(payload any, execution, home string, 
 		reason := "runtime_unavailable"
 		authority, err := newBrowserAuthority(payload, reply)
 		if err == nil {
-			reason = managedSiteProbeReason(browserProbe(authority.Config, home, authority))
+			reason = managedSiteProbeReason(e.browserProbe(authority.Config, home, authority))
 			if reason == "verified" {
 				request.Generation, request.TargetId = reply.Generation, reply.TargetId
 				fence := &siteBrowserFence{Coordinator: e.url, Token: e.token, Request: request, Capture: siteManaged(reply.Capture)}
@@ -307,5 +307,5 @@ func (e *executor) siteBrowserPreview(payload any, home string) (M, *browserAuth
 		// Setup findings stay advisory when this project has declared its site access intent.
 		return nil, nil, nil
 	}
-	return config, nil, browserProbe(config, home, nil)
+	return config, nil, e.browserProbe(config, home, nil)
 }

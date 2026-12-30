@@ -60,7 +60,9 @@ func (e *executor) heavyCommandSample(scopes map[phaseadmission.Ticket]string) (
 			before[ticket] = charge{info, bytes}
 		}
 	}
-	free, total, ok := memory()
+	// observeCapacity already applies the actual work slice and its ancestors.
+	// Use host MemAvailable here, without the reporter's reclaim-adjusted cgroup.
+	free, total, ok := physicalMemory()
 	if !ok || free < 0 || total <= 0 {
 		return phaseadmission.Sample{}, fmt.Errorf("host memory unavailable")
 	}
