@@ -28,7 +28,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/go-cached
         with:
@@ -39,8 +38,7 @@ jobs:
       - name: Exercise admission in a disposable guest
         env:
           MIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          MIX_BASE: ${{ github.event.pull_request.base.sha }}
-        run: bash tests/admission/terminal.sh
+        run: bash tests/admission/run.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

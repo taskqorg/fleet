@@ -55,9 +55,7 @@ func mixStart(e *executor, name string, cmd *exec.Cmd) (func() error, error) {
 		cmd.Args[3] = o.socket
 	}
 	cmd.Dir = root
-	if cmd.Stderr == nil {
-		cmd.Stderr = os.Stderr
-	}
+	cmd.Stderr = os.Stderr
 	cmd.WaitDelay = 10 * time.Second
 	for _, line := range os.Environ() {
 		if strings.HasPrefix(line, "GITHUB_") || strings.HasPrefix(line, "RUNNER_") {
@@ -274,9 +272,6 @@ func mixedRun(args []string) error {
 		return err
 	}
 	mode := os.Getenv("MIX_MODE")
-	if mode == "terminal" {
-		return mixTerminal(e, journal, secret)
-	}
 	if mode != "mixed" && mode != "single" && mode != "disabled" {
 		return errors.New("invalid fixture mode")
 	}
