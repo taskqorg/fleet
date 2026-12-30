@@ -163,6 +163,7 @@ func migrateJournal(db *sql.DB) (err error) {
 var subcommands = map[string]func(args []string) error{
 	"design-capture-client": captureBrokerCLI,
 	"health-reporter":       runHealthReporter,
+	"heavy-command-run":     runHeavyCommand,
 	"project-publisher":     func([]string) error { return projectpublisher.Serve() },
 
 	"mcp":                func(args []string) error { return runMCP(args) }, // part E2

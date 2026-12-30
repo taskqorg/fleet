@@ -1061,6 +1061,29 @@ CREATE TABLE handoff (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE heavy_command_group (
+  "id" text NOT NULL,
+  "state" jsonb NOT NULL
+);
+CREATE TABLE heavy_command_group_event (
+  "seq" bigint NOT NULL,
+  "group_id" text NOT NULL,
+  "at" timestamp with time zone NOT NULL,
+  "entry" jsonb NOT NULL
+);
+CREATE TABLE heavy_command_member (
+  "host_id" text NOT NULL,
+  "group_id" text NOT NULL
+);
+CREATE TABLE heavy_command_wait (
+  "group_id" text NOT NULL,
+  "request_id" text NOT NULL,
+  "generation" bigint NOT NULL,
+  "execution_id" text NOT NULL,
+  "host_id" text NOT NULL,
+  "project_id" text,
+  "resumed_at" timestamp with time zone
+);
 CREATE TABLE host (
   "id" text NOT NULL,
   "host_id" text NOT NULL,

@@ -1516,6 +1516,33 @@ type Handoff struct {
 	TombstonedAt *time.Time
 }
 
+type HeavyCommandGroup struct {
+	ID    string
+	State []byte
+}
+
+type HeavyCommandGroupEvent struct {
+	Seq     int64
+	GroupID string
+	At      time.Time
+	Entry   []byte
+}
+
+type HeavyCommandMember struct {
+	HostID  string
+	GroupID string
+}
+
+type HeavyCommandWait struct {
+	GroupID     string
+	RequestID   string
+	Generation  int64
+	ExecutionID string
+	HostID      string
+	ProjectID   *string
+	ResumedAt   *time.Time
+}
+
 type Host struct {
 	ID                string
 	HostID            string

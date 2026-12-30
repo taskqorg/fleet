@@ -119,3 +119,23 @@ CREATE TABLE dehydrated_workspaces (
   snapshot TEXT NOT NULL,
   PRIMARY KEY(session, workspace)
 );
+
+-- version 17
+-- This file must be shared by the trusted admission executors of one physical
+-- host. Keep released and refused tickets as fences against delayed prepares.
+CREATE TABLE heavy_command_reservation (
+  request_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  round INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('prepared','start-intent','released','refused')),
+  scope TEXT,
+  start_intent_at INTEGER,
+  pid INTEGER,
+  process_identity TEXT,
+  demand TEXT,
+  answer TEXT,
+  changed_at INTEGER NOT NULL,
+  PRIMARY KEY (request_id, generation, round)
+);
+CREATE INDEX heavy_command_live ON heavy_command_reservation(state)
+  WHERE state IN ('prepared', 'start-intent');

@@ -389,6 +389,26 @@ CREATE POLICY live ON handoff AS RESTRICTIVE FOR SELECT TO public USING ((fleet_
 DROP POLICY IF EXISTS project_scope ON handoff;
 CREATE POLICY project_scope ON handoff FOR ALL TO public USING (fleet_visible(project_id));
 
+-- heavy_command_group
+ALTER TABLE heavy_command_group ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON heavy_command_group;
+CREATE POLICY operator_scope ON heavy_command_group FOR ALL TO public USING ((current_setting('fleet.project_ids'::text, true) = '*'::text));
+
+-- heavy_command_group_event
+ALTER TABLE heavy_command_group_event ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON heavy_command_group_event;
+CREATE POLICY operator_scope ON heavy_command_group_event FOR ALL TO public USING ((current_setting('fleet.project_ids'::text, true) = '*'::text));
+
+-- heavy_command_member
+ALTER TABLE heavy_command_member ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON heavy_command_member;
+CREATE POLICY operator_scope ON heavy_command_member FOR ALL TO public USING ((current_setting('fleet.project_ids'::text, true) = '*'::text));
+
+-- heavy_command_wait
+ALTER TABLE heavy_command_wait ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON heavy_command_wait;
+CREATE POLICY project_scope ON heavy_command_wait FOR ALL TO public USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
+
 -- host
 ALTER TABLE host ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON host;

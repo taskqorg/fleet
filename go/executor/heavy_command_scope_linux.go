@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"fleet/executor/supervise"
+	"fleet/phaseadmission"
+)
+
+// The existing systemd worker scope contains the launcher, the command and its
+// descendants. The ticket-specific identity is shared across executor restarts.
+func heavyCommandScope(journal string, ticket phaseadmission.Ticket) string {
+	return filepath.Join(filepath.Dir(journal), fmt.Sprintf("heavy-%x", sha256.Sum256([]byte(enc(ticket)))))
+}
+
+func (c heavyCommandClient) start(ctx context.Context, ticket phaseadmission.Ticket, cmd *exec.Cmd) error {
+	if cmd == nil || len(cmd.Args) == 0 || !filepath.IsAbs(cmd.Path) || !filepath.IsAbs(c.journal.path) ||
+		!filepath.IsAbs(c.slice) || filepath.Base(c.slice) != workerSlice {
+		return errors.New("missing scoped heavy command launch binding")
+	}
+	dir := heavyCommandScope(c.journal.path, ticket)
+	scope := filepath.Join(c.slice, workerScope(dir))
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ok, err := c.journal.stageStart(ctx, ticket, scope)
+	if err != nil || !ok {
+		return err
+	}
+	// The scope launcher never runs the tool directly. The child checks the
+	// journal after joining the verified scope, so a late launcher cannot
+	// start after cleanup sealed the ticket.
+	cmd.Args = append([]string{exe, "heavy-command-run", c.journal.path, enc(ticket), cmd.Path}, cmd.Args...)
+	cmd.Path = exe
+	scopeWorkerCommand(cmd, dir)
+	_, err = supervise.Spawn(supervise.Spec{Cmd: cmd, Context: ctx})
+	return err
+}
+
+func runHeavyCommand(args []string) error {
+	if len(args) < 4 {
+		return errors.New("incomplete scoped heavy command")
+	}
+	var ticket phaseadmission.Ticket
+	if err := json.Unmarshal([]byte(args[1]), &ticket); err != nil {
+		return err
+	}
+	scope, err := verifyWorkerScope(heavyCommandScope(args[0], ticket))
+	if err != nil {
+		return err
+	}
+	pid := os.Getpid()
+	birth, err := processIdentity(pid)
+	if err != nil {
+		return err
+	}
+	db, err := openJournal(args[0])
+	if err != nil {
+		return err
+	}
+	journal := heavyCommandJournal{db: db, path: args[0]}
+	err = journal.recordLaunch(context.Background(), ticket, heavyCommandLaunch{Scope: scope, PID: pid, Identity: birth})
+	db.Close()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(args[2], args[3:], os.Environ())
+}
+
+func (c heavyCommandClient) clean(ctx context.Context, ticket phaseadmission.Ticket, scope string) (bool, error) {
+	dir := heavyCommandScope(c.journal.path, ticket)
+	if !filepath.IsAbs(c.journal.path) || !filepath.IsAbs(c.slice) || scope != filepath.Join(c.slice, workerScope(dir)) {
+		return false, errors.New("unverified heavy command cleanup scope")
+	}
+	root, err := os.OpenRoot(c.slice)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	name := filepath.Base(scope)
+	data, err := root.ReadFile(filepath.Join(name, "cgroup.events"))
+	if errors.Is(err, os.ErrNotExist) {
+		_, err = root.Stat(name)
+		return errors.Is(err, os.ErrNotExist), nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "populated "); ok {
+			populated, err := strconv.ParseBool(value)
+			if err != nil {
+				return false, err
+			}
+			if populated {
+				return false, stopWorkerScope(ctx, dir)
+			}
+			return true, nil
+		}
+	}
+	return false, errors.New("heavy command scope population unavailable")
+}
