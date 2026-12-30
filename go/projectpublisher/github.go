@@ -758,7 +758,7 @@ func GitHubMergeMutation(id, head, method, state string, queue bool) (string, ma
 	}
 	args["method"] = strings.ToUpper(method)
 	if mergeable {
-		return `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id state headRefOid}}}`, args
+		return `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id state headRefOid baseRefName}}}`, args
 	}
 	return `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{id}}}`, args
 }

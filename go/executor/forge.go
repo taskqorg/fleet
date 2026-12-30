@@ -1289,7 +1289,17 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		return errors.New("project pull request merge identity unavailable")
 	}
 	var queue bool
-	if !pr.NoQueueAdmitted {
+	if pr.NoQueueAdmitted {
+		info, err := a.mergeQueueInfo(ctx, pr.Number)
+		if err != nil {
+			return err
+		}
+		current := info.Data.Repository.PullRequest
+		if current.ID != pr.NodeID || current.BaseRefName != base || current.HeadRefOid != pr.HeadRefOid ||
+			current.IsMergeQueueEnabled == nil || *current.IsMergeQueueEnabled || current.MergeQueueEntry != nil {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the admitted pull request, base, head and queue policy")
+		}
+	} else {
 		var err error
 		queue, err = a.baseHasMergeQueue(ctx, base)
 		if err != nil {
@@ -1343,12 +1353,14 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		}
 		merged := typedRaw[struct {
 			PullRequest struct {
-				State      string `json:"state"`
-				HeadRefOid string `json:"headRefOid"`
+				ID          string `json:"id"`
+				State       string `json:"state"`
+				HeadRefOid  string `json:"headRefOid"`
+				BaseRefName string `json:"baseRefName"`
 			} `json:"pullRequest"`
 		}](*raw).PullRequest
-		if merged.State != "MERGED" || merged.HeadRefOid != pr.HeadRefOid {
-			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected head merged")
+		if merged.ID != pr.NodeID || merged.State != "MERGED" || merged.HeadRefOid != pr.HeadRefOid || merged.BaseRefName != base {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected head merged into the admitted base")
 		}
 		pr.State = merged.State
 	}
