@@ -320,7 +320,19 @@ Managed agent launches load the entry and portable references in their resolved 
 
 External clients discover the entry in Fleet Hub's initialization instructions. For work, they call `project_context {projectId, fdesign: true}` for one authorized project. The response includes the exact assembled text, SHA-256, entry revision and coordinator release. A client checks the authenticated Fleet origin, project and digest before using the reply. It reads the operation again on resumption to check the current release and retains the pinned revision and inputs of any design already in progress. See [external client refresh and limitations](contracts/external-agents.md#fdesign-in-external-chats).
 
-Instruction delivery leaves tool grants, project access, implementation scope and decision authority with their existing owners. Project rules govern the work. The portable references describe verified transfer and replay. Archived kits may retain their original paths.
+Advance the entry's `revision` when its instructions or shipped references change meaningfully. After the coordinator release lands, invoke `fdesign revision` in a fresh Fleet-bound managed turn to read the loaded revision. Read the coordinator's `Fleet skill source` header in that launch's resolved instructions for the origin, release, project and SHA-256 of the bundle. For Hub readback, reconnect to the authenticated Fleet Hub and call `project_context {projectId: "fleet", fdesign: true}` with an existing Fleet grant. The equivalent fields are `origin`, `release`, `projectId`, `sha256` and `revision`. Verify the digest over the UTF-8 bytes of the decoded `text`, including its final newline, and match it to the expected digest of the same project bundle from the release source. Retain the release, revision and digest as evidence.
+
+#### Prototype transfer
+
+Within the approved project scope and existing grants, the agent chooses the tools, controls, file formats and transfer method. A working original can be reused where it meets the approved scope. Agent preferences are discretionary. Explicit project requirements and gates still apply.
+
+Keep the verified original intact and adapt an editable copy when changes are needed. Preserve the approved intent and behavior. Compare on matching inputs and check representative affected actions and edge cases, including return navigation and retained input where applicable. Correct known deviations autonomously. If the first method fails, try another permitted method and recheck. Record source, differences, checks and untested cases with the revision. Treat missing project context, access, source or evidence as a technical gap and report it without guessing or silently reducing scope or proof.
+
+After trying reasonable permitted alternatives, ask the owner only about a material unresolved choice or conflicting mandatory requirements. Use the existing authorized decision channel. Show concrete user-visible consequences, a recommendation and a like-for-like example. Keep only the affected proposal pending and record the authorized decision and its scope with the revision. Require explicit approval where the project does and follow its gates.
+
+The portable [workspace reference](../config/skills/fdesign/references/workspace.md) guides verified transfer and replay. Archived kits may retain their original paths.
+
+For example, after Preview → Back in a scheduling prototype, verify that 10:00 UTC remains selected. London shows 10:00 in January 2027 and 11:00 in July 2027. Repair a fixed-offset defect and recheck both cases. Ask only if mandatory constraints still force a trade-off.
 
 ## Different kinds of settings
 
