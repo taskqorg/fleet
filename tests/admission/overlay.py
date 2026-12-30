@@ -3,8 +3,8 @@ import json
 import pathlib
 import sys
 
-repo, build = map(pathlib.Path, sys.argv[1:])
-fixture = repo / "tests/admission"
+repo, build = map(pathlib.Path, sys.argv[1:3])
+fixture = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else repo / "tests/admission"
 replacements = {}
 for name, package, suffix in [
     ("coordinator", "coordinator", "_test"),
@@ -12,6 +12,7 @@ for name, package, suffix in [
     ("executor", "executor", "_linux"),
     ("budget", "executor", "_linux"),
     ("owner", "executor", "_linux"),
+    ("terminal", "executor", "_linux"),
 ]:
     source = repo / "go" / package / f"zz_admission_{name}{suffix}.go"
     assert not source.exists(), source
@@ -31,7 +32,8 @@ def instrument(name, hooks):
 
 instrument("heavy_command_journal.go", [
     ("answer = phaseadmission.Fit(demand, live, reading, time.Now(), maxAge)",
-     """at := time.Now()
+     """reading = mixTerminalSample(reading)
+             at := time.Now()
              answer = phaseadmission.Fit(demand, live, reading, at, maxAge)
              mixObserveFence(ticket, demand, live, reading, at, maxAge, answer)"""),
 ])

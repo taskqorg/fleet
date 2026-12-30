@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fleet/contract"
 	"fleet/phaseadmission"
 	"os"
 	osexec "os/exec"
@@ -143,6 +144,42 @@ loop:
 	}
 	if readErr != nil || childErr != nil {
 		t.Fatalf("read %v, child %v", readErr, childErr)
+	}
+	if mode == "terminal" {
+		var terminal phaseadmission.Entry
+		for _, e := range observations {
+			if e.Execution != "runA" {
+				continue
+			}
+			if e.State == phaseadmission.Granted || e.OriginLaunchRecorded {
+				t.Fatalf("oversized request received launch authority: %s", e.State)
+			}
+			terminal = e
+		}
+		answer := terminal.Responses[host]
+		if terminal.State != phaseadmission.Settled || !terminal.Released[host] ||
+			terminal.Hosts[host].Bytes != 11<<30 || terminal.Reason != "impossible" ||
+			answer.Result != phaseadmission.Impossible || answer.Condition != "demand exceeds host or work group ceiling" {
+			t.Fatalf("unexpected stored terminal outcome: %+v", terminal)
+		}
+		request := contract.HeavyCommandRequest{
+			Action: "status", HostId: host, ExecutionId: new(terminal.Execution),
+			Ticket: &contract.HeavyCommandTicket{RequestId: terminal.ID, Generation: int64(terminal.Generation)},
+		}
+		headers := map[string]string{"Authorization": "Bearer " + secret}
+		status, result := env.callJSON(t, "POST", contract.RouteHeavyCommand.Path, request, headers)
+		if status != 200 || result["state"] != "settled" || result["reason"] != "impossible" ||
+			result["continuation"] != terminal.Continuation {
+			t.Fatalf("wrong terminal reply: HTTP %d, %v", status, result)
+		}
+		t.Logf("stored: %s / %s / %s; reply: HTTP %d / %s / %s", terminal.State, answer.Result, answer.Condition, status, result["state"], result["reason"])
+		request.ExecutionId = new("runC")
+		status, result = env.callJSON(t, "POST", contract.RouteHeavyCommand.Path, request, headers)
+		if status != 404 || result["reason"] != nil || result["continuation"] != nil {
+			t.Fatalf("cross-execution status disclosed ticket: HTTP %d, %v", status, result)
+		}
+		t.Log("cross-execution read: HTTP 404, no reason or continuation")
+		return
 	}
 	if mode != "mixed" {
 		return
