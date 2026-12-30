@@ -6,6 +6,7 @@ on:
       - config/tool-pins.json
       - deploy/infrastructure/fleet-browser-*
       - go/executor/project_browser*
+      - tests/browser/acp*
   # GitHub holds the run of a host tool proposal, because a workflow opened it: pins-kind.yml starts this one instead.
   workflow_dispatch:
 permissions: {}
@@ -149,3 +150,26 @@ jobs:
         with:
           name: managed-browser-fixture
           path: ${{ runner.temp }}/fleet-browser-proof/
+  acp:
+    name: Linux ACP managed Chromium admission
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/go-cached
+        with:
+          name: test
+      - name: Install pinned tools and observe ACP admission on loopback
+        shell: bash
+        run: bash tests/browser/acp-ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: managed-browser-acp-proof
+          path: ${{ runner.temp }}/fleet-acp-proof/
