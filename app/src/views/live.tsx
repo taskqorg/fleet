@@ -29,6 +29,7 @@ import { problemPath } from './problem-signals.ts';
 import { Signals } from './signals.tsx';
 import { LiveWorkSection } from './live-work.tsx';
 import { LiveFeedSection } from './live-feed.tsx';
+import { ResourceQueues } from './resource-queue.tsx';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { ChartDetails } from '../../../packages/ui/src/controls/chart-details.tsx';
 import { LiveDeliveryDetails } from './live-delivery-details.tsx';
@@ -1256,6 +1257,9 @@ export function Live(props: { wall: boolean }) {
                   page={recovery} />
               </Show>}
             />
+          </Show>
+          <Show when={!props.wall}>
+            <ResourceQueues surface="live" request={() => prefsRead.value ? scopeIds() : null} now={now()} />
           </Show>
         </div>
         <aside class="live-side" aria-label="Now">

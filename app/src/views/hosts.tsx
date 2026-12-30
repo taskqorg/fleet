@@ -5,6 +5,7 @@
 // bar shows /system/... (app/src/routes.ts). Staleness is decided on the client from lastSeenAt (no write happens when a
 // host stops polling), re-evaluated every 5 s.
 import { HostHealth } from './host-health.tsx';
+import { ResourceQueues } from './resource-queue.tsx';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type Accessor } from 'solid-js';
 import { useLocation } from '../router.ts';
 import {
@@ -655,6 +656,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
     <Show when={h().id} keyed>{id =>
       <HostPolicy host={h()} canEdit={h().id === id && h().configured && props.fullAccess} onSaved={props.onPolicySaved} />
     }</Show>
+    <ResourceQueues surface="hosts" request={() => ({ hostId: h().id })} now={props.now} />
     <HostDiagnostics hostId={h().id} load={currentLoad()}
       fullAccess={props.fullAccess} clockOffsetMs={props.clockOffsetMs} />
     <HostBand name={hostLabel(h())}

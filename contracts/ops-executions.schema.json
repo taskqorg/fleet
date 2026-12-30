@@ -32,6 +32,7 @@
     "heavy_command_group_preview": {"read":true,"errors":[400,403,404,409],"auth":"architect","agent":"tool","description":"Read the exact admission group, each actual host, and unresolved tickets. Provide hosts only to preview a new disabled group."},
     "heavy_command_group_change": {"read":false,"errors":[400,403,404,409],"auth":"architect","agent":"tool","description":"Create disabled, explicitly enable a verified plan, drain, or emergency-stop a heavy command group. Repeat the exact request with the same requestId to read its committed result."},
     "hosts_disk": {"read": true, "errors": [404], "auth": "person", "agent": "tool", "changes": ["host", "definition"], "description": "Read one host's current Fleet footprint in allocated bytes, with project-scoped attribution. Physical headroom and object storage are separate."},
+    "hosts_resource_queue": {"read": true, "errors": [400, 404], "auth": "person", "agent": "tool", "description": "Current heavy-command admission state from the coordinator journal. With hostId, read one actual execution host. Otherwise list configured admission hosts. Project scope filters visible work. Work outside access is aggregate only."},
     "hosts_list": {"read": true, "errors": [], "auth": "person", "agent": "tool", "changes": ["host", "execution", "command"], "description": "List hosts, current readings and the Fleet data volume free-space trend, burn rate and time to full when observed. includeRemoved also lists removed hosts."},
     "hosts_register": {"read": false, "errors": [400,403,409], "auth": "owner", "agent": "no", "description": "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one."},
     "hosts_rotate_secret": {"read": false, "errors": [400,403,404,409], "auth": "owner", "agent": "no", "description": "Owner only."},
@@ -171,6 +172,53 @@
     "HostDiskCapacityLevel": {"type": "string", "enum": ["warning", "failure"]},
     "HostDiskCapacityPoint": {"type": "object", "properties": {"freeBytes": {"type": "number", "$comment": "Absent when the bucket has no observation."}}, "additionalProperties": false},
     "HostDiskCapacity": {"type": "object", "required": ["at", "freeBytes", "points", "stale"], "properties": {"at": {"type": "integer", "$comment": "Unix milliseconds of the latest available-byte observation."}, "freeBytes": {"type": "number"}, "points": {"type": "array", "items": {"$ref": "#/$defs/HostDiskCapacityPoint"}, "$comment": "Available bytes per hourly bucket, oldest first."}, "stale": {"type": "boolean"}, "traceId": {"type": "string", "$comment": "The latest available-byte heartbeat trace."}, "baselineTraceId": {"type": "string", "$comment": "The comparable heartbeat used for the current rate, when available."}, "burnBytesPerHour": {"type": "number", "$comment": "Signed loss of available bytes per hour. Absent when the rate is unknown."}, "totalBytes": {"type": "number", "$comment": "The volume's capacity; absent when unknown."}, "refusalFloorBytes": {"type": "number", "$comment": "Free bytes below which placement refuses the host (placementDiskFloor); absent when the capacity is unknown."}, "hoursToRefusal": {"type": "number", "$comment": "Hours until free space reaches the placement refusal floor; zero when already at or below it. Absent when a forecast is unavailable or free space is flat or increasing."}, "warning": {"$ref": "#/$defs/HostDiskCapacityLevel"}}, "additionalProperties": false},
+    "HostsResourceQueueRequest": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "hostId": {"type": "string"},
+        "projectIds": {"type": "array", "items": {"type": "string"}},
+        "excludeProjectIds": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "HostsResourceQueueReply": {
+      "type": "object", "additionalProperties": false, "required": ["hosts"],
+      "properties": {
+        "hosts": {"type": "array", "items": {"$ref": "#/$defs/HostResourceQueue"}},
+        "unconfigured": {"type": "boolean", "$comment": "Visible hosts exist and none belong to an admission group."}
+      }
+    },
+    "HostResourceQueue": {
+      "type": "object", "additionalProperties": false,
+      "required": ["hostId", "host", "mode", "offline", "requests", "reservations"],
+      "properties": {
+        "hostId": {"type": "string"}, "host": {"type": "string"},
+        "mode": {"type": "string", "enum": ["enabled", "disabled", "unknown"]}, "offline": {"type": "boolean"},
+        "sample": {"$ref": "#/$defs/HostResourceQueueSample"},
+        "waitingCount": {"type": "integer"}, "outsideCount": {"type": "integer"},
+        "reservations": {"type": "array", "items": {"$ref": "#/$defs/HostResourceReservation"}},
+        "outsideReservations": {"type": "integer"}, "releasedAt": {"type": "integer"},
+        "requests": {"type": "array", "items": {"$ref": "#/$defs/HostResourceRequest"}}
+      }
+    },
+    "HostResourceQueueSample": {
+      "type": "object", "additionalProperties": false,
+      "required": ["remainingBytes", "observedAt"],
+      "properties": {"remainingBytes": {"type": "integer"}, "observedAt": {"type": "integer"}, "freshUntil": {"type": "integer"}}
+    },
+    "HostResourceReservation": {
+      "type": "object", "additionalProperties": false, "required": ["id"],
+      "properties": {"id": {"type": "string"}, "taskCode": {"type": "string"}}
+    },
+    "HostResourceRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "requestId", "generation", "title", "phase", "queuedAt", "estimateUncertain"],
+      "properties": {
+        "id": {"type": "string"}, "requestId": {"type": "string"}, "generation": {"type": "integer"},
+        "phase": {"type": "string"}, "title": {"type": "string"}, "taskCode": {"type": "string"},
+        "workType": {"type": "string"}, "requestedBytes": {"type": "integer"}, "estimateUncertain": {"type": "boolean"},
+        "queuedAt": {"type": "integer"}, "reason": {"type": "string"}, "condition": {"type": "string"}
+      }
+    },
     "HostsDiskRequest": {"type": "object", "required": ["hostId"], "properties": {"hostId": {"type": "string"}}},
     "HostsDiskReply": {"type": "object", "required": ["hostId", "coverage", "projects"], "properties": {
       "hostId": {"type": "string"}, "at": {"type": "integer", "$comment": "Saved inventory time in Unix milliseconds"},

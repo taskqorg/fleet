@@ -32,6 +32,7 @@ export * from './controls/paused-run-stop.tsx';
 
 export * from './controls/balance-amounts.tsx';
 export * from './patterns/task-repository.tsx';
+export * from './patterns/resource-queue.tsx';
 export { PublicLimits } from './public-limits.tsx';
 export { parsePublicLimits, type PublicLimitsSnapshot } from './public-limits-data.ts';
 

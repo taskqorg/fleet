@@ -82,6 +82,7 @@ type Entry struct {
 	Reason    string
 	Responses map[string]HostResult
 	Released  map[string]bool
+	ReleaseAt map[string]time.Time `json:",omitempty"`
 	Stop      bool
 }
 
@@ -171,6 +172,7 @@ func (q *Queue) Next(now time.Time) *Entry {
 		e.Round++
 		e.Responses = make(map[string]HostResult, len(e.Hosts))
 		e.Released = make(map[string]bool, len(e.Hosts))
+		e.ReleaseAt = nil
 		e.Reason = ""
 		return e
 	}
@@ -199,6 +201,7 @@ func (q *Queue) Command(key Key, execution, host string) (Entry, bool) {
 	copy.Hosts = maps.Clone(e.Hosts)
 	copy.Responses = maps.Clone(e.Responses)
 	copy.Released = maps.Clone(e.Released)
+	copy.ReleaseAt = maps.Clone(e.ReleaseAt)
 	return copy, true
 }
 
@@ -258,6 +261,10 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 			return errors.New("unsolicited heavy command release")
 		}
 		e.Released[host] = true
+		if e.ReleaseAt == nil {
+			e.ReleaseAt = make(map[string]time.Time)
+		}
+		e.ReleaseAt[host] = now
 		e.ChangedAt = now
 		if len(e.Released) == len(e.Hosts) {
 			if e.Stop || e.State == Draining {

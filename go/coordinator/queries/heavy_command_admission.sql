@@ -56,3 +56,9 @@ WHERE heavy_command_wait.execution_id=excluded.execution_id;
 -- name: HeavyCommandWaitResume :exec
 UPDATE heavy_command_wait SET resumed_at=now()
 WHERE group_id=$1 AND request_id=$2 AND generation=$3 AND resumed_at IS NULL;
+
+-- name: HeavyCommandQueuesForHosts :many
+SELECT array_agg(m.host_id ORDER BY m.host_id)::text[] AS host_ids, g.state
+FROM heavy_command_member m JOIN heavy_command_group g ON g.id=m.group_id
+WHERE m.host_id=ANY($1::text[])
+GROUP BY g.id;

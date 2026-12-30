@@ -245,6 +245,38 @@ func (q *Queries) HeavyCommandOperatorReceipt(ctx context.Context, arg HeavyComm
 	return value, err
 }
 
+const heavyCommandQueuesForHosts = `-- name: HeavyCommandQueuesForHosts :many
+SELECT array_agg(m.host_id ORDER BY m.host_id)::text[] AS host_ids, g.state
+FROM heavy_command_member m JOIN heavy_command_group g ON g.id=m.group_id
+WHERE m.host_id=ANY($1::text[])
+GROUP BY g.id
+`
+
+type HeavyCommandQueuesForHostsRow struct {
+	HostIds []string
+	State   []byte
+}
+
+func (q *Queries) HeavyCommandQueuesForHosts(ctx context.Context, dollar_1 []string) ([]HeavyCommandQueuesForHostsRow, error) {
+	rows, err := q.db.Query(ctx, heavyCommandQueuesForHosts, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeavyCommandQueuesForHostsRow
+	for rows.Next() {
+		var i HeavyCommandQueuesForHostsRow
+		if err := rows.Scan(&i.HostIds, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const heavyCommandWaitPut = `-- name: HeavyCommandWaitPut :execrows
 INSERT INTO heavy_command_wait(group_id,request_id,generation,execution_id,host_id,project_id)
 SELECT $1,$2,$3,e.id,e.host_id,e.project_id
