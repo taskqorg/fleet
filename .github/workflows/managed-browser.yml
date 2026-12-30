@@ -145,31 +145,16 @@ jobs:
             sudo journalctl --no-pager -n 100 -u 'fleet-browser-zoom-replay@*'
             exit 1
           fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash ../tests/browser/acp-ci.sh "$update" "$RUNNER_TEMP/fleet-executor"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: managed-browser-fixture
           path: ${{ runner.temp }}/fleet-browser-proof/
-  acp:
-    name: Linux ACP managed Chromium admission
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/go-cached
-        with:
-          name: test
-      - name: Install pinned tools and observe ACP admission on loopback
-        shell: bash
-        run: bash tests/browser/acp-ci.sh
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name == 'pull_request'
         with:
           name: managed-browser-acp-proof
           path: ${{ runner.temp }}/fleet-acp-proof/

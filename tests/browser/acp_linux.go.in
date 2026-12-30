@@ -22,12 +22,12 @@ import (
 	"fleet/phaseadmission"
 )
 
-// TestACPManagedChromium is compiled only by the isolated managed-browser job.
+// TestACPManagedChromium is compiled only by the managed-browser fixture job.
 // The external ACP peer and local coordinator acknowledgements are fixtures.
 // The worker, guard, MCP owner and guardian, Chromium, journal and scopes are real.
 func TestACPManagedChromium(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" ||
-		os.Getenv("GITHUB_JOB") != "acp" || os.Getuid() == 0 || os.Getuid() != os.Geteuid() ||
+		os.Getenv("GITHUB_JOB") != "fixture" || os.Getuid() == 0 || os.Getuid() != os.Geteuid() ||
 		os.Getenv("FLEET_EXECUTION_ID") != "" {
 		t.Fatal("requires the isolated GitHub-hosted Linux job")
 	}
