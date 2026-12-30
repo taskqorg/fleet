@@ -57,7 +57,9 @@ WITH RECURSIVE
     SELECT id FROM session WHERE parent_execution_id IN (SELECT id FROM exec_tree)
        OR created_by_execution_id IN (SELECT id FROM exec_tree)
     UNION
-    SELECT session_id FROM execution WHERE data->>'pipelineRunId' = $1::text AND session_id IS NOT NULL AND session_id <> ''
+    SELECT session_id FROM execution
+    WHERE data ? 'pipelineRunId' AND data->>'pipelineRunId' = $1::text
+      AND session_id IS NOT NULL AND session_id <> ''
   ),
   sess_tree(id, depth) AS (
     SELECT id, 0 FROM seed_sessions
