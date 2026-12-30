@@ -125,7 +125,13 @@ func runHeavyGo(args []string) error {
 			continue
 		}
 		if heavyGoBuild(args) && os.Getenv("FLEET_HEAVY_CONTROL") != "" && !heldHeavyLocal("go") {
-			return runHeavyLocal(append([]string{"go", "--", goTool}, args...))
+			if modeDir := os.Getenv(codeGoModeEnv); modeDir != "" {
+				if err := requireDisabledCodeGo(modeDir); err != nil {
+					return err
+				}
+			} else {
+				return runHeavyLocal(append([]string{"go", "--", goTool}, args...))
+			}
 		}
 		return syscall.Exec(goTool, append([]string{goTool}, args...), os.Environ())
 	}

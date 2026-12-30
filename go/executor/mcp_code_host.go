@@ -69,6 +69,10 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 		return nil, callError("error", "sandbox", err.Error())
 	}
 	policy := s.spec.Shell
+	tool := codeHeavyTool(command)
+	if tool == "scratch-pg" && policy != nil && policy.Sandbox {
+		return nil, callError("error", "sandbox", "scratch PostgreSQL requires Unix sockets; use the native Fleet shell")
+	}
 	var argsList []string
 	for _, raw := range args.Args {
 		value, ok := valStr(raw)
@@ -77,7 +81,16 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 		}
 		argsList = append(argsList, value)
 	}
-	argv, err := shellArgv(policy, s.spec.Sandbox, cwd, tmp, command, argsList)
+	modeDir := ""
+	if tool == "" && policy != nil && policy.Sandbox && runtime.GOOS == "linux" &&
+		os.Getenv("FLEET_HEAVY_CONTROL") != "" && os.Getenv(heavyGoShimEnv) != "" {
+		var closeMode func()
+		modeDir, closeMode, err = codeGoMode()
+		if err == nil {
+			defer closeMode()
+		}
+	}
+	argv, err := shellArgv(policy, s.spec.Sandbox, cwd, tmp, command, argsList, modeDir)
 	if err != nil {
 		return nil, callError("error", "sandbox", err.Error())
 	}
@@ -105,10 +118,13 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 	cmd.ExtraFiles = files
 	cmd.Dir = cwd
 	cmd.Env = shellEnv(s.spec.Env, policy)
+	if modeDir != "" {
+		setEnv(cmd.Cmd, codeGoModeEnv, modeDir)
+	}
 	launchCtx := context.Background()
 	var holder heavyCommandClient
 	var ticket *phaseadmission.Ticket
-	if tool := codeHeavyTool(command); tool != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+	if tool != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
 		var cancel context.CancelFunc
 		launchCtx, cancel = context.WithCancel(launchCtx)
 		defer cancel()
@@ -228,6 +244,12 @@ func codeHeavyTool(command string) string {
 		return ""
 	}
 	args := strings.Fields(command)
+	if len(args) > 1 && (args[0] == "bash" || args[0] == "/bin/bash") {
+		script := strings.TrimPrefix(args[1], "./")
+		if script == "scripts/check.sh" || script == "scripts/check-scratch.sh" {
+			args = args[1:]
+		}
+	}
 	if len(args) == 0 {
 		return ""
 	}
@@ -296,20 +318,23 @@ func codeShellGuardian(args []string) error {
 }
 
 // shellEnv is a command's environment: the code server's, without the run token, gateway URL, Access file and MCP owner
-// (FLEET_RUN_TOKEN, FLEET_GATEWAY_URL, FLEET_CF_ACCESS_FILE, FLEET_MCP_*), plus the execution's own variables (extra:
-// FLEET_INPUT_DIR, FLEET_OUTPUT_DIR), USER and LOGNAME as the harness has them, and TMPDIR=/tmp in a Linux sandbox,
-// whose /tmp is private.
+// (FLEET_RUN_TOKEN, FLEET_GATEWAY_URL, FLEET_CF_ACCESS_FILE, FLEET_MCP_* except the admission owner's PID pin), plus
+// the execution's own variables, USER and LOGNAME as the harness has them, and TMPDIR=/tmp in a Linux sandbox.
 func shellEnv(extra map[string]string, policy *codeShell) []string {
 	linuxSandbox := runtime.GOOS == "linux" && policy != nil && policy.Sandbox
 	scopedTool := policy != nil && policy.ToolDir != ""
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return k == "FLEET_RUN_TOKEN" || k == "FLEET_GATEWAY_URL" || k == "FLEET_CF_ACCESS_FILE" || strings.HasPrefix(k, "FLEET_MCP_") ||
+		return k == "FLEET_RUN_TOKEN" || k == "FLEET_GATEWAY_URL" || k == "FLEET_CF_ACCESS_FILE" || strings.HasPrefix(k, "FLEET_MCP_") && k != mcpOwnerPIDKey ||
 			k == "PATH" && scopedTool ||
 			linuxSandbox && k == "TMPDIR"
 	})
 	if scopedTool {
-		env = append(env, "PATH="+nativeToolPath(policy.ToolDir, os.Getenv("PATH")))
+		path := nativeToolPath(policy.ToolDir, os.Getenv("PATH"))
+		if shim := os.Getenv(heavyGoShimEnv); shim != "" {
+			path = nativeToolPath(shim, path)
+		}
+		env = append(env, "PATH="+path)
 	}
 	if linuxSandbox {
 		env = append(env, "TMPDIR=/tmp")
@@ -401,7 +426,7 @@ func darwinShellProfileDeny(roots, protected, hidden, visible []string, network 
 // sandbox that reads files, writes only the policy's write roots and the temporary directories (nothing for a read-only
 // start), signals only inside itself, reaches no host Unix socket, and has network only when the policy says so. A write
 // root's .git stays read-only unless another write root lies inside it, as in Codex. tmp is the private /tmp on Linux.
-func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []string) ([]string, error) {
+func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []string, modeDir ...string) ([]string, error) {
 	bash := "/bin/bash"
 	if !isFile(bash) {
 		bash = "/bin/sh"
@@ -540,6 +565,13 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		}
 		if wrapper, lock, ok := trustedGoToolBindPaths(goFlagsToolexec(os.Getenv("GOFLAGS")), os.Getenv(goToolLockEnv)); ok {
 			argv = append(argv, "--ro-bind", wrapper, wrapper, "--ro-bind", lock, lock)
+		}
+		if shim := os.Getenv(heavyGoShimEnv); shim != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {
+			// Expose the launcher file under the private /tmp, never its owner socket or directory.
+			argv = append(argv, "--ro-bind", exe(), filepath.Join(shim, "go"))
+		}
+		if len(modeDir) > 0 && modeDir[0] != "" {
+			argv = append(argv, "--ro-bind", modeDir[0], modeDir[0])
 		}
 		if readOnly {
 			argv = append(argv, "--remount-ro", "/tmp")

@@ -142,12 +142,12 @@ func namedMCPBinding(registry, account, name, root string) (M, error) {
 // wrapperEnv: the variables a harness passes to the Fleet MCP wrapper, the project cache variables included, so Code
 // Mode's sh keeps the project cache (T-FLT-1232).
 func wrapperEnv() []any {
-	return append([]any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", "GOMAXPROCS", "GOENV", "GOFLAGS", goToolLockEnv, runTraceEnv, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"}, anyStrings(projectCacheVars())...)
+	return append([]any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", "GOMAXPROCS", "GOENV", "GOFLAGS", goToolLockEnv, runTraceEnv, runMarkerKey, mcpOwnerPIDKey, heavyGoShimEnv, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"}, anyStrings(projectCacheVars())...)
 }
 
 func mcpChildEnv(path string) []string {
 	env := []string{"PATH=" + path}
-	for _, name := range append([]string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "GOMAXPROCS", "GOENV", "GOFLAGS", goToolLockEnv, mcpOwnerPIDKey, runTraceEnv, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"}, projectCacheVars()...) {
+	for _, name := range append([]string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "GOMAXPROCS", "GOENV", "GOFLAGS", goToolLockEnv, mcpOwnerPIDKey, runTraceEnv, heavyGoShimEnv, "FLEET_HEAVY_CONTROL", "FLEET_HEAVY_EXECUTOR"}, projectCacheVars()...) {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}
@@ -191,6 +191,10 @@ type mcpLaunch struct {
 	OwnerSocket  string      `json:"ownerSocket"`
 }
 
+func (spec mcpLaunch) codeMode() bool {
+	return len(spec.Args) >= 2 && spec.Args[0].V == "mcp" && spec.Args[1].V == "code"
+}
+
 func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 	spec := typed[mcpLaunch](v)
 	command, err := trustedMCPExecutable(spec.Command)
@@ -213,6 +217,9 @@ func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 	}
 	cmd := obs.Command(command, args...)
 	cmd.Env = mcpChildEnv(spec.ChildPath)
+	if spec.codeMode() {
+		passEnv(cmd.Cmd, runMarkerKey)
+	}
 	if home := spec.ChildHome; home != "" {
 		st, err := os.Lstat(home)
 		if err != nil || !filepath.IsAbs(home) || !st.IsDir() || st.Mode().Perm() != 0700 || owner(st) != os.Geteuid() {

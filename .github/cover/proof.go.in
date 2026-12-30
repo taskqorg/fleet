@@ -1,0 +1,438 @@
+// Ephemeral CI overlay. The executor binary under test is built without the overlay.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/phaseadmission"
+)
+
+func TestCoverAdmission(t *testing.T) {
+	ctx := context.Background()
+	bin := os.Getenv("COVER_BIN")
+	driver := os.Getenv("COVER_DRIVER")
+	evidence := os.Getenv("COVER_EVIDENCE")
+	base := os.Getenv("COVER_ARM") == "base"
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Resolve the user slice through the same manager that will create ticket scopes.
+	out, err := exec.Command("systemd-run", "--user", "--scope", "--quiet", "--slice="+workerSlice,
+		"--property=OOMPolicy=kill", "cat", "/proc/self/cgroup").CombinedOutput()
+	if err != nil {
+		t.Fatalf("scope preflight: %v: %s", err, out)
+	}
+	slice := filepath.Join("/sys/fs/cgroup", filepath.Dir(strings.TrimPrefix(strings.TrimSpace(string(out)), "0::")))
+	if filepath.Base(slice) != workerSlice {
+		t.Fatalf("scope preflight: %s", out)
+	}
+	t.Logf("runner scope %s", slice)
+
+	cases := []struct {
+		name, command, marker   string
+		code, sandbox, disabled bool
+		count                   int
+		demand                  int64
+		codeExit                int
+	}{
+		{"native-light", "go version", "", false, false, false, 0, 0, 0},
+		{"native-build", "go -C tiny build -o ../built .", "built", false, false, false, 1, 10, 0},
+		{"native-compound", "printf prefix; go test -C tiny -count=1", "tested", false, false, false, 1, 10, 0},
+		{"native-scratch", "bash scripts/check-scratch.sh --pg -- bash pg-suite", "tested", false, false, false, 1, 20, 0},
+		{"native-disabled", "go -C tiny build -o ../built .", "built", false, false, true, 0, 0, 0},
+		{"code-build", "go build -C tiny -o ../built .", "built", true, true, false, 1, 10, 0},
+		{"code-test", "go -C tiny test -count=1", "tested", true, true, false, 1, 10, 0},
+		{"code-disabled", "go build -C tiny -o ../built .", "built", true, true, true, 0, 0, 0},
+		{"code-light", "go version", "", true, true, false, 0, 0, 0},
+		{"code-compound", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 1},
+		{"code-compound-disabled", "printf prefix; go build -C tiny -o ../built .", "built", true, true, true, 0, 0, 0},
+		{"code-compound-transition", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 0},
+		{"code-compound-cancel", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 1},
+		{"code-compound-lost-mode", "printf prefix; go build -C tiny -o ../built .", "built", true, true, false, 0, 0, 1},
+		{"code-check-wrapper", "bash scripts/check.sh go-build", "wrapped", true, true, false, 1, 10, 0},
+		{"code-wrapper", "bash scripts/check-scratch.sh -- go build -C tiny -o ../built .", "built", true, true, false, 1, 10, 0},
+		{"code-scratch-denied", "scripts/check-scratch.sh --pg -- bash pg-suite", "tested", true, true, false, 0, 20, -1},
+		{"code-unsandboxed-light", "go version", "", true, false, false, 0, 0, 0},
+		{"code-unsandboxed-compound", "printf prefix; go build -C tiny -o ../built .", "built", true, false, false, 1, 10, 0},
+		{"code-unsandboxed-scratch", "bash scripts/check-scratch.sh --pg -- bash pg-suite", "tested", true, false, false, 1, 20, 0},
+	}
+	var differences int
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			taskDir := filepath.Join(root, "data")
+			execution := "cover-" + tc.name
+			workTemp := runTempDir(taskDir, execution)
+			work := filepath.Join(root, "work")
+			dir := filepath.Join(root, "worker")
+			home := filepath.Join(root, "home")
+			output := filepath.Join(dir, "output")
+			deliveries := filepath.Join(dir, "deliveries")
+			for _, path := range []string{filepath.Join(work, "tiny"), filepath.Join(work, "scripts"), output, deliveries, home} {
+				if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := filepath.Join(evidence, tc.name)
+			if err := os.Mkdir(store, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(path, value string, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(value), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(work, "tiny", "go.mod"), "module example.invalid/cover\n\ngo 1.24\n", 0600)
+			write(filepath.Join(work, "tiny", "main.go"), "package main\nfunc main(){}\n", 0600)
+			write(filepath.Join(work, "tiny", "main_test.go"), `package main
+import ("os"; "testing")
+func TestStage(t *testing.T) {
+ cgroup, err := os.ReadFile("/proc/self/cgroup")
+ if err != nil {t.Fatal(err)}
+ if err := os.WriteFile("../tested", cgroup, 0600); err != nil { t.Fatal(err) }
+}
+`, 0600)
+			write(filepath.Join(work, "pg-suite"), "set -eu\npsql -XAtqc 'select 42'\ngo test -C tiny -count=1\n", 0600)
+			if tc.name == "code-check-wrapper" {
+				module := filepath.Join(work, "go")
+				if err := os.Mkdir(module, 0700); err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(module, "go.mod"), "module example.invalid/wrapper\n\ngo 1.24\n", 0600)
+				write(filepath.Join(module, "check.go"), "package wrapper\n//go:generate bash -c \"test x$FLEET_CHECK_SCRATCH = x1 && cat /proc/self/cgroup > ../wrapped\"\n", 0600)
+				for _, name := range []string{"coordinator", "executor", "gateway", "update", "watch"} {
+					dir := filepath.Join(module, name)
+					if err := os.Mkdir(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					write(filepath.Join(dir, "main.go"), "package main\nfunc main(){}\n", 0600)
+				}
+				if output, err := exec.Command("git", "-C", work, "init", "-q").CombinedOutput(); err != nil {
+					t.Fatalf("prepare wrapper checkout: %v %s", err, output)
+				}
+			}
+			compilerTrace := filepath.Join(work, "compiler.cgroup")
+			compilerHook := filepath.Join(work, "trace-compiler")
+			write(compilerHook, "#!/bin/bash\nset -eu\ncat /proc/self/cgroup >> "+compilerTrace+"\nexec \"$@\"\n", 0700)
+			for _, name := range []string{"check.sh", "check-scratch.sh"} {
+				data, err := os.ReadFile(filepath.Join("../../scripts", name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(work, "scripts", name), string(data), 0700)
+			}
+
+			journalDir := filepath.Join(root, "journal")
+			if err := os.Mkdir(journalDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			journalPath := filepath.Join(journalDir, "heavy.sqlite")
+			db, err := openHeavyCommandJournal(journalPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			journal := heavyCommandJournal{db: db, path: journalPath, enabled: true}
+			client := heavyCommandClient{journal: journal, slice: slice}
+			token := filepath.Join(root, "fixture-token")
+			write(token, "invented-cover-fixture-token-for-loopback-only", 0600)
+			path := filepath.Join(work, tc.marker)
+			var mu sync.Mutex
+			var polls, submits, statuses, released int
+			var early, canceled bool
+			var launchScope string
+			var launchPID int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				var req contract.HeavyCommandRequest
+				fail := func(message string) { t.Error(message); http.Error(w, message, http.StatusBadRequest) }
+				if r.URL.Path != contract.RouteHeavyCommand.Path || json.NewDecoder(r.Body).Decode(&req) != nil {
+					fail("unexpected fixture request")
+					return
+				}
+				t.Logf("coordinator adapter request: %s", enc(req))
+				reply := contract.HeavyCommandReply{Enabled: !tc.disabled, Work: []contract.HeavyCommandWork{}}
+				if req.Action == "poll" {
+					polls++
+					if tc.name == "code-compound-transition" {
+						reply.Enabled = polls != 1
+					}
+					if tc.name == "code-compound-cancel" {
+						<-r.Context().Done()
+						canceled = true
+						return
+					}
+					if tc.name == "code-compound-lost-mode" {
+						http.Error(w, "fixture lost the mode response", http.StatusForbidden)
+						return
+					}
+				} else {
+					if req.Ticket == nil || req.Ticket.RequestId == "" || req.Continuation == nil || str0(req.ExecutionId) != "cover-"+tc.name {
+						fail("missing execution request identity")
+						return
+					}
+					ticket := phaseadmission.Ticket{Key: phaseadmission.Key{ID: req.Ticket.RequestId, Generation: uint64(req.Ticket.Generation)}, Round: 1}
+					reply.Continuation = req.Continuation
+					switch req.Action {
+					case "submit":
+						submits++
+						if len(req.Demands) != 1 || req.Demands[0].Bytes != tc.demand {
+							fail(fmt.Sprintf("unexpected demand: %v", req.Demands))
+							return
+						}
+						waiting := string(phaseadmission.Waiting)
+						reply.State = &waiting
+					case "status":
+						statuses++
+						if _, err := os.Stat(compilerTrace); !os.IsNotExist(err) {
+							early = true
+						}
+						files, err := coverScratchPaths(workTemp)
+						if err != nil || len(files) != 0 {
+							early = true
+						}
+						result, err := journal.prepare(ctx, ticket, phaseadmission.Demand{Bytes: uint64(tc.demand)}, time.Minute,
+							func(map[phaseadmission.Ticket]string) (phaseadmission.Sample, error) {
+								return phaseadmission.Sample{At: time.Now(), Free: 1 << 30}, nil
+							})
+						if err != nil || result.Result != phaseadmission.Prepared {
+							fail(fmt.Sprintf("prepare %v %v", result, err))
+							return
+						}
+						granted := string(phaseadmission.Granted)
+						reply.State = &granted
+						copy := *req.Ticket
+						copy.Round = 1
+						reply.Work = append(reply.Work, contract.HeavyCommandWork{
+							Action: "start", Ticket: copy, Demand: contract.HeavyCommandDemand{HostId: "cover-host", Bytes: tc.demand},
+						})
+					case "stop":
+						clean, err := journal.release(ctx, ticket, func(launch heavyCommandLaunch) (bool, error) {
+							launchScope, launchPID = launch.Scope, launch.PID
+							return client.clean(ctx, ticket, launch.Scope)
+						})
+						if err != nil || !clean {
+							fail(fmt.Sprintf("cleanup %v %v", clean, err))
+							return
+						}
+						released++
+					default:
+						fail("unexpected coordinator action")
+						return
+					}
+				}
+				t.Logf("coordinator adapter reply: %s", enc(reply))
+				json.NewEncoder(w).Encode(reply)
+			}))
+			defer server.Close()
+
+			guard := &installSet{Paths: []string{filepath.Dir(filepath.Dir(bin))}}
+			spec := workerSpec{Kind: "script", Execution: execution, DataDir: taskDir, Dir: dir, Work: work, Root: work,
+				CmdPath: "/bin/bash", CmdArgs: []string{"/bin/bash", "-c", tc.command}, CmdDir: work, Guard: guard, ProjectID: "cover",
+				HeavyLocal: &heavyLocalBinding{Host: "cover-host", URL: server.URL, SecretFile: token, Journal: journalPath,
+					OutboxJournal: filepath.Join(root, "outbox.sqlite"), Slice: slice, GoBytes: 10, PGSuiteBytes: 20},
+				CmdEnv: []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GOENV=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off",
+					"GOCACHE=" + os.Getenv("GOCACHE"), "GOFLAGS=-toolexec=" + compilerHook,
+					"FLEET_OUTPUT_DIR=" + output, "COVER_RESULT=" + filepath.Join(store, "mcp.json")},
+			}
+			if tc.code {
+				spec.Kind, spec.Harness, spec.CmdPath, spec.CmdArgs = "harness", "codex", driver, []string{driver}
+				spec.Profile = M{"readOnly": true} // Keep the disposable cache declared in the Code Mode shell policy.
+				source := "const r=await sh(" + enc(tc.command) + "); return {code:r.code, stdout:r.stdout, stderr:r.stderr};"
+				if tc.codeExit < 0 {
+					source = "try { await sh(" + enc(tc.command) + "); return {code:0}; } catch(e) { return {code:-1, error:e.code, details:e.output}; }"
+				}
+				switch tc.name {
+				case "code-compound-cancel":
+					source = "const r=await sh(" + enc(tc.command) + ", {timeoutMs:2000}); return {code:r.timedOut ? 1 : 0, stderr:r.stderr};"
+				case "code-compound-transition":
+					source = "const first=await sh(" + enc(tc.command) + "); const second=await sh(" +
+						enc("printf prefix; go build -C tiny -o ../later .") +
+						"); return {code:first.code === 0 && second.code === 1 ? 0 : 1, stderr:second.stderr};"
+				}
+				spec.CmdEnv = append(spec.CmdEnv, "COVER_SOURCE="+source)
+				codePath := filepath.Join(dir, "code.json")
+				code := codeSpec{Dir: work, Read: []string{work}, ReadReal: []string{work}, Node: node, Sandbox: "/usr/bin/bwrap",
+					Guard: guard, DeliveryDir: deliveries, Env: map[string]string{"FLEET_OUTPUT_DIR": output},
+					Shell: &codeShell{Sandbox: tc.sandbox, Read: []string{work, output}, Write: []string{work, output, os.Getenv("GOCACHE")}, Hide: []string{taskDir}},
+				}
+				if err := os.MkdirAll(taskDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				write(codePath, enc(code), 0600)
+				spec.Servers = M{"code": M{"command": bin, "args": []string{"mcp", "code", codePath}, "tools": []string{"code", "poll"}}}
+			}
+			write(filepath.Join(dir, "spec.json"), enc(spec), 0600)
+			read, ready, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			runCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(runCtx, bin, "run-worker", dir)
+			cmd.ExtraFiles = []*os.File{ready}
+			raw, err := os.Create(filepath.Join(store, "worker.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			cmd.Stdout, cmd.Stderr = raw, raw
+			cmd.Env = append(os.Environ(), "HOME="+home)
+			start := time.Now()
+			err = cmd.Start()
+			ready.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var started workerStartReply
+			err = json.NewDecoder(read).Decode(&started)
+			waitErr := cmd.Wait()
+			t.Logf("worker start=%t error=%v finish=%v elapsed=%s", started.Ok, err, waitErr, time.Since(start))
+			for _, name := range []string{execution + ".stderr", execution + ".native.jsonl", execution + ".protocol-out.jsonl", "events.jsonl", "exit.json", "output/script.stdout", "output/script.stderr"} {
+				if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+					write(filepath.Join(store, filepath.Base(name)), string(data), 0600)
+				}
+			}
+			if !started.Ok || runCtx.Err() != nil {
+				t.Fatalf("worker unavailable: %s %v", started.FailReason, runCtx.Err())
+			}
+			if !tc.code {
+				var exit workerExit
+				data, err := os.ReadFile(filepath.Join(dir, "exit.json"))
+				if err != nil || json.Unmarshal(data, &exit) != nil || !exit.Succeeded {
+					t.Fatalf("native shell did not complete successfully: %v %s", err, data)
+				}
+			}
+			_, markerErr := os.Stat(path)
+			wantedMarker := tc.marker != "" && tc.codeExit == 0
+			gotMarker := tc.marker != "" && markerErr == nil
+			actualCode := 0
+			var shellStderr string
+			if tc.code {
+				body, err := os.ReadFile(filepath.Join(store, "mcp.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("MCP result: %s", body)
+				var response struct {
+					Result struct{ Content []struct{ Text string } }
+				}
+				if err := json.Unmarshal(body, &response); err != nil {
+					t.Fatal(err)
+				}
+				actualCode = -99
+				for _, part := range response.Result.Content {
+					var payload struct {
+						Code   *int
+						Stderr string
+					}
+					if json.Unmarshal([]byte(part.Text), &payload) == nil && payload.Code != nil {
+						actualCode = *payload.Code
+						shellStderr = payload.Stderr
+					}
+				}
+			}
+			if gotMarker && tc.marker == "tested" {
+				content, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(store, "stage.cgroup"), string(content), 0600)
+			}
+			found, err := coverScratchPaths(workTemp)
+			if err != nil || len(found) != 0 {
+				t.Fatalf("scratch directories remain: %v %v", found, err)
+			}
+			modeFiles, err := filepath.Glob(filepath.Join(taskDir, "run-tmp", execution, "fleet-code-go-mode-*"))
+			if err != nil || len(modeFiles) != 0 {
+				t.Fatalf("mode channel directories remain: %v %v", modeFiles, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if launchScope != "" {
+				if _, err := os.Stat(launchScope); !os.IsNotExist(err) {
+					t.Fatalf("worker scope remains or cannot be checked: %s %v", launchScope, err)
+				}
+			}
+			if gotMarker && (tc.marker == "tested" || tc.marker == "wrapped") && launchScope != "" {
+				data, err := os.ReadFile(path)
+				if err != nil || strings.TrimSpace(string(data)) != "0::"+strings.TrimPrefix(launchScope, "/sys/fs/cgroup") {
+					t.Fatalf("test process ran outside its ticket scope: %v %s", err, data)
+				}
+			}
+			trace, traceErr := os.ReadFile(compilerTrace)
+			if traceErr == nil {
+				write(filepath.Join(store, "compiler.cgroup"), string(trace), 0600)
+			}
+			if tc.count > 0 && gotMarker && launchScope != "" {
+				want := "0::" + strings.TrimPrefix(launchScope, "/sys/fs/cgroup")
+				if traceErr != nil || strings.TrimSpace(string(trace)) == "" {
+					t.Fatalf("no compiler execution recorded: %v", traceErr)
+				}
+				for _, observed := range strings.Split(strings.TrimSpace(string(trace)), "\n") {
+					if observed != want {
+						t.Fatalf("compiler ran outside ticket scope: %s", observed)
+					}
+				}
+			}
+			t.Logf("observed marker=%t shellExit=%d polls=%d submits=%d statuses=%d releases=%d early=%t scope=%s pid=%d scratchRemaining=%d",
+				gotMarker, actualCode, polls, submits, statuses, released, early, launchScope, launchPID, len(found))
+			matched := gotMarker == wantedMarker && actualCode == tc.codeExit && submits == tc.count &&
+				statuses == tc.count && released == tc.count && !early && (tc.count == 0 || launchPID > 0)
+			switch tc.name {
+			case "code-compound", "code-compound-lost-mode":
+				matched = matched && polls == 1 && os.IsNotExist(traceErr) && strings.Contains(shellStderr, "Go admission unavailable in this compound Code Mode shell")
+			case "code-compound-disabled":
+				matched = matched && polls == 1
+			case "code-compound-transition":
+				_, err := os.Stat(filepath.Join(work, "later"))
+				matched = matched && polls == 2 && os.IsNotExist(err) && strings.Contains(shellStderr, "Go admission unavailable in this compound Code Mode shell")
+			case "code-compound-cancel":
+				matched = matched && polls == 1 && canceled && os.IsNotExist(traceErr)
+			}
+			if tc.name == "native-light" || tc.name == "code-light" || tc.name == "code-unsandboxed-light" {
+				matched = matched && polls == 0
+			}
+			if base && tc.code && !matched {
+				if tc.name == "code-compound" && gotMarker && submits == 0 ||
+					tc.name == "code-unsandboxed-light" && actualCode == 2 && polls == 0 {
+					differences++
+				}
+				t.Log("base behavior differs from candidate expectation")
+			} else if !matched {
+				t.Fatal("admission observation differs from expected behavior")
+			}
+		})
+	}
+	if base && differences == 0 {
+		t.Fatal("no base regression reproduced")
+	}
+}
+
+// The sandbox mounts its own backing directory as /tmp. The scratch runner
+// creates the same fleet-check directory under either form of TMPDIR.
+func coverScratchPaths(runTemp string) ([]string, error) {
+	native, err := filepath.Glob(filepath.Join(runTemp, "fleet-check.*"))
+	if err != nil {
+		return nil, err
+	}
+	sandbox, err := filepath.Glob(filepath.Join(runTemp, "fleet-code-tmp-*", "fleet-check.*"))
+	return append(native, sandbox...), err
+}
