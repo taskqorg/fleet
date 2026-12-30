@@ -2,6 +2,8 @@ package phaseadmission
 
 import "time"
 
+const ImpossibleCondition = "demand exceeds host or work group ceiling"
+
 // Sample is sourced on the actual host under its reservation fence. Ceiling
 // is the smallest known hard bound in bytes, or zero when none is known.
 type Sample struct {
@@ -28,7 +30,7 @@ func Fit(demand Demand, live map[Ticket]Demand, sample Sample, now time.Time, ma
 	case demand.Bytes == 0:
 		out.Result, out.Condition = Unmeasured, "await a proven upper bound for demand"
 	case sample.Ceiling != 0 && demand.Bytes > sample.Ceiling:
-		out.Result, out.Condition = Impossible, "demand exceeds host or work group ceiling"
+		out.Result, out.Condition = Impossible, ImpossibleCondition
 	default:
 		remaining := sample.Free
 		exclusive := demand.Unknown
