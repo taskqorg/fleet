@@ -38,6 +38,16 @@ assert cleanup["controllerPgData"] == cleanup["APgData"] == "absent"
 if mode == "mixed":
     assert cleanup["CPgData"] == "absent"
 
+# The final inventory must cover the kernel scope of every witnessed launch.
+scopes = {row["scope"] for frame in obs for row in frame["reservations"] if row["pid"]}
+final_scopes = [json.loads(line) for line in lines("scope-cleanup.ndjson")]
+assert len(final_scopes) == len(scopes) and {r["scope"] for r in final_scopes} == scopes
+for row in final_scopes:
+    if row["state"] == "observed":
+        assert stats(row["events"])["populated"] == 0
+    else:
+        assert row["state"] == "absent" and row["errno"] == 2
+
 if mode != "mixed":
     assert len(lines("A.launch")) == 1 and work("A") and work("B")
     assert ns(read("B.closed")) > work("B")[-1][0]
@@ -293,6 +303,7 @@ order = {}
 for label, (held, late) in parents.items():
     at, observed_late, code, group = read(label+".order").split()
     assert observed_late == late and int(code) != 0
+    assert "nested heavy command exceeds its enclosing reservation" in read(label+".order.reply")
     assert group.endswith("/"+bylabel[label]["scope"])
     assert busy < int(at) < end
     assert any(int(at) < stamp < end for stamp, _ in work(label))

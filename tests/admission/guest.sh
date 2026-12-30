@@ -26,9 +26,10 @@ retain() {
       printf '%sPgData=%s\n' "$name" "$state"
     done
   } > "$MIX_ROOT/cleanup"
+  python3 "$MIX_OVERLAY/cleanup.py" "$MIX_ROOT" > "$MIX_ROOT/scope-cleanup.ndjson" || inspected=unknown
   for file in events.ndjson meters.ndjson fence.ndjson charges.ndjson wait.ndjson capacity.json \
       boot-hash commit drained A.work B.work C.work A.launch C.launch A.cgroup C.cgroup \
-      controller.pgdir A.pgdir C.pgdir A.socket C.socket A.order B.order cleanup \
+      controller.pgdir A.pgdir C.pgdir A.socket C.socket A.order B.order A.order.reply B.order.reply cleanup scope-cleanup.ndjson \
       A.end_ns C.busy C.heavy C.light.owner C.light.client C.light.post B.disconnected B.closed; do
     if [[ -f "$MIX_ROOT/$file" ]]; then
       cp "$MIX_ROOT/$file" "$evidence/$mode/$file"

@@ -18,7 +18,9 @@ until [[ -s "$MIX_ROOT/C.busy" && -s "$MIX_ROOT/A.work" && -s "$MIX_ROOT/B.work"
 done
 [[ -n $FLEET_HEAVY_COMMAND_SCOPE ]]
 status=0
-error=$("$executor" heavy-local "$kind" -- touch "$MIX_ROOT/$label.unexpected-start" 2>&1) || status=$?
+"$executor" heavy-local "$kind" -- touch "$MIX_ROOT/$label.unexpected-start" \
+  > "$MIX_ROOT/$label.order.reply" 2>&1 || status=$?
+error=$(<"$MIX_ROOT/$label.order.reply")
 [[ $status != 0 && "$error" == *"nested heavy command exceeds its enclosing reservation"* ]]
 [[ ! -e "$MIX_ROOT/$label.unexpected-start" ]]
 printf '%s %s %s %s\n' "$(date -u +%s%N)" "$kind" "$status" "$(cat /proc/self/cgroup)" > "$MIX_ROOT/$label.order.tmp"
