@@ -34,7 +34,7 @@ const hubPeopleOp = "people_list"
 
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
-	"project_update", "project_readiness", "access_grant_ask", "access_grant_check",
+	"project_update", "project_readiness", "access_grant_ask", "access_grant_check", accessGrantPeopleOp,
 	"fplan_get", "fplan_apply", "task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"task_delivery_check", "task_delivery_check_request",
 	"questions_list", "question_ask", "question_answer", "problem_update", "problem_recover", "problem_history",
@@ -139,6 +139,14 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			required = append(required, "fplanRound", "taskId")
 		}
 		description := op.Description
+		if name == accessGrantPeopleOp {
+			if !grantAudienceHubOwner(person) {
+				continue
+			}
+			delete(props, "addGroups")
+			delete(props, "removeGroups")
+			description = "Change direct service identity assignments on an existing grant in projectId. Pass the grant ID and add or remove existing service identities. The reply lists the requested identities that are directly assigned. The owner's authenticated connection is required."
+		}
 		if name == "task_create" {
 			description += " Use task_release to start work."
 		}
@@ -304,7 +312,12 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		err = fail(400, "The catalogue is over 64 KiB. Pass capability to read the methods of one purpose")
 	}
 	if v, ok := out.(contract.AccessGrantView); ok { // connection details are never read by an outside agent
-		v.Recipe, v.Credential, v.User, v.Error, v.Probe, v.People, v.Groups = []string{}, nil, "", nil, nil, nil, nil
+		v.Recipe, v.Credential, v.User, v.Error, v.Probe, v.Groups = []string{}, nil, "", nil, nil, nil
+		if name == accessGrantPeopleOp && err == nil {
+			v.Reason, v.AskedBy, v.QuestionId = "", "", nil
+		} else {
+			v.People = nil
+		}
 		out = v
 	}
 	return hubToolOutcome{projectID: &project, result: out}, err

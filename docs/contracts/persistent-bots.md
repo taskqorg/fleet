@@ -120,6 +120,8 @@ An agent may do what the person it works for may do, except one list that is clo
 
 Reading another run is allowed within the rights to its project. A rerun of a failed check that deploys nothing is open to every worker for its own change (`integration.ciRerun`).
 
+The owner's authenticated Hub connection may call [`access_grant_people` for direct assignments of existing service identities](../designs/fleet-project-access.md#change-an-existing-grant-audience-through-the-hub). Native runs and bots keep the existing restriction. The exception preserves human and group access.
+
 Besides the list, a bot's run has these limits of its own:
 
 - a [general bot](#general-bots) (`bot-claude`, `bot-codex`, `bot-antigravity`) changes neither the balance, a subscription nor the pause or limits of a connection: they belong to the installation;

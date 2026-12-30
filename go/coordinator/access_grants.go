@@ -26,6 +26,8 @@ import (
 	"fleet/coordinator/db"
 )
 
+const accessGrantPeopleOp = "access_grant_people"
+
 func init() {
 	op("access_server_add", accessServerAdd)
 	op("access_server_check", accessServerCheck)
@@ -33,7 +35,7 @@ func init() {
 	op("access_grant_ask", signedGrant(accessGrantAsk))
 	op("access_grant_check", signedGrant(accessGrantCheck))
 	op("access_grant_revoke", signedGrant(accessGrantRevoke))
-	op("access_grant_people", signedGrant(accessGrantPeople))
+	op(accessGrantPeopleOp, signedGrant(accessGrantPeople))
 }
 
 var (
@@ -1464,7 +1466,36 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	return accessGrantView(g, via), err
 }
 
-// accessGrantPeople adds and removes people on a database grant (owner): only the listed people's outside agents see
+func grantAudienceHubOwner(p *Person) bool {
+	return p != nil && p.Owner && !p.machine() && !isManagedMachinePrincipal(p)
+}
+
+func grantAudienceHubCall(q *Request) bool {
+	return q.hubFleet != nil && q.hubFleet.auth != nil && q.hubFleet.auth.connID != "" && q.hubFleet.auth.run == "" &&
+		q.hubProject != "" && q.botHome == "" && personRequests(q) && grantAudienceHubOwner(q.person) &&
+		grantAudienceHubOwner(q.peopleSnapshot().person(q.person.Email))
+}
+
+func checkHubGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) error {
+	if len(r.AddGroups)+len(r.RemoveGroups) != 0 {
+		return closed("change group assignments")
+	}
+	for _, list := range [][]string{r.Add, r.Remove} {
+		for _, login := range list {
+			email := strings.ToLower(strings.TrimSpace(login))
+			if email == "" {
+				continue
+			}
+			p := q.peopleSnapshot().person(email)
+			if p == nil || p.Owner || p.Email == q.person.Email || !p.machine() {
+				return closed("change anyone's access except an existing service identity's direct assignment")
+			}
+		}
+	}
+	return nil
+}
+
+// accessGrantPeople adds and removes people on a resource grant (owner): only the listed people's outside agents see
 // and use a write grant; a read grant with nobody listed serves everyone on the project roster. Each change is an audit
 // row on the grant (its project's history) and republishes the gateway snapshot, so the hub and the gateway follow at
 // once.
@@ -1473,12 +1504,26 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	if err != nil {
 		return contract.AccessGrantPeopleReply{}, err
 	}
+	hub := q.hubFleet != nil
+	if hub && g.ProjectID != q.hubProject {
+		return contract.AccessGrantPeopleReply{}, fail(404, "Unknown grant")
+	}
 	view := accessGrantView(g, via)
 	switch g.State {
 	case "declined", "withdrawn", "revoking", "revoked":
 		return view, fail(409, "Grant "+g.ID+" is "+g.State)
 	}
-	add, err := accessPeopleCheck(q, g.ProjectID, r.Add)
+	var add []string
+	if hub {
+		if err := checkHubGrantPeople(q, r); err != nil {
+			return view, err
+		}
+		add, err = unscoped(q, func() ([]string, error) {
+			return accessPeopleCheck(q, g.ProjectID, r.Add)
+		})
+	} else {
+		add, err = accessPeopleCheck(q, g.ProjectID, r.Add)
+	}
 	if err != nil {
 		return view, err
 	}
@@ -1501,6 +1546,9 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	if len(people)+len(groups) == 0 && len(g.People)+len(g.Groups) != 0 && grantUsesProjectAudience(g) {
 		return view, fail(409, "Removing the last assignment would open the grant to the whole project roster; revoke the grant instead")
 	}
+	if hub && len(g.People)+len(g.Groups) == 0 && len(people) > 0 && grantUsesProjectAudience(g) {
+		return view, fail(409, "An explicit assignment would replace the whole-project audience")
+	}
 	for _, change := range []struct {
 		field      string
 		prev, next []string
@@ -1518,5 +1566,13 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 		publish(q)
 	}
 	g.People, g.Groups = people, groups
+	if hub {
+		// The owner's Hub can read back the requested assignments. The full audience stays in the owner view.
+		view := accessGrantView(g, via)
+		view.People = slices.DeleteFunc(slices.Clone(people), func(email string) bool {
+			return !slices.Contains(add, email) && !slices.Contains(remove, email)
+		})
+		return view, nil
+	}
 	return accessGrantAudience(q, g, via)
 }

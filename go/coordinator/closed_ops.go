@@ -82,7 +82,10 @@ var installationWide = []string{"account_update", "balance_set", "balance_undo",
 // agentMayCall is asked at the one gate of every operation (authorizeOp).
 func agentMayCall(q *Request, name string) error {
 	if what := closedToAgents[name]; what != "" && byAgent(q) {
-		return closed(what)
+		// The owner's Hub may change direct service assignments. The audience operation checks the exact targets.
+		if name != accessGrantPeopleOp || !grantAudienceHubCall(q) {
+			return closed(what)
+		}
 	}
 	if q.botHome != "" && slices.Contains(installationWide, name) {
 		return fail(403, "This bot changes nothing outside project "+q.botHome)
