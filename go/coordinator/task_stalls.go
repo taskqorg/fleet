@@ -340,6 +340,10 @@ const memoryShortWords = " GB free, a start needs "
 // placementStallLabel: the cause without the hosts, accounts and figures that detail names.
 func placementStallLabel(code RefusalCode, detail string) string {
 	switch code {
+	case RefusalTaskPlacement:
+		// The lead comes from taskPlacementWait and contains only the task's own request and routing conflict.
+		head, _, _ := strings.Cut(detail, hostRefusalSeparator)
+		return head
 	case RefusalHostConcurrency:
 		return "Eligible hosts are full"
 	case RefusalHostOverloaded:

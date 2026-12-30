@@ -471,6 +471,9 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if err != nil {
 			return nil, err
 		}
+		if err := applyTaskPlacement(q, e, t.Placement); err != nil {
+			return nil, err
+		}
 		e.postgreSQLFixture = deref(e.Dispatch.ProjectID) == "fleet" && taskNeedsPostgreSQLFixture(t, blockers)
 		if gap, err := taskCapabilityGap(q, t); err != nil {
 			return nil, err

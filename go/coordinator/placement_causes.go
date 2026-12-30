@@ -75,6 +75,7 @@ const (
 	RefusalHostRequested                  RefusalCode = "host_requested"
 	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
 	RefusalPlacementTaskCapability        RefusalCode = "placement_task_capability"
+	RefusalTaskPlacement                  RefusalCode = "task_placement"
 
 	// Defect causes: something is missing or broken on a resource.
 	RefusalForgePermissionDenied       RefusalCode = "forge_permission_denied"
@@ -135,6 +136,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	// A zero share is a wait: the owner's shares carry a return time, and the run starts when its kind has a share.
 	{Code: RefusalPlacementBalanceShares, Class: ClassPassing},
 	{Code: RefusalPlacementCoordinatorVersion, Class: ClassPassing},
+	{Code: RefusalTaskPlacement, Class: ClassPassing},
 
 	// Intended settings
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
@@ -431,6 +433,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementReviewBinding, "placement"
 	case strings.HasPrefix(cause, "placement:task:") && strings.HasSuffix(cause, taskCapabilityCause):
 		return RefusalPlacementTaskCapability, "placement"
+	case cause == taskPlacementCause:
+		return RefusalTaskPlacement, "placement"
 	case cause == balanceSharesCause:
 		return RefusalPlacementBalanceShares, "placement"
 	case strings.HasPrefix(cause, "connection:"):

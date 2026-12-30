@@ -95,10 +95,16 @@ await step('S4 main chain: a queued task is started, run by the executor, return
     }
   };
   w.hooks.add(lowDisk);
-  const task = await op('task_create', {projectId: B, title: `Make a ${MARK} file, smoke:file`, expectedOutcome: 'One file.'});
+  const placement = {hostId: HOST, harness: 'codex', model: 'gpt-6.2-sol'};
+  const task = await op('task_create', {projectId: B, title: `Make a ${MARK} file, smoke:file`, expectedOutcome: 'One file.', placement});
+  assert.deepEqual(task.placement, placement);
   try {
     await until('the recorded disk refusal for the task run', 30_000, () => count(`route_decision r JOIN execution e ON e.id=r.execution_id
-      WHERE e.task_id=${lit(task.id)} AND r.candidates @> '[{"host":"${HOST}","cause":"host:${HOST}:disk_budget"}]'`) > 0);
+      WHERE e.task_id=${lit(task.id)} AND e.host_id IS NULL AND r.candidates @> '[{"host":"${HOST}","cause":"host:${HOST}:disk_budget"}]'`) > 0);
+    const queued = await op('task_get', {taskId: task.id});
+    assert.deepEqual(queued.placement, placement);
+    assert.match(queued.waitReason, /disk|free space/i);
+
   } finally {
     w.hooks.delete(lowDisk);
   }
@@ -139,6 +145,11 @@ await step('S4 main chain: a queued task is started, run by the executor, return
   }
   const [executionId, sessionId] = sql(`SELECT id, session_id FROM execution WHERE kind='agent_run' AND task_id=${lit(task.id)}`).split('|');
   await until('the confirmed start', 5_000, () => count(`execution WHERE id=${lit(executionId)} AND started_at IS NOT NULL`) === 1);
+  const detail = await op('task_get', {taskId: task.id});
+  assert.deepEqual(detail.placement, placement);
+  const actual = detail.executions.find((run: any) => run.id === executionId);
+  assert.deepEqual([actual.hostId, actual.harness, actual.model], [placement.hostId, placement.harness, placement.model]);
+
   const startSeries = {...seriesArgs, metric: 'executions_started', projectIds: [B]};
   assert.ok((await turn.tool('fleet', 'analytics_series', startSeries)).recent15m.value > 0);
   const prefs = await op('person_settings_get', {});
@@ -195,6 +206,26 @@ await step('S5 repeat: the same start, event batch, receipt, answer and finished
   const same = async (name: string, body: object, id: string) => { const all = [...await Promise.all(Array.from({length: 8}, () => op(name, body))), await op(name, body)]; assert.equal(new Set(all.map(x => x[id])).size, 1, name); return all.find(x => x.executionId) ?? all[0]; };
   const {id: taskId} = await same('task_create', {projectId: B, requestId, title, held: true}, 'id');
   assert.equal(count(`task WHERE title=${lit(title)}`), 1);
+  assert.equal((await op('task_get', {taskId})).placement, undefined);
+  const held = await op('task_create', {projectId: B, title: 'Invented held placement', held: true, placement: {hostId: HOST}});
+  const edited = await op('task_update', {taskId: held.id, placement: {harness: 'codex', model: 'gpt-6.2-sol'}});
+  assert.deepEqual(edited.placement, {hostId: HOST, harness: 'codex', model: 'gpt-6.2-sol'});
+  assert.equal((await ask('task_update', {taskId: held.id, placement: {harness: 'claude'}})).status, 400);
+  const cleared = await op('task_update', {taskId: held.id, placement: {hostId: '', harness: ''}});
+  assert.deepEqual(cleared.placement, {model: 'gpt-6.2-sol'});
+  const cancelled = await op('task_cancel', {taskId: held.id});
+  assert.equal(cancelled.state, 'cancelled');
+  assert.deepEqual(cancelled.placement, cleared.placement);
+  assert.equal(count(`execution WHERE task_id=${lit(held.id)}`), 0);
+  const waitingPlacement = await op('task_create', {projectId: B, title: 'Invented queued placement', placement: {hostId: 'idle-host'}});
+  const waitingRun = await until('the required host cannot take the task', 20_000, async () => {
+    const detail = await op('task_get', {taskId: waitingPlacement.id});
+    return detail.waitReason && detail.executions.find((x: any) => x.state === 'preparing' && !x.hostId);
+  });
+  const stoppedPlacement = await op('task_cancel', {taskId: waitingPlacement.id});
+  assert.equal(stoppedPlacement.state, 'cancelled');
+  assert.equal(state(waitingRun.id), 'cancelled');
+  assert.equal(count(`command WHERE execution_id=${lit(waitingRun.id)} AND kind='start'`), 0);
   const {sessionId, executionId} = await same('session_start', {requestId, projectId: B, profileId: 'coding-worker', text: 'smoke:repeat'}, 'sessionId');
   const turn = await w.turn('smoke:repeat');
   const {id: questionId} = await turn.tool('fleet', 'question_ask', {requestId: randomUUID(), text: `May the ${MARK} work be published?`});
@@ -733,6 +764,24 @@ await step('subscription: a conversation whose subscription is paused goes on un
   const second = await command(x => x.executionId === next);
   assert.deepEqual([second?.payload.account, second?.payload.nativeSessionId ?? null], [other.name + '-login', null]);
   for (const status of ['started', 'completed']) await post('receipts', {commandId: second.id, executionId: next, status});
+  // The queue and a native continuation both take the constrained host, even though another host has a login.
+  const constrained = await op('task_create', {projectId: project, title: 'Invented continuation placement', placement: {hostId, model: 'gpt-6.2-sol'}});
+  const queued = await until('the constrained task run', 20_000, async () =>
+    (await op('task_get', {taskId: constrained.id})).executions.find((x: any) => x.kind === 'agent_run'));
+  const constrainedStart = await command(x => x.executionId === queued.id);
+  assert.equal(constrainedStart.payload.model, 'gpt-6.2-sol');
+  await post('receipts', {commandId: constrainedStart.id, executionId: queued.id, status: 'started'});
+  await op('message_send', {sessionId: queued.sessionId, requestId: randomUUID(), text: 'Invented continuation', delivery: 'queue'});
+  await post('receipts', {commandId: constrainedStart.id, executionId: queued.id, status: 'completed', nativeSessionId: 'invented-task-thread'});
+  const continued = await command(x => x.sessionId === queued.sessionId && x.executionId !== queued.id);
+  assert.equal(continued.payload.model, 'gpt-6.2-sol');
+  const retained = await op('task_get', {taskId: constrained.id});
+  assert.deepEqual(retained.placement, {hostId, model: 'gpt-6.2-sol'});
+  assert.equal(retained.executions.find((x: any) => x.id === continued.executionId).hostId, hostId);
+  for (const status of ['started', 'completed']) {
+    await post('receipts', {commandId: continued.id, executionId: continued.executionId, status});
+  }
+  await op('task_cancel', {taskId: constrained.id});
   await op('balance_set', {item: {kind: 'project', id: project}, field: 'only', value: {subscriptions: [preferred.id]}});
   const {executionId} = await start();
   const decision = await until('the decision to wait', 20_000, async () => (await op('route_decisions', {executionId})).decisions.at(-1));

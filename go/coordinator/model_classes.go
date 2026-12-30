@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 
 	"fleet/contract"
@@ -145,6 +146,9 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		return nil, err
 	}
 	if len(out) == 0 {
+		if p := e.taskPlacement; p != nil {
+			return taskPlacementWait(p, fmt.Sprintf("The %q profile and its %q model class have no eligible matching candidate. Change the profile or edit the held task.", cfg.Id, class.Id)), nil
+		}
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}
 	marked, err := sessionMarkedStart(q, e)
@@ -175,10 +179,19 @@ func (k *dispatchContext) drawByShares(id string, installation contract.PersonSe
 	return cs
 }
 
+func orderedTaskModels(tier contract.ModelClassDefinition, p *contract.TaskPlacement, settings contract.PersonSettings, now int64) []contract.ModelClassCandidate {
+	if p != nil && (p.Harness != nil || p.Model != nil) {
+		tier.Candidates = slices.DeleteFunc(slices.Clone(tier.Candidates), func(c contract.ModelClassCandidate) bool {
+			return !taskModelMatches(p, string(c.Harness), c.Model)
+		})
+	}
+	return orderedModelCandidates(tier, settings, now)
+}
+
 func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext, cfg contract.Profile, ref *contract.DefinitionRef, tier contract.ModelClassDefinition, settings contract.PersonSettings, now int64, parentHarness string) ([]*candidate, error) {
 	var out []*candidate
 	effort := e.Dispatch.EffortOverride
-	for _, model := range orderedModelCandidates(tier, settings, now) {
+	for _, model := range orderedTaskModels(tier, e.taskPlacement, settings, now) {
 		if effort != "" {
 			if model.Harness != contract.ProfileHarnessCodex {
 				continue

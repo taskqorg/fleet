@@ -2391,7 +2391,7 @@ func (q *Queries) TaskOutcomeGaps(ctx context.Context, arg TaskOutcomeGapsParams
 }
 
 const taskOutcomeInputs = `-- name: TaskOutcomeInputs :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id, t.placement, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
  EXISTS (
   SELECT 1 FROM question q
   WHERE q.task_id=t.id AND q.state='open' AND $1::text<>''
@@ -2415,7 +2415,10 @@ LEFT JOIN LATERAL (
  WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now())
   AND r.kind<>'tool_run' AND r.tombstoned_at IS NULL AND r.state IN ('preparing','running','waiting')
  ORDER BY (r.state='preparing' AND r.host_id IS NULL), r.seq DESC LIMIT 1
-) x ON x.state='preparing' AND x.host_id IS NULL AND x.since < now() - make_interval(secs => $2::float8)
+) x ON x.state='preparing' AND x.host_id IS NULL AND (
+ x.since < now() - make_interval(secs => $2::float8)
+ OR (t.placement IS NOT NULL AND nullif(x.data->>'waitDetail','') IS NOT NULL)
+)
 WHERE t.id=ANY($3::text[]) AND t.tombstoned_at IS NULL AND t.created_at>$4::timestamptz
 `
 
@@ -2492,6 +2495,7 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 			&i.Task.NotBefore,
 			&i.Task.RequirementRows,
 			&i.Task.RepositoryID,
+			&i.Task.Placement,
 			&i.Proof,
 			&i.VerificationKey,
 			&i.WaitsForViewer,

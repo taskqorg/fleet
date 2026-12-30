@@ -1427,14 +1427,15 @@ func sessionAttach(q *Request, r *contract.SessionTaskAttachRequest) (contract.S
 		return none, err
 	}
 	if active {
-		if s.ProjectID == "fleet" {
-			if err := q.db().TaskLifecycleLock(q.ctx(), tid); err != nil {
-				return none, err
-			}
+		if err := q.db().TaskLifecycleLock(q.ctx(), tid); err != nil {
+			return none, err
 		}
 		t, err := taskLoad(q, tid)
 		if err != nil {
 			return none, err
+		}
+		if jsonGiven(t.Placement) {
+			return none, fail(409, "Wait for this turn to settle or start a new task-bound conversation to apply the task placement")
 		}
 		prof, _ := s.profile()
 		if s.Access != "read" && !fleetDesigner(s.ProjectID, prof.ID) {

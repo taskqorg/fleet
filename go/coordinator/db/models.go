@@ -2590,6 +2590,7 @@ type Task struct {
 	NotBefore              *time.Time
 	RequirementRows        []byte
 	RepositoryID           *string
+	Placement              []byte
 }
 
 type TaskCreateRequest struct {

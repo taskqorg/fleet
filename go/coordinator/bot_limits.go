@@ -130,6 +130,7 @@ func taskEdited(q *Request, t db.Task, by string, next db.TaskUpdateFieldsParams
 		{"priority", next.Priority != nil && *next.Priority != t.Priority},
 		{"resultDestination", next.ResultDestination != nil && *next.ResultDestination != deref(t.ResultDestination)},
 		{"notBefore", next.SetNotBefore},
+		{"placement", next.SetPlacement},
 		{"repositoryId", next.SetRepository && deref(next.RepositoryID) != deref(t.RepositoryID)},
 	} {
 		if f.changed {

@@ -1264,7 +1264,7 @@ func (q *Queries) TaskFailureRoomSession(ctx context.Context, arg TaskFailureRoo
 
 const taskGet = `-- name: TaskGet :one
 
-SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, not_before, requirement_rows, repository_id FROM task WHERE id=$1
+SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, not_before, requirement_rows, repository_id, placement FROM task WHERE id=$1
 `
 
 // Tasks, their questions and acceptance (tasks.go), owner problems (problems.go) and execution trace origins
@@ -1310,6 +1310,7 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 		&i.NotBefore,
 		&i.RequirementRows,
 		&i.RepositoryID,
+		&i.Placement,
 	)
 	return i, err
 }
@@ -1320,6 +1321,24 @@ SELECT task_has_active_linked_executions($1::text)::boolean
 
 func (q *Queries) TaskHasActiveLinkedExecutions(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasActiveLinkedExecutions, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskHasAssignedPlacement = `-- name: TaskHasAssignedPlacement :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE (e.task_id = $1 OR (e.task_id IS NULL AND e.session_id IN (SELECT id FROM session WHERE task_id=@task_id)))
+   AND e.kind IN ('agent_run','pipeline_run') AND e.state IN ('preparing','running','waiting')
+   AND (e.host_id IS NOT NULL OR e.task_id IS NULL OR e.kind='pipeline_run' OR e.data->>'pipelineRunId' IS NOT NULL)
+)::boolean
+`
+
+// The task row is locked. An unassigned turn already attributed to the task reads the edit at dispatch.
+// A live turn attached to the task after it was queued must settle first.
+func (q *Queries) TaskHasAssignedPlacement(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasAssignedPlacement, taskID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -1567,12 +1586,12 @@ func (q *Queries) TaskIdleDecisions(ctx context.Context, taskID *string) ([]stri
 
 const taskInsert = `-- name: TaskInsert :exec
 INSERT INTO task(id,project_id,title,expected_outcome,completion_requirements,result_destination,created_by,created_by_execution_id,created_by_session_id,
- state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id)
+ state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id,placement)
 VALUES($1,$2,$3,$4,$5,$6,$7,
  $8,$9,
  CASE WHEN $10::boolean THEN 'paused' ELSE 'queued' END::task_state,CASE WHEN $10::boolean THEN 'queued' END::task_state,
  CASE WHEN $10::boolean THEN 'held' END,CASE WHEN $10::boolean THEN $11::text END,
- CASE WHEN $10::boolean THEN $12::text END,CASE WHEN $10::boolean THEN $13::text END,$14,$14,$15,$16::timestamptz,$17::text)
+ CASE WHEN $10::boolean THEN $12::text END,CASE WHEN $10::boolean THEN $13::text END,$14,$14,$15,$16::timestamptz,$17::text,$18::jsonb)
 `
 
 type TaskInsertParams struct {
@@ -1593,6 +1612,7 @@ type TaskInsertParams struct {
 	Priority               string
 	NotBefore              pgtype.Timestamptz
 	RepositoryID           *string
+	Placement              []byte
 }
 
 // A new task, queued, or with held paused before its first queue (fleet-pm-agent.md §4).
@@ -1615,6 +1635,7 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 		arg.Priority,
 		arg.NotBefore,
 		arg.RepositoryID,
+		arg.Placement,
 	)
 	return err
 }
@@ -1655,7 +1676,7 @@ func (q *Queries) TaskLatestSucceededReportSummary(ctx context.Context, taskID *
 }
 
 const taskList = `-- name: TaskList :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id,v.execution_count,v.executions_by_state,(SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id, t.placement,v.execution_count,v.executions_by_state,(SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
  AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
 ORDER BY t.seq
@@ -1721,6 +1742,7 @@ func (q *Queries) TaskList(ctx context.Context, arg TaskListParams) ([]TaskListR
 			&i.Task.NotBefore,
 			&i.Task.RequirementRows,
 			&i.Task.RepositoryID,
+			&i.Task.Placement,
 			&i.ExecutionCount,
 			&i.ExecutionsByState,
 			&i.OpenQuestions,
@@ -3095,8 +3117,9 @@ UPDATE task SET title=coalesce($1,title),expected_outcome=coalesce($2,expected_o
    ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb($5::text))
  END,
  not_before=CASE WHEN $6::boolean THEN $7::timestamptz ELSE not_before END,
- repository_id=CASE WHEN $8::boolean THEN $9::text ELSE repository_id END,updated_at=now()
-WHERE id = $10
+ placement=CASE WHEN $8::boolean THEN $9::jsonb ELSE placement END,
+ repository_id=CASE WHEN $10::boolean THEN $11::text ELSE repository_id END,updated_at=now()
+WHERE id = $12
 `
 
 type TaskUpdateFieldsParams struct {
@@ -3107,6 +3130,8 @@ type TaskUpdateFieldsParams struct {
 	LiveCheck         *string
 	SetNotBefore      bool
 	NotBefore         pgtype.Timestamptz
+	SetPlacement      bool
+	Placement         []byte
 	SetRepository     bool
 	RepositoryID      *string
 	ID                string
@@ -3122,6 +3147,8 @@ func (q *Queries) TaskUpdateFields(ctx context.Context, arg TaskUpdateFieldsPara
 		arg.LiveCheck,
 		arg.SetNotBefore,
 		arg.NotBefore,
+		arg.SetPlacement,
+		arg.Placement,
 		arg.SetRepository,
 		arg.RepositoryID,
 		arg.ID,

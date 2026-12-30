@@ -984,7 +984,7 @@ const sqlScheduledWait = `CASE WHEN task_scheduled(t.state, t.not_before, now())
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.
 // run_work: of an unfinished task only (no page shows it after the end). The latest run is picked before its data is
 // opened: in one step, a plan that sorts opens the data (about 40 KB) of every run of the task.
-var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason," + sqlScheduledWait + " AS wait_reason,t.priority," +
+var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason," + sqlScheduledWait + " AS wait_reason,t.priority,t.placement," +
 	sqlJSONTime("t.created_at") + " AS created_at," + sqlJSONTime("t.updated_at") + " AS updated_at,d.agent,d.host," +
 	sqlJSONTime("d.started_at") + " AS started_at,(SELECT count(*) FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::bigint AS open_questions," +
 	"EXISTS (SELECT 1 FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_asks_person(oq) AND NOT (oq.data ? 'taskFailureTriage') AND question_subject_live(oq.id, oq.task_id, oq.data)) AS asks_you," + sqlJSONTime("t.state_at") +

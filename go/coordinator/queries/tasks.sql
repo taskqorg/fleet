@@ -665,6 +665,16 @@ WHERE (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_i
  AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = sqlc.narg(state))
 ORDER BY t.seq;
 
+-- name: TaskHasAssignedPlacement :one
+-- The task row is locked. An unassigned turn already attributed to the task reads the edit at dispatch.
+-- A live turn attached to the task after it was queued must settle first.
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE (e.task_id = @task_id OR (e.task_id IS NULL AND e.session_id IN (SELECT id FROM session WHERE task_id=@task_id)))
+   AND e.kind IN ('agent_run','pipeline_run') AND e.state IN ('preparing','running','waiting')
+   AND (e.host_id IS NOT NULL OR e.task_id IS NULL OR e.kind='pipeline_run' OR e.data->>'pipelineRunId' IS NOT NULL)
+)::boolean;
+
 -- name: TaskUpdateFields :exec
 -- Update only supplied task fields and preserve the rest of the completion policy.
 UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce(sqlc.narg(expected_outcome),expected_outcome),
@@ -675,6 +685,7 @@ UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce
    ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb(sqlc.narg(live_check)::text))
  END,
  not_before=CASE WHEN sqlc.arg(set_not_before)::boolean THEN sqlc.narg(not_before)::timestamptz ELSE not_before END,
+ placement=CASE WHEN sqlc.arg(set_placement)::boolean THEN sqlc.narg(placement)::jsonb ELSE placement END,
  repository_id=CASE WHEN sqlc.arg(set_repository)::boolean THEN sqlc.narg(repository_id)::text ELSE repository_id END,updated_at=now()
 WHERE id = @id;
 
@@ -776,12 +787,12 @@ ORDER BY created_at, seq LIMIT 1 FOR UPDATE;
 -- name: TaskInsert :exec
 -- A new task, queued, or with held paused before its first queue (fleet-pm-agent.md §4).
 INSERT INTO task(id,project_id,title,expected_outcome,completion_requirements,result_destination,created_by,created_by_execution_id,created_by_session_id,
- state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id)
+ state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id,placement)
 VALUES(@id,sqlc.narg(project_id),@title,sqlc.narg(expected_outcome),@completion_requirements,sqlc.narg(result_destination),sqlc.narg(created_by),
  sqlc.narg(created_by_execution_id),sqlc.narg(created_by_session_id),
  CASE WHEN @held::boolean THEN 'paused' ELSE 'queued' END::task_state,CASE WHEN @held::boolean THEN 'queued' END::task_state,
  CASE WHEN @held::boolean THEN 'held' END,CASE WHEN @held::boolean THEN sqlc.narg(held_by)::text END,
- CASE WHEN @held::boolean THEN sqlc.narg(held_by_name)::text END,CASE WHEN @held::boolean THEN sqlc.narg(hold_reason)::text END,sqlc.narg(directed_by),sqlc.narg(directed_by),@priority,sqlc.narg(not_before)::timestamptz,sqlc.narg(repository_id)::text);
+ CASE WHEN @held::boolean THEN sqlc.narg(held_by_name)::text END,CASE WHEN @held::boolean THEN sqlc.narg(hold_reason)::text END,sqlc.narg(directed_by),sqlc.narg(directed_by),@priority,sqlc.narg(not_before)::timestamptz,sqlc.narg(repository_id)::text,sqlc.narg(placement)::jsonb);
 
 -- name: TaskDependencyAdd :execrows
 -- Rows changed: 0 when the blocks link already exists; a revision_of link on the pair becomes blocks.

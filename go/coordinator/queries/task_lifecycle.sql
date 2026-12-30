@@ -1337,7 +1337,10 @@ LEFT JOIN LATERAL (
  WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now())
   AND r.kind<>'tool_run' AND r.tombstoned_at IS NULL AND r.state IN ('preparing','running','waiting')
  ORDER BY (r.state='preparing' AND r.host_id IS NULL), r.seq DESC LIMIT 1
-) x ON x.state='preparing' AND x.host_id IS NULL AND x.since < now() - make_interval(secs => sqlc.arg(dispatch_wait_secs)::float8)
+) x ON x.state='preparing' AND x.host_id IS NULL AND (
+ x.since < now() - make_interval(secs => sqlc.arg(dispatch_wait_secs)::float8)
+ OR (t.placement IS NOT NULL AND nullif(x.data->>'waitDetail','') IS NOT NULL)
+)
 WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.created_at>sqlc.arg(since)::timestamptz;
 
 -- name: TaskOutcomeChecks :many

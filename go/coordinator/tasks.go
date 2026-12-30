@@ -2818,8 +2818,9 @@ type newTask struct {
 	RequireVisualImpact                                     bool       // public Fleet intake requires the caller to classify scope
 	HoldReason                                              string     // fplan, or why it is held and what ends that (fleet-pm-agent.md §4)
 	NotBefore                                               *time.Time // scheduled start (task-lifecycle.md Scheduled start)
-	RepositoryID                                            *string    // project repository of the work; nil is the primary one
-	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
+	Placement                                               *contract.TaskPlacement
+	RepositoryID                                            *string // project repository of the work; nil is the primary one
+	Held                                                    bool    // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
 	// Carries: Fleet's own follow-up of a closing task (task_remainder.go). What the project can run is no reason to
 	// refuse it: the closure would fail with it. It keeps the closed task's repository, also one since removed, so a
@@ -2991,9 +2992,14 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
+	if !v.Carries {
+		if err := validateTaskPlacement(q, deref(v.ProjectID), cr, v.Placement); err != nil {
+			return "", err
+		}
+	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
-		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason), NotBefore: pgTime(v.NotBefore), RepositoryID: repositoryID,
+		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason), NotBefore: pgTime(v.NotBefore), RepositoryID: repositoryID, Placement: taskPlacementBytes(v.Placement),
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
 		return "", err
 	}
@@ -3473,7 +3479,7 @@ func parseNotBefore(s string) (*time.Time, error) {
 // taskItem: a task row as the list shows it, with its view's progress and open questions.
 func taskItem(t db.Task, count *int64, byState, open []byte) contract.TaskListItem {
 	return contract.TaskListItem{Id: t.ID, Code: t.Code, ProjectId: t.ProjectID, Title: t.Title, ExpectedOutcome: t.ExpectedOutcome, State: contract.TaskState(t.State),
-		WaitReason: scheduledWait(t), NotBefore: optTime(t.NotBefore), Priority: t.Priority, CompletionRequirements: completionRequirementsOrRaw(t.CompletionRequirements), ResultDestination: t.ResultDestination,
+		WaitReason: scheduledWait(t), NotBefore: optTime(t.NotBefore), Placement: taskPlacementOf(t.Placement), Priority: t.Priority, CompletionRequirements: completionRequirementsOrRaw(t.CompletionRequirements), ResultDestination: t.ResultDestination,
 		DeliveryMethod: rawJSON(t.DeliveryMethod), AcceptedBy: t.AcceptedBy, AcceptedAt: optTime(t.AcceptedAt), AcceptedArtifactIds: t.AcceptedArtifactIds,
 		CreatedBy: t.CreatedBy, DirectedBy: t.DirectedBy, RequestedBy: t.RequestedBy, TakenFrom: t.TakenFrom, CreatedAt: timeText(t.CreatedAt),
 		UpdatedAt: timeText(t.UpdatedAt), PauseReason: t.PauseReason, HeldBy: t.HeldBy, HeldByName: t.HeldByName, HoldReason: t.HoldReason,
@@ -3564,7 +3570,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		return none, err
 	}
 	it := taskItem(t, v.ExecutionCount, v.ExecutionsByState, v.OpenQuestions)
-	d := contract.TaskDetail{Id: it.Id, Code: it.Code, ProjectId: it.ProjectId, Title: it.Title, ExpectedOutcome: it.ExpectedOutcome, State: it.State, WaitReason: it.WaitReason, NotBefore: it.NotBefore, Repository: taskRepositoryOf(q, t),
+	d := contract.TaskDetail{Id: it.Id, Code: it.Code, ProjectId: it.ProjectId, Title: it.Title, ExpectedOutcome: it.ExpectedOutcome, State: it.State, WaitReason: it.WaitReason, NotBefore: it.NotBefore, Repository: taskRepositoryOf(q, t), Placement: it.Placement,
 		Priority: it.Priority, CompletionRequirements: it.CompletionRequirements, ResultDestination: it.ResultDestination, DeliveryMethod: it.DeliveryMethod,
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
@@ -3786,6 +3792,7 @@ type taskListDBRow struct {
 	ActiveStalled     bool            `db:"active_stalled"`
 	RunBudgetRuns     *int64          `db:"run_budget_runs"`
 	RunWork           json.RawMessage `db:"run_work"`
+	Placement         json.RawMessage `db:"placement"`
 	G                 string          `db:"g"`
 	Sk                float64         `db:"sk"`
 }
@@ -3798,7 +3805,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 		HeldBy: x.HeldBy, HeldByName: x.HeldByName, HoldReason: x.HoldReason, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
 		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, AsksYou: x.AsksYou, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
-		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
+		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, Placement: taskPlacementOf(x.Placement), SortKey: sortKey(x.G, x.Sk, x.ID)}
 }
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
@@ -4033,6 +4040,9 @@ func init() {
 		if err != nil {
 			return none, err
 		}
+		if r.Placement != nil && r.Action != nil {
+			return none, fail(400, "Change placement without a task action")
+		}
 		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
 			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
 		}
@@ -4119,6 +4129,11 @@ func init() {
 			}
 		}
 		set := db.TaskUpdateFieldsParams{ID: id}
+		if r.Placement != nil {
+			if err := editTaskPlacement(q, t, r.Placement, &set); err != nil {
+				return none, err
+			}
+		}
 		if r.NotBefore != nil {
 			nb, err := parseNotBefore(*r.NotBefore)
 			if err != nil {
@@ -4163,7 +4178,7 @@ func init() {
 		if set.LiveCheck != nil {
 			*set.LiveCheck = strings.TrimSpace(*set.LiveCheck)
 		}
-		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil || set.SetNotBefore || set.SetRepository {
+		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil || set.SetNotBefore || set.SetRepository || set.SetPlacement {
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
 			}
@@ -4326,9 +4341,22 @@ func init() {
 		if err != nil {
 			return contract.TaskListReply{}, err
 		}
+		var constrained []string
+		for _, t := range rs {
+			if jsonGiven(t.Task.Placement) {
+				constrained = append(constrained, t.Task.ID)
+			}
+		}
+		outcomes, err := taskOutcomes(q, constrained)
+		if err != nil {
+			return contract.TaskListReply{}, err
+		}
 		tasks := make([]contract.TaskListItem, 0, len(rs))
 		for _, t := range rs {
 			item := taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions)
+			if outcome := outcomes[item.Id]; outcome.State == "waiting" {
+				item.WaitReason = outcome.Reason
+			}
 			item.CreatedBy = personOr(item.CreatedBy, acts, "task:"+item.Id+" created")
 			item.AcceptedBy = personOr(item.AcceptedBy, acts, "task:"+item.Id+" completed")
 			tasks = append(tasks, item)
