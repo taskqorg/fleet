@@ -191,7 +191,8 @@ def problems(paths):
             found.append(text)
     need(os.getuid() == 0, 'run as root')
     need(re.fullmatch(r'/opt/fleet-design-verifier/releases/v[0-9.]+', str(RELEASE)), f'{RELEASE} is not an installed verified release')
-    need(paths.current.exists() and paths.current.resolve() == RELEASE, f'{paths.current} is not this release: run its install.sh first')
+    need(paths.current.exists() and paths.current.resolve() == RELEASE,
+         f'{paths.current} is not this release: see the signed install or rollback runbook')
     for path in (RELEASE, HERE, *HERE.iterdir()):
         info = path.lstat()
         need(info.st_uid == 0 and (stat.S_ISLNK(info.st_mode) or not info.st_mode & 0o022), f'{path} is not root-owned and read-only')
@@ -286,7 +287,7 @@ def rollback(paths, folder=None):
     if unit['active']:
         pinned = json.loads(paths.launch.read_text())['releaseCommit']
         if pinned != release_identity(paths.current.resolve())['commit']:
-            print(f'the restored pin names release commit {pinned}, not the installed one: every capture is refused until install.sh of that release runs')
+            print(f'the restored pin names release commit {pinned}: follow the rollback runbook to switch current; never run legacy install.sh')
 
 
 @contextlib.contextmanager
