@@ -333,6 +333,12 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
     }
   };
   const compareReads = [compareFirst, compareSecond];
+  const missingJobStatus = (read: typeof compareFirst) => {
+    if (read.error) return 'Unavailable';
+    if (!read.data) return 'Loading…';
+    const history = read.data.history;
+    return history?.complete && !history.jobsUnavailable ? 'Not recorded' : 'Unavailable';
+  };
   const jobNames = createMemo(() => [...new Set(compareReads.flatMap(read =>
     read.data?.history?.jobs?.map(job => job.name) ?? []))]);
   const filtered = () => history()?.runs.filter(v => (!failedOnly() || failed(v)) && (!day() || v.at.startsWith(day()))) ?? [];
@@ -435,16 +441,16 @@ function ScheduleDetails(p: { row: () => Row; project: string; close: () => void
               <PickMenu label={'Run ' + (i() + 1)} icon="clock" value={comparison()[i()]}
                 options={history()!.runs.filter(v => v.id !== comparison()[1 - i()]).map(v => [v.id, date(v.at, true)] as const)}
                 onChange={value => setComparison(old => value === old[1 - i()] ? old : old.map((key, index) => index === i() ? value : key))} />
-              <Show when={read.error || read.data?.history?.jobsUnavailable}><small>Jobs unavailable or incomplete</small></Show>
-              <Show when={!read.error && !read.data?.history}><small>Loading jobs…</small></Show>
+              <Show when={missingJobStatus(read) === 'Unavailable'}><small>Jobs unavailable or incomplete</small></Show>
+              <Show when={missingJobStatus(read) === 'Loading…'}><small>Loading jobs…</small></Show>
             </th>}</For>
           </tr>}>
-            <For each={jobNames()} fallback={<Show when={compareReads.every(read => read.data?.history && !read.data.history.jobsUnavailable)}>
+            <For each={jobNames()} fallback={<Show when={compareReads.every(read => missingJobStatus(read) === 'Not recorded')}>
               <tr><td colspan={3}>No jobs recorded.</td></tr>
             </Show>}>{name => <tr><th scope="row">{name}</th>
               <For each={compareReads}>{read => <td>
                 <For each={read.data?.history?.jobs?.filter(job => job.name === name)}
-                  fallback={<span>{read.error || read.data?.history?.jobsUnavailable ? 'Unavailable' : read.data?.history ? 'Not recorded' : 'Loading…'}</span>}>
+                  fallback={<span>{missingJobStatus(read)}</span>}>
                   {job => <div><a href={job.open} target="_blank" rel="noopener noreferrer">{resultWords[job.state] ?? 'Unknown'}</a></div>}
                 </For>
               </td>}</For>
