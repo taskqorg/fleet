@@ -34,6 +34,8 @@ type Store struct {
 	app              *App
 	globalQueue      transactionQueue
 	dispatchQueue    transactionQueue
+	globalDBWait     transactionQueue
+	dispatchDBWait   transactionQueue
 	pairedRetryQueue transactionQueue
 	workStallQueue   transactionQueue
 	balanceQueue     transactionQueue // balance_view: one read slot at a time, see heavyReadQueue
@@ -684,28 +686,33 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 			}()
 		}
 	}
-	tryLocks := len(sorted) > 1 && (sorted[0] == GLOBAL || sorted[0] == DISPATCH)
-	paired := tryLocks && sorted[0] == GLOBAL && sorted[1] == DISPATCH
-	var releasePair func()
-	defer func() {
-		if releasePair != nil {
-			releasePair()
-		}
-	}()
+	tryLocks := len(sorted) > 0 && (sorted[0] == GLOBAL || sorted[0] == DISPATCH)
+	paired := len(sorted) > 1 && sorted[0] == GLOBAL && sorted[1] == DISPATCH
+	pairReentry := false
 	var stallBranch workStallBranch
 	if paired {
 		stallBranch = workStallBranchFrom(ctx)
 	}
 	for attempt := 0; ; attempt++ {
-		var releaseGlobal, releaseDispatch func()
+		var releasePair, releaseGlobal, releaseDispatch func()
 		var globalWait, dispatchWait time.Duration
+		var dispatchQueued bool
 		var err error
-		if slices.Contains(sorted, GLOBAL) {
+		if pairReentry {
+			var waited time.Duration
+			releasePair, waited, _, err = s.pairedRetryQueue.enter(ctx, "tx.queue-wait.paired-retry")
+			if timing != nil {
+				timing.writeAdmission += waited
+			}
+			pairReentry = false
+		}
+		if err == nil && slices.Contains(sorted, GLOBAL) {
 			releaseGlobal, globalWait, _, err = s.globalQueue.enter(ctx, "tx.queue-wait.global")
 		}
 		if err == nil && slices.Contains(sorted, DISPATCH) {
 			releaseDispatch, dispatchWait, _, err = s.dispatchQueue.admit(ctx, "tx.queue-wait.dispatch", releaseGlobal != nil)
 			if err == nil && releaseDispatch == nil {
+				dispatchQueued = true
 				err = writeAdmissionBusy{advisoryBusyError(DISPATCH)}
 			}
 		}
@@ -715,6 +722,9 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 			}
 			if releaseGlobal != nil {
 				releaseGlobal()
+			}
+			if releasePair != nil {
+				releasePair()
 			}
 		}
 		if timing != nil {
@@ -733,37 +743,38 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		}
 		var busy writeAdmissionBusy
 		if errors.As(err, &busy) {
-			// The probe has settled and released its local slots. Wait only in the
-			// busy lock's lane, then acquire the original set in order before writing.
+			// The probe has settled and released its local slots. Wait for the busy
+			// lock alone, then acquire the original set in order before writing.
 			waitCtx := ctx
 			start := time.Now()
 			key := string(busy.advisoryBusyError)
-			if key != GLOBAL && key != DISPATCH {
-				if releasePair != nil {
-					releasePair()
-					releasePair = nil
-				}
-			} else if paired && releasePair == nil {
-				// Keep one paired retry at a time across the single-key wait and
-				// re-entry, so paired writers cannot repeatedly swap that slot.
-				var err error
-				releasePair, _, _, err = s.pairedRetryQueue.enter(ctx, "tx.queue-wait.paired-retry")
-				if err != nil {
-					return err
-				}
-			}
 			if timing != nil {
 				// The empty transaction contributes admission time, never a committed write.
 				waitCtx = context.WithValue(ctx, storeWriteTimingKey{}, (*storeWriteTiming)(nil))
 			}
-			err := s.txLocks(waitCtx, nil, true, []string{key}, retry, func(pgx.Tx) error { return nil })
+			switch key {
+			case GLOBAL:
+				err = s.waitSharedLock(waitCtx, key, &s.globalDBWait, "tx.queue-wait.advisory-global")
+			case DISPATCH:
+				if dispatchQueued {
+					var turn func()
+					turn, _, _, err = s.dispatchQueue.enter(waitCtx, "tx.queue-wait.dispatch")
+					if err == nil {
+						turn()
+					}
+				} else {
+					err = s.waitSharedLock(waitCtx, key, &s.dispatchDBWait, "tx.queue-wait.advisory-dispatch")
+				}
+			default:
+				err = s.txLocks(waitCtx, nil, true, []string{key}, retry, func(pgx.Tx) error { return nil })
+			}
 			if timing != nil {
 				timing.writeAdmission += time.Since(start)
 			}
-			if err != nil {
-				return err
+			if err == nil {
+				pairReentry = paired && (key == GLOBAL || key == DISPATCH)
+				continue
 			}
-			continue
 		}
 		if err == nil || !retry || !retryable(err) {
 			return err
@@ -788,6 +799,16 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 			return cancelErr
 		}
 	}
+}
+
+// A shared lock miss waits in its own lane. Only its head checks out a connection,
+// and no write or paired-retry admission is occupied while PostgreSQL blocks it.
+func (s *Store) waitSharedLock(ctx context.Context, key string, queue *transactionQueue, spanName string) error {
+	release, _, _, err := queue.enter(ctx, spanName)
+	if err != nil {
+		return err
+	}
+	return s.once(ctx, nil, true, []string{key}, false, nil, 0, "", release, func(pgx.Tx) error { return nil })
 }
 
 func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, tryLocks bool, timing *storeWriteTiming, globalWait time.Duration, stallBranch workStallBranch, release func(), fn func(pgx.Tx) error) error {
