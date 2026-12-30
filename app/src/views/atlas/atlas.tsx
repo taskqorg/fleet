@@ -430,13 +430,22 @@ export function Atlas(props: { extensions?: Extensions }) {
     push();
     patch({ filters: view().filters.filter(t => t !== c) });
   };
+  const drawerButton = () => root?.querySelector<HTMLElement>('.atlas-lens .atlas-drawer');
+  const closeObservations = () => {
+    patch({ panel: false });
+    drawerButton()?.focus({ preventScroll: true });
+  };
+  const escape = () => {
+    if (showSearch()) closeSearch();
+    else if (showPerspectives()) setPerspectives(false);
+    else if (view().panel && drawerButton()?.getClientRects().length) closeObservations();
+    else restore();
+  };
   const onSearchKey = (event: KeyboardEvent) => {
     if (event.isComposing) return false;
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (showSearch()) closeSearch();
-      else if (showPerspectives()) setPerspectives(false);
-      else restore();
+      escape();
       return true;
     }
     if (event.key === 'Backspace' && !draft() && view().filters.length && !field()) {
@@ -653,9 +662,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       openSearch();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      if (showSearch()) closeSearch();
-      else if (showPerspectives()) setPerspectives(false);
-      else restore();
+      escape();
     }
   }}>
     <div class="atlas-top">
@@ -729,10 +736,10 @@ export function Atlas(props: { extensions?: Extensions }) {
           <Button label="Zoom in" icon="plus" iconOnly kind="quiet" disabledReason={view().z >= 8 ? "Maximum map zoom" : undefined} onClick={() => zoom(1.5)} />
           <span class="atlas-wheel-hint">Scroll to zoom</span>
           <Button cls="atlas-drawer" label="Observations" icon="list" iconOnly kind="quiet" expanded={view().panel}
-            onClick={e => {
-              if (!view().panel) push(e.currentTarget as HTMLButtonElement);
-              patch({ panel: !view().panel });
-              if (view().panel) requestAnimationFrame(() => panel?.querySelector<HTMLElement>('button')?.focus());
+            onClick={() => {
+              if (view().panel) { closeObservations(); return; }
+              patch({ panel: true });
+              requestAnimationFrame(() => panel?.querySelector<HTMLElement>('button')?.focus());
             }} />
         </div>
         <div class="atlas-map" aria-label="Event map" tabindex={0} data-zoomed={view().z > 1} ref={el => { canvas = el; }}
@@ -780,9 +787,7 @@ export function Atlas(props: { extensions?: Extensions }) {
         <div class="atlas-heading">
           <div class="atlas-heading-line">
             <h2>{selectedHeading()}</h2>
-            <Button cls="atlas-drawer" label="Close observations" icon="x" iconOnly kind="quiet" onClick={() => {
-              patch({ panel: false }); root?.querySelector<HTMLElement>('.atlas-lens .atlas-drawer')?.focus();
-            }} />
+            <Button cls="atlas-drawer" label="Close observations" icon="x" iconOnly kind="quiet" onClick={closeObservations} />
           </div>
           <Show when={selected()} fallback={<Show when={view().focus || view().event || view().bundle}>
             <p>{view().operation ? [
