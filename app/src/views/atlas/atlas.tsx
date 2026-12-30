@@ -165,6 +165,20 @@ export function Atlas(props: { extensions?: Extensions }) {
     const focus = document.activeElement;
     const command = focus && canvas.contains(focus) ? focus.getAttribute('data-do') : undefined;
     canvas.innerHTML = svg;
+    if (getComputedStyle(canvas).getPropertyValue('--atlas-fit-captions').trim() === '1') {
+      // Measure captions together, then hide overlaps without moving their cells.
+      const captions = [...canvas.querySelectorAll<SVGTextElement>('.canvas-caption text')]
+        .map(label => ({ label, box: label.getBoundingClientRect() }));
+      const visibleBoxes: DOMRect[] = [];
+      for (const { label, box } of captions) {
+        if (visibleBoxes.some(other => box.left < other.right + 3 && box.right + 3 > other.left
+          && box.top < other.bottom + 3 && box.bottom + 3 > other.top)) {
+          label.setAttribute('visibility', 'hidden');
+        } else {
+          visibleBoxes.push(box);
+        }
+      }
+    }
     if (command) {
       const next = canvas.querySelector<SVGElement>('[data-do="' + CSS.escape(command) + '"]');
       (next ?? canvas).focus({ preventScroll: true });
@@ -463,7 +477,7 @@ export function Atlas(props: { extensions?: Extensions }) {
           <Button cls="atlas-drawer" label="Observations" icon="list" iconOnly kind="quiet" expanded={view().panel}
             onClick={() => { patch({ panel: !view().panel }); if (view().panel) requestAnimationFrame(() => panel?.querySelector<HTMLElement>('button')?.focus()); }} />
         </div>
-        <div class="atlas-map" aria-label="Event map" tabindex={0} ref={el => { canvas = el; }}
+        <div class="atlas-map" aria-label="Event map" tabindex={0} data-zoomed={view().z > 1} ref={el => { canvas = el; }}
           onClick={e => {
             if (!gesture?.moved && e.target instanceof Element) command(e.target);
             gesture = undefined;

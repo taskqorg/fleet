@@ -6,7 +6,9 @@
 
 The phone keeps the map visible when selecting an event with the observations panel closed. The panel button opens the selected event. A reload in the same tab restores the unfiltered run layout for the same scoped observations and canvas size. The checkpoint holds geometry only and is used after those observations have been read.
 
-**Search.** One search covers all three sources. Values come from observations already in the scoped response. Enter selects a suggestion or applies the entered text. Arrow keys move through suggestions, Escape returns, and Backspace removes the last condition from an empty field. Source and result counts can add a condition. A shared-task thread puts the task into focus within the surrounding map. A proven parent span link is visible in the sources perspective.
+On short viewports, including with browser zoom, the map keeps usable height, with its controls above the canvas. The route scrolls vertically to keep the timeline and source counts reachable. Group names remain available through their cells and the observations list when the canvas is crowded.
+
+**Search.** One search covers all three sources. The input and its conditions share a frame with a visible outer focus indicator. Values come from observations already in the scoped response. Enter selects a suggestion or applies the entered text. Arrow keys move through suggestions, Escape returns, and Backspace removes the last condition from an empty field. Source and result counts can add a condition. A shared-task thread puts the task into focus within the surrounding map. A proven parent span link is visible in the sources perspective.
 
 **Source counts.** History, Tools and Coordinator count their own observations. A source can answer with a partial window or fail to answer. The count describes the response and the time describes its latest observation. Pausing keeps that snapshot. Resuming reads the current window. An inactive route or hidden tab does not poll.
 
