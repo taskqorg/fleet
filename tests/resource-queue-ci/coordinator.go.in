@@ -1,0 +1,484 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/phaseadmission"
+)
+
+const (
+	queueHost      = "queue-fixture"
+	queueOtherHost = "queue-other-fixture"
+	queueMember    = "member@trial.test"
+	queueDemand    = int64(4_000_000_000)
+)
+
+type queueRun struct {
+	session   string
+	execution string
+	command   string
+	host      string
+	title     string
+	code      string
+}
+
+func TestResourceQueueCI(t *testing.T) {
+	if os.Getenv("FLEET_CHECK_SCRATCH") != "1" || os.Getenv("PGHOST") != os.Getenv("FLEET_TEST_PGDATA") ||
+		!strings.HasPrefix(os.Getenv("PGHOST"), "/proc/") || !strings.HasSuffix(os.Getenv("PGHOST"), "/fd/8/pg") {
+		t.Fatal("requires check-scratch's private PostgreSQL socket")
+	}
+	e := openTestCoordinator(t, false)
+	healthApp = e.app
+	if !strings.HasPrefix(e.server.URL, "http://127.0.0.1:") {
+		t.Fatal("coordinator must use loopback")
+	}
+	var listen string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SHOW listen_addresses").Scan(&listen); err != nil || listen != "" {
+		t.Fatalf("PostgreSQL must be socket only: %q, %v", listen, err)
+	}
+	var databases []string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT array_agg(datname::text ORDER BY datname) FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'").Scan(&databases); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(databases, []string{e.dbName}) {
+		t.Fatalf("expected one fixture database, found %v", databases)
+	}
+	queueSave(t, "database.json", doc{"databases": databases, "listenAddresses": listen, "coordinator": e.server.URL})
+
+	owner := e.ownerHeaders()
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = queueMember
+	status, registration := e.callJSON(t, "POST", "/api/ops/hosts_register", doc{"id": queueHost, "holder": queueMember}, owner)
+	secret, _ := registration["secret"].(string)
+	if status != 200 || secret == "" {
+		t.Fatalf("register fixture host: HTTP %d", status)
+	}
+	otherSecret := e.registerHost(t, queueOtherHost)
+	hostHeaders := map[string]string{"Authorization": "Bearer " + secret}
+	otherHeaders := map[string]string{"Authorization": "Bearer " + otherSecret}
+	peerHeaders := map[string]map[string]string{queueHost: hostHeaders, queueOtherHost: otherHeaders}
+	checkout, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"specq", "desiign"} {
+		var current struct{ Revision int64 }
+		e.opInto(t, "project_detail", doc{"projectId": project}, owner, &current)
+		// The host peer never checks out a remote repository. Point both synthetic
+		// project environments at the already available isolated CI worktree.
+		e.opInto(t, "project_update", doc{
+			"projectId": project, "requestId": "queue-fixture-" + project, "baseRevision": current.Revision,
+			"content": doc{"settings": doc{
+				"id": project, "name": project, "contextFiles": []string{},
+				"environments": []doc{{"hostId": queueHost, "checkoutPath": checkout}, {"hostId": queueOtherHost, "checkoutPath": checkout}},
+			}, "contextFiles": []doc{}},
+		}, owner, &doc{})
+	}
+	active := map[string][]string{}
+	pollRequest := func(host string) contract.PollRequest {
+		return contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, ActiveExecutions: active[host],
+			ProjectRoots: []string{checkout}, Load: &contract.HostLoad{MemTotal: new(24e9), MemFree: new(16e9)},
+			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+		}
+	}
+	poll := func(host string) contract.PollReply {
+		t.Helper()
+		var reply contract.PollReply
+		queuePost(t, e, contract.RoutePoll.Path, pollRequest(host), peerHeaders[host], &reply)
+		return reply
+	}
+	poll(queueHost)
+	lifecycleSQL(t, e, "INSERT INTO heavy_command_group(id,state) VALUES('fixture',$1)", jsonBytes(phaseadmission.Queue{Enabled: true}))
+	lifecycleSQL(t, e, "INSERT INTO heavy_command_member(host_id,group_id) VALUES($1,'fixture')", queueHost)
+	poll(queueOtherHost)
+	lifecycleSQL(t, e, "INSERT INTO heavy_command_member(host_id,group_id) VALUES($1,'fixture')", queueOtherHost)
+	for host, principal := range map[string]string{queueHost: queueMember, queueOtherHost: testOwnerEmail} {
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+			VALUES ($1,$1,'codex',$2,'all',$3)`, "queue-"+host, principal,
+			jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "fixture-" + host, "readiness": "ready"}}}))
+	}
+
+	// Only private configuration is seeded. Tasks, sessions, commands, execution
+	// state and every queue entry below are written by their normal operations.
+	start := func(title, project, host string, principal map[string]string) queueRun {
+		t.Helper()
+		var task taskCreateReply
+		e.opInto(t, "task_create", doc{"projectId": project, "title": title}, owner, &task)
+		var reply contract.SessionStartReply
+		e.opInto(t, "session_start", doc{
+			"hostId": host, "projectId": project, "taskId": task.Id, "profileId": "codex-researcher",
+			"access": "read", "branch": false, "requestId": title, "text": "Observe the invented resource queue fixture.",
+		}, principal, &reply)
+		runID, _ := jsonText(reply.ExecutionId)
+		if runID == "" || reply.SessionId == "" {
+			t.Fatalf("session %q did not start an execution", title)
+		}
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		commands := poll(host).Commands
+		index := slices.IndexFunc(commands, func(c contract.Command) bool { return c.Start != nil && c.Start.ExecutionId == runID })
+		if index < 0 {
+			var state string
+			var detail *string
+			_ = e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text,data->>'waitDetail' FROM execution WHERE id=$1", runID).Scan(&state, &detail)
+			t.Fatalf("no start directive for %q: state=%q detail=%q", title, state, deref(detail))
+		}
+		command := commands[index].Start.Id
+		queuePost(t, e, contract.RouteReceipts.Path, contract.Receipt{
+			HostId: host, ExecutionId: runID, CommandId: command, Status: contract.ReceiptStatusStarted,
+		}, peerHeaders[host], nil)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id=$1", task.Id).Scan(&task.Code); err != nil {
+			t.Fatal(err)
+		}
+		if deref(task.Code) == "" {
+			t.Fatal("fixture task has no operator-facing code")
+		}
+		active[host] = append(active[host], runID)
+		return queueRun{reply.SessionId, runID, command, host, title, *task.Code}
+	}
+
+	hidden := start("Invented private holder", "specq", queueOtherHost, owner)
+	waiter := start("Invented visible waiter", "desiign", queueHost, member)
+	queueSave(t, "active-execution.json", doc{
+		"route": contract.RouteAgentTools.Path, "method": "tools/call", "tool": "hosts_resource_queue",
+		"principal": queueMember, "profile": "codex-researcher", "project": "desiign",
+		"sessionId": waiter.session, "executionId": waiter.execution, "commandId": waiter.command,
+		"taskCode": waiter.code, "host": queueHost,
+	})
+	browser := map[string]string{
+		"owner":  queueBrowserOrigin(t, e, owner),
+		"member": queueBrowserOrigin(t, e, member),
+	}
+
+	read := func(principal map[string]string) contract.HostResourceQueue {
+		t.Helper()
+		var reply contract.HostsResourceQueueReply
+		e.opInto(t, "hosts_resource_queue", doc{"hostId": queueHost}, principal, &reply)
+		return queueOne(t, reply)
+	}
+	agent := func(stage string) contract.HostResourceQueue {
+		t.Helper()
+		var reply struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Text string }
+			}
+			Error json.RawMessage
+		}
+		raw := queuePost(t, e, contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: queueHost, ExecutionId: new(waiter.execution), CommandId: waiter.command,
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": doc{"name": "hosts_resource_queue", "arguments": doc{"hostId": queueHost}}}),
+		}, hostHeaders, &reply)
+		if err := os.WriteFile(filepath.Join(os.Getenv("QUEUE_EVIDENCE"), stage+"-agent-rpc.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if len(reply.Error) != 0 || reply.Result.IsError || len(reply.Result.Content) != 1 {
+			t.Fatalf("%s: real tools/call failed", stage)
+		}
+		var projected contract.HostsResourceQueueReply
+		if err := json.Unmarshal([]byte(reply.Result.Content[0].Text), &projected); err != nil {
+			t.Fatalf("%s: tools/call did not return the resource projection: %v", stage, err)
+		}
+		return queueOne(t, projected)
+	}
+	sample := func(stage string) (contract.HostResourceQueue, contract.HostResourceQueue) {
+		t.Helper()
+		a, m := read(owner), read(member)
+		queueSave(t, stage+"-http.json", doc{"owner": a, "member": m, "at": time.Now().UTC()})
+		if got := agent(stage); !reflect.DeepEqual(got, m) {
+			t.Fatalf("%s: tools/call and member HTTP disagree", stage)
+		}
+		for _, needle := range []string{hidden.title, hidden.code, hidden.execution, hidden.session, "hidden-ticket", "invented-continuation"} {
+			if strings.Contains(string(jsonBytes(m)), needle) {
+				t.Fatalf("%s: member response leaked private fixture work", stage)
+			}
+		}
+		return a, m
+	}
+
+	// Keep the authenticated host online during browser capture. Stopping this
+	// peer leaves the server's real 30s time source and the admission journal alone.
+	heartbeat := func() func() {
+		stop, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					status, _ := e.callJSON(t, "POST", contract.RoutePoll.Path, pollRequest(queueHost), hostHeaders)
+					if status != 200 {
+						t.Errorf("heartbeat HTTP %d", status)
+						return
+					}
+				}
+			}
+		}()
+		return func() { close(stop); <-done }
+	}
+	get, cleanup := queueJournal(t, e, peerHeaders)
+	ownerEmpty, _ := sample("no-reading")
+	if ownerEmpty.Mode != "enabled" || ownerEmpty.Offline || ownerEmpty.Sample != nil || ownerEmpty.WaitingCount == nil || *ownerEmpty.WaitingCount != 0 {
+		t.Fatal("enabled empty queue must have unknown memory before the first observation")
+	}
+
+	capture := func(stage string, principal string, projection contract.HostResourceQueue, fullMatrix bool) {
+		t.Helper()
+		fixture := filepath.Join("..", "..", "tests", "resource-queue-ci", "browser.cjs")
+		cmd := osexec.CommandContext(t.Context(), "node", fixture)
+		cmd.Stdin = strings.NewReader(string(jsonBytes(doc{
+			"origin": browser[principal], "host": queueHost, "role": principal, "email": map[string]string{"owner": testOwnerEmail, "member": queueMember}[principal],
+			"stage": stage, "matrix": fullMatrix, "head": os.Getenv("QUEUE_HEAD"), "version": os.Getenv("QUEUE_VERSION"),
+			"queue": projection, "private": []string{hidden.title, hidden.code, hidden.execution, hidden.session, "hidden-ticket"},
+		})))
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.WaitDelay = 5 * time.Second
+		if err := cmd.Run(); err != nil {
+			t.Errorf("%s/%s browser: %v", stage, principal, err)
+		}
+	}
+	func() {
+		stop := heartbeat()
+		defer stop()
+		capture("no-reading", "owner", ownerEmpty, false)
+	}()
+	hold := get("hidden-ticket", hidden, "prepared", 0)
+	wait := get("visible-ticket", waiter, "busy", 0)
+	status, _ = e.callJSON(t, "POST", "/api/ops/hosts_resource_queue", doc{"hostId": queueOtherHost}, member)
+	queueSave(t, "outside-host.json", doc{"host": queueOtherHost, "memberHTTPStatus": status})
+	if status != 404 {
+		t.Fatalf("outside host returned %d, want 404", status)
+	}
+	a, m := sample("held-waiting")
+	if a.Mode != "enabled" || a.Offline || a.WaitingCount == nil || *a.WaitingCount != 1 ||
+		len(a.Requests) != 1 || len(a.Reservations) != 1 || a.Reservations[0].Id != "hidden-ticket/1" ||
+		deref(a.Reservations[0].TaskCode) != hidden.code || m.OutsideReservations == nil || *m.OutsideReservations != 1 ||
+		len(m.Reservations) != 0 || !reflect.DeepEqual(a.Requests, m.Requests) || a.Sample == nil || a.Sample.RemainingBytes != 0 ||
+		a.Sample.ObservedAt <= 0 || a.Sample.FreshUntil == nil {
+		t.Fatal("held/waiting projection lost a count, holder, or observed zero")
+	}
+	r := a.Requests[0]
+	if r.Id != "visible-ticket/1" || r.RequestId != wait.RequestId || r.Generation != wait.Generation ||
+		r.Phase != "waiting" || r.QueuedAt <= 0 || r.Title != waiter.title || deref(r.TaskCode) != waiter.code ||
+		r.RequestedBytes == nil || *r.RequestedBytes != queueDemand ||
+		deref(r.Reason) != "Insufficient available memory" || deref(r.Condition) != "Enough memory is available" {
+		t.Fatal("waiting request lost its identity, demand, timestamps, reason or continuation condition")
+	}
+	func() {
+		stop := heartbeat()
+		defer stop()
+		capture("held-waiting", "owner", a, true)
+		capture("held-waiting", "member", m, true)
+	}()
+
+	// Read again after the last host poll and deliberately miss the full heartbeat window.
+	poll(queueHost)
+	lastPoll := time.Now()
+	<-time.After(time.Duration(hostStaleMs)*time.Millisecond + time.Second)
+	offline, scopedOffline := sample("heartbeat-lost")
+	queueSave(t, "heartbeat-gap.json", doc{"lastPollCompletedAt": lastPoll.UTC(), "elapsedMs": time.Since(lastPoll).Milliseconds()})
+	if !offline.Offline || offline.Mode != "unknown" || offline.WaitingCount != nil || offline.OutsideCount != nil ||
+		offline.OutsideReservations != nil || offline.ReleasedAt != nil || !reflect.DeepEqual(offline.Reservations, a.Reservations) ||
+		!reflect.DeepEqual(offline.Sample, a.Sample) || !reflect.DeepEqual(offline.Requests, a.Requests) {
+		t.Fatal("heartbeat loss must preserve history and leave current facts unknown")
+	}
+	capture("heartbeat-lost", "owner", offline, false)
+	capture("heartbeat-lost", "member", scopedOffline, false)
+
+	poll(queueHost)
+	recovered, _ := sample("heartbeat-restored")
+	if !reflect.DeepEqual(recovered, a) {
+		t.Fatal("heartbeat recovery did not restore the same waiting request and holder")
+	}
+	stop := heartbeat()
+	defer stop()
+	capture("heartbeat-restored", "owner", recovered, false)
+	next := cleanup(hold, hidden, "visible-ticket")
+	releasing, _ := sample("holder-released")
+	if releasing.ReleasedAt == nil || len(releasing.Reservations) != 0 || len(releasing.Requests) != 1 ||
+		releasing.Requests[0].Id != r.Id || releasing.Requests[0].QueuedAt != r.QueuedAt || next.Round <= wait.Round {
+		t.Fatal("release did not let the same request prepare again")
+	}
+	capture("holder-released", "owner", releasing, false)
+	queueReport(t, e, hostHeaders, next, "prepared", 0)
+	resumed, _ := sample("waiter-resumed")
+	if resumed.WaitingCount == nil || *resumed.WaitingCount != 0 || len(resumed.Reservations) != 1 ||
+		resumed.Reservations[0].Id != r.Id || deref(resumed.Reservations[0].TaskCode) != waiter.code {
+		t.Fatal("the same waiting request did not receive the reservation")
+	}
+	capture("waiter-resumed", "owner", resumed, false)
+	cleanup(next, waiter, "")
+	empty, scopedEmpty := sample("released-empty")
+	if empty.WaitingCount == nil || *empty.WaitingCount != 0 || len(empty.Requests) != 0 || len(empty.Reservations) != 0 ||
+		empty.ReleasedAt == nil || scopedEmpty.ReleasedAt == nil || *empty.ReleasedAt != *scopedEmpty.ReleasedAt {
+		t.Fatal("final release did not produce a confirmed empty queue")
+	}
+	capture("released-empty", "owner", empty, false)
+	capture("released-empty", "member", scopedEmpty, false)
+	for _, run := range []queueRun{hidden, waiter} {
+		queuePost(t, e, contract.RouteReceipts.Path, contract.Receipt{
+			HostId: run.host, ExecutionId: run.execution, CommandId: run.command, Status: contract.ReceiptStatusCompleted,
+		}, peerHeaders[run.host], nil)
+	}
+	t.Log("retained production-route replies and browser originals for the resource queue lifecycle")
+}
+
+func queuePost(t *testing.T, e *testCoordEnv, path string, request any, headers map[string]string, out any) json.RawMessage {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.server.URL+path, bytes.NewReader(jsonBytes(request)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 200 {
+		t.Fatalf("%s HTTP %d: %s", path, res.StatusCode, body)
+	}
+	raw := json.RawMessage(body)
+
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	return raw
+}
+
+func queueOne(t *testing.T, reply contract.HostsResourceQueueReply) contract.HostResourceQueue {
+	t.Helper()
+	if len(reply.Hosts) != 1 || reply.Hosts[0].HostId != queueHost {
+		t.Fatal("expected one projected fixture host")
+	}
+	return reply.Hosts[0]
+}
+
+func queueSave(t *testing.T, name string, value any) {
+	t.Helper()
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("QUEUE_EVIDENCE"), name), append(raw, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Supply the same identity headers as the site edge. The coordinator's original
+// handlers serve every response, including app assets, stream and operations.
+func queueBrowserOrigin(t *testing.T, e *testCoordEnv, identity map[string]string) string {
+	t.Helper()
+	routes := e.app.routes()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range identity {
+			r.Header.Set(k, v)
+		}
+		routes.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+	})
+	return server.URL
+}
+
+func queueJournal(t *testing.T, e *testCoordEnv, peers map[string]map[string]string) (
+	func(string, queueRun, string, int64) contract.HeavyCommandTicket,
+	func(contract.HeavyCommandTicket, queueRun, string) contract.HeavyCommandTicket,
+) {
+	t.Helper()
+	exchange := func(host string, request contract.HeavyCommandRequest) contract.HeavyCommandReply {
+		t.Helper()
+		request.HostId = host
+		var reply contract.HeavyCommandReply
+		queuePost(t, e, contract.RouteHeavyCommand.Path, request, peers[host], &reply)
+		return reply
+	}
+	directive := func(reply contract.HeavyCommandReply, id, action string) contract.HeavyCommandTicket {
+		t.Helper()
+		for _, work := range reply.Work {
+			if work.Ticket.RequestId == id && work.Action == action && work.Demand.Bytes == queueDemand {
+				return work.Ticket
+			}
+		}
+		t.Fatalf("missing %s directive for %s", action, id)
+		return contract.HeavyCommandTicket{}
+	}
+	get := func(id string, run queueRun, result string, remaining int64) contract.HeavyCommandTicket {
+		t.Helper()
+		exchange(run.host, contract.HeavyCommandRequest{
+			Action: "submit", ExecutionId: &run.execution, Continuation: new("invented-continuation"),
+			Ticket:  &contract.HeavyCommandTicket{RequestId: id, Generation: 1},
+			Demands: []contract.HeavyCommandDemand{{HostId: queueHost, Bytes: queueDemand}},
+		})
+		ticket := directive(exchange(queueHost, contract.HeavyCommandRequest{Action: "poll"}), id, "prepare")
+		report := queueReport(t, e, peers[queueHost], ticket, result, remaining)
+		if result == "busy" {
+			directive(report, id, "release")
+			queueReport(t, e, peers[queueHost], ticket, "released", 0)
+		} else {
+			directive(report, id, "start")
+		}
+		return ticket
+	}
+	cleanup := func(ticket contract.HeavyCommandTicket, run queueRun, next string) contract.HeavyCommandTicket {
+		t.Helper()
+		exchange(run.host, contract.HeavyCommandRequest{Action: "stop", ExecutionId: &run.execution, Ticket: &ticket})
+		directive(exchange(queueHost, contract.HeavyCommandRequest{Action: "poll"}), ticket.RequestId, "release")
+		released := queueReport(t, e, peers[queueHost], ticket, "released", 0)
+		if next == "" {
+			return contract.HeavyCommandTicket{}
+		}
+		return directive(released, next, "prepare")
+	}
+	return get, cleanup
+}
+
+func queueReport(t *testing.T, e *testCoordEnv, headers map[string]string, ticket contract.HeavyCommandTicket, result string, remaining int64) contract.HeavyCommandReply {
+	t.Helper()
+	now := time.Now().UnixMilli()
+	answer := &contract.HeavyCommandHostAnswer{Result: result, ObservedAt: now, Free: queueDemand, Remaining: remaining}
+	if result != "released" {
+		answer.FreshUntil = new(now + 15_000)
+	}
+	if result == "busy" {
+		answer.Condition = "await available memory"
+	}
+	var reply contract.HeavyCommandReply
+	raw := queuePost(t, e, contract.RouteHeavyCommand.Path, contract.HeavyCommandRequest{
+		HostId: queueHost, Action: "report", Ticket: &ticket, Answer: answer,
+	}, headers, &reply)
+	queueSave(t, fmt.Sprintf("report-%s-%d-%s.json", ticket.RequestId, ticket.Round, result),
+		doc{"ticket": ticket, "answer": answer, "response": raw})
+	return reply
+}
