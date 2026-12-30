@@ -111,7 +111,10 @@ jq -n --arg version "$fixture_version" --arg commit "$QUEUE_PR_HEAD" '{version:$
 (
   cd go
   go build -mod=readonly -o "$work/update" ./update
-  go test -mod=readonly -buildvcs=true -overlay="$work/overlay.json" -ldflags="-X main.version=$fixture_version" \
+  # go test -c generates its own main and links the tested coordinator by import path.
+  coordinator_package=$(go list -mod=readonly -f '{{.ImportPath}}' ./coordinator)
+  printf 'coordinatorVersionSymbol=%s.version\n' "$coordinator_package" >> "$evidence/runtime.txt"
+  go test -mod=readonly -buildvcs=true -overlay="$work/overlay.json" -ldflags="-X ${coordinator_package}.version=$fixture_version" \
     -c -o "$work/coordinator" ./coordinator
 )
 chrome=$("$work/update" stage-candidate tool chromium "$work/tools" "$(cat "$evidence/chrome-pin.json")")
