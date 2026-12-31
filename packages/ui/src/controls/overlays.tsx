@@ -452,7 +452,7 @@ export function resultImageReturnPending(): boolean {
   return saved?.questionId === null && typeof saved.href === 'string';
 }
 
-function scrollParents(element: HTMLElement, includeHidden = false) {
+export function scrollParents(element: HTMLElement, includeHidden = false) {
   const parents: HTMLElement[] = [];
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     const overflow = getComputedStyle(parent).overflowY;

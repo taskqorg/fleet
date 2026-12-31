@@ -278,6 +278,10 @@
 
   /* Resizable dividers */
   .split-view { position: relative; display: grid; grid-template-columns: min(var(--size-ctl), 50%) minmax(0, 1fr); }
+  .split-view:has(> [data-question-detail] [data-design-review="open"]) {
+    grid-template-columns: minmax(0, 1fr);
+    > :is(.split-list, .divider-ctl) { display: none; }
+  }
   .divider { position: absolute; top: 0; bottom: 0; z-index: 4; width: var(--space-3); margin-left: calc(var(--space-1) - var(--space-3)); cursor: col-resize; touch-action: none; outline: none; }
   .divider::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: var(--space-2); }
   .divider-ctl { margin-left: calc(-1 * var(--space-1)); left: min(var(--size-ctl), 50%); }

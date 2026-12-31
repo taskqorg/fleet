@@ -8,6 +8,7 @@ import { Button } from './primitives.tsx';
 import { Disclosure } from './tables.tsx';
 import { utcClock, exact, zonedClock, zonedTime } from '../format.ts';
 import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
+import { QuestionDesignComparison } from './question-design-comparison.tsx';
 import { answerReceiptText, type AnswerReceipt, type QuestionChoice } from '../answer.ts';
 
 /**
@@ -112,10 +113,19 @@ export function QuestionCard(p: {
                         <Show when={card().recommendation?.option === option().value && card().recommendation?.reason}>
                           <span>{linkCodes(card().recommendation!.reason, 0)}</span>
                         </Show>
-                        <Show when={option().imageArtifactIds?.length}>
+                        <Show when={option().comparison}>{comparison =>
+                          <QuestionDesignComparison comparison={comparison()} />
+                        }</Show>
+                        <Show when={!option().comparison && option().imageArtifactIds?.length}>
                           <QuestionImages text="" questionId={p.questionId} artifactIds={option().imageArtifactIds} compact />
                         </Show>
-                        <For each={option().draftArtifactIds?.filter(id => !option().imageArtifactIds?.includes(id))}>
+                        <Show when={option().comparison && option().imageArtifactIds?.length}>
+                          <Disclosure summary="Pictures of this option">
+                            <QuestionImages text="" questionId={p.questionId} artifactIds={option().imageArtifactIds} compact />
+                          </Disclosure>
+                        </Show>
+                        <For each={option().draftArtifactIds?.filter(id => !option().imageArtifactIds?.includes(id) &&
+                          id !== option().comparison?.behavior?.artifactId && id !== option().comparison?.handoffArtifactId)}>
                           {id => <EntityCode kind="result" id={id} form="full" />}
                         </For>
                       </li>
@@ -198,6 +208,9 @@ export function QuestionCard(p: {
         </div>
         <Show when={p.evidenceAfterAnswer}>
           <Show when={!a().answerReceipt || decision() !== p.detailTitle}><p class="qcard-q">{linkCodes(decision(), 0)}</p></Show>
+          <Show when={p.choiceCard?.options.find(option => option.value === a().answer)?.comparison}>{comparison =>
+            <QuestionDesignComparison comparison={comparison()} />
+          }</Show>
           <QuestionImages text={p.question} questionId={p.questionId} artifactIds={p.artifactIds} />
           <For each={Array.isArray(p.artifactIds) ? [...new Set(p.artifactIds.filter((id): id is string => typeof id === 'string'))] : []}>
             {id => <EntityCode kind="result" id={id} form="full" />}

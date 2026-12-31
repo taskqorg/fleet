@@ -344,17 +344,69 @@ func validateProductChoiceDetails(q *Request, project string, c *contract.Produc
 			return fail(400, "Attach the standalone draft previews in "+field+".imageArtifactIds")
 		}
 		for i, id := range option.ImageArtifactIds {
-			a, err := q.db().DesignOfferArtifact(q.ctx(), id)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if err := validateChoiceArtifact(q, project, id, fmt.Sprintf("%s.imageArtifactIds[%d]", field, i), true); err != nil {
 				return err
 			}
-			if err != nil || deref(a.ProjectID) != project || a.DeletedAt != nil || a.Size <= 0 || !strings.HasPrefix(strings.ToLower(a.MediaType), "image/") {
-				return fail(400, fmt.Sprintf("Set %s.imageArtifactIds[%d] to a stored image artifact ID in this project", field, i))
+		}
+		if cmp := option.Comparison; cmp != nil {
+			if err := validateDesignComparison(q, project, c.UnsealedArtifacts[value], option.ImageArtifactIds, cmp, field+".comparison"); err != nil {
+				return err
 			}
 		}
 	}
 	if len(c.OptionDetails) != len(c.Options) {
 		return fail(400, "Remove choice.optionDetails entries that are not in choice.options")
+	}
+	return nil
+}
+
+func validateChoiceArtifact(q *Request, project, id, field string, image bool) error {
+	a, err := q.db().DesignOfferArtifact(q.ctx(), id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err != nil || deref(a.ProjectID) != project || a.DeletedAt != nil || a.Size <= 0 || image && !strings.HasPrefix(strings.ToLower(a.MediaType), "image/") {
+		kind := "artifact"
+		if image {
+			kind = "image artifact"
+		}
+		return fail(400, "Set "+field+" to a stored "+kind+" ID in this project")
+	}
+	return nil
+}
+
+func validateDesignComparison(q *Request, project string, drafts, pictures []string, cmp *contract.DesignOptionComparison, field string) error {
+	if len(drafts) == 0 {
+		return fail(400, field+" requires an unsealed design option")
+	}
+	if !deliveryDecisionLine(cmp.Version, 64) || !deliveryDecisionLine(cmp.Scene, 120) ||
+		!deliveryDecisionLine(cmp.Context, 240) || !deliveryDecisionLine(cmp.Reference.Label, 64) ||
+		!deliveryDecisionLine(cmp.Candidate.Label, 64) || choiceCopyKey(cmp.Reference.Label) == choiceCopyKey(cmp.Candidate.Label) ||
+		cmp.Reference.ArtifactId == cmp.Candidate.ArtifactId {
+		return fail(400, field+" needs a version, scene, shared context, and two distinct labeled frames")
+	}
+	if cmp.ControlNote == nil {
+		if !slices.Contains(pictures, cmp.Candidate.ArtifactId) || !slices.Contains(drafts, cmp.Candidate.ArtifactId) {
+			return fail(400, field+".candidate must be one of this option's offered pictures")
+		}
+	} else if !deliveryDecisionLine(*cmp.ControlNote, 240) {
+		return fail(400, "Describe the comparison's control frames in "+field+".controlNote")
+	}
+	if err := validateChoiceArtifact(q, project, cmp.Reference.ArtifactId, field+".reference.artifactId", true); err != nil {
+		return err
+	}
+	if cmp.ControlNote != nil {
+		if err := validateChoiceArtifact(q, project, cmp.Candidate.ArtifactId, field+".candidate.artifactId", true); err != nil {
+			return err
+		}
+	}
+	if cmp.Behavior != nil {
+		if !deliveryDecisionLine(cmp.Behavior.Instruction, 240) || !slices.Contains(drafts, cmp.Behavior.ArtifactId) {
+			return fail(400, field+".behavior needs an action and a result from this option's draft")
+		}
+	}
+	if cmp.HandoffArtifactId != nil && !slices.Contains(drafts, *cmp.HandoffArtifactId) {
+		return fail(400, field+".handoffArtifactId must belong to this option's draft")
 	}
 	return nil
 }
@@ -382,7 +434,7 @@ func (d telegramDecisionData) productChoiceCard(lang string) *contract.ProductCh
 	for _, value := range c.Options {
 		option := c.OptionDetails[value]
 		item := contract.ProductChoiceCardOption{Value: value, Label: deref(option.Label), Effect: deref(option.Effect), ImageArtifactIds: option.ImageArtifactIds,
-			DraftArtifactIds: c.UnsealedArtifacts[value]}
+			DraftArtifactIds: c.UnsealedArtifacts[value], Comparison: option.Comparison}
 		if presentation != nil {
 			copy := presentation.Options[value]
 			item.Label = firstString(copy.Label, item.Label)
