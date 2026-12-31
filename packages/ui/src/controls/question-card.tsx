@@ -9,7 +9,7 @@ import { Disclosure } from './tables.tsx';
 import { utcClock, exact, zonedClock, zonedTime } from '../format.ts';
 import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
 import { QuestionDesignComparison } from './question-design-comparison.tsx';
-import { answerReceiptText, type AnswerReceipt, type QuestionChoice } from '../answer.ts';
+import { answerReceiptText, reworkAnswer, type AnswerReceipt, type QuestionChoice } from '../answer.ts';
 
 /**
  * Open: the question, its choices as buttons in the asker's order (the asker's default is primary), then a one-line
@@ -48,18 +48,29 @@ export function QuestionCard(p: {
   const decision = () => p.choiceCard?.decision ?? p.question;
   const standaloneComparison = () => {
     const card = p.choiceCard;
-    return card?.unsealed && card.options.length === 1 && !!card.options[0]?.comparison;
+    const offers = card?.unsealed ? card.options.filter(option => option.value !== reworkAnswer()) : [];
+    return offers.length === 1 && offers[0]?.comparison ? offers[0] : undefined;
   };
+  const selectedComparison = () => {
+    const option = p.choiceCard?.options.find(option => option.value === p.answered?.answer);
+    return option?.comparison ? option : undefined;
+  };
+  const questionArtifactIds = () => Array.isArray(p.artifactIds)
+    ? p.artifactIds.filter((id): id is string => typeof id === 'string') : [];
+  const answeredPictures = () => [...questionArtifactIds(), ...(selectedComparison()?.imageArtifactIds ?? [])];
+  const answeredArtifacts = () => [...new Set([...answeredPictures(), ...(selectedComparison()?.draftArtifactIds ?? [])])];
   const buttons = (): QuestionChoice[] => {
     const card = p.choiceCard;
     if (!card) return p.choices;
+    const primary = standaloneComparison()?.value ?? card.recommendation?.option;
     return [
-      ...card.options.map(option => ({ label: option.label, value: option.value, primary: standaloneComparison() || option.value === card.recommendation?.option })),
+      ...card.options.map(option => ({ label: option.label, value: option.value,
+        primary: option.value === primary })),
       ...p.choices.filter(choice => !card.options.some(option => option.value === (choice.value ?? choice.label))).map(choice => ({ ...choice, primary: false })),
     ];
   };
   const danger = () => p.tone === 'danger';
-  const reworkValue = () => p.onTypedAnswer ? 'Request changes' : undefined;
+  const reworkValue = () => p.onTypedAnswer ? reworkAnswer() : undefined;
   const noteEntered = () => !!reworkValue() && !!answer().trim();
   const hasReworkNote = (value: string) => value === reworkValue() && noteEntered();
   // Design cards already carry the recipient's localized rework label from productChoiceForWeb.
@@ -140,7 +151,7 @@ export function QuestionCard(p: {
               </div>
             )}
           </Show>
-          <Show when={!p.readOnly && buttons().length > 0}><div class="qcard-choices qcard-options" data-comparison-options={standaloneComparison() || undefined}>
+          <Show when={!p.readOnly && buttons().length > 0}><div class="qcard-choices qcard-options" data-comparison-options={standaloneComparison() ? true : undefined}>
             <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button
@@ -212,11 +223,11 @@ export function QuestionCard(p: {
         </div>
         <Show when={p.evidenceAfterAnswer}>
           <Show when={!a().answerReceipt || decision() !== p.detailTitle}><p class="qcard-q">{linkCodes(decision(), 0)}</p></Show>
-          <Show when={p.choiceCard?.options.find(option => option.value === a().answer)?.comparison}>{comparison =>
+          <Show when={selectedComparison()?.comparison}>{comparison =>
             <QuestionDesignComparison comparison={comparison()} />
           }</Show>
-          <QuestionImages text={p.question} questionId={p.questionId} artifactIds={p.artifactIds} />
-          <For each={Array.isArray(p.artifactIds) ? [...new Set(p.artifactIds.filter((id): id is string => typeof id === 'string'))] : []}>
+          <QuestionImages text={p.question} questionId={p.questionId} artifactIds={answeredPictures()} />
+          <For each={answeredArtifacts()}>
             {id => <EntityCode kind="result" id={id} form="full" />}
           </For>
         </Show>
