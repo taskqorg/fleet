@@ -365,17 +365,20 @@ func connectionsSetIntake(q *Request, r *contract.ConnectionsSetIntakeRequest) (
 	return c, nil
 }
 
-// connectionsSetLimits: file tool limits (§9); the stored object is replaced as a whole; an omitted field takes the
+// connectionsSetLimits: the stored object is replaced as a whole; an omitted field takes the
 // gateway's default.
 func connectionsSetLimits(q *Request, r *contract.ConnectionsSetLimitsRequest) (any, error) {
 	c, err := connNamed(q, r.Connection)
 	if err != nil {
 		return nil, err
 	}
+	if r.Limits.CheckLimit != nil && c.Provider != "healthchecks" {
+		return nil, fail(400, "limits.checkLimit requires provider healthchecks")
+	}
 	for _, f := range []struct {
 		name string
 		v    *int64
-	}{{"fileBytes", r.Limits.FileBytes}, {"replyBytes", r.Limits.ReplyBytes}, {"stallMs", r.Limits.StallMs}, {"answerMs", r.Limits.AnswerMs}} {
+	}{{"fileBytes", r.Limits.FileBytes}, {"replyBytes", r.Limits.ReplyBytes}, {"stallMs", r.Limits.StallMs}, {"answerMs", r.Limits.AnswerMs}, {"checkLimit", r.Limits.CheckLimit}} {
 		if f.v != nil && (*f.v < 1 || *f.v > 1<<53) {
 			return nil, fail(400, "limits."+f.name+" must be a positive integer")
 		}

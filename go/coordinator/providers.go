@@ -365,6 +365,110 @@ const providersJSON = `
    }
   }
  },
+ "healthchecks": {
+  "baseUrl": "https://healthchecks.io/api/v3",
+  "keyHeader": "X-Api-Key",
+  "instructions": "Healthchecks.io Management API v3. Use usage before creating a check. Keep credentials and ping URLs private.",
+  "tools": {
+   "checks_list": {
+    "method": "GET",
+    "path": "/checks/",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": true,
+    "description": "List checks in this Healthchecks.io project. Optional filters select an exact tag and/or slug.",
+    "inputSchema": {"type": "object", "properties": {"tag": {"type": "string"}, "slug": {"type": "string"}}}
+   },
+   "check_get": {
+    "method": "GET",
+    "path": "/checks/{uuid}",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": true,
+    "pathPatterns": {"uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
+    "description": "Read a check by UUID, including its status and ping URL with a read-write key.",
+    "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string", "description": "Healthchecks check UUID."}}, "required": ["uuid"]}
+   },
+   "check_create": {
+    "method": "POST",
+    "path": "/checks/",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": false,
+    "inject": {"unique": ["name"]},
+    "description": "Create or update a check by name. Run usage before adding. Use <host>-<service>-<what>, tag by host and project, and include a description and grace in seconds. Use timeout in seconds or schedule with tz. Channels are comma-separated. Read back after an uncertain outcome.",
+    "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "slug": {"type": "string"}, "tags": {"type": "string"}, "desc": {"type": "string"}, "timeout": {"type": "integer"}, "grace": {"type": "integer"}, "schedule": {"type": "string"}, "tz": {"type": "string"}, "channels": {"type": "string"}, "manual_resume": {"type": "boolean"}}, "required": ["name"]}
+   },
+   "check_update": {
+    "method": "POST",
+    "path": "/checks/{uuid}",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": false,
+    "pathPatterns": {"uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
+    "description": "Update the supplied settings of an existing check. Channels are comma-separated.",
+    "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string", "description": "Healthchecks check UUID."}, "name": {"type": "string"}, "slug": {"type": "string"}, "tags": {"type": "string"}, "desc": {"type": "string"}, "timeout": {"type": "integer"}, "grace": {"type": "integer"}, "schedule": {"type": "string"}, "tz": {"type": "string"}, "channels": {"type": "string"}, "manual_resume": {"type": "boolean"}}, "required": ["uuid"]}
+   },
+   "check_pause": {
+    "method": "POST",
+    "path": "/checks/{uuid}/pause",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": false,
+    "pathPatterns": {"uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
+    "description": "Pause monitoring of a check.",
+    "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string", "description": "Healthchecks check UUID."}}, "required": ["uuid"]}
+   },
+   "check_resume": {
+    "method": "POST",
+    "path": "/checks/{uuid}/resume",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": false,
+    "pathPatterns": {"uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
+    "description": "Resume a paused check by returning it to the new state.",
+    "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string", "description": "Healthchecks check UUID."}}, "required": ["uuid"]}
+   },
+   "check_pings": {
+    "method": "GET",
+    "path": "/checks/{uuid}/pings/",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": true,
+    "pathPatterns": {"uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
+    "description": "List recent logged pings for a check.",
+    "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string", "description": "Healthchecks check UUID."}}, "required": ["uuid"]}
+   },
+   "check_flips": {
+    "method": "GET",
+    "path": "/checks/{uuid}/flips/",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": true,
+    "pathPatterns": {"uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
+    "description": "List a check's status changes.",
+    "inputSchema": {"type": "object", "properties": {"uuid": {"type": "string", "description": "Healthchecks check UUID."}}, "required": ["uuid"]}
+   },
+   "channels_list": {
+    "method": "GET",
+    "path": "/channels/",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": true,
+    "description": "List the project's notification integrations.",
+    "inputSchema": {"type": "object", "properties": {}}
+   },
+   "usage": {
+    "method": "GET",
+    "path": "/checks/",
+    "unit": "calls",
+    "charge": "free",
+    "idempotent": true,
+    "description": "Count all checks visible to this project's key against the configured plan allowance. Warns at 80%. Run before adding checks.",
+    "inputSchema": {"type": "object", "properties": {}}
+   }
+  }
+ },
  "openai": {
   "baseUrl": "https://api.openai.com",
   "instructions": "OpenAI API with an API key (billed to the key's organization, not a ChatGPT subscription). list_models lists the models the key may use. create_response is the Responses API, nonstreaming; generate_image makes images (gpt-image models) and returns base64 data. Never repeat an uncertain create call.",

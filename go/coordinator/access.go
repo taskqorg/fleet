@@ -61,6 +61,9 @@ var accessGuides = map[string]accessGuide{
 		probeArgs: json.RawMessage(`{}`), balance: "balance"},
 	"tripo": {group: contract.AccessGroupService, label: "Tripo", keyURL: "https://platform.tripo3d.ai/api-keys", probe: "balance",
 		probeArgs: json.RawMessage(`{}`), balance: "data.balance"},
+	"healthchecks": {group: contract.AccessGroupService, label: "Healthchecks.io", keyURL: "https://healthchecks.io/projects/",
+		docsURL: "https://healthchecks.io/docs/api/", probe: "checks_list", probeArgs: json.RawMessage(`{}`),
+		note: "Use a read-write key from API Access in the shared monitoring project's settings."},
 	"typesafe": {group: contract.AccessGroupService, label: "TypeSafe", keyURL: "https://app.typesafe.ai", probe: "list_models", probeArgs: json.RawMessage(`{}`)},
 	"huggingface": {group: contract.AccessGroupService, label: "Hugging Face", keyURL: "https://huggingface.co/settings/tokens", probe: "inference", paid: true,
 		probeArgs: json.RawMessage(`{"model":"distilbert/distilbert-base-uncased-finetuned-sst-2-english","inputs":"ok"}`)},
@@ -86,7 +89,7 @@ var accessGuides = map[string]accessGuide{
 
 // accessOffered: providers a person adds keys for even when Fleet has none yet (owner's list, 2026-11-25; Telegram for
 // the Telegram channel, docs/designs/fleet-telegram.md).
-var accessOffered = []string{"anthropic", "openai", "google-ai", "tavily", "meshy", "tripo", "telegram"}
+var accessOffered = []string{"anthropic", "openai", "google-ai", "tavily", "meshy", "tripo", "healthchecks", "telegram"}
 
 var harnessLogin = map[string]string{"codex": "ChatGPT login", "claude": "Claude login", "antigravity": "Google login", "acp": "ACP login"}
 

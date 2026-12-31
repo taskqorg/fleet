@@ -31,12 +31,14 @@ const (
 // GatewayBusyCode is a temporary refusal before the gateway sent the call upstream.
 const GatewayBusyCode = "gateway-busy"
 
+const HealthchecksPlanLimit = "healthchecks-plan-limit"
+
 var callErrorCodes = map[CallClass][]string{
 	CallCaller: {
 		"bad-query", "query-refused", "bad-path", "file-not-found", "bad-request", "bad-telegram-media",
 		"unknown-tool", "not-granted", "caller-cancelled", "unauthenticated", "file-expected",
 		"length-required", "file-too-large", "stalled", "secret-found", "sha-mismatch", "bad-file-name",
-		"http-route-not-granted", "upload-aborted", "reply-too-large", "client-stalled",
+		"http-route-not-granted", "upload-aborted", "reply-too-large", "client-stalled", HealthchecksPlanLimit,
 		"github-app-read-only", "site-operation-unknown", "site-operation-owner-only", "site-operation-not-granted", "service-unknown",
 		"upload-id-invalid", "upload-busy", "upload-binding", "upload-offset", "upload-incomplete", "upload-committed",
 	},

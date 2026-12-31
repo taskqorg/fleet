@@ -100,11 +100,12 @@
     "GatewayHop": {"type": "object", "required": ["address", "hostKey"], "properties": {
       "address": {"type": "string"},
       "hostKey": {"type": "string"}}},
-    "GatewayLimits": {"unevaluatedProperties": false, "$comment": "File tool limits of a connection (connections_set_limits); an absent field takes its default: fileBytes and replyBytes no cap, stallMs 60000, answerMs 120000.", "type": "object", "properties": {
+    "GatewayLimits": {"unevaluatedProperties": false, "$comment": "Limits of a connection (connections_set_limits); defaults: fileBytes and replyBytes no cap, stallMs 60000, answerMs 120000, Healthchecks checkLimit 20.", "type": "object", "properties": {
       "fileBytes": {"$comment": "Largest upload in bytes.", "type": "integer", "minimum": 1},
       "replyBytes": {"$comment": "Largest download in bytes.", "type": "integer", "minimum": 1},
       "stallMs": {"$comment": "Longest time without progress in either direction.", "type": "integer", "minimum": 1},
-      "answerMs": {"$comment": "Wait from the last byte sent to the provider's response headers (file tools).", "type": "integer", "minimum": 1}}, "additionalProperties": false},
+      "answerMs": {"$comment": "Wait from the last byte sent to the provider's response headers (file tools).", "type": "integer", "minimum": 1},
+      "checkLimit": {"$comment": "Healthchecks plan allowance used by the usage tool.", "type": "integer", "minimum": 1}}, "additionalProperties": false},
     "GatewayKeyStrategy": {"$comment": "Key selection strategy for a connection.", "type": "string", "enum": ["sticky", "round_robin", "least_used"]},
     "GatewayKeyPolicy": {"unevaluatedProperties": false, "$comment": "Key balancing and failover policy of a connection (connections_set_key_policy); an absent field takes its default: strategy sticky, no failover statuses, cooldownSeconds 60, quotaCooldownSeconds 3600.", "type": "object", "properties": {
       "strategy": {"$ref": "#/$defs/GatewayKeyStrategy"},
