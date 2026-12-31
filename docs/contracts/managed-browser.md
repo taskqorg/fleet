@@ -182,8 +182,32 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     and the path of its PNG for `artifact_save`. `reset` compares the two 100% frames' measurements.
   - The adapter returns no frame unless the unit saw only loopback, could not reach a listener the adapter opened
     on the host's loopback, and ran in another network namespace.
-  - A replay opens no production page and takes no clicks. The same unit serves [live page zoom](#live-page-zoom).
+  - A passive replay opens no production page and takes no clicks. The same unit serves [live page zoom](#live-page-zoom).
     `config/tool-pins.json` is unchanged.
+  - The optional `profile: "questions-f3-v1"` takes exactly two distinct build folders in reference, candidate order.
+    The profile fixes the synthetic Questions route, desktop, dark, UTC, reduced motion, and fresh profiles at
+    100%, 125%, 200%, and 100%. Additional arguments are refused. Close the ordinary page first. The adapter
+    validates the inputs before connecting and requires an actual `chrome-zoom` ticket. The worker checks the
+    same inputs and the unit handshake before it launches Chrome. Disconnect and cancellation use that ticket's
+    existing unit and private directory cleanup.
+  - Both folders carry a byte-identical `questions-fixture.json` with the fixed route, clock and recorded
+    `responses`, and a `questions-pictures.json` with the reference and candidate PNG SHA-256 values. Their
+    hashes and the build hashes are in the result. The fixed Questions audit uses the fixture's detail
+    `questions_list` reply for comparison labels, version, interval, counts and artifact identity. The reference
+    proves these comparison values through DOM and embedded image bytes, with the retained source checked
+    separately. The candidate additionally proves consumption of exact offline replies. Its `replay.json`
+    entries identify an allowed method, exact path and normalized JSON request body (null for GET), successful
+    status, content type and body. These records are memory-only with no upstream. The reference retains its
+    restrictive CSP and its in-page fixture audit. The candidate uses the fixed same-origin fixture policy.
+  - The fixed actions expand the comparison, fill an unsent draft, zoom the image, select a side by trusted touch
+    when the control is visible, and check image identity, focus, scroll, crop and draft through original-image
+    return and collapse/reopen at 125% and 200%. The report retains native dimensions, visible text geometry,
+    trusted touch observations and original PNGs with digests. A reviewer reads the frames for readability.
+    The reset checks the initial and final 100% frames. The profile records allowlisted operation names, counts
+    and hashes, with no raw request or response bodies. Unexpected traffic, navigation, downloads, popups,
+    ambiguous controls, unproven data or state, and any CSP violation leave the overall result negative.
+    Retained frames and successful interaction steps remain usable as partial observations. Synthetic checks do
+    not qualify the selected product pair or the separate Atlas transfer.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and
   returns the observed `pointerType` and `isTrusted` for the target's pointer down and up. Both events
   must be trusted touch events. The adapter restores its input emulation after the tap. Record the app

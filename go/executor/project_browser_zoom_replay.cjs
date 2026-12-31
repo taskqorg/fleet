@@ -308,6 +308,11 @@ async function live(request, rest) {
   try {
     const [line, rest] = await unitLine(process.stdin);
     const request = JSON.parse(line);
+    if (Object.hasOwn(request,'profile')) {
+      try { await questionsReplay(request,rest); }
+      catch { await previewReply({error:'questions-replay-refused'}); }
+      process.exit(0);
+    }
     if (request.live) return await live(request, rest);
     reply = request.preview ? await privatePreview(request) : await replay(request);
     // Only the first line of the failure: it can name a selector or a step, never page content.

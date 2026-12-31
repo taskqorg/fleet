@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -357,6 +358,80 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	mu.Lock()
 	modeOverride = ""
 	mu.Unlock()
+	questionsRoot := filepath.Dir(captures)
+	positive := browserQuestionsReplayFixture(t, filepath.Join(questionsRoot, "questions-clean"), false)
+	negative := browserQuestionsReplayFixture(t, filepath.Join(questionsRoot, "questions-negative"), true)
+	for _, args := range []M{
+		{"profile": "questions-f3-v1", "builds": positive["builds"], "waitFor": "body"},
+		{"profile": "questions-f3-v1", "builds": []string{build, t.TempDir()}},
+	} {
+		send("zoom_replay", args)
+		if report := decM(read()); report["status"] != "refused" || hasNewActiveUnit() {
+			t.Fatalf("invalid Questions input reached a unit: %s", enc(report))
+		}
+	}
+	// An old, unadmitted client can reach the private socket, but it cannot
+	// use the Questions profile. This probes the worker's independent guard.
+	conn, err := net.DialTimeout("unix", zoomReplaySocket(), probeWait)
+	noErr(t, err)
+	noErr(t, conn.SetDeadline(time.Now().Add(probeWait)))
+	_, err = fmt.Fprintln(conn, enc(M{"profile": "questions-f3-v1", "questions": []M{}, "probePort": 1}))
+	noErr(t, err)
+	refusal, readErr := bufio.NewReader(conn).ReadString('\n')
+	noErr(t, conn.Close())
+	noErr(t, readErr)
+	if jStr(decM(refusal), "error") != "questions-replay-refused" {
+		t.Fatalf("Questions worker failed to refuse an unadmitted client: %s", refusal)
+	}
+	deadline := time.Now().Add(probeWait)
+	for hasNewActiveUnit() {
+		if time.Now().After(deadline) {
+			t.Fatal("unadmitted Questions unit remained active")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	send("zoom_replay", positive)
+	clean := grant(nil)
+	cleanReport := decM(read())
+	settle("clean Questions replay", clean)
+	browserCheckQuestionsReplay(t, questionsRoot, cleanReport, false)
+
+	send("zoom_replay", negative)
+	bad := grant(nil)
+	badReport := decM(read())
+	settle("Questions replay with CSP and decision refusals", bad)
+	browserCheckQuestionsReplay(t, questionsRoot, badReport, true)
+
+	startQuestions := func() phaseadmission.Key {
+		send("zoom_replay", positive)
+		ticket := grant(nil)
+		deadline := time.Now().Add(probeWait)
+		for {
+			var launched int
+			noErr(t, db.QueryRow("SELECT count(*) FROM heavy_command_reservation WHERE request_id=? AND pid IS NOT NULL", ticket.ID).Scan(&launched))
+			if launched == 1 {
+				return ticket
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("Questions unit launch was never recorded")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	interrupted := startQuestions()
+	_, err = fmt.Fprintln(in, enc(M{"method": "notifications/cancelled", "params": M{"requestId": 1}}))
+	noErr(t, err)
+	if report := decM(read()); report["status"] != "failed" {
+		t.Fatalf("cancelled Questions replay returned success: %s", enc(report))
+	}
+	settle("Questions replay cancelled after launch", interrupted)
+	disconnected := startQuestions()
+	noErr(t, in.Close())
+	if report := decM(read()); report["status"] != "failed" {
+		t.Fatalf("disconnected Questions replay returned success: %s", enc(report))
+	}
+	settle("Questions replay disconnected after launch", disconnected)
 	browserSceneAdmissionSmoke(t, owner, dir, captures, grant, settle)
 	t.Setenv("FLEET_HEAVY_CONTROL", "")
 	browserPassiveAdmissionSmoke(t, dir, owner.heavyLocal, grant, settle, func(access contract.BrowserAccessReply) {

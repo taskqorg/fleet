@@ -23,6 +23,9 @@ const (
 //go:embed project_browser_zoom_replay.cjs
 var zoomReplayScript string
 
+//go:embed project_browser_questions_replay.cjs
+var questionsReplayScript string
+
 // zoomReplaySocket is the replay unit's socket where an administrator installed it, else empty.
 func zoomReplaySocket() string {
 	path := envOr("FLEET_ZOOM_REPLAY_SOCKET", zoomReplaySocketPath)
@@ -56,8 +59,8 @@ func runZoomReplayWorker([]string) error {
 		return err
 	}
 	defer os.RemoveAll(home)
-	cmd := obs.Command("node", "-e", zoomUnitScript+zoomReplayScript,
-		enc(M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": chrome}))
+	cmd := obs.Command("node", "-e", zoomUnitScript+questionsReplayScript+zoomReplayScript,
+		enc(M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": chrome, "admitted": admitted}))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "LANG=C.UTF-8"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if admitted {

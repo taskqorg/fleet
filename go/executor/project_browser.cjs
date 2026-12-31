@@ -750,12 +750,12 @@ async function prepareBrowser(production) {
   }
 }
 
-async function connectZoomUnit(socketPath, signal, pageOpen = false) {
+async function connectZoomUnit(socketPath, signal, pageOpen = false, profile) {
   if (!process.env.FLEET_HEAVY_CONTROL) return net.connect({path:socketPath, signal});
   signal?.throwIfAborted();
   const {Duplex} = require('node:stream');
   const child = require('node:child_process').spawn(process.env.FLEET_HEAVY_EXECUTOR,
-    ['zoom-transport',socketPath], {stdio:['pipe','pipe','ignore']});
+    ['zoom-transport',socketPath,...(profile ? [profile] : [])], {stdio:['pipe','pipe','ignore']});
   child.on('error',()=>child.stdout.destroy());
   child.stdin.on('error',()=>{});
   const stop = () => { child.stdin.destroy(); child.kill('SIGTERM'); };
@@ -990,7 +990,7 @@ const tools = [
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 const replayTool = {name:'zoom_replay',description:'Real page zoom 100, 125, 200 and reset for one or two built single page apps, in full Chrome inside a private network. Put each build (index.html, assets, optional replay.json {"replies":[{"path","request"?,"status"?,"contentType"?,"body"}]}) in a folder under $TMPDIR. Unanswered requests come back in misses. Returns CSS size, device pixel ratio, visual viewport scale and a PNG path per frame.',
-  inputSchema:{type:'object',properties:{builds:{type:'array',items:{type:'string'},minItems:1,maxItems:2},path:{type:'string'},viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']},waitFor:{type:'string'}},required:['builds'],additionalProperties:false}};
+  inputSchema:{type:'object',properties:{builds:{type:'array',items:{type:'string'},minItems:1,maxItems:2},path:{type:'string'},viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']},waitFor:{type:'string'},profile:{enum:['questions-f3-v1'],description:'Fixed non-writing Questions comparison. Supply only two builds, reference then candidate.'}},required:['builds'],additionalProperties:false}};
 const damChecks = new Map([
   ['verificationMarker', [damVerificationPath]],
   ['reviewQueue', ['/review/index','/review/view']],
@@ -2160,9 +2160,88 @@ async function replayExchange(request, signal) {
     socket.write(JSON.stringify(request) + '\n');
   });
 }
+async function questionsZoomReplay(args, signal) {
+  const {builds, profile, ...extra} = args;
+  const refused = reason => textResult({status:'refused',reason});
+  if (profile !== questionsProfile || Object.keys(extra).length || !Array.isArray(builds) || builds.length !== 2 ||
+      builds[0] === builds[1]) return refused('invalid-questions-replay-input');
+  if (!process.env.FLEET_HEAVY_CONTROL) return refused('questions-replay-admission-required');
+  if (page) return refused('close-open-browser-before-questions-replay');
+  let prepared, buildsProof;
+  try {
+    const root = fs.realpathSync(path.dirname(cfg.captureDir));
+    if (builds.some(directory => typeof directory !== 'string' || !path.isAbsolute(directory) ||
+        fs.realpathSync(directory) !== path.resolve(directory))) return refused('invalid-questions-build-path');
+    prepared = builds.map(directory => replayBuild(root,directory));
+    if (path.resolve(builds[0]) === path.resolve(builds[1])) return refused('same-questions-build');
+    buildsProof = questionsReplayInputs(prepared).map(({provenance},index) => ({
+      role:index === 0 ? 'reference' : 'candidate', ...provenance, samples:[],
+    }));
+  } catch { return refused('invalid-questions-replay-input'); }
+  let reached = false, isolated = false, socket, input, complete = false;
+  let reason = 'questions-replay-unit-ended', step = 0;
+  const probe = net.createServer(peer => { reached = true; peer.destroy(); });
+  try {
+    await new Promise((resolve,reject) => {
+      probe.once('error',reject);
+      probe.listen(0,'127.0.0.1',resolve);
+    });
+    socket = await connectZoomUnit(replaySocket,signal,false,profile);
+    input = readline.createInterface({input:socket,crlfDelay:Infinity});
+    socket.write(JSON.stringify({profile,questions:prepared,probePort:probe.address().port})+'\n');
+    for await (const line of input) {
+      const packet = JSON.parse(line);
+      if (packet.error) { reason = 'questions-replay-unit-refused'; break; }
+      if (!isolated) {
+        if (reached || typeof packet.netns !== 'string' || packet.netns === fs.readlinkSync('/proc/self/ns/net') ||
+            !Array.isArray(packet.interfaces) || packet.interfaces.some(name => name !== 'lo')) break;
+        isolated = true;
+        continue;
+      }
+      if (packet.complete === true && step === 2 * questionsLevels.length) {
+        complete = true;
+        break;
+      }
+      const index = Math.floor(step / questionsLevels.length), level = step % questionsLevels.length;
+      const {sample} = packet;
+      if (index > 1 || packet.index !== index || sample?.percent !== questionsLevels[level] ||
+          !Array.isArray(sample.frames)) break;
+      const frames = sample.frames.map(({png,sha256,...frame}) => {
+        const bytes = Buffer.from(png,'base64');
+        if (createHash('sha256').update(bytes).digest('hex') !== sha256 ||
+            bytes.length < 33 || bytes.readUInt32BE(16) !== 1440 || bytes.readUInt32BE(20) !== 900)
+          throw Error('questions-frame-proof-invalid');
+        return {...frame,sha256,...savePNGData(bytes)};
+      });
+      buildsProof[index].samples.push({...sample,frames});
+      step++;
+    }
+  } catch {
+    reason = signal.aborted ? 'questions-replay-cancelled' : 'questions-replay-transport-failed';
+  } finally {
+    input?.close();
+    socket?.destroy();
+    probe.close();
+  }
+  if (!isolated || reached) return textResult({status:'failed',reason});
+  for (const {samples} of buildsProof) {
+    const first = samples[0], reset = samples[3];
+    if (first?.frames.length === 1 && reset?.frames.length === 1) {
+      reset.reset = first.frames[0].sha256 === reset.frames[0].sha256 &&
+        JSON.stringify(first.geometry) === JSON.stringify(reset.geometry) &&
+        first.readbackSha256 === reset.readbackSha256 ? 'verified' : 'differs';
+    }
+  }
+  const success = complete && buildsProof.every(({samples}) =>
+    samples[3]?.reset === 'verified' && samples.every(s => s.interaction === 'verified' && s.transport?.status === 'clean'));
+  return textResult({status:success ? 'replayed' : 'failed',profile,
+    ...(!success && {reason:complete ? 'questions-replay-evidence-failed' : reason}),
+    isolation:{interfaces:['lo'],hostLoopback:'unreachable'}, builds:buildsProof});
+}
 async function zoomReplay(args, signal) {
   const {builds, path:route = '/', viewport = 'desktop', colorScheme = 'dark', waitFor, ...rest} = args;
   if (!replaySocket) return textResult({status:'unsupported', reason:'zoom-replay-unit-not-installed'});
+  if (Object.hasOwn(args,'profile')) return questionsZoomReplay(args,signal);
   if (Object.keys(rest).length || !Array.isArray(builds) || builds.length < 1 || builds.length > 2 ||
       typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//') || !Object.hasOwn(viewports, viewport) ||
       !['dark','light'].includes(colorScheme) || (waitFor !== undefined && typeof waitFor !== 'string'))

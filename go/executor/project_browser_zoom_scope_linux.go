@@ -198,7 +198,9 @@ func dialAdmittedZoomUnit(ctx context.Context, socket string, reply heavyLocalRe
 }
 
 func runZoomTransport(args []string) error {
-	if len(args) != 1 || !filepath.IsAbs(args[0]) || os.Getenv("FLEET_HEAVY_CONTROL") == "" {
+	const questionsProfile = "questions-f3-v1"
+	if (len(args) != 1 && (len(args) != 2 || args[1] != questionsProfile)) ||
+		!filepath.IsAbs(args[0]) || os.Getenv("FLEET_HEAVY_CONTROL") == "" {
 		return errors.New("zoom replay: admission binding unavailable")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -210,6 +212,9 @@ func runZoomTransport(args []string) error {
 	defer socket.Close()
 	lease, endLease := observeHeavyOwner(ctx, socket, reply.Ticket)
 	defer endLease()
+	if len(args) == 2 && reply.Ticket == nil {
+		return errors.New("zoom replay: Questions requires a chrome-zoom ticket")
+	}
 	stopInput := context.AfterFunc(lease, func() { _ = os.Stdin.Close() })
 	defer stopInput()
 	if _, err := fmt.Fprintln(os.Stdout, "admission-ready"); err != nil {
