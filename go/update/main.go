@@ -39,6 +39,7 @@ const releaseKey = "eT+0MVUmjUvvItJGhR3rUqW5PBzvE8QbD9Uq/wjAHlQ="
 const releasesURL = "https://github.com/taskqorg/fleet/releases"
 
 const pdsCoordinatorReleases = "/home/fleet/releases"
+const pds18UpdaterExecutable = "/opt/fleet/update/fleet-update"
 
 // pdsExecutorData is the data directory of PDS18's executor (FLEET_DATA_DIR in its env file): its real path, so that
 // it does not depend on a link at the default path, which the install-path guard refuses.
@@ -369,6 +370,7 @@ func (u *updater) runPDS18() error {
 	// host, so a hold on PDS18's work host must not freeze it: 2026-11-26 a hold set to let pds18-native's executor take
 	// work kept a coordinator fix from the hosts that needed it. FLEET_RELEASE_PAUSE stops new releases for all.
 	_, autoUpdate := u.coordinatorSelf()
+	updaterReplaced := false
 	if r := u.cycle(coord, "on", u.latest); r != nil {
 		coord.st.Last = r
 		if err := save(); err != nil {
@@ -376,8 +378,10 @@ func (u *updater) runPDS18() error {
 		}
 		// From the root-owned stage, never from /home/fleet; a resumed check (no stage this run) leaves the copy as is.
 		if src := filepath.Join(stage, r.Version+".tmp", "fleet-update"); r.State == "ok" && exists(src) {
-			if err := installUpdater(src, "/opt/fleet/update/fleet-update"); err != nil {
+			if err := installUpdater(src, pds18UpdaterExecutable); err != nil {
 				log.Print("copy fleet-update to /opt/fleet/update: ", err)
+			} else {
+				updaterReplaced = true
 			}
 		}
 	}
@@ -413,7 +417,11 @@ func (u *updater) runPDS18() error {
 			return err
 		}
 	}
-	return stepSpan("publisher", "", func() error { return reconcilePublisher(context.Background(), execR) })
+	if err := stepSpan("publisher", "", func() error { return reconcilePublisher(context.Background(), execR) }); err != nil {
+		return err
+	}
+	recordPDS18UpdaterDigest(updaterReplaced)
+	return nil
 }
 
 type coordinatorRestartFailure contract.CoordinatorFailureStage

@@ -195,6 +195,10 @@ For a manual PDS18 coordinator rollback, read the release named by `previous` un
 
 **Initial rollout.** Qualify and roll out a native release that contains the guard and does not contain the trigger column drop. Wait for the coordinator release to be healthy and verify that the updater at the existing timer's `ExecStart` path, `/opt/fleet/update/fleet-update`, matches the updater binary from that signed Linux release. Coordinator health alone does not show that the updater copy succeeded. Record the guard release and updater digest before admitting the separately approved migration. If the digest cannot be confirmed, keep the migration pending.
 
+**Installed updater evidence.** A successful run of the existing root PDS18 updater unit can add `update.self_digest` to its `update.pds18` trace. Under the update lock it checks the effective unit, invocation and PID, and verifies that the protected regular executable and the running image are the same unchanged file before and after hashing. Only `current` carries `fleet.update.self_sha256`. A successful replacement reports `replaced`. An inconclusive check reports `unknown` or leaves the observation absent. The check does not gate the update.
+
+Use a direct `telemetry_trace` read with existing full system access. The coordinator may report `fleet.update.self_source=pds18-root-spool` only after verifying the retained root batch and matching its complete, unique span set to persisted rows with their original timestamps and nanosecond durations. This includes exactly one matching zero-drop reading in the batch's separate loss trace. Missing, changed or unreadable source or rows leave the observation unverified. Use a fresh `current` observation after normal update and independently compare its digest with the updater member of the verified signed Linux archive for the reported version. Retain that comparison separately from the trace.
+
 Failure classes:
 
 | Failure | Result |

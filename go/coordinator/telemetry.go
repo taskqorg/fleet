@@ -401,6 +401,7 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			skipped++
 			continue
 		}
+		clearUpdaterEvidence(s.Attrs)
 		if q.host.TelemetryOnly && (s.Service != "executor" || s.Kind != obs.KindCheck ||
 			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading" && s.Name != "telemetry.gap") || s.ExecutionID != nil) {
 			skipped++
@@ -555,6 +556,10 @@ func (q *Request) decisionOnlyBound(key string) bool {
 // spanHasAttr: the SQL test that the caller can see the attribute {param} (named key) on a span, so a decision that is
 // withheld never selects a span or adds to an aggregate.
 func (q *Request) spanHasAttr(param, key string) string {
+	switch key {
+	case updaterSource, updaterState, updaterSHA:
+		return "0"
+	}
 	has := "mapContains(attrs, {" + param + ":String})"
 	if q.decisionOnlyBound(key) {
 		has += " AND notEmpty(ifNull(project_id, ''))"
@@ -889,6 +894,10 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 }
 
 func telemetryTraceRead(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
+	return telemetryTraceFrom(q, r, readProtectedUpdaterBatch)
+}
+
+func telemetryTraceFrom(q *Request, r *contract.TelemetryTraceRequest, readUpdaterBatch func(string) []byte) (contract.TelemetryTraceReply, error) {
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
 	if r.TaskId != nil {
@@ -904,7 +913,7 @@ func telemetryTraceRead(q *Request, r *contract.TelemetryTraceRequest) (contract
 		}
 		// The task's chain: its states, waits and delivery stages, and its runs.
 		const limit = 500
-		if err := readTraceSpans(q, &out, "task_id = {task:String} AND (startsWith(name, 'task.') OR name = 'execution')", map[string]string{"task": id}, limit+1); err != nil {
+		if err := readTraceSpans(q, &out, "task_id = {task:String} AND (startsWith(name, 'task.') OR name = 'execution')", map[string]string{"task": id}, limit+1, nil); err != nil {
 			return out, fail(503, "Span store unavailable")
 		}
 		if len(out.Spans) > limit {
@@ -933,7 +942,7 @@ func telemetryTraceRead(q *Request, r *contract.TelemetryTraceRequest) (contract
 			AND attrs['fleet.store_key'] = {store:String}
 			AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start < fromUnixTimestamp64Milli({before:Int64})`
 		const limit = 500
-		if err := readTraceSpans(q, &out, filter, params, limit+1); err != nil {
+		if err := readTraceSpans(q, &out, filter, params, limit+1, nil); err != nil {
 			return out, fail(503, "Span store unavailable")
 		}
 		if len(out.Spans) > limit {
@@ -1009,7 +1018,11 @@ func telemetryTraceRead(q *Request, r *contract.TelemetryTraceRequest) (contract
 		params["e"] = e
 		filter += " AND (execution_id = {e:String} OR execution_id IS NULL AND parent_span_id IN (SELECT span_id FROM span WHERE trace_id = {t:String} AND execution_id = {e:String}))"
 	}
-	if err := readTraceSpans(q, &out, filter, params, 10000); err != nil {
+	var updaterBatch func(string) []byte
+	if r.TraceId != nil && r.ExecutionId == nil && q.hubSpanProjects == nil && q.person != nil && fullAccess(q.person) {
+		updaterBatch = readUpdaterBatch
+	}
+	if err := readTraceSpans(q, &out, filter, params, 10000, updaterBatch); err != nil {
 		if r.Pass != nil {
 			return out, fail(503, "Span store unavailable")
 		}
@@ -1038,6 +1051,7 @@ type spanRow struct {
 }
 
 func (x *spanRow) span() contract.Span {
+	clearUpdaterEvidence(x.Attrs)
 	opt := func(s string) *string {
 		if s == "" {
 			return nil
@@ -1062,21 +1076,42 @@ func (x *spanRow) span() contract.Span {
 	return s
 }
 
-// readTraceSpans accepts only fixed predicates and binds caller inputs separately.
-func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int) error {
+// queryTraceRows accepts only fixed predicates and binds caller inputs separately.
+func queryTraceRows(q *Request, filter string, params map[string]string, limit int) ([]spanRow, error) {
 	where := q.spanFilter(params)
 	params["limit"] = strconv.Itoa(limit)
 	var rows []spanRow
-	if err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
-	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
+	err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
+	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows)
+	return rows, err
+}
+
+func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int, updaterBatch func(string) []byte) error {
+	rows, err := queryTraceRows(q, filter, params, limit)
+	if err != nil {
 		return err
+	}
+	var evidence *obs.Span
+	if updaterBatch != nil && len(rows) < limit {
+		evidence = verifiedUpdaterEvidence(q, params["t"], rows, updaterBatch)
 	}
 	for _, x := range rows {
 		if x.Visible == 0 {
 			out.Hidden++
 			continue
 		}
-		out.Spans = append(out.Spans, q.spanOf(&x))
+		span := q.spanOf(&x)
+		if evidence != nil && span.SpanId == evidence.SpanID {
+			if span.Attrs == nil {
+				span.Attrs = make(map[string]string)
+			}
+			span.Attrs[updaterSource] = "pds18-root-spool"
+			span.Attrs[updaterState] = evidence.Attrs[updaterState]
+			if digest := evidence.Attrs[updaterSHA]; digest != "" {
+				span.Attrs[updaterSHA] = digest
+			}
+		}
+		out.Spans = append(out.Spans, span)
 	}
 	return nil
 }

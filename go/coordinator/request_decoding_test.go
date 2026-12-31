@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -107,6 +109,8 @@ func TestRequestDecoding(t *testing.T) {
 			t.Errorf("while draining: %d %q %s, want 503 with Retry-After, %s", w.Code, w.Body, server.Outcome, obs.Refused)
 		}
 	})
+
+	t.Run("protected updater trace", checkProtectedUpdaterTrace)
 
 	// A host deletes its spans on a 200: it gets one only for a batch on this disk, and ClickHouse is not asked. While
 	// the span table is behind, the rules that read it keep what they found (fleet-telemetry.md#6-rules).
@@ -219,6 +223,8 @@ func TestRequestDecoding(t *testing.T) {
 		ruleHostSilent = silent
 		dir := updateSpanDir
 		defer func() { updateSpanDir = dir }()
+		absentSpool := filepath.Join(t.TempDir(), "absent")
+		updateSpanDir = absentSpool
 		noLongest := false // the store refuses the read of the longest runs, and that one alone
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch sql, _ := io.ReadAll(r.Body); {
@@ -332,7 +338,7 @@ func TestRequestDecoding(t *testing.T) {
 			"problem:absence:program.publisher Program publisher has sent no telemetry for 31 minutes" + unknown; err != nil || silence != want {
 			t.Errorf("silent programs: %q, %v; want %q", silence, err, want)
 		}
-		updateSpanDir = dir
+		updateSpanDir = absentSpool
 		noLongest = true
 		passIntervals.Store("invented", 10*time.Second)
 		defer passIntervals.Delete("invented")
@@ -389,7 +395,7 @@ func TestRequestDecoding(t *testing.T) {
 		}
 		var trace contract.TelemetryTraceReply
 		reader := &Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Grants: []personGrant{{"project", "mine"}}}}
-		if err := readTraceSpans(reader, &trace, "name = 'host.disk'", map[string]string{}, 1); err != nil ||
+		if err := readTraceSpans(reader, &trace, "name = 'host.disk'", map[string]string{}, 1, nil); err != nil ||
 			!strings.Contains(sql, "attrs['fleet.disk.project_scope'] = 'exclusive'") {
 			t.Errorf("a scoped trace read was missing the exclusive disk filter: %v: %s", err, sql)
 		}
@@ -399,7 +405,7 @@ func TestRequestDecoding(t *testing.T) {
 		reply = `{"Name":"task_get","Kind":"server","Visible":1,"Attrs":{"fleet.decision.version":"1","http.route":"task_get"}}
 {"Name":"other"}`
 		trace = contract.TelemetryTraceReply{}
-		if err := readTraceSpans(hub, &trace, "trace_id = {t:String}", map[string]string{"t": "1"}, 9); err != nil || trace.Hidden != 1 ||
+		if err := readTraceSpans(hub, &trace, "trace_id = {t:String}", map[string]string{"t": "1"}, 9, nil); err != nil || trace.Hidden != 1 ||
 			len(trace.Spans) != 1 || !maps.Equal(trace.Spans[0].Attrs, map[string]string{"http.route": "task_get"}) ||
 			!strings.Contains(sql, "FROM span WHERE trace_id = {t:String} ORDER BY") || strings.Contains(sql, "fleet.decision") {
 			t.Errorf("a trace read through the Hub: %+v, %v: %s", trace, err, sql)
@@ -429,4 +435,257 @@ func TestRequestDecoding(t *testing.T) {
 			t.Error("a moment and a range together were accepted")
 		}
 	})
+}
+
+// Exercise the actual spool format, writer queue, host intake and trace reader. The loopback store
+// projects the trace rows from the received JSONEachRow insert, with per-case loss or corruption.
+func checkProtectedUpdaterTrace(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the protected PDS18 updater spool is Linux-only")
+	}
+	previousStore, previousWriter := spanStore, spanWriter
+	previousHost, previousService, previousVersion := obs.HostID, obs.Service, obs.Version
+	defer func() {
+		spanStore, spanWriter = previousStore, previousWriter
+		obs.HostID, obs.Service, obs.Version = previousHost, previousService, previousVersion
+	}()
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "spans")
+	batch := obs.BatchFiles(spool)
+	obs.HostID, obs.Service, obs.Version = "fixture-updater", "fleet-update", "1.0.0"
+	obs.SetSink(batch.Add)
+	finish := obs.Root("update.pds18")
+	_, child := obs.Start(t.Context(), "update.self_digest", obs.KindInternal)
+	child.Set(updaterState, "current")
+	child.Set(updaterSHA, digest)
+	child.Set(updaterSource, "from-caller")
+	child.End(nil)
+	_, step := obs.Start(t.Context(), "update.publisher", obs.KindInternal)
+	step.Set("fleet.fixture", "kept")
+	step.End(nil)
+	finish(nil)
+	obs.SetSink(nil)
+	if err := batch.Write(); err != nil {
+		t.Fatal(err)
+	}
+	obs.HostID, obs.Service = "fixture-coordinator", "coordinator"
+	entries, err := os.ReadDir(spool)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("batch files: %v %v", entries, err)
+	}
+	name := entries[0].Name()
+	readFixture := func(name string) []byte { return readUpdaterBatch(dir, "spans", name, uint32(os.Geteuid())) }
+	data := readFixture(name)
+	if data == nil || decodeUpdaterBatch(data) == nil {
+		t.Fatal("the real updater batch format, including its separate loss trace, was refused")
+	}
+	if got := readUpdaterBatch(dir, "spans", name, uint32(os.Geteuid())+1); got != nil {
+		t.Fatal("file from the wrong owner qualified")
+	}
+	if os.Geteuid() != 0 && readUpdaterBatch(dir, "spans", name, 0) != nil {
+		t.Fatal("non-root file qualified as a root source")
+	}
+
+	var original []json.RawMessage
+	for _, line := range bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n")) {
+		original = append(original, json.RawMessage(line))
+	}
+	footer := original[len(original)-1]
+	var loss obs.Span
+	if err := json.Unmarshal(footer, &loss); err != nil || loss.TraceID == child.TraceID {
+		t.Fatalf("expected the independent loss trace: %v, %v", loss.TraceID, err)
+	}
+	lost := bytes.Replace(footer, []byte(`"fleet.span_dropped":"0"`), []byte(`"fleet.span_dropped":"1"`), 1)
+	withLoss := bytes.Replace(data, footer, lost, 1)
+	if bytes.Equal(data, withLoss) || decodeUpdaterBatch(withLoss) != nil ||
+		decodeUpdaterBatch(bytes.TrimSuffix(data, append(slices.Clone(footer), '\n'))) != nil {
+		t.Fatal("lost spans or a missing final loss reading qualified")
+	}
+
+	var reply atomic.Value
+	reply.Store([]spanRow(nil))
+	var lossReply atomic.Value
+	lossReply.Store([]spanRow(nil))
+	var unavailable atomic.Bool
+	var lossUnavailable atomic.Bool
+	ready := make(chan struct{}, 1)
+	inserted := make(chan []obs.Span, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Query().Get("query"), "INSERT INTO span ") {
+			var spans []obs.Span
+			decoder := json.NewDecoder(r.Body)
+			for decoder.More() {
+				var span obs.Span
+				if err := decoder.Decode(&span); err != nil {
+					t.Error(err)
+					w.WriteHeader(400)
+					return
+				}
+				spans = append(spans, span)
+			}
+			inserted <- spans
+			return
+		}
+		sql, _ := io.ReadAll(r.Body)
+		if strings.HasPrefix(string(sql), "SELECT ") {
+			if unavailable.Load() {
+				w.WriteHeader(503)
+				return
+			}
+			rows := reply.Load().([]spanRow)
+			switch r.URL.Query().Get("param_t") {
+			case child.TraceID:
+			case loss.TraceID:
+				if lossUnavailable.Load() {
+					w.WriteHeader(503)
+					return
+				}
+				rows = lossReply.Load().([]spanRow)
+			default:
+				t.Error("the trace read selected the wrong trace")
+			}
+			enc := json.NewEncoder(w)
+			for _, row := range rows {
+				_ = enc.Encode(row)
+			}
+			return
+		}
+		select {
+		case ready <- struct{}{}: // schema request: the real writer has opened its local queue
+		default:
+		}
+	}))
+	defer server.Close()
+	spanStore = &obs.ClickHouse{URL: server.URL}
+	spanWriter = &obs.Writer{CH: spanStore, Path: filepath.Join(dir, "span-writer.db"), Every: time.Millisecond}
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer func() { stop(); spanWriter.Wait(time.Second) }()
+	spanWriter.Run(ctx)
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("the writer did not open")
+	}
+	receive := func() []obs.Span {
+		t.Helper()
+		select {
+		case spans := <-inserted:
+			return spans
+		case <-ctx.Done():
+			t.Fatal("the writer never sent the received rows")
+			return nil
+		}
+	}
+
+	if err := storeProtectedUpdaterBatch(data, name); err != nil {
+		t.Fatal(err)
+	}
+	var rows, lossRows []spanRow
+	for _, span := range receive() {
+		row := spanRow{Visible: 1, TraceID: span.TraceID, SpanID: span.SpanID, Parent: span.ParentSpanID,
+			Service: span.Service, HostID: span.HostID, Version: span.Version, Name: span.Name, Kind: span.Kind,
+			Start: span.Start, DurationNs: span.DurationNs, Outcome: span.Outcome, ErrorClass: span.ErrorClass, Attrs: span.Attrs}
+		if span.TraceID == loss.TraceID {
+			lossRows = append(lossRows, row)
+			continue
+		}
+		rows = append(rows, row)
+	}
+	req := &contract.TelemetryTraceRequest{TraceId: &child.TraceID}
+	q := &Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Owner: true}}
+	check := func(want string, person *Request, readBatch func(string) []byte) int {
+		t.Helper()
+		out, err := telemetryTraceFrom(person, req, readBatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := ""
+		for _, span := range out.Spans {
+			if span.SpanId == child.SpanID {
+				found = span.Attrs[updaterSHA]
+			}
+			if source := span.Attrs[updaterSource]; source != "" && (source != "pds18-root-spool" || want == "" || span.SpanId != child.SpanID) {
+				t.Fatalf("unexpected source on %s: %q", span.Name, source)
+			}
+			if span.Name == step.Name && span.Attrs["fleet.fixture"] != "kept" {
+				t.Fatal("ordinary span attribute was stripped")
+			}
+		}
+		if found != want {
+			t.Fatalf("digest = %q, want %q", found, want)
+		}
+		return len(out.Spans)
+	}
+	if len(rows) != 3 || len(lossRows) != 1 {
+		t.Fatalf("writer returned %d updater and %d loss rows, want 3 and 1", len(rows), len(lossRows))
+	}
+	reply.Store(rows)
+	lossReply.Store(lossRows)
+	check(digest, q, readFixture)
+	changedLoss := lossRows[0]
+	changedLoss.Attrs = maps.Clone(changedLoss.Attrs)
+	changedLoss.Attrs["fleet.span_dropped"] = "1"
+	for _, badLoss := range [][]spanRow{nil, {lossRows[0], lossRows[0]}, {changedLoss}} {
+		lossReply.Store(badLoss)
+		if check("", q, readFixture) != len(rows) {
+			t.Fatal("an invalid persisted loss reading hid ordinary updater spans")
+		}
+	}
+	lossReply.Store(lossRows)
+	lossUnavailable.Store(true)
+	if check("", q, readFixture) != len(rows) {
+		t.Fatal("an unavailable loss trace hid ordinary updater spans")
+	}
+	lossUnavailable.Store(false)
+	lossTrace, err := telemetryTraceFrom(q, &contract.TelemetryTraceRequest{TraceId: &loss.TraceID}, readFixture)
+	if err != nil || len(lossTrace.Spans) != 1 || lossTrace.Spans[0].Attrs["fleet.span_dropped"] != "0" ||
+		lossTrace.Spans[0].Attrs[updaterSource] != "" {
+		t.Fatalf("ordinary loss reading: %+v, %v", lossTrace, err)
+	}
+	check("", q, func(string) []byte { return nil })
+	path := filepath.Join(spool, name)
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(digest), []byte(strings.Repeat("a", 64)), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("", q, readFixture)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(digest, q, readFixture)
+	scoped := *q
+	scoped.hubSpanProjects = []string{"fixture"}
+	check("", &scoped, readFixture)
+	scoped.hubSpanProjects, scoped.person = nil, &Person{Grants: []personGrant{{"project", "fixture"}}}
+	check("", &scoped, readFixture)
+	for _, change := range []func([]spanRow) []spanRow{
+		func(rows []spanRow) []spanRow { return rows[:2] },
+		func(rows []spanRow) []spanRow { rows[2] = rows[1]; return rows },
+		func(rows []spanRow) []spanRow { rows[0].DurationNs++; return rows },
+		func(rows []spanRow) []spanRow {
+			start, _ := time.Parse(obs.TimeFormat, rows[0].Start)
+			rows[0].Start = start.Add(time.Microsecond).Format(obs.TimeFormat)
+			return rows
+		},
+		func(rows []spanRow) []spanRow { rows[1].Visible = 0; return rows },
+	} {
+		reply.Store(change(slices.Clone(rows)))
+		check("", q, readFixture)
+	}
+	unavailable.Store(true)
+	if out, err := telemetryTraceFrom(q, req, readFixture); err == nil || len(out.Spans) != 0 {
+		t.Fatalf("unavailable store gave evidence: %+v, %v", out, err)
+	}
+
+	host := &Request{host: &authHost{HostID: "fixture-updater"}}
+	in := &contract.SpanBatchRequest{BatchId: "fixture", Spans: original}
+	out, err := hostSpans(host, in)
+	if reply, ok := out.(contract.SpanBatchReply); err != nil || !ok || reply.Accepted != int64(len(original)) {
+		t.Fatalf("ordinary upload: %+v, %v", out, err)
+	}
+	for _, span := range receive() {
+		if span.Attrs[updaterSHA] != "" || span.Attrs[updaterSource] != "" || span.Attrs[updaterState] != "" {
+			t.Fatal("an ordinary upload kept caller-supplied evidence")
+		}
+	}
 }
