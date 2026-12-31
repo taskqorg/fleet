@@ -203,6 +203,7 @@ var referenceMap = []objectRef{
 	{table: "experiment_note", column: "experiment_id", kind: "experiment", mode: refOwn},
 	{table: "experiment_note", column: "project_id", kind: "project", mode: refOwn},
 	{table: "host_setting", column: "host_id", kind: "host", mode: refKeep},
+	{table: "local_usage", column: "host_id", mode: refNone},
 	{table: "person_grant", column: "object_id", mode: refNone}, // the people file's projection, reloaded from the file
 	{table: "price_entry", column: "id", mode: refNone},
 	{table: "project_code", column: "project_id", mode: refNone}, // codes are never reused

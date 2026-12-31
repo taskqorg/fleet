@@ -135,7 +135,8 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
 | `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
-| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box and the cost of a question. Local Codex and Claude token totals are unknown while the daily local-agent input is unavailable. |
+| `localUsage` | Daily local Claude and Codex token sums (`inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, per-host/harness/day/model `rows`, and `missingDays`) reported by personal macOS executors through the `local-usage` Schedule job (`local_usage` table). Kept separate from Fleet totals, cost and run counts; omitted for project-scoped reads. A day with no use is stored as an explicit zero; an unreported or denied day stays in `missingDays`. |
+| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box and the cost of a question. Local Codex and Claude tokens are reported separately in `localUsage` with any missing UTC days named. |
 
 **Cost.** `{billedUsd, subscriptionUsd, basis, unpriced, repricing}`: the two known USD figures, never added, with the one
 basis of their runs, `mixed` when they differ, or `unavailable`. A run without one ready

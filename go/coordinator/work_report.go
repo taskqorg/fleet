@@ -48,7 +48,6 @@ var workReportNotes = []string{
 	"Review sessions are found by profile id (a part of it starts with thresholds.reviewProfile); unit.reviewRounds counts recorded review verdicts instead.",
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
 	"unit.unownedP50Ms and unownedP95Ms run from the loss of a run to the next start in its task, also while another run of the task works.",
-	"Local Codex and Claude token totals are unknown: the report has no daily local-agent usage input. Fleet run totals cover managed work.",
 }
 
 type workThresholds struct {
@@ -123,6 +122,7 @@ type workReportIn struct {
 	refreshedAt                  string
 	deliveryProblem              string // the delivery pass's last problem
 	deliveryFrom                 string // the day the delivery history starts (YYYY-MM-DD)
+	localUsage                   *contract.WorkReportLocalUsage
 }
 
 func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (contract.AnalyticsWorkReportReply, error) {
@@ -289,6 +289,11 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 			}
 			log.Printf("work report: pull request links: %v", err)
 			in.prRunsMissing = true
+		}
+	}
+	if !in.projectCheck && fullAccess(q.person) {
+		if in.localUsage, err = readLocalUsage(q, in.mid, in.to, in.now); err != nil {
+			return out, err
 		}
 	}
 	out = workReportOf(in)
@@ -759,7 +764,15 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	out := contract.AnalyticsWorkReportReply{From: in.mid.Format(time.RFC3339Nano), To: in.to.Format(time.RFC3339Nano), PreviousFrom: in.from.Format(time.RFC3339Nano),
 		Hours: in.hours, Thresholds: th.reply(), Totals: cur.reply(), Previous: prev.reply(),
 		ByProject: byProject.rows(), ByProfile: byProfile.rows(), ByBot: byBot.rows(), ByModel: byModel.rows(), ByHost: byHost.rows(),
-		TopSessions: []contract.WorkReportSession{}, Notes: slices.Clone(workReportNotes)}
+		TopSessions: []contract.WorkReportSession{}, LocalUsage: in.localUsage, Notes: slices.Clone(workReportNotes)}
+	switch {
+	case in.localUsage == nil:
+		out.Notes = append(out.Notes, "Local Codex and Claude token totals are omitted for project-scoped reports.")
+	case len(in.localUsage.MissingDays) > 0:
+		out.Notes = append(out.Notes, "Local Codex and Claude tokens are reported separately in localUsage and never added to Fleet totals or cost; missing UTC days: "+strings.Join(in.localUsage.MissingDays, ", ")+".")
+	default:
+		out.Notes = append(out.Notes, "Local Codex and Claude tokens are reported separately in localUsage and never added to Fleet totals or cost.")
+	}
 	if in.projectCheck {
 		out.Notes = append(out.Notes, "The report covers only this delivery check's project.")
 	} else {

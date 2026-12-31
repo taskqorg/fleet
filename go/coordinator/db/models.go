@@ -1682,6 +1682,18 @@ type LiveExecutionHourScope struct {
 	Revision  string
 }
 
+type LocalUsage struct {
+	HostID           string
+	Harness          string
+	Day              string
+	Model            string
+	InputTokens      int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	OutputTokens     int64
+	ReportedAt       time.Time
+}
+
 type ManagedAccount struct {
 	ID                       string
 	Name                     *string

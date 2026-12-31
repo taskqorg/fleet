@@ -585,6 +585,88 @@ exit 2
 			t.Fatalf("retried login observation = %+v", obs)
 		}
 	})
+	t.Run("local usage scan", func(t *testing.T) {
+		home := t.TempDir()
+		claudeDir := filepath.Join(home, ".claude", "projects", "proj-a")
+		codexDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "30")
+		if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(codexDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile := func(t *testing.T, p, s string) {
+			t.Helper()
+			if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Claude: streaming chunks with same message.id, resumed/forked copy repeating msg-1, plus a Fleet session.
+		writeFile(t, filepath.Join(claudeDir, "sess-1.jsonl"), strings.Join([]string{
+			`{"type":"assistant","timestamp":"2026-12-30T10:00:00Z","sessionId":"sess-1","message":{"id":"msg-1","model":"claude-opus-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":500,"cache_creation_input_tokens":50,"output_tokens":10}}}`,
+			`{"type":"assistant","timestamp":"2026-12-30T10:00:02Z","sessionId":"sess-1","message":{"id":"msg-1","model":"claude-opus-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":500,"cache_creation_input_tokens":50,"output_tokens":40}}}`,
+			`{"type":"assistant","timestamp":"2026-12-29T23:59:59Z","sessionId":"sess-1","message":{"id":"msg-old","model":"claude-opus-4-6","usage":{"input_tokens":999,"output_tokens":999}}}`,
+		}, "\n")+"\n")
+		writeFile(t, filepath.Join(claudeDir, "sess-fork.jsonl"), strings.Join([]string{
+			`{"type":"assistant","timestamp":"2026-12-30T10:00:02Z","sessionId":"sess-fork","message":{"id":"msg-1","model":"claude-opus-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":500,"cache_creation_input_tokens":50,"output_tokens":40}}}`,
+			`{"type":"assistant","timestamp":"2026-12-30T11:00:00Z","sessionId":"sess-fork","message":{"id":"msg-2","model":"claude-opus-4-6","usage":{"input_tokens":200,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":60}}}`,
+		}, "\n")+"\n")
+		writeFile(t, filepath.Join(claudeDir, "fleet-sess.jsonl"),
+			`{"type":"assistant","timestamp":"2026-12-30T12:00:00Z","sessionId":"fleet-sess","message":{"id":"msg-fleet","model":"claude-opus-4-6","usage":{"input_tokens":7777,"output_tokens":777}}}`+"\n")
+		// Codex: cumulative counts across day boundary, duplicate line, forked replay + new turn, and a Fleet session.
+		writeFile(t, filepath.Join(codexDir, "rollout-1.jsonl"), strings.Join([]string{
+			`{"timestamp":"2026-12-29T23:50:00Z","type":"session_meta","payload":{"id":"codex-1"}}`,
+			`{"timestamp":"2026-12-29T23:50:01Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}`,
+			`{"timestamp":"2026-12-29T23:55:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100}}}}`,
+			`{"timestamp":"2026-12-30T01:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1500,"cached_input_tokens":500,"output_tokens":180}}}}`,
+			`{"timestamp":"2026-12-30T01:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1500,"cached_input_tokens":500,"output_tokens":180}}}}`,
+		}, "\n")+"\n")
+		writeFile(t, filepath.Join(codexDir, "rollout-fork.jsonl"), strings.Join([]string{
+			`{"timestamp":"2026-12-30T01:05:00Z","type":"session_meta","payload":{"id":"codex-fork"}}`,
+			`{"timestamp":"2026-12-30T01:05:01Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}`,
+			`{"timestamp":"2026-12-30T01:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1500,"cached_input_tokens":500,"output_tokens":180}}}}`,
+			`{"timestamp":"2026-12-30T02:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":700,"output_tokens":250}}}}`,
+		}, "\n")+"\n")
+		writeFile(t, filepath.Join(codexDir, "rollout-fleet.jsonl"), strings.Join([]string{
+			`{"timestamp":"2026-12-30T03:00:00Z","type":"session_meta","payload":{"id":"fleet-codex"}}`,
+			`{"timestamp":"2026-12-30T03:00:01Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}`,
+			`{"timestamp":"2026-12-30T03:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9999,"cached_input_tokens":0,"output_tokens":999}}}}`,
+		}, "\n")+"\n")
+
+		rows, notRead := scanLocalUsage(home, []string{"2026-12-28", "2026-12-30"}, map[string]bool{"fleet-sess": true, "fleet-codex": true}, nil)
+		if len(notRead) != 0 {
+			t.Fatalf("unexpected notRead = %v", notRead)
+		}
+		want := []contract.LocalUsageRow{
+			{Harness: "claude", Day: "2026-12-28", Model: ""},
+			{Harness: "claude", Day: "2026-12-30", Model: "claude-opus-4-6", InputTokens: 300, CacheReadTokens: 600, CacheWriteTokens: 50, OutputTokens: 100},
+			{Harness: "codex", Day: "2026-12-28", Model: ""},
+			// Codex day 2026-12-30: turn1 delta (500 raw - 300 cached = 200 in, 300 cache, 80 out) + fork turn2 delta (500 raw - 200 cached = 300 in, 200 cache, 70 out).
+			{Harness: "codex", Day: "2026-12-30", Model: "gpt-5.3-codex", InputTokens: 500, CacheReadTokens: 500, CacheWriteTokens: 0, OutputTokens: 150},
+		}
+		if !slices.Equal(rows, want) {
+			t.Fatalf("scanLocalUsage = %+v\nwant %+v", rows, want)
+		}
+		if os.Geteuid() != 0 {
+			deniedHome := t.TempDir()
+			deniedClaude := filepath.Join(deniedHome, ".claude", "projects")
+			if err := os.MkdirAll(deniedClaude, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(deniedClaude, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(deniedClaude, 0o700) })
+			rows, notRead = scanLocalUsage(deniedHome, []string{"2026-12-30"}, nil, nil)
+			if len(notRead) != 1 || notRead[0] != "claude: not read" {
+				t.Fatalf("denied notRead = %v", notRead)
+			}
+			// Codex missing dir -> explicit zero row; denied claude -> omitted (unknown, never zero).
+			if len(rows) != 1 || rows[0].Harness != "codex" || rows[0].Model != "" {
+				t.Fatalf("denied rows = %+v", rows)
+			}
+		}
+	})
 }
 
 // Logic check L11, executor side: a credential in git's output or cut at a read border of an uploaded file is found.

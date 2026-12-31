@@ -580,6 +580,14 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if b.CleanProjectBaseline != nil && (kind != string(contract.CommandKindHostProjectCleanup) || status != "completed") {
 		return nil, "", fail(400, "Invalid host project cleanup receipt")
 	}
+	if b.LocalUsage != nil && (kind != string(contract.CommandKindLocalUsage) || status != "completed") {
+		return nil, "", fail(400, "Invalid local usage receipt")
+	}
+	if !wasFinal && kind == string(contract.CommandKindLocalUsage) && status == "completed" {
+		if err := settleLocalUsage(q, c.HostID, b.LocalUsage); err != nil {
+			return nil, "", err
+		}
+	}
 	if cleanup && (status == "completed" || status == "failed") {
 		checkoutProblem, err = settleHostProjectCleanup(q, e, c, cleanupUnconfirmed, isTrue(b.CleanProjectBaseline), deref(b.Error))
 		if err != nil {

@@ -34,6 +34,7 @@ var triggerOps = map[string]string{
 // nothing else.
 var fleetJobs = map[string]string{
 	"price-refresh": "Reads the providers' prices; a changed price waits in a Problem",
+	"local-usage":   "Counts the closed UTC day's local Claude and Codex tokens on personal hosts",
 	"paid-check":    "Keeps one Problem per service whose billed use lacks an amount or a price",
 	"daily-summary": "Sends the owner the day's summary in Telegram",
 	releaseJob:      "Starts Fleet's release when somebody has waited an hour for a merged change",
@@ -84,6 +85,13 @@ func fleetJob(q *Request, r *contract.FleetJobRequest) (contract.FleetJobReply, 
 		note, err := releaseLook(q, time.Now(), githubFleetRead(q.ctx(), q.app), func(q *Request) (contract.PublishingReleaseStartReply, error) {
 			return startFleetRelease(q, projectpublisher.Authorize)
 		})
+		if out.Note = optStr(note); err == nil && note == "" {
+			out.Nothing = ptr(true)
+		}
+		return out, err
+	}
+	if r.Job == "local-usage" {
+		note, err := queueLocalUsage(q, time.Now().UTC())
 		if out.Note = optStr(note); err == nil && note == "" {
 			out.Nothing = ptr(true)
 		}
@@ -428,6 +436,7 @@ func ownEntries(q *Request) error {
 	}{
 		{"daily-summary", "Daily summary", fmt.Sprintf("%02d:00", dailySummaryHour), zone, 0},
 		{"price-refresh", "Price refresh", "00:30", "UTC", 0},
+		{"local-usage", "Local usage", "00:35", "UTC", 0},
 		{"paid-check", "Paid use check", "00:40", "UTC", 0},
 		{releaseJob, "Fleet release", "", "", releaseLookGap},
 	} {

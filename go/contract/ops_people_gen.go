@@ -1604,6 +1604,7 @@ type DailySummaryViewReply struct {
 	LostOrStopped    []DailySummaryStopped     `json:"lostOrStopped"`
 	MoreActions      *DailySummaryMoreActions  `json:"moreActions,omitempty"`
 	OwnerActions     []DailySummaryOwnerAction `json:"ownerActions"`
+	WorkLine         *string                   `json:"workLine,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

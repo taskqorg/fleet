@@ -317,6 +317,22 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 	out.InformationCount = &information
 
+	done = dailySummarySection(q, "work_line")
+	flow, err := q.db().WorkReportTaskFlow(q.ctx(), db.WorkReportTaskFlowParams{
+		WinFrom: workReportPreviousStart(bounds.WindowStart, bounds.WindowEnd),
+		WinMid:  bounds.WindowStart, WinTo: bounds.WindowEnd, ProjectID: optStr(q.hubProject),
+	})
+	var lu *contract.WorkReportLocalUsage
+	if err == nil && q.hubProject == "" && fullAccess(owner) {
+		lu, err = readLocalUsage(q, bounds.WindowStart, bounds.WindowEnd, bounds.WindowEnd)
+	}
+	done()
+	if err != nil {
+		return out, err
+	}
+	line := formatDailyWorkLine(flow, lu)
+	out.WorkLine = &line
+
 	return out, nil
 }
 
