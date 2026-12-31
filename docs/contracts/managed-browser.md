@@ -103,6 +103,18 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   uses the original launch flags, scoped origins and temporary profile. The release keeps its shell pin while
   full Chrome is unqualified on managed hosts. The [Design verifier](../../deploy/design-verifier/README.md)
   uses its own shell renderer.
+- The same workflow has two manual-only candidate scenarios from `main`. The runner selects a fixed commit
+  and a fixed test for each scenario. If the pull request head has changed, it stops before building. It
+  builds and runs the verified source in an isolated
+  Linux process tree with loopback only. The job uses synthetic fixtures and records the checkout, browser
+  pin, measured state and cleanup in its artifact. A trigger cannot provide a commit, script, URL or data.
+  - `questions-native-return` uses the candidate's managed adapter. It measures native 100%, 125%, 200%
+    and a fresh default window, including original-image return, focus, scroll, crop and draft at the
+    enlarged levels. The comparison and its images are synthetic.
+  - `atlas-fixed-view` uses that full Chrome build with the scratch PostgreSQL fixture and the candidate's
+    real coordinator. It checks Atlas in fixed and Latest modes, data refresh, reload, and scope isolation.
+  These observations apply to the stated candidate and fixture. Installed site, release admission, production
+  grants and a design owner's selected originals require their own evidence.
 - <a id="live-page-zoom"></a>Live page zoom: `zoom` then `navigate` on the granted production site, one level at a time, `close` between levels.
   - **Qualification.** The grant is managed and read-only (the Fleet verification target with identity `site-agents`),
     and the host has the replay unit's socket. Without either, `zoom` answers `unsupported`. A unit that is silent,

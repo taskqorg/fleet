@@ -1,0 +1,6 @@
+{
+  "version": "158.0.8127.88",
+  "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-linux64.zip",
+  "sha256": "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e",
+  "entry": "chrome-linux64/chrome"
+}
