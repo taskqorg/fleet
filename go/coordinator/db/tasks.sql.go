@@ -28,22 +28,6 @@ func (q *Queries) QuestionRequestExists(ctx context.Context, arg QuestionRequest
 	return exists, err
 }
 
-const questionSetReworkNote = `-- name: QuestionSetReworkNote :exec
-UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb($1::text)) WHERE question.id = $2 AND question.state='open'
- AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id
-  AND (t.state='cancelled' OR t.state='completed' AND NOT (question.data ? 'fplanAmendmentVersion')))
-`
-
-type QuestionSetReworkNoteParams struct {
-	Note string
-	ID   string
-}
-
-func (q *Queries) QuestionSetReworkNote(ctx context.Context, arg QuestionSetReworkNoteParams) error {
-	_, err := q.db.Exec(ctx, questionSetReworkNote, arg.Note, arg.ID)
-	return err
-}
-
 const taskAccept = `-- name: TaskAccept :exec
 UPDATE task SET accepted_by= $1,accepted_at=now(),accepted_artifact_ids= $2::text[], acceptance_evidence = $3::jsonb, delivered_result=NULL WHERE id= $4
 `
@@ -2378,7 +2362,7 @@ func (q *Queries) TaskQuestionProject(ctx context.Context, id string) (string, e
 }
 
 const taskQuestions = `-- name: TaskQuestions :many
-SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
+SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,updated_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,coalesce(to_jsonb(nullif(question.cause, '')), data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(CASE WHEN state='withdrawn' THEN data->'withdrawal'->>'reason' END,data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN $1::boolean AND state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  (data->'coverageResetAt')::jsonb AS coverage_reset,
@@ -2442,6 +2426,7 @@ type TaskQuestionsRow struct {
 	Answer               *string
 	AnsweredBy           *string
 	AnsweredAt           *time.Time
+	UpdatedAt            time.Time
 	State                string
 	ArtifactIds          []byte
 	Cause                []byte
@@ -2496,6 +2481,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 			&i.Answer,
 			&i.AnsweredBy,
 			&i.AnsweredAt,
+			&i.UpdatedAt,
 			&i.State,
 			&i.ArtifactIds,
 			&i.Cause,

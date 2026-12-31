@@ -80,6 +80,14 @@ func whomOf(q *Request, email, none string) string {
 	return signatureWord(name, signatureLetters)
 }
 
+// questionReceiptDirector freezes the established director label without exposing their email.
+func questionReceiptDirector(q *Request) string {
+	if byAgent(q) && q.person != nil {
+		return whomOf(q, q.person.Email, "")
+	}
+	return ""
+}
+
 // sessionLive: a session counts as live for this long after its last call.
 const sessionLive = time.Hour
 
@@ -303,10 +311,23 @@ func signQuestions(q *Request, questions ...*contract.ProjectQuestion) error {
 	if err != nil {
 		return err
 	}
+	var answered []string
+	for _, v := range questions {
+		if v.State == "answered" {
+			answered = append(answered, v.Id)
+		}
+	}
+	receipts, err := answerReceipts(q, answered)
+	if err != nil {
+		return err
+	}
 	for i, v := range questions {
 		v.RightsOf = rightsOf(deref(v.AnsweredBy))
 		v.Actor = deref(personOr(&v.Actor, names, subjects[i]+" asked"))
 		v.AnsweredBy = personOr(v.AnsweredBy, names, subjects[i]+" answered")
+		if receipt, ok := receipts[v.Id]; ok {
+			v.AnswerReceipt = questionReceiptView(receipt)
+		}
 	}
 	return nil
 }

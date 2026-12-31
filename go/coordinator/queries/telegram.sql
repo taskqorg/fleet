@@ -185,7 +185,9 @@ WHERE id = @id AND state = 'pending' AND kind = 'photo';
 
 -- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = @state, telegram_message_id = sqlc.narg(telegram_message_id), sent_at = clock_timestamp(),
-  error = sqlc.narg(error)
+  error = sqlc.narg(error),
+  payload = CASE WHEN sqlc.narg(provider_edit_at)::bigint IS NOT NULL AND payload ? 'questionVersion'
+    THEN payload || jsonb_build_object('providerEditAt', sqlc.narg(provider_edit_at)::bigint) ELSE payload END
 WHERE id = @id AND state = 'pending';
 
 -- name: TelegramOutboxFence :execrows
@@ -331,7 +333,7 @@ ORDER BY q.seq;
 
 -- name: TelegramPrivateDecisions :many
 -- Delivery candidates and existing cards. humanOnly contributes to delivery routing.
-SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, q.updated_at, t.code AS task_code,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   (q.project_id IS NULL)::boolean AS outside_project, q.addressed_to,
@@ -530,7 +532,8 @@ waiting_history AS MATERIALIZED (
   FROM history_outbox h
   JOIN (VALUES (''), (':ru'), (':context'), (':context:ru'), (':recommendation:ru')) v(suffix)
     ON right(h.id, length(v.suffix)) = v.suffix
-  WHERE h.state = 'sent' AND position(' · waiting: ' in h.text) > 0
+  WHERE h.state = 'sent' AND (position(' · waiting: ' in h.text) > 0
+    OR position(' · Awaiting delivery' in h.text) > 0 OR position(' · Ожидает доставки' in h.text) > 0)
 )
 SELECT q.id, q.kind::text AS kind, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.options, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
@@ -556,13 +559,15 @@ CROSS JOIN LATERAL (VALUES (CASE
     -- The request id comes from an array: under row security '||' in the condition keeps message_request from serving it,
     -- and every message of the session was read for each waiting card.
     -- Worked out in its own lateral step with OFFSET 0, the statement took 4.9 s a call in production, not 0.3 s (2026-12-29).
-    AND EXISTS (SELECT 1 FROM (
+    AND (EXISTS (SELECT 1 FROM task_wake w WHERE w.id=ANY(ARRAY(SELECT 'reply:'||q.id))
+           AND w.disposition NOT IN ('ordinary message admitted','ordinary message recorded'))
+      OR EXISTS (SELECT 1 FROM (
         SELECT m.execution_id FROM message m
         WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
             UNION ALL SELECT s.id FROM session s WHERE q.session_id IS NULL AND s.task_id=q.task_id))
           AND m.request_id=ANY(ARRAY(SELECT 'reply:'||q.id)) AND m.source='wake' AND m.tombstoned_at IS NULL OFFSET 0
       ) reply JOIN execution x ON x.id=reply.execution_id
-      WHERE x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
+      WHERE x.started_at IS NOT NULL AND x.tombstoned_at IS NULL))
   THEN base_history.id || ':delivered'
   WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
     AND prior_history.telegram_message_id=o.telegram_message_id AND (
@@ -613,11 +618,30 @@ ORDER BY q.seq;
 -- name: TelegramQuestionMessage :one
 -- The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
 -- The IDs distinguish room cards, /needs replies, private cards and reminders.
-SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHERE chat_id = @chat_id AND telegram_message_id = @telegram_message_id
-  AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1;
+SELECT split_part(card.id, ':', 2)::text AS question_id, card.id,
+  coalesce(edit.version, card.payload->>'questionVersion', '')::text AS question_version,
+  card.created_at,
+  (sqlc.arg(quoted_edit_at)::bigint > 0 AND edit.version IS NULL
+    AND (coalesce(card.payload ? 'questionVersion', false) OR edit.matched))::boolean AS edit_unverified
+FROM telegram_outbox card
+CROSS JOIN LATERAL (
+  SELECT CASE WHEN min(revision) = max(revision) THEN nullif(min(revision), '') END AS version,
+    count(*) > 0 AS matched
+  FROM (
+    SELECT coalesce(e.payload->>'questionVersion', '') AS revision
+    FROM telegram_outbox e
+    WHERE sqlc.arg(quoted_edit_at)::bigint > 0
+      AND e.chat_id=card.chat_id AND e.telegram_message_id=card.telegram_message_id AND e.edit_message_id=card.telegram_message_id
+      AND e.state='sent' AND e.kind='edit' AND e.id ~ '^(qcopy|qrem|qrepair|qmedia|qframe|qlog|qend):'
+      AND CASE WHEN starts_with(e.id, 'qend:qn:') THEN split_part(e.id, ':', 3) ELSE split_part(e.id, ':', 2) END=split_part(card.id, ':', 2)
+      AND e.payload->>'providerEditAt'=sqlc.arg(quoted_edit_at)::bigint::text
+  ) versions
+) edit
+WHERE card.chat_id=sqlc.arg(chat_id)::bigint AND card.telegram_message_id=sqlc.narg(telegram_message_id)::bigint AND card.state='sent'
+  AND card.id ~ '^(q|qn|qp|qr):' LIMIT 1;
 
 -- name: TelegramQuestionGet :one
-SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id,
+SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id, q.updated_at,
   q.code, q.task_id, t.code AS task_code, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project_context
 FROM question q

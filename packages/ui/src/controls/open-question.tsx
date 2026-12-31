@@ -16,7 +16,7 @@ export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?
  * One open question as a card: its choices, a typed answer, or for a key request a password field with Add key and
  * decline. `title` replaces the question's text (a list names the asking session first).
  */
-export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean }) {
+export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean; receiptTimeZone?: string }) {
   const authority = () => deliveryAuthorityContent(p.q);
   const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
   const reworkOnly = () => p.q.answerEligibility === 'rework-only';
@@ -40,6 +40,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         blockedAnswers={blockedAnswers()}
         allowTyped={!isOwnerActionQuestion(p.q) && p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
         evidenceAfterAnswer={p.evidenceAfterAnswer}
+        receiptTimeZone={p.receiptTimeZone}
         question={text()}
         choiceCard={p.q.choiceCard}
         context={

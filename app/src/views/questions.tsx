@@ -7,7 +7,7 @@ import { markContent } from '../content-timing.ts';
 import { decisionEligibility, useAnswers } from '../answers.ts';
 import { inboxRequest, inboxQuestion } from '../nav-counts.ts';
 import { isCode } from '../codes.ts';
-import { prefsRead, scopeIds } from '../prefs.ts';
+import { prefs, prefsRead, scopeIds } from '../prefs.ts';
 import { hasWorkOrigin, useLocation, useSearch, useTalkContext, useWorkSelection } from '../router.ts';
 import { useOp } from '../store.ts';
 import { useSearchBox } from '../url.ts';
@@ -128,7 +128,7 @@ function QuestionDetail(props: { id: string }) {
           }</Show>
           <Switch>
             <Match when={row().state === 'open'}>
-              <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer />
+              <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer receiptTimeZone={prefs.value.timezone} />
               <Show when={eligibility() === 'unknown' && read.error}>
                 <ErrorBanner text="The decision could not be refreshed." onRetry={read.reload} />
               </Show>
@@ -136,7 +136,8 @@ function QuestionDetail(props: { id: string }) {
             <Match when={row().state === 'answered'}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={answerChoices(row())}
                 artifactIds={row().artifactIds} evidenceAfterAnswer choiceCard={row().choiceCard}
-                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: row().answeredBy ?? undefined, reworkNote: row().reworkNote, answerDelivery: row().answerDelivery ?? 'delivery state unavailable' }} />
+                detailTitle={row().text.split("\n", 1)[0]} receiptTimeZone={prefs.value.timezone}
+                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: row().answeredBy ?? undefined, reworkNote: row().reworkNote, answerReceipt: row().answerReceipt, answerDelivery: row().answerDelivery ?? 'delivery state unavailable' }} />
             </Match>
             <Match when={true}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={[]}

@@ -1908,7 +1908,7 @@ func TestSQLRules(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, err := answerTaskFailure(q, row, questionData{TaskFailureTriage: &taskFailureTriage{}}, retryFailedTask, testOwnerEmail); err != nil {
+				if _, err := answerTaskFailure(q, row, questionData{TaskFailureTriage: &taskFailureTriage{}}, retryFailedTask, testOwnerEmail, nil); err != nil {
 					return err
 				}
 				return q.tx.QueryRow(q.ctx(), `SELECT substring(target FROM 6) FROM audit_log WHERE field='retry_of' AND value=to_jsonb($1::text)`, task).Scan(&next)

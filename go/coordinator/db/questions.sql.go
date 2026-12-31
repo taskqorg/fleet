@@ -155,7 +155,8 @@ func (q *Queries) ModelLineQuestions(ctx context.Context, profile string) ([]Mod
 
 const questionAnswer = `-- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=$1,answered_by=$2,
- answered_at=CASE WHEN $3::boolean THEN clock_timestamp() ELSE $4 END WHERE id=$5
+ answered_at=CASE WHEN $3::boolean THEN clock_timestamp() ELSE $4 END,
+ data=CASE WHEN $5::jsonb IS NULL THEN data ELSE coalesce(data,'{}'::jsonb)||$5::jsonb END WHERE id=$6
 `
 
 type QuestionAnswerParams struct {
@@ -163,6 +164,7 @@ type QuestionAnswerParams struct {
 	AnsweredBy  *string
 	AnsweredNow bool
 	AnsweredAt  *time.Time
+	AnswerData  []byte
 	ID          string
 }
 
@@ -172,6 +174,7 @@ func (q *Queries) QuestionAnswer(ctx context.Context, arg QuestionAnswerParams) 
 		arg.AnsweredBy,
 		arg.AnsweredNow,
 		arg.AnsweredAt,
+		arg.AnswerData,
 		arg.ID,
 	)
 	return err
@@ -180,17 +183,36 @@ func (q *Queries) QuestionAnswer(ctx context.Context, arg QuestionAnswerParams) 
 const questionAnswerReceipts = `-- name: QuestionAnswerReceipts :many
 WITH answered AS MATERIALIZED (
  SELECT q.id, q.data, q.execution_id, 'reply:'||q.id AS reply_id,
+  ARRAY['qlog:'||q.id,'qlog:'||q.id||':ru','qlog:'||q.id||':delivered',
+   'qlog:'||q.id||':resend','qlog:'||q.id||':resend:ru','qlog:'||q.id||':resend:delivered',
+   'qend:'||q.id,'qend:'||q.id||':delivered']::text[] AS answer_edits,
   (CASE WHEN q.session_id IS NOT NULL THEN ARRAY[q.session_id]
    ELSE ARRAY(SELECT s.id FROM session s WHERE s.task_id=q.task_id) END)::text[] AS reply_sessions
  FROM question q WHERE q.id=ANY($1::text[]) AND q.state='answered'
+), needs_edit AS MATERIALIZED (
+ SELECT DISTINCT ON (o.chat_id,o.edit_message_id)
+  split_part(o.id, ':', 3) AS question_id,o.state
+ FROM telegram_outbox o
+ JOIN answered a ON a.id=split_part(o.id, ':', 3)
+ WHERE o.id >= 'qend:qn:' AND o.id < 'qend:qo:'
+   AND starts_with(o.id, 'qend:qn:') AND o.state IN ('sent','failed')
+ ORDER BY o.chat_id,o.edit_message_id,o.created_at DESC,o.id DESC
+), failed_needs AS (
+ SELECT DISTINCT question_id FROM needs_edit WHERE state='failed'
 )
-SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_note,
+SELECT question.id, (question.data->'answerReceipt')::jsonb AS receipt, coalesce(question.data->>'reworkNote','')::text AS rework_note,
  e.started_at AS delivered_at,
+ (coalesce(edit.state='failed',false) OR failed_needs.question_id IS NOT NULL)::boolean AS channel_update_failed,
+ (coalesce(w.disposition NOT IN ('ordinary message admitted','ordinary message recorded',
+   'read by asking session','decision recorded','design selection advances implementation'),false)
+  OR coalesce(qm.state IN ('failed','cancelled'),false)
+  OR coalesce(e.state IN ('failed','cancelled') AND e.started_at IS NULL,false))::boolean AS delivery_ended,
+ coalesce(s.title,'')::text AS recipient,
  coalesce(nullif(e.profile_id,''),nullif(origin.profile_id,''),nullif(origin.harness,''),'agent')::text AS agent,
  coalesce(CASE
+  WHEN w.disposition NOT IN ('ordinary message admitted','ordinary message recorded') THEN w.disposition
   WHEN e.id IS NOT NULL THEN coalesce(nullif(e.data->>'waitDetail',''),e.wait_reason::text,
    CASE WHEN e.state IN ('failed','cancelled') THEN 'reply run ended before starting' ELSE 'host placement' END)
-  WHEN w.disposition IN ('read by asking session','design selection advances implementation','decision recorded') THEN w.disposition
   WHEN w.cursor_id IS NOT NULL THEN coalesce(w.disposition,w.wait_reason,'waiting for answer read confirmation')
   WHEN qm.state IN ('failed','cancelled') THEN coalesce(nullif(qm.payload->>'error',''),'reply requires recovery')
   WHEN qm.id IS NOT NULL THEN coalesce(nullif(qm.payload->>'error',''),'earlier conversation work')
@@ -200,27 +222,37 @@ SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_no
  coalesce(CASE WHEN e.data->>'waitDetail'<>'' THEN e.id END,'')::text AS waiting_run
 FROM answered question
 LEFT JOIN task_wake w ON w.id=question.reply_id
+LEFT JOIN failed_needs ON failed_needs.question_id=question.id
 LEFT JOIN LATERAL (
- SELECT m.execution_id FROM message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
+ SELECT m.execution_id,m.session_id FROM message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
  AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) message ON true
 LEFT JOIN execution e ON e.id=message.execution_id AND e.tombstoned_at IS NULL
+LEFT JOIN session s ON s.id=message.session_id AND s.tombstoned_at IS NULL
 LEFT JOIN execution origin ON origin.id=question.execution_id
 LEFT JOIN LATERAL (
  SELECT m.id,m.state,m.payload FROM queued_message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
  AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) qm ON true
+LEFT JOIN LATERAL (
+ SELECT o.state FROM telegram_outbox o WHERE o.id=ANY(question.answer_edits)
+ ORDER BY o.created_at DESC, o.id DESC LIMIT 1
+) edit ON true
 `
 
 type QuestionAnswerReceiptsRow struct {
-	ID          string
-	ReworkNote  string
-	DeliveredAt *time.Time
-	Agent       string
-	Status      string
-	WaitingRun  string
+	ID                  string
+	Receipt             []byte
+	ReworkNote          string
+	DeliveredAt         *time.Time
+	ChannelUpdateFailed bool
+	DeliveryEnded       bool
+	Recipient           string
+	Agent               string
+	Status              string
+	WaitingRun          string
 }
 
 // The reply request id and the reply's sessions are columns of a materialized row set: an expression of question.id
@@ -238,8 +270,12 @@ func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]Q
 		var i QuestionAnswerReceiptsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Receipt,
 			&i.ReworkNote,
 			&i.DeliveredAt,
+			&i.ChannelUpdateFailed,
+			&i.DeliveryEnded,
+			&i.Recipient,
 			&i.Agent,
 			&i.Status,
 			&i.WaitingRun,
@@ -265,47 +301,42 @@ func (q *Queries) QuestionExists(ctx context.Context, id string) (bool, error) {
 	return exists, err
 }
 
-const questionLockState = `-- name: QuestionLockState :one
-
-SELECT state FROM question WHERE id=$1 FOR UPDATE
-`
-
-// The question state machine (question_states.go, docs/designs/fleet-standard.md S5).
-func (q *Queries) QuestionLockState(ctx context.Context, id string) (QuestionState, error) {
-	row := q.db.QueryRow(ctx, questionLockState, id)
-	var state QuestionState
-	err := row.Scan(&state)
-	return state, err
-}
-
-const questionOpenForCauseRedirect = `-- name: QuestionOpenForCauseRedirect :one
+const questionForCauseRedirect = `-- name: QuestionForCauseRedirect :one
 WITH target_cause AS (
   SELECT coalesce(
-    $3::text,
-    (SELECT p.cause FROM problem p WHERE p.id = $2::text LIMIT 1)
+    $4::text,
+    (SELECT p.cause FROM problem p WHERE p.id = $3::text LIMIT 1)
   ) AS cause
 )
 SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class, q.holds_work FROM question q, target_cause tc
-WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.id <> $1::text
+WHERE q.tombstoned_at IS NULL AND q.id <> $1::text
+  AND (q.state = 'open' OR ($2::boolean AND q.state = 'answered'
+    AND q.data->'answerReceipt'->>'sourceQuestionId' = $1::text))
   AND (
     (tc.cause IS NOT NULL AND q.cause = tc.cause)
-    OR ($2::text IS NOT NULL AND (
-      q.data->>'problemId' = $2::text
-      OR q.id = (SELECT p.question_id FROM problem p WHERE p.id = $2::text AND p.state = 'open')
+    OR ($3::text IS NOT NULL AND (
+      q.data->>'problemId' = $3::text
+      OR q.id = (SELECT p.question_id FROM problem p WHERE p.id = $3::text AND p.state = 'open')
     ))
   )
-ORDER BY q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE
+ORDER BY (q.state = 'answered') DESC, q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE
 `
 
-type QuestionOpenForCauseRedirectParams struct {
-	ExcludeID string
-	ProblemID *string
-	Cause     *string
+type QuestionForCauseRedirectParams struct {
+	ExcludeID     string
+	FollowReceipt bool
+	ProblemID     *string
+	Cause         *string
 }
 
-// Current open question for the same cause (or same Problem / historical Problem cause for legacy rows without cause).
-func (q *Queries) QuestionOpenForCauseRedirect(ctx context.Context, arg QuestionOpenForCauseRedirectParams) (Question, error) {
-	row := q.db.QueryRow(ctx, questionOpenForCauseRedirect, arg.ExcludeID, arg.ProblemID, arg.Cause)
+// Current compatible replacement, or the receipt for a submission made through the original card.
+func (q *Queries) QuestionForCauseRedirect(ctx context.Context, arg QuestionForCauseRedirectParams) (Question, error) {
+	row := q.db.QueryRow(ctx, questionForCauseRedirect,
+		arg.ExcludeID,
+		arg.FollowReceipt,
+		arg.ProblemID,
+		arg.Cause,
+	)
 	var i Question
 	err := row.Scan(
 		&i.ID,
@@ -336,6 +367,19 @@ func (q *Queries) QuestionOpenForCauseRedirect(ctx context.Context, arg Question
 	return i, err
 }
 
+const questionLockState = `-- name: QuestionLockState :one
+
+SELECT state FROM question WHERE id=$1 FOR UPDATE
+`
+
+// The question state machine (question_states.go, docs/designs/fleet-standard.md S5).
+func (q *Queries) QuestionLockState(ctx context.Context, id string) (QuestionState, error) {
+	row := q.db.QueryRow(ctx, questionLockState, id)
+	var state QuestionState
+	err := row.Scan(&state)
+	return state, err
+}
+
 const questionOpenLive = `-- name: QuestionOpenLive :one
 SELECT EXISTS (SELECT 1 FROM question WHERE id=$1 AND state='open' AND tombstoned_at IS NULL)
 `
@@ -348,8 +392,29 @@ func (q *Queries) QuestionOpenLive(ctx context.Context, id string) (bool, error)
 	return exists, err
 }
 
+const questionReceiptChange = `-- name: QuestionReceiptChange :exec
+WITH published AS (
+ INSERT INTO change (kind,id,project_id,task_id,session_id,holder,op)
+ SELECT 'question',q.id,q.project_id,q.task_id,q.session_id,
+  CASE WHEN NOT (q.data ? 'deliveryAuthority') AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
+   THEN nullif(q.addressed_to,'') END,'U' FROM question q
+ WHERE q.id=$1 AND q.state='answered' AND q.tombstoned_at IS NULL
+ RETURNING id
+)
+SELECT fleet_enqueue_wake('fleet_change','') WHERE EXISTS (SELECT 1 FROM published)
+`
+
+// Refresh receipt consumers without changing the question version or its record.
+func (q *Queries) QuestionReceiptChange(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, questionReceiptChange, id)
+	return err
+}
+
 const questionRestPut = `-- name: QuestionRestPut :exec
-UPDATE question SET data= $1, project_id=coalesce(project_id, $2) WHERE id= $3
+UPDATE question SET data = $1::jsonb
+ || CASE WHEN state='answered' AND data ? 'answerReceipt' THEN jsonb_build_object('answerReceipt',data->'answerReceipt') ELSE '{}'::jsonb END
+ || CASE WHEN state='answered' AND data ? 'reworkNote' THEN jsonb_build_object('reworkNote',data->'reworkNote') ELSE '{}'::jsonb END,
+ project_id=coalesce(project_id, $2) WHERE id = $3
 `
 
 type QuestionRestPutParams struct {

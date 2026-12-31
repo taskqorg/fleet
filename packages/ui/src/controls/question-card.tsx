@@ -5,14 +5,15 @@ import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createDraft } from '../drafts.ts';
 import { isSubmitEnter } from '../keys.ts';
 import { Button } from './primitives.tsx';
-import { utcClock, exact } from '../format.ts';
+import { Disclosure } from './tables.tsx';
+import { utcClock, exact, zonedClock, zonedTime } from '../format.ts';
 import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
 import { answerReceiptText, type AnswerReceipt, type QuestionChoice } from '../answer.ts';
 
 /**
  * Open: the question, its choices as buttons in the asker's order (the asker's default is primary), then a one-line
  * answer that sends on Enter. Failed: the recovery question in the danger tone (Retry, Open), with no typed answer.
- * Answered: one muted line; the card's owner then shows the next open question in its place.
+ * Answered: the recorded decision, authorship, delivery and full remark disclosure.
  */
 export function QuestionCard(p: {
   code?: string | null; questionId?: string | null; artifactIds?: unknown; showImages?: boolean;
@@ -20,6 +21,8 @@ export function QuestionCard(p: {
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
   answered?: { answer: string; at: number; by?: string } & AnswerReceipt;
+  receiptTimeZone?: string;
+  detailTitle?: string;
   readOnly?: boolean;
   allowTyped?: boolean;
   blockedAnswers?: readonly string[];
@@ -38,7 +41,7 @@ export function QuestionCard(p: {
   const [secret, setSecret] = createSignal('');
   const [fromField, setFromField] = createSignal(false);
   let card: HTMLDivElement | undefined;
-  let receiptElement: HTMLSpanElement | undefined;
+  let receiptElement: HTMLDivElement | undefined;
   let submittedFromCard = false;
   const rememberFocus = () => { submittedFromCard = !!card?.contains(document.activeElement); };
   const decision = () => p.choiceCard?.decision ?? p.question;
@@ -86,7 +89,6 @@ export function QuestionCard(p: {
   return (
     <Show
       when={p.answered}
-      keyed
       fallback={
         <div ref={card} class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!p.choiceCard || buttons().some(c => (c.value ?? c.label) === reworkValue()) || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
           {ref()}
@@ -186,12 +188,16 @@ export function QuestionCard(p: {
     >
       {a => <div class="qcard answered" data-ui="question-card">
         {ref()}
-        <span ref={receiptElement} role="status" tabindex={-1}><strong>Answered</strong> · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer}
-          <Show when={a.answerDelivery !== undefined || a.reworkNote !== undefined}>{answerReceiptText(a)}</Show>
-          <Show when={a.by}> · {a.by}</Show><Show when={Number.isFinite(a.at)}> · <time class="when" datetime={new Date(a.at).toISOString()} data-tip={exact(a.at)}>{utcClock(a.at)}</time></Show>
-        </span>
+        <div ref={receiptElement} tabindex={-1}>
+          <Show when={a().answerReceipt} fallback={<span role="status"><strong>Answered</strong> · {buttons().find(choice => choice.value === a().answer)?.label ?? a().answer}
+            <Show when={a().answerDelivery !== undefined || a().reworkNote !== undefined}>{answerReceiptText(a())}</Show>
+            <Show when={a().by}> · {a().by}</Show><Show when={Number.isFinite(a().at)}> · <time class="when" datetime={new Date(a().at).toISOString()} data-tip={exact(a().at)}>{utcClock(a().at)}</time></Show>
+          </span>}>
+            <QuestionReceipt answer={a()} decision={buttons().find(choice => choice.value === a().answer)?.label ?? a().answer} timeZone={p.receiptTimeZone} />
+          </Show>
+        </div>
         <Show when={p.evidenceAfterAnswer}>
-          <p class="qcard-q">{linkCodes(decision(), 0)}</p>
+          <Show when={!a().answerReceipt || decision() !== p.detailTitle}><p class="qcard-q">{linkCodes(decision(), 0)}</p></Show>
           <QuestionImages text={p.question} questionId={p.questionId} artifactIds={p.artifactIds} />
           <For each={Array.isArray(p.artifactIds) ? [...new Set(p.artifactIds.filter((id): id is string => typeof id === 'string'))] : []}>
             {id => <EntityCode kind="result" id={id} form="full" />}
@@ -222,4 +228,95 @@ export function QuestionAnswerField(p: {
     <Button type="submit" label="Answer" busyLabel="Sending…" kind="primary" busy={p.sending}
       disabledReason={p.pending ? 'Sending the answer' : p.value.trim() ? undefined : 'Write an answer first'} />
   </form>;
+}
+
+
+const receiptCopy = {
+  en: {
+    rework: 'Request changes', recorded: 'Recorded', unknownActor: 'Author unknown', behalf: 'on behalf of',
+    agentUnknown: 'agent unconfirmed', unknownChannel: 'channel unknown', recordedOnly: 'No handoff required',
+    pending: 'Awaiting delivery', undelivered: 'Not delivered', noRecipient: 'No receiving conversation', delivered: 'Delivered', read: 'Read by asking session', unknown: 'Delivery unconfirmed',
+    failed: 'PilotQ · card update failed', note: 'Remark', shortened: 'shortened', noNote: 'No remark',
+    expand: 'Full remark', collapse: 'Collapse remark',
+  },
+  ru: {
+    rework: 'Запросить изменения', recorded: 'Записано', unknownActor: 'Автор неизвестен', behalf: 'поручитель',
+    agentUnknown: 'агент не подтверждён', unknownChannel: 'канал неизвестен', recordedOnly: 'Передача не требуется',
+    pending: 'Ожидает доставки', undelivered: 'Не доставлено', noRecipient: 'Нет разговора для доставки', delivered: 'Доставлено', read: 'Прочитано в разговоре', unknown: 'Доставка не подтверждена',
+    failed: 'PilotQ · карточка не обновилась', note: 'Замечание', shortened: 'сокращено', noNote: 'Без замечания',
+    expand: 'Полный текст замечания', collapse: 'Свернуть замечание',
+  },
+};
+
+export function QuestionReceipt(p: {
+  answer: { answer: string; at: number; by?: string } & AnswerReceipt;
+  decision?: string;
+  timeZone?: string;
+}) {
+  const receipt = () => p.answer.answerReceipt;
+  const locale = () => (receipt()?.locale ?? globalThis.navigator?.language)?.startsWith('ru') ? 'ru' : 'en';
+  const copy = () => receiptCopy[locale()];
+  const clockZone = () => p.timeZone || 'UTC';
+  const decision = () => p.answer.answer === 'Request changes' && (p.decision === undefined || p.decision === 'Request changes')
+    ? copy().rework : p.decision ?? p.answer.answer;
+  const delivery = () => {
+    switch (receipt()?.deliveryState) {
+      case 'pending': return copy().pending;
+      case 'undelivered': return copy().undelivered;
+      case 'delivered': return copy().delivered;
+      case 'read': return copy().read;
+      case 'recorded': return copy().recordedOnly;
+      default: return copy().unknown;
+    }
+  };
+  const time = (at: number) => {
+    const formatLocale = locale() === 'ru' ? 'ru-RU' : 'en-GB';
+    return <time datetime={new Date(at).toISOString()} data-tip={zonedTime(at, clockZone(), formatLocale)}>{zonedClock(at, clockZone(), formatLocale)}</time>;
+  };
+  const channel = () => {
+    switch (receipt()?.channel) {
+      case 'hub': return 'Hub';
+      case 'telegram': return 'Telegram';
+      case 'web': return 'Web';
+      case 'agent': return 'Fleet';
+      default: return copy().unknownChannel;
+    }
+  };
+  const note = () => p.answer.reworkNote ?? receipt()?.reworkNote;
+  const [expandedNote, setExpandedNote] = createSignal<string>();
+  const expanded = () => !!note() && expandedNote() === note();
+  const preview = () => Array.from(note() ?? '');
+  const clipped = () => preview().length > 300;
+  return <div class="receipt-content">
+    <div class="receipt-facts" role="status">
+      <strong>{decision()}</strong>
+      <span>{copy().recorded}<Show when={Number.isFinite(p.answer.at)}> {time(p.answer.at)}</Show></span>
+    </div>
+    <div class="receipt-actor">
+      {p.answer.by || copy().unknownActor}
+      <Show when={receipt()?.onBehalfOf}>{person => <> · {copy().behalf} {person()}</>}</Show>
+      {' · '}{channel()}
+      <Show when={receipt()?.agentParticipationUnknown}> · {copy().agentUnknown}</Show>
+    </div>
+    <div class="receipt-facts" role="status">
+      <span class={['delivered', 'read'].includes(receipt()?.deliveryState ?? '') ? 'receipt-delivery' : undefined}>
+        {delivery()}<Show when={receipt()?.recipient}>{name => <> · {name()}</>}</Show>
+        <Show when={receipt()?.waitReason}>{reason => <> · {reason() === "no task worker or PM session" ? copy().noRecipient : reason()}</>}</Show>
+        <Show when={receipt()?.deliveredAt}>{at => <> · {time(Date.parse(at()))}</>}</Show>
+      </span>
+      <Show when={receipt()?.channelUpdateFailed}><span class="receipt-channel">{copy().failed}</span></Show>
+    </div>
+    <Show keyed when={note()} fallback={<span class="receipt-note-label">{copy().noNote}</span>}>{full =>
+      <section class="receipt-note" aria-label={copy().note}>
+        <div class="receipt-note-label">{copy().note}<Show when={clipped() && !expanded()}> · {copy().shortened}</Show></div>
+        <Show when={clipped()}>
+          <Disclosure cls="receipt-full" open={expanded()} summary={expanded() ? copy().collapse : copy().expand}
+            onToggle={open => setExpandedNote(open ? full : undefined)}>
+            <p>{full}</p>
+          </Disclosure>
+        </Show>
+        <Show when={!expanded()}><p>{preview().slice(0, 300).join('')}{clipped() ? '…' : ''}</p></Show>
+      </section>
+    }</Show>
+  </div>;
 }

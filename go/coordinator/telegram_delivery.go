@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -283,7 +282,7 @@ func telegramActionableCard(card db.TelegramCardDeliveriesRow, id, kind, lang st
 			}
 			link = link || button["url"] != ""
 			if suffix, ok := strings.CutPrefix(button["callback_data"], prefix); ok {
-				n, err := strconv.Atoi(suffix)
+				n, _, err := telegramQuestionOption(suffix)
 				if err != nil || n < 0 || n >= choices || slices.Contains(blocked, n) {
 					return false
 				}

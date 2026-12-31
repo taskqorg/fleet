@@ -596,9 +596,14 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramDone(q, row.ID, "command", "")
 	}
 	if r := m.ReplyToMessage; r != nil {
-		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID})
+		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID, QuotedEditAt: r.EditDate})
 		if err == nil {
-			telegramAnswer(q, c, p, qm.QuestionID, text, tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, roomID: room.ID, email: tp.Email})
+			at := tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID,
+				revision: qm.QuestionVersion, editUnverified: qm.EditUnverified, roomID: room.ID, email: tp.Email}
+			if at.revision == "" {
+				at.sourceAt = qm.CreatedAt
+			}
+			telegramAnswer(q, c, p, qm.QuestionID, text, at)
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1673,7 +1678,7 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			args.ReplyParameters = &tgReplyTo{MessageID: *o.ReplyTo, AllowSendingWithoutReply: true}
 		}
 		if len(o.Payload) > 0 {
-			args.ReplyMarkup = json.RawMessage(o.Payload)
+			args.ReplyMarkup = telegramReplyMarkup(o.Payload)
 		}
 	case "edit":
 		tool, args.MessageID = "edit_message_text", o.EditMessageID
@@ -1703,7 +1708,7 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			args.Text = tgFormatted(o, &args)
 		}
 		if len(o.Payload) > 0 {
-			args.ReplyMarkup = json.RawMessage(o.Payload) // an edit without its buttons would drop them
+			args.ReplyMarkup = telegramReplyMarkup(o.Payload) // an edit without its buttons would drop them
 		}
 	case "reaction":
 		tool, args.MessageID, args.Reaction = "set_message_reaction", o.EditMessageID, json.RawMessage(o.Payload)
@@ -1716,7 +1721,7 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	}
 	if deref(o.Error) == "html-refused" && telegramDecisionCardOutbox(o.ID) {
 		body, keys := telegramMediaCardFallback(o.Text, o.Payload)
-		args.Text, args.ReplyMarkup = ptr(tgPlain(body)), json.RawMessage(keys)
+		args.Text, args.ReplyMarkup = ptr(tgPlain(body)), telegramReplyMarkup(keys)
 	}
 	if fence {
 		changed, err := q.db().TelegramOutboxFence(q.ctx(), o.ID)
@@ -1813,6 +1818,7 @@ type tgReplyTo struct {
 // Option order is the stored callback order and stays stable across edits.
 type telegramCardSpec struct {
 	Code, Context, Language, CallbackPrefix string
+	QuestionVersion                         string
 	Summary, Details, Wait, Reply           string
 	ResultURL, FleetURL                     string
 	Open, Warning, Withdrawn                bool
@@ -1839,7 +1845,7 @@ func renderTelegramCard(card telegramCardSpec) (string, tgMarkup) {
 		summary = "⚠ " + summary
 	}
 	lines := []string{code + " · " + context, summary, telegramCardContext(card.Details)}
-	keys := tgMarkup{InlineKeyboard: [][]map[string]string{}}
+	keys := tgMarkup{InlineKeyboard: [][]map[string]string{}, QuestionVersion: card.QuestionVersion}
 	var buttons []map[string]string
 	var options []string
 	answer := ""
@@ -1870,7 +1876,11 @@ func renderTelegramCard(card telegramCardSpec) (string, tgMarkup) {
 		}
 		options = append(options, line)
 		if card.Open && !option.Blocked {
-			buttons = append(buttons, map[string]string{"text": caption, "callback_data": card.CallbackPrefix + strconv.Itoa(i)})
+			callback := card.CallbackPrefix + strconv.Itoa(i)
+			if card.QuestionVersion != "" {
+				callback += "~" + card.QuestionVersion
+			}
+			buttons = append(buttons, map[string]string{"text": caption, "callback_data": callback})
 		}
 		if card.Answer != nil && option.Value == card.Answer.Value {
 			answer = caption
@@ -1917,7 +1927,18 @@ func telegramChoiceButtonRows(buttons []map[string]string) [][]map[string]string
 }
 
 type tgMarkup struct {
-	InlineKeyboard [][]map[string]string `json:"inline_keyboard"`
+	QuestionVersion string                `json:"questionVersion,omitempty"` // render-time stamp, kept only in the outbox
+	InlineKeyboard  [][]map[string]string `json:"inline_keyboard"`
+}
+
+func telegramReplyMarkup(payload []byte) json.RawMessage {
+	if !bytes.Contains(payload, []byte(`"questionVersion"`)) {
+		return payload
+	}
+	var keys tgMarkup
+	_ = json.Unmarshal(payload, &keys)
+	keys.QuestionVersion = ""
+	return jsonBytes(keys)
 }
 
 // telegramSent records one send. A refused message (HTTP 4xx) fails for good, a flood limit waits its retry_after, a
@@ -1926,22 +1947,35 @@ type tgMarkup struct {
 func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine, photoEdit bool) error {
 	legacyPhoto := o.Kind == "photo" && !telegramPrivateCardID(o.ID)
 	r, err := tgParse(line)
+	var providerEditAt *int64
 	settle := func(state string, id *int64, cause *string) error {
-		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause})
-		if err != nil || !legacyPhoto {
+		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause, ProviderEditAt: providerEditAt})
+		if err != nil {
 			return err
 		}
-		_, ref, _ := strings.Cut(o.ID, ":")
-		questionID, _, _ := strings.Cut(ref, ":")
-		return telegramDecisionPhotoSettled(q, o, questionID)
+		prefix, ref, _ := strings.Cut(o.ID, ":")
+		if legacyPhoto {
+			questionID, _, _ := strings.Cut(ref, ":")
+			return telegramDecisionPhotoSettled(q, o, questionID)
+		}
+		if prefix == "qlog" || prefix == "qend" {
+			ref = strings.TrimPrefix(ref, "qn:")
+			questionID, _, _ := strings.Cut(ref, ":")
+			return q.db().QuestionReceiptChange(q.ctx(), questionID)
+		}
+		return nil
 	}
 	if err == nil {
 		var sent struct {
 			MessageID int64             `json:"message_id"`
+			EditDate  int64             `json:"edit_date"`
 			Photo     []json.RawMessage `json:"photo"`
 			Caption   string            `json:"caption"`
 		}
 		_ = json.Unmarshal(r.Result, &sent)
+		if o.Kind == "edit" && sent.EditDate > 0 && sent.MessageID == deref64(o.EditMessageID) {
+			providerEditAt = &sent.EditDate
+		}
 		if legacyPhoto && (sent.MessageID == 0 || len(sent.Photo) == 0) {
 			return settle("unknown", nil, ptr("no photo acknowledgment"))
 		}

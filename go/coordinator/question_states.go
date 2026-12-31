@@ -27,6 +27,7 @@ type questionEvent struct {
 	AnsweredBy  *string
 	AnsweredAt  *time.Time
 	AnsweredNow bool
+	AnswerData  []byte
 	Withdrawal  []byte
 }
 
@@ -46,7 +47,7 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 	}
 	switch ev.To {
 	case "answered":
-		err = q.db().QuestionAnswer(q.ctx(), db.QuestionAnswerParams{ID: id, Answer: ev.Answer, AnsweredBy: ev.AnsweredBy, AnsweredAt: ev.AnsweredAt, AnsweredNow: ev.AnsweredNow})
+		err = q.db().QuestionAnswer(q.ctx(), db.QuestionAnswerParams{ID: id, Answer: ev.Answer, AnsweredBy: ev.AnsweredBy, AnsweredAt: ev.AnsweredAt, AnsweredNow: ev.AnsweredNow, AnswerData: ev.AnswerData})
 	case "withdrawn":
 		err = signedMove(q, func() error {
 			return q.db().QuestionWithdraw(q.ctx(), db.QuestionWithdrawParams{ID: id, Withdrawal: ev.Withdrawal})
@@ -116,6 +117,10 @@ func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
 
 // recordQuestionAnswer records the winning answer and the authenticated actor in the same transaction.
 func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool, error) {
+	return recordQuestionAnswerWithData(q, row, answer, by, nil)
+}
+
+func recordQuestionAnswerWithData(q *Request, row db.Question, answer, by string, data []byte) (bool, error) {
 	project := row.ProjectID
 	if project == nil && (row.TaskID != nil || row.SessionID != nil) {
 		inherited, err := q.db().TaskQuestionProject(q.ctx(), row.ID)
@@ -124,7 +129,7 @@ func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool,
 		}
 		project = optStr(inherited)
 	}
-	moved, err := questionTransition(q, row.ID, questionEvent{To: "answered", Answer: &answer, AnsweredBy: &by, AnsweredNow: true})
+	moved, err := questionTransition(q, row.ID, questionEvent{To: "answered", Answer: &answer, AnsweredBy: &by, AnsweredNow: true, AnswerData: data})
 	if err != nil || !moved {
 		return moved, err
 	}

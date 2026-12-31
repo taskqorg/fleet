@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -356,7 +355,9 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 
 func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, route string, open bool) (telegramCardSpec, error) {
 	if triage := data.TaskFailureTriage; triage != nil {
-		return telegramTaskFailureCard(row, triage, lang, route, open && data.answerButtons()), nil
+		spec := telegramTaskFailureCard(row, triage, lang, route, open && data.answerButtons())
+		spec.QuestionVersion = telegramQuestionRevision(row.UpdatedAt)
+		return spec, nil
 	}
 	if data.StallEscalation && len(data.StallCardEvidence) > 0 {
 		row.Text = strings.TrimSuffix(row.Text, "\n\n"+strings.Join(data.StallCardEvidence, "\n\n"))
@@ -369,7 +370,8 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	}
 	spec := telegramCardSpec{
 		Code: deref(row.Code), Context: firstString(task, project, "Fleet"), Language: lang,
-		CallbackPrefix: route + row.ID + ":", Open: open && data.answerButtons(), FleetURL: telegramDecisionLink(row, data),
+		QuestionVersion: telegramQuestionRevision(row.UpdatedAt),
+		CallbackPrefix:  route + row.ID + ":", Open: open && data.answerButtons(), FleetURL: telegramDecisionLink(row, data),
 		Warning: data.StallEscalation || data.Escalation == "work-stall" || kind == "authority",
 	}
 	choices, labels, numbered := telegramDecisionChoices(row, data, lang, kind)
@@ -946,7 +948,7 @@ func telegramCurrentPrivateMarkup(q *Request, id string, chat int64, payload jso
 			if !answer {
 				return false
 			}
-			index, err := strconv.Atoi(suffix)
+			index, _, err := telegramQuestionOption(suffix)
 			return err != nil || index < 0 || index >= len(choices) || data.blocksAnswer(kind, choices[index])
 		})
 	}
@@ -1003,6 +1005,17 @@ func init() {
 		"decisionSamePictures":       {"Same pictures as %s (changes requested)", "Те же изображения, что в %s (запрошена доработка)"},
 		"decisionRecorded":           {"decision recorded", "решение записано"},
 		"decisionNoNote":             {"no note", "без комментария"},
+		"decisionOnBehalf":           {"on behalf of %s", "поручитель %s"},
+		"decisionAgentUnconfirmed":   {"agent unconfirmed", "агент не подтверждён"},
+		"decisionUnknownChannel":     {"channel unknown", "канал неизвестен"},
+		"decisionTransferred":        {"Delivered · %s", "Доставлено · %s"},
+		"decisionRead":               {"Read by asking session", "Прочитано в разговоре"},
+		"decisionAwaitingDelivery":   {"Awaiting delivery", "Ожидает доставки"},
+		"decisionNoRecipient":        {"No receiving conversation", "Нет разговора для доставки"},
+		"decisionUndelivered":        {"Not delivered", "Не доставлено"},
+		"decisionDeliveryUnknown":    {"Delivery unconfirmed", "Доставка не подтверждена"},
+		"decisionRemark":             {"Remark", "Замечание"},
+		"decisionRemarkShortened":    {"shortened", "сокращено"},
 		"decisionDraftRework":        {"Request changes", "Запросить доработку"},
 		"effectDraftRework":          {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},
 		"decisionQuestion":           {"Question", "Вопрос"},

@@ -1202,6 +1202,8 @@ func agentQuestionPut(q *Request, qu *agentQuestion) error {
 		for _, k := range agentQuestionFields {
 			delete(restObj, k)
 		}
+		delete(restObj, "answerReceipt")
+		delete(restObj, "reworkNote")
 		dataBytes = jsonBytes(restObj)
 	}
 	answered := qu.State == "answered"
