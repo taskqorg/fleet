@@ -437,6 +437,9 @@ func claimPipelineAPI(q *Request, runID, executionID, connection, tool string) (
 		return run, "", false, false, fail(403, "Pipeline token was not granted")
 	}
 	if !observe {
+		if err := enforcePipelinePaidCapBeforeHandoff(q, run, index, connection, tool); err != nil {
+			return run, "", false, false, err
+		}
 		pipelineHandOff(entry.Dispatch, stamp)
 		if err := run.put(q); err != nil {
 			return run, "", false, false, err

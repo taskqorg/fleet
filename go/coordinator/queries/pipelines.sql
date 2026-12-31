@@ -292,3 +292,89 @@ WHERE w.attempts=0 AND w.next_attempt_at>now()
  AND EXISTS (SELECT 1 FROM execution e WHERE e.parent_execution_id=w.run_id
    AND e.kind='pipeline_step' AND e.state='preparing' AND e.data ? 'placementWait')
 ORDER BY w.run_id;
+
+-- name: PipelinePaidCapInsert :exec
+INSERT INTO pipeline_paid_cap (
+  run_id, project_id, request_id, currency, cap_micros, reserved_micros, status, reconcile_reason, price_ids
+) VALUES (
+  @run_id, @project_id, @request_id, @currency, @cap_micros, @reserved_micros, 'reserved', sqlc.narg(reconcile_reason), @price_ids::jsonb
+);
+
+-- name: PipelinePaidCapGet :one
+SELECT run_id, project_id, request_id, currency, cap_micros, reserved_micros, actual_micros, known_min_micros, status, reconcile_reason, price_ids, created_at, updated_at, finalized_at
+FROM pipeline_paid_cap WHERE run_id = @run_id;
+
+-- name: PipelinePaidCapReconcile :exec
+UPDATE pipeline_paid_cap
+SET reserved_micros = @reserved_micros,
+    actual_micros = sqlc.narg(actual_micros),
+    known_min_micros = @known_min_micros,
+    status = @status,
+    reconcile_reason = sqlc.narg(reconcile_reason),
+    updated_at = now(),
+    finalized_at = CASE WHEN @status = 'finalized' THEN coalesce(finalized_at, now()) ELSE NULL END
+WHERE run_id = @run_id;
+
+-- name: PipelinePaidCapPriceLookup :one
+SELECT id, subject, unit, price::text AS price, currency, source, observed_at, effective_from
+FROM price_entry
+WHERE subject = @subject AND unit = @unit AND effective_from <= @at::pg_catalog.timestamptz
+ORDER BY effective_from DESC, seq DESC
+LIMIT 1;
+
+-- name: PipelinePaidCapRunOfStep :one
+SELECT c.run_id
+FROM execution s
+JOIN pipeline_paid_cap c ON c.run_id = s.parent_execution_id
+WHERE s.id = @step_execution_id AND s.kind = 'pipeline_step';
+
+-- name: PipelinePaidCapSpendRows :many
+-- Authoritative spend rows for all tool_run leaves of a pipeline run's steps.
+WITH leaves AS (
+  SELECT e.id, coalesce(e.parent_execution_id, '')::text AS step_execution_id, e.state::text AS state, e.observation::text AS observation,
+    e.started_at, coalesce(e.data->>'connection', '')::text AS connection, coalesce(e.data->>'tool', '')::text AS tool,
+    coalesce(e.data->>'outcome', '')::text AS call_outcome,
+    t.connection_cost, t.model, t.tokens_input, t.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_long,
+    (nullif(coalesce(t.model, e.model), '') IS NOT NULL) AS by_tokens,
+    fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
+    coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
+    nullif(t.connection_cost->>'unit', '') AS conn_unit,
+    CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
+      CASE
+        WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN t.connection_cost->>'currency'
+        WHEN nullif(t.connection_cost->>'unit', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN t.connection_cost->>'unit'
+      END
+    END AS direct_currency,
+    CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
+      CASE
+        WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency'))::numeric
+        WHEN nullif(t.connection_cost->>'unit', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
+      END
+    END AS direct_amount,
+    CASE
+      WHEN t.connection_cost IS NOT NULL AND coalesce(t.connection_cost->>'amount', CASE WHEN nullif(t.connection_cost->>'unit', '') IS NOT NULL THEN t.connection_cost->>(t.connection_cost->>'unit') END) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+      THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
+    END AS conn_amount
+  FROM execution s
+  JOIN execution e ON e.parent_execution_id = s.id AND e.kind = 'tool_run'
+  LEFT JOIN execution_totals t ON t.execution_id = e.id
+  WHERE s.parent_execution_id = @run_id::text AND s.kind = 'pipeline_step'
+)
+SELECT l.id, l.step_execution_id, l.state, l.observation, l.connection, l.tool, l.call_outcome, l.free_call,
+  coalesce(ci.currency, '')::text AS currency,
+  coalesce(ci.cost_basis, '')::text AS cost_basis,
+  coalesce(ci.amount::text, '')::text AS amount,
+  coalesce(ci.unpriced, 0)::bigint AS unpriced
+FROM leaves l
+LEFT JOIN LATERAL fleet_spend_items('tool_run', l.by_tokens, l.free_call, false, l.direct_currency, l.direct_amount,
+  l.conn_subject, l.conn_unit, l.conn_amount, (l.connection_cost IS NOT NULL), coalesce(l.model, ''),
+  coalesce(l.started_at, now()), l.tokens_input, l.tokens_output, l.tokens_cache_read, l.tokens_cache_write, l.tokens_long) ci ON true
+ORDER BY l.id, cost_basis, currency;

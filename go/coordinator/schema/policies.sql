@@ -551,6 +551,11 @@ CREATE POLICY personal_lab_review_read ON personal_lab_draft FOR SELECT TO publi
 DROP POLICY IF EXISTS personal_lab_review_write ON personal_lab_draft;
 CREATE POLICY personal_lab_review_write ON personal_lab_draft FOR UPDATE TO public USING (((pipeline_revision IS NOT NULL) AND (current_setting('fleet.lab_review'::text, true) = 'true'::text) AND fleet_visible(project)));
 
+-- pipeline_paid_cap
+ALTER TABLE pipeline_paid_cap ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON pipeline_paid_cap;
+CREATE POLICY project_scope ON pipeline_paid_cap FOR ALL TO public USING (fleet_visible(project_id));
+
 -- pipeline_run
 ALTER TABLE pipeline_run ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON pipeline_run;

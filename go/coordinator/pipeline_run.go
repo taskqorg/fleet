@@ -535,6 +535,9 @@ func (run *runRecord) finish(q *Request, state, problem string) error {
 			return err
 		}
 	}
+	if err := reconcilePipelinePaidCap(q, run.ID); err != nil {
+		return err
+	}
 	return pipelineEnded(q, run)
 }
 
@@ -907,6 +910,7 @@ type pipelineSignature struct {
 	Inputs     []fileRef              `json:"inputs,omitempty"`
 	Invocation string                 `json:"invocation"`
 	Mark       string                 `json:"mark,omitempty"`
+	MaxPaid    json.RawMessage        `json:"maxPaid,omitempty"`
 	MethodID   *string                `json:"methodId"`
 	ProjectID  string                 `json:"projectId"`
 	Query      string                 `json:"query"`
@@ -992,9 +996,13 @@ func pipelineRunInputs(q *Request, projectID string, inputs []contract.PipelineR
 // runPipeline: the selected method's v2 pipeline with the query as the example ({query, prompt}); with wait it waits
 // for the run, else it answers the started run (a person's page follows it with pipeline_get, since a run outlasts a
 // request). inv is pipeline (pipeline_run) or direct (direct_search); methodID nil selects the recommended method.
-func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, mark string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, wait bool) (recordRest, error) {
+func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, mark string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, maxPaid *contract.PipelinePaidCap, wait bool) (recordRest, error) {
 	if rid == "" || len(rid) > 200 || strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
 		return nil, fail(400, "Expected projectId, requestId, query and optional methodId")
+	}
+	parsedCap, err := parsePaidCapRequest(maxPaid)
+	if err != nil {
+		return nil, err
 	}
 	files, refs, err := pipelineInputsSigned(inputs)
 	if err != nil {
@@ -1004,7 +1012,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 	if q.hubFleet != nil {
 		taskID = q.hubFleet.taskID
 	}
-	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, Invocation: inv, TaskID: taskID, Inputs: files, Refs: refs})))
+	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, MaxPaid: paidCapSignatureValue(parsedCap), Invocation: inv, TaskID: taskID, Inputs: files, Refs: refs})))
 	// A retried request answers its run (or its conflict) before any limit or input read.
 	fresh, err := pipelineRequestFresh(q, projectID, rid)
 	if err != nil {
@@ -1115,6 +1123,17 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		} else if gap != "" {
 			return fail(409, "Method "+method.ID+" cannot run here: "+gap+"."+methodsNow(cd))
 		}
+		var reservation *paidCapReservation
+		if parsedCap != nil {
+			def, err := loadPipelineDef(q, file)
+			if err != nil {
+				return err
+			}
+			reservation, err = evaluatePipelinePaidCap(q, method.ID, def, parsedCap, time.Now())
+			if err != nil {
+				return err
+			}
+		}
 		example := jsonBytes(struct {
 			Prompt string `json:"prompt"`
 			Query  string `json:"query"`
@@ -1124,6 +1143,9 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		run, err = startRun(q, pipelineStartOptions{File: file, ProjectID: &projectID, RequestID: rid, Example: example, RequestedBy: &reqBy,
 			previewTaskID: previewTaskID, Overrides: method.Overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": jsonBytes(method.ID), "selectionSource": jsonBytes(source), "context": jsonBytes(p)}})
 		if err != nil {
+			return err
+		}
+		if err := reservePipelinePaidCap(q, run, reservation); err != nil {
 			return err
 		}
 		if err := pipelineRefsEnqueue(q, run); err != nil {

@@ -400,6 +400,254 @@ func (q *Queries) PipelineOwnedJobIDs(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const pipelinePaidCapGet = `-- name: PipelinePaidCapGet :one
+SELECT run_id, project_id, request_id, currency, cap_micros, reserved_micros, actual_micros, known_min_micros, status, reconcile_reason, price_ids, created_at, updated_at, finalized_at
+FROM pipeline_paid_cap WHERE run_id = $1
+`
+
+func (q *Queries) PipelinePaidCapGet(ctx context.Context, runID string) (PipelinePaidCap, error) {
+	row := q.db.QueryRow(ctx, pipelinePaidCapGet, runID)
+	var i PipelinePaidCap
+	err := row.Scan(
+		&i.RunID,
+		&i.ProjectID,
+		&i.RequestID,
+		&i.Currency,
+		&i.CapMicros,
+		&i.ReservedMicros,
+		&i.ActualMicros,
+		&i.KnownMinMicros,
+		&i.Status,
+		&i.ReconcileReason,
+		&i.PriceIds,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.FinalizedAt,
+	)
+	return i, err
+}
+
+const pipelinePaidCapInsert = `-- name: PipelinePaidCapInsert :exec
+INSERT INTO pipeline_paid_cap (
+  run_id, project_id, request_id, currency, cap_micros, reserved_micros, status, reconcile_reason, price_ids
+) VALUES (
+  $1, $2, $3, $4, $5, $6, 'reserved', $7, $8::jsonb
+)
+`
+
+type PipelinePaidCapInsertParams struct {
+	RunID           string
+	ProjectID       string
+	RequestID       string
+	Currency        string
+	CapMicros       int64
+	ReservedMicros  int64
+	ReconcileReason *string
+	PriceIds        []byte
+}
+
+func (q *Queries) PipelinePaidCapInsert(ctx context.Context, arg PipelinePaidCapInsertParams) error {
+	_, err := q.db.Exec(ctx, pipelinePaidCapInsert,
+		arg.RunID,
+		arg.ProjectID,
+		arg.RequestID,
+		arg.Currency,
+		arg.CapMicros,
+		arg.ReservedMicros,
+		arg.ReconcileReason,
+		arg.PriceIds,
+	)
+	return err
+}
+
+const pipelinePaidCapPriceLookup = `-- name: PipelinePaidCapPriceLookup :one
+SELECT id, subject, unit, price::text AS price, currency, source, observed_at, effective_from
+FROM price_entry
+WHERE subject = $1 AND unit = $2 AND effective_from <= $3::pg_catalog.timestamptz
+ORDER BY effective_from DESC, seq DESC
+LIMIT 1
+`
+
+type PipelinePaidCapPriceLookupParams struct {
+	Subject string
+	Unit    string
+	At      time.Time
+}
+
+type PipelinePaidCapPriceLookupRow struct {
+	ID            string
+	Subject       string
+	Unit          string
+	Price         string
+	Currency      string
+	Source        string
+	ObservedAt    time.Time
+	EffectiveFrom time.Time
+}
+
+func (q *Queries) PipelinePaidCapPriceLookup(ctx context.Context, arg PipelinePaidCapPriceLookupParams) (PipelinePaidCapPriceLookupRow, error) {
+	row := q.db.QueryRow(ctx, pipelinePaidCapPriceLookup, arg.Subject, arg.Unit, arg.At)
+	var i PipelinePaidCapPriceLookupRow
+	err := row.Scan(
+		&i.ID,
+		&i.Subject,
+		&i.Unit,
+		&i.Price,
+		&i.Currency,
+		&i.Source,
+		&i.ObservedAt,
+		&i.EffectiveFrom,
+	)
+	return i, err
+}
+
+const pipelinePaidCapReconcile = `-- name: PipelinePaidCapReconcile :exec
+UPDATE pipeline_paid_cap
+SET reserved_micros = $1,
+    actual_micros = $2,
+    known_min_micros = $3,
+    status = $4,
+    reconcile_reason = $5,
+    updated_at = now(),
+    finalized_at = CASE WHEN $4 = 'finalized' THEN coalesce(finalized_at, now()) ELSE NULL END
+WHERE run_id = $6
+`
+
+type PipelinePaidCapReconcileParams struct {
+	ReservedMicros  int64
+	ActualMicros    *int64
+	KnownMinMicros  int64
+	Status          string
+	ReconcileReason *string
+	RunID           string
+}
+
+func (q *Queries) PipelinePaidCapReconcile(ctx context.Context, arg PipelinePaidCapReconcileParams) error {
+	_, err := q.db.Exec(ctx, pipelinePaidCapReconcile,
+		arg.ReservedMicros,
+		arg.ActualMicros,
+		arg.KnownMinMicros,
+		arg.Status,
+		arg.ReconcileReason,
+		arg.RunID,
+	)
+	return err
+}
+
+const pipelinePaidCapRunOfStep = `-- name: PipelinePaidCapRunOfStep :one
+SELECT c.run_id
+FROM execution s
+JOIN pipeline_paid_cap c ON c.run_id = s.parent_execution_id
+WHERE s.id = $1 AND s.kind = 'pipeline_step'
+`
+
+func (q *Queries) PipelinePaidCapRunOfStep(ctx context.Context, stepExecutionID string) (string, error) {
+	row := q.db.QueryRow(ctx, pipelinePaidCapRunOfStep, stepExecutionID)
+	var run_id string
+	err := row.Scan(&run_id)
+	return run_id, err
+}
+
+const pipelinePaidCapSpendRows = `-- name: PipelinePaidCapSpendRows :many
+WITH leaves AS (
+  SELECT e.id, coalesce(e.parent_execution_id, '')::text AS step_execution_id, e.state::text AS state, e.observation::text AS observation,
+    e.started_at, coalesce(e.data->>'connection', '')::text AS connection, coalesce(e.data->>'tool', '')::text AS tool,
+    coalesce(e.data->>'outcome', '')::text AS call_outcome,
+    t.connection_cost, t.model, t.tokens_input, t.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_long,
+    (nullif(coalesce(t.model, e.model), '') IS NOT NULL) AS by_tokens,
+    fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
+    coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
+    nullif(t.connection_cost->>'unit', '') AS conn_unit,
+    CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
+      CASE
+        WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN t.connection_cost->>'currency'
+        WHEN nullif(t.connection_cost->>'unit', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN t.connection_cost->>'unit'
+      END
+    END AS direct_currency,
+    CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
+      CASE
+        WHEN nullif(t.connection_cost->>'currency', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN coalesce(t.connection_cost->>'cost', t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'currency'))::numeric
+        WHEN nullif(t.connection_cost->>'unit', '') ~ '^[A-Z]{3}$'
+         AND coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit')) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+         THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
+      END
+    END AS direct_amount,
+    CASE
+      WHEN t.connection_cost IS NOT NULL AND coalesce(t.connection_cost->>'amount', CASE WHEN nullif(t.connection_cost->>'unit', '') IS NOT NULL THEN t.connection_cost->>(t.connection_cost->>'unit') END) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
+      THEN coalesce(t.connection_cost->>'amount', t.connection_cost->>(t.connection_cost->>'unit'))::numeric
+    END AS conn_amount
+  FROM execution s
+  JOIN execution e ON e.parent_execution_id = s.id AND e.kind = 'tool_run'
+  LEFT JOIN execution_totals t ON t.execution_id = e.id
+  WHERE s.parent_execution_id = $1::text AND s.kind = 'pipeline_step'
+)
+SELECT l.id, l.step_execution_id, l.state, l.observation, l.connection, l.tool, l.call_outcome, l.free_call,
+  coalesce(ci.currency, '')::text AS currency,
+  coalesce(ci.cost_basis, '')::text AS cost_basis,
+  coalesce(ci.amount::text, '')::text AS amount,
+  coalesce(ci.unpriced, 0)::bigint AS unpriced
+FROM leaves l
+LEFT JOIN LATERAL fleet_spend_items('tool_run', l.by_tokens, l.free_call, false, l.direct_currency, l.direct_amount,
+  l.conn_subject, l.conn_unit, l.conn_amount, (l.connection_cost IS NOT NULL), coalesce(l.model, ''),
+  coalesce(l.started_at, now()), l.tokens_input, l.tokens_output, l.tokens_cache_read, l.tokens_cache_write, l.tokens_long) ci ON true
+ORDER BY l.id, cost_basis, currency
+`
+
+type PipelinePaidCapSpendRowsRow struct {
+	ID              string
+	StepExecutionID string
+	State           string
+	Observation     string
+	Connection      string
+	Tool            string
+	CallOutcome     string
+	FreeCall        bool
+	Currency        string
+	CostBasis       string
+	Amount          string
+	Unpriced        int64
+}
+
+// Authoritative spend rows for all tool_run leaves of a pipeline run's steps.
+func (q *Queries) PipelinePaidCapSpendRows(ctx context.Context, runID string) ([]PipelinePaidCapSpendRowsRow, error) {
+	rows, err := q.db.Query(ctx, pipelinePaidCapSpendRows, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PipelinePaidCapSpendRowsRow
+	for rows.Next() {
+		var i PipelinePaidCapSpendRowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.StepExecutionID,
+			&i.State,
+			&i.Observation,
+			&i.Connection,
+			&i.Tool,
+			&i.CallOutcome,
+			&i.FreeCall,
+			&i.Currency,
+			&i.CostBasis,
+			&i.Amount,
+			&i.Unpriced,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pipelinePendingArtifacts = `-- name: PipelinePendingArtifacts :one
 SELECT count(*)::int FROM artifact WHERE execution_id=$1 AND state='pending'
 `

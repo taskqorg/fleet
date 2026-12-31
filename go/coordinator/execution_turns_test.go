@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12448,6 +12449,408 @@ func TestSQLRules(t *testing.T) {
 	t.Run("pipeline request recovery", func(t *testing.T) {
 		checkPipelineRequestRecovery(t, openTestCoordinator(t, false))
 	})
+
+	t.Run("pipeline video-make paid cap", func(t *testing.T) {
+		checkPipelineVideoMakePaidCap(t, openTestCoordinator(t, false))
+	})
+}
+
+func checkPipelineVideoMakePaidCap(t *testing.T, e *testCoordEnv) {
+	t.Helper()
+	const project, other = "specq", "desiign"
+	files, broken := shippedDefinitions()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return reconcileDefinitions(q, files, broken, "invented video-make paid cap fixture")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Synthetic google-ai connection with an active invented key; no real external traffic.
+	lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload)
+		VALUES ('connection:google-ai','google-ai','google-ai',$1,
+		jsonb_build_object('intake','all','tools',jsonb_build_array('interaction_create','interaction_get'),
+			'access',jsonb_build_object('people',jsonb_build_array($1::text,'agents@trial.test'),'projects',jsonb_build_array($2::text))))
+		ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`, testOwnerEmail, project)
+	lifecycleSQL(t, e, `INSERT INTO connection_key(id,connection_id,fingerprint,state,payload)
+		VALUES ('key:invented-google-ai','google-ai','invented-fp','active','{"state":"active"}')
+		ON CONFLICT (id) DO NOTHING`)
+
+	e.app.agentHubOrigin = "https://invented-cap.example.test"
+	lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('cap-client','Fixture',ARRAY['http://localhost/callback']) ON CONFLICT DO NOTHING`)
+	hubCall := func(conn, email string) func(string, doc) json.RawMessage {
+		token := "invented-cap-" + conn
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'Fixture','cap-client','','') ON CONFLICT DO NOTHING`, conn, email)
+		lifecycleSQL(t, e, `INSERT INTO oauth_token(id,sha256,kind,agent_connection_id,client_id,person_email,expires_at)
+			VALUES ('tok:'||$1,$2,'access',$1,'cap-client',$3,now()+interval '1 hour') ON CONFLICT DO NOTHING`, conn, sha256hex([]byte(token)), email)
+		var session string
+		rpc := func(method string, params doc) json.RawMessage {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Mcp-Session-Id", session)
+			rec := httptest.NewRecorder()
+			e.app.agentHubMCPPost(rec, req)
+			var reply struct {
+				Result json.RawMessage
+				Error  *hubRPCError
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.Error != nil || rec.Code != 200 {
+				t.Fatalf("hub %s: HTTP %d: %s", method, rec.Code, rec.Body.String())
+			}
+			session = firstString(rec.Header().Get("Mcp-Session-Id"), session)
+			return reply.Result
+		}
+		rpc("initialize", doc{})
+		return rpc
+	}
+	ownerHub := hubCall("owner-cap", testOwnerEmail)
+	otherHub := hubCall("other-cap", "outsider@trial.test")
+
+	// Verify Hub tools/list advertises maxPaid on pipeline_run.
+	if tools := agentView[hubToolsListResult](ownerHub("tools/list", doc{})).Tools; !slices.ContainsFunc(tools, func(tool mcpserve.Tool) bool {
+		return tool.Name == "pipeline_run" && recOf(recOf(tool.InputSchema)["properties"])["maxPaid"] != nil
+	}) {
+		t.Fatalf("Hub tools/list did not advertise maxPaid on pipeline_run")
+	}
+
+	opAs := func(email, name string, body doc, want int) json.RawMessage {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/ops/"+name, bytes.NewReader(jsonBytes(body)))
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", email)
+		rec := httptest.NewRecorder()
+		e.app.routes().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s as %s: HTTP %d, want %d: %s", name, email, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	countCaps := func(reqID string) int {
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pipeline_paid_cap WHERE project_id=$1 AND request_id=$2`, project, reqID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// 1. Invalid currency / precision rejected before submission.
+	for _, bad := range []doc{
+		{"amount": "1.00", "currency": "usd"},
+		{"amount": "1.00", "currency": "US"},
+		{"amount": "-0.50", "currency": "USD"},
+		{"amount": "1e2", "currency": "USD"},
+		{"amount": "0.1234567", "currency": "USD"},
+		{"amount": "abc", "currency": "USD"},
+	} {
+		opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": "invented-bad-cap", "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": bad}, 400)
+	}
+	if n := countCaps("invented-bad-cap"); n != 0 {
+		t.Fatalf("invalid caps created %d rows, want 0", n)
+	}
+
+	// 2. Unsupported method rejected before submission.
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": "invented-unsupported", "query": "fix", "methodId": "coding-task", "wait": false, "maxPaid": doc{"amount": "1.00", "currency": "USD"}}, 400)
+	if n := countCaps("invented-unsupported"); n != 0 {
+		t.Fatalf("unsupported method created %d rows, want 0", n)
+	}
+
+	// 3. Missing / variable token-only pricing rejected before submission.
+	lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from)
+		SELECT 'cap-omni-'||u,'gemini-omni-1.2-flash',u,p/1000000,'USD','vendor',now()-interval '1 hour',now()-interval '1 hour'
+		FROM (VALUES ('input_tokens',1.5),('output_tokens',9),('video_output_tokens',12)) v(u,p)
+		ON CONFLICT (id) DO NOTHING`)
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": "invented-variable", "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "10.00", "currency": "USD"}}, 409)
+	if n := countCaps("invented-variable"); n != 0 {
+		t.Fatalf("variable token price created %d rows, want 0", n)
+	}
+
+	// 4. Old clients (uncapped video-make) still work without max_per_call and have nil outcome.paidCap.
+	rawUncapped := opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": "invented-uncapped", "query": "sunset", "methodId": "video-make", "wait": false}, 200)
+	var uncappedReply contract.PipelineRunReply
+	if err := json.Unmarshal(rawUncapped, &uncappedReply); err != nil {
+		t.Fatal(err)
+	}
+	if uncappedReply.Outcome != nil && uncappedReply.Outcome.PaidCap != nil {
+		t.Fatalf("uncapped run unexpectedly carried paidCap: %+v", uncappedReply.Outcome.PaidCap)
+	}
+	if n := countCaps("invented-uncapped"); n != 0 {
+		t.Fatalf("uncapped run created %d cap rows, want 0", n)
+	}
+
+	// 5. Add guaranteed per-call upper bound with sub-micro rounding (0.7500001 -> conservatively rounds UP to 0.750001).
+	lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from)
+		VALUES ('cap-vm-ceil','google-ai/interaction_create','max_per_call',0.7500001,'USD','owner',now()-interval '1 minute',now()-interval '1 minute')`)
+	// 0.750000 is 1 micro below conservative ceiling 0.750001 -> refused.
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": "invented-overrun", "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "0.750000", "currency": "USD"}}, 409)
+	if n := countCaps("invented-overrun"); n != 0 {
+		t.Fatalf("overrun created %d cap rows, want 0", n)
+	}
+	// Currency mismatch (EUR vs USD) -> refused.
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": "invented-eur", "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "5.00", "currency": "EUR"}}, 409)
+
+	// 6. Exact cap equality (0.750001 USD) + idempotence + changed cap 409 + concurrency (no double reservation).
+	const eqReq = "invented-cap-eq"
+	var wg sync.WaitGroup
+	ids := make([]string, 4)
+	for g := range ids {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			raw := opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": eqReq, "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "0.750001", "currency": "USD"}}, 200)
+			var rep contract.PipelineRunReply
+			if err := json.Unmarshal(raw, &rep); err != nil {
+				t.Errorf("concurrent decode: %v", err)
+				return
+			}
+			ids[idx] = rep.Id
+		}(g)
+	}
+	wg.Wait()
+	eqRunID := ids[0]
+	if eqRunID == "" {
+		t.Fatal("empty runId on cap equality")
+	}
+	for i, id := range ids {
+		if id != eqRunID {
+			t.Fatalf("concurrent request %d returned %s, want %s", i, id, eqRunID)
+		}
+	}
+	if n := countCaps(eqReq); n != 1 {
+		t.Fatalf("concurrent cap equality created %d rows, want 1", n)
+	}
+	// Changed cap amount, changed currency, or removed cap -> 409 Request identity conflict.
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": eqReq, "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "0.750002", "currency": "USD"}}, 409)
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": eqReq, "query": "sunset", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "0.750001", "currency": "EUR"}}, 409)
+	opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": eqReq, "query": "sunset", "methodId": "video-make", "wait": false}, 409)
+
+	// 7. Read-only recovery via pipeline_get (by runId and by projectId+requestId) + cross-project denial + Hub read.
+	getCap := func(email string, body doc) contract.PipelinePaidCapView {
+		t.Helper()
+		raw := opAs(email, "pipeline_get", body, 200)
+		var rep contract.PipelineGetReply
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.Outcome == nil || rep.Outcome.PaidCap == nil {
+			t.Fatalf("pipeline_get missing outcome.paidCap: %s", raw)
+		}
+		return *rep.Outcome.PaidCap
+	}
+	vByID := getCap(testOwnerEmail, doc{"runId": eqRunID})
+	vByReq := getCap(testOwnerEmail, doc{"projectId": project, "requestId": eqReq})
+	if vByID.Status != contract.PipelinePaidCapStatusReserved || !vByID.Pending || vByID.ReservedAmount != "0.750001" || vByID.FinalizedAmount != nil || vByID.KnownMinAmount != nil || !reflect.DeepEqual(vByReq, vByID) {
+		t.Fatalf("in-flight paidCap mismatch: byID=%+v byReq=%+v", vByID, vByReq)
+	}
+	// Cross-project and different-caller recovery blocked.
+	opAs("outsider@trial.test", "pipeline_get", doc{"runId": eqRunID}, 404)
+	opAs("outsider@trial.test", "pipeline_get", doc{"projectId": project, "requestId": eqReq}, 404)
+	opAs("agents@trial.test", "pipeline_get", doc{"projectId": project, "requestId": eqReq}, 404)
+	if reply := agentView[hubCallResult](otherHub("tools/call", doc{"name": "pipeline_get", "arguments": doc{"projectId": project, "requestId": eqReq}})); !reply.IsError {
+		t.Fatalf("cross-project Hub recovery should fail: resp=%+v", reply)
+	}
+
+	// 8. Broker interruption after handoff: claimPipelineAPI succeeds once, second claim refuses replay, unknown stays reserved.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		run, err := getRun(q, eqRunID)
+		if err != nil {
+			return err
+		}
+		// Select step 0 (request) as succeeded and step 1 (video) as selected+reserved.
+		if err := run.selectStep(q, 0); err != nil {
+			return err
+		}
+		now := nowMs()
+		run.Steps[0].State, run.Steps[0].FinishedAt = "succeeded", &now
+		if err := run.selectStep(q, 1); err != nil {
+			return err
+		}
+		run.Steps[1].State, run.Steps[1].StartedAt = "running", &now
+		if err := run.put(q); err != nil {
+			return err
+		}
+		// First claim hands off step 1 (video); second claim MUST NOT win (no duplicate dispatch).
+		_, tok, won, _, err := claimPipelineAPI(q, eqRunID, run.row(1), "google-ai", "interaction_create")
+		if err != nil || !won || tok == "" {
+			return fmt.Errorf("first claim failed: won=%v tok=%q err=%v", won, tok, err)
+		}
+		_, _, won2, _, err := claimPipelineAPI(q, eqRunID, run.row(1), "google-ai", "interaction_create")
+		if err != nil || won2 {
+			return fmt.Errorf("second claim should not win after handoff: won2=%v err=%v", won2, err)
+		}
+		// Reload and simulate broker interruption (unknown:submit-unconfirmed).
+		run, err = getRun(q, eqRunID)
+		if err != nil {
+			return err
+		}
+		return run.failStep(q, 1, "unknown:submit-unconfirmed", "Coordinator interrupted during submit")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vUnknown := getCap(testOwnerEmail, doc{"projectId": project, "requestId": eqReq})
+	if vUnknown.Status != contract.PipelinePaidCapStatusUnfinalized || !vUnknown.Pending || vUnknown.ReservedAmount != "0.750001" || vUnknown.FinalizedAmount != nil || deref(vUnknown.Reason) != "unknown_provider_outcome" {
+		t.Fatalf("interrupted run must keep unknown reserved: %+v", vUnknown)
+	}
+
+	// 9. Late/missing receipt, estimated-only token cost, and authoritative measured receipt reconciliation.
+	lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from)
+		VALUES ('cap-vm-75','google-ai/interaction_create','max_per_call',0.75,'USD','owner',now(),now())`)
+	const recReq = "invented-cap-reconcile"
+	rawRec := opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": recReq, "query": "ocean", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "1.00", "currency": "USD"}}, 200)
+	var recReply contract.PipelineRunReply
+	if err := json.Unmarshal(rawRec, &recReply); err != nil {
+		t.Fatal(err)
+	}
+	recRunID := recReply.Id
+	// Advance run to settled + succeeded WITHOUT any tool_run receipt yet -> must stay unfinalized (missing_receipt), NEVER zero or final.
+	var videoStepRow, runTokenHash string
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		run, err := getRun(q, recRunID)
+		if err != nil {
+			return err
+		}
+		videoStepRow = run.row(1)
+		now := nowMs()
+		for idx := range run.Definition.Steps {
+			if err := run.selectStep(q, idx); err != nil {
+				return err
+			}
+			if idx == 1 {
+				run.Steps[idx].State, run.Steps[idx].StartedAt = "running", &now
+				if err := run.put(q); err != nil {
+					return err
+				}
+				_, tok, won, _, err := claimPipelineAPI(q, recRunID, videoStepRow, "google-ai", "interaction_create")
+				if err != nil || !won {
+					return fmt.Errorf("reconcile run claim failed: won=%v err=%v", won, err)
+				}
+				runTokenHash = sha256hex([]byte(tok))
+				run, err = getRun(q, recRunID)
+				if err != nil {
+					return err
+				}
+				run.entry(1).Dispatch.Phase = contract.PipelineDispatchPhaseSettled
+				run.entry(1).Dispatch.SettledAtMs = &now
+			}
+			run.Steps[idx].State, run.Steps[idx].FinishedAt = "succeeded", &now
+		}
+		return run.finish(q, "succeeded", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vMissing := getCap(testOwnerEmail, doc{"projectId": project, "requestId": recReq})
+	if vMissing.Status != contract.PipelinePaidCapStatusUnfinalized || !vMissing.Pending || vMissing.ReservedAmount != "0.75" || vMissing.FinalizedAmount != nil || vMissing.KnownMinAmount != nil || deref(vMissing.Reason) != "missing_receipt" {
+		t.Fatalf("missing receipt must not read zero or final: %+v", vMissing)
+	}
+	// Late estimated-only token receipt arrives -> still unfinalized (estimated_only), knownMinAmount set, reservation kept!
+	estJob := "invented-est-job"
+	if err := e.app.store.Write(e.ctx, nil, []string{"usageKey:google-ai:" + estJob}, func(q *Request) error {
+		_, err := connRecord(q, contract.CallLine{
+			CallId: newID(), TokenSha256: &runTokenHash, ExecutionId: &videoStepRow,
+			Connection: "google-ai", Tool: "interaction_create", Status: 200, Outcome: contract.CallOutcomeOk,
+			StartedAt: nowMs(), Ms: 10, UsageKey: ptr("google-ai:" + estJob),
+		})
+		if err != nil {
+			return err
+		}
+		_, err = connRecord(q, contract.CallLine{
+			CallId: newID(), TokenSha256: &runTokenHash, ExecutionId: &videoStepRow,
+			Connection: "google-ai", Tool: "interaction_get", Status: 200, Outcome: contract.CallOutcomeOk,
+			StartedAt: nowMs(), Ms: 5, UsageKey: ptr("google-ai:" + estJob),
+			Usage: &contract.CallUsage{Unit: "tokens", Amount: 58240}, Model: ptr("gemini-omni-1.2-flash"),
+			Tokens: &contract.CallTokens{Input: 20, Output: 58220, Kinds: map[string]int64{"text_input_tokens": 20, "video_output_tokens": 57920, "text_output_tokens": 300}},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vEst := getCap(testOwnerEmail, doc{"projectId": project, "requestId": recReq})
+	if vEst.Status != contract.PipelinePaidCapStatusUnfinalized || !vEst.Pending || vEst.ReservedAmount != "0.75" || vEst.FinalizedAmount != nil || deref(vEst.KnownMinAmount) != "0.69777" || deref(vEst.Reason) != "estimated_only" {
+		t.Fatalf("estimated-only token cost must stay unfinalized with knownMinAmount: %+v", vEst)
+	}
+
+	// Separate run receiving an authoritative measured monetary receipt late -> reconciles to finalized!
+	const measReq = "invented-cap-measured"
+	rawMeas := opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": measReq, "query": "forest", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "1.00", "currency": "USD"}}, 200)
+	var measReply contract.PipelineRunReply
+	if err := json.Unmarshal(rawMeas, &measReply); err != nil {
+		t.Fatal(err)
+	}
+	measRunID := measReply.Id
+	var measStepRow, measTokenHash string
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		run, err := getRun(q, measRunID)
+		if err != nil {
+			return err
+		}
+		measStepRow = run.row(1)
+		now := nowMs()
+		for idx := range run.Definition.Steps {
+			if err := run.selectStep(q, idx); err != nil {
+				return err
+			}
+			if idx == 1 {
+				run.Steps[idx].State, run.Steps[idx].StartedAt = "running", &now
+				if err := run.put(q); err != nil {
+					return err
+				}
+				_, tok, won, _, err := claimPipelineAPI(q, measRunID, measStepRow, "google-ai", "interaction_create")
+				if err != nil || !won {
+					return fmt.Errorf("measured run claim failed: won=%v err=%v", won, err)
+				}
+				measTokenHash = sha256hex([]byte(tok))
+				run, err = getRun(q, measRunID)
+				if err != nil {
+					return err
+				}
+				run.entry(1).Dispatch.Phase = contract.PipelineDispatchPhaseSettled
+				run.entry(1).Dispatch.SettledAtMs = &now
+			}
+			run.Steps[idx].State, run.Steps[idx].FinishedAt = "succeeded", &now
+		}
+		return run.finish(q, "succeeded", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Late authoritative measured receipt (unit USD, amount 0.42) arrives via connRecord.
+	measJob := "invented-meas-job"
+	if err := e.app.store.Write(e.ctx, nil, []string{"usageKey:google-ai:" + measJob}, func(q *Request) error {
+		_, err := connRecord(q, contract.CallLine{
+			CallId: newID(), TokenSha256: &measTokenHash, ExecutionId: &measStepRow,
+			Connection: "google-ai", Tool: "interaction_create", Status: 200, Outcome: contract.CallOutcomeOk,
+			StartedAt: nowMs(), Ms: 10, UsageKey: ptr("google-ai:" + measJob),
+		})
+		if err != nil {
+			return err
+		}
+		_, err = connRecord(q, contract.CallLine{
+			CallId: newID(), TokenSha256: &measTokenHash, ExecutionId: &measStepRow,
+			Connection: "google-ai", Tool: "interaction_get", Status: 200, Outcome: contract.CallOutcomeOk,
+			StartedAt: nowMs(), Ms: 5, UsageKey: ptr("google-ai:" + measJob),
+			Usage: &contract.CallUsage{Unit: "USD", Amount: 0.42},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vFin := getCap(testOwnerEmail, doc{"projectId": project, "requestId": measReq})
+	vFinByID := getCap(testOwnerEmail, doc{"runId": measRunID})
+	if vFin.Status != contract.PipelinePaidCapStatusFinalized || vFin.Pending || vFin.ReservedAmount != "0" || deref(vFin.FinalizedAmount) != "0.42" || deref(vFin.KnownMinAmount) != "0.42" || !reflect.DeepEqual(vFin, vFinByID) {
+		t.Fatalf("authoritative measured receipt did not finalize: byReq=%+v byID=%+v", vFin, vFinByID)
+	}
+
+	// 10. Run cancelled before any paid step handed off -> finalized at exact 0 (no_paid_dispatch).
+	const cancelReq = "invented-cap-cancel-early"
+	rawCancel := opAs(testOwnerEmail, "pipeline_run", doc{"projectId": project, "requestId": cancelReq, "query": "cloud", "methodId": "video-make", "wait": false, "maxPaid": doc{"amount": "1.00", "currency": "USD"}}, 200)
+	var cancelReply contract.PipelineRunReply
+	if err := json.Unmarshal(rawCancel, &cancelReply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipelineCancel(e.ctx, e.app, cancelReply.Id); err != nil {
+		t.Fatal(err)
+	}
+	vCancel := getCap(testOwnerEmail, doc{"projectId": project, "requestId": cancelReq})
+	if vCancel.Status != contract.PipelinePaidCapStatusFinalized || vCancel.Pending || vCancel.ReservedAmount != "0" || deref(vCancel.FinalizedAmount) != "0" || deref(vCancel.Reason) != "no_paid_dispatch" {
+		t.Fatalf("early cancel without paid dispatch should finalize at 0: %+v", vCancel)
+	}
 }
 
 func checkPipelineRequestRecovery(t *testing.T, e *testCoordEnv) {
@@ -12655,7 +13058,7 @@ func checkPipelineRequestRecovery(t *testing.T, e *testCoordEnv) {
 	var pendingID string
 	actor := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
 	if err := e.app.store.Write(e.ctx, actor, []string{GLOBAL}, func(q *Request) error {
-		out, err := runPipeline(q, "pipeline", project, pending, "Invented", new("coding-task"), nil, "", nil, nil, false)
+		out, err := runPipeline(q, "pipeline", project, pending, "Invented", new("coding-task"), nil, "", nil, nil, nil, false)
 		if err != nil {
 			return err
 		}
