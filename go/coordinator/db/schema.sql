@@ -1338,6 +1338,22 @@ CREATE TABLE pipeline_input_ref (
   "next_attempt_at" timestamp with time zone NOT NULL,
   "last_error" text
 );
+CREATE TABLE pipeline_paid_cap (
+  "run_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "request_id" text NOT NULL,
+  "currency" text NOT NULL,
+  "cap_micros" bigint NOT NULL,
+  "reserved_micros" bigint NOT NULL,
+  "actual_micros" bigint,
+  "known_min_micros" bigint NOT NULL,
+  "status" text NOT NULL,
+  "reconcile_reason" text,
+  "price_ids" jsonb NOT NULL,
+  "created_at" timestamp with time zone NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL,
+  "finalized_at" timestamp with time zone
+);
 CREATE TABLE pipeline_run (
   "run_id" text NOT NULL,
   "definition_sha256" text NOT NULL,

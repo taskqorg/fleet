@@ -151,6 +151,25 @@
         "wait": {
           "type": "boolean",
           "description": "false answers the started run at once; follow it with pipeline_get. Omitted, the call waits for the run to end."
+        },
+        "maxPaid": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "amount",
+            "currency"
+          ],
+          "description": "Optional hard maximum total paid amount for a video-make run. Refused before submission when an upper bound cannot be guaranteed or exceeds this cap. Included in requestId idempotence.",
+          "properties": {
+            "amount": {
+              "type": "string",
+              "description": "Exact non-negative decimal amount with up to 6 fractional digits (e.g. \"1.25\")."
+            },
+            "currency": {
+              "type": "string",
+              "description": "Three-letter uppercase ISO 4217 currency code (e.g. \"USD\")."
+            }
+          }
         }
       }
     }

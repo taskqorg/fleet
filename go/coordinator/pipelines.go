@@ -1149,6 +1149,11 @@ func pipelineShort(run contract.PipelineRunReply) (contract.PipelineRunReply, er
 // pipelineOutcome: why a run's method was chosen, what the ended run cost, and its result files that are still there.
 func pipelineOutcome(q *Request, id, state, source string, result *contract.PipelineCanonicalResult) (*contract.PipelineRunOutcome, error) {
 	out := &contract.PipelineRunOutcome{Reason: strPtr(methodReason(source)), Files: []contract.PipelineResultFile{}}
+	paidCap, err := pipelinePaidCapView(q, id)
+	if err != nil {
+		return nil, err
+	}
+	out.PaidCap = paidCap
 	if !executionEnds(state) {
 		return out, nil
 	}
@@ -1182,7 +1187,7 @@ func pipelineOutcome(q *Request, id, state, source string, result *contract.Pipe
 
 func init() {
 	op("pipeline_run", func(q *Request, r *contract.PipelineRunRequest) (contract.PipelineRunReply, error) {
-		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, string(valueOr(r.Mark)), r.Inputs, r.Notify, r.Wait == nil || *r.Wait))
+		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, string(valueOr(r.Mark)), r.Inputs, r.Notify, r.MaxPaid, r.Wait == nil || *r.Wait))
 		if err != nil {
 			return contract.PipelineRunReply{}, err
 		}
@@ -1193,7 +1198,7 @@ func init() {
 		return run, err
 	})
 	op("direct_search", func(q *Request, r *contract.DirectSearchRequest) (contract.DirectSearchReply, error) {
-		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, "", nil, nil, true))
+		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, "", nil, nil, nil, true))
 	})
 }
 

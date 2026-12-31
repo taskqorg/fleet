@@ -298,6 +298,9 @@ var referenceMap = []objectRef{
 	// A pipeline run's plan (migration 81, pipelines.go): it goes with its run by foreign key; the ids an entry names
 	// (its step, the executions, command, host and claim of its dispatch, its step's native execution, output artifact
 	// and provider job) are evidence of the run, not references.
+	{table: "pipeline_paid_cap", column: "run_id", mode: refNone},
+	{table: "pipeline_paid_cap", column: "project_id", kind: "project", mode: refNone},
+	{table: "pipeline_paid_cap", column: "request_id", mode: refNone},
 	{table: "pipeline_run", column: "run_id", mode: refNone},
 	{table: "pipeline_step", column: "step_id", mode: refNone},
 	{table: "pipeline_step", column: "ref_execution_id", mode: refNone},

@@ -1826,6 +1826,23 @@ type PipelineInputRef struct {
 	LastError     *string
 }
 
+type PipelinePaidCap struct {
+	RunID           string
+	ProjectID       string
+	RequestID       string
+	Currency        string
+	CapMicros       int64
+	ReservedMicros  int64
+	ActualMicros    *int64
+	KnownMinMicros  int64
+	Status          string
+	ReconcileReason *string
+	PriceIds        []byte
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	FinalizedAt     *time.Time
+}
+
 type PipelineRun struct {
 	RunID            string
 	DefinitionSha256 string

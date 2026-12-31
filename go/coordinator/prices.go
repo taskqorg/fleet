@@ -55,8 +55,8 @@ func priceAdd(q *Request, b *contract.PriceAddRequest) (contract.PriceEntry, err
 		if want == "" {
 			return none, fail(400, "Connection "+conn+" has no tool "+tool)
 		}
-		if want != unit {
-			return none, fail(400, "The unit of "+subject+" is "+want)
+		if want != unit && unit != paidCapUnitMaxPerCall {
+			return none, fail(400, "The unit of "+subject+" is "+want+" (or "+paidCapUnitMaxPerCall+")")
 		}
 	} else if !priceUnit.MatchString(unit) {
 		return none, fail(400, "A model's unit is input_tokens, output_tokens, cache_read_tokens or cache_write_tokens, with the prefix long_, text_, image_, audio_, video_, 5m_ or 12h_ for a rate of its own")

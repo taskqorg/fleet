@@ -630,6 +630,11 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if err := connAccount(q, id, l); err != nil {
 		return false, err
 	}
+	if parent != nil && *parent != "" {
+		if err := reconcilePipelinePaidCapForStep(q, *parent); err != nil {
+			return false, err
+		}
+	}
 	if t.Personal != nil && !outside {
 		if err := tokenCallNote(q, t.ID, l); err != nil {
 			return false, err
