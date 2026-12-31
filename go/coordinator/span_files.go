@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"fleet/contract"
 	"fleet/obs"
 )
 
@@ -37,7 +38,7 @@ func drainSpanFiles() error {
 		if present[name] = updateSpanFiles[name]; present[name] {
 			continue
 		}
-		if err := storeUpdateSpanFile(f, name); err != nil {
+		if err := storeUpdateSpanFile(f, name, readProtectedUpdaterBatch); err != nil {
 			errs = append(errs, err)
 		} else {
 			present[name] = true
@@ -64,7 +65,7 @@ func drainSpool(dir string) error {
 		return err
 	}
 	for _, f := range files {
-		if err := storeSpanFile(f, "gateway:"+filepath.Base(f), "gateway"); err != nil {
+		if err := storeSpanFile(f, "gateway:"+filepath.Base(f), "gateway", ""); err != nil {
 			return err
 		}
 		if err := os.Remove(f); err != nil {
@@ -76,30 +77,29 @@ func drainSpool(dir string) error {
 
 // storeSpanFile stores one file of span lines as a batch of this machine. Only spans of the file's own service that fit
 // the table are taken, and none names a project.
-func storeSpanFile(file, key, service string) error {
+func storeSpanFile(file, key, service, source string) error {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return err
 	}
-	return storeSpanLines(data, key, service, "")
+	return storeSpanLines(data, key, service, source)
 }
 
-func storeUpdateSpanFile(path, name string) error {
+func storeUpdateSpanFile(path, name string, readBatch updaterBatchReader) error {
 	key := "fleet-update:" + name
-	data := readProtectedUpdaterBatch(name)
+	data, untrusted := readBatch(name)
 	if data == nil {
-		// Older or unprotected batches still carry the ordinary diagnostic spans.
-		return storeSpanFile(path, key, "fleet-update")
+		// Ordinary intake still carries diagnostic spans. It never supplies a source binding.
+		reason := contract.UpdaterEvidenceReasonIntakeProtectedReadFailed
+		if untrusted {
+			reason = contract.UpdaterEvidenceReasonIntakeUntrustedFile
+		}
+		return storeSpanFile(path, key, "fleet-update", string(reason))
 	}
-	return storeProtectedUpdaterBatch(data, name)
-}
-
-func storeProtectedUpdaterBatch(data []byte, name string) error {
-	var source string
-	if decodeUpdaterBatch(data) != nil {
-		source = updaterBatchSource(name, data)
+	if _, reason := decodeUpdaterBatch(data); reason != "" {
+		return storeSpanLines(data, key, "fleet-update", "intake_"+string(reason))
 	}
-	return storeSpanLines(data, "fleet-update:"+name, "fleet-update", source)
+	return storeSpanLines(data, key, "fleet-update", updaterBatchSource(name, data))
 }
 
 func storeSpanLines(data []byte, key, service, source string) error {
@@ -112,7 +112,7 @@ func storeSpanLines(data []byte, key, service, source string) error {
 		}
 		clearUpdaterEvidence(s.Attrs)
 		if source != "" {
-			// Use the verified intake, never the producer's attributes, to link these rows to their original file.
+			// Keep only the coordinator's intake result, a binding or a finite failure code.
 			if s.Attrs == nil {
 				s.Attrs = make(map[string]string)
 			}

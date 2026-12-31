@@ -556,8 +556,7 @@ func (q *Request) decisionOnlyBound(key string) bool {
 // spanHasAttr: the SQL test that the caller can see the attribute {param} (named key) on a span, so a decision that is
 // withheld never selects a span or adds to an aggregate.
 func (q *Request) spanHasAttr(param, key string) string {
-	switch key {
-	case updaterSource, updaterState, updaterSHA:
+	if updaterEvidenceAttr(key) {
 		return "0"
 	}
 	has := "mapContains(attrs, {" + param + ":String})"
@@ -897,7 +896,7 @@ func telemetryTraceRead(q *Request, r *contract.TelemetryTraceRequest) (contract
 	return telemetryTraceFrom(q, r, readProtectedUpdaterBatch)
 }
 
-func telemetryTraceFrom(q *Request, r *contract.TelemetryTraceRequest, readUpdaterBatch func(string) []byte) (contract.TelemetryTraceReply, error) {
+func telemetryTraceFrom(q *Request, r *contract.TelemetryTraceRequest, readUpdaterBatch updaterBatchReader) (contract.TelemetryTraceReply, error) {
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
 	if r.TaskId != nil {
@@ -1018,7 +1017,7 @@ func telemetryTraceFrom(q *Request, r *contract.TelemetryTraceRequest, readUpdat
 		params["e"] = e
 		filter += " AND (execution_id = {e:String} OR execution_id IS NULL AND parent_span_id IN (SELECT span_id FROM span WHERE trace_id = {t:String} AND execution_id = {e:String}))"
 	}
-	var updaterBatch func(string) []byte
+	var updaterBatch updaterBatchReader
 	if r.TraceId != nil && r.ExecutionId == nil && q.hubSpanProjects == nil && q.person != nil && fullAccess(q.person) {
 		updaterBatch = readUpdaterBatch
 	}
@@ -1086,14 +1085,18 @@ func queryTraceRows(q *Request, filter string, params map[string]string, limit i
 	return rows, err
 }
 
-func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int, updaterBatch func(string) []byte) error {
+func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int, updaterBatch updaterBatchReader) error {
 	rows, err := queryTraceRows(q, filter, params, limit)
 	if err != nil {
 		return err
 	}
 	var evidence *obs.Span
-	if updaterBatch != nil && len(rows) < limit {
-		evidence = verifiedUpdaterEvidence(q, params["t"], rows, updaterBatch)
+	if updaterBatch != nil && len(rows) < limit && !slices.ContainsFunc(rows, func(row spanRow) bool { return row.Visible != 1 }) {
+		var reason contract.UpdaterEvidenceReason
+		evidence, reason = verifiedUpdaterEvidence(q, params["t"], rows, updaterBatch)
+		if reason != "" {
+			out.UpdaterEvidenceReason = ptr(reason)
+		}
 	}
 	for _, x := range rows {
 		if x.Visible == 0 {
@@ -1502,9 +1505,14 @@ func telemetryUnknownKeys(q *Request, r *contract.TelemetryQueryRequest, out *co
 	if err != nil {
 		return err
 	}
-	asked := make([]string, len(r.Where))
-	for i, a := range r.Where {
-		asked[i] = a.Key
+	asked := make([]string, 0, len(r.Where))
+	for _, a := range r.Where {
+		if !updaterEvidenceAttr(a.Key) {
+			asked = append(asked, a.Key)
+		}
+	}
+	if len(asked) == 0 {
+		return nil
 	}
 	params["asked"] = clickhouseStrings(asked)
 	var rows []struct{ K string }

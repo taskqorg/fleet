@@ -1483,13 +1483,14 @@ func (v *TelemetrySummaryRequest) Validate() error {
 	return nil
 }
 
-// TelemetryTraceReply: spans ordered by start; the app builds the tree by parentSpanId. hidden counts spans of the trace the caller may not see.
+// TelemetryTraceReply: spans ordered by start; the app builds the tree by parentSpanId. hidden counts spans of the trace the caller may not see. updaterEvidenceReason is available only on a complete, fully visible direct full-system trace read when PDS18 updater evidence could not be verified.
 type TelemetryTraceReply struct {
-	Hidden      int64                 `json:"hidden"`
-	Measurement *TelemetryMeasurement `json:"measurement,omitempty"`
-	Spans       []Span                `json:"spans"`
-	TraceId     *string               `json:"traceId,omitempty"`
-	Truncated   *bool                 `json:"truncated,omitempty"`
+	Hidden                int64                  `json:"hidden"`
+	Measurement           *TelemetryMeasurement  `json:"measurement,omitempty"`
+	Spans                 []Span                 `json:"spans"`
+	TraceId               *string                `json:"traceId,omitempty"`
+	Truncated             *bool                  `json:"truncated,omitempty"`
+	UpdaterEvidenceReason *UpdaterEvidenceReason `json:"updaterEvidenceReason,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1504,6 +1505,11 @@ func (v *TelemetryTraceReply) Validate() error {
 	}
 	for i := range v.Spans {
 		if err := Check(&v.Spans[i], "spans"); err != nil {
+			return err
+		}
+	}
+	if v.UpdaterEvidenceReason != nil {
+		if err := Check(v.UpdaterEvidenceReason, "updaterEvidenceReason"); err != nil {
 			return err
 		}
 	}
@@ -1588,6 +1594,38 @@ type TelemetryWriterLoss struct {
 // Validate: the schema's required fields and enums (see Check).
 func (v *TelemetryWriterLoss) Validate() error {
 	return nil
+}
+
+type UpdaterEvidenceReason string
+
+const (
+	UpdaterEvidenceReasonNoIntakeSource            UpdaterEvidenceReason = "no_intake_source"
+	UpdaterEvidenceReasonIntakeUntrustedFile       UpdaterEvidenceReason = "intake_untrusted_file"
+	UpdaterEvidenceReasonIntakeProtectedReadFailed UpdaterEvidenceReason = "intake_protected_read_failed"
+	UpdaterEvidenceReasonIntakeBatchShape          UpdaterEvidenceReason = "intake_batch_shape"
+	UpdaterEvidenceReasonIntakeBatchTime           UpdaterEvidenceReason = "intake_batch_time"
+	UpdaterEvidenceReasonIntakeBatchLoss           UpdaterEvidenceReason = "intake_batch_loss"
+	UpdaterEvidenceReasonProtectedRereadFailed     UpdaterEvidenceReason = "protected_reread_failed"
+	UpdaterEvidenceReasonProtectedIdentity         UpdaterEvidenceReason = "protected_identity"
+	UpdaterEvidenceReasonBatchShape                UpdaterEvidenceReason = "batch_shape"
+	UpdaterEvidenceReasonBatchTime                 UpdaterEvidenceReason = "batch_time"
+	UpdaterEvidenceReasonBatchLoss                 UpdaterEvidenceReason = "batch_loss"
+	UpdaterEvidenceReasonProducerRowMismatch       UpdaterEvidenceReason = "producer_row_mismatch"
+	UpdaterEvidenceReasonProducerRowTime           UpdaterEvidenceReason = "producer_row_time"
+	UpdaterEvidenceReasonIndependentLossUnverified UpdaterEvidenceReason = "independent_loss_unverified"
+)
+
+// UpdaterEvidenceReasonValues lists every UpdaterEvidenceReason in schema order.
+var UpdaterEvidenceReasonValues = []UpdaterEvidenceReason{UpdaterEvidenceReasonNoIntakeSource, UpdaterEvidenceReasonIntakeUntrustedFile, UpdaterEvidenceReasonIntakeProtectedReadFailed, UpdaterEvidenceReasonIntakeBatchShape, UpdaterEvidenceReasonIntakeBatchTime, UpdaterEvidenceReasonIntakeBatchLoss, UpdaterEvidenceReasonProtectedRereadFailed, UpdaterEvidenceReasonProtectedIdentity, UpdaterEvidenceReasonBatchShape, UpdaterEvidenceReasonBatchTime, UpdaterEvidenceReasonBatchLoss, UpdaterEvidenceReasonProducerRowMismatch, UpdaterEvidenceReasonProducerRowTime, UpdaterEvidenceReasonIndependentLossUnverified}
+
+// Valid: v is one of the schema's values.
+func (v UpdaterEvidenceReason) Valid() bool {
+	for _, x := range UpdaterEvidenceReasonValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 func init() {
