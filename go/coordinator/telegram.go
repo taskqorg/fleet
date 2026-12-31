@@ -539,6 +539,14 @@ type tgTarget struct {
 	NewHome   bool
 }
 
+// The title of a new work item is derived from the caption, which an album can gain after routing.
+func (t tgTarget) sameDestination(other tgTarget) bool {
+	if t.NewWork != "" && other.NewWork != "" {
+		other.NewWork = t.NewWork
+	}
+	return t == other
+}
+
 func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 	row, err := q.db().TelegramUpdateGet(q.ctx(), c.Key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Outcome != "" {
@@ -1193,8 +1201,12 @@ func telegramTap(q *Request, now time.Time, c *kitClaim, row *db.TelegramUpdate,
 	}
 	if m.hasMedia() && len(asked.MediaRoute) != 0 {
 		var routed tgMediaRoute
-		if json.Unmarshal(asked.MediaRoute, &routed) != nil || routed.Target != t || routed.Sender != tp.Email {
+		if json.Unmarshal(asked.MediaRoute, &routed) != nil || !routed.Target.sameDestination(t) || routed.Sender != tp.Email {
 			return telegramDone(q, row.ID, "tap-stale", "")
+		}
+		t = routed.Target
+		if t.NewWork != "" {
+			label = t.NewWork
 		}
 	}
 	if cb.Message != nil {
