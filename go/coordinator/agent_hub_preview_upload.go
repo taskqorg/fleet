@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 
 	"fleet/contract"
 	"fleet/mcpserve"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const hubPreviewUploadTool = "private_preview_upload"
@@ -15,6 +18,20 @@ const hubPreviewRequestBytes = (uploadPartBytes+2)/3*4 + agentHubMaxRequestBodyS
 type hubPreviewUploadPin struct {
 	Connection string `json:"connection"`
 	SHA256     string `json:"sha256"`
+}
+
+// A write holds the same connection row that revocation updates until commit.
+func checkPreviewConnection(q *Request, connection, email string, lock bool) error {
+	query := `SELECT revoked_at IS NULL FROM agent_connection WHERE id = $1 AND person_email = $2`
+	if lock {
+		query += " FOR SHARE"
+	}
+	var active bool
+	err := q.tx.QueryRow(q.ctx(), query, connection, email).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
+		return fail(403, "The outside agent connection was revoked")
+	}
+	return err
 }
 
 func hubPreviewUploadSpec() mcpserve.Tool {
@@ -59,8 +76,7 @@ func (a *App) dispatchHubPreviewUpload(ctx context.Context, auth *hubAuthContext
 		}
 		var u upload
 		err := a.store.Write(ctx, q, nil, func(q *Request) error {
-			actor := hubFleetCall{auth: auth}
-			if err := actor.authorizeWrite(q); err != nil {
+			if err := checkPreviewConnection(q, auth.connID, auth.person.Email, true); err != nil {
 				return err
 			}
 			var err error

@@ -429,6 +429,11 @@ func (a *App) uploadRecord(ctx context.Context, p *Person, id string) (upload, e
 // The record of a finished upload (artifactId) takes no more writes, so two finishes record one artifact.
 func (a *App) saveUpload(ctx context.Context, p *Person, u upload, received int64, extra func(pgx.Tx) error) error {
 	return a.store.Write(ctx, scopedRequest(ctx, a, p), nil, func(q *Request) error {
+		if u.Preview != nil {
+			if err := checkPreviewConnection(q, u.Preview.Connection, p.Email, true); err != nil {
+				return err
+			}
+		}
 		n, err := q.db().UploadSave(ctx, db.UploadSaveParams{ID: u.ID, Received: u.Received, Multipart: u.Multipart, ArtifactID: u.ArtifactID,
 			Payload: jsonBytes(u.uploadPayload), WasReceived: received})
 		if err != nil {

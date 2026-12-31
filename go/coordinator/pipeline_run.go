@@ -34,6 +34,7 @@ type pipelineStartOptions struct {
 	RerunOf       string             `json:"rerunOf,omitempty"`
 	Reuse         []json.RawMessage  `json:"reuse,omitempty"`
 	primaryTaskID string
+	previewTaskID string
 	Inputs        []fileRef          `json:"inputs,omitempty"` // stored project artifacts staged as example/<path> (pipeline_run inputs)
 	Refs          []pipelineInputRef `json:"refs,omitempty"`   // inputs by reference: the run is preparing until each is stored (pipeline_refs.go)
 	draft         *pipelineDef
@@ -134,6 +135,9 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 	if q.hubFleet != nil { // the outside session's call stands above the run, as a run stands above what it starts
 		q.hubFleet.recordID = newHubRecordID()
 		run.ParentExecutionID, run.ActingSession = q.hubFleet.recordID, q.hubFleet.session()
+		if o.previewTaskID != "" {
+			run.TaskID, run.DirectedBy = o.previewTaskID, q.person.Email
+		}
 	}
 	if q.caller != nil {
 		// A project app runs only the pipelines it was approved for, as its approver (fleet-project-apps.md).
@@ -1076,6 +1080,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 			return err
 		}
 		method := agentView[labMethod](entry)
+		var previewTaskID string
 		if method.ID == contract.PrivatePreviewMethod {
 			boundTask := taskID
 			if strings.HasPrefix(q.agent, "execution:") {
@@ -1088,6 +1093,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 			if !mayWriteProject(q.person) || boundTask == "" {
 				return fail(403, "Private preview requires project write access and an existing task")
 			}
+			previewTaskID = boundTask
 			if len(staged) != 1 || len(pending) != 0 || staged[0].Path != contract.PrivatePreviewInput {
 				return fail(400, "Private preview requires one stored preview.json artifact")
 			}
@@ -1116,7 +1122,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		reqBy := requester(q)
 		// The method runs as adopted: its overrides (a promoted Lab variant's profile, model or arguments) are part of it.
 		run, err = startRun(q, pipelineStartOptions{File: file, ProjectID: &projectID, RequestID: rid, Example: example, RequestedBy: &reqBy,
-			Overrides: method.Overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": jsonBytes(method.ID), "selectionSource": jsonBytes(source), "context": jsonBytes(p)}})
+			previewTaskID: previewTaskID, Overrides: method.Overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": jsonBytes(method.ID), "selectionSource": jsonBytes(source), "context": jsonBytes(p)}})
 		if err != nil {
 			return err
 		}

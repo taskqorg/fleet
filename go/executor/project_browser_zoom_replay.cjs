@@ -141,6 +141,7 @@ async function previewStep(page, step) {
     case 'visible':
       await target.waitFor({state:'visible'});
       if (!await target.evaluate(el => {
+        if (!el.checkVisibility({opacityProperty:true, visibilityProperty:true, contentVisibilityAuto:true})) return false;
         const box=el.getBoundingClientRect();
         const x=(Math.max(0,box.left)+Math.min(innerWidth,box.right))/2;
         const y=(Math.max(0,box.top)+Math.min(innerHeight,box.bottom))/2;
@@ -173,7 +174,6 @@ async function privatePreview(request) {
   const network=await isolation(request.probePort);
   const scenes=previewRequest(request.preview);
   cancelled.signal.throwIfAborted();
-  const steps=[];
   const browser=await require(cfg.module).chromium.launch({
     executablePath:cfg.executable, chromiumSandbox:true, args:['--disable-partial-raster'],
   });
@@ -182,7 +182,9 @@ async function privatePreview(request) {
   let status='complete';
   try {
     cancelled.signal.throwIfAborted();
+    await previewReply({...network,browser:browser.version()});
     for (const scene of scenes) {
+      cancelled.signal.throwIfAborted();
       const context=await browser.newContext({
         viewport:previewViewports.desktop, colorScheme:request.preview.colorScheme, timezoneId:'UTC',
         reducedMotion:'reduce', serviceWorkers:'block', acceptDownloads:false,
@@ -202,18 +204,19 @@ async function privatePreview(request) {
           }});
         });
         if (!(await page.goto(origin+'/',{waitUntil:'load'}))?.ok()) throw Error('preview-not-served');
-        steps.push({scene:scene.name,sha256:scene.sha256,op:'open',elapsedMs:Math.round(performance.now()-started)});
+        await previewReply({step:{scene:scene.name,sha256:scene.sha256,op:'open',elapsedMs:Math.round(performance.now()-started)}});
         for (index=0;index<scene.steps.length;index++) {
+          cancelled.signal.throwIfAborted();
           const step=scene.steps[index], start=performance.now();
           const result=await previewStep(page,step);
           if (page.url().split('#',1)[0]!==origin+'/') throw Error('preview-left-document');
-          steps.push({scene:scene.name,index,op:step.op,result,elapsedMs:Math.round(performance.now()-start)});
+          await previewReply({step:{scene:scene.name,index,op:step.op,result,elapsedMs:Math.round(performance.now()-start)}});
         }
       } catch(error) {
         cancelled.signal.throwIfAborted();
         const known=['not-visible','state-mismatch','preview-left-document','preview-not-served'];
-        steps.push({scene:scene.name,index,op:scene.steps[index]?.op ?? 'open',
-          error:known.includes(error.message) ? error.message : error.name==='TimeoutError' ? 'timeout' : 'browser-step-failed'});
+        await previewReply({step:{scene:scene.name,index,op:scene.steps[index]?.op ?? 'open',
+          error:known.includes(error.message) ? error.message : error.name==='TimeoutError' ? 'timeout' : 'browser-step-failed'}});
         status='partial';
         break;
       } finally {
@@ -226,7 +229,14 @@ async function privatePreview(request) {
     process.stdin.off('error',cancel);
     await browser.close();
   }
-  return {...network,status,browser:browser.version(),steps};
+  cancelled.signal.throwIfAborted();
+  return {status};
+}
+
+function previewReply(message) {
+  return new Promise((resolve,reject) => {
+    process.stdout.write(JSON.stringify(message)+'\n', error=>error ? reject(error) : resolve());
+  });
 }
 
 // Full Chrome for the adapter's page. Its only way out is this proxy, and the adapter dials the one granted

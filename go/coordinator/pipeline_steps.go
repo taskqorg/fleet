@@ -60,6 +60,7 @@ type pipelineHostJob struct {
 	ID              string          `json:"id"`
 	ExecutionID     string          `json:"executionId"`
 	SessionID       string          `json:"sessionId"`
+	TaskID          string          `json:"taskId,omitempty"`
 	HostID          string          `json:"hostId"`
 	State           string          `json:"state"`
 	CreatedAt       int64           `json:"createdAt"`
@@ -233,24 +234,8 @@ func (run *runRecord) startScript(q *Request, stepExecutionID, command string, t
 	dir := run.director()
 	var previewSHA string
 	if command == contract.PrivatePreviewScript {
-		if run.PipelineID != contract.PrivatePreviewMethod || len(inputs) != 1 || inputs[0].Path != contract.PrivatePreviewInput {
+		if run.PipelineID != contract.PrivatePreviewMethod || run.TaskID == "" || len(inputs) != 1 || inputs[0].Path != contract.PrivatePreviewInput {
 			return "", fail(403, "Private preview requires a task replay package")
-		}
-		person, err := unscoped(q, func() (*Person, error) { return resolveAccessTx(q.ctx(), q.tx, dir) })
-		if err != nil {
-			return "", err
-		}
-		if !mayWriteIn(person, run.project()) {
-			return "", fail(403, "Private preview project access changed")
-		}
-		if strings.HasPrefix(run.ActingSession, outsideSessionPrefix) {
-			projects, err := unscoped(q, func() ([]agentHubProject, error) { return agentHubAllowedProjects(q, person) })
-			if err != nil {
-				return "", err
-			}
-			if !slices.ContainsFunc(projects, func(project agentHubProject) bool { return project.ID == run.project() }) {
-				return "", fail(403, "Private preview Hub project access changed")
-			}
 		}
 		a, err := artifactRow(withTx(q), q.app, inputs[0].ArtifactID)
 		if err != nil {
@@ -301,6 +286,9 @@ func (run *runRecord) startScript(q *Request, stepExecutionID, command string, t
 	// A copy: executionStart reads the written record back into e, which would overwrite the run's own snapshot bytes.
 	e := pipelineHostJob{ID: id, ExecutionID: id, HostID: hostID, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker", PipelineStepID: stepExecutionID,
 		PipelineRunID: run.ID, ProjectID: run.project(), ProjectSnapshot: slices.Clone(orNull(run.ProjectSnapshot)), DirectedBy: dir, ExperimentID: run.ExperimentID}
+	if previewSHA != "" {
+		e.TaskID = run.TaskID
+	}
 	if err := executionStart(q, goesOnWith(stepExecutionID, fleetPipeline), &e); err != nil { // a host job, the step's child in the run's project and experiment
 		return "", err
 	}

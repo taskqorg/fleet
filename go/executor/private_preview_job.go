@@ -56,13 +56,12 @@ func runPrivatePreviewJob(args []string) error {
 	err = collectPrivatePreview(raw, args[1], &report)
 	if err != nil {
 		report.Status = "failed"
+		if len(report.Steps) > 0 {
+			report.Status = "partial"
+		}
 		report.Error = err.Error()
 	}
-	data, encodeErr := json.Marshal(report)
-	if encodeErr != nil {
-		return encodeErr
-	}
-	if writeErr := os.WriteFile(filepath.Join(args[1], "output.json"), data, 0600); writeErr != nil {
+	if writeErr := writePrivatePreviewReport(args[1], &report); writeErr != nil {
 		return writeErr
 	}
 	if err != nil {
@@ -72,6 +71,23 @@ func runPrivatePreviewJob(args []string) error {
 		return errors.New("private preview stopped before all stages completed")
 	}
 	return nil
+}
+
+func writePrivatePreviewReport(output string, report *privatePreviewReport) error {
+	data, encodeErr := json.Marshal(report)
+	if encodeErr != nil {
+		return encodeErr
+	}
+	return writePrivatePreviewFile(output, "output.json", data)
+}
+
+func writePrivatePreviewFile(output, name string, data []byte) error {
+	// Keep incomplete writes outside the artifact directory.
+	temp := filepath.Join(filepath.Dir(output), "preview-result.tmp")
+	if err := os.WriteFile(temp, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(temp, filepath.Join(output, name))
 }
 
 func collectPrivatePreview(raw json.RawMessage, output string, report *privatePreviewReport) error {
@@ -111,40 +127,73 @@ func collectPrivatePreview(raw json.RawMessage, output string, report *privatePr
 	if err := json.NewEncoder(conn).Encode(M{"preview": raw, "probePort": probe.Addr().(*net.TCPAddr).Port}); err != nil {
 		return err
 	}
-	var reply struct {
-		privatePreviewReport
+	decoder := json.NewDecoder(conn)
+	var ready struct {
+		Browser    string   `json:"browser"`
 		NetNS      string   `json:"netns"`
 		Interfaces []string `json:"interfaces"`
+		Error      string   `json:"error"`
 	}
-	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
-		return errors.New("private replay returned no terminal report")
+	if err := decoder.Decode(&ready); err != nil {
+		return errors.New("private replay returned no readiness record")
+	}
+	if ready.Error != "" {
+		return fmt.Errorf("private replay: %s", ready.Error)
 	}
 	local, err := os.Readlink("/proc/self/ns/net")
-	if err != nil || reply.NetNS == "" || reply.NetNS == local || len(reply.Interfaces) != 1 || reply.Interfaces[0] != "lo" {
-		return errors.New("private replay isolation or input could not be verified")
+	if err != nil || ready.Browser == "" || ready.NetNS == "" || ready.NetNS == local || len(ready.Interfaces) != 1 || ready.Interfaces[0] != "lo" {
+		return errors.New("private replay isolation could not be verified")
 	}
-	if reply.Status != "complete" && reply.Status != "partial" {
-		return errors.New("private replay returned invalid status")
-	}
-	for i := range reply.Steps {
-		step := &reply.Steps[i]
-		if step.Operation != "png" || len(step.Result) == 0 {
-			continue
+	report.Browser = ready.Browser
+	for {
+		var event struct {
+			Step   *privatePreviewStep `json:"step"`
+			Status string              `json:"status"`
+			Error  string              `json:"error"`
 		}
-		var frame struct {
-			PNG      []byte          `json:"png"`
-			SHA256   string          `json:"sha256"`
-			Viewport json.RawMessage `json:"viewport"`
+		if err := decoder.Decode(&event); err != nil {
+			return errors.New("private replay interrupted before its terminal report")
 		}
-		if json.Unmarshal(step.Result, &frame) != nil || sha(frame.PNG) != frame.SHA256 {
-			return errors.New("private preview PNG identity mismatch")
+		if event.Error != "" {
+			return fmt.Errorf("private replay: %s", event.Error)
 		}
-		name := fmt.Sprintf("frame-%02d.png", i+1)
-		if err := os.WriteFile(filepath.Join(output, name), frame.PNG, 0600); err != nil {
+		if event.Step == nil {
+			if err := lease.Err(); err != nil {
+				return err
+			}
+			if event.Status != "complete" && event.Status != "partial" {
+				return errors.New("private replay returned invalid status")
+			}
+			report.Status, report.Error = event.Status, ""
+			return nil
+		}
+		step := event.Step
+		if step.Operation == "png" && len(step.Result) != 0 {
+			if err := savePrivatePreviewFrame(output, len(report.Steps)+1, step); err != nil {
+				return err
+			}
+		}
+		report.Steps = append(report.Steps, *step)
+		report.Status, report.Error = "partial", "Private replay has no terminal report"
+		if err := writePrivatePreviewReport(output, report); err != nil {
 			return err
 		}
-		step.Result = json.RawMessage(enc(M{"file": name, "sha256": frame.SHA256, "viewport": frame.Viewport}))
 	}
-	report.Status, report.Browser, report.Steps = reply.Status, reply.Browser, reply.Steps
+}
+
+func savePrivatePreviewFrame(output string, number int, step *privatePreviewStep) error {
+	var frame struct {
+		PNG      []byte          `json:"png"`
+		SHA256   string          `json:"sha256"`
+		Viewport json.RawMessage `json:"viewport"`
+	}
+	if json.Unmarshal(step.Result, &frame) != nil || sha(frame.PNG) != frame.SHA256 {
+		return errors.New("private preview PNG identity mismatch")
+	}
+	name := fmt.Sprintf("frame-%02d.png", number)
+	if err := writePrivatePreviewFile(output, name, frame.PNG); err != nil {
+		return err
+	}
+	step.Result = json.RawMessage(enc(M{"file": name, "sha256": frame.SHA256, "viewport": frame.Viewport}))
 	return nil
 }
