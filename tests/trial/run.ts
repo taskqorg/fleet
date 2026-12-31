@@ -30,12 +30,7 @@ async function step(name: string, fn: () => Promise<void>) {
   if (failed) return;
   const at = performance.now();
   console.log(`trial: starting ${name}`);
-  try {
-    await fn();
-    const elapsed = Math.round(performance.now() - at);
-    console.log(`ok   ${name} ${elapsed} ms`);
-    if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice title=Trial phase timing::${name} (${elapsed} ms)`);
-  }
+  try { await fn(); console.log(`ok   ${name} ${Math.round(performance.now() - at)} ms`); }
   catch (e) { failed = true; console.log(`FAIL ${name} ${Math.round(performance.now() - at)} ms\n`, e); }
 }
 
