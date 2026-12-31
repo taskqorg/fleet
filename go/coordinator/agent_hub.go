@@ -46,7 +46,7 @@ const (
 	agentHubRateBurst          = 20
 	agentHubRegRatePerMin      = 20
 	agentHubMaxDBConcurrent    = 2
-	agentHubMaxReplyBytes      = 64 * 1024
+	agentHubMaxReplyBytes      = 64 * 1024 // budget used by individual tools and provider reply policies
 	agentHubMaxArtifactBytes   = 1 << 20
 	agentHubMaxRequestBodySize = 256 * 1024
 )
@@ -271,8 +271,12 @@ func (a *App) writeHubCallReply(w http.ResponseWriter, r *http.Request, sid stri
 	h.mu.Lock()
 	current := h.listed[sid]
 	h.mu.Unlock()
+	if current || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		writeHubJSON(w, http.StatusOK, reply)
+		return
+	}
 	body, err := json.Marshal(reply)
-	if current || err != nil || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+	if err != nil {
 		writeHubJSON(w, http.StatusOK, reply)
 		return
 	}

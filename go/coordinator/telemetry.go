@@ -1163,7 +1163,7 @@ var telemetryQuerySlots = make(chan struct{}, 2)
 
 const (
 	telemetryQueryRows  = 500
-	telemetryQueryBytes = 60 << 10 // under the hub's reply cap (agentHubMaxReplyBytes), so rows are left out whole
+	telemetryQueryBytes = 60 << 10 // the telemetry query reply budget, so rows are left out whole
 	// telemetryReadings are the rows written once a minute, a total or an instant of that minute: their duration is no
 	// interval of work. readingAge is how long one stands for after its start. Every other span counts by its interval.
 	telemetryReadings = "(startsWith(name, '" + statementSpan + "') OR startsWith(name, '" + obs.GoProfilePrefix + "') OR name IN ('" + statementMeterSpan + "', 'host.heartbeat', 'process.reading'))"

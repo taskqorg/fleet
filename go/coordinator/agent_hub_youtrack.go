@@ -704,7 +704,7 @@ func (a *App) hubYoutrackAttachment(ctx context.Context, call youtrackCall, gran
 	if hubArtifactIsText(saved.MimeType, data) {
 		reply.Encoding, reply.Content = "utf-8", string(data)
 	}
-	out.result, out.noTruncate = reply, true
+	out.result = reply
 	return out, nil
 }
 
