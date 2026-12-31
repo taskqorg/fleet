@@ -147,7 +147,11 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	secret := filepath.Join(dir, "host")
 	noErr(t, os.WriteFile(secret, []byte("invented-browser-fixture-not-a-secret"), 0o600))
 	slice := os.Getenv("FLEET_BROWSER_SMOKE_SLICE")
-	owner.heavyLocal = &heavyLocalBinding{Host: host, URL: gateway.URL, SecretFile: secret, Journal: journalPath, Slice: slice, ChromeBytes: zoomBrowserMemory}
+	noErr(t, os.Mkdir(filepath.Join(dir, "spool"), 0o700))
+	owner.heavyLocal = &heavyLocalBinding{
+		Host: host, URL: gateway.URL, SecretFile: secret, Journal: journalPath, Slice: slice, ChromeBytes: zoomBrowserMemory,
+		OutboxJournal: filepath.Join(dir, "journal.sqlite"), ReceiptDir: dir,
+	}
 	owner.readyOnce.Do(func() { close(owner.ready) })
 	t.Setenv("FLEET_HEAVY_CONTROL", owner.socket)
 	t.Setenv("FLEET_HEAVY_EXECUTOR", candidate)
