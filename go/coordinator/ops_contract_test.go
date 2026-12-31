@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/mcpserve"
@@ -52,6 +53,37 @@ func TestOperationsMatchContract(t *testing.T) {
 		var httpErr *HTTPError
 		if !errors.As(err, &httpErr) || httpErr.Code != 400 || !strings.HasSuffix(httpErr.Msg, want) {
 			t.Errorf("refusal: got %v, want HTTP 400 ending with %q", err, want)
+		}
+	})
+
+	t.Run("atlas label cache masks repeated labels and matches direct redaction", func(t *testing.T) {
+		labels := atlasLabels{}
+		if got := labels.label(""); got != nil {
+			t.Fatalf("empty label = %q, want nil", *got)
+		}
+		// Invented credential shape matching the shared GitHub token pattern.
+		secret := "token ghp_aaaaaaaaaaaaaaaaaaaaaaaa"
+		wantSecret := contract.RedactSecrets(secret)
+		if strings.Contains(wantSecret, "ghp_") {
+			t.Fatalf("expected secret pattern to redact %q, got %q", secret, wantSecret)
+		}
+		first := labels.label(secret)
+		second := labels.label(secret)
+		if first == nil || second == nil || *first != wantSecret || *second != wantSecret {
+			t.Fatalf("repeated secret label = (%v, %v), want %q", first, second, wantSecret)
+		}
+		plain := "pds18"
+		if a, b := labels.label(plain), labels.label(plain); a == nil || b == nil || *a != plain || *b != plain {
+			t.Fatalf("repeated plain label = (%v, %v), want %q", a, b, plain)
+		}
+		at := time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC)
+		since := at.Add(-2 * time.Minute).UnixMilli()
+		if got := atlasStart(&contract.AtlasViewRequest{Day: ptr(true), Since: &since}, at); !got.Equal(at.Add(-2 * time.Minute)) {
+			t.Fatalf("atlasStart with since = %v, want %v", got, at.Add(-2*time.Minute))
+		}
+		older := at.Add(-48 * time.Hour).UnixMilli()
+		if got := atlasStart(&contract.AtlasViewRequest{Day: ptr(true), Since: &older}, at); !got.Equal(at.Add(-atlasDay)) {
+			t.Fatalf("atlasStart with older since = %v, want %v", got, at.Add(-atlasDay))
 		}
 	})
 }

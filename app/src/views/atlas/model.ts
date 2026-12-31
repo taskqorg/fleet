@@ -46,6 +46,35 @@ const adapters = {
   coordinator: () => 'decision',
 } satisfies Record<Source, (fact: Fact) => string>;
 
+export function mergeAtlasReply(previous: AtlasReply, delta: AtlasReply): AtlasReply {
+  const cutoff = delta.at - dayMs;
+  const byId = new Map<string, Fact>();
+  for (const fact of previous.facts) {
+    if (fact.at >= cutoff) byId.set(fact.id, fact);
+  }
+  for (const fact of delta.facts) {
+    if (fact.at >= cutoff) byId.set(fact.id, fact);
+  }
+  const facts = [...byId.values()];
+  const summary = new Map<Source, { count: number; latestAt?: number }>();
+  for (const fact of facts) {
+    const cur = summary.get(fact.source);
+    if (!cur) summary.set(fact.source, { count: 1, latestAt: fact.at });
+    else {
+      cur.count++;
+      if (cur.latestAt === undefined || fact.at > cur.latestAt) cur.latestAt = fact.at;
+    }
+  }
+  const mergedSources: AtlasReply['sources'] = delta.sources.map(read => {
+    if (read.state === 'unavailable') return { source: read.source, state: 'unavailable' };
+    const counts = summary.get(read.source);
+    return counts
+      ? { source: read.source, state: read.state, count: counts.count, latestAt: counts.latestAt }
+      : { source: read.source, state: read.state, count: 0 };
+  });
+  return { at: delta.at, facts, sources: mergedSources };
+}
+
 export function marks(reply: AtlasReply): Mark[] {
   return reply.facts.flatMap(fact => {
     if (!Object.hasOwn(adapters, fact.source) || !Number.isFinite(fact.at)) return [];

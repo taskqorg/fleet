@@ -487,7 +487,8 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
  * Readers of one doc name share its reads. Every request in one task becomes one request; reads are never held back by
  * a running one unless the view opts into serialized refreshes. An answer is shown only when it started after the one on screen.
  */
-type DocReader = { fetch: (signal?: AbortSignal) => Promise<unknown>; cancelUnused?: boolean; revalidate?: boolean; afterCurrent?: boolean };
+export type DocFetchState<T = unknown> = { previous: T | null; incremental: boolean; fetchedAt: number };
+type DocReader = { fetch: (signal?: AbortSignal, state?: DocFetchState) => Promise<unknown>; cancelUnused?: boolean; revalidate?: boolean; afterCurrent?: boolean };
 type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; serialActive?: boolean; cleared: number; cancellation?: AbortController };
 const flights = new Map<string, DocFlight>();
 function releaseDocFlight(name: string, f: DocFlight) {
@@ -555,7 +556,12 @@ async function startDoc(name: string, f: DocFlight, live: boolean, refresh?: Ref
     await ensureAccessGeneration(); assertAccessGeneration(generation);
     entry.startedAt = Date.now();
     const cursor = currentCursor();
-    const d = await reader.fetch(reader.cancelUnused ? (f.cancellation ??= new AbortController()).signal : undefined);
+    const prev = s.peek();
+    const incremental = !!prev && prev.data !== null && !prev.restored && !prev.stale && !prev.error && entry.fetchedAt > 0;
+    const d = await reader.fetch(
+      reader.cancelUnused ? (f.cancellation ??= new AbortController()).signal : undefined,
+      { previous: prev?.data ?? null, incremental, fetchedAt: entry.fetchedAt },
+    );
     if (live && interactionLock) await interactionLock;
     if (newest()) {
       f.shown = read;
@@ -625,7 +631,7 @@ export function readDoc(name: string, live = false, afterCurrent = false) {
   queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, !!f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
-export function holdDoc(name: string, fetch: (signal?: AbortSignal) => Promise<unknown>, opts?: { cancelUnused?: boolean; name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; liveObservation?: boolean; onMountRead?: () => void }) {
+export function holdDoc(name: string, fetch: (signal?: AbortSignal, state?: DocFetchState) => Promise<unknown>, opts?: { cancelUnused?: boolean; name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; liveObservation?: boolean; onMountRead?: () => void }) {
   let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, active: 0, scheduled: false, cleared: 0 });
   const flight = f, reader: DocReader = { fetch, cancelUnused: opts?.cancelUnused, revalidate: opts?.revalidate, afterCurrent: opts?.afterCurrent }; flight.readers.add(reader);
   const entry = docEntry(name);
@@ -1081,6 +1087,8 @@ export type OpOptions = {
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
   /** Require a live change stream and fresh reply before confirming live activity (Problems). */
   liveObservation?: boolean;
+  /** Custom reader for incremental refreshes that join a delta with the current live snapshot. */
+  fetch?: (req: unknown, signal?: AbortSignal, state?: DocFetchState) => Promise<unknown>;
 };
 export type OpRead<T> = {
   data: T | null;
@@ -1141,7 +1149,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, req), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(req as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation };
       const off = watch(reader);
-      const release = holdDoc(k, signal => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : { signal }), { cancelUnused: opts.cancelUnused, name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, (signal, state) => opts.fetch ? opts.fetch(req, signal, state) : op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : { signal }), { cancelUnused: opts.cancelUnused, name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k, false, opts.afterCurrent); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
@@ -1206,7 +1214,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
  * once per quiet ms), and never polls: a view has no `every`. A new screen adds a view operation to the contract and reads
  * it here; useOp stays for the reads of screens not moved yet and for one-off detail reads.
  */
-export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope' | 'revalidate' | 'afterCurrent'> = {}): OpRead<Ops[K]['reply']> {
+export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope' | 'revalidate' | 'afterCurrent' | 'fetch'> = {}): OpRead<Ops[K]['reply']> {
   return useOp(name, request, opts);
 }
 
