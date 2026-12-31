@@ -101,6 +101,15 @@ func restEncode(v any, rest recordRest) ([]byte, error) {
 	if err != nil || len(rest) == 0 {
 		return b, err
 	}
+	out, err := restObject(b, rest)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+// restObject adds retained fields that the typed JSON object did not write.
+func restObject(b []byte, rest recordRest) (recordRest, error) {
 	var out recordRest
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, err
@@ -110,7 +119,7 @@ func restEncode(v any, rest recordRest) ([]byte, error) {
 			out[k] = raw
 		}
 	}
-	return json.Marshal(out)
+	return out, nil
 }
 
 // agentView: the fields T names of an open value another area hands over (a project, a profile, a run); a field of

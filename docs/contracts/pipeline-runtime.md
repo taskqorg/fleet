@@ -19,6 +19,7 @@ Pipeline lineage, history and response bounds, activation, persistence, and reru
 - Conditional activation: ordered static v2 and conditional v3 definitions use one plan runtime. V3 conditions compare one earlier verified Boolean or finite enum result; invalid or unavailable evidence blocks progression. A declared step has an activation entry; an execution exists only after selection.
   Nonselection creates no call, output, duration or cost. V3 binds one last unconditional script finalizer result and verified input lineage.
 - Pipeline persistence uses one current plan format; unsupported old run formats require a clean start rather than a compatibility runner or inferred backfill. Selection, cancellation and handoff retain a durable identity and current authority. An unconfirmed external effect never authorizes automatic replay or method substitution.
+- The run execution document retains the run's metadata and open fields. Lifecycle columns, the plan and selected step records keep their existing storage. Encode only the document fields for the run write and reuse its bytes for the existing-row update.
 - [Agent read retries](../../go/executor/README.md#invariants).
 
 ## Step execution and reruns
