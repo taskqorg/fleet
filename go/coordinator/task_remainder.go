@@ -73,7 +73,11 @@ func mergeReportedParts(reports [][]contract.WorkerRequirement) []namedPart {
 	}
 	var out []namedPart
 	for _, id := range slices.Sorted(maps.Keys(said)) {
-		out = append(out, said[id])
+		part := said[id]
+		if part.missing != "" {
+			part.evidence = ""
+		}
+		out = append(out, part)
 	}
 	return out
 }
