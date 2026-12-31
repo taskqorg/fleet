@@ -157,7 +157,10 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 			delete(props, "wait")
 			delete(props, "notify")
 			props["taskId"] = json.RawMessage(`{"type":"string","description":"The task of the named project that the result is for, by id or code. It gets the result files and the cost; its state does not change."}`)
-			description = "Start an enabled method from catalogue for the project; it may cost the project money. Pass capability for its default method, or methodId. The answer is the started run: check it with pipeline_get, then fetch outcome.files with artifact_get. The same requestId answers the same run."
+			description = "Start an enabled method from catalogue for the project; it may cost the project money. Pass capability for its default method, or methodId. The answer is the started run: check it with pipeline_get, then fetch outcome.files with artifact_get. The same requestId answers the same run. If the reply is lost, look up the original requestId with pipeline_get."
+		}
+		if name == "pipeline_get" {
+			schema["oneOf"] = json.RawMessage(`[{"required":["runId"]},{"required":["requestId"]}]`)
 		}
 		if name == "access_grant_check" {
 			delete(props, "provision")

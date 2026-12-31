@@ -29,7 +29,10 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 	if jStr(pending, "status") != "pending" {
 		t.Fatalf("the late change is not pending: %v", pending)
 	}
-	for name, args := range map[string]M{"gitlab_ci_jobs": {}, "telemetry_summary": {}, "project_readiness": {"mode": "status"}} {
+	for name, args := range map[string]M{
+		"gitlab_ci_jobs": {}, "telemetry_summary": {}, "project_readiness": {"mode": "status"},
+		"pipeline_get": {"requestId": "mutation"},
+	} {
 		if got := call(name, args); decM(got) != nil && jStr(decM(got), "status") == "pending" {
 			t.Errorf("the late read %s is pending: %s", name, got)
 		}

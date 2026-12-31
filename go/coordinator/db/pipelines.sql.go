@@ -800,6 +800,41 @@ func (q *Queries) PipelineRunDefinitionsSet(ctx context.Context, arg PipelineRun
 	return err
 }
 
+const pipelineRunIDsForRecovery = `-- name: PipelineRunIDsForRecovery :many
+SELECT id FROM execution
+WHERE kind='pipeline_run' AND data ? 'pipelineId' AND project_id=$1::text
+ AND data->>'invocation'='pipeline' AND data->>'requestId'=$2::text
+ AND data->'requestedBy' @> $3::jsonb
+LIMIT 2
+`
+
+type PipelineRunIDsForRecoveryParams struct {
+	ProjectID   string
+	RequestID   string
+	RequestedBy []byte
+}
+
+// Resolve only this caller's committed pipeline_run invocation. Two matches are enough to detect ambiguity.
+func (q *Queries) PipelineRunIDsForRecovery(ctx context.Context, arg PipelineRunIDsForRecoveryParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, pipelineRunIDsForRecovery, arg.ProjectID, arg.RequestID, arg.RequestedBy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pipelineRunLock = `-- name: PipelineRunLock :one
 SELECT id FROM execution WHERE id=$1 FOR UPDATE
 `

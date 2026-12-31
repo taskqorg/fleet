@@ -23,6 +23,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/mcpserve"
 	"fleet/obs"
 	"fleet/projectpublisher"
 
@@ -12443,6 +12444,284 @@ func TestSQLRules(t *testing.T) {
 	t.Run("owner Hub service audience", func(t *testing.T) {
 		checkHubServiceAudience(t, openTestCoordinator(t, false))
 	})
+
+	t.Run("pipeline request recovery", func(t *testing.T) {
+		checkPipelineRequestRecovery(t, openTestCoordinator(t, false))
+	})
+}
+
+func checkPipelineRequestRecovery(t *testing.T, e *testCoordEnv) {
+	t.Helper()
+	const project, other = "specq", "desiign"
+	const requestID, lookalike = "invented-é-回復-🧪", "invented-e\u0301-回復-🧪"
+	// Keep the shipped method entry but give this isolated coordinator a
+	// deterministic local pipeline. Its dispatch loop is off.
+	files, broken := shippedDefinitions()
+	for i := range files {
+		if files[i].kind == "pipeline" && files[i].id == "coding-task" {
+			files[i].raw = []byte(`{"id":"coding-task","version":2,"steps":[{"id":"implement","kind":"script","command":"true"}]}`)
+		}
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return reconcileDefinitions(q, files, broken, "invented pipeline recovery fixture")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.app.agentHubOrigin = "https://invented-recovery.example.test"
+	lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('recovery-client','Fixture',ARRAY['http://localhost/callback'])`)
+	hub := func(conn, email string) func(string, doc) json.RawMessage {
+		token := "invented-recovery-" + conn
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'Fixture','recovery-client','','')`, conn, email)
+		lifecycleSQL(t, e, `INSERT INTO oauth_token(id,sha256,kind,agent_connection_id,client_id,person_email,expires_at)
+			VALUES ($1,$2,'access',$1,'recovery-client',$3,now()+interval '1 hour')`, conn, sha256hex([]byte(token)), email)
+		var session string
+		rpc := func(method string, params doc) json.RawMessage {
+			t.Helper()
+			req := httptest.NewRequest("POST", "/mcp", bytes.NewReader(jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Mcp-Session-Id", session)
+			w := httptest.NewRecorder()
+			e.app.agentHubMCPPost(w, req)
+			var reply struct {
+				Result json.RawMessage
+				Error  *hubRPCError
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Error != nil || w.Code != 200 {
+				t.Fatalf("Hub %s: %d %s", method, w.Code, w.Body.String())
+			}
+			session = firstString(w.Header().Get("Mcp-Session-Id"), session)
+			return reply.Result
+		}
+		rpc("initialize", doc{})
+		return rpc
+	}
+	owner := hub("recovery-owner", testOwnerEmail)
+	call := func(rpc func(string, doc) json.RawMessage, tool string, args doc, wantError string) contract.PipelineRunReply {
+		t.Helper()
+		reply := agentView[hubCallResult](rpc("tools/call", doc{"name": tool, "arguments": args}))
+		if len(reply.Content) != 1 {
+			t.Fatalf("Hub %s: %+v", tool, reply)
+		}
+		body := reply.Content[0].Text
+		if wantError != "" {
+			if !reply.IsError || body != wantError {
+				t.Fatalf("Hub %s: %q, want exactly %q", tool, body, wantError)
+			}
+			return contract.PipelineRunReply{}
+		}
+		var run contract.PipelineRunReply
+		if err := json.Unmarshal([]byte(body), &run); err != nil || reply.IsError || run.Id == "" {
+			t.Fatalf("Hub %s: %s (%v)", tool, body, err)
+		}
+		return run
+	}
+	selector := doc{"projectId": project, "requestId": requestID}
+	if tools := agentView[hubToolsListResult](owner("tools/list", doc{})).Tools; !slices.ContainsFunc(tools, func(tool mcpserve.Tool) bool {
+		if tool.Name != "pipeline_get" {
+			return false
+		}
+		schema := recOf(tool.InputSchema)
+		return recOf(schema["properties"])["requestId"] != nil && string(schema["required"]) == `["projectId"]` && len(jsonList(schema["oneOf"])) == 2
+	}) {
+		t.Error("Hub catalogue does not advertise both pipeline_get selectors")
+	}
+	call(owner, "pipeline_get", selector, "Unknown pipeline run")
+	op := func(name string, args doc, want int) map[string]any {
+		t.Helper()
+		status, reply := e.callJSON(t, "POST", "/api/ops/"+name, args, e.ownerHeaders())
+		if status != want {
+			t.Fatalf("HTTP %s: %d %v, want %d", name, status, reply, want)
+		}
+		return reply
+	}
+	stored := func() string {
+		t.Helper()
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `
+			SELECT jsonb_build_array(
+			 (SELECT count(*) FROM execution WHERE kind <> 'tool_run'),
+			 (SELECT count(*) FROM pipeline_work),
+			 (SELECT count(*) FROM command),
+			 (SELECT count(*) FROM app_callback),
+			 (SELECT count(*) FROM required_reservation_intent),
+			 (SELECT count(*) FROM execution_totals WHERE connection_cost IS NOT NULL)
+			)::text`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	start := doc{"projectId": project, "requestId": requestID, "methodId": "coding-task", "query": "Invented"}
+	// Dispatch is deliberately off. Lose the start response and recover by its original key alone.
+	_ = call(owner, "pipeline_run", start, "")
+	before := stored()
+	run := call(owner, "pipeline_get", selector, "")
+	old := call(owner, "pipeline_get", doc{"projectId": project, "runId": run.Id}, "")
+	if run.State != "running" || deref(run.RequestId) != requestID || run.Outcome == nil || run.Outcome.Cost != nil ||
+		!sameJSON(jsonBytes(run), jsonBytes(old)) {
+		t.Fatalf("running recovery differs from runId or invented a cost: %s vs %s", jsonBytes(run), jsonBytes(old))
+	}
+	member := hub("recovery-member", "agents@trial.test")
+	call(member, "pipeline_get", doc{"projectId": project, "runId": run.Id}, "") // The project is visible to this person.
+	call(member, "pipeline_get", selector, "Unknown pipeline run")
+	call(hub("recovery-outsider", "outsider@trial.test"), "pipeline_get", selector, "Project "+project+" is not accessible to your outside agent")
+	call(owner, "pipeline_get", doc{"projectId": other, "requestId": requestID}, "Unknown pipeline run")
+	call(owner, "pipeline_get", doc{"projectId": project, "requestId": lookalike}, "Unknown pipeline run")
+	for _, args := range []doc{{"projectId": project}, {"projectId": project, "runId": run.Id, "requestId": requestID}, {"runId": nil, "requestId": requestID}, {"requestId": requestID}} {
+		op("pipeline_get", args, 400)
+	}
+	if full := op("pipeline_get", doc{"runId": run.Id}, 200); full["id"] != run.Id || full["plan"] == nil ||
+		!sameJSON(jsonBytes(full), jsonBytes(op("pipeline_get", selector, 200))) || run.Plan != nil || run.Example != nil || run.RequestedBy != nil {
+		t.Fatal("selector changed the full HTTP view or Hub redactions")
+	}
+	if after := stored(); before != after {
+		t.Fatalf("readback changed work, reservations or cost: %s → %s", before, after)
+	}
+	if again := call(owner, "pipeline_run", start, ""); again.Id != run.Id || stored() != before {
+		t.Fatal("explicit same-key submission changed the run identity or started more work")
+	}
+	otherStart := maps.Clone(start)
+	otherStart["projectId"], otherStart["wait"] = other, false
+	foreign := op("pipeline_run", otherStart, 200)["id"]
+	if recovered := call(owner, "pipeline_get", doc{"projectId": other, "requestId": requestID}, ""); foreign == run.Id || recovered.Id != foreign {
+		t.Fatal("the same requestId in two projects was resolved outside its project")
+	}
+	// The native route gets its project from the receipt and its caller from the bound execution.
+	const host, session, execution, command = "invented-recovery-host", "recovery-session", "recovery-execution", "recovery-command"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES($1,$2,$3)`, session, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,session_id,project_id,directed_by,host_id)
+		VALUES($1,'agent_run','running',$2,$3,$4,$5)`, execution, session, project, testOwnerEmail, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status)
+		VALUES($1,$2,$3,$4,'start','started')`, command, execution, session, host)
+	native := contract.ProjectReceipt{HostId: host, CommandId: command, ExecutionId: execution, Delegation: contract.ProjectRequest{
+		ProjectId: project, Operation: contract.ProjectOperationPipelineGet, RequestId: "invented-transport-id",
+		Arguments: contract.ProjectArguments{"requestId": jsonBytes(requestID)},
+	}}
+	if code, reply := e.callJSON(t, "POST", contract.RouteProjectOperations.Path, native, headers); code != 200 || reply["id"] != run.Id {
+		t.Fatalf("native recovery: %d %v", code, reply)
+	}
+	native.Delegation.Arguments["projectId"] = jsonBytes(other)
+	if code, reply := e.callJSON(t, "POST", contract.RouteProjectOperations.Path, native, headers); code != 403 {
+		t.Fatalf("native recovery accepted an unbound project: %d %v", code, reply)
+	}
+	// An app and its approver are separate callers, as are two apps of one project.
+	const appID, appRequest = "invented-recovery-app", "invented-app-request"
+	lifecycleSQL(t, e, `INSERT INTO project_app(id,project_id,name,state,request_id,asked_by,approved_by,payload,created_at,updated_at)
+		VALUES($1,$2,'Invented','active',$1,$3,$3,'{}',now(),now())`, appID, project, testOwnerEmail)
+	appOp := func(id, name string, args doc, want int) any {
+		t.Helper()
+		person := e.app.peopleSnapshot().person(testOwnerEmail)
+		caller := &appCaller{ID: id, ProjectID: project}
+		q := &Request{app: e.app, person: caller.narrow(person), caller: caller}
+		res, err := e.app.runOp(q, name, jsonBytes(args), nil)
+		code := 200
+		if err != nil {
+			code, _, _ = errorAnswer(err)
+		}
+		if code != want {
+			t.Fatalf("app %s %s: %d %v, want %d", id, name, code, err, want)
+		}
+		return res
+	}
+	appStarted := appOp(appID, "pipeline_run", doc{"projectId": project, "requestId": appRequest, "methodId": "coding-task", "query": "Invented", "wait": false}, 200).(contract.PipelineRunReply)
+	appSelector := doc{"projectId": project, "requestId": appRequest}
+	if recovered := appOp(appID, "pipeline_get", appSelector, 200).(contract.PipelineGetReply); recovered.Id != appStarted.Id {
+		t.Fatal("app recovery returned the wrong run")
+	}
+	appOp("invented-other-app", "pipeline_get", appSelector, 404)
+	appOp(appID, "pipeline_get", selector, 404)
+	call(owner, "pipeline_get", appSelector, "Unknown pipeline run")
+
+	// Write through the normal runner inside the transaction used by native project submissions.
+	// A separate HTTP read overlaps the uncommitted row, then sees the existing run after commit.
+	const pending = "invented-concurrent-commit"
+	var pendingID string
+	actor := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
+	if err := e.app.store.Write(e.ctx, actor, []string{GLOBAL}, func(q *Request) error {
+		out, err := runPipeline(q, "pipeline", project, pending, "Invented", new("coding-task"), nil, "", nil, nil, false)
+		if err != nil {
+			return err
+		}
+		pendingID = rawText(out["id"])
+		op("pipeline_get", doc{"projectId": project, "requestId": pending}, 404)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(owner, "pipeline_get", doc{"projectId": project, "requestId": pending}, ""); got.Id != pendingID {
+		t.Fatalf("recovery after commit: %s, want %s", got.Id, pendingID)
+	}
+	if _, err := pipelineCancel(e.ctx, e.app, run.Id); err != nil {
+		t.Fatal(err)
+	}
+	ended := call(owner, "pipeline_get", selector, "")
+	byID := call(owner, "pipeline_get", doc{"projectId": project, "runId": run.Id}, "")
+	if ended.State != "cancelled" || jsonPathString(ended.Result, "error.code") == "" || ended.Outcome == nil || ended.Outcome.Cost != nil ||
+		!sameJSON(jsonBytes(ended), jsonBytes(byID)) {
+		t.Fatalf("ended recovery changed the run result or invented cost: %s vs %s", jsonBytes(ended), jsonBytes(byID))
+	}
+	rerun := op("pipeline_rerun", doc{"runId": run.Id, "requestId": requestID, "mode": "all"}, 200)
+	if read := call(owner, "pipeline_get", selector, ""); rerun["runId"] == run.Id || read.Id != run.Id {
+		t.Fatal("recovery confused a same-project rerun with the original submission")
+	}
+
+	// Finish the other fixture through the production result writer with invented local output.
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer objects.Close()
+	prevSecrets := storeSecretsDir
+	storeSecretsDir = t.TempDir()
+	defer func() { storeSecretsDir = prevSecrets }()
+	const store = "invented-recovery-store"
+	if err := os.WriteFile(storeKeyFile(store), jsonBytes(storeKey{AccessKeyID: "invented", SecretAccessKey: "invented"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO store(id,host_id,bucket,endpoint,state) VALUES($1,$2,'b',$3,'reachable')`, store, defaultLocations[0], objects.URL)
+	output := json.RawMessage(`{"summary":"Invented original"}`)
+	var producer string
+	if err := e.app.store.Write(e.ctx, actor, []string{GLOBAL}, func(q *Request) error {
+		record, err := getRun(q, pendingID)
+		if err != nil {
+			return err
+		}
+		if err := record.selectStep(q, 0); err != nil {
+			return err
+		}
+		entry := record.entry(0)
+		if entry.Dispatch == nil {
+			return fmt.Errorf("fixture step was not selected")
+		}
+		producer = refExecutionID(entry)
+		pipelineHandOff(entry.Dispatch, sha256hex([]byte("invented fixture handoff")))
+		record.Steps[0].State = "running"
+		if err := record.put(q); err != nil {
+			return err
+		}
+		if err := materializePipelineOutput(q.ctx(), e.app, record, 0, output); err != nil {
+			return err
+		}
+		if err := record.completeStep(q, 0, output, nil); err != nil {
+			return err
+		}
+		return record.finish(q, "succeeded", "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retained := call(owner, "pipeline_get", doc{"projectId": project, "requestId": pending}, "")
+	old = call(owner, "pipeline_get", doc{"projectId": project, "runId": pendingID}, "")
+	if retained.State != "succeeded" || retained.CanonicalResult == nil || retained.CanonicalResult.ProducerExecutionId != producer ||
+		retained.CanonicalResult.Artifact.Sha256 != sha256hex(jsonNorm(output)) ||
+		jsonPathString(retained.Result, "outputs.implement.summary") != "Invented original" || !sameJSON(jsonBytes(retained), jsonBytes(old)) {
+		t.Fatalf("recovery lost the original result: %s", jsonBytes(retained))
+	}
+	t.Logf("Recovered original run %s, producer %s, artifact %s, sha256 %s", retained.Id, producer,
+		retained.CanonicalResult.Artifact.ArtifactId, retained.CanonicalResult.Artifact.Sha256)
 }
 
 // FLT-153: a Hub task can lose its experiment requirement before reporting, or

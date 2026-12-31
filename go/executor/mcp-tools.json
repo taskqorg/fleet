@@ -225,15 +225,21 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Read a pipeline run in this session's project by runId. To inspect a pipeline step, pass its parent run's ID as runId and find the step in plan.entries. Use pipeline_history to find run IDs in this project.",
+    "description": "Read a pipeline run in this session's project. Pass exactly one of runId or the original requestId from your pipeline_run. A missing match may still be in flight and does not authorize resubmission. To inspect a pipeline step, use its parent runId and find the step in plan.entries.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "runId"
+      "oneOf": [
+        {"required": ["runId"]},
+        {"required": ["requestId"]}
       ],
       "properties": {
         "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "requestId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 200
