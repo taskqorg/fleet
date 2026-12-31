@@ -412,6 +412,9 @@ func migrationNeedsUsableDump(t *testing.T) {
 				}, err
 			}
 			f.release(version, 0)
+			if c.applied {
+				f.u.restartLedger = func() ([]byte, error) { return []byte("t\n"), nil }
+			}
 			if c.unhealthy {
 				f.u.restartLedger = func() ([]byte, error) {
 					// The first restart installs previous; the next three start the candidate.
@@ -611,6 +614,143 @@ func migrationNeedsUsableDump(t *testing.T) {
 	}
 }
 
+func appliedGuardedRollback(t *testing.T) {
+	const previous = "1.261110.9"
+	const candidate = "1.261111.0"
+	for _, tc := range []struct {
+		name, wantError              string
+		interrupt, unproven, pending bool
+		replace                      bool
+	}{
+		{name: "third start then unknown ledger"},
+		{name: "resume after relink before restarting previous", interrupt: true},
+		{name: "no installed guarded proof", unproven: true, wantError: "no checked first-start fence"},
+		{name: "previous executable replaced", replace: true, wantError: "SHA-256 changed"},
+		{name: "previous carries known pending drop", pending: true, wantError: "previous also carries the pending migration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.p.name, f.p.dump = "coordinator", true
+			f.u.cacheDir = t.TempDir()
+			f.manifestFields = `,"guardedTriggerDrop":true`
+			f.u.migrates = func(string) (databasePlan, error) {
+				return databasePlan{mode: backupSkip, triggerDropApplied: true}, nil
+			}
+			f.u.restartLedger = func() ([]byte, error) { return []byte("t\n"), nil }
+			f.u.triggerDropProof = func() (triggerDropProof, error) {
+				t.Fatal("the previously applied switch must not request a pending migration permit")
+				return triggerDropProof{}, fs.ErrNotExist
+			}
+			f.release(previous, 0)
+			if r := f.run(previous); r == nil || r.State != "ok" {
+				t.Fatalf("previous install: %+v", r)
+			}
+			if tc.unproven {
+				if err := os.Remove(filepath.Join(f.u.cacheDir, "trigger-drop-rollback.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.release(candidate, 0)
+			var candidateStarts, rollbackStarts, firstStartListeners, closedListeners int
+			var interrupted bool
+			f.p.guardFirstStart = true
+			f.u.listenFirstStart = func(_ *part, _ triggerDropGuard, version string) (func(), error) {
+				if version != candidate {
+					t.Fatalf("opened a first-start listener for rollback %s", version)
+				}
+				firstStartListeners++
+				return func() { closedListeners++ }, nil
+			}
+			f.p.restart = func() error {
+				switch f.current() {
+				case candidate:
+					candidateStarts++
+				case previous:
+					if firstStartListeners != 3 || closedListeners != firstStartListeners {
+						t.Fatal("rollback started with an active first-start listener")
+					}
+					if tc.interrupt && !interrupted {
+						interrupted = true
+						return errors.New("fixture stopped after relinking previous")
+					}
+					rollbackStarts++
+				default:
+					t.Fatalf("unexpected restart of %s", f.current())
+				}
+				return nil
+			}
+			observed := time.Now()
+			f.u.now = func() time.Time { return observed }
+			f.p.health = func(version string) probe {
+				if version == candidate || tc.interrupt && rollbackStarts == 0 {
+					observed = observed.Add(f.u.window)
+					return down
+				}
+				return up
+			}
+			f.u.restartLedger = func() ([]byte, error) {
+				if candidateStarts < 3 {
+					return []byte("t\n"), nil
+				}
+				if tc.pending {
+					return []byte("f\n"), nil
+				}
+				if tc.replace {
+					if err := f.p.r.Remove(previous + "/fleet-coordinator"); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.p.r.WriteFile(previous+"/fleet-coordinator", []byte("replacement coordinator"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil, errors.New("fixture ledger timeout after third start")
+			}
+			stateFile := filepath.Join(f.u.cacheDir, "fixture-state.json")
+			f.p.saveState = func() error {
+				if f.current() != candidate || f.p.st.Refused[candidate] != "unhealthy" {
+					t.Fatal("the ordinary refusal must be persisted before relinking previous")
+				}
+				return writeJSON(stateFile, f.p.st, 0o600)
+			}
+			r := f.run(candidate)
+			previousLink, err := f.p.r.Readlink("previous")
+			if err != nil || previousLink != previous {
+				t.Fatalf("previous link=%q (%v), expected %s", previousLink, err, previous)
+			}
+			if candidateStarts != 3 || firstStartListeners != 3 {
+				t.Fatalf("candidate starts=%d listeners=%d result=%+v", candidateStarts, firstStartListeners, r)
+			}
+			if tc.wantError != "" {
+				if r.State != "error" || !strings.Contains(str(r.Error), tc.wantError) ||
+					f.current() != candidate || rollbackStarts != 0 || f.p.st.Refused[candidate] != "" {
+					t.Fatalf("unexpected recovery: %+v current=%s rollback starts=%d", r, f.current(), rollbackStarts)
+				}
+				return
+			}
+			if r.State != "refused" || str(r.Error) != "unhealthy" || f.current() != previous {
+				t.Fatalf("ordinary rollback failed: %+v current=%s", r, f.current())
+			}
+			var saved State
+			if !readJSON(stateFile, &saved) || saved.Refused[candidate] != "unhealthy" {
+				t.Fatalf("ordinary rollback refusal not retained: %+v", saved.Refused)
+			}
+			if tc.interrupt && (!interrupted || rollbackStarts != 0) {
+				t.Fatal("the fixture did not interrupt the rollback restart")
+			}
+			f.p.st = &saved
+			f.u.restartLedger = func() ([]byte, error) {
+				t.Fatal("a timer finishing the proved applied rollback must not gate it on the unavailable ledger")
+				return nil, nil
+			}
+			if resumed := f.run(candidate); resumed == nil || resumed.State != "ok" || f.current() != previous ||
+				candidateStarts != 3 || rollbackStarts != 1 || firstStartListeners != 3 {
+				t.Fatalf("timer result=%+v current=%s candidate starts=%d rollback starts=%d listeners=%d",
+					resumed, f.current(), candidateStarts, rollbackStarts, firstStartListeners)
+			}
+		})
+	}
+}
+
 // Own test O7: an update installs only what fits and runs, and leaves the files of a running worker.
 func TestInstall(t *testing.T) {
 	t.Run("UI for its backend", uiNeedsItsBackend)
@@ -622,6 +762,7 @@ func TestInstall(t *testing.T) {
 	t.Run("stopped coordinator", stoppedCoordinatorTakesAReleaseAndRollsBack)
 	t.Run("manual rollback locks the release directory", manualRollbackLocksReleases)
 	t.Run("resumed guarded coordinator", resumedGuardedCoordinator)
+	t.Run("applied guarded rollback", appliedGuardedRollback)
 }
 
 // A crash after switching the links leaves the installed release but may leave
