@@ -121,12 +121,13 @@ const searchId = 'atlas-suggestions';
 
 type Choice = { id: string; label: string; count?: number; pressed?: boolean; select: () => void };
 
-function fitCaptions(canvas: HTMLElement) {
+function fitCaptions(canvas: HTMLElement, picture: SVGSVGElement, captions: Element, spots: NodeListOf<SVGCircleElement>) {
+  const labels = [...captions.querySelectorAll<SVGTextElement>('text')];
+  if (!labels.length) return;
   const bounds = canvas.getBoundingClientRect();
-  const labels = [...canvas.querySelectorAll<SVGTextElement>('.canvas-caption text')];
-  const matrix = canvas.querySelector('svg')?.getScreenCTM();
-  if (!matrix || !labels.length) return;
-  const dots = [...canvas.querySelectorAll<SVGCircleElement>('.spot > circle:last-child')].map(dot => ({
+  const matrix = picture.getScreenCTM();
+  if (!matrix) return;
+  const dots = Array.from(spots, dot => ({
     x: dot.cx.baseVal.value * matrix.a + matrix.e,
     y: dot.cy.baseVal.value * matrix.d + matrix.f,
   }));
@@ -518,9 +519,22 @@ export function Atlas(props: { extensions?: Extensions }) {
     if (!canvas || !graphics) return;
     const focus = document.activeElement;
     const command = focus && canvas.contains(focus) ? focus.getAttribute('data-do') : undefined;
-    graphics.innerHTML = svg;
-    drawActivity(untrack(activeRows));
-    fitCaptions(canvas);
+    const template = document.createElement('template');
+    template.innerHTML = svg;
+    const picture = template.content.querySelector('svg');
+    const captions = picture?.lastElementChild;
+    const spots = picture?.querySelectorAll<SVGCircleElement>('.spot > circle:last-child');
+    const geometry = document.createDocumentFragment();
+    // Caption measurements force layout. Leave the rest of the drawing detached
+    // until those reads finish, then install it in the same render.
+    while (picture?.firstChild && picture.firstChild !== captions) geometry.append(picture.firstChild);
+    graphics.replaceChildren(template.content);
+    try {
+      drawActivity(untrack(activeRows));
+      if (picture && captions && spots) fitCaptions(canvas, picture, captions, spots);
+    } finally {
+      captions?.before(geometry);
+    }
     projectCamera();
     if (command) {
       const next = canvas.querySelector<SVGElement>('[data-do="' + CSS.escape(command) + '"]');
