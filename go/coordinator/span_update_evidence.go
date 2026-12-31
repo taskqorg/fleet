@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,10 +118,14 @@ func updaterBatchSource(name string, data []byte) string {
 }
 
 func verifiedUpdaterEvidence(q *Request, trace string, rows []spanRow, readBatch func(string) []byte) *obs.Span {
-	if len(rows) == 0 || obs.HostID == "" {
+	if obs.HostID == "" {
 		return nil
 	}
-	source := rows[0].Attrs[updaterSource]
+	first := slices.IndexFunc(rows, func(row spanRow) bool { return row.Service == "fleet-update" })
+	if first < 0 {
+		return nil
+	}
+	source := rows[first].Attrs[updaterSource]
 	name, _, ok := strings.Cut(source, ":")
 	if !ok || !updaterBatchName.MatchString(name) {
 		return nil
@@ -130,14 +135,33 @@ func verifiedUpdaterEvidence(q *Request, trace string, rows []spanRow, readBatch
 		return nil
 	}
 	batch := decodeUpdaterBatch(data)
-	if batch == nil || batch.trace != trace || len(batch.spans) != len(rows) {
+	if batch == nil || batch.trace != trace {
 		return nil
 	}
+	// Span IDs are shared across services in the trace. A collision would make
+	// it ambiguous which returned row should carry the evidence.
+	seen := make(map[string]bool, len(rows))
+	matched := 0
 	for _, row := range rows {
-		if !matchesUpdaterRow(row, batch.spans[row.SpanID], source) {
+		if row.Visible != 1 || seen[row.SpanID] {
 			return nil
 		}
-		delete(batch.spans, row.SpanID) // a repeated row cannot stand in for a missing one
+		seen[row.SpanID] = true
+		if row.Service == "fleet-update" {
+			if !matchesUpdaterRow(row, batch.spans[row.SpanID], source) {
+				return nil
+			}
+			matched++
+			continue
+		}
+		for _, key := range [...]string{updaterSource, updaterState, updaterSHA} {
+			if _, present := row.Attrs[key]; present {
+				return nil
+			}
+		}
+	}
+	if matched != len(batch.spans) {
+		return nil
 	}
 	loss, err := queryTraceRows(q, "trace_id = {t:String}", map[string]string{"t": batch.loss.TraceID}, 2)
 	if err != nil || len(loss) != 1 || !matchesUpdaterRow(loss[0], batch.loss, source) {
