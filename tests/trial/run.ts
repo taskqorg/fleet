@@ -22,7 +22,7 @@ import {HOST, MEMBER, OWNER, REPO, startWorld} from './world.ts';
 const t0 = performance.now();
 process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
 console.log('trial: starting setup');
-const w = await startWorld();
+const w = await startWorld(undefined, '200ms');
 const {c, op, ask, until} = w;
 const t1 = performance.now();
 let failed = false;
@@ -30,7 +30,12 @@ async function step(name: string, fn: () => Promise<void>) {
   if (failed) return;
   const at = performance.now();
   console.log(`trial: starting ${name}`);
-  try { await fn(); console.log(`ok   ${name} ${Math.round(performance.now() - at)} ms`); }
+  try {
+    await fn();
+    const elapsed = Math.round(performance.now() - at);
+    console.log(`ok   ${name} ${elapsed} ms`);
+    if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice title=Trial phase timing::${name} (${elapsed} ms)`);
+  }
   catch (e) { failed = true; console.log(`FAIL ${name} ${Math.round(performance.now() - at)} ms\n`, e); }
 }
 

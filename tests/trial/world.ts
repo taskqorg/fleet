@@ -18,7 +18,7 @@ export type Hook = (path: string, body: any, raw: Buffer) => ((reply: any) => an
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=trial', '-c', 'user.email=trial@trial.test', '-c', 'commit.gpgsign=false', ...args], {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
 
-export async function startWorld(executorEnv: (dir: string) => Record<string, string> = () => ({})) {
+export async function startWorld(executorEnv: (dir: string) => Record<string, string> = () => ({}), pollWait = '2s') {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-smoke-')), at = (...p: string[]) => join(dir, ...p);
   for (const d of ['bin', 'home', 'native', 'codex', 'data', 'stores', 'forge', 'checkout']) mkdirSync(at(d), {mode: 0o700});
   for (const name of ['codex', 'gh']) { copyFileSync(join(root, `tests/trial/stub/${name}.mjs`), at('bin', name)); chmodSync(at('bin', name), 0o755); }
@@ -116,9 +116,9 @@ export async function startWorld(executorEnv: (dir: string) => Record<string, st
     let sent = raw;
     if (body?.load) { body.load.load1 = 0; sent = Buffer.from(JSON.stringify(body)); }
     // A host's first polls lack the capabilities it is still probing; until they are all there, no poll is held. After
-    // that a poll is held for 2 s, not 25: a command a held poll finds busy is handed out only when the poll ends.
+    // that a poll is held briefly: a command a held poll finds busy is handed out only when the poll ends.
     const probing = !body?.capabilities?.some((x: string) => x.startsWith('publishing:'));
-    const url = path === '/api/hosts/poll' ? path + (probing ? '' : '?wait=2s') : req.url;
+    const url = path === '/api/hosts/poll' ? path + (probing ? '' : `?wait=${pollWait}`) : req.url;
     const up = http.request(c.base + url, {method: req.method, headers: {...req.headers, 'accept-encoding': 'identity', 'content-length': sent.length}}, async r => {
       const parts: Buffer[] = []; try { for await (const x of r) parts.push(x as Buffer); } catch { return res.destroy(); }
       let out: any = Buffer.concat(parts);

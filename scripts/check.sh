@@ -28,8 +28,11 @@ fi
 step() {
   local t=$SECONDS
   echo "check: starting $*"
-  "$@" || return "$?"
+  "$@"
   echo "check: $* ($((SECONDS - t)) s)"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    echo "::notice title=CI phase timing::$* ($((SECONDS - t)) s)"
+  fi
 }
 in_dir() (cd "$1" || exit; shift; "$@")
 # The build and run stages each own their job list. In a Fleet execution, finish
@@ -52,16 +55,14 @@ gotimeout=240s
 # fleet/executor and splits them into shards; go_test_run then only runs binaries, writing go test -json events (through
 # test2json) into $out (cost.json: scripts/go-test-cost.ts).
 go_test_build() {
-  local out=$1 pkg pids=() p failed=0 rest
+  local out=$1 pkg p packages rest
   mkdir -p "$out/bin"
-  rest=$(cd go && go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | grep -vx -e fleet/coordinator -e fleet/executor)
+  packages=$(cd go && go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...) || return 1
+  rest=$(grep -vx -e fleet/coordinator -e fleet/executor <<< "$packages")
   echo "$rest" > "$out/bin/rest.packages"
   # go test -c -o <dir>/ names each binary after the last element of its package path.
-  [ -z "$(echo "$rest" | sed 's,.*/,,' | sort | uniq -d)" ] || { echo "check: two test packages share a last path element"; return 1; }
-  check_job in_dir go go test -c -o "$out/bin/" $rest
-  for pkg in coordinator executor; do check_job in_dir go go test -c -o "$out/bin/$pkg.test" "./$pkg"; done
-  for p in "${pids[@]}"; do wait "$p" || failed=1; done
-  [ "$failed" = 0 ] || return 1
+  [ -z "$(sed '/^$/d; s,.*/,,' <<< "$packages" | sort | uniq -d)" ] || { echo "check: two test packages share a last path element"; return 1; }
+  in_dir go go test -c -o "$out/bin/" $packages || return 1
   for pkg in coordinator executor; do
     (cd "go/$pkg" && "$out/bin/$pkg.test" -test.list '.*') | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
     node scripts/go-test-cost.ts shards "$out/$pkg.list" 4 "$out" "$pkg" || return 1
@@ -111,17 +112,8 @@ smoke_checks() {
   step pnpm install --frozen-lockfile
   step pnpm exec playwright install chromium
   step pnpm run app:bundle
-  if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${FLEET_CHECK_SCRATCH:-} == 1 ]]; then
-    step node tests/trial/run.ts
-    step node tests/ui/app.check.ts --stability-only
-    return
-  fi
-  # These checks share the prepared binaries and bundle, but each owns its coordinator and database.
-  local pids=() p failed=0
-  check_job step node tests/trial/run.ts
-  check_job step node tests/ui/app.check.ts --stability-only
-  for p in "${pids[@]}"; do wait "$p" || failed=1; done
-  return "$failed"
+  step node tests/trial/run.ts
+  step node tests/ui/app.check.ts --stability-only
 }
 go_test_checks() {
   local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
