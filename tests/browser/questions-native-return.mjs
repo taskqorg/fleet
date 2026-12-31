@@ -194,7 +194,7 @@ const comparison = detail + ' .qcard-comparison';
 const panel = comparison + ' section[aria-label="Candidate frame"]';
 const crop = panel + ' .qcard-comparison-frame';
 const original = panel + ' button[aria-label="Open original · Candidate frame"]';
-const opener = comparison + ' button:text-is("Open comparison")';
+const opener = comparison + '[data-design-review="closed"] button[data-ui="button"][aria-expanded="false"]';
 const field = detail + ` input.qcard-answer[aria-label=${q('Request rework: ' + question.choiceCard.decision)}]`;
 const buttonFocused = text => `document.activeElement?.matches(${q(comparison + ' button')}) &&
   document.activeElement.textContent.trim() === ${q(text)}`;
@@ -226,6 +226,16 @@ const snapshot = () => evaluate(`(() => {
   };
 })()`);
 
+async function openComparison() {
+  // Button renders the visible label in a span. The action must target the button.
+  await waitFor(`(() => {
+    const buttons = document.querySelectorAll(${q(opener)});
+    return buttons.length === 1 && buttons[0].textContent.trim() === 'Open comparison';
+  })()`, 'The compact comparison must have one Open comparison button');
+  await call('click', { selector: opener });
+  await waitFor(buttonFocused('Back to question'), 'Opening the comparison did not focus the Back control');
+}
+
 async function measure(percent, reset) {
   const sample = { percent, reset };
   report.samples.push(sample);
@@ -239,7 +249,7 @@ async function measure(percent, reset) {
     sample.compact = await capture(reset ? 'reset' : 'baseline');
     return;
   }
-  await call('click', { selector: opener });
+  await openComparison();
   await call('fill', { selector: field, value: note });
   const touch = { pointerType: 'touch', isTrusted: true };
   sample.zoomTouch = (await call('tap', { selector: comparison + ' button[aria-label="Zoom in"]' })).result;
@@ -300,8 +310,7 @@ async function measure(percent, reset) {
   await call('press', { key: 'Enter' });
   await waitFor(buttonFocused('Open comparison'), 'Collapse did not restore the opener');
   assert.equal(await evaluate(`document.querySelector(${q(field)})?.value`), note);
-  await call('click', { selector: opener });
-  await waitFor(buttonFocused('Back to question'), 'Reopen did not focus the Back control');
+  await openComparison();
   await waitFor(`document.querySelector(${q(crop + ' img')})?.naturalWidth === 1440 &&
     document.querySelector(${q(crop)})?.scrollLeft > 0`, 'Reopened frame did not restore its crop');
   sample.reopened = await snapshot();

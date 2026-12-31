@@ -121,6 +121,15 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   proof artifacts present with their pinned digests. The recovery marker is a regular non-executable
   file. Before merging, the activation reviewer checks the original failure logs and artifact contents.
   The recovery jobs record the recovery batch in their proof.
+  Run 82 has one selector recovery path through a separate reviewed change that adds only
+  `.github/ci-requests/t1945-browser-selectors82.json`. The marker uses batch
+  `T-FLT-1945-selectors82`, the exact prior main commit and the new run number. Both earlier markers
+  retain their original contents. The prior main tree must contain the reviewed versions of both
+  repaired drivers. GitHub must report runs 80 and 82 as failed first-attempt pushes and exactly one
+  new first-attempt push. Both run-82 jobs must have failed at the scenario step and both reviewed
+  proof artifacts must remain available with their pinned digests. The activation reviewer checks the
+  logs and originals before merging the regular non-executable marker. The jobs record the selector
+  recovery batch in their proof. The two scenarios stay on their pinned product candidates.
   The operator checks for pending or uncertain manual requests before merging the marker. While the marker
   is present, the automatic batch owns these two checks. The ordinary adapter fixture keeps its existing
   dispatch path.

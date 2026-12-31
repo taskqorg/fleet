@@ -5,6 +5,7 @@ set -euo pipefail
 request=.github/ci-requests/t1945-browser.json
 batch=T-FLT-1945
 recovery_request=.github/ci-requests/t1945-browser-recovery80.json
+selectors_request=.github/ci-requests/t1945-browser-selectors82.json
 
 reject() {
   printf '%s\n' "$1" >&2
@@ -54,6 +55,18 @@ case "$changes" in
     request=$recovery_request
     batch=T-FLT-1945-recovery80
     ;;
+  $'A\t'"$selectors_request")
+    [[ "$(git ls-tree HEAD -- "$selectors_request")" == '100644 blob '* ]] ||
+      reject 'The selector recovery marker must be a regular non-executable file.'
+    [[ "$(git rev-parse "$before:$request")" == 20ae8fef1d61e860e923fe2279443c5684aa0b7b &&
+       "$(git rev-parse "$before:$recovery_request")" == 3d75604fe4474e8ea863ab6c094c2d17367c0d1b ]] ||
+      reject 'The previous activation records changed.'
+    [[ "$(git rev-parse "$before:tests/browser/questions-native-return.mjs")" == b9418d37bf2332877b264f460bfc83f024070ff1 &&
+       "$(git rev-parse "$before:tests/ui/atlas-f4.ts")" == 4989a79b9eeccafa1a0ac9cb97f7369214235d62 ]] ||
+      reject 'The reviewed main must already contain both corrected scenario drivers.'
+    request=$selectors_request
+    batch=T-FLT-1945-selectors82
+    ;;
   *) reject 'Use a separate, reviewed activation that adds only one request marker.' ;;
 esac
 
@@ -88,11 +101,57 @@ public_github() {
 workflow_runs() {
   public_github workflows/managed-browser.yml/runs \
     --data-urlencode "event=$1" --data-urlencode 'branch=main' \
-    --data-urlencode 'created=>=2026-12-31T00:00:00Z' --data-urlencode 'per_page=2'
+    --data-urlencode 'created=>=2026-12-31T00:00:00Z' --data-urlencode 'per_page=3'
 }
 workflow_runs workflow_dispatch |
   jq -es 'length == 1 and (.[0] | .total_count == 0 and .workflow_runs == [])' >/dev/null ||
   reject 'A possible prior manual dispatch exists or GitHub could not establish its absence.'
+
+if [[ "$batch" == T-FLT-1945-selectors82 ]]; then
+  prior_run=52976885937
+  workflow_runs push |
+    jq -es --argjson id "$GITHUB_RUN_ID" --argjson number "$GITHUB_RUN_NUMBER" --arg sha "$GITHUB_SHA" \
+      --argjson prior "$prior_run" '
+      def run($id; $number; $sha):
+        .id == $id and .run_number == $number and .head_sha == $sha and
+        .event == "push" and .head_branch == "main" and .run_attempt == 1;
+      def failed: .status == "completed" and .conclusion == "failure";
+      length == 1 and (.[0] | .total_count == 3 and (.workflow_runs | length == 3) and
+        ([.workflow_runs[] | select(run($id; $number; $sha))] | length == 1) and
+        ([.workflow_runs[] | select(run(52973172951; 80; "acd5cd25fd24fe4f8311c0ed535d13e9597443a9") and failed)] | length == 1) and
+        ([.workflow_runs[] | select(run($prior; 82; "642385739936ae5ee9db041c953e9fd03fe4042e") and failed)] | length == 1))
+    ' >/dev/null ||
+    reject 'Runs 80 and 82 and this activation are not the only three expected push runs.'
+
+  public_github "runs/$prior_run/attempts/1/jobs" --data-urlencode 'per_page=20' |
+    jq -es '
+      def failed($id; $scenario):
+        ([.jobs[] | select(.id == $id and
+          .name == ("Fixed candidate browser verification (" + $scenario + ")") and
+          .status == "completed" and .conclusion == "failure" and
+          ([.steps[] | select(.name == "Run the fixed scenario on the pinned product candidate" and
+            .status == "completed" and .conclusion == "failure")] | length == 1))] | length == 1);
+      length == 1 and (.[0] | .total_count == (.jobs | length) and
+        (.jobs | length == (map(.id) | unique | length)) and
+        failed(164026315153; "questions-native-return") and failed(164026315074; "atlas-fixed-view"))
+    ' >/dev/null ||
+    reject 'Run 82 does not establish both reviewed scenario failures.'
+
+  public_github "runs/$prior_run/artifacts" --data-urlencode 'per_page=20' |
+    jq -es '
+      def saved($id; $scenario; $digest):
+        ([.artifacts[] | select(.id == $id and .expired == false and .digest == $digest and
+          .name == ("candidate-browser-proof-" + $scenario))] | length == 1);
+      length == 1 and (.[0] | .total_count == (.artifacts | length) and
+        (.artifacts | length == (map(.id) | unique | length)) and
+        saved(18333204707; "questions-native-return"; "sha256:3e97592bb5985b0a33db7f0a8aeb9f02237b12b64d8c04637f3cf0e7ed11b868") and
+        saved(18333619485; "atlas-fixed-view"; "sha256:65833ac2389ea1c9075906a57b9b7693e18b5076c5d544fa15a68ef7a006812c"))
+    ' >/dev/null ||
+    reject 'Run 82 does not retain both reviewed failure artifacts.'
+
+  printf '%s\n' 'scenarios=["questions-native-return","atlas-fixed-view"]' >> "$GITHUB_OUTPUT"
+  exit 0
+fi
 
 if [[ "$batch" == T-FLT-1945-recovery80 ]]; then
   prior_run=52973172951

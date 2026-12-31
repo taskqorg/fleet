@@ -31,7 +31,9 @@ mkdir -p "$product" "$proof"
 printf 'scenario %s\nworkflow %s\npull %s\nexpected_candidate %s\n' "$scenario" "$(git rev-parse HEAD)" "$pull" "$candidate" > "$proof/provenance.txt"
 if [[ "$GITHUB_EVENT_NAME" == push ]]; then
   batch=T-FLT-1945
-  if [[ -f .github/ci-requests/t1945-browser-recovery80.json ]]; then
+  if [[ -f .github/ci-requests/t1945-browser-selectors82.json ]]; then
+    batch=T-FLT-1945-selectors82
+  elif [[ -f .github/ci-requests/t1945-browser-recovery80.json ]]; then
     batch=T-FLT-1945-recovery80
   fi
   printf 'batch %s\nrun_number %s\nrun_attempt %s\n' "$batch" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" >> "$proof/provenance.txt"
