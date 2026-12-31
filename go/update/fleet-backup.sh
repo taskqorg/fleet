@@ -212,7 +212,8 @@ stage=garage_inventory; step garage_inventory
 inventory="$work/inventory"
 # rclone's standard path encoding escapes control characters, including line
 # breaks, so lsf paths can be passed directly to --files-from-raw.
-rclone lsf "$source_bucket" --recursive --files-only | sort > "$inventory"
+rclone lsf "$source_bucket" --recursive --files-only --hash MD5 --format hp --separator '  ' > "$work/source-hashes"
+cut -d ' ' -f3- "$work/source-hashes" | sort > "$inventory"
 # rclone v1.60 keeps every entry of a directory it lists: sync and check over 1.3 million
 # objects took over 7 GB and drove PDS18 into swap (P-2941). With --no-traverse, copy and
 # check look up only the named files, so memory follows the batch (under 400 MB measured).
@@ -231,7 +232,18 @@ find "$work/fleet" ! -type d -printf '%P\0' | sort -z > "$work/staged"
 comm -z -23 -- "$work/staged" <(tr '\n' '\0' < "$inventory") > "$work/removed"
 (cd -- "$work/fleet" && xargs -r -0 -a "$work/removed" rm -f --)
 find "$work/fleet" -mindepth 1 -type d -empty -delete
-for batch in "$work"/batch.*; do
+# Match the inventory's checksum and path against the staged files. Use
+# md5sum's NUL format so unusual local names cannot match a different key.
+# A missing hash stays in the copy set. The independent byte proof still
+# checks the whole inventory, including everything reused here.
+(cd -- "$work/fleet" && find . -type f -print0 |
+    xargs -r -0 md5sum --zero --) | sed -z 's|  \./|  |' | sort -z > "$work/staged-hashes"
+tr '\n' '\0' < "$work/source-hashes" | sort -z > "$work/source-hashes.sorted"
+comm -z --check-order -23 -- "$work/source-hashes.sorted" "$work/staged-hashes" |
+    cut -z -d ' ' -f3- | tr '\0' '\n' | sort > "$work/to-copy"
+split -l 100000 -- "$work/to-copy" "$work/copy."
+for batch in "$work"/copy.*; do
+    [[ -f $batch ]] || break
     rclone copy "$source_bucket" "$work/fleet" --checksum --no-traverse --backup-dir "$work/replaced" \
         --files-from-raw "$batch"
 done
