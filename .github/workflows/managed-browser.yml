@@ -8,6 +8,9 @@ on:
       - go/executor/project_browser*
       - tests/browser/acp*
       - tests/browser/full-chrome-pin.json
+  push:
+    branches: [main]
+    paths: [.github/ci-requests/t1945-browser.json]
   # GitHub holds the run of a host tool proposal, because a workflow opened it: pins-kind.yml starts this one instead.
   workflow_dispatch:
     inputs:
@@ -39,7 +42,7 @@ jobs:
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Managed browser fixture $RESULT"
   fixture:
     name: Managed browser fixture
-    if: github.event_name != 'workflow_dispatch' || inputs.scenario == '' || inputs.scenario == 'adapter-smoke'
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.scenario == '' || inputs.scenario == 'adapter-smoke'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -165,9 +168,35 @@ jobs:
           name: managed-browser-acp-proof
           path: ${{ runner.temp }}/fleet-acp-proof/
 
+  candidate-admission:
+    if: github.repository == 'taskqorg/fleet' && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && github.run_attempt == '1') || (github.event_name == 'workflow_dispatch' && (inputs.scenario == 'questions-native-return' || inputs.scenario == 'atlas-fixed-view')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      scenarios: ${{ steps.admission.outputs.scenarios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: admission
+        shell: bash
+        env:
+          MANUAL_SCENARIO: ${{ inputs.scenario }}
+        run: bash tests/browser/candidate-admission-ci.sh
+
   candidate-scenario:
-    name: Fixed candidate browser verification
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.scenario == 'questions-native-return' || inputs.scenario == 'atlas-fixed-view')
+    name: ${{ github.event_name == 'push' && format('Fixed candidate browser verification ({0})', matrix.scenario) || 'Fixed candidate browser verification' }}
+    needs: candidate-admission
+    if: needs.candidate-admission.result == 'success' && (github.event_name == 'workflow_dispatch' || github.run_attempt == '1')
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        scenario: ${{ fromJSON(needs.candidate-admission.outputs.scenarios) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -175,6 +204,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/go-cached
         with:
@@ -187,11 +217,11 @@ jobs:
       - name: Run the fixed scenario on the pinned product candidate
         shell: bash
         env:
-          SCENARIO: ${{ inputs.scenario }}
+          SCENARIO: ${{ matrix.scenario }}
         run: bash tests/browser/candidate-scenario-ci.sh "$SCENARIO"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: candidate-browser-proof
+          name: ${{ github.event_name == 'push' && format('candidate-browser-proof-{0}', matrix.scenario) || 'candidate-browser-proof' }}
           path: ${{ runner.temp }}/fleet-candidate-browser-proof/
           if-no-files-found: warn
