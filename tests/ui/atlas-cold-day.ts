@@ -126,10 +126,40 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
           const reply = await cdp.send('Performance.getMetrics');
           return Object.fromEntries(reply.metrics.map(metric => [metric.name, metric.value]));
         }
-        const files = ['base', 'layout', 'controls', 'thread', 'tables', 'live', 'sections', 'overlays', 'home', 'session', 'lab', 'public-limits'];
         const atlasCss = readFileSync('app/src/views/atlas/atlas.css', 'utf8');
-        const css = new Map(files.map(file => [file, readFileSync('packages/ui/src/styles/' + file + '.css', 'utf8')]));
-        async function flush(group: string[]) {
+        const controls = readFileSync('packages/ui/src/styles/controls.css', 'utf8');
+        const beforeSelector = '.infinite-list > :nth-child(n+26):not(.list-end)';
+        const afterSelector = ':nth-child(n+26 of .infinite-list > *):not(.list-end)';
+        const rule = controls.split('\n').find(line => line.includes(beforeSelector));
+        assert.ok(rule);
+        const variants = new Map([
+          ['controls', controls],
+          ['parent-filtered list selector', controls.replace(beforeSelector, afterSelector)],
+          ['without list selector', controls.replace(rule, '')],
+          ['list selector alone', '@layer controls {\n' + rule + '\n}'],
+        ]);
+        const listEquivalence = await page.evaluate(({ beforeSelector, afterSelector }) => {
+          const fixture = document.createElement('div');
+          const list = document.createElement('div');
+          list.className = 'infinite-list';
+          const outside = document.createElement('div');
+          for (let index = 0; index < 32; index++) {
+            const row = index % 3 === 0 ? document.createElementNS('http://www.w3.org/2000/svg', 'svg') :
+              document.createElement(index % 2 === 0 ? 'article' : 'section');
+            row.setAttribute('id', 'row-' + (index + 1));
+            if (index === 24 || index === 27) row.classList.add('list-end');
+            if (index % 4 === 0) list.append('row separator');
+            list.append(row);
+            outside.append(row.cloneNode());
+          }
+          fixture.append(list, outside);
+          const matches = (selector: string) => [...fixture.querySelectorAll(selector)].map(row => row.id);
+          return { before: matches(beforeSelector), after: matches(afterSelector) };
+        }, { beforeSelector, afterSelector });
+        assert.deepEqual(listEquivalence.after, listEquivalence.before);
+        assert.deepEqual(listEquivalence.after, ['row-26', 'row-27', 'row-29', 'row-30', 'row-31', 'row-32']);
+        console.log('::notice title=Atlas list ordinal equivalence::' + JSON.stringify(listEquivalence));
+        async function flush(variant: string, sharedCss: string) {
           const before = await metrics();
           const result = await page.evaluate(({ atlasCss, sharedCss }) => {
             const svg = (window as Window & { __atlasStyleSample?: SVGSVGElement }).__atlasStyleSample;
@@ -154,28 +184,14 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
             document.adoptedStyleSheets = document.adoptedStyleSheets.filter(input => input !== sheet);
             styles.forEach(input => { input.disabled = false; });
             return { flushMs, svgNodes: node.querySelectorAll('*').length };
-          }, { atlasCss, sharedCss: group.map(name => css.get(name)).join('\n') });
+          }, { atlasCss, sharedCss });
           const after = await metrics();
-          console.log('::notice title=Atlas shared stylesheet isolation::' + JSON.stringify({ group, ...result,
+          console.log('::notice title=Atlas list selector isolation::' + JSON.stringify({ variant, ...result,
             styleMs: (after.RecalcStyleDuration - before.RecalcStyleDuration) * 1000,
             layoutMs: (after.LayoutDuration - before.LayoutDuration) * 1000 }));
           return result.flushMs;
         }
-        const low = await flush([]);
-        const high = await flush(files);
-        const threshold = low + (high - low) / 2;
-        async function bisect(group: string[]): Promise<void> {
-          if (group.length <= 1) return;
-          const middle = Math.ceil(group.length / 2);
-          const halves = [group.slice(0, middle), group.slice(middle)];
-          for (const half of halves) {
-            if (await flush(half) > threshold) {
-              await bisect(half);
-              return;
-            }
-          }
-        }
-        await bisect(files);
+        for (const [variant, stylesheet] of variants) await flush(variant, stylesheet);
         await cdp.detach();
       };
 
