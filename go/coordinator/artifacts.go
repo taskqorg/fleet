@@ -745,6 +745,14 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 	}
 	if err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
+		if err := objectLock(tctx, tx, target.ID, keyOf(x)); err != nil {
+			return err
+		}
+		if c != nil {
+			if err := lockArtifactCopy(tctx, tx, id, c.StoreID); err != nil {
+				return err
+			}
+		}
 		current, err := copyOf(tctx, a, id, "")
 		if err != nil {
 			return err
@@ -768,9 +776,6 @@ func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, execut
 			if open {
 				return reserveBusy(tctx, "awaiting_verification", "Awaiting artifact verification")
 			}
-		}
-		if err := objectLock(tctx, tx, target.ID, keyOf(x)); err != nil {
-			return err
 		}
 		qd := db.New(tx)
 		if c != nil && c.StoreID != target.ID && (c.State == "pending" || c.State == "copying") {
@@ -1431,17 +1436,17 @@ func artifactParts(q *Request, b *contract.ArtifactPartsRequest) (any, error) {
 }
 
 // clearCommittedUpload clears only the multipart session that the store already completed or lost.
-func clearCommittedUpload(ctx context.Context, a *App, artifactID string, c *copyRow) error {
-	return txCtx(ctx, a, func(tx pgx.Tx) error {
+func clearCommittedUpload(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) error {
+	return writeArtifactReservation(ctx, a, x, s, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
-		fresh, err := copyOf(tctx, a, artifactID, c.StoreID)
+		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil {
 			return err
 		}
 		if !c.sameReservation(fresh) {
 			return fail(503, "Artifact reservation changed")
 		}
-		return lease(tctx, a, artifactID, c.StoreID, true, false)
+		return lease(tctx, a, x.ID, s.ID, true, false)
 	})
 }
 
@@ -1486,7 +1491,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	if c.UploadID != nil {
 		if err := t.CompleteMultipartUpload(s.Bucket, *c.StagingKey, *c.UploadID, parts); err != nil {
 			if isMissingUpload(err) {
-				if err := clearCommittedUpload(ctx, a, x.ID, c); err != nil {
+				if err := clearCommittedUpload(ctx, a, x, s, c); err != nil {
 					return nil, err
 				}
 				return nil, failCode(409, "Multipart upload session not found (NoSuchUpload)", "no_such_upload")
@@ -1499,7 +1504,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 		return nil, err
 	}
 	if size < 0 {
-		if err := clearCommittedUpload(ctx, a, x.ID, c); err != nil {
+		if err := clearCommittedUpload(ctx, a, x, s, c); err != nil {
 			return nil, err
 		}
 		return nil, failCode(409, "Staging object not found (NoSuchKey)", "no_such_key")
@@ -1527,34 +1532,9 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 		if err != nil || open {
 			return err
 		}
-		return queueCommand(tctx, a, s.HostID, "artifact-verify", x.ID, verify)
+		return queueArtifactVerification(tctx, a, tx, s, verify)
 	}
-	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx || b.HostId != s.HostID {
-		// A remote commit also queues the verifier's command (an execution and a command record): that keeps the GLOBAL transaction.
-		err = txCtx(ctx, a, commit)
-	} else {
-		// The colocated uploader's commit writes only this copy's lease: the locks of the verified report on the same
-		// reservation (execution, object, store host), so the two serialize on the copy without the GLOBAL lane (P-3017).
-		err = a.store.Write(ctx, nil, nil, func(wq *Request) error {
-			if x.ExecutionID != nil {
-				if err := acquireTxLocks(ctx, wq.tx, "execution:"+*x.ExecutionID); err != nil {
-					return err
-				}
-			}
-			if err := objectLock(ctx, wq.tx, s.ID, keyOf(x)); err != nil {
-				return err
-			}
-			if err := acquireTxLocks(ctx, wq.tx, "host:"+s.HostID); err != nil {
-				return err
-			}
-			// Lease expiry rejects under GLOBAL alone: lock the copy row so it finishes before the re-read below (read
-			// committed) or waits for this commit, as the shared GLOBAL lock did.
-			if err := db.New(wq.tx).ArtCopyLock(ctx, db.ArtCopyLockParams{ArtifactID: x.ID, StoreID: s.ID}); err != nil {
-				return err
-			}
-			return commit(wq.tx)
-		})
-	}
+	err = writeArtifactReservation(ctx, a, x, s, commit)
 	if err != nil {
 		return nil, err
 	}
@@ -1562,6 +1542,36 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 		return contract.ArtifactStateReply{State: "verifying", Verify: verify}, nil
 	}
 	return contract.ArtifactStateReply{State: "verifying"}, nil
+}
+
+func lockArtifactCopy(ctx context.Context, tx pgx.Tx, artifactID, storeID string) error {
+	return db.New(tx).ArtCopyLock(ctx, db.ArtCopyLockParams{ArtifactID: artifactID, StoreID: storeID})
+}
+
+func writeArtifactReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, fn func(pgx.Tx) error) error {
+	apply := func(tx pgx.Tx) error {
+		if err := lockArtifactCopy(ctx, tx, x.ID, s.ID); err != nil {
+			return err
+		}
+		return fn(tx)
+	}
+	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx || x.Role == contract.BlockedDiagnosticRole {
+		return txCtx(ctx, a, apply)
+	}
+	var locks []string
+	if x.ExecutionID != nil {
+		locks = []string{"execution:" + *x.ExecutionID}
+	}
+	return a.store.Write(ctx, nil, locks, func(q *Request) error {
+		// Preserve execution, content, then host order with verification and purge.
+		if err := objectLock(ctx, q.tx, s.ID, keyOf(x)); err != nil {
+			return err
+		}
+		if err := acquireTxLocks(ctx, q.tx, "host:"+s.HostID); err != nil {
+			return err
+		}
+		return apply(q.tx)
+	})
 }
 
 // jobExecution: the queued tool execution record, written through executionStart (executions.go).
@@ -1657,6 +1667,22 @@ func verificationFor(s *StoreRow, x *Artifact, c *copyRow) (*contract.ArtifactVe
 	return &contract.ArtifactVerify{ArtifactId: x.ID, StoreId: s.ID, Url: url, StagingKey: c.StagingKey, Size: &x.Size}, nil
 }
 
+func queueArtifactVerification(ctx context.Context, a *App, tx pgx.Tx, s *StoreRow, verify *contract.ArtifactVerify) error {
+	// Host removal tombstones its row before scanning commands and takes the
+	// host advisory lock later. Refuse a busy row without waiting in reverse order.
+	removed, err := db.New(tx).HostRemovedForArtifactCommand(ctx, "host:"+s.HostID)
+	if pgCode(err) == "55P03" {
+		return fail(503, "Artifact store host is changing; retry verification")
+	}
+	if err != nil {
+		return err
+	}
+	if removed {
+		return fail(409, "Artifact store host was removed")
+	}
+	return queueCommand(ctx, a, s.HostID, "artifact-verify", verify.ArtifactId, verify)
+}
+
 // Keep main's retry budget for failed verifications of one staging object in the last hour.
 const maxVerifyFailures = 5
 
@@ -1676,7 +1702,7 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 	}
 
 	state := c.State
-	err := txCtx(ctx, a, func(tx pgx.Tx) error {
+	err := writeArtifactReservation(ctx, a, x, s, func(tx pgx.Tx) error {
 		state = c.State
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		d := db.New(tx)
@@ -1720,7 +1746,7 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 		if err != nil {
 			return err
 		}
-		return queueCommand(tctx, a, s.HostID, "artifact-verify", x.ID, verify)
+		return queueArtifactVerification(tctx, a, tx, s, verify)
 	})
 	if err != nil {
 		return c.State, err
@@ -1728,7 +1754,10 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 	if state == "failed" {
 		deleteRejectedStaging(s, *c.StagingKey)
 	}
-	if state == "stored" || state == "failed" {
+	if state == "stored" && x.ExecutionID != nil && x.Role != contract.BlockedDiagnosticRole {
+		a.wakeArtifactWaits()
+	}
+	if state == "failed" {
 		return state, settleCopy(ctx, a, x)
 	}
 	return state, nil
@@ -1805,6 +1834,9 @@ func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why stri
 	err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		if reservation != nil {
+			if err := lockArtifactCopy(tctx, tx, x.ID, s.ID); err != nil {
+				return err
+			}
 			fresh, err := copyOf(tctx, a, x.ID, s.ID)
 			if err != nil {
 				return err
@@ -1949,10 +1981,8 @@ func artifactVerified(q *Request, b *contract.ArtifactVerifiedRequest) (any, err
 		return contract.ArtifactStateReply{State: c.State}, nil
 	}
 	if c.State != "pending" && c.State != "copying" {
-		if c.State == "verified" || c.State == "failed" {
-			if err := settleCopy(ctx, a, x); err != nil {
-				return nil, err
-			}
+		if (c.State == "verified" || c.State == "failed") && x.ExecutionID != nil && x.Role != contract.BlockedDiagnosticRole {
+			a.wakeArtifactWaits()
 		}
 		return contract.ArtifactStateReply{State: c.State}, nil
 	}
@@ -1995,53 +2025,27 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 	if err := t.Delete(s.Bucket, staging); err != nil {
 		slog.Warn("artifact staging object kept after verification", "artifact", x.ID, "store", s.ID, "key", staging, "err", err)
 	}
-	if waiting { // execution settlement (GLOBAL, DISPATCH) only when the run waits on its artifacts; a replay settles again
-		if err := settleCopy(ctx, a, x); err != nil {
-			return none, err
-		}
+	if waiting {
+		a.wakeArtifactWaits()
 	}
 	return contract.ArtifactStateReply{State: "stored"}, nil
 }
 
-// settleReservation commits the verified copy and the stored artifact of the same reservation. A blocked diagnostic, or a
-// caller already in a transaction, keeps the GLOBAL transaction. Otherwise it runs without GLOBAL, under the run's
-// execution lock, the object lock (a purge of the content waits) (the wait for artifacts is entered under it, so
-// waiting below cannot be stale) and the store host's lock (hosts_remove takes it before it records losses). waiting
-// reports whether the run waits on artifacts: only then does the caller settle the execution.
+// settleReservation commits the verified copy and its artifact. The execution lock serializes verification with
+// a start receipt entering the artifact wait. An existing wait needs a wake for receipt reconciliation.
 func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (stored, waiting bool, err error) {
-	commit := func(tx pgx.Tx) error {
-		stored, waiting = false, true
+	err = writeArtifactReservation(ctx, a, x, s, func(tx pgx.Tx) error {
+		stored, waiting = false, false
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil || !c.sameReservation(fresh) {
 			return err
 		}
 		stored = true
-		return copyVerified(tctx, tx, x, s)
-	}
-	if _, ok := ctx.Value(txKey{}).(pgx.Tx); ok || x.Role == contract.BlockedDiagnosticRole {
-		err = txCtx(ctx, a, commit)
-		return
-	}
-	err = a.store.Write(ctx, nil, nil, func(q *Request) error {
-		tx := q.tx
-		// Execution before object: the review-result writer and purge take them in this order.
-		if x.ExecutionID != nil {
-			if err := acquireTxLocks(ctx, tx, "execution:"+*x.ExecutionID); err != nil {
-				return err
-			}
-		}
-		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
+		if err := copyVerified(tctx, tx, x, s); err != nil {
 			return err
 		}
-		if err := acquireTxLocks(ctx, tx, "host:"+s.HostID); err != nil {
-			return err
-		}
-		if err := commit(tx); err != nil || !stored {
-			return err
-		}
-		waiting = false
-		if x.ExecutionID == nil {
+		if x.ExecutionID == nil || x.Role == contract.BlockedDiagnosticRole {
 			return nil
 		}
 		r, err := db.New(tx).ExecutionByID(ctx, *x.ExecutionID)

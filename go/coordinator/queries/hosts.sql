@@ -13,6 +13,10 @@ SELECT host_id FROM host WHERE state='removed' ORDER BY seq;
 -- name: HostRemovedByHostID :one
 SELECT EXISTS (SELECT 1 FROM host WHERE host_id=$1 AND state='removed');
 
+-- name: HostRemovedForArtifactCommand :one
+-- Serialize with the tombstone before hosts_remove enumerates open executions and pending commands.
+SELECT coalesce((SELECT state='removed' FROM host WHERE id=$1 FOR SHARE NOWAIT), false)::boolean;
+
 -- name: HostKnown :one
 -- A host record or an observation names the host.
 SELECT EXISTS (SELECT 1 FROM host WHERE host_id= @host_id::text UNION ALL SELECT 1 FROM host_observation WHERE id= @host_id::text);
