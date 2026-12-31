@@ -9613,7 +9613,8 @@ func TestSQLRules(t *testing.T) {
 			published, last := doc{"report": doc{"outcome": "succeeded"}}, doc{}
 			if strings.HasPrefix(name, "reported") { // T-PAH-14: the turn that merged reports, the publisher holds the file
 				published, last = last, published
-				lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request and verification report' WHERE id=$1", task)
+				lifecycleSQL(t, e, `UPDATE task SET result_destination='Reviewed pull request and verification report',
+					completion_requirements=completion_requirements||'{"requiredCapabilities":["postgresql-fixture"]}' WHERE id=$1`, task)
 			}
 			run(first, 0, 1, doc{})
 			run(publisher, 2, 10, published)

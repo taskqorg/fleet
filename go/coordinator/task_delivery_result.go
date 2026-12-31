@@ -2339,7 +2339,8 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	for key := range requirements {
 		switch key {
 		case "autoAccept", "acceptance", "prNumber",
-			"pullRequest", "prUrl", "branch", "liveCheck", "liveCheckRegistration", "artifacts":
+			"pullRequest", "prUrl", "branch", "liveCheck", "liveCheckRegistration", "artifacts",
+			"requiredCapabilities": // what a host must have, not something the task delivers
 		case "visualImpact":
 			if designImpactOf(t.CompletionRequirements) != "nonvisual" && !needsDesignSelection(t) && !minorUITask(t) {
 				return false
