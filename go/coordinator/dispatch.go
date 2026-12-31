@@ -2179,7 +2179,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					c.Warnings = append(c.Warnings, fmt.Sprintf("%s can read this login (Claude on a host held by someone else)", deref(hv.Holder)))
 				}
 			} else {
-				if !unmanagedCodexAllowed(harness, x.Reviewer, id, x.Last, x.LastAccount, len(accounts), k.caps[id]) {
+				if !unmanagedCodexAllowed(harness, x.Reviewer, id, x.Last, x.LastAccount, hostHasManagedCodex(accounts, id), k.caps[id]) {
 					if elsewhere := boundElsewhere(ranked, id); elsewhere != "" {
 						skip(RefusalHostSubscriptionHarness, fmt.Sprintf("no %s subscription of %v is bound to %s (%s); run it there or without a host", harness, jsText(e.DirectedBy), id, elsewhere), "host:"+id+":subscription:"+harness)
 						continue
