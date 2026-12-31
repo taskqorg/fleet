@@ -264,9 +264,6 @@ func remainderFollowUp(q *Request, t db.Task, policy remainderPolicy, source rem
 	for _, p := range parts {
 		fmt.Fprintf(&outcome, "- %s\n", p.missing)
 	}
-	if len(policy.conditions) != 0 {
-		outcome.WriteString("\nUse task_get on this task for the source requirements and their disposition.\n")
-	}
 	for _, a := range source.Agreement {
 		fmt.Fprintf(&outcome, "\nSource agreement item %s, version %d (revision %d, %s). Read the agreement for its criterion and evidence.\n",
 			a.ItemID, a.ItemVersion, a.Revision, a.Disposition)

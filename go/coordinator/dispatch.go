@@ -3944,15 +3944,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		hasAgreement = len(anchors) > 0
 		readsAgreement = hasAgreement
-		if !readsAgreement && briefProject != "" {
-			sources, err := taskRemainderSources(q, briefTask, &briefProject)
-			if err != nil {
-				return none, err
-			}
-			readsAgreement = slices.ContainsFunc(sources, func(source remainderSource) bool {
-				return len(source.Agreement) != 0
-			})
-		}
 		head, err := taskStartText(q, briefTask, briefProject)
 		if err != nil {
 			return none, err
@@ -3967,6 +3958,15 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			if notice != "" {
 				head += "\n" + notice + "\n"
+			}
+			sources, err := taskRemainderSources(q, briefTask, strPtr(briefProject))
+			if err != nil {
+				return none, err
+			}
+			for _, source := range sources {
+				readsAgreement = readsAgreement || len(source.Agreement) != 0
+				head += fmt.Sprintf("\nRetained requirement dispositions from %s. Only carried conditions apply to this task.\n%s\n",
+					source.Task, jsonBytes(source.Conditions))
 			}
 			input = head + "\n" + input
 		}
