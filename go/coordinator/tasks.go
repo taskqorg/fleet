@@ -3065,7 +3065,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 		}
 	}
 	if !v.Carries {
-		if err := validateTaskPlacement(q, deref(v.ProjectID), cr, v.Placement); err != nil {
+		if err := validateTaskPlacement(q, deref(v.ProjectID), cr, v.Placement, true); err != nil {
 			return "", err
 		}
 	}

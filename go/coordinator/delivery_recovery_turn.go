@@ -192,10 +192,10 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 		}
 		class := profile.ModelClass
 		if rung == deliveryStrongerClass {
-			if class != "coding" {
+			if class != codingClass {
 				return nil, nil
 			}
-			class = "coding-recovery"
+			class = codingRecoveryClass
 		}
 		_, ref, err := readModelClass(q, class, 0)
 		if err != nil {

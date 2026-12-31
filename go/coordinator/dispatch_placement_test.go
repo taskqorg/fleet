@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -133,6 +134,7 @@ func TestContinuationPlace(t *testing.T) {
 			{name: "paused for long", causes: []string{paused}, waited: continuationHostWait, leaves: true},
 			{name: "paused just now", causes: []string{paused}},
 			{name: "a distant reset", causes: []string{limit}, resets: continuationHostWait + 1, leaves: true},
+			{name: "a reset more than an hour away with other hosts filtered by platform", causes: []string{limit, "host:other:required-platform"}, resets: int64(2 * time.Hour / time.Millisecond), leaves: true},
 			{name: "a near reset", causes: []string{limit}, resets: continuationHostWait},
 			{name: "an unknown reset", causes: []string{limit}, resets: -now},
 			{name: "one paused just now, one used up", causes: []string{paused, limit}, resets: 2 * continuationHostWait},

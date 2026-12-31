@@ -16,9 +16,16 @@ type modelClassBinding struct {
 }
 
 const (
-	codingClass       = "coding"
-	fleetOpsProfileID = "fleet-ops"
+	codingClass         = "coding"
+	codingRecoveryClass = "coding-recovery"
+	fleetOpsProfileID   = "fleet-ops"
 )
+
+// profileAllowsModelClass reports whether a pinned profile's model class can serve a session's bound class.
+// Delivery recovery promotes a coding profile to coding-recovery while keeping the source profile reference.
+func profileAllowsModelClass(profileClass, boundClass string) bool {
+	return profileClass == boundClass || profileClass == codingClass && boundClass == codingRecoveryClass
+}
 
 // These models take no coding work, including in coding revisions pinned before they left the class.
 func routineOnlyCodingModel(model string) bool {
@@ -358,7 +365,7 @@ func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k
 		return out, err
 	}
 	cfg, err := contract.ParseProfile(profileRows[0].Content)
-	if err != nil || cfg.ModelClass == nil || *cfg.ModelClass != s.ModelBinding.Class.Id {
+	if err != nil || cfg.ModelClass == nil || !profileAllowsModelClass(*cfg.ModelClass, s.ModelBinding.Class.Id) {
 		return out, nil
 	}
 	class, err := pinnedModelClass(q, s.ModelBinding.Class)
