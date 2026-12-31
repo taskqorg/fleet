@@ -40,14 +40,14 @@ func eventRecordOf(e db.Event) eventRecord {
 	return r
 }
 
-func eventRecordsOf(q *Request, es []db.Event) ([]eventRecord, error) {
+func eventRecordsOf(q *Request, es []db.Event, archiveConcurrency int) ([]eventRecord, error) {
 	reader := eventArchiveReader{q: q, stores: make(map[string]eventArchive)}
 	out := make([]eventRecord, len(es))
 	ctx, cancel := context.WithCancelCause(q.baseCtx())
 	defer cancel(nil)
 	var downloads sync.WaitGroup
-	// ponytail: eight downloads per reply; add shared admission if concurrent reads pressure the store.
-	slots := make(chan struct{}, 8)
+	// ponytail: bound downloads per reply; add shared admission if concurrent reads pressure the store.
+	slots := make(chan struct{}, archiveConcurrency)
 readEvents:
 	for i, e := range es {
 		if ctx.Err() != nil {
