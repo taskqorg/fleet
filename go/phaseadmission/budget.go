@@ -50,10 +50,14 @@ func Fit(demand Demand, live map[Ticket]Demand, sample Sample, now time.Time, ma
 		}
 		out.Remaining = remaining
 		out.FreshUntil = sample.At.Add(maxAge)
+		required := demand.Bytes
+		if len(live) == 0 && !demand.Unknown {
+			required -= demand.Bytes / 4
+		}
 		switch {
 		case exclusive && len(live) != 0:
 			out.Result, out.Condition = Busy, "await cleanup before using an uncertain estimate"
-		case demand.Bytes > remaining:
+		case required > remaining:
 			out.Result, out.Condition = Busy, AwaitMemoryCondition
 		default:
 			out.Result = Prepared
