@@ -71,6 +71,31 @@ func deliveryRoleReads(t db.Task, summary string) []string {
 	return slices.Compact(reads)
 }
 
+const deliveryWorkReportUnavailable = "Fleet has no saved work-report read for this live check. The reported prerequisites still require qualification."
+
+// deliveryWorkReportGap identifies a named work-report read without discarding the report's other capabilities.
+func deliveryWorkReportGap(t db.Task, summary string) string {
+	if designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t) {
+		return ""
+	}
+	var names []string
+	for _, line := range strings.Split(strings.ToLower(summary), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || key != "missing capability" {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(value), "tool:")
+		if deliveryCapabilityName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	if !slices.Contains(names, workReportOperation) {
+		return ""
+	}
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", ")
+}
+
 // deliveryRepairedReads: the Problem reads a gap report names in any wording, for a report written before its run could
 // declare them. Only a designated, installed repair asks, so the check is not a replay of the reporting run.
 func deliveryRepairedReads(t db.Task, summary string) []string {
@@ -248,6 +273,13 @@ func deliveryCheckWriteRefusal(q *Request, executionID, key, summary string) (st
 	}
 	if _, refusal := deliveryCheckOperations(e.AgentConfig, person, check.Reads); refusal != "" {
 		return refusal, nil
+	}
+	if slices.Contains(check.Reads, workReportOperation) {
+		reason, err := workReportReceiptRefusal(q, executionID, key, summary)
+		if reason != "" || err != nil {
+			return reason, err
+		}
+		return workReportOtherEvidence, nil
 	}
 	if !slices.ContainsFunc(check.Reads, telemetryReadName) {
 		return "", nil // a Problem's history has no saved measurement

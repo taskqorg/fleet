@@ -110,10 +110,12 @@ Before implementation, audit the seven-day cohort against the completion sources
 
 ## Agent work report
 
+A delivery-check session named for this read is restricted to its own task's project under the director's current access. Publishing receipts retain their scoped publishing execution, and project-local tasks and sessions supply their work links. A moved link does not supply another project's identifier or cost, and a scoped receipt without a remaining local work link is incomplete. Even a director with broad access gets the short project-scoped reason for a placement wait. For an explicit closed window the reply may carry a `checkReceiptId`, a reference to the bounded observation after the installed version and access were rechecked. No raw report data is retained in that receipt. It proves the read and leaves the delivery check's other evidence outstanding.
+
 `analytics_work_report {from?, to?, hours?, top?, thresholds?}` is the read an agent makes first to see where a day's agent
 resources went and what was wasted. It is an agent tool for bots and local agents; there is no screen. The window is
 `[from, to)`, or the last `hours` (default 24) before `to` (default now) when no explicit start is given. The window of the same length before it is the comparison.
-Nothing is stored: one read builds it from `execution` (kind `agent_run`; gateway calls are `tool_run` rows, never
+One read builds it from `execution` (kind `agent_run`; gateway calls are `tool_run` rows, never
 runs: only the cost of the paid ones counts, in the totals, by project, in `unit` and for their task and session), `execution_totals`, `execution_spend` (the cost `spend_summary` reads), `session`, `task`, `question`,
 `queued_message` and the [delivery history](fleet-delivery-pipeline.md).
 

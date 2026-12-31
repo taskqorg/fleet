@@ -538,8 +538,11 @@ func init() {
 		var focus []string                   // nil: no focus or "*"
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
 		designer := false
+		var sessionCheck *deliveryCheckSession
 		prove := func() error {
+			sessionCheck = nil
 			q.agentRunProject, q.agentRunTask, q.checkProject = "", "", ""
+			q.checkWorkReport = false
 			var e agentExecution
 			var row db.Execution
 			var sessionDirector, sessionTask string
@@ -593,9 +596,14 @@ func init() {
 					focus, sessionProject, focused = focusIDsOf(s.Focus), s.ProjectID, s.Focus != nil
 					sessionDirector = s.DirectedBy
 					sessionTask = s.TaskID
-					if check := deliveryCheckOf(s.rest); check != nil {
+					sessionCheck = deliveryCheckOf(s.rest)
+					if check := sessionCheck; check != nil {
 						// Its start offers only the named reads; no other Problem operation runs for it either.
 						q.checkProject = s.ProjectID
+						q.checkWorkReport = slices.Contains(check.Reads, workReportOperation)
+						if rpc.Method == "tools/call" && !workReportCheckOp(check, rpc.Params.Name) {
+							return fail(403, "The work-report check has only its named read and completion")
+						}
 						if name := rpc.Params.Name; strings.HasPrefix(name, "problem") && !slices.Contains(check.Reads, name) {
 							return fail(403, "A delivery check run has only the Problem reads it was started with")
 						}
@@ -878,6 +886,8 @@ func init() {
 		// Combine proof, director access refresh, binding, and read operations in one snapshot.
 		if rpc.Method != "tools/call" || isReadOp(rpc.Params.Name) {
 			var out any
+			var workReport contract.AnalyticsWorkReportReply
+			var workRead workReportCheckRead
 			ctx := q.ctx()
 			if rpc.Method == "tools/call" && workStallRead(rpc.Params.Name, rpc.Params.Arguments) {
 				ctx = withDBPoolOperation(ctx, workStallsOperation)
@@ -893,7 +903,8 @@ func init() {
 					return err
 				}
 				var handleErr error
-				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer), AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
+				tools := slices.DeleteFunc(agentTools(q.person, designer), func(name string) bool { return !workReportCheckOp(sessionCheck, name) })
+				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: tools, AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
 					if agentTable(name) {
 						bound, rc, err := prepareTable(q, name, raw)
 						if err != nil {
@@ -905,12 +916,34 @@ func init() {
 					if err != nil {
 						return nil, err
 					}
+					if name == workReportOperation && q.checkWorkReport {
+						workRead = workReportCheckRead{}
+						q.workReportRead = &workRead
+						defer func() { q.workReportRead = nil }()
+						result, err := q.app.runOp(q, name, bound, receipt(nil))
+						if err != nil {
+							return nil, err
+						}
+						if workRead.check.execution == "" {
+							return nil, fail(500, "The work-report check did not stage an observation")
+						}
+						workReport = result.(contract.AnalyticsWorkReportReply)
+						return nil, nil // the host replies with the report after the receipt commits
+					}
 					return q.app.runOp(q, name, bound, receipt(nil))
 				}}.Handle(b.Request)
 				return handleErr
 			})
 			if errors.Is(err, mcpserve.ErrUnknownMethod) {
 				return nil, fail(400, "Unknown tool")
+			}
+			if err == nil && workRead.check.execution != "" {
+				id, err := saveWorkReportCheckRead(q, workRead)
+				if err != nil {
+					return nil, err
+				}
+				workReport.CheckReceiptId = &id
+				return mcpserve.Result(rpc.ID, workReport), nil
 			}
 			return out, err
 		}

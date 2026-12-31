@@ -576,7 +576,8 @@ type Request struct {
 	toolKey          string    // the host agent call's journaled identity: a resent call carries the same one
 	agentRunProject  string    // set only after proving the project execution and its conversation match
 	agentRunTask     string    // the task of that proven execution, set with agentRunProject
-	checkProject     string    // a delivery check run reads Problems and plans of this project only
+	checkProject     string    // a delivery check run reads this project only
+	checkWorkReport  bool      // the installed check was admitted with the named work-report read
 	seriesProjects   []string  // optional agent boundary for analytics Focus reads
 	taskWakeEvidence *kitClaim // external evidence for the current task wake
 	oomRetry         *oomRetry // placement constraint for one automatically recovered OOM run
@@ -612,6 +613,8 @@ type Request struct {
 	streams      map[string]streamResult // read-only memo of streamText, set by thread_blocks only
 	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
 	stallsRead   *workStallsRead
+
+	workReportRead *workReportCheckRead // metadata staged by the report before the host read transaction ends
 
 	representedAcceptance *representedAcceptanceRead // verified before task_accept takes its write lock
 

@@ -341,6 +341,10 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		// No run can observe this, on the reporting profile or another: a task run reads only its own signals.
 		return stop(signalReplayRoute, time.Time{})
 	}
+	if missing := deliveryWorkReportGap(t, deref(gap.Report.Summary)); missing != "" {
+		blocked.Missing = missing
+		return stop(deliveryWorkReportUnavailable, time.Time{})
+	}
 	_, capability := deliveryCheckConstraints(deref(gap.Report.Summary), requirement)
 	placement, err := deliveryRolePlacement(q, t, gap, requirement)
 	if err != nil {

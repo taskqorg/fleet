@@ -25,7 +25,7 @@ import (
 )
 
 func init() {
-	op("analytics_work_report", analyticsWorkReport)
+	op(workReportOperation, analyticsWorkReport)
 }
 
 // workReportDefaults: the thresholds a request leaves out. They are parameters, not rules.
@@ -33,9 +33,10 @@ var workReportDefaults = workThresholds{repeatedFailures: 5, smallRunOutputToken
 	sessionsPerTask: 2, reviewSessionsPerTask: 2, stuckHours: 2, reviewProfile: "review"}
 
 const (
-	workReportHours = 24
-	workReportTop   = 10
-	workProblemMax  = 120 // runes of a normalized problem
+	workReportOperation = "analytics_work_report"
+	workReportHours     = 24
+	workReportTop       = 10
+	workProblemMax      = 120 // runes of a normalized problem
 )
 
 // workReportNotes: what Fleet does not record, so the report does not show it.
@@ -48,7 +49,6 @@ var workReportNotes = []string{
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
 	"unit.unownedP50Ms and unownedP95Ms run from the loss of a run to the next start in its task, also while another run of the task works.",
 	"Local Codex and Claude token totals are unknown: the report has no daily local-agent usage input. Fleet run totals cover managed work.",
-	"The report covers every project the caller can read.",
 }
 
 type workThresholds struct {
@@ -113,11 +113,13 @@ type workReportIn struct {
 	reliability                  db.WorkReportReliabilityRow
 	completed, previousCompleted int64
 	delivered                    map[string]spendTaskOutcome
+	projectCheck                 bool                     // a named delivery check has one project
 	delivery                     bool                     // the caller may read the delivery history
 	prs                          []contract.DeliveryPr    // merged in [from, to)
 	prProjects                   []string                 // the project of each
 	prRuns                       []db.WorkReportPrRunsRow // of those merged in [mid, to)
 	prRunsMissing                bool                     // their read failed
+	deliveryRowsMissing          bool                     // a retained row could not qualify as a merged PR
 	refreshedAt                  string
 	deliveryProblem              string // the delivery pass's last problem
 	deliveryFrom                 string // the day the delivery history starts (YYYY-MM-DD)
@@ -125,7 +127,11 @@ type workReportIn struct {
 
 func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (contract.AnalyticsWorkReportReply, error) {
 	var out contract.AnalyticsWorkReportReply
-	in := workReportIn{now: time.Now().UTC(), hours: workReportHours, top: workReportTop}
+	project, err := workReportProject(q)
+	if err != nil {
+		return out, err
+	}
+	in := workReportIn{now: time.Now().UTC(), hours: workReportHours, top: workReportTop, projectCheck: q.checkProject != ""}
 	in.to = in.now
 	if s := strings.TrimSpace(string(r.To)); s != "" && s != "null" {
 		t, err := parseAnalyticsBound(r.To)
@@ -146,7 +152,6 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.hours > math.MaxInt64/int64(2*time.Hour) {
 		return out, fail(400, "hours is longer than a time span can hold")
 	}
-	var err error
 	if in.th, err = workReportDefaults.with(r.Thresholds); err != nil {
 		return out, err
 	}
@@ -176,8 +181,25 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		return out, fail(400, "the window is outside the years 1 to 9999")
 	}
 
+	if q.workReportRead != nil {
+		if !jsonGiven(r.From) || !jsonGiven(r.To) || in.to.After(in.now) {
+			return out, fail(400, "A delivery-check receipt requires explicit from and to for a closed report window")
+		}
+		executionID, ok := strings.CutPrefix(q.agent, "execution:")
+		if !ok || executionID == "" {
+			return out, fail(403, "The work-report receipt requires an admitted execution")
+		}
+		check, err := authorizedWorkReportCheck(q, executionID)
+		if err != nil {
+			return out, err
+		}
+		if check.project != deref(project) || check.task != q.agentRunTask || in.now.Before(check.subject.installedAt) {
+			return out, fail(409, "The report read does not match this execution's task, project and installed delivery")
+		}
+		*q.workReportRead = workReportCheckRead{check: check, from: in.mid, to: in.to, at: in.now.Truncate(time.Microsecond)}
+	}
+
 	d, ctx := q.db(), q.ctx()
-	project := optStr(q.hubProject)
 	if in.runs, err = d.WorkReportRuns(ctx, db.WorkReportRunsParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
@@ -204,7 +226,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.reliability, err = d.WorkReportReliability(ctx, db.WorkReportReliabilityParams{WinFrom: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
-	in.reliability.StoppedReason = viewerWait(q, in.reliability.StoppedReason, db.WorkStallsViewRow{Reason: "placement"}, db.ExecutionUnhandedStartsRow{})
+	in.reliability.StoppedReason = workReportWait(q, in.reliability.StoppedReason)
 	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}, nil, true)
 	if err != nil {
 		return out, err
@@ -220,27 +242,46 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		}
 	}
 	if deliveryMay(q) == nil {
-		// An agent's token passes deliveryMay; without the project in its scope it reads no state row.
-		st, err := d.DeliveryHistoryState(ctx)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return out, err
+		if q.checkProject == ciProject {
+			coverage, err := d.LiveDeliveryHistoryCoverage(ctx, q.checkProject)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return out, err
+			}
+			in.delivery, in.refreshedAt, in.deliveryProblem, in.deliveryFrom = err == nil, coverage.RefreshedAt, coverage.Problem, coverage.BackfilledFrom
+		} else if q.checkProject == "" {
+			// An ordinary agent without the project in its scope reads no state row.
+			st, err := d.DeliveryHistoryState(ctx)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return out, err
+			}
+			in.delivery, in.refreshedAt, in.deliveryProblem, in.deliveryFrom = err == nil, st.RefreshedAt, st.Problem, st.BackfilledFrom
 		}
-		in.delivery, in.refreshedAt, in.deliveryProblem, in.deliveryFrom = err == nil, st.RefreshedAt, st.Problem, st.BackfilledFrom
 	}
 	if in.delivery {
-		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{MergedFrom: workReportDeliveryBound(in.from), MergedTo: workReportDeliveryBound(in.to)})
+		deliveryProject := optStr(q.checkProject)
+		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{
+			MergedFrom: workReportDeliveryBound(in.from), MergedTo: workReportDeliveryBound(in.to), ProjectID: deliveryProject,
+		})
 		if err != nil {
 			return out, err
 		}
 		for _, x := range rows {
 			var p contract.DeliveryPr
-			if json.Unmarshal(x.Payload, &p) == nil {
-				in.prs, in.prProjects = append(in.prs, p), append(in.prProjects, x.ProjectID)
+			if json.Unmarshal(x.Payload, &p) != nil {
+				in.deliveryRowsMissing = true
+				continue
 			}
+			if q.workReportRead != nil {
+				if _, err := time.Parse(time.RFC3339Nano, p.Merged); err != nil || p.Number <= 0 {
+					in.deliveryRowsMissing = true
+					continue
+				}
+			}
+			in.prs, in.prProjects = append(in.prs, p), append(in.prProjects, x.ProjectID)
 		}
 		if err := withSavepoint(q, func(sub *Request) (err error) { // the rest of the report comes without this part
 			in.prRuns, err = sub.db().WorkReportPrRuns(ctx, db.WorkReportPrRunsParams{MergedFrom: workReportDeliveryBound(in.mid),
-				MergedTo: workReportDeliveryBound(in.to), Target: strings.ToLower("publishing:" + ciOwner + "/" + ciRepo)})
+				MergedTo: workReportDeliveryBound(in.to), ProjectID: deliveryProject, Target: strings.ToLower("publishing:" + ciOwner + "/" + ciRepo)})
 			return err
 		}); err != nil {
 			if ctx.Err() != nil {
@@ -254,7 +295,42 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	_, out.PreviousSpend, err = workReportPreviousSpend(q, db.AnalyticsSpendSummaryParams{
 		WinFrom: in.mid, WinTo: in.to, SystemMode: "exclude", ProjectID: project,
 	})
+	if err == nil && q.workReportRead != nil {
+		q.workReportRead.reason = workReportCoverageRefusal(in)
+	}
 	return out, err
+}
+
+func workReportWait(q *Request, detail string) string {
+	return viewerWaitDetail(detail, db.WorkStallsViewRow{Reason: "placement"}, db.ExecutionUnhandedStartsRow{},
+		q.checkProject != "" || scopeOf(q.person) != nil)
+}
+
+func workReportCoverageRefusal(in workReportIn) string {
+	refreshed, _ := time.Parse(time.RFC3339Nano, in.refreshedAt)
+	switch {
+	case slices.ContainsFunc(in.runs, func(run db.WorkReportRunsRow) bool { return run.Kind == "agent_run" && !run.HasTotals }):
+		return "Managed execution totals are missing in the report windows."
+	case !in.delivery || in.deliveryRowsMissing || in.prRunsMissing || in.deliveryProblem != "":
+		return "The delivery and publishing portion of the report is incomplete."
+	case in.projectCheck && slices.ContainsFunc(in.prRuns, func(run db.WorkReportPrRunsRow) bool { return run.TaskID == "" && run.SessionID == "" }):
+		return "A publishing receipt has no work source in this project."
+	case in.deliveryFrom == "" || in.from.Format(time.DateOnly) < in.deliveryFrom || refreshed.Before(in.to):
+		return "The retained delivery history does not cover both report windows."
+	}
+	return ""
+}
+
+// workReportProject intersects a managed check's bound project with its director's current access.
+func workReportProject(q *Request) (*string, error) {
+	if q.checkProject == "" && !q.checkWorkReport {
+		return optStr(q.hubProject), nil
+	}
+	if q.checkProject == "" || !q.checkWorkReport || q.agentRunTask == "" || q.agentRunProject != q.checkProject ||
+		(q.hubProject != "" && q.hubProject != q.checkProject) || !mayAccessProjectID(q.person, q.checkProject) {
+		return nil, fail(403, "The work report requires a named check in the execution's own task and project")
+	}
+	return &q.checkProject, nil
 }
 
 func workReportPreviousStart(from, to time.Time) time.Time {
@@ -684,6 +760,11 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		Hours: in.hours, Thresholds: th.reply(), Totals: cur.reply(), Previous: prev.reply(),
 		ByProject: byProject.rows(), ByProfile: byProfile.rows(), ByBot: byBot.rows(), ByModel: byModel.rows(), ByHost: byHost.rows(),
 		TopSessions: []contract.WorkReportSession{}, Notes: slices.Clone(workReportNotes)}
+	if in.projectCheck {
+		out.Notes = append(out.Notes, "The report covers only this delivery check's project.")
+	} else {
+		out.Notes = append(out.Notes, "The report covers every project the caller can read.")
+	}
 
 	// Top sessions by cost.
 	for id, s := range sessions {
@@ -866,7 +947,9 @@ func workLinkedPrs(in workReportIn) map[string]workLinked {
 			l.prs[r.Number] = pr
 		}
 		pr.executions[r.ExecutionID] = true
-		l.sources[firstString(r.TaskID, r.SessionID)] = true
+		if source := firstString(r.TaskID, r.SessionID); source != "" || !in.projectCheck {
+			l.sources[source] = true
+		}
 		if r.ReviewedHead != "" {
 			pr.rounds[r.ReviewedHead] = true
 		}
