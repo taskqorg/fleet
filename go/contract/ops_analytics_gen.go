@@ -806,6 +806,7 @@ type AnalyticsWorkReportReply struct {
 	Delivery       *WorkReportDelivery           `json:"delivery,omitempty"`
 	From           string                        `json:"from"`
 	Hours          int64                         `json:"hours"`
+	LocalUsage     *WorkReportLocalUsage         `json:"localUsage,omitempty"`
 	Notes          []string                      `json:"notes"`
 	Previous       WorkReportTotals              `json:"previous"`
 	PreviousFrom   string                        `json:"previousFrom"`
@@ -863,6 +864,11 @@ func (v *AnalyticsWorkReportReply) Validate() error {
 	}
 	if v.Delivery != nil {
 		if err := Check(v.Delivery, "delivery"); err != nil {
+			return err
+		}
+	}
+	if v.LocalUsage != nil {
+		if err := Check(v.LocalUsage, "localUsage"); err != nil {
 			return err
 		}
 	}
@@ -2058,6 +2064,47 @@ type WorkReportLinkedPr struct {
 func (v *WorkReportLinkedPr) Validate() error {
 	if v.PublisherExecutionIds == nil {
 		return Missing("publisherExecutionIds")
+	}
+	return nil
+}
+
+type WorkReportLocalRow struct {
+	CacheReadTokens  int64  `json:"cacheReadTokens"`
+	CacheWriteTokens int64  `json:"cacheWriteTokens"`
+	Day              string `json:"day"`
+	Harness          string `json:"harness"`
+	HostId           string `json:"hostId"`
+	InputTokens      int64  `json:"inputTokens"`
+	Model            string `json:"model"`
+	OutputTokens     int64  `json:"outputTokens"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportLocalRow) Validate() error {
+	return nil
+}
+
+type WorkReportLocalUsage struct {
+	CacheReadTokens  int64                `json:"cacheReadTokens"`
+	CacheWriteTokens int64                `json:"cacheWriteTokens"`
+	InputTokens      int64                `json:"inputTokens"`
+	MissingDays      []string             `json:"missingDays"`
+	OutputTokens     int64                `json:"outputTokens"`
+	Rows             []WorkReportLocalRow `json:"rows"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportLocalUsage) Validate() error {
+	if v.MissingDays == nil {
+		return Missing("missingDays")
+	}
+	if v.Rows == nil {
+		return Missing("rows")
+	}
+	for i := range v.Rows {
+		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

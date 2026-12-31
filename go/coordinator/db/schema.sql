@@ -1209,6 +1209,17 @@ CREATE TABLE live_execution_hour_scope (
   "samples" bigint NOT NULL,
   "revision" text NOT NULL
 );
+CREATE TABLE local_usage (
+  "host_id" text NOT NULL,
+  "harness" text NOT NULL,
+  "day" text NOT NULL,
+  "model" text NOT NULL,
+  "input_tokens" bigint NOT NULL,
+  "cache_read_tokens" bigint NOT NULL,
+  "cache_write_tokens" bigint NOT NULL,
+  "output_tokens" bigint NOT NULL,
+  "reported_at" timestamp with time zone NOT NULL
+);
 CREATE TABLE managed_account (
   "id" text NOT NULL,
   "name" text,

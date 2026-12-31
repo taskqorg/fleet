@@ -218,4 +218,36 @@ func TestAcceptance(t *testing.T) {
 			t.Errorf("site check, %s: proves the task %t, want %t", c.name, got, c.want)
 		}
 	}
+
+	t.Run("local usage report and daily summary", func(t *testing.T) {
+		lu := buildWorkReportLocalUsage([]string{"2026-12-29", "2026-12-30"}, []db.LocalUsageRangeRow{
+			{HostID: "owner-mac", Harness: "claude", Day: "2026-12-30", Model: "claude-opus-4-6", InputTokens: 1200, CacheReadTokens: 5000, CacheWriteTokens: 100, OutputTokens: 300},
+			{HostID: "owner-mac", Harness: "codex", Day: "2026-12-30", Model: ""},
+		})
+		if lu.InputTokens != 1200 || lu.OutputTokens != 300 || len(lu.Rows) != 1 || !slices.Equal(lu.MissingDays, []string{"2026-12-29"}) {
+			t.Fatalf("localUsage = %+v", lu)
+		}
+		rep := workReportOf(workReportIn{
+			from: time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC), mid: time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC),
+			to: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), now: time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC),
+			hours: 48, top: 10, th: workReportDefaults, localUsage: lu,
+		})
+		if rep.Totals.TokensInput != 0 || rep.LocalUsage == nil || rep.LocalUsage.InputTokens != 1200 {
+			t.Fatalf("localUsage leaked into Fleet totals or missing: totals=%+v local=%+v", rep.Totals, rep.LocalUsage)
+		}
+		if !slices.ContainsFunc(rep.Notes, func(s string) bool { return strings.Contains(s, "missing UTC days: 2026-12-29") }) {
+			t.Fatalf("missing day note absent: %v", rep.Notes)
+		}
+		wl := formatDailyWorkLine(db.WorkReportTaskFlowRow{Opened: 4, Closed: 3, OpenAtEnd: 12}, lu)
+		sum := contract.DailySummaryViewReply{WorkLine: &wl}
+		for _, text := range []string{dailySummaryHTML(sum), dailySummaryPlain(sum)} {
+			if !strings.Contains(text, "Tasks: 4 opened, 3 closed, 12 open") || !strings.Contains(text, "local tokens: 1.2k in / 300 out") {
+				t.Fatalf("daily summary missing workLine: %q", text)
+			}
+		}
+		unk := formatDailyWorkLine(db.WorkReportTaskFlowRow{Opened: 1, Closed: 0, OpenAtEnd: 5}, buildWorkReportLocalUsage([]string{"2026-12-30"}, nil))
+		if !strings.Contains(unk, "local tokens unknown") {
+			t.Fatalf("missing local usage did not read unknown: %q", unk)
+		}
+	})
 }

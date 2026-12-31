@@ -876,10 +876,11 @@ const (
 	CapabilityCheckoutOriginV1              Capability = "checkout-origin-v1"
 	CapabilityCodexNoNativeToolsV1          Capability = "codex-no-native-tools-v1"
 	CapabilityGitReadV1                     Capability = "git-read-v1"
+	CapabilityLocalUsageV1                  Capability = "local-usage-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityPublishingHygieneV1, CapabilityAgentSiteAccessV1, CapabilityFleetProductionCaptureV1, CapabilityProjectScreenshotPolicyV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityHostProjectCleanupV1, CapabilityWorktreeDehydrateV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1, CapabilityGitReadV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityPublishingHygieneV1, CapabilityAgentSiteAccessV1, CapabilityFleetProductionCaptureV1, CapabilityProjectScreenshotPolicyV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityHostProjectCleanupV1, CapabilityWorktreeDehydrateV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1, CapabilityCheckoutOriginV1, CapabilityCodexNoNativeToolsV1, CapabilityGitReadV1, CapabilityLocalUsageV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -957,6 +958,7 @@ type Command struct {
 	AccountInspect     *AccountInspectCommand
 	ConnectionRemove   *ConnectionRemoveCommand
 	Publishing         *PublishingCommand
+	LocalUsage         *LocalUsageCommand
 	// Raw: the JSON this value was decoded from, written back unchanged (clear it after changing a member); alone when its kind is no member's.
 	Raw json.RawMessage
 }
@@ -993,6 +995,8 @@ func (v Command) MarshalJSON() ([]byte, error) {
 		return json.Marshal(v.ConnectionRemove)
 	case v.Publishing != nil:
 		return json.Marshal(v.Publishing)
+	case v.LocalUsage != nil:
+		return json.Marshal(v.LocalUsage)
 	}
 	return []byte("null"), nil
 }
@@ -1024,6 +1028,9 @@ func (v *Command) UnmarshalJSON(b []byte) error {
 	case "input":
 		v.Input = new(InputCommand)
 		return json.Unmarshal(b, v.Input)
+	case "local-usage":
+		v.LocalUsage = new(LocalUsageCommand)
+		return json.Unmarshal(b, v.LocalUsage)
 	case "prepare-checkout":
 		v.PrepareCheckout = new(PrepareCheckoutCommand)
 		return json.Unmarshal(b, v.PrepareCheckout)
@@ -1083,6 +1090,8 @@ func (v *Command) Value() interface{ Validate() error } {
 		return v.ConnectionRemove
 	case v.Publishing != nil:
 		return v.Publishing
+	case v.LocalUsage != nil:
+		return v.LocalUsage
 	}
 	return nil
 }
@@ -1129,6 +1138,8 @@ func (v Command) ExecutionId() (out string) {
 		return v.ConnectionRemove.ExecutionId
 	case v.Publishing != nil:
 		return v.Publishing.ExecutionId
+	case v.LocalUsage != nil:
+		return v.LocalUsage.ExecutionId
 	}
 	return out
 }
@@ -1164,6 +1175,8 @@ func (v Command) HostId() (out *string) {
 		return v.ConnectionRemove.HostId
 	case v.Publishing != nil:
 		return v.Publishing.HostId
+	case v.LocalUsage != nil:
+		return v.LocalUsage.HostId
 	}
 	return out
 }
@@ -1199,6 +1212,8 @@ func (v Command) Id() (out string) {
 		return v.ConnectionRemove.Id
 	case v.Publishing != nil:
 		return v.Publishing.Id
+	case v.LocalUsage != nil:
+		return v.LocalUsage.Id
 	}
 	return out
 }
@@ -1234,6 +1249,8 @@ func (v Command) Kind() (out string) {
 		return v.ConnectionRemove.Kind
 	case v.Publishing != nil:
 		return v.Publishing.Kind
+	case v.LocalUsage != nil:
+		return v.LocalUsage.Kind
 	}
 	return out
 }
@@ -1269,6 +1286,8 @@ func (v Command) Run() (out *CommandRun) {
 		return v.ConnectionRemove.Run
 	case v.Publishing != nil:
 		return v.Publishing.Run
+	case v.LocalUsage != nil:
+		return v.LocalUsage.Run
 	}
 	return out
 }
@@ -1304,6 +1323,8 @@ func (v Command) SessionId() (out *string) {
 		return v.ConnectionRemove.SessionId
 	case v.Publishing != nil:
 		return v.Publishing.SessionId
+	case v.LocalUsage != nil:
+		return v.LocalUsage.SessionId
 	}
 	return out
 }
@@ -1339,6 +1360,8 @@ func (v Command) Traceparent() (out *string) {
 		return v.ConnectionRemove.Traceparent
 	case v.Publishing != nil:
 		return v.Publishing.Traceparent
+	case v.LocalUsage != nil:
+		return v.LocalUsage.Traceparent
 	}
 	return out
 }
@@ -1360,10 +1383,11 @@ const (
 	CommandKindAccountInspect     CommandKind = "account-inspect"
 	CommandKindConnectionRemove   CommandKind = "connection-remove"
 	CommandKindPublishing         CommandKind = "publishing"
+	CommandKindLocalUsage         CommandKind = "local-usage"
 )
 
 // CommandKindValues lists every CommandKind in schema order.
-var CommandKindValues = []CommandKind{CommandKindStart, CommandKindInput, CommandKindSteer, CommandKindStop, CommandKindScript, CommandKindReadiness, CommandKindPrepareCheckout, CommandKindHostProjectCleanup, CommandKindTeardown, CommandKindArtifactCopy, CommandKindArtifactVerify, CommandKindAccountInspect, CommandKindConnectionRemove, CommandKindPublishing}
+var CommandKindValues = []CommandKind{CommandKindStart, CommandKindInput, CommandKindSteer, CommandKindStop, CommandKindScript, CommandKindReadiness, CommandKindPrepareCheckout, CommandKindHostProjectCleanup, CommandKindTeardown, CommandKindArtifactCopy, CommandKindArtifactVerify, CommandKindAccountInspect, CommandKindConnectionRemove, CommandKindPublishing, CommandKindLocalUsage}
 
 // Valid: v is one of the schema's values.
 func (v CommandKind) Valid() bool {
@@ -2883,6 +2907,75 @@ func (v *LimitWindow) Validate() error {
 	return nil
 }
 
+// LocalUsageCommand: kind local-usage: sum local Claude and Codex token counts for closed UTC days
+type LocalUsageCommand struct {
+	ExecutionId string            `json:"executionId"`
+	HostId      *string           `json:"hostId,omitempty"`
+	Id          string            `json:"id"`
+	Kind        string            `json:"kind"`
+	Payload     LocalUsagePayload `json:"payload"`
+	Run         *CommandRun       `json:"run,omitempty"`
+	SessionId   *string           `json:"sessionId,omitempty"`
+	Traceparent *string           `json:"traceparent,omitempty"`
+	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
+	Rest map[string]json.RawMessage `json:"-"`
+}
+
+func (v LocalUsageCommand) MarshalJSON() ([]byte, error) {
+	type plain LocalUsageCommand
+	return marshalRest(plain(v), v.Rest)
+}
+
+func (v *LocalUsageCommand) UnmarshalJSON(b []byte) error {
+	type plain LocalUsageCommand
+	var rest map[string]json.RawMessage
+	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
+		return err
+	}
+	v.Rest = rest
+	return nil
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LocalUsageCommand) Validate() error {
+	if err := Check(&v.Payload, "payload"); err != nil {
+		return err
+	}
+	if v.Run != nil {
+		if err := Check(v.Run, "run"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type LocalUsagePayload struct {
+	Days []string `json:"days"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LocalUsagePayload) Validate() error {
+	if v.Days == nil {
+		return Missing("days")
+	}
+	return nil
+}
+
+type LocalUsageRow struct {
+	CacheReadTokens  int64  `json:"cacheReadTokens"`
+	CacheWriteTokens int64  `json:"cacheWriteTokens"`
+	Day              string `json:"day"`
+	Harness          string `json:"harness"`
+	InputTokens      int64  `json:"inputTokens"`
+	Model            string `json:"model"`
+	OutputTokens     int64  `json:"outputTokens"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LocalUsageRow) Validate() error {
+	return nil
+}
+
 type NativeSpawnErrno string
 
 const (
@@ -4309,6 +4402,7 @@ type Receipt struct {
 	Error                *string              `json:"error,omitempty"`
 	ExecutionId          string               `json:"executionId"`
 	HostId               string               `json:"hostId"`
+	LocalUsage           []LocalUsageRow      `json:"localUsage,omitempty"`
 	NativeSessionId      *string              `json:"nativeSessionId,omitempty"`
 	NativeSpawn          *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
 	PreparedCheckout     *string              `json:"preparedCheckout,omitempty"`
@@ -4318,6 +4412,11 @@ type Receipt struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *Receipt) Validate() error {
+	for i := range v.LocalUsage {
+		if err := Check(&v.LocalUsage[i], "localUsage"); err != nil {
+			return err
+		}
+	}
 	if v.NativeSpawn != nil {
 		if err := Check(v.NativeSpawn, "nativeSpawn"); err != nil {
 			return err

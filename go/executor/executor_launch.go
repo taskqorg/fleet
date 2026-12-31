@@ -170,6 +170,11 @@ func (e *executor) run(c M) error {
 			return e.finishReceipt(cmd, "failed", "", nil, nil, "invalid checkout preparation command")
 		}
 		return e.runProjectCheckout(cmd)
+	case contract.CommandKindLocalUsage:
+		if typedErr != nil {
+			return e.finishReceipt(cmd, "failed", "", nil, nil, "invalid local usage command")
+		}
+		return e.runLocalUsage(cmd)
 	case contract.CommandKindReadiness:
 		data := e.readinessChecks(cmd, payload)
 		if err := e.queueReadiness(cmd, data); err != nil {

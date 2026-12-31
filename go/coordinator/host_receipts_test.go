@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -346,7 +347,35 @@ func TestHostReceiptsUnderLocks(t *testing.T) {
 		{"Fleet browser capture grant", fleetBrowserCaptureGrant},
 		{"MCP GET latency", mcpGetLatency},
 		{"CI test report shapes", checkDeliveryTestReport},
+		{"local usage receipt replaces day", checkLocalUsageReceiptReplacesDay},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
+	}
+}
+
+func checkLocalUsageReceiptReplacesDay(t *testing.T, e *testCoordEnv) {
+	first := []contract.LocalUsageRow{
+		{Harness: "claude", Day: "2026-12-30", Model: "claude-opus-4-6", InputTokens: 100, CacheReadTokens: 200, CacheWriteTokens: 10, OutputTokens: 50},
+		{Harness: "codex", Day: "2026-12-30", Model: ""},
+	}
+	second := []contract.LocalUsageRow{
+		{Harness: "claude", Day: "2026-12-30", Model: "claude-opus-4-6", InputTokens: 250, CacheReadTokens: 400, CacheWriteTokens: 20, OutputTokens: 75},
+	}
+	for _, batch := range [][]contract.LocalUsageRow{first, second} {
+		if err := e.ownerStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return settleLocalUsage(q, "owner-mac", batch)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lu *contract.WorkReportLocalUsage
+	if err := e.ownerStore.Read(e.ctx, nil, func(q *Request) (err error) {
+		lu, err = readLocalUsage(q, time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if lu.InputTokens != 250 || lu.CacheReadTokens != 400 || lu.CacheWriteTokens != 20 || lu.OutputTokens != 75 || len(lu.Rows) != 1 || !slices.Equal(lu.MissingDays, []string{"2026-12-29"}) {
+		t.Fatalf("second sending did not replace day cleanly: %+v", lu)
 	}
 }

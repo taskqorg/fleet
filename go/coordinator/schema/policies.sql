@@ -485,6 +485,11 @@ CREATE POLICY live ON live_execution_hour_scope AS RESTRICTIVE FOR SELECT TO pub
 DROP POLICY IF EXISTS project_scope ON live_execution_hour_scope;
 CREATE POLICY project_scope ON live_execution_hour_scope FOR ALL TO public USING (fleet_visible(project_id));
 
+-- local_usage
+ALTER TABLE local_usage ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON local_usage;
+CREATE POLICY operator_scope ON local_usage FOR ALL TO public USING ((current_setting('fleet.project_ids'::text, true) = '*'::text));
+
 -- managed_account
 ALTER TABLE managed_account ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON managed_account;
