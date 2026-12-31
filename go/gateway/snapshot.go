@@ -123,7 +123,7 @@ func parseSnapshot(data []byte) (*snapshot, error) {
 		}
 		if l := c.Limits; l != nil {
 			// A value below 1 takes its default; the other limits and connections stay as published.
-			for _, v := range []**int64{&l.FileBytes, &l.ReplyBytes, &l.StallMs, &l.AnswerMs} {
+			for _, v := range []**int64{&l.FileBytes, &l.ReplyBytes, &l.StallMs, &l.AnswerMs, &l.CheckLimit} {
 				if *v != nil && **v < 1 {
 					logf("connection %s: a limit below 1 is ignored; its default applies", name)
 					*v = nil

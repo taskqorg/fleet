@@ -62,8 +62,8 @@ func (g *gateway) projectHTTPAnswer(response *http.Response, data []byte, c conn
 			keys = append(keys, []byte(value))
 		}
 	}
-	a := &answer{status: status, body: projectHTTPReply(data, keys), key: id, attemptedAt: attemptedAt,
-		retryAfter: projectHTTPRetryAfter(response.Header.Get("Retry-After"), keys), outcome: "ok"}
+	a := &answer{status: status, body: redactProviderReply(data, keys), key: id, attemptedAt: attemptedAt,
+		retryAfter: safeProviderRetryAfter(response.Header.Get("Retry-After"), keys), outcome: "ok"}
 	switch {
 	case status >= 500 && write:
 		a.outcome, a.err = "unknown", fmt.Sprintf("provider-%d", status)
@@ -77,16 +77,16 @@ func (g *gateway) projectHTTPAnswer(response *http.Response, data []byte, c conn
 	return a
 }
 
-func containsProjectHTTPCredential(data []byte, keys [][]byte) bool {
+func containsProviderCredential(data []byte, keys [][]byte) bool {
 	return slices.ContainsFunc(keys, func(key []byte) bool { return bytes.Contains(data, key) })
 }
 
-// projectHTTPReply checks literal echoes and decoded JSON strings, including
+// redactProviderReply checks literal echoes and decoded JSON strings, including
 // escaped field names. Suppress a reflected credential without changing the
 // upstream status or passing through provider response headers.
-func projectHTTPReply(data []byte, keys [][]byte) []byte {
+func redactProviderReply(data []byte, keys [][]byte) []byte {
 	const redacted = `{"redacted":"upstream response echoed a credential"}`
-	if containsProjectHTTPCredential(data, keys) {
+	if containsProviderCredential(data, keys) {
 		return []byte(redacted)
 	}
 	if len(data) == 0 {
@@ -108,14 +108,14 @@ func projectHTTPReply(data []byte, keys [][]byte) []byte {
 		if err != nil {
 			return data // JSON syntax was already validated
 		}
-		if str, ok := t.(string); ok && containsProjectHTTPCredential([]byte(str), keys) {
+		if str, ok := t.(string); ok && containsProviderCredential([]byte(str), keys) {
 			return []byte(redacted)
 		}
 	}
 }
 
-func projectHTTPRetryAfter(value string, keys [][]byte) string {
-	if containsProjectHTTPCredential([]byte(value), keys) {
+func safeProviderRetryAfter(value string, keys [][]byte) string {
+	if containsProviderCredential([]byte(value), keys) {
 		return ""
 	}
 	if _, err := strconv.ParseUint(value, 10, 63); err == nil {

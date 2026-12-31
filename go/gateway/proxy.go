@@ -557,6 +557,12 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			continue
 		}
 		status := response.StatusCode
+		if status == http.StatusForbidden && c.Provider == "healthchecks" {
+			if a := healthchecksForbidden(t); a != nil {
+				a.key = id
+				return a
+			}
+		}
 		if b.githubArtifact && status == http.StatusFound {
 			_, limit, _, _ := limits(c)
 			a := g.downloadGitHubArtifact(ctx, response.Header.Values("Location"), limit, value, rejectedAppToken)
@@ -599,13 +605,17 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		}
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
-		if bytes.Contains(data, []byte(value)) {
+		retryAfter := response.Header.Get("Retry-After")
+		if c.Provider == "healthchecks" {
+			keys := [][]byte{[]byte(value)}
+			data = redactProviderReply(data, keys)
+			retryAfter = safeProviderRetryAfter(retryAfter, keys)
+		} else if bytes.Contains(data, []byte(value)) {
 			data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
 		}
 		if rejectedAppToken != "" {
 			data = bytes.ReplaceAll(data, []byte(rejectedAppToken), []byte("[key]"))
 		}
-		retryAfter := response.Header.Get("Retry-After")
 		if installation != nil {
 			if _, err := strconv.ParseInt(retryAfter, 10, 64); err != nil {
 				if _, err := http.ParseTime(retryAfter); err != nil {
@@ -977,7 +987,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	if gitLabSettingsWrite && !gitLabProjectSettingsBodyAllowed(args) {
 		return refusal(400, "error", "bad-request", "Supply project_id and one or more supported GitLab project merge settings as JSON booleans")
 	}
-	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && (q.tool == "handoff_post_comment" || q.tool == "handoff_review_apply")
+	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite ||
+		c.Provider == "youtrack" && (q.tool == "handoff_post_comment" || q.tool == "handoff_review_apply") ||
+		c.Provider == "healthchecks" && t.Method == http.MethodPost
 	if singleWrite && c.KeyPolicy != nil {
 		// These writes require readback before deciding whether to retry.
 		policy := *c.KeyPolicy
@@ -1004,6 +1016,13 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 			if path, ok = anthropicPath(t.Path, args); !ok {
 				return refusal(400, "error", "bad-request", "Anthropic input is invalid or unsupported; only nonstreaming Messages and model pages are supported")
 			}
+		}
+	}
+	if c.Provider == "healthchecks" {
+		var invalid *answer
+		path, invalid = healthchecksPath(q.tool, path, args)
+		if invalid != nil {
+			return invalid
 		}
 	}
 	if hygieneWrite && !hygieneBodyAllowed(c.Provider, args) {
@@ -1036,10 +1055,14 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		return g.serveDownload(w, r, q, path, sent)
 	}
-	return g.call(r.Context(), q.connection, c, q.p, t, path, body{
+	a := g.call(r.Context(), q.connection, c, q.p, t, path, body{
 		data: sent, uncertainOnServerError: singleWrite, omitProviderBody: gitLabSettingsWrite, ciLog: ciLog, ciArtifact: ciArtifact,
 		githubArtifact: c.Provider == "github" && q.tool == "artifact_download", readRepo: readRepo,
 	})
+	if c.Provider == "healthchecks" && a.outcome == "ok" && (q.tool == "checks_list" || q.tool == "usage") {
+		return healthchecksListReply(a, q.tool == "usage", c.Limits)
+	}
+	return a
 }
 
 // line is the spool record of an answered call.

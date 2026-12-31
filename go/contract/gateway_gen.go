@@ -439,9 +439,10 @@ func (v GatewayKeyStrategy) Valid() bool {
 	return false
 }
 
-// GatewayLimits: File tool limits of a connection (connections_set_limits); an absent field takes its default: fileBytes and replyBytes no cap, stallMs 60000, answerMs 120000.
+// GatewayLimits: Limits of a connection (connections_set_limits); defaults: fileBytes and replyBytes no cap, stallMs 60000, answerMs 120000, Healthchecks checkLimit 20.
 type GatewayLimits struct {
 	AnswerMs   *int64 `json:"answerMs,omitempty"`
+	CheckLimit *int64 `json:"checkLimit,omitempty"`
 	FileBytes  *int64 `json:"fileBytes,omitempty"`
 	ReplyBytes *int64 `json:"replyBytes,omitempty"`
 	StallMs    *int64 `json:"stallMs,omitempty"`
