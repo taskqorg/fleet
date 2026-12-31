@@ -338,38 +338,6 @@ func pipelineRefStore(q *Request, projectID, file string, meta refFile) (string,
 	}); err != nil || found != "" {
 		return found, size, err
 	}
-	defer uploadLock(u.ID)()
-	for first := int64(0); first < size; first += u.PartBytes {
-		n := min(u.PartBytes, size-first)
-		wctx, cancel := context.WithTimeout(q.ctx(), time.Minute)
-		err := uploadMemory.acquire(wctx, n)
-		cancel()
-		if err != nil {
-			return "", 0, fail(503, "Upload memory busy; the input is read again")
-		}
-		body := make([]byte, n)
-		_, err = f.ReadAt(body, first)
-		if err == nil {
-			err = a.uploadWritePart(ctx, p, u.ID, first, body, func() {})
-		}
-		uploadMemory.release(n)
-		if err != nil {
-			return "", 0, err
-		}
-	}
-	if u, err = a.uploadRecord(ctx, p, u.ID); err != nil {
-		return "", 0, err
-	}
-	if u.Received != size {
-		return "", 0, fail(409, "The stored input changed meanwhile")
-	}
-	v, err := a.finishNow(ctx, p, u)
-	if err != nil {
-		return "", 0, err
-	}
-	view, ok := v.(contract.ArtifactView)
-	if !ok || view.Id == "" {
-		return "", 0, fail(500, "The stored input has no artifact")
-	}
-	return view.Id, size, nil
+	id, err := uploadFile(q, u, f, sum)
+	return id, size, err
 }

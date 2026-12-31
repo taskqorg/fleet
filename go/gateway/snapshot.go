@@ -93,6 +93,12 @@ func parseSnapshot(data []byte) (*snapshot, error) {
 					return nil, fmt.Errorf("download tool %s needs fileFrom url and bytes", toolName)
 				}
 			}
+			if t.FileFrom != nil && deref(t.FileFrom.KeyPrefix) != "" &&
+				(deref(p.KeyPath) == "" || !strings.HasPrefix(*t.FileFrom.KeyPrefix, "/") ||
+					!keyedFilePath.MatchString(strings.TrimPrefix(*t.FileFrom.KeyPrefix, "/")) ||
+					strings.Contains(*t.FileFrom.KeyPrefix, ".")) {
+				return nil, fmt.Errorf("download tool %s needs a keyPath provider and a literal keyPrefix path", toolName)
+			}
 			if t.Unit == "" {
 				t.Unit = "calls"
 			}

@@ -44,6 +44,16 @@ The `telegram` catalogue entry (`go/coordinator/providers.go`) sets `keyPath: "/
   5. Group or topic: the conductor (below).
 - **Delivery** runs after the routing step commits, in the person's own scope (`scopedRequest`), with request id `tg:<update_id>`: a repeat after a crash is the same request and delivers once. A refused delivery (no access to the project, a held task) answers "Not delivered: <reason>" in the room.
 
+### Inbound media
+
+A linked person's photo, document or voice note goes through the same room and work-item routing as text. The session receives the original captions in message order and the files as ordinary session attachments. A file can arrive without a caption. A media caption is message content, including when its text resembles a command. A reply to a work item's message retains that route.
+
+An album is assembled from journalled messages with the same Telegram media group, chat, topic and sender. Intake gives the group a short quiet period, then freezes its members for retry and sends one turn. A late item that arrives after the group has been frozen starts another delivery so the item is retained. Replies to any delivered member resolve to the work item.
+
+The coordinator verifies the author's access to the destination before transferring media and rechecks it at delivery. The gateway resolves and downloads Telegram files using the lookup's bot key on the file endpoint. The coordinator stages the verified bytes through the destination's attachment upload flow. Uploads resume by journal receipt. A failed transfer preserves the journal and cannot produce a partial album in the session. Provider paths, file data, captions and transcripts stay out of operational logs.
+
+Voice adds the transcript to the original audio, using a model connection already granted for the destination and sender. When transcription is unavailable or its result is unknown, intake retains the audio and indicates that the transcript is unavailable. An uncertain transcription call is never repeated.
+
 ### Conductor (group rooms)
 
 In order:
@@ -162,11 +172,11 @@ The Hermes Telegram rooms (pds18 `~/.hermes/channel_directory.json`, sessions in
 
 ## Not built
 
-- Incoming Telegram message edits and photos, documents and albums as session attachments: the gateway's download mode fetches a file without the key, while Telegram's file URL carries it (`/file/bot<key>/<path>`); the bytes then go to the project's artifact store through an upload.
+- Incoming Telegram message edits remain journalled with outcome `edited`.
 - Channel health on the System screen (a web view: drawn on the board first); agents read it from `telegram_status`.
 - The cutover of the Hermes rooms: the map is ready, the switch is the owner's (below).
 - Learning a room's project hint from use; the owner sets it with `telegram_room_set`.
 
 ## Verification
 
-`go test ./coordinator -run TestTelegramRowsFollowScope` (a person reads only the Telegram rows of the own projects). Live: a DM to the bot reaches the private chat's current conversation on fleet.ufobe.com and the reply comes back.
+`go test ./coordinator -run TestTelegramRowsFollowScope` (a person reads only the Telegram rows of the own projects). Live: a DM to the bot reaches the private chat's current conversation on fleet.ufobe.com and the reply comes back. For inbound media, use an authorized PilotQ TEST work-item topic and verify that one captioned screenshot opens from its session and three photos arrive in a single message. Read back the project and conversation of the stored attachments.

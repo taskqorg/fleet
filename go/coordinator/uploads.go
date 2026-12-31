@@ -773,6 +773,59 @@ func (a *App) uploadView(ctx context.Context, p *Person, id string) (contract.Ar
 	return view, err
 }
 
+// uploadFile writes the remainder of a privately staged file on the regular upload grid, then verifies and promotes it.
+func uploadFile(q *Request, u upload, file io.ReaderAt, sha string) (string, error) {
+	ctx, a, p := context.WithoutCancel(q.ctx()), q.app, q.person
+	defer uploadLock(u.ID)()
+	u, err := a.uploadRecord(ctx, p, u.ID)
+	if err != nil {
+		return "", err
+	}
+	if u.ArtifactID != nil {
+		return *u.ArtifactID, nil
+	}
+	for first := u.Received; first < u.Size; first += u.PartBytes {
+		n := min(u.PartBytes, u.Size-first)
+		wctx, cancel := context.WithTimeout(q.ctx(), time.Minute)
+		err := uploadMemory.acquire(wctx, n)
+		cancel()
+		if err != nil {
+			return "", fail(503, "Upload memory busy; the input is read again")
+		}
+		body := make([]byte, n)
+		_, err = file.ReadAt(body, first)
+		if err == nil {
+			err = a.uploadWritePart(ctx, p, u.ID, first, body, func() {})
+		}
+		uploadMemory.release(n)
+		if err != nil {
+			return "", err
+		}
+	}
+	if u, err = a.uploadRecord(ctx, p, u.ID); err != nil {
+		return "", err
+	}
+	if u.Received != u.Size {
+		return "", fail(409, "The stored input changed meanwhile")
+	}
+	h, err := hashFrom(u.Sha)
+	if err != nil {
+		return "", err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != sha {
+		return "", fail(409, "The staged input differs from the upload")
+	}
+	v, err := a.finishNow(ctx, p, u)
+	if err != nil {
+		return "", err
+	}
+	view, ok := v.(contract.ArtifactView)
+	if !ok || view.Id == "" {
+		return "", fail(500, "The stored input has no artifact")
+	}
+	return view.Id, nil
+}
+
 func init() {
 	onStart(func(ctx context.Context, a *App) { // stale uploads go also when nobody begins a new one
 		every(ctx, "upload-sweep", time.Hour, func(ctx context.Context) error {
