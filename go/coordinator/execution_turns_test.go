@@ -9623,6 +9623,16 @@ func TestSQLRules(t *testing.T) {
 		const project, agent = "specq", "meshy-preflight-agent"
 		const token = "run-token:" + agent
 		const connection = "meshy-preflight-fixture"
+		for _, raw := range []json.RawMessage{
+			json.RawMessage(`{"projectId":"fleet","connection":"meshy","tool":"balance","meshyV2Read":true,"arguments":{"jobId":"abcd"},"arguments":{}}`),
+			json.RawMessage(`{"projectId":"fleet","connection":"meshy","tool":"image_to_3d","meshyV2Read":true,"meshyV2Read":false,"arguments":{}}`),
+		} {
+			_, err := e.app.dispatchHubConnection(e.ctx, nil, hubConnectionCall, raw)
+			status, message, _ := errorAnswer(err)
+			if status != 400 || message != "The Meshy v2 check received an unknown or repeated field" {
+				t.Fatalf("ambiguous request reached dispatch: %d %s", status, message)
+			}
+		}
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('meshy-preflight-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','meshy-preflight-client','fixture',$3)`, agent, testOwnerEmail, token)
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: agent}
@@ -9720,6 +9730,26 @@ func TestSQLRules(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution e JOIN execution_spend s ON s.execution_id=e.id
 				WHERE e.id='call:'||$1 AND e.project_id=$2 AND s.connection=$3 AND e.data->'meshyV2Read'='true'::jsonb`, v2, project, connection).Scan(&audited); err != nil || audited != 1 {
 				t.Errorf("expected one project audit row for the v2 call, got %d, %v", audited, err)
+			}
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				gaps, err := q.db().AgentGapFailedCalls(q.ctx(), gapTime(time.UnixMilli(at-1000)))
+				if err != nil {
+					return err
+				}
+				hasCall := func(id string) bool {
+					return slices.ContainsFunc(gaps, func(call db.AgentGapFailedCallsRow) bool { return call.ID == "call:"+id })
+				}
+				if hasCall(v2) || hasCall(v1) == succeeded {
+					return errors.New("gap rebuild must include the ordinary failure and exclude the diagnostic")
+				}
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+			var v1Gap, v2Gap bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM agent_gap WHERE id='call:'||$1),
+				EXISTS (SELECT 1 FROM agent_gap WHERE id='call:'||$2)`, v1, v2).Scan(&v1Gap, &v2Gap); err != nil || v2Gap || v1Gap == succeeded {
+				t.Errorf("expected a gap only for the ordinary failure, got v1=%t v2=%t: %v", v1Gap, v2Gap, err)
 			}
 		}
 	})

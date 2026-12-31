@@ -235,6 +235,10 @@ func (g *gateway) send(caller context.Context, method, url, keyHeader, value str
 	if b.githubArtifact && response.StatusCode == http.StatusFound {
 		return response, nil, nil
 	}
+	if b.meshyV2Read && response.StatusCode >= 400 {
+		// The status is the diagnostic. There is no reason to read an upstream error body.
+		return response, nil, nil
+	}
 	timer.Reset(g.config.requestTimeout)
 	if response.ContentLength > providerBytes {
 		return response, nil, errBody{errors.New("too large")}

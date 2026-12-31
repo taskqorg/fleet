@@ -740,6 +740,9 @@ func dispatchGap(q *Request, executionID string, projectID *string, cause, reaso
 
 // ingestCallGap: the gap of a gateway call spool ingest just recorded (connection_ingest.go connRecord).
 func ingestCallGap(q *Request, id string, parent, projectID *string, startedAt *int64, l contract.CallLine) error {
+	if isTrue(l.MeshyV2Read) {
+		return nil
+	}
 	r, err := loadGapRules()
 	if err != nil {
 		return nil

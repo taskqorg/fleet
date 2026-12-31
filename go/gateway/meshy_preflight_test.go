@@ -46,10 +46,12 @@ func meshyPreflightKeepsLegacyCallsAndUsesExistingGrant(t *testing.T) {
 				conn.Close()
 			case 4:
 				w.Header().Set("Retry-After", "invented-upstream-private-error")
+				w.Header().Set("Content-Length", "100")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				io.WriteString(w, `{"error":"invented-upstream-private-error","details":{"url":"https://fixture.invalid/private"}}`)
 			case 5:
 				w.Header().Set("Retry-After", "invented-upstream-private-error")
+				w.Header().Set("Content-Length", fmt.Sprint(providerBytes+1))
 				w.WriteHeader(http.StatusTooManyRequests)
 				io.WriteString(w, `{"error":"invented-upstream-private-error"}`)
 			case 6:

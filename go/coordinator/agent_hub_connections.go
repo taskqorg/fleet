@@ -248,6 +248,35 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 	}}
 }
 
+// ambiguousMeshyV2Read checks the already decoded request before repeated
+// members can hide a v2 opt-in or an argument. Ordinary calls keep their decoder.
+func ambiguousMeshyV2Read(raw json.RawMessage) bool {
+	if !bytes.Contains(raw, []byte("true")) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	_, _ = dec.Token()
+	seen := make(map[string]bool)
+	var requested, invalid bool
+	for dec.More() {
+		member, _ := dec.Token()
+		field := member.(string) // raw was decoded as an object by the caller
+		var value json.RawMessage
+		_ = dec.Decode(&value)
+		if strings.EqualFold(field, "meshyV2Read") && bytes.Equal(value, []byte("true")) {
+			requested = true
+		}
+		switch field {
+		case "projectId", "connection", "tool", "arguments", "meshyV2Read":
+			invalid = invalid || seen[field]
+			seen[field] = true
+		default:
+			invalid = true
+		}
+	}
+	return requested && invalid
+}
+
 func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	var args struct {
 		ProjectID   string          `json:"projectId"`
@@ -258,6 +287,9 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	if tool == hubConnectionCall && ambiguousMeshyV2Read(rawArgs) {
+		return hubToolOutcome{}, fail(400, "The Meshy v2 check received an unknown or repeated field")
 	}
 	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
 	if err != nil {
@@ -290,13 +322,6 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	if args.MeshyV2Read {
 		if pid != "fleet" || conn.Name != contract.MeshyV2ReadConnection || conn.Provider != "meshy" || args.Tool != contract.MeshyV2ReadTool {
 			return out, fail(400, "The Meshy v2 check requires Fleet's existing Meshy balance grant")
-		}
-		for field := range recOf(rawArgs) {
-			switch field {
-			case "projectId", "connection", "tool", "arguments", "meshyV2Read":
-			default:
-				return out, fail(400, "The Meshy v2 check received an unknown field")
-			}
 		}
 		detail = new(*detail + "; Meshy API v2 pre-cutover read")
 	}

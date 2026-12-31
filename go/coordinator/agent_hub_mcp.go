@@ -966,7 +966,8 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		// Upload bytes are payload, not audit arguments.
 		asked = json.RawMessage(`{"projectId":"fleet"}`)
 	}
-	if taskCodeRef.MatchString(jsonPathString(asked, "taskId")) { // the operations take the task's id, agents also name its code
+	// connection_call has no taskId and needs the original member names to detect an ambiguous v2 request.
+	if tool != hubConnectionCall && taskCodeRef.MatchString(jsonPathString(asked, "taskId")) {
 		_ = a.store.Read(ctx, nil, func(q *Request) error { // an unknown code stays, and the operation refuses it
 			t, err := hubTask(q, asked)
 			if args := recOf(asked); err == nil && deref(t.ProjectID) == jsonPathString(asked, "projectId") {
@@ -1243,6 +1244,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 	}
 	return ingestCallGap(q, id, optStr(auth.run), out.projectID, &startedAtMs, contract.CallLine{
 		Connection: out.connection, Tool: data.Tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses, SqlState: out.sqlState,
+		MeshyV2Read: &data.MeshyV2Read,
 	})
 }
 

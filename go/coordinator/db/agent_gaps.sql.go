@@ -96,6 +96,7 @@ SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::ti
 FROM execution
 WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= $1::timestamptz
  AND coalesce(data->>'phase', '') <> 'started'
+ AND data->'meshyV2Read' IS DISTINCT FROM 'true'::jsonb
  AND (id NOT LIKE 'call:hub:%' OR data ? 'errorClass')
 `
 
