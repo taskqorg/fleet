@@ -8,6 +8,8 @@
 * Section: a small muted heading over rows, separated by a hairline; an optional `action` (an icon button such as Edit) at the right end of the heading line.
 * Key row: icon, bold name, muted meta, and an optional right-aligned value (a number, an age chip, a state).
 
+For a [status line](status-states.md#status-line), the value stays at the end of the same key row. Its alignment is scoped to that row.
+
 **Used in.** Host detail (environments, account users, harnesses, store and tunnel); a project's Setup (with Edit).
 
 ## Board

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import type { Browser, BrowserContext, Request } from 'playwright';
 import type { AtlasReply } from '../../app/src/views/atlas/model.ts';
 
@@ -71,7 +70,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
     return signal ? Promise.resolve(signal) : new Promise<Signal>(resolve => listeners.set(name, resolve));
   };
   let context: BrowserContext | undefined;
-  let styleDiagnostic: (() => Promise<void>) | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let step = 'fixture';
@@ -119,74 +117,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       await fresh.route(url => url.origin !== origin, route => route.abort());
       const page = await fresh.newPage();
       page.setDefaultTimeout(deadlineMs);
-      styleDiagnostic = async () => {
-        const cdp = await fresh.newCDPSession(page);
-        await cdp.send('Performance.enable');
-        async function metrics() {
-          const reply = await cdp.send('Performance.getMetrics');
-          return Object.fromEntries(reply.metrics.map(metric => [metric.name, metric.value]));
-        }
-        const atlasCss = readFileSync('app/src/views/atlas/atlas.css', 'utf8');
-        const controls = readFileSync('packages/ui/src/styles/controls.css', 'utf8');
-        const beforeSelector = '.kv-status-text ~ *';
-        const afterSelector = ':nth-child(n+3 of :where(.kv-row-status > *))';
-        const rule = controls.split('\n').find(line => line.includes(beforeSelector));
-        assert.ok(rule);
-        const variants = new Map([
-          ['status sibling alone', '@layer components {\n' + rule + '\n}'],
-          ['controls without status sibling', controls.replace(rule, '')],
-          ['row-scoped status sibling', controls.replace(rule, '@scope (.kv-row) { ' +
-            rule.replace(beforeSelector, ':where(:scope) > .kv-status-text ~ *') + ' }')],
-          ['parent-filtered status value', controls.replace(beforeSelector, afterSelector)],
-        ]);
-        const rowEquivalence = await page.evaluate(({ beforeSelector, afterSelector }) => {
-          const fixture = document.createElement('div');
-          fixture.innerHTML = '<div class="kv-row kv-row-status">' +
-            '<span class="status-marker" id="marker"></span><span class="kv-status-text" id="text"></span>' +
-            'optional text<button id="button"></button><span id="value"></span><span id="another-marker" class="status-marker"></span></div>' +
-            '<div class="kv-row"><b></b><span class="grow"></span><span id="ordinary"></span></div>';
-          const matches = (selector: string) => [...fixture.querySelectorAll(selector)].map(node => node.id);
-          return { before: matches(beforeSelector), after: matches(afterSelector) };
-        }, { beforeSelector, afterSelector });
-        assert.deepEqual(rowEquivalence.after, rowEquivalence.before);
-        assert.deepEqual(rowEquivalence.after, ['button', 'value', 'another-marker']);
-        console.log('::notice title=Atlas status row selector equivalence::' + JSON.stringify(rowEquivalence));
-        async function flush(variant: string, sharedCss: string) {
-          const before = await metrics();
-          const result = await page.evaluate(({ atlasCss, sharedCss }) => {
-            const svg = (window as Window & { __atlasStyleSample?: SVGSVGElement }).__atlasStyleSample;
-            const world = document.querySelector('.atlas-map');
-            if (!svg || !world) throw Error('Original unfiltered SVG unavailable');
-            const probe = document.createElement('div');
-            probe.className = 'atlas-map-graphics';
-            probe.innerHTML = svg.outerHTML;
-            const node = probe.querySelector('svg')!;
-            const styles = [...document.styleSheets].filter(sheet => !sheet.disabled);
-            const tokens = styles.flatMap(sheet => [...sheet.cssRules]).filter(rule => rule.cssText.startsWith('@layer tokens'))
-              .map(rule => rule.cssText).join('\n');
-            const sheet = new CSSStyleSheet();
-            sheet.replaceSync(tokens + '\n' + sharedCss + '\nhtml,body,#app{height:100%}\n' + atlasCss);
-            styles.forEach(input => { input.disabled = true; });
-            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-            world.append(probe);
-            const start = performance.now();
-            node.getScreenCTM();
-            const flushMs = performance.now() - start;
-            probe.remove();
-            document.adoptedStyleSheets = document.adoptedStyleSheets.filter(input => input !== sheet);
-            styles.forEach(input => { input.disabled = false; });
-            return { flushMs, svgNodes: node.querySelectorAll('*').length };
-          }, { atlasCss, sharedCss });
-          const after = await metrics();
-          console.log('::notice title=Atlas status sibling isolation::' + JSON.stringify({ variant, ...result,
-            styleMs: (after.RecalcStyleDuration - before.RecalcStyleDuration) * 1000,
-            layoutMs: (after.LayoutDuration - before.LayoutDuration) * 1000 }));
-          return result.flushMs;
-        }
-        for (const [variant, stylesheet] of variants) await flush(variant, stylesheet);
-        await cdp.detach();
-      };
-
       page.on('pageerror', () => { if (!closed) { pageErrors++; record('page_error_node'); } });
       let validatedRequest: Request | undefined;
       const requestFinished = Promise.withResolvers<void>();
@@ -341,7 +271,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
               scheduleProjection();
             } else {
               baseline = true;
-              Object.defineProperty(window, '__atlasStyleSample', { value: paths[0]?.closest('svg') });
               report('frame', { visibility: document.visibilityState });
             }
           });
@@ -470,13 +399,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
     if (process.env.GITHUB_ACTIONS === 'true') console.log('::notice title=Atlas cold day observation::' + snapshot);
   }
 
-  if (observation === 'passed' && styleDiagnostic) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([styleDiagnostic(), new Promise<void>(resolve => { timer = setTimeout(resolve, 150_000); })]);
-    } catch (error) { console.log('::notice title=Atlas style isolation error::' + String(error)); }
-    finally { clearTimeout(timer); }
-  }
   if (context) {
     const closeGraceMs = 2_000; // teardown only, outside the unchanged 60 s observation
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
