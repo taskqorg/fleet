@@ -1309,8 +1309,14 @@ func (e *executor) probeProductionBrowser(ctx context.Context, runtime localBrow
 	if _, err := e.productionProbeAccess(ctx); err != nil {
 		return result(err, false)
 	}
+	err := e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, _ *browserAuthority) error {
+		return runLocalBrowserProbe(probe, probe, runtime, reply, true, probeWait)
+	})
+	if err != nil {
+		return result(err, true)
+	}
 	var checkedAt time.Time
-	err := e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, authority *browserAuthority) error {
+	err = e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, authority *browserAuthority) error {
 		home, err := os.MkdirTemp("", "fleet-browser-check-")
 		if err != nil {
 			return browserProbeError("Production browser probe could not prepare an isolated home")
@@ -1321,12 +1327,6 @@ func (e *executor) probeProductionBrowser(ctx context.Context, runtime localBrow
 	})
 	if err != nil {
 		return result(err, false)
-	}
-	err = e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, _ *browserAuthority) error {
-		return runLocalBrowserProbe(probe, probe, runtime, reply, true, probeWait)
-	})
-	if err != nil {
-		return result(err, true)
 	}
 	return new(true), "", checkedAt
 }

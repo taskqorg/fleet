@@ -40,7 +40,7 @@ func (e Entry) Parked() bool {
 }
 
 func (e Entry) blocksSweep(maxBypass uint64, now time.Time) bool {
-	if e.Bypasses >= maxBypass || e.Reason != string(Busy) {
+	if e.Reason != string(Busy) || (!e.BrowserReadiness && e.Bypasses >= maxBypass) {
 		return true
 	}
 	for _, answer := range e.Responses {
@@ -433,7 +433,7 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 			if older == e {
 				break
 			}
-			if older.State == Waiting {
+			if older.State == Waiting && !older.BrowserReadiness {
 				older.Bypasses++
 			}
 		}
