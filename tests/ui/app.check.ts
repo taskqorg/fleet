@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { chromium, type Page } from 'playwright';
 import { lit } from '../harness.ts';
 import people from '../trial/people.json' with { type: 'json' };
+import { checkAtlasColdDay } from './atlas-cold-day.ts';
 import { checkServer, OWNER } from './seed.ts';
 
 process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
@@ -295,6 +296,7 @@ try {
     await stuck.getByText('No action confirmed', { exact: true }).waitFor();
     assert.equal(await stuck.getByText('Ends on return to').count(), 0, 'an ended hold leaves the open stuck card');
     console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text, saved choices and the Live pin passed');
+    await checkAtlasColdDay(browser, origin);
   } finally {
     await browser.close();
   }
