@@ -1026,7 +1026,7 @@ func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, 
 	}
 	if private {
 		if existing {
-			base, err = sharedWorktreeHead(top, w, branchRef, project, host, explicit)
+			base, err = sharedWorktreeHead(top, w, branchRef)
 			if err != nil {
 				return
 			}

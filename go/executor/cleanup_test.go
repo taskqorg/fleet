@@ -814,32 +814,14 @@ func staleWorktreeIsSetAside(t *testing.T) {
 	}
 }
 
-// Antigravity works in a private clone: the shared checkout moves there only without local work, and a run may write no
-// other session's Git data.
+// Antigravity works in a private clone: a clean shared checkout moves there with its unpublished commits and ignored
+// files, uncommitted work is retained with its file count and first three paths, and a run may write no other
+// session's Git data.
 func privateCheckoutKeepsLocalWork(t *testing.T) {
-	const remoteURL = "https://github.com/invented/fleet-executor-fixture.git"
 	top := fixtureRepo(t)
-	remote := filepath.Join(t.TempDir(), "remote")
-	runGit(t, top, "clone", "-q", "--bare", top, remote)
-	// The checkout keeps a real remote URL; this git reads that URL from the fixture.
-	realGit, err := exec.LookPath("git")
-	noErr(t, err)
-	bin := t.TempDir()
-	noErr(t, os.Mkdir(filepath.Join(bin, "real"), 0o700))
-	noErr(t, os.Symlink(realGit, filepath.Join(bin, "real", "git")))
-	noErr(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
-for arg do
-  if [ "$arg" = '`+remoteURL+`' ]; then
-    exec "`+bin+`/real/git" -c protocol.file.allow=always -c "url.`+remote+`.insteadOf=$arg" "$@"
-  fi
-done
-exec "`+bin+`/real/git" "$@"
-`), 0o700))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	runGit(t, top, "remote", "add", "origin", remoteURL)
 	sibling := filepath.Join(t.TempDir(), "sibling")
 	runGit(t, top, "worktree", "add", "-qb", "fleet/sibling", sibling)
-	project := proj(M{"repos": []M{{"remote": remoteURL, "forge": "github"}}, "worktree": M{"baseRef": "origin/main"}})
+	project := proj(M{"worktree": M{"startFromOrigin": false}})
 	dir := t.TempDir()
 	prepare := func(private bool) (string, error) {
 		w, _, _, _, err := worktree(dir, "private-session", top, true, []string{top}, nil, project, "", false, false, private)
@@ -847,19 +829,29 @@ exec "`+bin+`/real/git" "$@"
 	}
 	w, err := prepare(false)
 	noErr(t, err)
-	runGit(t, w, "push", "-q", remote, "HEAD:refs/heads/fleet/private-session")
-	local := mustWriteCleanup(t, filepath.Join(w, "local"), "only copy")
-	if _, err := prepare(true); err == nil || !exists(local) {
-		t.Fatal("a checkout with uncommitted work was replaced")
+	mustWriteCleanup(t, filepath.Join(w, ".gitignore"), "ignored.txt\n")
+	mustWriteCleanup(t, filepath.Join(w, "a.txt"), "base")
+	runGit(t, w, "add", ".gitignore", "a.txt")
+	runGit(t, w, "commit", "-qm", "base")
+	local := mustWriteCleanup(t, filepath.Join(w, "a.txt"), "modified")
+	for _, name := range []string{"b.txt", "c.txt", "d.txt"} {
+		mustWriteCleanup(t, filepath.Join(w, name), "only copy")
 	}
-	runGit(t, w, "add", "local")
-	runGit(t, w, "commit", "-qm", "local work")
-	if _, err := prepare(true); err == nil || !exists(local) {
-		t.Fatal("a checkout with an unpushed commit was replaced")
+	if _, err := prepare(true); err == nil || !exists(local) || !strings.Contains(err.Error(), "4 uncommitted files (a.txt, b.txt, c.txt)") {
+		t.Fatalf("uncommitted work: err=%v, kept=%t", err, exists(local))
 	}
-	runGit(t, w, "reset", "-q", "--hard", "HEAD^")
+	runGit(t, w, "add", "a.txt", "b.txt", "c.txt", "d.txt")
+	runGit(t, w, "commit", "-qm", "unpublished work")
+	wantHead := runGit(t, w, "rev-parse", "HEAD")
+	mustWriteCleanup(t, filepath.Join(w, "ignored.txt"), "build output")
 	w, err = prepare(true)
 	noErr(t, err)
+	if got := runGit(t, w, "rev-parse", "HEAD"); got != wantHead {
+		t.Fatalf("private HEAD = %s, want %s", got, wantHead)
+	}
+	if got := runGit(t, top, "rev-parse", "refs/heads/fleet/private-session"); got != wantHead {
+		t.Fatalf("source branch = %s, want %s", got, wantHead)
+	}
 	private := runGit(t, w, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	cmd := &exec.Cmd{}
 	if err := addAntigravityGitWorkspace(cmd, w); err != nil || !slices.Equal(cmd.Args, []string{"--add-dir", private}) ||
