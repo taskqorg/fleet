@@ -179,7 +179,7 @@ func planRepresentedOriginals(q *Request, taskID string, ids []string, request *
 			return plan, err
 		}
 	}
-	latest, err := mergeOriginalsExecution(q, t, request.LatestExecutionId)
+	latest, err := mergeOriginalsExecution(q, t, request.LatestExecutionId, request)
 	if err != nil {
 		return plan, err
 	}
@@ -237,7 +237,7 @@ func readRepresentedOriginals(q *Request, ids []string, stream bool) ([]represen
 	ctx := fleetScreenshotReadContext(q.ctx(), fleetScreenshotReader(q.person))
 	files := make([]representedOriginalRead, 0, len(ids))
 	for _, id := range ids {
-		unavailable := fail(409, "A selected original is unavailable from verified storage")
+		unavailable := fail(409, "A selected original is unavailable from verified storage. Check its storage status before offering a result.")
 		x, err := readableArtifactRow(ctx, q.app, id)
 		if err != nil {
 			return nil, unavailable
@@ -258,17 +258,25 @@ func readRepresentedOriginals(q *Request, ids []string, stream bool) ([]represen
 		n, readErr := io.Copy(hash, body)
 		closeErr := body.Close()
 		if readErr != nil || closeErr != nil || n != x.Size || fmt.Sprintf("%x", hash.Sum(nil)) != x.ContentHash {
-			return nil, fail(409, "A selected original no longer matches its verified content")
+			return nil, fail(409, "A selected original no longer matches its verified content. Verify the retained original in storage before offering a result.")
 		}
 	}
 	return files, nil
+}
+
+// Keep the ordinary result reconciliation signal for callers that do not
+// explicitly re-present originals.
+func mergeOriginalsRefusal(represent *contract.TaskRepresentOriginals, message string) error {
+	if represent == nil {
+		return errRetainedResultReconciliation
+	}
+	return &HTTPError{Code: 409, kind: errRetainedResultReconciliation, Msg: message, deliveryReason: "represented_originals_conflict"}
 }
 
 // mergeOriginalsResult reconciles explicitly selected originals under their
 // producing runs, with the reviewed publisher as the result execution.
 func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, expected *deliveryMergedPR, represent *contract.TaskRepresentOriginals) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
-	var refused error = errRetainedResultReconciliation
 	if pending || t.HeldBy != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused ||
 		needsDesignSelection(t) || minorUITask(t) || len(ids) < 2 || t.ProjectID == nil {
 		return none, nil
@@ -277,7 +285,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		return none, fail(409, "Re-presenting originals requires an explicitly nonvisual task")
 	}
 	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
-		return none, cmp.Or(err, refused)
+		return none, cmp.Or(err, mergeOriginalsRefusal(represent, "The task has a blocking question or dependency. Resolve it before re-presenting originals."))
 	}
 	req, err := taskAcceptancePolicy(t)
 	if err != nil {
@@ -291,7 +299,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		return none, nil
 	}
 	if pr.Branch == "" || urlHost(pr.URL) == "" || expected != nil && (!sameDeliveryRef(pr, expected) || pr.Branch != expected.Branch) {
-		return none, refused
+		return none, mergeOriginalsRefusal(represent, "The retained merge does not identify the exact publication. Refresh the task and compare its merge with the managed publication.")
 	}
 	if represent != nil && (pr.URL != represent.ChangeUrl || pr.HeadSHA != represent.HeadSha || pr.MergeSHA != represent.MergeSha) {
 		return none, fail(409, "The verified delivery changed. Refresh the task and delivery status.")
@@ -301,12 +309,12 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		ProjectID: *t.ProjectID, TaskID: t.ID, Host: host, Repo: pr.Repo, Number: number, Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return none, refused
+		return none, mergeOriginalsRefusal(represent, "There is no managed publication receipt for the exact merge. Compare the branch and head in the task's delivery and publishing history.")
 	}
 	if err != nil {
 		return none, err
 	}
-	publisher, err := mergeOriginalsExecution(q, t, publication.ExecutionID)
+	publisher, err := mergeOriginalsExecution(q, t, publication.ExecutionID, represent)
 	if err != nil {
 		return none, err
 	}
@@ -314,7 +322,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		ProjectID: *t.ProjectID, TaskID: t.ID, Host: host, Repo: pr.Repo, Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: deref(publisher.SessionID),
 	})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !review {
-		return none, refused
+		return none, mergeOriginalsRefusal(represent, "The exact publication lacks a matching independent review record. Check the review on that head in the task's publishing history.")
 	}
 	if err != nil {
 		return none, err
@@ -328,7 +336,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	for _, id := range []string{source, publisher.ID, recovery} {
 		rejected, err := deliveryRejectedEarlier(q, t.ID, id, *pr)
 		if err != nil || rejected {
-			return none, cmp.Or(err, refused)
+			return none, cmp.Or(err, mergeOriginalsRefusal(represent, "This delivery or one of its result turns was rejected. Review the prior decision before offering a result."))
 		}
 	}
 	if err := guardOwedResult(q, t.ID); err != nil {
@@ -336,7 +344,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	}
 	earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{TaskID: &t.ID, ExecutionID: source})
 	if err != nil || earlierRequired {
-		return none, cmp.Or(err, refused)
+		return none, cmp.Or(err, mergeOriginalsRefusal(represent, "Required originals precede the selected source turn. Reconcile those earlier originals before offering a result."))
 	}
 	latest, err := acceptanceExecution(q, t.ID, false, nil)
 	if err != nil {
@@ -345,7 +353,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	if represent != nil && latest.ID != represent.LatestExecutionId {
 		return none, fail(409, "The latest primary execution changed. Refresh the task.")
 	}
-	origin, err := mergeOriginalsExecution(q, t, source)
+	origin, err := mergeOriginalsExecution(q, t, source, represent)
 	if err != nil {
 		return none, err
 	}
@@ -354,33 +362,33 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		Repo: pr.Repo, Host: host, Number: number, Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
 	if err != nil || !continued.Continued || source != publisher.ID && !slices.Contains(continued.InterveningIds, publisher.ID) {
-		return none, cmp.Or(err, refused)
+		return none, cmp.Or(err, mergeOriginalsRefusal(represent, "The work between the source and latest turn does not establish a continuation of the exact reviewed publication. Check successful turn order and look for another branch or head in publishing history."))
 	}
 	if represent != nil && recovery != latest.ID && !slices.Contains(continued.InterveningIds, recovery) {
-		return none, refused
+		return none, mergeOriginalsRefusal(represent, "The recovery turn is outside the confirmed continuation. Select originals from the eligible recovery turn.")
 	}
 
 	selected := taskAcceptanceResult{id: publisher.ID, delivery: pr, requireHuman: true, remainderThrough: latest.ID}
 	for _, id := range append(append([]string{source}, continued.InterveningIds...), latest.ID) {
-		run, err := mergeOriginalsExecution(q, t, id)
+		run, err := mergeOriginalsExecution(q, t, id, represent)
 		if err != nil {
 			return none, err
 		}
 		if run.SessionID == nil || deref(run.SessionID) != deref(publisher.SessionID) {
-			return none, refused
+			return none, mergeOriginalsRefusal(represent, "The run is outside the reviewed publisher's conversation. Check the source and recovery turns in that conversation.")
 		}
 		upload, err := q.db().ReservationDeliveryOriginalUpload(q.ctx(), db.ReservationDeliveryOriginalUploadParams{
 			ExecutionID: &id, ProjectID: t.ProjectID, TaskID: t.ID,
 		})
 		if err != nil || upload.Pending || upload.StalledArtifactID != "" {
-			return none, cmp.Or(err, refused)
+			return none, cmp.Or(err, mergeOriginalsRefusal(represent, "An original upload is unresolved. Check its storage status before offering a result."))
 		}
 		required, err := installedContinuationOriginals(q, t, id)
 		if err != nil {
 			return none, err
 		}
 		if id != source && id != recovery && len(required) != 0 {
-			return none, refused
+			return none, mergeOriginalsRefusal(represent, "Another continuation has required originals. Reconcile them before offering a result.")
 		}
 		if id == recovery && represent != nil {
 			// No historical link distinguishes a required copy from another
@@ -397,7 +405,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 			}
 			if represent != nil && (len(result.required) != len(represent.SourceArtifactIds) ||
 				!result.matches(represent.SourceArtifactIds)) {
-				return none, errRetainedResultReconciliation
+				return none, mergeOriginalsRefusal(represent, "The source selection differs from that turn's required originals. Refresh the artifact records and select the complete required source set.")
 			}
 			selected.required = append(selected.required, result.required...)
 		}
@@ -407,7 +415,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 		selected.artifacts = ids
 	}
 	if !selected.matches(ids) || represent == nil && len(ids) != len(selected.required) {
-		return none, refused
+		return none, mergeOriginalsRefusal(represent, "The selection omits a required source or a retained recovery original. Refresh the artifact records and include the complete sets.")
 	}
 	if represent != nil {
 		// Even an optional historic recovery copy is mandatory on this offer.
@@ -416,10 +424,11 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	return checkDeliveredArtifactRefusals(q, t, selected)
 }
 
-func mergeOriginalsExecution(q *Request, t db.Task, id string) (db.TaskAcceptanceExecutionRow, error) {
+func mergeOriginalsExecution(q *Request, t db.Task, id string, represent *contract.TaskRepresentOriginals) (db.TaskAcceptanceExecutionRow, error) {
+	const ineligibleTurn = "A turn is unavailable or is not confirmed successful work for this task. Check the task's execution history before offering a result."
 	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return run, errRetainedResultReconciliation
+		return run, mergeOriginalsRefusal(represent, ineligibleTurn)
 	}
 	if err != nil {
 		return run, err
@@ -427,7 +436,7 @@ func mergeOriginalsExecution(q *Request, t db.Task, id string) (db.TaskAcceptanc
 	if run.Kind != db.ExecutionKindAgentRun || run.State != db.ExecutionStateSucceeded || run.Observation != db.ObservationConfirmed ||
 		(run.Outcome != "" && run.Outcome != "succeeded") || run.SessionID == nil || run.StartedAt == nil ||
 		run.EndedAt == nil || run.EndedAt.Before(*run.StartedAt) || deref(run.ProjectID) != deref(t.ProjectID) || designStageExecution(run) {
-		return run, errRetainedResultReconciliation
+		return run, mergeOriginalsRefusal(represent, ineligibleTurn)
 	}
 	return run, nil
 }
@@ -444,24 +453,25 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 	source, recovery := originals{files: map[content]int{}}, originals{files: map[content]int{}}
 	seen := make(map[string]bool, len(ids))
 	names := make(map[string]content, len(ids))
+	unavailable := "A selected original is unavailable on this task. Refresh the artifact records and recover any missing required originals before offering a result."
 	for _, id := range ids {
 		a, err := q.db().ArtByID(q.ctx(), id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", "", errRetainedResultReconciliation
+			return "", "", mergeOriginalsRefusal(represent, unavailable)
 		}
 		if err != nil {
 			return "", "", err
 		}
 		if a.ExecutionID == nil || a.State != "stored" || a.Role != "original" || a.DeletedAt != nil ||
 			deref(a.ProjectID) != deref(t.ProjectID) || a.TaskID != nil && *a.TaskID != t.ID {
-			return "", "", errRetainedResultReconciliation
+			return "", "", mergeOriginalsRefusal(represent, unavailable)
 		}
-		run, err := mergeOriginalsExecution(q, t, *a.ExecutionID)
+		run, err := mergeOriginalsExecution(q, t, *a.ExecutionID, represent)
 		if err != nil {
 			return "", "", err
 		}
 		if deref(run.SessionID) != deref(publisher.SessionID) || run.ID == publisher.ID && represent == nil {
-			return "", "", errRetainedResultReconciliation
+			return "", "", mergeOriginalsRefusal(represent, "A selected original comes from outside the reviewed publisher's conversation. Check the source and recovery turns in that conversation.")
 		}
 		later := run.ID != publisher.ID && run.EndedAt.After(*publisher.StartedAt)
 		name := a.Name
@@ -470,9 +480,11 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 			// the recovery set stay independent, with no file-to-file mapping.
 			isSource := slices.Contains(represent.SourceArtifactIds, id)
 			if seen[a.ID] || a.Scope != "prod" || !validDigest(a.ContentHash) || diagnosticFile(a.Name) ||
-				isSource == later ||
 				later && (a.DerivedFromArtifactID != nil || a.PreviousArtifactID != nil) {
-				return "", "", errRetainedResultReconciliation
+				return "", "", mergeOriginalsRefusal(represent, "A selected original has incompatible metadata or lineage, or was selected twice. Refresh its artifact record and check both sets.")
+			}
+			if isSource == later {
+				return "", "", mergeOriginalsRefusal(represent, "An original is selected on the wrong side of the reviewed publication. Select the required source originals and all originals from the recovery turn.")
 			}
 			value := content{hash: a.ContentHash, size: a.Size}
 			if prior, ok := names[a.Name]; ok && prior != value {
@@ -485,19 +497,19 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 		group := &source
 		if later {
 			if run.StartedAt.Before(*publisher.EndedAt) || run.StartedAt.Before(merged) {
-				return "", "", errRetainedResultReconciliation
+				return "", "", mergeOriginalsRefusal(represent, "The recovery turn started before the publication completed or before the merge. Check the recovery turn against the retained merge time.")
 			}
 			group = &recovery
 		}
 		if group.run != "" && group.run != run.ID {
-			return "", "", errRetainedResultReconciliation
+			return "", "", mergeOriginalsRefusal(represent, "One set contains originals from multiple turns. Check the artifact records for the source and recovery turns.")
 		}
 		copies, err := q.db().ArtCopyStates(q.ctx(), a.ID)
 		if err != nil {
 			return "", "", err
 		}
 		if !slices.ContainsFunc(copies, func(c db.ArtCopyStatesRow) bool { return c.State == "verified" }) {
-			return "", "", errRetainedResultReconciliation
+			return "", "", mergeOriginalsRefusal(represent, "A selected original has no verified storage copy. Check its storage status before offering a result.")
 		}
 		group.run = run.ID
 		key := content{name, a.ContentHash, a.Size}
@@ -507,8 +519,11 @@ func mergeOriginalProducers(q *Request, t db.Task, ids []string, publisher db.Ta
 			group.files[key]++
 		}
 	}
-	if source.run == "" || recovery.run == "" || !maps.Equal(source.files, recovery.files) {
-		return "", "", errRetainedResultReconciliation
+	if source.run == "" || recovery.run == "" {
+		return "", "", mergeOriginalsRefusal(represent, "The selection does not identify both a source turn and a recovery turn. Refresh the selected artifact records.")
+	}
+	if !maps.Equal(source.files, recovery.files) {
+		return "", "", mergeOriginalsRefusal(represent, "The retained digest or size differs between the source and recovery originals. Check that both complete sets contain the same bytes.")
 	}
 	return source.run, recovery.run, nil
 }
