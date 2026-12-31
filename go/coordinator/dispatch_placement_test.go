@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: docs/designs/fleet-conversations.md#rules: a continuation keeps its host and its subscription, waits for
@@ -212,6 +213,48 @@ func TestContinuationPlace(t *testing.T) {
 		}
 		if accountMoved("a", &resolvedAccount{AccountID: "a"}) || accountMoved("a", nil) || !accountMoved("a", &resolvedAccount{AccountID: "b"}) {
 			t.Error("only another subscription drops the native session")
+		}
+	})
+
+	// P-6209: a session resumed on codex after antigravity runs must not fall back to an
+	// unmanaged host login (FLEET_NATIVE_HOME) when managed codex accounts exist or the host
+	// uses FLEET_NATIVE_ACCOUNTS (codex-home-provision-v1).
+	t.Run("unmanaged codex fallback", func(t *testing.T) {
+		s := &agentSession{AgentConfig: []byte(`{"harness":"antigravity"}`)}
+		homes := conversationHomes(s, []db.ExecutionTurnsOfSessionRow{{
+			ID: "prev", Kind: "agent_run", HostID: "windows", Started: true,
+			Harness: "antigravity", EffectiveAccountID: "1e6aa2e7-d0b5-42d5-8dd2-73e12172a0ab",
+			EffectiveBinding: "fleet-antigravity-windows",
+		}})
+		spec := dispatchSpec{Homes: homes}
+		spec.selectHarness("codex")
+		if spec.Last != nil || spec.LastAccount != nil {
+			t.Fatalf("switched harness kept prior home: last=%v account=%v", spec.Last, spec.LastAccount)
+		}
+		managedCaps := []string{string(contract.CapabilityCodexHomeProvisionV1)}
+		for _, tc := range []struct {
+			name        string
+			harness     string
+			reviewer    string
+			host        string
+			last        *string
+			lastAccount *string
+			managed     int
+			caps        []string
+			want        bool
+		}{
+			{"harness switch on managed host with accounts", "codex", "", "windows", spec.Last, spec.LastAccount, 2, managedCaps, false},
+			{"harness switch with managed accounts even without cap", "codex", "", "windows", spec.Last, spec.LastAccount, 2, nil, false},
+			{"host with FLEET_NATIVE_ACCOUNTS and zero codex accounts", "codex", "", "windows", nil, nil, 0, managedCaps, false},
+			{"standalone unmanaged codex host", "codex", "", "trial", nil, nil, 0, nil, true},
+			{"existing unmanaged codex continuation on home host", "codex", "", "legacy", ptr("legacy"), nil, 2, managedCaps, true},
+			{"existing unmanaged codex continuation on other host", "codex", "", "other", ptr("legacy"), nil, 2, managedCaps, false},
+			{"reviewer never uses unmanaged codex", "codex", reviewCodex, "trial", nil, nil, 0, nil, false},
+			{"non-codex harness never uses unmanaged login", "antigravity", "", "trial", nil, nil, 0, nil, false},
+		} {
+			if got := unmanagedCodexAllowed(tc.harness, tc.reviewer, tc.host, tc.last, tc.lastAccount, tc.managed, tc.caps); got != tc.want {
+				t.Errorf("%s: unmanagedCodexAllowed=%v, want %v", tc.name, got, tc.want)
+			}
 		}
 	})
 }
