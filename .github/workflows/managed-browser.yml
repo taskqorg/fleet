@@ -10,7 +10,7 @@ on:
       - tests/browser/full-chrome-pin.json
   push:
     branches: [main]
-    paths: [.github/ci-requests/t1945-browser.json]
+    paths: [.github/ci-requests/t1945-browser.json, .github/ci-requests/t1945-browser-recovery80.json]
   # GitHub holds the run of a host tool proposal, because a workflow opened it: pins-kind.yml starts this one instead.
   workflow_dispatch:
     inputs:
