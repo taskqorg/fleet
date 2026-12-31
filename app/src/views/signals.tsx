@@ -65,7 +65,7 @@ function repeatLabel(row: ProblemRow) {
 }
 
 function linkedQuestionRef(row: ProblemRow): string | undefined {
-  const exit = row.responsibility?.exits?.find(e => (e.kind === 'question' || e.kind === 'owner_question') && e.ref);
+  const exit = row.responsibility?.exits?.find(e => e.kind === 'owner_question' && e.ref);
   return exit?.ref || undefined;
 }
 
