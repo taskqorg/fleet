@@ -9888,6 +9888,7 @@ func TestSQLRules(t *testing.T) {
 			if got := read.result.(contract.TaskDetail).Placement; !sameJSON(jsonBytes(got), saved) {
 				t.Errorf("Hub task_get placement: %s, want %s", jsonBytes(got), saved)
 			}
+			checkHubTaskAcceptance(t, e, hub, project)
 			// The status answers for the project of the call only.
 			if out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest("POST", "/mcp", nil), &caller, "publishing_status", jsonBytes(doc{"projectId": project, "taskId": task})); err != nil {
 				t.Errorf("publishing_status on the hub: %v", err)
@@ -11893,6 +11894,152 @@ func TestSQLRules(t *testing.T) {
 	t.Run("owner Hub service audience", func(t *testing.T) {
 		checkHubServiceAudience(t, openTestCoordinator(t, false))
 	})
+}
+
+// FLT-153: a Hub task can lose its experiment requirement before reporting, or
+// lose the source criterion when acceptance sends unfinished work to a remainder.
+func checkHubTaskAcceptance(t *testing.T, e *testCoordEnv, hub *hubFleetCall, project string) {
+	t.Helper()
+	hubOp := func(op string, body doc) any {
+		t.Helper()
+		body["projectId"] = project
+		out, err := e.app.dispatchHubFleetOp(e.ctx, httptest.NewRequest("POST", "/mcp", nil), hub, op, jsonBytes(body))
+		if err != nil {
+			t.Fatalf("Hub %s: %v", op, err)
+		}
+		return out.result
+	}
+	call := func(op string, body doc) map[string]any {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders())
+		if code != 200 {
+			t.Fatalf("%s: HTTP %d: %v", op, code, reply)
+		}
+		return reply
+	}
+	detail := func(id string) contract.TaskDetail {
+		t.Helper()
+		return hubOp("task_get", doc{"taskId": id}).(contract.TaskDetail)
+	}
+	ordinary := hubOp("task_create", doc{"title": "Invented ordinary edit", "requestId": newID(),
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}).(taskCreateReply).Id
+	if got := recOf(detail(ordinary).CompletionRequirements)["experiment"]; len(got) != 0 && string(got) != "false" {
+		t.Fatalf("ordinary task read back with experiment=%s", got)
+	}
+	experiment := hubOp("task_create", doc{"title": "Invented experiment", "requestId": newID(), "holdReason": "fplan",
+		"completionRequirements": doc{"experiment": true, "visualImpact": "nonvisual"}}).(taskCreateReply).Id
+	if got := recOf(detail(experiment).CompletionRequirements)["experiment"]; string(got) != "true" {
+		t.Fatalf("experiment task read back with experiment=%s", got)
+	}
+
+	const criterion = "Read the retained comparison for the second sample"
+	agreement := contract.FplanAgreement{
+		Goal: "Compare two invented samples", GoalCheck: criterion, Responsible: "Worker",
+		Items: []contract.FplanItem{{Id: "SAMPLE", Outcome: "Retain both samples", AcceptedOption: "Compare both",
+			Check: criterion, Responsible: "Worker", Verifier: "Independent reviewer", NextStep: "Collect sample two", TaskIds: []string{experiment}}},
+	}
+	round := call("question_ask", doc{"projectId": project, "taskId": experiment, "requestId": newID(),
+		"text": "Approve the invented comparison?", "fplanRound": true, "fplanAgreement": agreement})
+	roundID, ok := round["id"].(string)
+	if !ok || roundID == "" {
+		t.Fatalf("agreement question missing its ID: %v", round)
+	}
+	call("question_answer", doc{"questionId": roundID, "answer": "Approve and implement the comparison"})
+	agreement.RoundId = roundID
+	call("fplan_apply", doc{"taskId": experiment, "requestId": newID(), "action": "implement", "baseRevision": 0, "agreement": agreement})
+
+	for _, id := range []string{experiment, ordinary} {
+		if id == ordinary {
+			call("task_release", doc{"taskId": ordinary})
+		}
+		// Stand in for an executor's start, with no result stored until worker_done.
+		sid, run := newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, id, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at)
+			VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,now())`, run, id, sid, project, testOwnerEmail)
+		write := func(f func(q *Request) error) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(func(q *Request) error {
+			_, err := taskTransition(q, id, "first_execution", "")
+			return err
+		})
+		report := func(summary, verdict, want string, parts ...contract.WorkerRequirement) {
+			t.Helper()
+			write(func(q *Request) error {
+				q.agent = "execution:" + run
+				reply, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: run, Outcome: jsonBytes("succeeded"),
+					Summary: jsonBytes(summary), Verdict: ptr(verdict), Requirements: parts})
+				if err != nil {
+					return err
+				}
+				if want != "" && (reply.Action != "rejected" || deref(reply.Code) != want) || want == "" && reply.Action != "accepted" {
+					return fmt.Errorf("worker_done for %s: %s %s %s", id, reply.Action, deref(reply.Code), deref(reply.Reason))
+				}
+				return nil
+			})
+		}
+		if id == experiment {
+			const incomplete = "Verdict: inconclusive on the first sample\nRecommendation: Collect sample two\nNext tasks: Collect sample two"
+			report(incomplete, "pass", "experiment_verdict_missing")
+			report(incomplete+"\nMissing evidence: The second sample has yet to run", "partial", "",
+				contract.WorkerRequirement{Id: "sample-two", Missing: ptr("Collect sample two"), TaskId: ptr(ordinary)})
+		} else {
+			report("Updated the invented answer.", "pass", "")
+		}
+		write(func(q *Request) error {
+			_, err := executionTransition(q, run, executionEvent{To: "succeeded", Observation: "confirmed"})
+			return err
+		})
+		call("task_request_acceptance", doc{"taskId": id})
+		offer := detail(id).DeliveredResult
+		if offer == nil {
+			t.Fatalf("task %s has no result to accept", id)
+		}
+		for range 2 {
+			call("task_accept", doc{"taskId": id, "resultId": offer.ResultId})
+		}
+		if saved := detail(id); saved.State != "completed" || saved.AcceptedAt == nil {
+			t.Fatalf("task %s was not accepted: %s", id, saved.State)
+		}
+	}
+	saved := detail(experiment)
+	if len(saved.Remainder) != 1 {
+		t.Fatalf("expected one new remainder: %+v", saved.Remainder)
+	}
+	var carrierID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM task WHERE project_id=$1 AND (code=$2 OR id=$2)",
+		project, saved.Remainder[0].Carrier).Scan(&carrierID); err != nil {
+		t.Fatal(err)
+	}
+	if carrierID == ordinary {
+		t.Fatal("the named ordinary task could not carry the experiment requirement")
+	}
+	carrier := detail(carrierID)
+	if len(carrier.RemainderSources) != 1 || string(recOf(carrier.CompletionRequirements)["experiment"]) != "true" {
+		t.Fatalf("remainder did not retain the experiment requirement and one source: %s %s", carrier.CompletionRequirements, carrier.RemainderSources)
+	}
+	plans := hubOp("fplan_get", doc{"taskId": carrier.Id}).(contract.FplanGetReply).Plans
+	want := fplanRemainderView{SourceTaskID: experiment, SourceTask: firstString(deref(saved.Code), experiment),
+		remainderAgreement: remainderAgreement{AnchorTaskID: experiment, Revision: 1, AgreementVersion: 1,
+			ItemID: "SAMPLE", ItemVersion: 1, Criterion: criterion, Disposition: "carried"}}
+	if len(plans) != 1 {
+		t.Fatalf("remainder can open %d plans, want one", len(plans))
+	}
+	var view struct {
+		Remainder []fplanRemainderView
+	}
+	if err := json.Unmarshal(plans[0], &view); err != nil || len(view.Remainder) != 1 {
+		t.Fatalf("read remainder agreement: %s (%v)", plans[0], err)
+	}
+	got := view.Remainder[0]
+	got.Reason = ""
+	if got != want {
+		t.Fatalf("remainder agreement: %+v, want %+v", got, want)
+	}
 }
 
 func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
