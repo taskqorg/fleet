@@ -11,15 +11,17 @@ import (
 
 	"fleet/contract"
 	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() { op("atlas_view", atlasView) }
 
-// Legacy callers and formation recording retain the short window.
+// Legacy callers, live refreshes and formation recording retain the short window.
 const atlasWindow = 15 * time.Minute
 const atlasDay = 24 * time.Hour
-const atlasSpanRows = 2000
-const atlasHistoryPages = 4
+const atlasSpanRows = 4000
+const atlasHistoryRows = 4000
 
 func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewReply, error) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
@@ -165,64 +167,135 @@ func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time, labels
 	filter := contract.HistoryViewRequest{
 		ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds,
 		Since: ptr(atlasStart(r, at).UnixMilli()), Until: ptr(at.UnixMilli()),
-		Limit: ptr(int64(historyMaxLimit)), EventTime: ptr(true),
 	}
-	facts := []contract.AtlasFact{}
-	seen := map[int64]bool{}
-	pageSize := historyMaxLimit
-	if valueOr(r.Day) {
-		pageSize = 1000
-		filter.Limit = ptr(int64(pageSize))
+	access, err := historyReadAccess(q, &filter)
+	if err != nil {
+		return nil, "unavailable"
 	}
-	for page := 0; valueOr(r.Day) || page < atlasHistoryPages; page++ {
-		reply, err := historyViewLimit(q, &filter, pageSize)
+	limit := 0
+	if !valueOr(r.Day) {
+		limit = atlasHistoryRows + 1
+	}
+	releases := historyReadsHostReleases(q)
+	sql, args := sqlAtlasHistory(&filter, limit, access.owner, access.roster, releases, access.groups)
+	type atlasHistoryRow struct {
+		entry       contract.HistoryEntry
+		tool        *string
+		startedAt   *string
+		reads       *bool
+		reason      *string
+		agentConn   *string
+		mcpSession  *string
+		clientClaim *string
+		execKind    *string
+		harness     *string
+		wordDetail  []byte
+	}
+	readRows := func() ([]atlasHistoryRow, error) {
+		rows, err := q.tx.Query(q.ctx(), sql, args...)
 		if err != nil {
-			if len(facts) == 0 {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (r atlasHistoryRow, err error) {
+			err = row.Scan(&r.entry.Seq, &r.entry.At, &r.entry.Kind, &r.entry.Verb, &r.entry.Outcome,
+				&r.entry.Subject, &r.entry.Actor, &r.entry.ProjectId, &r.entry.TaskId, &r.entry.SessionId,
+				&r.entry.HostId, &r.entry.BotId, &r.entry.ExperimentId,
+				&r.tool, &r.startedAt, &r.reads, &r.reason,
+				&r.agentConn, &r.mcpSession, &r.clientClaim, &r.execKind, &r.harness, &r.wordDetail)
+			return r, err
+		})
+	}
+	var rows []atlasHistoryRow
+	if releases {
+		rows, err = unscopedFrom(q, access.savedScope, readRows)
+	} else {
+		rows, err = readRows()
+	}
+	if err != nil {
+		return nil, "unavailable"
+	}
+	state := "complete"
+	if !valueOr(r.Day) && len(rows) > atlasHistoryRows {
+		rows, state = rows[:atlasHistoryRows], "partial"
+	}
+	entries := make([]contract.HistoryEntry, len(rows))
+	var worded []*contract.HistoryEntry
+	for i := range rows {
+		row, e := &rows[i], &entries[i]
+		*e = row.entry
+		if len(row.wordDetail) > 0 {
+			if err := json.Unmarshal(row.wordDetail, &e.Detail); err != nil {
 				return nil, "unavailable"
 			}
-			return facts, "partial"
+			worded = append(worded, e)
 		}
-		for _, row := range reply.Entries {
-			if seen[row.Seq] {
-				continue
+		if row.agentConn != nil {
+			if e.Detail == nil {
+				e.Detail = make(map[string]json.RawMessage, 3)
 			}
-			seen[row.Seq] = true
-			fact := contract.AtlasFact{
-				Id: "history:" + strconv.FormatInt(row.Seq, 10), Source: contract.AtlasSourceHistory,
-				At: row.At, Kind: string(row.Kind), Verb: row.Verb, Outcome: atlasOutcome(string(row.Outcome), row.Verb),
-				Actor: labels.label(deref(row.Actor)), Host: labels.label(deref(row.HostId)),
-				ProjectId: row.ProjectId, TaskId: row.TaskId, SessionId: row.SessionId, ExperimentId: row.ExperimentId,
+			e.Detail["agentConnectionId"] = jsonBytes(*row.agentConn)
+			if row.mcpSession != nil {
+				e.Detail["mcpSessionId"] = jsonBytes(*row.mcpSession)
 			}
-			if value, ok := strings.CutPrefix(row.Subject, "execution:"); ok {
-				fact.RunId = &value
+			if row.clientClaim != nil {
+				e.Detail["clientClaim"] = jsonBytes(*row.clientClaim)
 			}
-			if tool, ok := jsonText(row.Detail["tool"]); ok {
-				fact.Operation = labels.label(tool)
+		} else if deref(row.execKind) == "agent_run" {
+			if e.Detail == nil {
+				e.Detail = map[string]json.RawMessage{"executionKind": json.RawMessage(`"agent_run"`)}
+			} else {
+				e.Detail["executionKind"] = json.RawMessage(`"agent_run"`)
 			}
-			if stamp, ok := jsonText(row.Detail["startedAt"]); ok {
-				if started, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
-					fact.Start = ptr(float64(started.UnixMicro()) / 1000)
-				}
+		} else if row.harness != nil {
+			if e.Detail == nil {
+				e.Detail = map[string]json.RawMessage{"harness": jsonBytes(*row.harness)}
+			} else {
+				e.Detail["harness"] = jsonBytes(*row.harness)
 			}
-			if reads, ok := jsonBool(row.Detail["reads"]); ok {
-				fact.Read = &reads
-			}
-			if row.Kind == "task" && (row.Verb == "paused" || row.Verb == "cancelled") {
-				if reason, ok := jsonText(row.Detail["reason"]); ok {
-					fact.Reason = labels.label(reason)
-				}
-			}
-			facts = append(facts, fact)
 		}
-		if reply.NextCursor == nil {
-			return facts, "complete"
-		}
-		if filter.Before != nil && *filter.Before == *reply.NextCursor {
-			return facts, "partial"
-		}
-		filter.Before = reply.NextCursor
 	}
-	return facts, "partial"
+	if len(worded) > 0 {
+		if err := wordHistory(q, worded); err != nil {
+			return nil, "unavailable"
+		}
+	}
+	reads := newHistoryActorReads(access.savedScope)
+	if err := reads.resolve(q, entries); err != nil {
+		return nil, "unavailable"
+	}
+	facts := make([]contract.AtlasFact, 0, len(entries))
+	for i := range entries {
+		e, row := &entries[i], &rows[i]
+		fact := contract.AtlasFact{
+			Id: "history:" + strconv.FormatInt(e.Seq, 10), Source: contract.AtlasSourceHistory,
+			At: e.At, Kind: string(e.Kind), Verb: e.Verb, Outcome: atlasOutcome(string(e.Outcome), e.Verb),
+			Actor: labels.label(deref(e.Actor)), Host: labels.label(deref(e.HostId)),
+			ProjectId: e.ProjectId, TaskId: e.TaskId, SessionId: e.SessionId, ExperimentId: e.ExperimentId,
+		}
+		if value, ok := strings.CutPrefix(e.Subject, "execution:"); ok {
+			fact.RunId = &value
+		}
+		if row.tool != nil {
+			fact.Operation = labels.label(*row.tool)
+		}
+		if row.startedAt != nil {
+			if started, err := time.Parse(time.RFC3339Nano, *row.startedAt); err == nil {
+				fact.Start = ptr(float64(started.UnixMicro()) / 1000)
+			}
+		}
+		readsVal := row.reads
+		if row.agentConn != nil && row.tool != nil && *row.tool != "" {
+			if v, known := callReads(*row.tool); known {
+				readsVal = &v
+			}
+		}
+		fact.Read = readsVal
+		if row.reason != nil {
+			fact.Reason = labels.label(*row.reason)
+		}
+		facts = append(facts, fact)
+	}
+	return facts, state
 }
 
 func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source contract.AtlasSource, labels atlasLabels) ([]contract.AtlasFact, string) {

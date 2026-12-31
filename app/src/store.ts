@@ -1064,7 +1064,7 @@ function throttle(read: () => void, quiet = 0, initialLast = 0, onFire?: (at: nu
   };
 }
 
-export type OpOptions = {
+export type OpOptions<K extends OpName = OpName> = {
   /** Abort in-flight reads when the last reader leaves this request. */
   cancelUnused?: boolean;
   /** Also read every ms: values that move without a change row (host liveness, telemetry, runners). */
@@ -1081,6 +1081,8 @@ export type OpOptions = {
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
   /** Require a live change stream and fresh reply before confirming live activity (Problems). */
   liveObservation?: boolean;
+  /** Custom read transport for a view that folds incremental refreshes into its cached document. */
+  read?: (request: Ops[K]['request'], signal?: AbortSignal) => Promise<Ops[K]['reply']>;
 };
 export type OpRead<T> = {
   data: T | null;
@@ -1100,7 +1102,7 @@ export type OpRead<T> = {
  * so two views asking the same share one read; null request: nothing to read yet. It rereads when the server says a
  * change touches the operation (touchedBy), on resync, and every `every` ms; the last value stays visible while it rereads.
  */
-export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: OpOptions = {}): OpRead<Ops[K]['reply']> {
+export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: OpOptions<K> = {}): OpRead<Ops[K]['reply']> {
   const resolved = createMemo(() => readValue(request));
   const key = createMemo(() => {
     const req = resolved();
@@ -1141,7 +1143,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, req), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(req as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation };
       const off = watch(reader);
-      const release = holdDoc(k, signal => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : { signal }), { cancelUnused: opts.cancelUnused, name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, signal => opts.read ? opts.read(req, signal) : op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : { signal }), { cancelUnused: opts.cancelUnused, name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, liveObservation: opts.liveObservation, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k, false, opts.afterCurrent); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
@@ -1206,7 +1208,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
  * once per quiet ms), and never polls: a view has no `every`. A new screen adds a view operation to the contract and reads
  * it here; useOp stays for the reads of screens not moved yet and for one-off detail reads.
  */
-export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope' | 'revalidate' | 'afterCurrent'> = {}): OpRead<Ops[K]['reply']> {
+export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions<K>, 'quiet' | 'scope' | 'revalidate' | 'afterCurrent' | 'read'> = {}): OpRead<Ops[K]['reply']> {
   return useOp(name, request, opts);
 }
 

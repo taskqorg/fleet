@@ -4,6 +4,7 @@ import { prefs, prefsRead, savePrefs, scopeIds, useViews } from '../../prefs.ts'
 import { RouteFrameContext, useSearch } from '../../router.ts';
 import type { View as SavedViewShape } from '../../../../packages/view-url/view-url.ts';
 import { access, isAccessCurrent } from '../../access.ts';
+import { op } from '../../api.ts';
 import { feedState } from '../../feed.ts';
 import { personalTabKey } from '../../persist.ts';
 import { useView } from '../../store.ts';
@@ -12,6 +13,7 @@ import {
   accepts, action, activityMs, dayMs, fields, lensLabels, marks, outcomes, sources, value,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
+import { readAtlasWindow, type AtlasRefreshState } from './refresh.ts';
 import { Timeline, advance, adjustWindow, clamp, duration, minSpan, repeatModes, speeds, through, utc, type Direction, type RangeHandle, type RepeatMode, type Speed } from './timeline.tsx';
 import { createMap, type Extensions } from './map.js';
 import { access as accessKind, colonyPrefix, consequence, context, rowOperation, singletonBuckets, uniqueSuffixes } from './observations.ts';
@@ -229,14 +231,19 @@ export function Atlas(props: { extensions?: Extensions }) {
   const scopedReply = (entry: ScopedSnapshot | null) =>
     entry?.scope === scope() && (entry.until === historyEnd() ||
       (entry.until === undefined && entry.reply.at === historyEnd())) ? entry.reply : null;
+  let refreshState: AtlasRefreshState = { base: null, fullAt: 0, goodAt: 0 };
   const request = () => access.value.state === 'open' && prefsRead.value && active() && readyScope() === scope()
     ? { ...scopeIds(), day: true, until: historyEnd() } : null;
-  const feed = useView('atlas_view', request, { quiet: 6_000, afterCurrent: true, revalidate: true });
+  const feed = useView('atlas_view', request, {
+    quiet: 6_000, afterCurrent: true, revalidate: true,
+    read: (req, signal) => readAtlasWindow(refreshState, req, view().fixedStart !== undefined, r => op('atlas_view', r, { signal })),
+  });
   createEffect(() => [scope(), access.value.state === 'open' && prefsRead.value] as const, ([key, ready]) => {
     saveResume(true);
     resumeScope = ready ? { generation: access.value.generation, key: preferenceScope() } : undefined;
     entered = false;
     lastResume = '';
+    refreshState = { base: null, fullAt: 0, goodAt: 0 };
     setReadyScope('');
     setHeld(null);
     setRetained(null);

@@ -7,6 +7,8 @@ registerAccessValidator(async () => ({ identityKey: 'unit@fixture.test', grantsV
 registerAccessBaseline(async () => ({ cursor: 0, activate() {}, dispose() {} }));
 await ensureAccessGeneration();
 import { loadList, nextPage, applyChanges, peek, holdDoc, opKey, readDoc, sharedThrottle } from '../../app/src/store.ts';
+import { atlasFullRefreshMs, dayMs, readAtlasWindow, type AtlasRefreshState, type AtlasReply, type AtlasRequest } from '../../app/src/views/atlas/refresh.ts';
+import type { Fact } from '../../app/src/views/atlas/model.ts';
 import { clearAll } from '../../app/src/offline.ts';
 
 type Call = { name: string; body: any };
@@ -206,4 +208,91 @@ test('mounts of one read share its quiet window: a change burst rereads it once 
   for (let i = 0; i < 8; i++) readDoc('slow-poll', false, true);
   await turn(); assert.equal(slow.length, 1, 'polls wait for the running read');
   slow[0]({}); await turn(); release();
+
+  // Atlas live refresh asks for the 15-minute window after a complete whole-day reply, joins without gaps or
+  // duplicates, drops facts older than 24 h, and falls back to the whole day on partial/stale/periodic/fixed reads.
+  {
+    const base = Date.UTC(2026, 11, 31, 12, 0, 0);
+    const fact = (id: string, at: number, source: Fact['source'] = 'history', verb = 'finished'): Fact =>
+      ({ id, source, at, kind: 'run', verb, outcome: 'ok' });
+    const complete = (at: number, facts: Fact[]): AtlasReply => ({
+      at, facts,
+      sources: (['history', 'tools', 'coordinator'] as const).map(source => {
+        const matching = facts.filter(f => f.source === source);
+        return {
+          source, state: 'complete', count: matching.length,
+          ...(matching.length ? { latestAt: Math.max(...matching.map(f => f.at)) } : {}),
+        };
+      }),
+    });
+    const state: AtlasRefreshState = { base: null, fullAt: 0, goodAt: 0 };
+    const seen: AtlasRequest[] = [];
+    let clock = base;
+    let nextReplies: AtlasReply[] = [
+      complete(base, [
+        fact('history:1', base - dayMs + 30_000), // expires after 1 min
+        fact('history:2', base - 60_000, 'history', 'started'), // stays and gets updated
+        fact('span:1', base - 30 * 60_000, 'tools'), // middle of day: kept without gap
+      ]),
+    ];
+    const fetchReply = async (req: AtlasRequest) => {
+      seen.push(req);
+      const reply = nextReplies.shift();
+      assert.ok(reply, 'unexpected atlas_view request');
+      return reply;
+    };
+
+    const first = await readAtlasWindow(state, { day: true, projectIds: ['p1'] }, false, fetchReply, () => clock);
+    assert.deepEqual(seen, [{ day: true, projectIds: ['p1'] }]);
+    assert.equal(first.facts.length, 3);
+
+    // Next refresh within 10 min asks for the short window (day absent) and joins by id (newer wins, >24h drops).
+    clock = base + 60_000;
+    nextReplies = [
+      complete(clock, [
+        fact('history:2', base - 60_000, 'history', 'finished'), // newer version of existing id
+        fact('history:3', clock - 5_000),
+      ]),
+    ];
+    const joined = await readAtlasWindow(state, { day: true, projectIds: ['p1'] }, false, fetchReply, () => clock);
+    assert.deepEqual(seen.at(-1), { projectIds: ['p1'] });
+    assert.deepEqual(joined.facts.map(f => [f.id, f.verb]).sort(), [
+      ['history:2', 'finished'],
+      ['history:3', 'finished'],
+      ['span:1', 'finished'],
+    ]);
+    assert.equal(joined.sources.find(s => s.source === 'history')?.count, 2);
+    assert.equal(joined.sources.find(s => s.source === 'tools')?.count, 1);
+
+    // Any non-complete source in the short reply falls back to the whole day at once.
+    clock = base + 2 * 60_000;
+    const partialReply: AtlasReply = {
+      at: clock, facts: [fact('history:4', clock - 1_000)],
+      sources: [
+        { source: 'history', state: 'partial', count: 1, latestAt: clock - 1_000 },
+        { source: 'tools', state: 'complete', count: 0 },
+        { source: 'coordinator', state: 'complete', count: 0 },
+      ],
+    };
+    const recovered = complete(clock, [fact('history:4', clock - 1_000)]);
+    nextReplies = [partialReply, recovered];
+    const afterPartial = await readAtlasWindow(state, { day: true, projectIds: ['p1'] }, false, fetchReply, () => clock);
+    assert.deepEqual(seen.slice(-2), [{ projectIds: ['p1'] }, { day: true, projectIds: ['p1'] }]);
+    assert.equal(afterPartial, recovered);
+
+    // At 10 minutes since the last whole-day read, it reads the whole day again.
+    clock = base + 2 * 60_000 + atlasFullRefreshMs;
+    nextReplies = [complete(clock, [fact('history:5', clock - 1_000)])];
+    await readAtlasWindow(state, { day: true, projectIds: ['p1'] }, false, fetchReply, () => clock);
+    assert.deepEqual(seen.at(-1), { day: true, projectIds: ['p1'] });
+
+    // A fixed or past window keeps the whole-day read.
+    clock += 60_000;
+    nextReplies = [complete(clock, [fact('history:6', clock - 1_000)])];
+    await readAtlasWindow(state, { day: true, projectIds: ['p1'] }, true, fetchReply, () => clock);
+    assert.deepEqual(seen.at(-1), { day: true, projectIds: ['p1'] });
+    nextReplies = [complete(clock - 60_000, [fact('history:6', clock - 61_000)])];
+    await readAtlasWindow(state, { day: true, until: clock - 60_000, projectIds: ['p1'] }, false, fetchReply, () => clock);
+    assert.deepEqual(seen.at(-1), { day: true, until: clock - 60_000, projectIds: ['p1'] });
+  }
 });

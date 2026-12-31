@@ -1567,6 +1567,29 @@ func sqlHistoryRows(c []string, p []any, limit int, order string) (string, []any
 	 CASE WHEN subject LIKE 'message:%' THEN (SELECT left(m.text, 1000) ` + historyMessage + `) END FROM activity` + where(c) + " ORDER BY " + order + " LIMIT $" + strconv.Itoa(len(p)), p
 }
 
+// sqlAtlasHistory selects only the activity fields atlasHistory uses, keeping sqlHistoryFilters's access rules.
+func sqlAtlasHistory(r *contract.HistoryViewRequest, limit int, owner, roster, releases bool, groups []string) (string, []any) {
+	c, p := sqlHistoryFilters(r, owner, roster, releases, groups, nil)
+	sql := `SELECT seq, (extract(epoch FROM at) * 1000)::float8, CASE WHEN kind = 'run' AND ` + historyCall + ` THEN 'call' ELSE kind END,
+	 verb, outcome, subject, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id,
+	 CASE WHEN jsonb_typeof(detail->'tool') = 'string' THEN detail->>'tool' END,
+	 CASE WHEN jsonb_typeof(detail->'startedAt') = 'string' THEN detail->>'startedAt' END,
+	 CASE WHEN jsonb_typeof(detail->'reads') = 'boolean' THEN (detail->>'reads')::boolean END,
+	 CASE WHEN kind = 'task' AND verb IN ('paused', 'cancelled') AND jsonb_typeof(detail->'reason') = 'string' THEN detail->>'reason' END,
+	 CASE WHEN detail ? 'agentConnectionId' AND detail->'agentConnectionId' <> 'null'::jsonb THEN CASE WHEN jsonb_typeof(detail->'agentConnectionId') = 'string' THEN detail->>'agentConnectionId' ELSE '' END END,
+	 CASE WHEN jsonb_typeof(detail->'mcpSessionId') = 'string' THEN detail->>'mcpSessionId' END,
+	 CASE WHEN jsonb_typeof(detail->'clientClaim') = 'string' THEN detail->>'clientClaim' END,
+	 CASE WHEN jsonb_typeof(detail->'executionKind') = 'string' THEN detail->>'executionKind' END,
+	 CASE WHEN jsonb_typeof(detail->'harness') = 'string' THEN detail->>'harness' END,
+	 CASE WHEN kind IN ('settings', 'access', 'release', 'delivery') AND jsonb_typeof(detail->'field') = 'string' AND detail->>'field' NOT IN ('', 'update') AND subject NOT LIKE 'publishing-merge:%' THEN detail END
+	 FROM activity` + where(c) + " ORDER BY at DESC, seq DESC"
+	if limit > 0 {
+		p = append(p, limit)
+		sql += " LIMIT $" + strconv.Itoa(len(p))
+	}
+	return sql, p
+}
+
 // sqlHistoryFilters describes the accessible matching rows before page or aggregate processing.
 func sqlHistoryFilters(r *contract.HistoryViewRequest, owner, roster, releases bool, groups, actors []string) ([]string, []any) {
 	// A message is an entry only for a reader who can read the message itself now. A subquery and no EXISTS: the planner may
