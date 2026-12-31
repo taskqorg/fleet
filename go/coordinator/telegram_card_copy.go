@@ -219,6 +219,7 @@ func telegramAnswerHistory(q *Request, question, kind, answer, actor string, at 
 }
 
 func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestionsEndedRow, email string) error {
+	spec.QuestionVersion = ""
 	if x.State != "answered" {
 		spec.Withdrawn = true
 		return nil
@@ -240,6 +241,9 @@ func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestion
 		return err
 	}
 	if row, ok := receipts[x.ID]; ok {
+		// A reply to a receipt retries the version that was answered.
+		stored, _ := jsonAs[storedQuestionReceipt](row.Receipt)
+		spec.QuestionVersion = telegramQuestionRevision(questionVersionTime(x.ID, stored.Version))
 		receipt := questionReceiptView(row)
 		lang := spec.Language
 		facts := []string{say(lang, "decisionRecorded", "")}

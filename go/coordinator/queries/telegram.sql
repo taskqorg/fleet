@@ -632,8 +632,8 @@ CROSS JOIN LATERAL (
     FROM telegram_outbox e
     WHERE sqlc.arg(quoted_edit_at)::bigint > 0
       AND e.chat_id=card.chat_id AND e.telegram_message_id=card.telegram_message_id AND e.edit_message_id=card.telegram_message_id
-      AND e.state='sent' AND e.kind='edit' AND e.id ~ '^(qcopy|qrem|qrepair|qmedia|qframe):'
-      AND split_part(e.id, ':', 2)=split_part(card.id, ':', 2)
+      AND e.state='sent' AND e.kind='edit' AND e.id ~ '^(qcopy|qrem|qrepair|qmedia|qframe|qlog|qend):'
+      AND CASE WHEN starts_with(e.id, 'qend:qn:') THEN split_part(e.id, ':', 3) ELSE split_part(e.id, ':', 2) END=split_part(card.id, ':', 2)
       AND e.payload->>'providerEditAt'=sqlc.arg(quoted_edit_at)::bigint::text
   ) versions
 ) edit
