@@ -17,7 +17,7 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 	db := journal(t)
 	_, err := db.Exec("INSERT INTO commands(id,body) VALUES('command','{\"id\":\"command\",\"executionId\":\"execution\",\"kind\":\"start\"}')")
 	noErr(t, err)
-	offered := []any{M{"name": "gitlab_ci_jobs"}, M{"name": "telemetry_summary"}, M{"name": "project_readiness"}}
+	offered := []any{M{"name": "gitlab_ci_jobs"}, M{"name": "telemetry_summary"}, M{"name": "project_readiness"}, M{"name": "pipeline_get"}}
 	call := func(name string, args M) string {
 		t.Helper()
 		r, err := delegationCall(name, args, M{"hostId": "host", "commandId": "command", "executionId": "execution", "projectId": "fixture", "operations": offered}, db)
@@ -29,7 +29,10 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 	if jStr(pending, "status") != "pending" {
 		t.Fatalf("the late change is not pending: %v", pending)
 	}
-	for name, args := range map[string]M{"gitlab_ci_jobs": {}, "telemetry_summary": {}, "project_readiness": {"mode": "status"}} {
+	for name, args := range map[string]M{
+		"gitlab_ci_jobs": {}, "telemetry_summary": {}, "project_readiness": {"mode": "status"},
+		"pipeline_get": {"requestId": "mutation"},
+	} {
 		if got := call(name, args); decM(got) != nil && jStr(decM(got), "status") == "pending" {
 			t.Errorf("the late read %s is pending: %s", name, got)
 		}

@@ -212,6 +212,14 @@ func projectReceipt(q *Request, operation string, args map[string]json.RawMessag
 			return nil, err
 		}
 		return op.h(sub)
+	case "pipeline_get":
+		// Recovery uses the same initiating person and current grants as submission.
+		// Keep legacy runId reads bound to the project receipt as before.
+		if args["requestId"] != nil {
+			if err := projectReceiptCaller(q, sub, operation, executionID, session); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if g := opGates[operation]; g != nil {
 		if err := g(sub); err != nil {
@@ -420,6 +428,9 @@ func projectReceiptIn(q *Request, b *contract.ProjectReceipt) (any, error) {
 		return nil, err
 	}
 	args := recOf(d.Arguments)
+	if d.Operation == contract.ProjectOperationPipelineGet && args["requestId"] != nil && args["projectId"] != nil && rawText(args["projectId"]) != s.ProjectID {
+		return nil, fail(403, "Project grant rejected")
+	}
 	args["projectId"] = jsonBytes(s.ProjectID)
 	return projectReceipt(q, string(d.Operation), args, b.ExecutionId, s)
 }

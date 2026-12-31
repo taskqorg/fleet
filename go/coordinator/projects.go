@@ -1229,10 +1229,15 @@ func init() {
 		return out, signQuestions(q, signed...)
 	})
 	op("pipeline_get", func(q *Request, r *contract.PipelineGetRequest) (contract.PipelineGetReply, error) {
-		if r.RunId == "" || len(r.RunId) > 200 {
-			return contract.PipelineGetReply{}, fail(400, "Expected runId")
+		args := recOf(q.body)
+		if (args["runId"] == nil) == (args["requestId"] == nil) {
+			return contract.PipelineGetReply{}, fail(400, "Expected exactly one of runId or requestId")
 		}
-		run, err := pipelineRun(q, r.RunId)
+		id, err := pipelineReadID(q, r)
+		if err != nil {
+			return contract.PipelineGetReply{}, err
+		}
+		run, err := pipelineRun(q, id)
 		if err != nil {
 			return contract.PipelineGetReply{}, err
 		}
@@ -1317,6 +1322,38 @@ func pipelineHistory(q *Request, r *contract.PipelineHistoryRequest) (contract.P
 		out.NextCursor = ptr(strconv.FormatInt(afterSeq, 10))
 	}
 	return out, nil
+}
+
+// pipelineReadID resolves the recovery selector in the operation's read snapshot.
+func pipelineReadID(q *Request, r *contract.PipelineGetRequest) (string, error) {
+	if r.RequestId == nil {
+		id := deref(r.RunId)
+		if id == "" || len(id) > 200 {
+			return "", fail(400, "Expected runId")
+		}
+		return id, nil
+	}
+	project, request := deref(r.ProjectId), *r.RequestId
+	if project == "" || strings.TrimSpace(project) != project || request == "" || len(request) > 200 || strings.ContainsRune(project+request, 0) {
+		return "", fail(400, "Expected exact projectId and requestId")
+	}
+	if q.person == nil || q.person.Email == "" || q.caller != nil && q.caller.ID == "" {
+		return "", fail(403, "Person required for pipeline_get")
+	}
+	ids, err := q.db().PipelineRunIDsForRecovery(q.ctx(), db.PipelineRunIDsForRecoveryParams{
+		ProjectID: project, RequestID: request, RequestedBy: jsonBytes(requester(q)),
+	})
+	if err != nil {
+		return "", err
+	}
+	switch len(ids) {
+	case 0:
+		return "", fail(404, "Unknown pipeline run")
+	case 1:
+		return ids[0], nil
+	default:
+		return "", fail(409, "Ambiguous pipeline request")
+	}
 }
 
 // pipelineRun: a pipeline run as its readers get it (planRead).

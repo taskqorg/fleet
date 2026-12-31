@@ -918,7 +918,7 @@ func hubTask(q *Request, args json.RawMessage) (db.Task, error) {
 // hubElsewhere names the project of a Problem or task that the call sought in another project, when the person may read
 // that project on the Hub. For any other record the refusal stays as it is, so it tells nobody that the record exists.
 func (a *App) hubElsewhere(ctx context.Context, p *Person, tool string, args json.RawMessage, refusal error) error {
-	if refusal == nil || tool == hubPipelineRun { // the advice to ask again there would charge the other project
+	if refusal == nil || tool == hubPipelineRun || tool == "pipeline_get" && recOf(args)["requestId"] != nil { // never suggest a different project for submission or recovery
 		return refusal
 	}
 	if code, _, _ := errorAnswer(refusal); code != http.StatusNotFound {

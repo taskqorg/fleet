@@ -274,6 +274,14 @@ FROM execution WHERE kind='pipeline_run' AND data ? 'pipelineId' AND data->>'req
 SELECT (data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at))::jsonb AS record
 FROM execution WHERE kind='pipeline_run' AND data ? 'pipelineId' AND data->>'projectId'=sqlc.arg(project_id)::text AND data->>'requestId'=sqlc.arg(request_id)::text ORDER BY seq;
 
+-- name: PipelineRunIDsForRecovery :many
+-- Resolve only this caller's committed pipeline_run invocation. Two matches are enough to detect ambiguity.
+SELECT id FROM execution
+WHERE kind='pipeline_run' AND data ? 'pipelineId' AND project_id=sqlc.arg(project_id)::text
+ AND data->>'invocation'='pipeline' AND data->>'requestId'=sqlc.arg(request_id)::text
+ AND data->'requestedBy' @> sqlc.arg(requested_by)::jsonb
+LIMIT 2;
+
 -- name: PipelineRunsByRerun :many
 SELECT (data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at))::jsonb AS record
 FROM execution WHERE kind='pipeline_run' AND data ? 'pipelineId' AND data->>'requestId'=sqlc.arg(request_id)::text AND data->>'rerunOf'=sqlc.arg(rerun_of)::text ORDER BY seq;
