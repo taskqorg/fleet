@@ -5152,7 +5152,7 @@ func (v *WorktreeObservation) Validate() error {
 // Host routes (the routes map): request, reply (any: not described), long, and plain (decoded only, no required-key check).
 var (
 	RouteAccounts                 = HostRoute[AccountObservation, any]{Path: "/api/hosts/accounts", Long: false, Plain: false}
-	RouteAccountsAntigravityQuota = HostRoute[AntigravityQuotaRequest, AntigravityQuotaReply]{Path: "/api/hosts/accounts/antigravity-quota", Long: false, Plain: false}
+	RouteAccountsAntigravityQuota = HostRoute[AntigravityQuotaRequest, AntigravityQuotaReply]{Path: "/api/hosts/accounts/antigravity-quota", Long: true, Plain: false}
 	RouteAccountsReport           = HostRoute[AccountReceipt, any]{Path: "/api/hosts/accounts/report", Long: true, Plain: false}
 	RouteAgentTools               = HostRoute[AgentToolsRequest, any]{Path: "/api/hosts/agent-tools", Long: true, Plain: true}
 	RouteArtifactsCommit          = HostRoute[ArtifactCommitRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/commit", Long: true, Plain: false}

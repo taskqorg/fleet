@@ -241,29 +241,37 @@ func hostAntigravityQuota(q *Request, req *contract.AntigravityQuotaRequest) (co
 	if req.HostId != hostOf(q) || req.Binding == "" {
 		return reply, fail(403, "Host or binding rejected")
 	}
-	// The sandbox write probe asks before each paid turn: a host that does not allow Antigravity gets none.
-	if allowed, err := harnessAllowed(q, req.HostId, "antigravity"); err != nil {
-		return reply, err
-	} else if !allowed {
-		return reply, fail(403, "antigravity is not allowed on "+req.HostId)
-	}
 	groups := []string{contract.AntigravityGeminiGroup, contract.AntigravityClaudeGPTGroup}
 	if group := contract.AntigravityQuotaGroup(deref(req.Model)); group != "" {
 		groups = []string{group}
 	}
-	periods := []string{}
+	periods := make([]string, 0, len(groups))
 	for _, group := range groups {
 		periods = append(periods, "5h-"+group)
 	}
-	row, err := q.db().AccountAntigravityQuotaDeferral(q.ctx(), db.AccountAntigravityQuotaDeferralParams{HostID: req.HostId, Binding: req.Binding, Periods: periods})
+	var resetsAt int64
+	err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
+		// The sandbox write probe asks before each paid turn: a host that does not allow Antigravity gets none.
+		if allowed, err := harnessAllowed(rq, req.HostId, "antigravity"); err != nil {
+			return err
+		} else if !allowed {
+			return fail(403, "antigravity is not allowed on "+req.HostId)
+		}
+		row, err := rq.db().AccountAntigravityQuotaDeferral(rq.ctx(), db.AccountAntigravityQuotaDeferralParams{HostID: req.HostId, Binding: req.Binding, Periods: periods})
+		if err != nil {
+			return err
+		}
+		if !row.Registered {
+			return fail(404, "Antigravity binding is not registered on this host")
+		}
+		resetsAt = row.ResetsAt
+		return nil
+	})
 	if err != nil {
 		return reply, err
 	}
-	if !row.Registered {
-		return reply, fail(404, "Antigravity binding is not registered on this host")
-	}
-	if row.ResetsAt > nowMs() {
-		reply.ResetsAt = &row.ResetsAt
+	if resetsAt > nowMs() {
+		reply.ResetsAt = &resetsAt
 	}
 	return reply, nil
 }
