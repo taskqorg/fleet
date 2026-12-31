@@ -97,7 +97,11 @@ func TestReclaimWitness(t *testing.T) {
 		t.Fatalf("fixture file charge=%d err=%v", charge, err)
 	}
 	ctx := t.Context()
-	path := filepath.Join(dir, "journal.sqlite")
+	journalDir := filepath.Join(dir, "private")
+	if err := os.Mkdir(journalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(journalDir, "journal.sqlite")
 	journalSynchronous = "FULL"
 	db, err := openHeavyCommandJournal(path)
 	if err != nil {
