@@ -2,12 +2,13 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/phaseadmission"
 )
 
@@ -79,14 +80,22 @@ func hostsResourceQueue(q *Request, r *contract.HostsResourceQueueRequest) (cont
 		} else if queue != nil && queue.Enabled {
 			view.Mode = "enabled"
 		}
-		if queue != nil {
-			if err := readResourceQueue(q, &view, queue, scope, now); err != nil {
-				return out, err
-			}
-		} else if !offline {
+		if queue == nil && !offline {
 			view.WaitingCount, view.OutsideCount, view.OutsideReservations = new(int64(0)), new(int64(0)), new(int64(0))
 		}
 		out.Hosts = append(out.Hosts, view)
+	}
+	runs, tasks, err := resourceQueueRows(q, out.Hosts, queues)
+	if err != nil {
+		return out, err
+	}
+	for i := range out.Hosts {
+		view := &out.Hosts[i]
+		if queue := queues[view.HostId]; queue != nil {
+			if err := readResourceQueue(view, queue, runs, tasks, scope, now); err != nil {
+				return out, err
+			}
+		}
 	}
 	return out, nil
 }
@@ -113,7 +122,81 @@ func resourceQueuesByHost(q *Request, hosts []string) (map[string]*phaseadmissio
 	})
 }
 
-func readResourceQueue(q *Request, view *contract.HostResourceQueue, queue *phaseadmission.Queue, inScope func(string) bool, now time.Time) error {
+type resourceQueueRun struct {
+	projectID string
+	taskID    string
+	err       error
+}
+
+func resourceQueueRows(q *Request, hosts []contract.HostResourceQueue, queues map[string]*phaseadmission.Queue) (map[string]resourceQueueRun, map[string]db.Task, error) {
+	executionIDs := make(map[string]struct{})
+	for _, view := range hosts {
+		queue := queues[view.HostId]
+		if queue == nil {
+			continue
+		}
+		for _, entry := range queue.Entries {
+			if _, participates := entry.Hosts[view.HostId]; !participates || entry.Execution == "" {
+				continue
+			}
+			parked, held, releasedAt := resourceQueueEntryState(view.HostId, view.Offline, entry)
+			if parked || held || !releasedAt.IsZero() {
+				executionIDs[entry.Execution] = struct{}{}
+			}
+		}
+	}
+	if len(executionIDs) == 0 {
+		return nil, nil, nil
+	}
+	// The journal read has restored the caller's RLS scope. Only rows read
+	// under that scope can contribute details to the projection.
+	executions, err := q.db().ExecutionsByID(q.ctx(), slices.Collect(maps.Keys(executionIDs)))
+	if err != nil {
+		return nil, nil, err
+	}
+	runs := make(map[string]resourceQueueRun, len(executions))
+	taskIDs := make(map[string]struct{})
+	for _, row := range executions {
+		run, err := executionAs[agentExecution](row)
+		if err != nil {
+			// A newer visible release may make an older entry irrelevant.
+			// Report decode errors only when the projection uses the row.
+			runs[row.ID] = resourceQueueRun{err: err}
+			continue
+		}
+		if q.seriesProjects != nil && !slices.Contains(q.seriesProjects, run.ProjectID) {
+			continue
+		}
+		runs[row.ID] = resourceQueueRun{projectID: run.ProjectID, taskID: run.TaskID}
+		if run.TaskID != "" {
+			taskIDs[run.TaskID] = struct{}{}
+		}
+	}
+	if len(taskIDs) == 0 {
+		return runs, nil, nil
+	}
+	rows, err := q.db().WaitingTasksByIDs(q.ctx(), slices.Collect(maps.Keys(taskIDs)))
+	if err != nil {
+		return nil, nil, err
+	}
+	tasks := make(map[string]db.Task, len(rows))
+	for _, task := range rows {
+		tasks[task.ID] = task
+	}
+	return runs, tasks, nil
+}
+
+func resourceQueueEntryState(host string, offline bool, entry phaseadmission.Entry) (parked, held bool, releasedAt time.Time) {
+	prepared := entry.Responses[host].Result == phaseadmission.Prepared
+	// Failed preparations can acknowledge cleanup too. Only a Prepared
+	// response proves that this host had a reservation to release.
+	if prepared && !offline {
+		releasedAt = entry.ReleaseAt[host]
+	}
+	return entry.Parked(), prepared && !entry.Released[host] && entry.State != phaseadmission.Settled, releasedAt
+}
+
+func readResourceQueue(view *contract.HostResourceQueue, queue *phaseadmission.Queue, runs map[string]resourceQueueRun, tasks map[string]db.Task, inScope func(string) bool, now time.Time) error {
 	host := view.HostId
 	var waiting, outside, hiddenReservations int64
 	var latestSample time.Time
@@ -134,35 +217,24 @@ func readResourceQueue(q *Request, view *contract.HostResourceQueue, queue *phas
 			}
 			view.Sample = &sample
 		}
-		parked := entry.Parked()
-		held := answer.Result == phaseadmission.Prepared && !entry.Released[host] && entry.State != phaseadmission.Settled
-		releasedAt := entry.ReleaseAt[host]
-		// The release acknowledgement also seals failed preparations. A
-		// reservation was held only when this round recorded Prepared here.
-		newRelease := !view.Offline && answer.Result == phaseadmission.Prepared && !releasedAt.IsZero() &&
+		parked, held, releasedAt := resourceQueueEntryState(host, view.Offline, entry)
+		newRelease := !releasedAt.IsZero() &&
 			(view.ReleasedAt == nil || releasedAt.UnixMilli() > *view.ReleasedAt)
 		if !parked && !held && !newRelease {
 			continue
 		}
-		run, err := executionMaybe(q, entry.Execution)
-		if err != nil {
-			return err
+		run, visible := runs[entry.Execution]
+		if run.err != nil {
+			return run.err
 		}
-		visible := run != nil && (q.seriesProjects == nil || slices.Contains(q.seriesProjects, run.ProjectID))
 		title := "Heavy command"
 		var code *string
-		if visible && run.TaskID != "" {
-			task, err := taskLoad(q, run.TaskID)
-			switch {
-			case errors.Is(err, errNotFound):
-				visible = false
-			case err != nil:
-				return err
-			default:
-				title, code = task.Title, task.Code
-			}
+		if visible && run.taskID != "" {
+			var task db.Task
+			task, visible = tasks[run.taskID]
+			title, code = task.Title, task.Code
 		}
-		if visible && !inScope(run.ProjectID) {
+		if visible && !inScope(run.projectID) {
 			continue
 		}
 		if parked {
