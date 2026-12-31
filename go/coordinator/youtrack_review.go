@@ -56,9 +56,13 @@ func (w youtrackReviewWork) apply(ctx context.Context, a *App, call youtrackCall
 	}
 	slices.Sort(planIDs)
 	var line contract.CallLine
+	sent := false
 	// Serialize the provider write with revision commits on these anchors.
 	// A Store retry must never repeat an uncertain external write.
-	err = a.store.writeOnce(ctx, nil, nil, func(q *Request) error {
+	err = a.store.Write(ctx, nil, nil, func(q *Request) error {
+		if sent {
+			return fail(503, "YouTrack review write requires readback")
+		}
 		for _, id := range planIDs {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 				return err
@@ -87,6 +91,7 @@ func (w youtrackReviewWork) apply(ctx context.Context, a *App, call youtrackCall
 				return fail(409, "YouTrack review plan observation changed")
 			}
 		}
+		sent = true
 		line = call(q.ctx(), "handoff_review_apply", map[string]any{
 			"issue": w.issue.ID, "issueKey": w.issue.Key, "issueUpdated": w.issue.Updated, "observations": w.observations,
 		})
