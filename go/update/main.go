@@ -13,6 +13,7 @@ import (
 
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fleet/contract"
 	"fleet/errtrack"
@@ -68,7 +69,7 @@ func main() {
 	if command != "selftest" {
 		done = spanDestination(command)
 		name := "unknown" // never the raw argument
-		if slices.Contains([]string{"install-local", "stage-candidate", "replay-executor", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup"}, command) {
+		if slices.Contains([]string{"install-local", "verify-guarded-rollback", "stage-candidate", "replay-executor", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup"}, command) {
 			name = command
 		}
 		finish = obs.Root("update." + name)
@@ -96,7 +97,30 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "replay-executor" {
 		return replayExecutor(args[1:])
 	}
-	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>"
+	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | verify-guarded-rollback <version> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>"
+	if len(args) == 2 && args[0] == "verify-guarded-rollback" && runtime.GOOS == "linux" {
+		root, err := os.OpenRoot("/proc/self/fd/9")
+		if err != nil {
+			return fmt.Errorf("guarded rollback requires the inherited releases directory: %w", err)
+		}
+		defer root.Close()
+		unlock, ok, err := flock(os.NewFile(9, "inherited releases lock"))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("guarded rollback requires the existing releases lock")
+		}
+		defer unlock()
+		pds, err := isPDSCoordinatorRoot(root)
+		if err != nil {
+			return err
+		}
+		if !pds {
+			return errors.New("guarded rollback requires the coordinator releases directory")
+		}
+		return verifyGuardedRollback(root, args[1], readManualTriggerDrop)
+	}
 	if len(args) > 1 && args[0] == "idle" {
 		home, _ := os.UserHomeDir()
 		release, err := updatedrain.Begin(home, "executor", false) // the lease an update restart holds
@@ -132,12 +156,28 @@ func run(args []string) error {
 			return errors.New("another Fleet installer is active")
 		}
 		defer unlock()
-		ver := releaseVersion(args[1])
+		manifest, err := readTriggerDropManifest(args[1])
+		if err != nil {
+			return err
+		}
+		ver := manifest.Version
 		if !verRe.MatchString(ver) {
 			return errors.New("invalid staged release version")
 		}
 		p := &part{r: root, root: args[2], stage: args[2]}
-		if filepath.Clean(args[2]) != pdsCoordinatorReleases {
+		coordinatorRoot := filepath.Clean(args[2]) == pdsCoordinatorReleases
+		if manifest.GuardedTriggerDrop {
+			coordinatorRoot, err = isPDSCoordinatorRoot(root)
+			if err != nil {
+				return err
+			}
+			if coordinatorRoot {
+				if err := requireAppliedTriggerDrop(readManualTriggerDrop); err != nil {
+					return err
+				}
+			}
+		}
+		if !coordinatorRoot {
 			if err := stepSpan("harnesses", ver, func() error { return u.prepareHarnesses(p, args[1]) }); err != nil {
 				return err
 			}
@@ -317,7 +357,7 @@ func (u *updater) runPDS18() error {
 		log.Printf("pre-deploy restore check: %v", err)
 	}
 	save := func() error { return writeJSON(stateFile, st, 0o644) }
-	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
+	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, guardFirstStart: true, app: "dist/app", uiPool: "/home/fleet/ui",
 		bins: []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"}, drainHome: "/home/fleet",
 		restart: restartPDS18Coordinator, coordinatorHealth: u.coordinatorHealth, saveState: save, st: &st.Coordinator}
 	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: pdsExecutorData, drainHome: "/home/fleet-agent", selfExec: true, bins: []string{"fleet-executor"},
@@ -498,6 +538,32 @@ func pruneStage(stage, keepVer string) {
 			os.RemoveAll(filepath.Join(stage, n))
 		}
 	}
+}
+
+// verifyGuardedRollback authorizes only the version selected under the releases-directory lock.
+func verifyGuardedRollback(root *os.Root, expected string, readLedger func() ([]byte, error)) error {
+	if !verRe.MatchString(expected) {
+		return errors.New("invalid guarded rollback version")
+	}
+	target, err := root.Readlink("previous")
+	if err != nil {
+		return err
+	}
+	if target != expected {
+		return errors.New("guarded rollback target changed")
+	}
+	data, err := root.ReadFile(target + "/release.json")
+	if err != nil {
+		return err
+	}
+	var manifest triggerDropManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return err
+	}
+	if !manifest.GuardedTriggerDrop || manifest.Version != target {
+		return errors.New("guarded rollback manifest does not match the previous release")
+	}
+	return requireAppliedTriggerDrop(readLedger)
 }
 
 // installUpdater copies the verified fleet-update to the root-owned path the root unit runs.

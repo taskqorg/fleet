@@ -12,7 +12,7 @@
 set -eu
 . "$(dirname "$0")/status.sh"
 releases=${FLEET_RELEASES:-$HOME/releases}
-mkdir -p "$releases"
+[ "${1:-}" = --rollback ] || mkdir -p "$releases"
 if [ "${1:-}" = --agent ]; then
   # A restart keeps the job launchd loaded: only bootout and bootstrap read a changed file.
   [ "$(uname)" = Darwin ] || { echo "--agent is for macOS" >&2; exit 2; }
@@ -30,9 +30,69 @@ if [ "${1:-}" = --agent ]; then
   status done 100 "executor agent reloaded"
   exit 0
 fi
+# The Go installer locks this same directory inode. Keep the descriptor
+# through the direct switch and restart; install-local takes its own lock.
+lock_manual_switch() {
+  [ "$(uname)" = Linux ] || return 0
+  exec 9<"$releases"
+  flock -n 9 || { echo "another Fleet installer is active or the releases lock is unavailable" >&2; exit 1; }
+}
+as_fleet() {
+  if [ "$(id -u)" = 0 ]; then
+    /usr/sbin/runuser -u fleet -- "$@"
+  else
+    "$@"
+  fi
+}
+
 activated=no
 if [ "${1:-}" = --rollback ]; then
+  lock_manual_switch
   target=$(readlink "$releases/previous") || { echo "no previous release" >&2; exit 1; }
+  if [ "$(uname)" = Linux ] && [ "$releases" -ef /home/fleet/releases ]; then
+    # Read from the locked directory as fleet. Ordinary recovery must not run fleet-update.
+    guarded=$(as_fleet /usr/bin/python3 -I - "$target" <<'PYTHON'
+import json
+import os
+import stat
+import sys
+
+def manifest_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        key = key.casefold()
+        if key in fields:
+            raise ValueError("duplicate release manifest field")
+        fields[key] = value
+    return fields
+
+target = sys.argv[1]
+if not target or target in (".", "..") or "/" in target:
+    raise ValueError("previous must name a release directly in the locked directory")
+release = os.open(target, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=9)
+try:
+    fd = os.open("release.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=release)
+    with os.fdopen(fd, encoding="utf-8") as manifest:
+        if not stat.S_ISREG(os.fstat(manifest.fileno()).st_mode):
+            raise ValueError("previous release manifest is not a regular file")
+        data = json.load(manifest, object_pairs_hook=manifest_fields)
+finally:
+    os.close(release)
+guarded = data.get("guardedtriggerdrop", False)
+if data.get("version") != target or type(guarded) is not bool:
+    raise ValueError("previous release manifest has an invalid version or guard flag")
+print("yes" if guarded else "no")
+PYTHON
+    ) || { echo "cannot establish whether the previous release carries the guarded trigger migration" >&2; exit 1; }
+    case "$guarded" in
+      yes)
+        as_fleet /opt/fleet/update/fleet-update verify-guarded-rollback "$target" ||
+          { echo "guarded rollback requires the exact applied trigger migration in the local ledger" >&2; exit 1; }
+        ;;
+      no) ;;
+      *) echo "unexpected previous release guard result" >&2; exit 1 ;;
+    esac
+  fi
 else
   [ $# -eq 1 ] || { echo 'usage: deploy/install-release.sh <tarball> | --rollback | --agent' >&2; exit 2; }
   status working 10 "verifying $(basename "$1")"
@@ -52,6 +112,7 @@ else
     activated=yes
     rm -rf "$partial"
   else
+    lock_manual_switch
     find "$partial" -type f -exec chmod a-w {} +   # directories stay 0755, so rm -rf still works
     rm -rf "$target" && mv "$partial" "$target"
   fi

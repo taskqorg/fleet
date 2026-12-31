@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"fleet/obs"
+	"fleet/updatedrain"
 )
 
 const backupRoot = "/backup/fleet"
@@ -29,15 +30,25 @@ const (
 	backupFresh
 )
 
-func stagedMigrates(staged string) (backupMode, error) {
+const guardedTriggerDrop = updatedrain.TriggerDropMigrationID
+
+type databasePlan struct {
+	mode               backupMode
+	triggerDrop        bool
+	triggerDropApplied bool
+}
+
+func stagedMigrates(staged string) (databasePlan, error) {
 	applied, err := obs.Command("runuser", "-u", "postgres", "--", "psql", "-XAtc",
 		"SELECT coalesce(to_jsonb(m)->>'id', to_jsonb(m)->>'version') FROM schema_migration m", "-d", "fleet").Output()
 	if err != nil {
-		return backupFresh, err
+		return databasePlan{}, err
 	}
+	appliedIDs := strings.Fields(string(applied))
+	plan := databasePlan{triggerDropApplied: slices.Contains(appliedIDs, guardedTriggerDrop)}
 	cmd := obs.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
 	indexTyped := "0"
-	if !slices.Contains(strings.Fields(string(applied)), "20261125T2050Z_execution_pinned") {
+	if !slices.Contains(appliedIDs, "20261125T2050Z_execution_pinned") {
 		// The coordinator repeats this shape check under the index build lock
 		// and resolves the statement inside the PostgreSQL catalog.
 		out, err := obs.Command("runuser", "-u", "fleet", "--", "psql", "-XqAtc", `
@@ -56,9 +67,11 @@ WHERE attrelid = pg_catalog.to_regclass('public.execution') AND NOT attisdropped
 		"FLEET_BACKUP_PINNED_INDEX_TYPED="+indexTyped)
 	out, err := cmd.Output()
 	if err != nil {
-		return backupFresh, err
+		return plan, err
 	}
-	return migrationBackup(string(out), string(applied))
+	plan.mode, err = migrationBackup(string(out), string(applied))
+	plan.triggerDrop = !plan.triggerDropApplied && slices.Contains(strings.Fields(string(out)), guardedTriggerDrop)
+	return plan, err
 }
 
 func migrationBackup(carried, applied string) (backupMode, error) {
@@ -80,19 +93,15 @@ func migrationBackup(carried, applied string) (backupMode, error) {
 			continue
 		}
 		if len(fields) == 1 {
-			return backupFresh, nil
+			mode = backupFresh
+		} else if mode != backupFresh {
+			mode = backupMayReuse
 		}
-		mode = backupMayReuse
 	}
 	return mode, nil
 }
 
-func (u *updater) prepareDatabase(ver, staged string) error {
-	mode, err := u.migrates(staged)
-	if err != nil {
-		log.Printf("%s: migration comparison failed, taking a full pre-deploy dump: %v", ver, err)
-		mode = backupFresh
-	}
+func (u *updater) prepareDatabase(ver string, mode backupMode) error {
 	switch mode {
 	case backupSkip:
 		log.Printf("%s: no new migration, no pre-deploy dump", ver)

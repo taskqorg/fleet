@@ -113,6 +113,7 @@ type part struct {
 	name, root, stage string
 	bins              []string
 	dump              bool
+	guardFirstStart   bool   // install-time coordinator startup authority on PDS18
 	uiBackend         string // nonempty selects the independently signed UI archive
 	app               string // the release's app directory ("." for a UI release); its source maps go to Bugsink
 	uiPool            string // nonempty pools native release dist/app/assets into FLEET_UI_ROOT/assets
@@ -128,32 +129,38 @@ type part struct {
 }
 
 type updater struct {
-	base         string // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
-	repoURL      string // git smart HTTP URL of the repository, for latestUI
-	key          ed25519.PublicKey
-	target       string // <os>-<arch>
-	client       *http.Client
-	now          func() time.Time
-	window, tick time.Duration
-	coordURL     string // coordinator health on PDS18
-	gatewayURL   string
-	guardURL     string // Access origin guard /verify on PDS18; "" skips the smoke
-	dumpCmd      func(ver, file string) error
-	backupDir    string
-	backupReport func(job, status, detail string) error
-	migrates     func(staged string) (backupMode, error)
-	cacheDir     string               // conditional GET cache (ETag and body per URL); "" caches nothing
-	bugsinkDir   string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
-	captureDir   string               // the design capture's installation, whose tools stay (captureTools)
-	published    map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
+	base             string // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
+	repoURL          string // git smart HTTP URL of the repository, for latestUI
+	key              ed25519.PublicKey
+	target           string // <os>-<arch>
+	client           *http.Client
+	now              func() time.Time
+	window, tick     time.Duration
+	coordURL         string // coordinator health on PDS18
+	gatewayURL       string
+	guardURL         string // Access origin guard /verify on PDS18; "" skips the smoke
+	dumpCmd          func(ver, file string) error
+	backupDir        string
+	backupReport     func(job, status, detail string) error
+	migrates         func(staged string) (databasePlan, error)
+	triggerDropProof func() (triggerDropProof, error)
+	restartLedger    func() ([]byte, error)
+	listenFirstStart func(*part, triggerDropGuard, string) (func(), error)
+	cacheDir         string               // conditional GET cache (ETag and body per URL); "" caches nothing
+	bugsinkDir       string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
+	captureDir       string               // the design capture's installation, whose tools stay (captureTools)
+	published        map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
-	return &updater{base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
+	u := &updater{base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
 		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink", captureDir: "/opt/fleet-design-verifier",
-		dumpCmd: pgDump, migrates: stagedMigrates, backupDir: backupRoot, backupReport: reportBackup}
+		dumpCmd: pgDump, migrates: stagedMigrates, triggerDropProof: readTriggerDropProof, restartLedger: readRestartTriggerDrop,
+		backupDir: backupRoot, backupReport: reportBackup}
+	u.listenFirstStart = u.listenTriggerDropStart
+	return u
 }
 
 func (u *updater) result(ver string, state contract.UpdateState, msg string) *Result {
@@ -219,6 +226,15 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if err != nil {
 		return u.result(cand, "error", err.Error())
 	}
+	var guard triggerDropGuard
+	if p.dump {
+		if err := stepSpan("database", cand, func() (err error) {
+			guard, err = u.planDatabase(p, cand, dir)
+			return err
+		}); err != nil {
+			return u.result(cand, "error", err.Error())
+		}
+	}
 	if err := stepSpan("install", cand, func() error { return u.prepareInstall(p, cand, dir) }); err != nil {
 		return u.result(cand, "error", err.Error())
 	}
@@ -234,8 +250,30 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if err := stepSpan("drain", cand, func() (err error) { release, err = p.beginDrain(p.selfExec); return err }); err != nil {
 		return u.drainResult(cand, err)
 	}
-	if err := stepSpan("switch", cand, func() error { return switchCurrent(p.r, cand) }); err != nil {
-		release()
+	if err := stepSpan("switch", cand, func() error {
+		if guard.required || guard.applied {
+			var rollback triggerDropRollback
+			var err error
+			if guard.required {
+				rollback, err = guard.check(u, p, cand, true)
+			} else {
+				rollback, err = guard.checkAppliedSwitch(u, p, cand)
+			}
+			if err != nil {
+				return err
+			}
+			if err := u.saveTriggerDropRollback(rollback); err != nil {
+				return fmt.Errorf("retain checked trigger drop rollback: %w", err)
+			}
+			if rollback.Rollback.Version != "" {
+				return switchGuardedCurrent(p.r, cand, rollback.Rollback.Version)
+			}
+		}
+		return switchCurrent(p.r, cand)
+	}); err != nil {
+		if release != nil {
+			release()
+		}
 		return u.result(cand, "error", err.Error())
 	}
 	result := u.settleWithDrain(p, cand, true, release)
@@ -479,11 +517,6 @@ func (u *updater) install(p *part, ver, staged string) error {
 
 // prepareInstall puts the staged tree at <root>/<ver> before fencing the service.
 func (u *updater) prepareInstall(p *part, ver, staged string) error {
-	if p.dump {
-		if err := u.prepareDatabase(ver, staged); err != nil {
-			return err
-		}
-	}
 	tmp := ver + ".tmp"
 	if staged != filepath.Join(p.root, tmp) {
 		p.r.RemoveAll(tmp)
@@ -512,6 +545,18 @@ func switchCurrent(r *os.Root, ver string) error {
 		}
 	}
 	return relink(r, "current", ver)
+}
+
+// switchGuardedCurrent runs under the releases-directory lock. The current
+// read detects another switch; only the checked rollback can become previous.
+func switchGuardedCurrent(r *os.Root, candidate, rollback string) error {
+	if current, err := r.Readlink("current"); err != nil || current != rollback {
+		return errors.New("trigger drop rollback release changed after verification")
+	}
+	if err := relink(r, "previous", rollback); err != nil {
+		return err
+	}
+	return relink(r, "current", candidate)
 }
 
 // relink points <root>/<name> at the relative target atomically.
@@ -546,6 +591,33 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 
 func (u *updater) settleWithDrain(p *part, ver string, restart bool, release func()) *Result {
 	startsFile, healthyFile := ver+"/starts", ver+"/healthy"
+	refused := p.st.Refused[ver]
+	rollbackRequested := refused == triggerDropRestartDenied || refused == "unhealthy"
+	var restartGuard *triggerDropGuard
+	var resumeAppliedRollback bool
+	if p.dump {
+		manifest, err := readTriggerDropManifest(filepath.Join(p.root, ver))
+		if err != nil {
+			if release != nil {
+				release()
+			}
+			return u.result(ver, "error", err.Error())
+		}
+		if manifest.GuardedTriggerDrop {
+			restartGuard = &triggerDropGuard{manifest: manifest}
+			if !restart {
+				resumeAppliedRollback, err = u.resumingAppliedRollback(p, ver)
+				if err != nil {
+					if release != nil {
+						release()
+					}
+					return u.result(ver, "error", err.Error())
+				}
+			}
+		}
+	}
+	// cycle already checked the first restart when it switched the release links.
+	checkedRestart := restart
 	// A resumed release (restart false) whose first probe fails gets the same in-place attempt: the poller may have
 	// missed the earlier lease, and a busy host can only activate in place.
 	allowSelfExec := p.selfExec
@@ -584,7 +656,47 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 				return u.drainResult(ver, err)
 			}
 		}
+		if restart && resumeAppliedRollback {
+			if err := checkTriggerDropRollbackLinks(p.r, ver, ver); err != nil {
+				if release != nil {
+					release()
+				}
+				return u.result(ver, "error", err.Error())
+			}
+		}
+		if restart && restartGuard != nil && !checkedRestart && !resumeAppliedRollback {
+			blocked := errors.New("guarded restart was refused before rollback")
+			var pending bool
+			if !rollbackRequested {
+				pending, blocked = restartGuard.checkRestart(u, p, ver)
+			}
+			if blocked != nil {
+				if release != nil {
+					defer release()
+				}
+				return u.recoverBlockedGuardedRestart(p, ver, *restartGuard, blocked, pending)
+			}
+		}
 		attemptAt := u.now()
+		var closeFirstStart func()
+		if restart && restartGuard != nil && p.guardFirstStart && !resumeAppliedRollback {
+			var err error
+			closeFirstStart, err = u.listenFirstStart(p, *restartGuard, ver)
+			if err != nil {
+				// A checked applied migration does not need first-start authority.
+				applied, ledgerErr := triggerDropApplied(u.restartLedger)
+				if !applied || ledgerErr != nil {
+					if release != nil {
+						defer release()
+					}
+					blocked := fmt.Errorf("cannot serve guarded coordinator first-start approval: %w", err)
+					if ledgerErr != nil {
+						blocked = errors.Join(blocked, ledgerErr)
+					}
+					return u.recoverBlockedGuardedRestart(p, ver, *restartGuard, blocked, ledgerErr == nil && !applied)
+				}
+			}
+		}
 		if restart {
 			if err := stepSpan("restart", ver, p.restart); err != nil {
 				log.Printf("%s: restart: %v", p.name, err)
@@ -599,7 +711,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			release()
 			release = nil
 		}
+		attemptedRestart := restart
 		restart = true
+		checkedRestart = false
 		var result probe
 		var evidence *contract.ExecutorProbeEvidence
 		var failure *contract.CoordinatorFailure
@@ -609,6 +723,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			}
 			return nil
 		})
+		if closeFirstStart != nil {
+			closeFirstStart()
+		}
 		if prior := p.st.FirstExecutorProbe; evidence != nil && (prior == nil || prior.Release != ver) {
 			p.st.FirstExecutorProbe = evidence
 		}
@@ -634,7 +751,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		}
 		b, _ := p.r.ReadFile(startsFile)
 		n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-		if !resumeExecutor {
+		// A probe of a guarded release after an interruption is not an attempt to start it. In particular,
+		// repeated refusal to restart while evidence is missing must never exhaust the retry budget.
+		if !resumeExecutor && (restartGuard == nil || attemptedRestart) {
 			n++
 			p.r.WriteFile(startsFile, []byte(strconv.Itoa(n)+"\n"), 0o644)
 			log.Printf("%s %s: unhealthy start %d", p.name, ver, n)
@@ -642,8 +761,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		if n < 3 {
 			continue
 		}
-		prev, err := p.r.Readlink("previous")
-		if err != nil || filepath.Base(prev) == ver {
+		prev, previousErr := p.r.Readlink("previous")
+		previousMissing := previousErr != nil || filepath.Base(prev) == ver
+		if (restartGuard == nil || resumeAppliedRollback) && previousMissing {
 			r := u.result(ver, "failed", "unhealthy, no previous release")
 			r.Error = optional("unhealthy")
 			return r
@@ -653,6 +773,29 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			return u.drainResult(ver, err)
 		}
 		defer release()
+		if restartGuard != nil {
+			// A resumed probe can enter exhaustion without a restart when the
+			// failed attempts and the refusal were already saved before relinking.
+			if rollbackRequested {
+				blocked := errors.New("guarded restart was refused before rollback")
+				return u.recoverBlockedGuardedRestart(p, ver, *restartGuard, blocked, false)
+			}
+			applied, ledgerErr := triggerDropApplied(u.restartLedger)
+			if ledgerErr != nil {
+				blocked := fmt.Errorf("guarded coordinator is unhealthy and its migration ledger is unverified: %w", ledgerErr)
+				return u.recoverBlockedGuardedRestart(p, ver, *restartGuard, blocked, false)
+			}
+			if !applied {
+				blocked := errors.New("guarded coordinator is unhealthy and its trigger migration is pending")
+				return u.recoverBlockedGuardedRestart(p, ver, *restartGuard, blocked, true)
+			}
+			if previousMissing {
+				r := u.result(ver, "failed", "unhealthy, no previous release")
+				r.Error = optional("unhealthy")
+				return r
+			}
+			return u.restoreGuardedPrevious(p, ver, prev, "unhealthy", "guarded coordinator is unhealthy")
+		}
 		if err := stepSpan("rollback", ver, func() error { return relink(p.r, "current", filepath.Base(prev)) }); err != nil {
 			return u.result(ver, "failed", err.Error())
 		}
@@ -661,6 +804,85 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		}
 		return u.refuse(p, ver, "unhealthy", "rolled back to "+filepath.Base(prev))
 	}
+}
+
+// recoverBlockedGuardedRestart runs under the same release lock and drain as
+// the denied restart. It never starts the denied candidate.
+func (u *updater) recoverBlockedGuardedRestart(p *part, candidate string, guard triggerDropGuard, blocked error, pending bool) *Result {
+	if health, _, _ := p.checkHealth(candidate); health != down {
+		return u.result(candidate, "pending", fmt.Sprintf("%v; coordinator is no longer confirmed unhealthy", blocked))
+	}
+	receipt, err := guard.rollbackTarget(u, p, candidate, false)
+	if errors.Is(err, errRollbackNeedsAppliedLedger) && !pending && p.st.Refused[candidate] == "unhealthy" {
+		// A process can stop after committing the ordinary rollback refusal
+		// but before switching the links. Finish only the same checked pair
+		// after a new applied read if the old binary has no retained fence.
+		if applied, ledgerErr := triggerDropApplied(u.restartLedger); applied && ledgerErr == nil {
+			receipt, err = guard.rollbackTarget(u, p, candidate, true)
+		}
+	}
+	if err != nil {
+		return u.result(candidate, "error", fmt.Sprintf("%v; checked rollback unavailable: %v", blocked, err))
+	}
+	if pending && *receipt.RollbackGuarded {
+		return u.result(candidate, "error", fmt.Sprintf("%v; previous also carries the pending migration", blocked))
+	}
+	reason := triggerDropRestartDenied
+	if receipt.AppliedBeforeSwitch || p.st.Refused[candidate] == "unhealthy" {
+		reason = "unhealthy"
+	}
+	return u.restoreGuardedPrevious(p, candidate, receipt.Rollback.Version, reason, blocked.Error())
+}
+
+// Both guarded rollback decisions use the same recoverable order. No restart
+// of previous here supplies first-start approval.
+func (u *updater) restoreGuardedPrevious(p *part, candidate, target, reason, context string) *Result {
+	if !verRe.MatchString(target) || target == candidate {
+		return u.result(candidate, "error", context+"; invalid previous release for guarded rollback")
+	}
+	if err := checkTriggerDropRollbackLinks(p.r, candidate, target); err != nil {
+		return u.result(candidate, "error", fmt.Sprintf("%s; checked rollback failed: %v", context, err))
+	}
+	if err := persistGuardedRestartRefusal(p, candidate, reason); err != nil {
+		return u.result(candidate, "error", fmt.Sprintf("%s; cannot retain rollback refusal: %v", context, err))
+	}
+	// The old healthy marker describes its previous activation. Probe it again
+	// even if this process is interrupted between switching and restarting it.
+	if err := p.r.Remove(target + "/healthy"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return u.result(candidate, "error", fmt.Sprintf("%s; cannot reset rollback health marker: %v", context, err))
+	}
+	if err := stepSpan("rollback", candidate, func() error {
+		if err := checkTriggerDropRollbackLinks(p.r, candidate, target); err != nil {
+			return err
+		}
+		return relink(p.r, "current", target)
+	}); err != nil {
+		return u.result(candidate, "error", fmt.Sprintf("%s; checked rollback failed: %v", context, err))
+	}
+	if err := p.restart(); err != nil {
+		return u.refuse(p, candidate, reason, fmt.Sprintf("%s; current restored to %s but restart failed: %v", context, target, err))
+	}
+	return u.refuse(p, candidate, reason, fmt.Sprintf("%s; rolled back to %s", context, target))
+}
+
+func persistGuardedRestartRefusal(p *part, candidate, reason string) error {
+	if p.saveState == nil {
+		return errors.New("coordinator update state is unavailable")
+	}
+	if p.st.Refused == nil {
+		p.st.Refused = make(map[string]string)
+	}
+	old := p.st.Refused[candidate]
+	p.st.Refused[candidate] = reason
+	if err := p.saveState(); err != nil {
+		if old == "" {
+			delete(p.st.Refused, candidate)
+		} else {
+			p.st.Refused[candidate] = old
+		}
+		return err
+	}
+	return nil
 }
 
 func (p *part) retainCoordinatorFailure(ver string, attemptAt, at time.Time, failure *contract.CoordinatorFailure) {

@@ -74,6 +74,10 @@ for target in "$@"; do
     jq -c --argjson pacing "$RELEASE_PACING" '. + $pacing' "$stage/release.json" > "$stage/release.json.tmp"
     mv "$stage/release.json.tmp" "$stage/release.json"
   fi
+  if [ -f go/coordinator/migrations/20261230T1411Z_drop_trigger_task_project.sql ]; then
+    jq -c '. + {guardedTriggerDrop: true}' "$stage/release.json" > "$stage/release.json.tmp"
+    mv "$stage/release.json.tmp" "$stage/release.json"
+  fi
   file="fleet-$version-$os-$arch.tgz"
   # Level 3 shortens the serialized release build while keeping the same gzip archive format.
   COPYFILE_DISABLE=1 tar --no-xattrs --use-compress-program='gzip -3' -cf "$out/$file" -C "$stage" .

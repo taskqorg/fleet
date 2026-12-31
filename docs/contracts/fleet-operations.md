@@ -70,11 +70,12 @@ A coordinator that hangs but still accepts its drain socket holds the install; s
 `previous` is the release that ran before the install, also when that one is the broken one. To leave it, publish a newer release that reverts the change. To go back by hand on PDS18, as root:
 
 1. `systemctl stop fleet-update.timer`. A running timer reinstalls the latest release over a manual rollback.
-2. `ln -sfn "$(readlink /home/fleet/releases/previous)" /home/fleet/releases/current`
-3. `systemctl --user -M fleet@ restart fleet fleet-access-guard`, then check `/api/health` on port 9470.
-4. Publish the fix or revert as a newer release, then `systemctl start fleet-update.timer`.
+2. Wait for any active updater to exit. Confirm that `systemctl show fleet-update.service -p ActiveState -p MainPID` reports `ActiveState=inactive` and `MainPID=0` before changing the link.
+3. Run the current `install-release.sh --rollback` as the coordinator user `fleet`. For a direct emergency relink, first verify that the target release manifest does not mark the guarded trigger DROP. Only then run `ln -sfn "$(readlink /home/fleet/releases/previous)" /home/fleet/releases/current`. The direct link command cannot check the migration ledger. A guarded target must use the current rollback script and have the exact DROP ID in the restored database.
+4. If you changed the link directly, run `systemctl --user -M fleet@ restart fleet fleet-access-guard`. Check `/api/health` on port 9470 before resuming updates.
+5. Publish the fix or revert as a newer release, then `systemctl start fleet-update.timer`.
 
-Steps 1 to 4 are read from the updater's code and are not exercised on PDS18. A database restore is separate, from the [pre-deploy backup](../designs/fleet-self-update.md#32-one-run).
+This procedure is documented from the updater and service definitions. PDS18 execution is unverified. A database restore is separate, from the [pre-deploy backup](../designs/fleet-self-update.md#32-one-run).
 
 ## Payload retention
 
@@ -97,6 +98,8 @@ When the protected capture broker client fails, Fleet retains its first failed s
 ## PDS18 database backup
 
 [Nightly backups](../designs/fleet-system-management.md#backups) provide full private LZ4 PostgreSQL archives for recovery from host loss or a bad update, with a one-day recovery point. Before a migration, an install relies on a full restore-tested archive up to 24 hours old. A migration that changes or deletes existing data [saves the old rows](../../go/coordinator/migrations/README.md#existing-data) in its own transaction, and they are kept for 7 days. A fresh full dump is the fallback: for a migration that declares it needs one, and when no such archive exists.
+
+The guarded trigger column drop requires a full archive with a matching restore proof that is at most 24 hours old before the coordinator switches releases. See [the install fence](../designs/fleet-self-update.md#32-one-run).
 
 The host keeps two nightly PostgreSQL archives, no weekly copies, and the two newest pre-deploy restore points for releases that were not refused. It keeps one daily ClickHouse copy and defaults to two dated Garage trees. A PostgreSQL restore drill runs right after each nightly dump. The restore check of a pre-deploy archive runs after its release is installed and healthy. Fleet records backup runs and restore proofs in the audit journal and opens a Problem for a failed run or proof. A missing nightly backup or one older than 26 hours raises `problem:backup:missing`. Unreadable evidence reports unknown.
 
