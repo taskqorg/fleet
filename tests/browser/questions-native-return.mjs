@@ -195,7 +195,7 @@ const panel = comparison + ' section[aria-label="Candidate frame"]';
 const crop = panel + ' .qcard-comparison-frame';
 const original = panel + ' button[aria-label="Open original · Candidate frame"]';
 const opener = comparison + ' button:text-is("Open comparison")';
-const field = detail + ' input.qcard-answer[aria-label^="Request rework:"]';
+const field = detail + ' textarea.qcard-answer[aria-label^="Answer:"]';
 const buttonFocused = text => `document.activeElement?.matches(${q(comparison + ' button')}) &&
   document.activeElement.textContent.trim() === ${q(text)}`;
 const candidateImage = '/api/results/' + frames[1].id;

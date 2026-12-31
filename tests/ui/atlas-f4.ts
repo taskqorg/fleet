@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, join } from 'node:path';
 import type { Browser, Page, Response } from 'playwright';
+import type { Ops } from '../../contracts/generated/ops.ts';
 
 const candidate = process.env.FLEET_F4_CANDIDATE_SHA ?? '';
 const evidence = process.env.FLEET_F4_EVIDENCE_DIR ?? '';
@@ -31,7 +32,7 @@ const scope = (id: string) => JSON.stringify([[id], []]);
 const opPath = (name: string) => '/api/ops/' + name;
 const projectionFacts = (reply: Projection) => reply.facts.map(({ id, projectId, taskId }) => ({ id, projectId, taskId }));
 
-type Projection = { at: number; facts: { id: string; projectId?: string; taskId?: string }[] };
+type Projection = Ops['atlas_view']['reply'];
 type Settings = { focus: string[]; atlasResume?: Record<string, string>; views: { list: string; name: string }[] };
 type Resume = {
   offset: number;
@@ -77,18 +78,22 @@ function matchesOp(response: Response, name: string) {
   return new URL(response.url()).pathname === opPath(name) && response.request().method() === 'POST';
 }
 
-async function projection(page: Page, id: string, matches: (request: ProjectionRequest, reply: Projection) => boolean) {
+async function projection(page: Page, id: string, matches: (request: ProjectionRequest, reply: Projection, startedAt: number) => boolean) {
   const response = await page.waitForResponse(async response => {
     if (!matchesOp(response, 'atlas_view') || !response.ok()) return false;
-    const request = response.request().postDataJSON() as ProjectionRequest;
+    const browserRequest = response.request();
+    const request = browserRequest.postDataJSON() as ProjectionRequest;
     if (!request.day || request.projectIds?.length !== 1 || request.projectIds[0] !== id) return false;
     const reply = await response.json() as Projection;
-    return matches(request, reply);
+    return matches(request, reply, browserRequest.timing().startTime);
   }, { timeout: maxWait });
   const observation = {
-    request: response.request().postDataJSON() as ProjectionRequest, reply: await response.json() as Projection,
+    request: response.request().postDataJSON() as ProjectionRequest,
+    startedAt: response.request().timing().startTime,
+    reply: await response.json() as Projection,
   };
   assert.ok(belongsTo(observation.reply, id), 'The Atlas projection must stay within the selected project');
+  assert.ok(Array.isArray(observation.reply.sources), 'The Atlas projection must report its source states');
   return observation;
 }
 
@@ -106,7 +111,9 @@ const atEnd = (page: Page, at: number) => page.waitForFunction(end => {
   const handle = document.querySelector('[aria-label="History overview UTC"] [data-handle="end"]');
   return handle !== null && Number(handle.getAttribute('aria-valuenow')) >= end;
 }, at, { timeout: maxWait });
-const shape = (r: Awaited<ReturnType<typeof projection>>) => ({ request: r.request, at: r.reply.at, facts: projectionFacts(r.reply) });
+const shape = (r: Awaited<ReturnType<typeof projection>>) => ({
+  request: r.request, startedAt: r.startedAt, at: r.reply.at, facts: projectionFacts(r.reply), sources: r.reply.sources,
+});
 
 async function timeline(page: Page) {
   const upper = page.locator('.atlas-activity-track');
@@ -209,10 +216,11 @@ try {
   assert.equal(tunedResume?.view.speed, 120);
   const fixedBefore = await timeline(a);
   await screenshot(a, '01-fixed-before');
-  const [fixedAfter, firstSuccessor] = await Promise.all([
-    projection(a, project.P, request => request.until === fixed.request.until),
-    Promise.resolve().then(() => addSuccessor('fixed successor')),
-  ]);
+  const firstSuccessor = addSuccessor('fixed successor');
+  // The seed returns after COMMIT. A response can arrive after that for a request started before it.
+  const successorCommittedAt = Date.now();
+  const fixedAfter = await projection(a, project.P, (request, _, startedAt) =>
+    request.until === fixed.request.until && startedAt > successorCommittedAt);
   assert.deepEqual(projectionFacts(fixedAfter.reply), projectionFacts(fixed.reply));
   assert.ok(!hasTask(fixedAfter.reply, firstSuccessor.p));
   assert.deepEqual(await timeline(a), fixedBefore);
@@ -224,7 +232,8 @@ try {
   assert.deepEqual(projectionFacts(fixedReload.reply), projectionFacts(fixed.reply));
   assert.deepEqual(await timeline(a), fixedBefore);
   assert.equal(saved(await setup<Settings>(person.A, 'person_settings_get'), project.P)?.view.speed, 120);
-  report.observations.push({ stage: report.stage, before: shape(fixed), after: shape(fixedAfter), reload: shape(fixedReload), timeline: fixedBefore, stored: tunedResume });
+  report.observations.push({ stage: report.stage, successorCommittedAt, before: shape(fixed), after: shape(fixedAfter),
+    reload: shape(fixedReload), timeline: fixedBefore, stored: tunedResume });
 
   report.stage = 'A/P Latest update and reload';
   const [latest, latestSaved] = await Promise.all([
