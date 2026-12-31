@@ -33,6 +33,7 @@ type capacitySnapshot struct {
 	Free      uint64
 	Ceiling   uint64
 	LimitedBy string
+	LimitPath string
 }
 
 func readPhaseBytes(dir, key string) (uint64, error) {
@@ -76,6 +77,7 @@ func observeCapacity(root, slice string, hostFree uint64, at time.Time) (capacit
 		}
 		if free := limit - min(charged, limit); free < s.Free {
 			s.Free, s.LimitedBy = free, filepath.Base(dir)
+			s.LimitPath = dir
 		}
 	}
 	return s, nil

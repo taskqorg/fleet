@@ -2,7 +2,10 @@ package phaseadmission
 
 import "time"
 
-const ImpossibleCondition = "demand exceeds host or work group ceiling"
+const (
+	ImpossibleCondition  = "demand exceeds host or work group ceiling"
+	AwaitMemoryCondition = "await available memory"
+)
 
 // HostSampleMaxAge is the executor's admission sample window. Older executors
 // report only ObservedAt for Busy and use the same window.
@@ -15,6 +18,9 @@ type Sample struct {
 	Free      uint64
 	Ceiling   uint64
 	LimitedBy string
+	// LimitPath identifies the exact limiting cgroup on the measuring host.
+	// A physical memory limit has no cgroup path.
+	LimitPath string
 	// Charged is the lower bound present in every headroom reading. The meter
 	// must attribute an exclusive scope to at most one ticket. Missing is zero.
 	Charged map[Ticket]uint64
@@ -48,7 +54,7 @@ func Fit(demand Demand, live map[Ticket]Demand, sample Sample, now time.Time, ma
 		case exclusive && len(live) != 0:
 			out.Result, out.Condition = Busy, "await cleanup before using an uncertain estimate"
 		case demand.Bytes > remaining:
-			out.Result, out.Condition = Busy, "await available memory"
+			out.Result, out.Condition = Busy, AwaitMemoryCondition
 		default:
 			out.Result = Prepared
 		}

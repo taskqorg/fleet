@@ -68,7 +68,7 @@ func (e *executor) heavyCommandSample(scopes map[phaseadmission.Ticket]string) (
 	}
 	s, err := observeCapacity("/sys/fs/cgroup", e.workerSlicePath, uint64(free), at)
 	s.Ceiling = min(s.Ceiling, uint64(total))
-	out := phaseadmission.Sample{At: s.At, Free: s.Free, Ceiling: s.Ceiling, LimitedBy: s.LimitedBy, Charged: make(map[phaseadmission.Ticket]uint64)}
+	out := phaseadmission.Sample{At: s.At, Free: s.Free, Ceiling: s.Ceiling, LimitedBy: s.LimitedBy, LimitPath: s.LimitPath, Charged: make(map[phaseadmission.Ticket]uint64)}
 	for ticket, entry := range before {
 		scope := scopes[ticket]
 		if owners[scope] != 1 {
