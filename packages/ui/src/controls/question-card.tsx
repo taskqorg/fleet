@@ -120,7 +120,7 @@ export function QuestionCard(p: {
                   <p>Same pictures as <EntityCode kind="question" code={code} form="code" /> (changes requested)</p>
                 }</Show>
                 <ul class="qcard-effects">
-                  <For each={card().options} keyed={option => option.value}>
+                  <For each={standaloneComparison() ? card().options.filter(option => option.value !== reworkAnswer()) : card().options} keyed={option => option.value}>
                     {option => (
                       <li>
                         <strong>{linkCodes(option().label, 0)}</strong>

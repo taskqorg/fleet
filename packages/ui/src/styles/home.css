@@ -68,8 +68,9 @@
   .qcard:has([data-design-review]) {
     container: design-comparison / inline-size;
     box-sizing: border-box;
-    inline-size: 100%;
-    max-inline-size: 38rem;
+    inline-size: calc(100% - 2 * var(--space-4));
+    max-inline-size: 36.5rem;
+    margin-block-start: var(--space-4);
     margin-inline: auto;
     overflow-wrap: anywhere;
   }
@@ -79,7 +80,7 @@
   .qcard-comparison-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
   .qcard-comparison-side { min-inline-size: 0; }
   .qcard-comparison-side h3 { margin-block: var(--space-2); }
-  .qcard-comparison-frame { overflow: auto; aspect-ratio: 8 / 5; overscroll-behavior: contain; background: var(--surface-sunken); border-radius: var(--radius-md); }
+  .qcard-comparison-frame { overflow: auto; scrollbar-width: none; aspect-ratio: 8 / 5; overscroll-behavior: contain; background: var(--surface-sunken); border-radius: var(--radius-md); }
   .qcard-comparison-frame img { display: block; max-inline-size: none; block-size: auto; }
   .qcard-comparison-choice { display: none; }
   @container design-comparison (max-width: 36rem) {
@@ -88,7 +89,6 @@
     .qcard-comparison-side[data-current="false"] { display: none; }
   }
   @media (max-width: 480px) {
-    .qcard:has([data-design-review]) { inline-size: calc(100% - .875rem); }
     .qcard-options[data-comparison-options] { flex-direction: column; align-items: flex-start; }
   }
   .qcard[data-structured-choice] .btn { max-inline-size: 100%; height: auto; min-block-size: var(--size-chip); white-space: normal; overflow-wrap: anywhere; }
