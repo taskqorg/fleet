@@ -1212,6 +1212,11 @@ func pipelineRerun(q *Request, r *contract.PipelineRerunRequest) (*runRecord, er
 	if err := recoveryFence(q, old); err != nil {
 		return nil, err
 	}
+	if _, err := q.db().PipelinePaidCapGet(q.ctx(), old.ID); err == nil {
+		return nil, failCode(409, "Cannot rerun a capped pipeline run; submit a new pipeline_run with maxPaid", "cap:rerun-unsupported")
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	// The overrides that pick machines and credentials stay the owner's, as on pipeline_run_create.
 	if q.person != nil && !fullAccess(q.person) && old.Overrides.machines() {
 		return nil, fail(403, "Only the owner reruns a run that overrides host, account or profile")

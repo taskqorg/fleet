@@ -12851,6 +12851,15 @@ func checkPipelineVideoMakePaidCap(t *testing.T, e *testCoordEnv) {
 	if vCancel.Status != contract.PipelinePaidCapStatusFinalized || vCancel.Pending || vCancel.ReservedAmount != "0" || deref(vCancel.FinalizedAmount) != "0" || deref(vCancel.Reason) != "no_paid_dispatch" {
 		t.Fatalf("early cancel without paid dispatch should finalize at 0: %+v", vCancel)
 	}
+
+	// 11. pipeline_rerun refuses capped runs (both mode all and mode failed) with 409 and creates no new run.
+	for _, mode := range []string{"all", "failed"} {
+		opAs(testOwnerEmail, "pipeline_rerun", doc{"runId": measRunID, "mode": mode, "requestId": "invented-rerun-" + mode}, 409)
+	}
+	var reruns int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE kind='pipeline_run' AND data->>'rerunOf'=$1`, measRunID).Scan(&reruns); err != nil || reruns != 0 {
+		t.Fatalf("capped rerun created %d runs (err=%v), want 0", reruns, err)
+	}
 }
 
 func checkPipelineRequestRecovery(t *testing.T, e *testCoordEnv) {

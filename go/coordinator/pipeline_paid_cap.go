@@ -370,11 +370,11 @@ func evaluatePaidCapState(q *Request, capRow db.PipelinePaidCap, run *runRecord,
 	}
 
 	type callGroup struct {
-		stepRow      string
-		callOutcome  string
-		observation  string
-		freeCall     bool
-		rows         []db.PipelinePaidCapSpendRowsRow
+		stepRow     string
+		callOutcome string
+		observation string
+		freeCall    bool
+		rows        []db.PipelinePaidCapSpendRowsRow
 	}
 	groups := map[string]*callGroup{}
 	var order []string
