@@ -17,11 +17,13 @@
 
 ## Invariants
 
-- Exactly one updater run holds the local lock ([update.go: `lock`](update.go)).
+- Exactly one installer holds the releases-directory lock on Linux. The updater and the manual direct-link paths use the same directory inode ([update.go: `lockReleases`](update.go), [manual installer](../../deploy/install-release.sh)). Guarded activation retains the checked rollback target through the switch.
 - A release requires a signed `SHA256SUMS`, a matching artifact digest, the requested version in `release.json`, and successful binary selftests before installation ([update.go: `fetch`](update.go)).
 - Before switching executors, [`harnesses.go`](harnesses.go) installs the pinned payloads of every managed kind (agent CLIs, host tools; `harnessrelease.Kinds`) after digest verification, unpacking vendor archives with their local links ([`payload.go`](payload.go)), runs each new component's `--version` (one that does not start or names another version refuses the release), and keeps payloads for `current`, `previous`, and any release pinned by `<data>/active-releases/<ver>.lock` (via `flock`), and the three tools that the installed design capture reads (`/opt/fleet-design-verifier/current`); when that record cannot be read, nothing is pruned.
 - Archive extraction permits only local regular-file and directory entries. Installed files become read-only, and release links are changed through temporary symlinks ([update.go: `unpack`, `install`, `relink`](update.go)).
 - Native activation and recovery restarts request the [local drain](../../docs/designs/fleet-self-update.md#33-restarts) before switching or restarting a service. The executor requires a ready lease. After a busy drain, a later updater run retries the pending activation.
+
+- The pending guarded trigger column drop requires the actual rollback target in signed `checkedWith`, a matching exact-pair receipt and a recent matching restore proof before activation ([trigger_drop.go](trigger_drop.go), [install fence](../../docs/designs/fleet-self-update.md#32-one-run)).
 - On PDS18 the gateway is updated by [handoff](../../docs/designs/fleet-self-update.md#33-restarts): after the release is healthy, a second unit serves while the primary finishes its accepted calls ([gateway_handoff.go](gateway_handoff.go)).
 - A release must become healthy after restart (or in-place executor `selfExec` before falling back to unit restart); after three unhealthy starts the updater restores `previous`, records the refusal, and rotates pre-deploy dumps on the next updater pass ([update.go: `settle`, `pruneDumps`, `pruneReleases`](update.go)).
 - After installing a coordinator or UI release and before its restart, the app's source maps go to Bugsink when `/etc/fleet/bugsink/` holds `ci-token` and `ingest-url` (PDS18); a failed upload is only a warning ([sourcemaps.go: `uploadSourcemaps`](sourcemaps.go), [error tracking](../../docs/designs/fleet-error-tracking.md#6-source-maps)).

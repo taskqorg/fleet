@@ -30,8 +30,16 @@ if [ "${1:-}" = --agent ]; then
   status done 100 "executor agent reloaded"
   exit 0
 fi
+# The Go installer locks this same directory inode. Keep the descriptor
+# through the direct switch and restart; install-local takes its own lock.
+lock_manual_switch() {
+  [ "$(uname)" = Linux ] || return 0
+  exec 9<"$releases"
+  flock -n 9 || { echo "another Fleet installer is active or the releases lock is unavailable" >&2; exit 1; }
+}
 activated=no
 if [ "${1:-}" = --rollback ]; then
+  lock_manual_switch
   target=$(readlink "$releases/previous") || { echo "no previous release" >&2; exit 1; }
 else
   [ $# -eq 1 ] || { echo 'usage: deploy/install-release.sh <tarball> | --rollback | --agent' >&2; exit 2; }
@@ -52,6 +60,7 @@ else
     activated=yes
     rm -rf "$partial"
   else
+    lock_manual_switch
     find "$partial" -type f -exec chmod a-w {} +   # directories stay 0755, so rm -rf still works
     rm -rf "$target" && mv "$partial" "$target"
   fi

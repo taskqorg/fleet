@@ -27,16 +27,17 @@ import (
 
 // fixture serves releases signed with a test key; mutate changes what is served.
 type fixture struct {
-	t        *testing.T
-	priv     ed25519.PrivateKey
-	files    map[string][]byte // path under /download/ -> body
-	served   map[string]int
-	override func(path string, n int) []byte // per-request body override
-	root     string
-	health   map[string]probe // version -> probe answer
-	restarts int
-	u        *updater
-	p        *part
+	t              *testing.T
+	priv           ed25519.PrivateKey
+	files          map[string][]byte // path under /download/ -> body
+	served         map[string]int
+	override       func(path string, n int) []byte // per-request body override
+	root           string
+	health         map[string]probe // version -> probe answer
+	restarts       int
+	manifestFields string
+	u              *updater
+	p              *part
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -88,7 +89,8 @@ func (f *fixture) release(ver string, selftest int, pins ...[]byte) {
 		tw.Write([]byte(body))
 	}
 	tw.WriteHeader(&tar.Header{Name: "./config/", Mode: 0o755, Typeflag: tar.TypeDir})
-	add("./release.json", `{"version":"`+ver+`"}`, 0o644)
+	add("./release.json", `{"version":"`+ver+`","commit":"`+strings.Repeat("a", 40)+`"`+f.manifestFields+`}`, 0o644)
+	add("./fleet-coordinator", "synthetic coordinator", 0o644)
 	add("./fleet-executor", "#!/bin/sh\nexit "+string(rune('0'+selftest))+"\n", 0o755)
 	if len(pins) > 0 {
 		add("./config/harness-pins.json", string(pins[0]), 0o644)
@@ -224,6 +226,8 @@ func installedMigrationKeepsItsDump(t *testing.T) {
 // Exercise the install path with its real proof selection and a stubbed dump.
 func migrationNeedsUsableDump(t *testing.T) {
 	const version = "1.261111.0"
+	const previous = "1.261110.9"
+	const unchecked = "1.261110.8"
 	// A fixed clock behind the wall clock: every marker the fixture writes gets its time set explicitly, so no subtest
 	// depends on when it runs (a wall-clock minute boundary used to put a fresh .verified proof after now).
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
@@ -231,6 +235,8 @@ func migrationNeedsUsableDump(t *testing.T) {
 		name, carried, snapshot, invalidate, reliesOn string
 		age                                           time.Duration
 		dump                                          bool
+		manifest, wantError                           string
+		expires, wrongPair, applied, moved, unhealthy bool
 	}{
 		{name: "all applied", carried: "1"},
 		{name: "recent nightly", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump"},
@@ -240,12 +246,67 @@ func migrationNeedsUsableDump(t *testing.T) {
 		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
 		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
 		{name: "unreadable list", dump: true},
+		{name: "guarded drop with checked rollback", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump",
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "guarded drop detects current changed after proof read", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", moved: true,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "guarded drop rolls back to the checked release", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", unhealthy: true,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "guarded drop outside checked window", carried: "1\n" + guardedTriggerDrop,
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["1.261110.8"]`, wantError: "outside checkedWith"},
+		{name: "guarded drop without restore proof", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "missing",
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`, wantError: "restore-tested"},
+		{name: "guarded drop proof expires before switching", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: 23 * time.Hour, reliesOn: "daily/fleet-20261211.dump",
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`, expires: true, wantError: "restore-tested"},
+		{name: "guarded drop unknown migration ledger", manifest: `,"guardedTriggerDrop":true`, wantError: "migration comparison"},
+		{name: "guarded drop known applied and unreadable release list", manifest: `,"guardedTriggerDrop":true`, applied: true, dump: true},
+		{name: "guarded drop known applied", carried: "1\n" + guardedTriggerDrop, manifest: `,"guardedTriggerDrop":true`, applied: true},
+		{name: "guarded drop absent from staged list and unapplied", carried: "1", manifest: `,"guardedTriggerDrop":true`, wantError: "missing from staged migration list"},
+		{name: "guarded drop wrong rollback binary", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`, wrongPair: true, wantError: "rollback coordinator SHA-256"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
+			if c.manifest != "" {
+				f.release(previous, 0)
+				if result := f.run(previous); result.State != "ok" {
+					t.Fatal(result)
+				}
+				f.manifestFields = c.manifest
+				digest := sha256.Sum256([]byte("synthetic coordinator"))
+				sum := hex.EncodeToString(digest[:])
+				proof := triggerDropProof{
+					Candidate:      triggerDropIdentity{version, strings.Repeat("a", 40), sum},
+					Rollback:       triggerDropIdentity{previous, strings.Repeat("a", 40), sum},
+					Evidence:       "synthetic report",
+					EvidenceSHA256: strings.Repeat("b", 64),
+				}
+				if c.wrongPair {
+					proof.Rollback.CoordinatorSHA256 = strings.Repeat("c", 64)
+				}
+				var proofReads int
+				f.u.triggerDropProof = func() (triggerDropProof, error) {
+					proofReads++
+					if c.moved && proofReads == 2 {
+						// An older manual script did not take the releases-directory lock.
+						if err := relink(f.p.r, "current", unchecked); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return proof, nil
+				}
+			}
 			f.p.dump = true
 			f.u.backupDir = t.TempDir()
-			f.u.now = func() time.Time { return now }
+			observedAt := now
+			f.u.now = func() time.Time { return observedAt }
 			writeArchive := func(relative string, age time.Duration, invalidate string) {
 				t.Helper()
 				file := filepath.Join(f.u.backupDir, relative)
@@ -291,6 +352,9 @@ func migrationNeedsUsableDump(t *testing.T) {
 					t.Fatalf("wrong reuse receipt: %s %s %s", job, status, detail)
 				}
 				relied = detail
+				if c.expires {
+					observedAt = now.Add(2 * time.Hour)
+				}
 				return nil
 			}
 			f.u.dumpCmd = func(ver, file string) error {
@@ -300,12 +364,58 @@ func migrationNeedsUsableDump(t *testing.T) {
 				}
 				return nil
 			}
-			f.u.migrates = func(string) (backupMode, error) { return migrationBackup(c.carried, "1") }
+			f.u.migrates = func(string) (databasePlan, error) {
+				applied := "1"
+				if c.applied {
+					applied += "\n" + guardedTriggerDrop
+				}
+				mode, err := migrationBackup(c.carried, applied)
+				return databasePlan{
+					mode:               mode,
+					triggerDrop:        !c.applied && strings.Contains(c.carried, guardedTriggerDrop),
+					triggerDropApplied: c.applied,
+				}, err
+			}
 			f.release(version, 0)
+			if c.unhealthy {
+				f.p.health = func(ver string) probe {
+					if ver != version {
+						return up
+					}
+					observedAt = observedAt.Add(f.u.window)
+					return down
+				}
+			}
 			r := f.run(version)
 			wantReceipt := ""
 			if c.reliesOn != "" {
 				wantReceipt = "release=" + version + " archive=" + c.reliesOn
+			}
+			if c.moved {
+				got, currentErr := f.p.r.Readlink("current")
+				_, previousErr := f.p.r.Readlink("previous")
+				if r.State != "error" || !strings.Contains(str(r.Error), "changed after verification") ||
+					currentErr != nil || got != unchecked || !errors.Is(previousErr, fs.ErrNotExist) || f.restarts != 1 ||
+					dumped || relied != wantReceipt {
+					t.Fatalf("racing link change: result=%+v current=%q (%v) previous error=%v restarts=%d dumped=%t relied=%q",
+						r, got, currentErr, previousErr, f.restarts, dumped, relied)
+				}
+				return
+			}
+			if c.unhealthy {
+				saved, err := f.p.r.Readlink("previous")
+				if r.State != "refused" || str(r.Error) != "unhealthy" || f.current() != previous ||
+					err != nil || saved != previous || f.restarts != 5 || dumped || relied != wantReceipt {
+					t.Fatalf("guarded rollback: result=%+v current=%s previous=%q (%v) restarts=%d dumped=%t relied=%q",
+						r, f.current(), saved, err, f.restarts, dumped, relied)
+				}
+				return
+			}
+			if c.wantError != "" {
+				if r.State != "error" || !strings.Contains(str(r.Error), c.wantError) || f.current() != previous || dumped || f.restarts != 1 || relied != wantReceipt {
+					t.Fatalf("guarded install: result=%+v current=%s restarts=%d dumped=%t relied=%q", r, f.current(), f.restarts, dumped, relied)
+				}
+				return
 			}
 			if r.State != "ok" || dumped != c.dump || relied != wantReceipt {
 				t.Fatalf("%+v, dumped=%t want %t, reused=%q want %q", r, dumped, c.dump, relied, wantReceipt)
@@ -323,6 +433,7 @@ func TestInstall(t *testing.T) {
 	t.Run("running worker", runningWorkerKeepsItsRelease)
 	t.Run("design capture", designCaptureKeepsItsTools)
 	t.Run("stopped coordinator", stoppedCoordinatorTakesAReleaseAndRollsBack)
+	t.Run("manual rollback locks the release directory", manualRollbackLocksReleases)
 }
 
 // Requirement (FLT-137): with the coordinator stopped, the updater alone installs a published release, goes back from

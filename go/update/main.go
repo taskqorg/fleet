@@ -132,12 +132,28 @@ func run(args []string) error {
 			return errors.New("another Fleet installer is active")
 		}
 		defer unlock()
-		ver := releaseVersion(args[1])
+		manifest, err := readTriggerDropManifest(args[1])
+		if err != nil {
+			return err
+		}
+		ver := manifest.Version
 		if !verRe.MatchString(ver) {
 			return errors.New("invalid staged release version")
 		}
 		p := &part{r: root, root: args[2], stage: args[2]}
-		if filepath.Clean(args[2]) != pdsCoordinatorReleases {
+		coordinatorRoot := filepath.Clean(args[2]) == pdsCoordinatorReleases
+		if manifest.GuardedTriggerDrop {
+			coordinatorRoot, err = isPDSCoordinatorRoot(root)
+			if err != nil {
+				return err
+			}
+			if coordinatorRoot {
+				if err := requireAppliedTriggerDrop(readManualTriggerDrop); err != nil {
+					return err
+				}
+			}
+		}
+		if !coordinatorRoot {
 			if err := stepSpan("harnesses", ver, func() error { return u.prepareHarnesses(p, args[1]) }); err != nil {
 				return err
 			}

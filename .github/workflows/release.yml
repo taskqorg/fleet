@@ -16,6 +16,9 @@ on:
       sha:
         description: Commit on main to release (empty for the head of main)
         required: false
+      trigger_drop_rollback:
+        description: Published vTAG to additionally qualify for the guarded trigger drop
+        required: false
       web:
         description: Release only when nothing but the web changed (release-now.yml)
         type: boolean
@@ -50,6 +53,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PAUSE: ${{ endsWith(github.actor, '[bot]') && vars.FLEET_RELEASE_PAUSE || '' }}
       INPUT_SHA: ${{ inputs.sha }}
+      TRIGGER_DROP_ROLLBACK: ${{ inputs.trigger_drop_rollback }}
       WEB: ${{ inputs.web }}
     steps:
       - uses: actions/checkout@v4
@@ -121,6 +125,21 @@ jobs:
           # The migration check pairs the new coordinator with each of these (fleet-delivery-pipeline.md section 5).
           window=$(deploy/release-recent.sh)
           eval "$window"
+          if [ -n "$TRIGGER_DROP_ROLLBACK" ]; then
+            [[ "$TRIGGER_DROP_ROLLBACK" =~ ^v1\.[0-9]{6}\.[0-9]+$ ]]
+            [ "$ui" != true ]
+            git cat-file -e "$sha:go/coordinator/migrations/20261230T1411Z_drop_trigger_task_project.sql"
+            rollback=${TRIGGER_DROP_ROLLBACK#v}
+            if [[ " $recent " != *" $rollback "* ]]; then
+              [ -n "$recent" ] || { echo "::error::No current migration baseline"; exit 1; }
+              digest=$(gh api "repos/$GH_REPO/releases/tags/$TRIGGER_DROP_ROLLBACK" |
+                jq -er --arg tag "$TRIGGER_DROP_ROLLBACK" --arg file "fleet-$rollback-linux-amd64.tgz" '
+                  select(.tag_name == $tag and .draft == false and .prerelease == false) |
+                  .assets[] | select(.name == $file) | .digest | select(test("^sha256:[a-f0-9]{64}$"))')
+              recent="$recent $rollback"
+              digests="$digests $rollback=$digest"
+            fi
+          fi
           { echo release=true; echo "version=$version"; echo "previous=${latest#v}"; echo "recent=$recent"; echo "digests=$digests"; } >> "$GITHUB_OUTPUT"
           echo "release $version from $sha, checked with: ${recent:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
   # The green CI of exactly the commit that build builds. It runs beside build, and publish needs both.
@@ -226,6 +245,7 @@ jobs:
           PREVIOUS: ${{ needs.gate.outputs.previous }}
           SHA: ${{ needs.gate.outputs.sha }}
           URGENCY: ${{ needs.gate.outputs.urgency }}
+          RECENT: ${{ needs.gate.outputs.recent }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -233,6 +253,9 @@ jobs:
           # Part digests and the host part's pacing marker (docs/designs/fleet-host-updates.md section 7), in
           # release.json and, through out/pacing.json, in latest.json.
           RELEASE_PACING=$(.release/deploy/release-pacing.sh "$SHA" "$VERSION" "$PREVIOUS" "${URGENCY:-normal}")
+          # The native archive authenticates this list. Publish requires the matching migration check to pass.
+          checked=$(jq -nc '$ARGS.positional' --args $RECENT)
+          RELEASE_PACING=$(jq -c --argjson checked "$checked" '. + {checkedWith: $checked}' <<< "$RELEASE_PACING")
           export RELEASE_PACING
           echo "pacing: $RELEASE_PACING" | tee -a "$GITHUB_STEP_SUMMARY"
           deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64

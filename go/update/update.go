@@ -128,24 +128,25 @@ type part struct {
 }
 
 type updater struct {
-	base         string // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
-	repoURL      string // git smart HTTP URL of the repository, for latestUI
-	key          ed25519.PublicKey
-	target       string // <os>-<arch>
-	client       *http.Client
-	now          func() time.Time
-	window, tick time.Duration
-	coordURL     string // coordinator health on PDS18
-	gatewayURL   string
-	guardURL     string // Access origin guard /verify on PDS18; "" skips the smoke
-	dumpCmd      func(ver, file string) error
-	backupDir    string
-	backupReport func(job, status, detail string) error
-	migrates     func(staged string) (backupMode, error)
-	cacheDir     string               // conditional GET cache (ETag and body per URL); "" caches nothing
-	bugsinkDir   string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
-	captureDir   string               // the design capture's installation, whose tools stay (captureTools)
-	published    map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
+	base             string // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
+	repoURL          string // git smart HTTP URL of the repository, for latestUI
+	key              ed25519.PublicKey
+	target           string // <os>-<arch>
+	client           *http.Client
+	now              func() time.Time
+	window, tick     time.Duration
+	coordURL         string // coordinator health on PDS18
+	gatewayURL       string
+	guardURL         string // Access origin guard /verify on PDS18; "" skips the smoke
+	dumpCmd          func(ver, file string) error
+	backupDir        string
+	backupReport     func(job, status, detail string) error
+	migrates         func(staged string) (databasePlan, error)
+	triggerDropProof func() (triggerDropProof, error)
+	cacheDir         string               // conditional GET cache (ETag and body per URL); "" caches nothing
+	bugsinkDir       string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
+	captureDir       string               // the design capture's installation, whose tools stay (captureTools)
+	published        map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
@@ -153,7 +154,7 @@ func newUpdater(key ed25519.PublicKey) *updater {
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
 		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink", captureDir: "/opt/fleet-design-verifier",
-		dumpCmd: pgDump, migrates: stagedMigrates, backupDir: backupRoot, backupReport: reportBackup}
+		dumpCmd: pgDump, migrates: stagedMigrates, triggerDropProof: readTriggerDropProof, backupDir: backupRoot, backupReport: reportBackup}
 }
 
 func (u *updater) result(ver string, state contract.UpdateState, msg string) *Result {
@@ -219,6 +220,15 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if err != nil {
 		return u.result(cand, "error", err.Error())
 	}
+	var guard triggerDropGuard
+	if p.dump {
+		if err := stepSpan("database", cand, func() (err error) {
+			guard, err = u.planDatabase(p, cand, dir)
+			return err
+		}); err != nil {
+			return u.result(cand, "error", err.Error())
+		}
+	}
 	if err := stepSpan("install", cand, func() error { return u.prepareInstall(p, cand, dir) }); err != nil {
 		return u.result(cand, "error", err.Error())
 	}
@@ -234,7 +244,16 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 	if err := stepSpan("drain", cand, func() (err error) { release, err = p.beginDrain(p.selfExec); return err }); err != nil {
 		return u.drainResult(cand, err)
 	}
-	if err := stepSpan("switch", cand, func() error { return switchCurrent(p.r, cand) }); err != nil {
+	if err := stepSpan("switch", cand, func() error {
+		if guard.required {
+			rollback, err := guard.check(u, p, cand, true)
+			if err != nil {
+				return err
+			}
+			return switchGuardedCurrent(p.r, cand, rollback)
+		}
+		return switchCurrent(p.r, cand)
+	}); err != nil {
 		release()
 		return u.result(cand, "error", err.Error())
 	}
@@ -479,11 +498,6 @@ func (u *updater) install(p *part, ver, staged string) error {
 
 // prepareInstall puts the staged tree at <root>/<ver> before fencing the service.
 func (u *updater) prepareInstall(p *part, ver, staged string) error {
-	if p.dump {
-		if err := u.prepareDatabase(ver, staged); err != nil {
-			return err
-		}
-	}
 	tmp := ver + ".tmp"
 	if staged != filepath.Join(p.root, tmp) {
 		p.r.RemoveAll(tmp)
@@ -512,6 +526,18 @@ func switchCurrent(r *os.Root, ver string) error {
 		}
 	}
 	return relink(r, "current", ver)
+}
+
+// switchGuardedCurrent runs under the releases-directory lock. The current
+// read detects another switch; only the checked rollback can become previous.
+func switchGuardedCurrent(r *os.Root, candidate, rollback string) error {
+	if current, err := r.Readlink("current"); err != nil || current != rollback {
+		return errors.New("trigger drop rollback release changed after verification")
+	}
+	if err := relink(r, "previous", rollback); err != nil {
+		return err
+	}
+	return relink(r, "current", candidate)
 }
 
 // relink points <root>/<name> at the relative target atomically.

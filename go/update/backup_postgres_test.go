@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ func TestBackup(t *testing.T) {
 	t.Run("pre-deploy rotation", lastVerifiedPredeployDumpStays)
 	t.Run("restore point", installedMigrationKeepsItsDump)
 	t.Run("before a migration", migrationNeedsUsableDump)
+	t.Run("manual trigger drop", manualTriggerDropNeedsAppliedLedger)
 }
 
 // An old global marker cannot skip the next drill. A failed proof must retain older dumps.
@@ -263,4 +266,101 @@ func lastVerifiedDumpOutlivesFailedProofs(t *testing.T) {
 		exists(filepath.Join(root, "weekly/fleet-20261206.dump")) {
 		t.Fatalf("rotation lost the last verified dump or retained extra copies: %v, %v", dumps, err)
 	}
+}
+
+func manualTriggerDropNeedsAppliedLedger(t *testing.T) {
+	t.Run("ledger client ignores caller connection settings", func(t *testing.T) {
+		t.Setenv("PGHOSTADDR", "192.0.2.5")
+		t.Setenv("PGSERVICE", "invented")
+		t.Setenv("PGSERVICEFILE", "/invented/service")
+		t.Setenv("PGOPTIONS", "-c search_path=invented")
+		t.Setenv("PGPASSFILE", "/invented/pass")
+		cmd := manualTriggerDropCommand(context.Background())
+		if cmd.Err != nil {
+			t.Fatal(cmd.Err)
+		}
+		wantArgs := []string{"/usr/bin/psql", "-XwAt", "-v", "ON_ERROR_STOP=1",
+			"-h", "/var/run/postgresql", "-p", "5432", "-U", "fleet", "-d", "fleet",
+			"-c", "SELECT EXISTS (SELECT FROM public.schema_migration WHERE id = '" + guardedTriggerDrop + "')"}
+		if cmd.Path != "/usr/bin/psql" || !slices.Equal(cmd.Args, wantArgs) {
+			t.Fatalf("unexpected client command %q %v", cmd.Path, cmd.Args)
+		}
+		if !slices.Equal(cmd.Env, []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "PGPASSFILE=/dev/null"}) {
+			t.Fatalf("unexpected client environment %v", cmd.Env)
+		}
+	})
+	for _, c := range []struct {
+		name, result, wantError string
+		queryErr                error
+	}{
+		{name: "applied", result: "t\n"},
+		{name: "pending", result: "f\n", wantError: "requires the PDS18 updater"},
+		{name: "unknown", result: "t\nf\n", wantError: "cannot establish"},
+		{name: "read failed", result: "t\n", queryErr: errors.New("ledger unavailable"), wantError: "ledger unavailable"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := requireAppliedTriggerDrop(func() ([]byte, error) {
+				return []byte(c.result), c.queryErr
+			})
+			if c.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.wantError) {
+				t.Fatalf("expected %q, got %v", c.wantError, err)
+			}
+		})
+	}
+}
+
+// The recovery script and the updater must use the same directory lock.
+// The service command is a fixture, so neither invocation can touch units.
+func manualRollbackLocksReleases(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the Linux recovery path uses flock")
+	}
+	root := t.TempDir()
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for link, target := range map[string]string{"current": "1.261111.0", "previous": "1.261110.9"} {
+		if err := r.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubs, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := func() ([]byte, error) {
+		cmd := exec.Command("sh", "../../deploy/install-release.sh", "--rollback")
+		cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "FLEET_RELEASES="+root)
+		return cmd.CombinedOutput()
+	}
+	expectLinks := func(current, previous string) {
+		t.Helper()
+		for link, want := range map[string]string{"current": current, "previous": previous} {
+			if got, err := r.Readlink(link); err != nil || got != want {
+				t.Fatalf("%s=%q, want %q: %v", link, got, want, err)
+			}
+		}
+	}
+	unlock, ok, err := lockReleases(r)
+	if err != nil || !ok {
+		t.Fatalf("cannot take test release lock: %v", err)
+	}
+	out, err := run()
+	unlock()
+	if err == nil || !strings.Contains(string(out), "another Fleet installer is active") {
+		t.Fatalf("manual rollback did not report the held lock: %v, %s", err, out)
+	}
+	expectLinks("1.261111.0", "1.261110.9")
+	if out, err = run(); err != nil {
+		t.Fatalf("manual rollback after unlock: %v, %s", err, out)
+	}
+	expectLinks("1.261110.9", "1.261111.0")
 }
