@@ -165,19 +165,19 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 	productionDone := make(chan string, 1)
 	productionRuntime := configuredLocalBrowser()
 	go func() {
-		ready, detail := e.probeProductionBrowser(productionRuntime)
-		if !ready && detail == "" {
+		ready, detail, _ := e.probeProductionBrowser(t.Context(), productionRuntime)
+		if (ready == nil || !*ready) && detail == "" {
 			detail = "production probe not ready"
 		}
 		productionDone <- detail
 	}()
 	key = grant(productionDone)
-	settle("passive production identity probe", key)
+	settle("passive production MCP probe", key)
 	key = grant(productionDone)
 	if detail := <-productionDone; detail != "" || identities.Load() != 1 {
 		t.Fatalf("passive production readiness failed: %s", detail)
 	}
-	settle("passive production MCP probe", key)
+	settle("passive production identity probe", key)
 
 	ref := contract.BrowserTargetRef{ProjectId: "fixture", TargetId: "fixture"}
 	siteDone := make(chan struct{})

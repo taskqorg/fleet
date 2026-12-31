@@ -326,18 +326,11 @@ func scopedLocalBrowserProbe(ctx context.Context, runtime localBrowserRuntime, b
 	if runtime.node == "" {
 		return errors.New("browser-runtime-unready")
 	}
-	cmd := obs.Command(exe(), "scoped-browser-readiness").Cmd
-	if asRun {
-		cmd.Args = append(cmd.Args, "as-run")
-	}
-	cmd.Stderr = os.Stderr // Preserve the fixed probe error in the executor log.
 	admission, cancel := context.WithTimeout(ctx, browserReadinessWait)
 	defer cancel()
-	err := withBrowserProbeScope(admission, binding, execution, invocation, cmd, func(scoped bool) error {
-		if !scoped {
-			return probeLocalBrowser(ctx, runtime, asRun)
-		}
-		return boundedRunContext(admission, cmd, browserReadinessWait)
+	owner := mcpOwner{execution: execution}
+	err := owner.withHeavyLocalGrant(admission, binding, "chrome", invocation, func(reply heavyLocalReply) error {
+		return runLocalBrowserProbe(ctx, admission, runtime, reply, asRun, browserReadinessWait)
 	})
 	if err == nil && configuredLocalBrowser() != runtime {
 		return errors.New("browser-runtime-unready")
@@ -345,29 +338,40 @@ func scopedLocalBrowserProbe(ctx context.Context, runtime localBrowserRuntime, b
 	return err
 }
 
-func withBrowserProbeScope(ctx context.Context, binding *heavyLocalBinding, execution string, invocation heavyInvocation, cmd *exec.Cmd, run func(bool) error) error {
-	owner := mcpOwner{execution: execution}
-	return owner.withHeavyLocalGrant(ctx, binding, "chrome", invocation, func(reply heavyLocalReply) (err error) {
-		if reply.Ticket == nil {
-			return run(false)
-		}
-		db, err := openHeavyCommandJournal(reply.Journal)
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
-			journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
-		if cmd.Env == nil {
-			cmd.Env = os.Environ()
-		}
-		setEnv(cmd, "FLEET_HEAVY_BROWSER_SCRATCH", "1")
-		if _, err := client.scopeCommand(ctx, *reply.Ticket, cmd); err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, client.stopLocalScope(*reply.Ticket)) }()
-		return run(true)
+func runLocalBrowserProbe(ctx, scopedCtx context.Context, runtime localBrowserRuntime, reply heavyLocalReply, asRun bool, wait time.Duration) error {
+	if reply.Ticket == nil {
+		return probeLocalBrowser(ctx, runtime, asRun)
+	}
+	cmd := obs.Command(exe(), "scoped-browser-readiness").Cmd
+	if asRun {
+		cmd.Args = append(cmd.Args, "as-run")
+	}
+	cmd.Stderr = os.Stderr // Preserve the fixed probe error in the executor log.
+	return runBrowserProbeScope(scopedCtx, reply, cmd, func() error {
+		return boundedRunContext(scopedCtx, cmd, wait)
 	})
+}
+
+func runBrowserProbeScope(ctx context.Context, reply heavyLocalReply, cmd *exec.Cmd, run func() error) (err error) {
+	if reply.Ticket == nil {
+		return run()
+	}
+	db, err := openHeavyCommandJournal(reply.Journal)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	client := heavyCommandClient{slice: reply.Slice, scopeProperties: reply.ScopeProperties,
+		journal: heavyCommandJournal{db: db, path: reply.Journal, enabled: true}}
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	setEnv(cmd, "FLEET_HEAVY_BROWSER_SCRATCH", "1")
+	if _, err := client.scopeCommand(ctx, *reply.Ticket, cmd); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, client.stopLocalScope(*reply.Ticket)) }()
+	return run()
 }
 
 func runScopedBrowserReadiness(args []string) error {

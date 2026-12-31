@@ -159,6 +159,9 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		default:
 			return fail(400, "Unknown heavy command action")
 		}
+		if passive && (req.Action == "status" || req.Action == "submit" && queue.Enabled) {
+			queue.KeepBrowserCaller(ticket.Key, now, contract.BrowserReadinessWait)
+		}
 		if err := reconcileHeavyCommandOwners(tx, queue, now); err != nil {
 			return err
 		}
@@ -212,7 +215,7 @@ func reconcileHeavyCommandOwners(q *Request, queue *phaseadmission.Queue, now ti
 			continue
 		}
 		if entry.BrowserReadiness {
-			if now.Sub(entry.QueuedAt) >= contract.BrowserReadinessWait {
+			if now.Sub(entry.BrowserCallerLastSeen()) >= contract.BrowserReadinessWait {
 				if err := queue.Stop(entry.Key, "browser readiness deadline", now); err != nil {
 					return err
 				}
@@ -302,13 +305,13 @@ func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queu
 	}
 	before := make([][]byte, len(queue.Entries))
 	for i := range queue.Entries {
-		before[i] = jsonBytes(queue.Entries[i])
+		before[i] = heavyCommandEvent(queue.Entries[i])
 	}
 	if err := apply(q, queue); err != nil {
 		return err
 	}
 	for i, entry := range queue.Entries {
-		current := jsonBytes(entry)
+		current := heavyCommandEvent(entry)
 		if i < len(before) && slices.Equal(before[i], current) {
 			continue
 		}
@@ -340,4 +343,9 @@ func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queu
 		return nil
 	}
 	return q.db().HeavyCommandGroupUpdate(q.ctx(), db.HeavyCommandGroupUpdateParams{ID: group, State: state})
+}
+
+func heavyCommandEvent(entry phaseadmission.Entry) []byte {
+	entry.BrowserCallerAt = time.Time{} // A caller lease renewal does not add a group event.
+	return jsonBytes(entry)
 }

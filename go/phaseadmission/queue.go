@@ -40,7 +40,7 @@ func (e Entry) Parked() bool {
 }
 
 func (e Entry) blocksSweep(maxBypass uint64, now time.Time) bool {
-	if e.Bypasses >= maxBypass || e.Reason != string(Busy) {
+	if e.Reason != string(Busy) || (!e.BrowserReadiness && e.Bypasses >= maxBypass) {
 		return true
 	}
 	for _, answer := range e.Responses {
@@ -114,7 +114,28 @@ type Entry struct {
 	Released             map[string]bool
 	ReleaseAt            map[string]time.Time `json:",omitempty"`
 	OriginLaunchRecorded bool                 `json:",omitempty"`
+	BrowserCallerAt      time.Time            `json:",omitzero"`
 	Stop                 bool
+}
+
+func (e Entry) BrowserCallerLastSeen() time.Time {
+	if e.BrowserCallerAt.IsZero() {
+		return e.QueuedAt
+	}
+	return e.BrowserCallerAt
+}
+
+// KeepBrowserCaller is called only after the origin and request identity are
+// verified. Lease renewal is not a queue transition or a new observation.
+func (q *Queue) KeepBrowserCaller(key Key, now time.Time, ttl time.Duration) {
+	e, err := q.entry(key)
+	if err != nil || !e.BrowserReadiness || e.Stop || e.State == Settled {
+		return
+	}
+	age := now.Sub(e.BrowserCallerLastSeen())
+	if age < ttl && (age >= ttl/2 || e.State == Granted) {
+		e.BrowserCallerAt = now
+	}
 }
 
 // Queue is the durable coordinator state of one admission group. Its owner
@@ -412,7 +433,7 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 			if older == e {
 				break
 			}
-			if older.State == Waiting {
+			if older.State == Waiting && !older.BrowserReadiness {
 				older.Bypasses++
 			}
 		}
