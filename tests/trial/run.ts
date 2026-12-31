@@ -22,7 +22,7 @@ import {HOST, MEMBER, OWNER, REPO, startWorld} from './world.ts';
 const t0 = performance.now();
 process.on('SIGTERM', () => process.exit(143)); // run the fixture's exit handlers on the CI deadline
 console.log('trial: starting setup');
-const w = await startWorld(undefined, '200ms');
+const w = await startWorld();
 const {c, op, ask, until} = w;
 const t1 = performance.now();
 let failed = false;

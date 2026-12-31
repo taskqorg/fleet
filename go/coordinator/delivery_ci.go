@@ -215,7 +215,9 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 // ciGoParts: the jobs behind the required go check (ci.yml). There go only needs them and fails unless each succeeded,
 // so its own log names no failing test and a cancelled part makes it fail. In a run that has them they stand for go:
 // a failure points at the job with the log, and a cancelled part stays a cancelled run that is rerun.
-var ciGoParts = []string{"go-build", "go-test", "ui-stability"}
+const ciBrowserPart = "browser-stability"
+
+var ciGoParts = []string{"go-build", "go-test", "ui-stability", ciBrowserPart}
 
 func ciSplitGoRun(jobs []deliveryCIJob) bool {
 	return slices.ContainsFunc(jobs, func(j deliveryCIJob) bool { return slices.Contains(ciGoParts, j.Name) })
@@ -224,6 +226,10 @@ func ciSplitGoRun(jobs []deliveryCIJob) bool {
 // ciGoPartsPassed: each part of go in this run attempt on head completed with success.
 func ciGoPartsPassed(head string, run ghRun, jobs []deliveryCIJob) bool {
 	for _, part := range ciGoParts {
+		// Earlier workflows ran this suite inside ui-stability.
+		if part == ciBrowserPart && !slices.ContainsFunc(jobs, func(j deliveryCIJob) bool { return j.Name == part }) {
+			continue
+		}
 		if !slices.ContainsFunc(jobs, func(j deliveryCIJob) bool {
 			return j.Name == part && matchesCompletedRequiredCIJob(head, run, j, true) && j.Conclusion == "success"
 		}) {

@@ -104,12 +104,18 @@ go_build_checks() {
 }
 # The two checks that run the built programs with Chromium: the smoke (tests/README.md) and the app's live updates.
 smoke_checks() {
-  step bash -c 'cd go && for c in coordinator executor gateway; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
+  local suite=${1:-both} components=(coordinator)
+  case "$suite" in
+    both|trial) components+=(executor gateway) ;;
+    browser) ;;
+    *) echo "check: unknown smoke suite: $suite" >&2; return 64 ;;
+  esac
+  step bash -c 'cd go && for c in "$@"; do CGO_ENABLED=0 go build -mod=readonly -o "bin/fleet-$c" "./$c" || exit 1; done' bash "${components[@]}"
   step pnpm install --frozen-lockfile
   step pnpm exec playwright install chromium
   step pnpm run app:bundle
-  step node tests/trial/run.ts
-  step node tests/ui/app.check.ts --stability-only
+  if [[ $suite != browser ]]; then step node tests/trial/run.ts; fi
+  if [[ $suite != trial ]]; then step node tests/ui/app.check.ts --stability-only; fi
 }
 go_test_checks() {
   local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
@@ -169,7 +175,7 @@ app_checks() {
 case ${1:-all} in
   go) go_build_checks; smoke_checks; go_test_checks ;;
   go-build) go_build_checks ;;
-  smoke) smoke_checks ;;
+  smoke) smoke_checks "${2:-both}" ;;
   go-test) go_test_checks ;;
   app) app_checks ;;
   signature) signature_check ;;

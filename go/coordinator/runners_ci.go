@@ -125,7 +125,7 @@ func (r ciRun) stopped(conclusion string) bool {
 	return conclusion == "cancelled" && (r.Event == "pull_request" || r.Event == "workflow_dispatch")
 }
 
-// ciSummaryJob only repeats the result of go-build, go-test and ui-stability (ci.yml).
+// ciSummaryJob only repeats the results of the Go build, Go tests and both smoke jobs (ci.yml).
 const ciSummaryJob = "go"
 
 // ciFailedShown: the failed jobs worth a row. A stopped run (ciRun.stopped) is no failure, though its summary job
