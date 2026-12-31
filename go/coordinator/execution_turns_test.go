@@ -8627,7 +8627,7 @@ func TestSQLRules(t *testing.T) {
 						return `{"report":{"outcome":"` + outcome + `","summary":"Read back.","liveCheck":"` + key + `"` + extra + `}}`
 					}
 					const lacks = `,"liveCheckGap":"unavailable_evidence"`
-					lifecycleSQL(t, e, `UPDATE task SET result_destination='merged pull request in taskqorg/fleet',
+					lifecycleSQL(t, e, `UPDATE task SET result_destination='Merged pull request in taskqorg/fleet and verification report',
 						completion_requirements=completion_requirements||'{"requiredCapabilities":["browser"]}' WHERE id=$1`, task)
 					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,$3,$4,$5::text::jsonb)", own, task, project, director,
 						string(jsonBytes(doc{"access": "read", "branch": false, "deliveryCheck": doc{"key": key, "source": sid, "reads": []string{}}})))
@@ -9613,7 +9613,8 @@ func TestSQLRules(t *testing.T) {
 			published, last := doc{"report": doc{"outcome": "succeeded"}}, doc{}
 			if strings.HasPrefix(name, "reported") { // T-PAH-14: the turn that merged reports, the publisher holds the file
 				published, last = last, published
-				lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request and verification report' WHERE id=$1", task)
+				lifecycleSQL(t, e, `UPDATE task SET result_destination='Reviewed pull request and verification report',
+					completion_requirements=completion_requirements||'{"requiredCapabilities":["postgresql-fixture"]}' WHERE id=$1`, task)
 			}
 			run(first, 0, 1, doc{})
 			run(publisher, 2, 10, published)
@@ -11264,7 +11265,7 @@ func TestSQLRules(t *testing.T) {
 			if hints := askHints("session", "Alpha"); len(hints) != 1 || hints[0].Count != 2 || !strings.Contains(hints[0].Label, "Alpha") {
 				t.Errorf("suggestion for a past session name: %+v", hints)
 			}
-			date := time.Date(2026, time.December, 18, 23, 30, 0, 0, time.UTC)
+			date := time.Date(2025, time.December, 18, 23, 30, 0, 0, time.UTC)
 			lifecycleSQL(t, e, "UPDATE activity SET at=$1 WHERE subject='execution:history-batch-1'", date)
 			checkHistorySearch(person, doc{"query": "19 Dec batchprobe", "timezone": "Asia/Bangkok", "since": date.Add(-time.Hour).UnixMilli(), "until": date.Add(time.Hour).UnixMilli()}, 1)
 			lifecycleSQL(t, e, "DELETE FROM activity WHERE subject LIKE 'execution:history-batch-%'")
