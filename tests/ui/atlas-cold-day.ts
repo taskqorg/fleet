@@ -125,7 +125,7 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
           const reply = await cdp.send('Performance.getMetrics');
           return Object.fromEntries(reply.metrics.map(metric => [metric.name, metric.value]));
         }
-        for (const variant of ['full', 'without vector effect', 'literal paint', 'without quiet contours', 'without shared selectors']) {
+        for (const variant of ['without book relational selectors', 'Atlas rules with tokens', 'shared rules with minimal Atlas', 'without relational selectors']) {
           const before = await metrics();
           const result = await page.evaluate(variant => {
             const svg = (window as Window & { __atlasStyleSample?: SVGSVGElement }).__atlasStyleSample;
@@ -134,49 +134,40 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
             const w = performance.now();
             const probe = document.createElement('div');
             probe.className = 'atlas-map-graphics';
-            let markup = svg.outerHTML;
-            if (variant === 'literal paint') {
-              const temporary = document.createElementNS(svg.namespaceURI, 'svg');
-              const path = document.createElementNS(svg.namespaceURI, 'path');
-              temporary.append(path);
-              world.append(temporary);
-              const colors = new Map<string, string>();
-              markup = markup.replace(/(stroke|fill)="(var\(--[\w-]+\))"/g, (match, property: string, value: string) => {
-                const key = property + ':' + value;
-                let color = colors.get(key);
-                if (!color) {
-                  path.setAttribute(property, value);
-                  color = getComputedStyle(path).getPropertyValue(property);
-                  colors.set(key, color);
-                }
-                return color ? property + '="' + color + '"' : match;
-              });
-              temporary.remove();
-            }
-            probe.innerHTML = markup;
+            probe.innerHTML = svg.outerHTML;
             const node = probe.querySelector('svg')!;
-            if (variant === 'without quiet contours') node.querySelector('.atlas-quiet-points')?.replaceChildren();
             const styles = [...document.styleSheets].filter(sheet => !sheet.disabled);
-            let override: HTMLStyleElement | undefined;
-            if (variant === 'without vector effect' || variant === 'without shared selectors') {
-              override = document.createElement('style');
-              const tokens = variant === 'without shared selectors'
-                ? styles.flatMap(sheet => [...sheet.cssRules]).filter(rule => rule.cssText.startsWith('@layer tokens {'))
-                  .map(rule => rule.cssText).join('\n')
-                : '';
-              if (tokens) styles.forEach(sheet => { sheet.disabled = true; });
-              override.textContent = tokens + (variant === 'without vector effect'
-                ? '.atlas-map-graphics[data-diagnostic] :is(path,circle){vector-effect:none}'
-                : '.atlas-map-graphics svg{display:block;width:940px;height:670px}.atlas-map-graphics :is(path,circle){vector-effect:non-scaling-stroke}');
-              probe.dataset.diagnostic = '';
-              document.head.append(override);
+            const rules = styles.flatMap(sheet => [...sheet.cssRules]);
+            const boundary = rules.findIndex(rule => rule instanceof CSSStyleRule &&
+              rule.selectorText === '.work-route:has(> .atlas)');
+            if (boundary < 0) throw Error('Atlas stylesheet boundary unavailable');
+            const tokens = rules.filter(rule => rule.cssText.startsWith('@layer tokens {'));
+            const minimum = '.atlas-map-graphics svg{display:block;width:940px;height:670px}.atlas-map-graphics :is(path,circle){vector-effect:non-scaling-stroke}';
+            const working = new CSSStyleSheet();
+            const excludeBook = (rule: CSSRule) => rule instanceof CSSStyleRule &&
+              (rule.selectorText.includes('body:has(.question-image-scene)') ||
+                rule.selectorText.includes('body > div:has(> .question-image-scene)'));
+            const included = variant === 'Atlas rules with tokens' ? [...tokens, ...rules.slice(boundary)] :
+              variant === 'shared rules with minimal Atlas' ? rules.slice(0, boundary) :
+              variant === 'without book relational selectors' ? rules.filter(rule => !excludeBook(rule)) : rules;
+            working.replaceSync(included.map(rule => rule.cssText).join('\n') +
+              (variant === 'shared rules with minimal Atlas' ? minimum : ''));
+            function stripHas(sheet: CSSStyleSheet | CSSGroupingRule) {
+              for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+                const rule = sheet.cssRules[index];
+                if (rule instanceof CSSStyleRule && rule.selectorText.includes(':has(')) sheet.deleteRule(index);
+                else if (rule instanceof CSSGroupingRule) stripHas(rule);
+              }
             }
+            if (variant === 'without relational selectors') stripHas(working);
+            styles.forEach(sheet => { sheet.disabled = true; });
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, working];
             world.append(probe);
             const flushStart = performance.now();
             node.getScreenCTM();
             const flushMs = performance.now() - flushStart;
             probe.remove();
-            override?.remove();
+            document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== working);
             styles.forEach(sheet => { sheet.disabled = false; });
             return { variant, flushMs, jsAndFlushMs: performance.now() - w, svgNodes: node.querySelectorAll('*').length };
           }, variant);
