@@ -3,11 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/obs"
 )
@@ -234,6 +237,18 @@ func mcpBoundCommand(v any) (*exec.Cmd, func(), error) {
 	cmd.Dir, _ = os.Getwd()
 	return cmd.Cmd, func() {}, nil
 }
+func (spec *workerSpec) wrapHarnessMCPServers(socket, receiptRoot string) (M, error) {
+	servers := spec.Servers
+	if browser, ok := servers["project-browser"].(M); ok && runtime.GOOS == "linux" && spec.Harness == "codex" && spec.HeavyLocal != nil {
+		// The native deadline includes admission. The adapter budgets the operation separately.
+		servers = maps.Clone(servers)
+		browser = maps.Clone(browser)
+		browser["toolTimeoutSec"] = int(90 * time.Minute / time.Second)
+		servers["project-browser"] = browser
+	}
+	return wrapMCPServers(servers, socket, spec.Work, filepath.Join(receiptRoot, spec.Execution+".mcp"))
+}
+
 func wrapMCPServers(servers M, socket, root string, receiptDir ...string) (M, error) {
 	wrapped := M{}
 	for name, raw := range servers {
