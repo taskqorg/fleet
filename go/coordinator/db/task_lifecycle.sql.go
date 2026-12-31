@@ -2834,6 +2834,101 @@ func (q *Queries) TaskRecoveryTaskLock(ctx context.Context, id string) (string, 
 	return id_2, err
 }
 
+const taskRefusedDeliveryCheckBreakers = `-- name: TaskRefusedDeliveryCheckBreakers :many
+SELECT (resumed_by IS NOT NULL)::boolean AS consumed,
+ (signature = $1::text)::boolean AS signature_matches
+FROM task_delivery_check_breaker
+WHERE task_id = $2::text AND project_id = $3::text
+ AND verification_key = $4::text AND execution_id = $5::text
+LIMIT 2
+`
+
+type TaskRefusedDeliveryCheckBreakersParams struct {
+	ExpectedSignature string
+	TaskID            string
+	ProjectID         string
+	CheckKey          string
+	ExecutionID       string
+}
+
+type TaskRefusedDeliveryCheckBreakersRow struct {
+	Consumed         bool
+	SignatureMatches bool
+}
+
+// Each row is a distinct (task, signature) record. Two exact rows already establish ambiguity.
+func (q *Queries) TaskRefusedDeliveryCheckBreakers(ctx context.Context, arg TaskRefusedDeliveryCheckBreakersParams) ([]TaskRefusedDeliveryCheckBreakersRow, error) {
+	rows, err := q.db.Query(ctx, taskRefusedDeliveryCheckBreakers,
+		arg.ExpectedSignature,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.CheckKey,
+		arg.ExecutionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskRefusedDeliveryCheckBreakersRow
+	for rows.Next() {
+		var i TaskRefusedDeliveryCheckBreakersRow
+		if err := rows.Scan(&i.Consumed, &i.SignatureMatches); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskRefusedDeliveryCheckReports = `-- name: TaskRefusedDeliveryCheckReports :many
+SELECT id, state, (data->'report')::jsonb AS report FROM execution
+WHERE task_id = $1::text AND project_id = $2::text
+ AND directed_by = $3::text AND kind = 'agent_run' AND tombstoned_at IS NULL
+ AND data->'report'->>'liveCheck' = $4::text
+ AND data->'report'->>'liveCheckGap' = 'unavailable_evidence'
+`
+
+type TaskRefusedDeliveryCheckReportsParams struct {
+	TaskID    string
+	ProjectID string
+	Director  string
+	CheckKey  string
+}
+
+type TaskRefusedDeliveryCheckReportsRow struct {
+	ID     string
+	State  ExecutionState
+	Report []byte
+}
+
+func (q *Queries) TaskRefusedDeliveryCheckReports(ctx context.Context, arg TaskRefusedDeliveryCheckReportsParams) ([]TaskRefusedDeliveryCheckReportsRow, error) {
+	rows, err := q.db.Query(ctx, taskRefusedDeliveryCheckReports,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Director,
+		arg.CheckKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskRefusedDeliveryCheckReportsRow
+	for rows.Next() {
+		var i TaskRefusedDeliveryCheckReportsRow
+		if err := rows.Scan(&i.ID, &i.State, &i.Report); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskReplyBlockedByQuestion = `-- name: TaskReplyBlockedByQuestion :one
 SELECT EXISTS (
  SELECT 1 FROM question other JOIN question answered ON answered.id= $1

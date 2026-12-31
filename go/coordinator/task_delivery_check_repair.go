@@ -23,6 +23,14 @@ var (
 )
 
 func deliveryCheckConstraints(summary, requirement string) (contract.Platform, string) {
+	platform, capability := deliveryDeclaredCheckConstraints(summary)
+	if platform == "" && (deliveryLinuxOnly.MatchString(requirement) || deliveryLinuxOnly.MatchString(summary)) {
+		platform = contract.PlatformLinux
+	}
+	return platform, capability
+}
+
+func deliveryDeclaredCheckConstraints(summary string) (contract.Platform, string) {
 	var platform contract.Platform
 	var capability string
 	for _, line := range strings.Split(summary, "\n") {
@@ -42,10 +50,11 @@ func deliveryCheckConstraints(summary, requirement string) (contract.Platform, s
 			}
 		}
 	}
-	if platform == "" && (deliveryLinuxOnly.MatchString(requirement) || deliveryLinuxOnly.MatchString(summary)) {
-		platform = contract.PlatformLinux
-	}
 	return platform, capability
+}
+
+func deliveryCheckSignature(platform contract.Platform, capability string) string {
+	return sha256hex(jsonBytes([]string{string(platform), capability}))
 }
 
 func deliveryUnavailableCheck(q *Request, latest *agentExecution, key string, attempts []db.TaskDeliveryVerification) (*agentExecution, error) {
@@ -396,7 +405,7 @@ func reconcileUnavailableDeliveryCheck(q *Request, now time.Time, t db.Task, gap
 		capability = contract.ToolCapability(placement.Tool)
 	}
 	blocked.Missing = strings.TrimSpace(string(signed) + " " + capability)
-	signature := sha256hex(jsonBytes([]string{string(signed), capability}))
+	signature := deliveryCheckSignature(signed, capability)
 	if err := q.db().TaskDeliveryCheckBreakerOpen(q.ctx(), db.TaskDeliveryCheckBreakerOpenParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, Signature: signature, VerificationKey: key, ExecutionID: gap.ID,
 	}); err != nil {

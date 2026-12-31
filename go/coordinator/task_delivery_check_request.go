@@ -49,6 +49,11 @@ type deliveryCheckCase struct {
 
 func taskDeliveryCheck(q *Request, r *contract.TaskDeliveryCheckRequest) (contract.TaskDeliveryCheckReply, error) {
 	c, err := deliveryCheckRead(q, r.TaskId, time.Now())
+	project := deref(c.task.ProjectID)
+	if err == nil && c.view.CheckKey != nil && !isViewer(q.person) && mayWriteIn(q.person, project) &&
+		q.person.Email == deref(c.task.DirectedBy) && (!byAgent(q) || firstString(q.hubProject, q.agentRunProject) == project) {
+		c.view.RefusedCheck, err = readRefusedDeliveryCheck(q, c.task, *c.view.CheckKey)
+	}
 	return c.view, err
 }
 

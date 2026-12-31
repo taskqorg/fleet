@@ -479,6 +479,22 @@ WHERE CASE WHEN task_delivery_check_breaker.resumed_by IS NULL
 -- name: TaskDeliveryCheckBreaker :one
 SELECT * FROM task_delivery_check_breaker WHERE task_id=$1 AND signature=$2;
 
+-- name: TaskRefusedDeliveryCheckReports :many
+SELECT id, state, (data->'report')::jsonb AS report FROM execution
+WHERE task_id = sqlc.arg(task_id)::text AND project_id = sqlc.arg(project_id)::text
+ AND directed_by = sqlc.arg(director)::text AND kind = 'agent_run' AND tombstoned_at IS NULL
+ AND data->'report'->>'liveCheck' = sqlc.arg(check_key)::text
+ AND data->'report'->>'liveCheckGap' = 'unavailable_evidence';
+
+-- name: TaskRefusedDeliveryCheckBreakers :many
+-- Each row is a distinct (task, signature) record. Two exact rows already establish ambiguity.
+SELECT (resumed_by IS NOT NULL)::boolean AS consumed,
+ (signature = sqlc.arg(expected_signature)::text)::boolean AS signature_matches
+FROM task_delivery_check_breaker
+WHERE task_id = sqlc.arg(task_id)::text AND project_id = sqlc.arg(project_id)::text
+ AND verification_key = sqlc.arg(check_key)::text AND execution_id = sqlc.arg(execution_id)::text
+LIMIT 2;
+
 -- name: TaskDeliveryCheckRepairLink :execrows
 UPDATE task_delivery_check_breaker SET repair_task_id=sqlc.arg(repair_task_id)
 WHERE (task_id,signature)=(
