@@ -8627,7 +8627,7 @@ func TestSQLRules(t *testing.T) {
 						return `{"report":{"outcome":"` + outcome + `","summary":"Read back.","liveCheck":"` + key + `"` + extra + `}}`
 					}
 					const lacks = `,"liveCheckGap":"unavailable_evidence"`
-					lifecycleSQL(t, e, `UPDATE task SET result_destination='merged pull request in taskqorg/fleet',
+					lifecycleSQL(t, e, `UPDATE task SET result_destination='Merged pull request in taskqorg/fleet and verification report',
 						completion_requirements=completion_requirements||'{"requiredCapabilities":["browser"]}' WHERE id=$1`, task)
 					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,$3,$4,$5::text::jsonb)", own, task, project, director,
 						string(jsonBytes(doc{"access": "read", "branch": false, "deliveryCheck": doc{"key": key, "source": sid, "reads": []string{}}})))
