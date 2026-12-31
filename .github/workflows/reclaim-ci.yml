@@ -1,0 +1,43 @@
+name: FLT-150 interrupted reclaim evidence
+on:
+  pull_request:
+    paths:
+      - .github/workflows/reclaim-ci.yml
+      - tests/reclaim-ci/**
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [base, head]
+    env:
+      WITNESS_VERSION: ${{ matrix.version }}
+      WITNESS_BASE: ${{ github.event.pull_request.base.sha }}
+      WITNESS_HEAD: ${{ github.event.pull_request.head.sha }}
+      WITNESS_ENV: ${{ runner.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/go-cached
+        with:
+          name: go-test
+      - name: Observe reclaim in a disposable cgroup v2 guest
+        run: bash tests/reclaim-ci/run.sh
+      - name: Expose observations
+        if: always()
+        run: |
+          awk '/^Linux |^source=|^observation:|^heavy command cache reclaim:|^signal witness:|FAIL/ {
+            printf "::notice title=FLT-150 witness::%s\n", $0
+          }' "$RUNNER_TEMP/reclaim-witness.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reclaim-${{ matrix.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reclaim-witness.log

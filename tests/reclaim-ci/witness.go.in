@@ -1,0 +1,281 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"fleet/phaseadmission"
+	"golang.org/x/sys/unix"
+)
+
+const witnessPortion = 1 << 20
+
+type writeFault struct {
+	err                     error
+	writes                  int
+	chargeFalls, cacheFalls bool
+	unknownAfter, short     bool
+	clean                   uint64
+}
+
+var witnessFault *writeFault
+var witnessCompleted chan struct{}
+var witnessResult cacheReclaimResult
+
+func witnessReclaim(ctx context.Context, slice, lock string, refusal heavyMemoryRefusal, minimum uint64) cacheReclaimResult {
+	witnessResult = reclaimExecutorCache(ctx, slice, lock, refusal, minimum)
+	return witnessResult
+}
+
+func witnessWrite(fd int, payload []byte) (int, error) {
+	if fault := witnessFault; fault != nil {
+		fault.writes++
+		if fault.short {
+			return len(payload) - 1, nil
+		}
+		return -1, fault.err
+	}
+	return unix.Write(fd, payload)
+}
+
+func witnessCurrent(read func() (*uint64, error)) (*uint64, error) {
+	if fault := witnessFault; fault != nil {
+		charge := uint64(256 << 20)
+		if fault.writes > 0 {
+			if fault.unknownAfter {
+				return nil, errors.New("invented private detail")
+			}
+			if fault.chargeFalls {
+				charge -= witnessPortion
+			}
+		}
+		return &charge, nil
+	}
+	return read()
+}
+
+func readInactiveCache(group *os.Root) (uint64, uint64, bool) {
+	if fault := witnessFault; fault != nil {
+		inactive := uint64(128 << 20)
+		if fault.writes > 0 && fault.cacheFalls {
+			inactive -= witnessPortion
+		}
+		return inactive, fault.clean, true
+	}
+	return realReadInactiveCache(group)
+}
+
+func TestReclaimWitness(t *testing.T) {
+	group := os.Getenv("WITNESS_GROUP")
+	leaf := filepath.Join(group, "fleet-executor.service")
+	e := &executor{workerSlicePath: filepath.Join(group, "fleetwork.slice")}
+	dir := t.TempDir()
+	file, err := os.Create(filepath.Join(dir, "fixture-cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := make([]byte, 1<<20)
+	for i := 0; i < 256; i++ {
+		if _, err := file.Write(block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	charge, err := readPhaseBytes(leaf, "memory.current")
+	if err != nil || charge < 224<<20 {
+		t.Fatalf("fixture file charge=%d err=%v", charge, err)
+	}
+	ctx := t.Context()
+	path := filepath.Join(dir, "journal.sqlite")
+	journalSynchronous = "FULL"
+	db, err := openHeavyCommandJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	hook := e.heavyCacheReclaim(path)
+	j := heavyCommandJournal{db: db, enabled: true}
+	calls := 0
+	j.onMemoryBusy = func(ctx context.Context, refusal heavyMemoryRefusal) {
+		calls++
+		var state string
+		err := db.QueryRowContext(ctx, "SELECT state FROM heavy_command_reservation WHERE request_id=? AND generation=? AND round=?",
+			refusal.ticket.ID, refusal.ticket.Generation, refusal.ticket.Round).Scan(&state)
+		if err != nil || state != "refused" {
+			t.Fatalf("Busy was not committed before reclaim: %q %v", state, err)
+		}
+		hook(ctx, refusal)
+	}
+	setHigh := func(limit string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(group, "memory.high"), []byte(limit), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent, err := readPhaseBytes(group, "memory.current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setHigh(strconv.FormatUint(parent+(64<<20), 10))
+	prepare := func(round int, want phaseadmission.Result) {
+		t.Helper()
+		ticket := phaseadmission.Ticket{Key: phaseadmission.Key{ID: "fixture-interrupt", Generation: 1}, Round: uint64(round)}
+		got, err := j.prepare(ctx, ticket, phaseadmission.Demand{Bytes: 128 << 20}, time.Minute, e.heavyCommandSample)
+		if err != nil || got.Result != want || want == phaseadmission.Busy && got.Condition != phaseadmission.AwaitMemoryCondition {
+			t.Fatalf("round=%d result=%+v err=%v, want %s", round, got, err, want)
+		}
+		start, err := j.stageStart(ctx, ticket, filepath.Join(e.workerSlicePath, "fixture.scope"), true)
+		if err != nil || start != (want == phaseadmission.Prepared) {
+			t.Fatalf("round=%d start=%t err=%v", round, start, err)
+		}
+	}
+	awaitAttempt := func() cacheReclaimResult {
+		t.Helper()
+		select {
+		case <-witnessCompleted:
+			return witnessResult
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected a background write on fresh Busy")
+			return cacheReclaimResult{}
+		}
+	}
+	noAttempt := func() {
+		t.Helper()
+		select {
+		case <-witnessCompleted:
+			t.Fatalf("unexpected background write: %+v", witnessResult)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	base := os.Getenv("WITNESS_VERSION") == "base"
+	fault := &writeFault{err: unix.EINTR, chargeFalls: true, clean: 128 << 20}
+	witnessFault = fault
+	witnessCompleted = make(chan struct{})
+	prepare(1, phaseadmission.Busy)
+	first := awaitAttempt()
+	if fault.writes != 1 || first.before == nil || first.after == nil || *first.after >= *first.before ||
+		base && (first.outcome != "control-error" || !first.stop) ||
+		!base && (first.outcome != "interrupted" || first.stop) {
+		t.Fatalf("EINTR with simulated progress: %+v writes=%d", first, fault.writes)
+	}
+	fmt.Printf("observation: simulated EINTR with progress outcome=%s stop=%t writes=%d charge=%d→%d\n",
+		first.outcome, first.stop, fault.writes, *first.before, *first.after)
+
+	witnessCompleted = make(chan struct{})
+	prepare(2, phaseadmission.Busy)
+	noAttempt()
+	timer := time.NewTimer(reclaimInterval)
+	defer timer.Stop()
+	<-timer.C
+	prepare(1, phaseadmission.Busy)
+	prepare(2, phaseadmission.Busy)
+	if calls != 2 {
+		t.Fatalf("replayed Busy rescheduled reclaim: callbacks=%d", calls)
+	}
+	noAttempt()
+
+	fault.writes = 0
+	prepare(3, phaseadmission.Busy)
+	if base {
+		noAttempt()
+		fmt.Println("observation: base stays stopped on fresh Busy after cooldown")
+	} else {
+		third := awaitAttempt()
+		if third.outcome != "interrupted" || third.stop || fault.writes != 1 {
+			t.Fatalf("fresh Busy after cooldown: %+v writes=%d", third, fault.writes)
+		}
+		fmt.Println("observation: head writes once on fresh Busy after cooldown, replay never schedules, Busy cannot stage start")
+	}
+
+	refusal := heavyMemoryRefusal{boundary: group, deficit: witnessPortion, free: ^uint64(0), freshUntil: time.Now().Add(time.Minute)}
+	run := func(ctx context.Context, refusal heavyMemoryRefusal, fault *writeFault, minimum uint64) cacheReclaimResult {
+		witnessFault = fault
+		return reclaimExecutorCache(ctx, e.workerSlicePath, filepath.Join(t.TempDir(), "reclaim.lock"), refusal, minimum)
+	}
+	expect := func(result cacheReclaimResult, outcome string, stop bool, writes int) {
+		t.Helper()
+		if result.outcome != outcome || result.stop != stop || witnessFault.writes != writes {
+			t.Fatalf("got %+v writes=%d, want %q stop=%t writes=%d", result, witnessFault.writes, outcome, stop, writes)
+		}
+	}
+	for _, errno := range []error{unix.EAGAIN, unix.EINTR} {
+		noEffect := &writeFault{err: errno, clean: 128 << 20}
+		result := run(ctx, refusal, noEffect, 0)
+		if base && errno == unix.EINTR {
+			expect(result, "control-error", true, 1)
+			continue
+		}
+		label := "partial"
+		if errno == unix.EINTR {
+			label = "interrupted"
+		}
+		expect(result, label+"-no-observed-effect", false, 1)
+		if result.minimumClean != noEffect.clean+witnessPortion {
+			t.Fatalf("no-effect clean-cache threshold: %d", result.minimumClean)
+		}
+		unchanged := &writeFault{err: errno, clean: noEffect.clean}
+		expect(run(ctx, refusal, unchanged, result.minimumClean), "no-effect-cache-unchanged", false, 0)
+		unchanged.clean += witnessPortion
+		unchanged.cacheFalls = true
+		expect(run(ctx, refusal, unchanged, result.minimumClean), label+"-cache-decreased-charge-unchanged", false, 1)
+		expect(run(ctx, refusal, &writeFault{err: errno, clean: 128 << 20, unknownAfter: true}, 0), label+"-effect-unknown", true, 1)
+		fmt.Printf("observation: simulated %s without effect blocks repeat until cache grows; unknown effect stops\n", label)
+	}
+	expect(run(ctx, refusal, &writeFault{err: unix.EIO, clean: 128 << 20}, 0), "control-error", true, 1)
+	expect(run(ctx, refusal, &writeFault{err: unix.EPERM, clean: 128 << 20}, 0), "control-denied", true, 1)
+	expect(run(ctx, refusal, &writeFault{err: unix.EINVAL, clean: 128 << 20}, 0), "control-unavailable", true, 1)
+	short := "control-short-write"
+	if base {
+		short = "control-error"
+	}
+	expect(run(ctx, refusal, &writeFault{short: true, clean: 128 << 20}, 0), short, true, 1)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	expect(run(cancelled, refusal, &writeFault{clean: 128 << 20}, 0), "refusal-or-leaf-no-longer-current", false, 0)
+	stale := refusal
+	stale.freshUntil = time.Now().Add(-time.Second)
+	expect(run(ctx, stale, &writeFault{clean: 128 << 20}, 0), "refusal-or-leaf-no-longer-current", false, 0)
+	foreign := refusal
+	foreign.boundary = e.workerSlicePath
+	expect(run(ctx, foreign, &writeFault{clean: 128 << 20}, 0), "boundary-not-shared", false, 0)
+	fmt.Println("observation: permanent errors, short write, cancelled and stale refusal, and foreign boundary fenced")
+
+	refusal.deficit = 16 << 20
+	ordinary := run(ctx, refusal, nil, 0)
+	if ordinary.outcome != "reclaimed" || ordinary.stop || ordinary.before == nil || ordinary.after == nil || *ordinary.after >= *ordinary.before {
+		t.Fatalf("real memory.reclaim: %+v before=%s after=%s", ordinary, reclaimReading(ordinary.before), reclaimReading(ordinary.after))
+	}
+	setHigh("max")
+	prepare(4, phaseadmission.Prepared)
+	fmt.Printf("observation: real memory.reclaim success charge=%d→%d; fresh Fit can stage start\n", *ordinary.before, *ordinary.after)
+}
+
+func TestReclaimWitnessDenied(t *testing.T) {
+	group, err := os.OpenRoot(filepath.Join(os.Getenv("WITNESS_GROUP"), "fleet-executor.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer group.Close()
+	lock, err := os.Create(filepath.Join(t.TempDir(), "reclaim.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	got := writeExecutorReclaim(t.Context(), group, lock, time.Now().Add(time.Minute), 4096)
+	if got.outcome != "control-denied" || !got.stop || got.requested != 0 {
+		t.Fatalf("permission denial not fenced: %+v", got)
+	}
+	fmt.Println("observation: real kernel permission denial stops before write")
+}
