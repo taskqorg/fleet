@@ -73,7 +73,8 @@
     margin-inline: auto;
     overflow-wrap: anywhere;
   }
-  .qcard:has([data-design-review="open"]) { max-inline-size: 62rem; }
+  .qcard:has([data-design-review="open"]) { max-inline-size: 60.5rem; }
+  .qcard-comparison-context { display: flex; flex-wrap: wrap; column-gap: var(--space-3); }
   .qcard-comparison-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .qcard-comparison-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
   .qcard-comparison-side { min-inline-size: 0; }
@@ -85,6 +86,10 @@
     .qcard-comparison-choice { display: block; }
     .qcard-comparison-pair { grid-template-columns: minmax(0, 1fr); }
     .qcard-comparison-side[data-current="false"] { display: none; }
+  }
+  @media (max-width: 480px) {
+    .qcard:has([data-design-review]) { inline-size: calc(100% - .875rem); }
+    .qcard-options[data-comparison-options] { flex-direction: column; align-items: flex-start; }
   }
   .qcard[data-structured-choice] .btn { max-inline-size: 100%; height: auto; min-block-size: var(--size-chip); white-space: normal; overflow-wrap: anywhere; }
   .qcard[data-structured-choice] .btn > span { min-inline-size: 0; }

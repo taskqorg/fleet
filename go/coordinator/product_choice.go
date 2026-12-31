@@ -385,6 +385,12 @@ func validateDesignComparison(q *Request, project string, drafts, pictures []str
 		cmp.Reference.ArtifactId == cmp.Candidate.ArtifactId {
 		return fail(400, field+" needs a version, scene, shared context, and two distinct labeled frames")
 	}
+	if cmp.Interval != nil && !deliveryDecisionLine(*cmp.Interval, 120) {
+		return fail(400, field+".interval must be one line with the exact time interval")
+	}
+	if deref64(cmp.EventCount) < 0 || deref64(cmp.ErrorCount) < 0 {
+		return fail(400, field+" counts must be nonnegative")
+	}
 	if cmp.ControlNote == nil {
 		if !slices.Contains(pictures, cmp.Candidate.ArtifactId) || !slices.Contains(drafts, cmp.Candidate.ArtifactId) {
 			return fail(400, field+".candidate must be one of this option's offered pictures")

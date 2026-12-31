@@ -46,11 +46,15 @@ export function QuestionCard(p: {
   let submittedFromCard = false;
   const rememberFocus = () => { submittedFromCard = !!card?.contains(document.activeElement); };
   const decision = () => p.choiceCard?.decision ?? p.question;
+  const standaloneComparison = () => {
+    const card = p.choiceCard;
+    return card?.unsealed && card.options.length === 1 && !!card.options[0]?.comparison;
+  };
   const buttons = (): QuestionChoice[] => {
     const card = p.choiceCard;
     if (!card) return p.choices;
     return [
-      ...card.options.map(option => ({ label: option.label, value: option.value, primary: option.value === card.recommendation?.option })),
+      ...card.options.map(option => ({ label: option.label, value: option.value, primary: standaloneComparison() || option.value === card.recommendation?.option })),
       ...p.choices.filter(choice => !card.options.some(option => option.value === (choice.value ?? choice.label))).map(choice => ({ ...choice, primary: false })),
     ];
   };
@@ -136,7 +140,7 @@ export function QuestionCard(p: {
               </div>
             )}
           </Show>
-          <Show when={!p.readOnly && buttons().length > 0}><div class="qcard-choices qcard-options">
+          <Show when={!p.readOnly && buttons().length > 0}><div class="qcard-choices qcard-options" data-comparison-options={standaloneComparison() || undefined}>
             <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button

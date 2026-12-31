@@ -64,6 +64,11 @@ export function QuestionDesignComparison(p: { comparison: DesignOptionComparison
   return <div class="qcard-comparison" data-design-review={expanded() ? 'open' : 'closed'}>
     <p><strong>{p.comparison.scene} · {p.comparison.version}</strong></p>
     <Show when={p.comparison.controlNote}><p>{p.comparison.controlNote}</p></Show>
+    <p class="qcard-comparison-context">
+      <span>{p.comparison.interval ?? 'Interval unavailable'}</span>
+      <span>{p.comparison.eventCount == null ? 'Event count unavailable' : `${p.comparison.eventCount} events`}</span>
+      <span>{p.comparison.errorCount == null ? 'Error count unavailable' : `${p.comparison.errorCount} errors`}</span>
+    </p>
     <Show when={expanded()} fallback={<div ref={opener}>
       <Button label="Open comparison" expanded={false} onClick={event => changeView(event.currentTarget as HTMLElement, true)} />
     </div>}>
