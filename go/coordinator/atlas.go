@@ -37,9 +37,10 @@ func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewRepl
 		return out, fail(400, "Use '-' for work outside projects")
 	}
 
-	observeAtlas(q, r, at, &out)
+	labels := atlasLabels{}
+	observeAtlas(q, r, at, labels, &out)
 	if err := q.app.store.Read(q.ctx(), q, func(read *Request) error {
-		return atlasLinks(read, out.Facts)
+		return atlasLinks(read, labels, out.Facts)
 	}); err != nil {
 		return out, err
 	}
@@ -53,18 +54,18 @@ func atlasStart(r *contract.AtlasViewRequest, at time.Time) time.Time {
 	return at.Add(-atlasWindow)
 }
 
-func observeAtlas(q *Request, r *contract.AtlasViewRequest, at time.Time, out *contract.AtlasViewReply) {
+func observeAtlas(q *Request, r *contract.AtlasViewRequest, at time.Time, labels atlasLabels, out *contract.AtlasViewReply) {
 	var history []contract.AtlasFact
 	state := "unavailable"
 	if err := q.app.store.Read(q.ctx(), q, func(read *Request) error {
-		history, state = atlasHistory(read, r, at)
+		history, state = atlasHistory(read, r, at, labels)
 		return nil
 	}); err != nil {
 		history, state = nil, "unavailable"
 	}
 	addAtlasSource(out, contract.AtlasSourceHistory, history, state)
 	for _, source := range []contract.AtlasSource{contract.AtlasSourceTools, contract.AtlasSourceCoordinator} {
-		facts, state := atlasSpans(q, r, at, source)
+		facts, state := atlasSpans(q, r, at, source, labels)
 		addAtlasSource(out, source, facts, state)
 	}
 }
@@ -94,7 +95,7 @@ func (c atlasCohort) formation() string {
 // cohort once so multiple clients, late spans and window expiry agree.
 func recordAtlasFormations(ctx context.Context, app *App) error {
 	observed := contract.AtlasViewReply{}
-	observeAtlas(backgroundRequest(ctx, app, nil), &contract.AtlasViewRequest{}, time.Now().UTC().Truncate(time.Millisecond), &observed)
+	observeAtlas(backgroundRequest(ctx, app, nil), &contract.AtlasViewRequest{}, time.Now().UTC().Truncate(time.Millisecond), atlasLabels{}, &observed)
 	for _, source := range observed.Sources {
 		if source.State != "complete" {
 			return nil
@@ -160,7 +161,7 @@ func recordAtlasFormations(ctx context.Context, app *App) error {
 	})
 }
 
-func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]contract.AtlasFact, string) {
+func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time, labels atlasLabels) ([]contract.AtlasFact, string) {
 	filter := contract.HistoryViewRequest{
 		ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds,
 		Since: ptr(atlasStart(r, at).UnixMilli()), Until: ptr(at.UnixMilli()),
@@ -189,14 +190,14 @@ func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]con
 			fact := contract.AtlasFact{
 				Id: "history:" + strconv.FormatInt(row.Seq, 10), Source: contract.AtlasSourceHistory,
 				At: row.At, Kind: string(row.Kind), Verb: row.Verb, Outcome: atlasOutcome(string(row.Outcome), row.Verb),
-				Actor: atlasLabel(deref(row.Actor)), Host: atlasLabel(deref(row.HostId)),
+				Actor: labels.label(deref(row.Actor)), Host: labels.label(deref(row.HostId)),
 				ProjectId: row.ProjectId, TaskId: row.TaskId, SessionId: row.SessionId, ExperimentId: row.ExperimentId,
 			}
 			if value, ok := strings.CutPrefix(row.Subject, "execution:"); ok {
 				fact.RunId = &value
 			}
 			if tool, ok := jsonText(row.Detail["tool"]); ok {
-				fact.Operation = atlasLabel(tool)
+				fact.Operation = labels.label(tool)
 			}
 			if stamp, ok := jsonText(row.Detail["startedAt"]); ok {
 				if started, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
@@ -208,7 +209,7 @@ func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]con
 			}
 			if row.Kind == "task" && (row.Verb == "paused" || row.Verb == "cancelled") {
 				if reason, ok := jsonText(row.Detail["reason"]); ok {
-					fact.Reason = atlasLabel(reason)
+					fact.Reason = labels.label(reason)
 				}
 			}
 			facts = append(facts, fact)
@@ -224,7 +225,7 @@ func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]con
 	return facts, "partial"
 }
 
-func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source contract.AtlasSource) ([]contract.AtlasFact, string) {
+func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source contract.AtlasSource, labels atlasLabels) ([]contract.AtlasFact, string) {
 	if spanStore == nil {
 		return nil, "unavailable"
 	}
@@ -291,8 +292,8 @@ func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source c
 			Id: "span:" + s.TraceId + ":" + s.SpanId, Source: source, Kind: string(s.Kind),
 			Verb: "finished", Outcome: atlasOutcome(outcome, ""),
 			At: float64(end.UnixMicro()) / 1000, Start: ptr(float64(start.UnixMicro()) / 1000),
-			DurationMs: &s.DurationMs, Operation: atlasLabel(operation), Route: atlasLabel(s.Name),
-			Reason: atlasLabel(reason), Host: atlasLabel(deref(s.HostId)), Actor: atlasSpanActor(q, row.Actor),
+			DurationMs: &s.DurationMs, Operation: labels.label(operation), Route: labels.label(s.Name),
+			Reason: labels.label(reason), Host: labels.label(deref(s.HostId)), Actor: atlasSpanActor(q, labels, row.Actor),
 			ProjectId: s.ProjectId, TaskId: s.TaskId, RunId: s.ExecutionId,
 			TraceId: &s.TraceId, SpanId: &s.SpanId, ParentSpanId: s.ParentSpanId,
 		}
@@ -307,12 +308,12 @@ func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source c
 	return facts, state
 }
 
-func atlasSpanActor(q *Request, actor string) *string {
+func atlasSpanActor(q *Request, labels atlasLabels, actor string) *string {
 	if actor == "fleet" {
 		return ptr("Fleet")
 	}
 	if actor != "" && q.peopleSnapshot().person(actor) != nil {
-		return atlasLabel(whomOf(q, actor, ""))
+		return labels.label(whomOf(q, actor, ""))
 	}
 	return nil
 }
@@ -339,14 +340,21 @@ func atlasOutcome(outcome, verb string) contract.AtlasOutcome {
 	}
 }
 
-func atlasLabel(text string) *string {
+type atlasLabels map[string]*string
+
+func (c atlasLabels) label(text string) *string {
 	if text == "" {
 		return nil
 	}
-	return ptr(contract.RedactSecrets(text))
+	if cached, ok := c[text]; ok {
+		return cached
+	}
+	redacted := ptr(contract.RedactSecrets(text))
+	c[text] = redacted
+	return redacted
 }
 
-func atlasLinks(q *Request, facts []contract.AtlasFact) error {
+func atlasLinks(q *Request, labels atlasLabels, facts []contract.AtlasFact) error {
 	runIDs, taskIDs, labIDs, sessionIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, fact := range facts {
 		if fact.RunId != nil {
@@ -405,7 +413,7 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 			f.TaskId = nil
 		}
 		if code, ok := labCodes[deref(f.ExperimentId)]; ok {
-			f.ExperimentCode = atlasLabel(code)
+			f.ExperimentCode = labels.label(code)
 		} else {
 			f.ExperimentId = nil
 		}
@@ -423,7 +431,7 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 		f.Type, f.Harness = ptr(string(run.Kind)), run.Harness
 		f.RunLabel = ptr("R" + strconv.FormatInt(run.Seq, 10))
 		if f.Actor == nil && run.Harness != nil {
-			f.Actor = atlasLabel(signatureOf(deref(run.Harness), *f.RunLabel, "").Text)
+			f.Actor = labels.label(signatureOf(deref(run.Harness), *f.RunLabel, "").Text)
 		}
 		formation := run.AtlasFormation
 		switch run.Kind {
@@ -437,10 +445,10 @@ func atlasLinks(q *Request, facts []contract.AtlasFact) error {
 			f.SessionId, f.ConversationCode = run.SessionID, run.SessionCode
 		}
 		if f.ExperimentId == nil && lab && run.ExperimentID != "" {
-			f.ExperimentId, f.ExperimentCode = atlasLabel(run.ExperimentID), atlasLabel(run.ExperimentCode)
+			f.ExperimentId, f.ExperimentCode = labels.label(run.ExperimentID), labels.label(run.ExperimentCode)
 		}
-		f.PipelineRunId, f.PipelineStepId = atlasLabel(run.PipelineRunID), atlasLabel(run.PipelineStepID)
-		f.PipelineId, f.PipelineStepKey = atlasLabel(run.PipelineID), atlasLabel(run.StepID)
+		f.PipelineRunId, f.PipelineStepId = labels.label(run.PipelineRunID), labels.label(run.PipelineStepID)
+		f.PipelineId, f.PipelineStepKey = labels.label(run.PipelineID), labels.label(run.StepID)
 	}
 	return nil
 }

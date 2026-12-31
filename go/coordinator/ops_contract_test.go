@@ -54,4 +54,26 @@ func TestOperationsMatchContract(t *testing.T) {
 			t.Errorf("refusal: got %v, want HTTP 400 ending with %q", err, want)
 		}
 	})
+
+	t.Run("atlas label cache masks repeated labels and matches direct redaction", func(t *testing.T) {
+		labels := atlasLabels{}
+		if got := labels.label(""); got != nil {
+			t.Fatalf("empty label = %q, want nil", *got)
+		}
+		// Invented credential shape matching the shared GitHub token pattern.
+		secret := "token ghp_aaaaaaaaaaaaaaaaaaaaaaaa"
+		wantSecret := contract.RedactSecrets(secret)
+		if strings.Contains(wantSecret, "ghp_") {
+			t.Fatalf("expected secret pattern to redact %q, got %q", secret, wantSecret)
+		}
+		first := labels.label(secret)
+		second := labels.label(secret)
+		if first == nil || second == nil || *first != wantSecret || *second != wantSecret {
+			t.Fatalf("repeated secret label = (%v, %v), want %q", first, second, wantSecret)
+		}
+		plain := "pds18"
+		if a, b := labels.label(plain), labels.label(plain); a == nil || b == nil || *a != plain || *b != plain {
+			t.Fatalf("repeated plain label = (%v, %v), want %q", a, b, plain)
+		}
+	})
 }
