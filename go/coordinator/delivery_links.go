@@ -88,7 +88,7 @@ func branchSession(branch string) string {
 func branchTasks(q *Request, branches []string) (map[string]string, error) {
 	ids := []string{}
 	for _, b := range branches {
-		if id := branchSession(b); id != "" && !slices.Contains(ids, id) {
+		if id := branchSession(b); id != "" {
 			ids = append(ids, id)
 		}
 	}
@@ -96,7 +96,10 @@ func branchTasks(q *Request, branches []string) (map[string]string, error) {
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rs, err := q.db().DeliverySessionTasks(q.ctx(), ids)
+	// Map iteration can supply the same IDs in a different order for each
+	// recovery preview. Give the request memo a stable key for the set.
+	slices.Sort(ids)
+	rs, err := q.db().DeliverySessionTasks(q.ctx(), slices.Compact(ids))
 	for _, r := range rs {
 		out[r.ID] = r.TaskID
 	}
@@ -111,7 +114,9 @@ func sourceTasks(q *Request, executions []string) (map[string][2]string, error) 
 	if len(executions) == 0 {
 		return out, nil
 	}
-	rs, err := q.db().DeliverySourceTasks(q.ctx(), executions)
+	ids := slices.Clone(executions)
+	slices.Sort(ids)
+	rs, err := q.db().DeliverySourceTasks(q.ctx(), slices.Compact(ids))
 	for _, r := range rs {
 		out[r.ID] = [2]string{r.SessionID, r.TaskID}
 	}

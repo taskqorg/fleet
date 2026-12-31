@@ -355,9 +355,9 @@ func preloadWaitingRecoveryBatch(q *Request, rows []db.ProblemsListRow) (*waitin
 		for _, r := range recRows {
 			k := [2]string{r.TaskID, r.ProjectID}
 			b.receipts[k] = append(b.receipts[k], db.TaskPublishingStatusReceiptsRow{
-				At: r.At, Value: r.Value, Field: r.Field, TimeUnknown: r.TimeUnknown, Superseded: r.Superseded,
+				At: r.At, Value: r.Value, Field: r.Field, TimeUnknown: r.TimeUnknown,
 			})
-			if entry, ok := decodeRetainedPublishingEntry(r.Value, r.Field, r.At, r.TimeUnknown, r.Superseded); ok {
+			if entry, ok := decodeRetainedPublishingEntry(r.Value, r.Field, r.At, r.TimeUnknown, false); ok {
 				addHistoryKey(r.ProjectID, string(entry.Provider), entry.Host, entry.Repo, entry.Number)
 			}
 		}

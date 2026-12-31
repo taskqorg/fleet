@@ -710,12 +710,12 @@ task_executions AS MATERIALIZED (
    AND coalesce(a.value->>'error','')='' AND upper(a.value->>'state') IN ('OPEN','MERGED')
 )
 SELECT a.task_id::text AS task_id, a.project_id::text AS project_id, a.at, a.value, a.field,
- EXISTS (SELECT FROM audit_log m
+ -- Only draft publication times use this marker. Recovery keeps superseded
+ -- receipts as links to the change, so it does not read their marker.
+ CASE WHEN a.field='publish_draft' THEN EXISTS (SELECT FROM audit_log m
   WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
-    AND m.target=a.target AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown,
- EXISTS (SELECT FROM audit_log m
-  WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
-    AND m.target=a.target AND m.field='publish_draft_superseded' AND m.value=a.value)::boolean AS superseded
+    AND m.target=a.target AND m.field='publish_draft_time_unknown' AND m.value=a.value)
+ ELSE false END::boolean AS time_unknown
 FROM receipts a
 `
 
@@ -731,7 +731,6 @@ type WaitingTaskPublishingStatusReceiptsRow struct {
 	Value       []byte
 	Field       string
 	TimeUnknown bool
-	Superseded  bool
 }
 
 func (q *Queries) WaitingTaskPublishingStatusReceipts(ctx context.Context, arg WaitingTaskPublishingStatusReceiptsParams) ([]WaitingTaskPublishingStatusReceiptsRow, error) {
@@ -750,7 +749,6 @@ func (q *Queries) WaitingTaskPublishingStatusReceipts(ctx context.Context, arg W
 			&i.Value,
 			&i.Field,
 			&i.TimeUnknown,
-			&i.Superseded,
 		); err != nil {
 			return nil, err
 		}
