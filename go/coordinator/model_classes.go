@@ -296,7 +296,7 @@ func durableHarnessRefusal(c *candidate, k *dispatchContext, p *contract.TaskPla
 // conversation its native history. Pinned and special runs never leave.
 func harnessOut(e *dispatchExecution, k *dispatchContext, cs []*candidate, now int64) (leaves, pauseWait bool) {
 	if len(cs) == 0 || e.SessionID == "" || e.Dispatch == nil || e.Dispatch.Reviewer != "" ||
-		e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.BotContext != nil ||
+		e.PipelineRunID != nil || deref(e.ExperimentID) != "" ||
 		deref(e.Dispatch.WorkingDirectory) != "" || deref(e.Dispatch.WorkspaceKey) != "" {
 		return false, false
 	}
@@ -343,7 +343,7 @@ func oldHostFirst(cs []*candidate, host string) {
 
 // continuationFallbackCandidates evaluates alternate harnesses of the session's pinned model class when a
 // class-backed continuation cannot start on its bound harness because every route for that harness is durably
-// incompatible and its home is not holding. Pinned profiles, native forks, bots, reviewers, pipeline steps,
+// incompatible and its home is not holding. Pinned profiles, native forks, reviewers, pipeline steps,
 // Lab trials, explicit workspace/directory bindings, and transiently busy or budget waits stay put.
 func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k *dispatchContext, out []*candidate, installation contract.PersonSettings) ([]*candidate, error) {
 	now := nowMs()
@@ -353,7 +353,7 @@ func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil || s.ModelBinding == nil || s.ModelBinding.Class.Id == "" ||
-		deref(s.Role) == "reviewer" || deref(s.BotID) != "" || s.ForkNativeSessionID != "" {
+		deref(s.Role) == "reviewer" || s.ForkNativeSessionID != "" {
 		return out, err
 	}
 	boundProfile, _ := profileOf(e.AgentConfig)
