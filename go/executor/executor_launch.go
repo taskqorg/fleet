@@ -587,11 +587,11 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 		store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 		branch := checkoutBranch(work)
-		if branch == "" {
+		if hasW && branch == "" {
 			// The session's own checkout, not the host: a host cause here would close the host for every other run.
 			return fail(1, "session checkout is on no branch")
 		}
-		if !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {
+		if branch == "" || !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {
 			return fail(1, "project-forge-unready")
 		}
 		prefix, mergeMethod, branchUpdate := "fleet", "squash", "rebase"
