@@ -145,7 +145,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	return d
 }()
 
-var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "outsideConnections", "risks", "approvals", "taskRunBudget"}
+var settingsOrder = []string{"agentSiteAccess", "serviceReleases", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "outsideConnections", "risks", "approvals", "taskRunBudget"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "integration.branchUpdateMethod": {"rebase", "merge"}, "integration.visualAcceptance": {"agent", "person"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
@@ -266,13 +266,18 @@ func projectSettings(p any) (rawObject, []string, error) {
 		d := settingsDefaults[k]
 		v, present := in[k]
 		if !present {
-			if k == "agentSiteAccess" || k == "delivery" {
+			if k == "agentSiteAccess" || k == "delivery" || k == "serviceReleases" {
 				continue
 			}
 			out[k] = d
 			continue
 		}
 		switch {
+		case k == "serviceReleases":
+			if _, err := projectServiceReleases(v); err != nil {
+				return nil, nil, err
+			}
+			out[k] = v
 		case k == "delivery":
 			if _, err := parseGitLabDeployment(v); err != nil {
 				return nil, nil, err
@@ -879,6 +884,11 @@ func init() {
 			"identity", "integration", "pattern", "recommendedMethod", "repos", "roles", "scripts",
 			"setupStart", "subscriptions", "worktree")
 		reply, err := replyAs[contract.ProjectContextReply](fields, nil)
+		services, serviceErr := projectServiceReleases(recOf(p["settings"])["serviceReleases"])
+		if serviceErr != nil {
+			return contract.ProjectContextReply{}, serviceErr
+		}
+		reply.ServiceReleases = declaredServiceReleaseStatuses(r.ProjectId, services)
 		canEdit := mayEditProject(q)
 		reply.CanEdit, reply.RetentionPolicy, reply.RepositorySource, reply.Resources = &canEdit, policy, source, res
 		return reply, err

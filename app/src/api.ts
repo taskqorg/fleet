@@ -34,7 +34,7 @@ export const opReceipts = new Set<(name: OpName, body: unknown, reply: unknown) 
 
 // op calls one operation of contracts/ops-<domain>.schema.json: the name picks the request and reply types.
 // keepalive: the request outlives the page (a save sent on pagehide).
-export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opts: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<Ops[K]['reply']> {
+export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opts: { signal?: AbortSignal; keepalive?: boolean; beforeSend?: () => void } = {}): Promise<Ops[K]['reply']> {
   // A write sent while the person's click or key press is fresh is an action they wait for.
   const asked = !readOps.has(name) && !opts.keepalive && globalThis.navigator?.userActivation?.isActive ? performance.now() : undefined;
   const link = asked === undefined ? undefined : waitLink();
@@ -43,6 +43,7 @@ export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opt
   const signal = opts.signal ? AbortSignal.any([opts.signal, accessSignal(generation)]) : accessSignal(generation);
   let reply: Ops[K]['reply'] | undefined, ok = false;
   try {
+    opts.beforeSend?.();
     reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive, link);
     ok = true;
   } finally {
@@ -116,14 +117,14 @@ export const unknownOutcome = (e: unknown) => e instanceof OpError && (e.message
  * before each wait. A definite error stops it, and so does `signal` (the caller unmounting): that rejects as aborted.
  */
 // ponytail: fixed wait and no attempt cap; the caller ends it with the signal.
-export async function writeOnce<K extends OpName>(name: K, body: Ops[K]['request'], onUnknown: () => void, opts: { signal?: AbortSignal; wait?: number } = {}): Promise<Ops[K]['reply']> {
+export async function writeOnce<K extends OpName>(name: K, body: Ops[K]['request'], onUnknown: () => void, opts: { signal?: AbortSignal; wait?: number; beforeSend?: () => void } = {}): Promise<Ops[K]['reply']> {
   const generation = accessGeneration();
   activeWriteOnce++;
   try {
     for (;;) {
       if (generation !== accessGeneration()) throw new AccessChanged();
       if (opts.signal?.aborted) throw new OpError('aborted', 0);
-      try { return await op(name, body, { signal: opts.signal }); }
+      try { return await op(name, body, { signal: opts.signal, beforeSend: opts.beforeSend }); }
       catch (e) { if (!unknownOutcome(e)) throw e; onUnknown(); await new Promise(r => setTimeout(r, opts.wait ?? 1000)); }
     }
   } finally {

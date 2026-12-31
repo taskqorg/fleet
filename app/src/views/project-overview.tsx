@@ -3,9 +3,9 @@
 // pipeline page reads project_pipeline_view; History is the shared HistoryFeed (history_view) scoped to the project.
 import { For, Match, Show, Switch, createMemo, createSignal } from 'solid-js';
 import type { JSX } from '@solidjs/web';
-import { closeWork, useLocation } from '../router.ts';
+import { closeWork, useLocation, useSearch } from '../router.ts';
 import {
-  Ago, Button, DataTable, DetailSection, EvidenceLayout, Empty, KvRow, ErrorBanner, Fact, FactCounts, Icon, LiveRow, OpenQuestion, PipelineOutline, RowFacts,
+  Ago, Button, DataTable, DetailSection, EvidenceLayout, Empty, EntityCode, KvRow, ErrorBanner, Fact, FactCounts, Icon, LiveRow, OpenQuestion, PipelineOutline, RowFacts,
   Skeleton, StateBadge, TabBar, TableRow, day, duration, fileLabel, score, states, statesOf, type IconName, type StateOf, type Tone,
   spendText,
 } from '../../../packages/ui/src/index.ts';
@@ -498,13 +498,20 @@ function Experiments(props: { rows: Experiment[] }) {
 
 /** History: what happened in the project, newest first, filtered by kind; older entries load on scroll (OR-65). */
 export function ProjectHistory(props: { projectId: string }) {
+  const search = useSearch();
+  const releaseTask = () => new URLSearchParams(search()).get('releaseTask');
   const [kind, setKind] = createSignal<KindTab>('all');
   const [hidden, setHidden] = createSignal(false);
   return (
     <article class="detail" data-ui="detail" tabindex={-1} aria-label="History">
+      <Show when={releaseTask()}>{task =>
+        <DetailSection title="Release history" action={
+          <Button label="Return to Setup" icon="arrow-left" iconOnly onClick={() => closeWork(projectFacetPath(props.projectId, 'setup'))} />
+        }><EntityCode kind="task" code={task()} /></DetailSection>
+      }</Show>
       <div class="fbar-line"><KindChips kind={kind()} onKind={k => setKind(k)} hideProblems={hidden()} onHideProblems={on => setHidden(on)} /></div>
       <section class="panel">
-        <HistoryFeed request={() => ({ projectIds: [props.projectId], limit: 60, ...kindsAsked(kind(), hidden()) })} label="Project history" />
+        <HistoryFeed request={() => ({ projectIds: [props.projectId], taskId: releaseTask() ?? undefined, limit: 60, ...kindsAsked(kind(), hidden()) })} label={releaseTask() ? 'Release history' : 'Project history'} />
       </section>
     </article>
   );

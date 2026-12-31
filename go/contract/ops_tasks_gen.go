@@ -2034,6 +2034,7 @@ type ProjectContextReply struct {
 	Revision          int64                         `json:"revision"`
 	Roles             json.RawMessage               `json:"roles,omitempty"`
 	Scripts           json.RawMessage               `json:"scripts,omitempty"`
+	ServiceReleases   []ProjectServiceReleaseStatus `json:"serviceReleases,omitempty"`
 	Settings          ProjectBundleSettings         `json:"settings"`
 	Setup             *ProjectSetup                 `json:"setup,omitempty"`
 	SetupStart        *string                       `json:"setupStart,omitempty"`
@@ -2074,6 +2075,11 @@ func (v *ProjectContextReply) Validate() error {
 	}
 	for i := range v.RetentionPolicy {
 		if err := Check(&v.RetentionPolicy[i], "retentionPolicy"); err != nil {
+			return err
+		}
+	}
+	for i := range v.ServiceReleases {
+		if err := Check(&v.ServiceReleases[i], "serviceReleases"); err != nil {
 			return err
 		}
 	}
