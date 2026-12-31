@@ -133,7 +133,7 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
 | `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
-| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box, the cost of a question, local sessions Fleet did not run. |
+| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box and the cost of a question. Local Codex and Claude token totals are unknown while the daily local-agent input is unavailable. |
 
 **Cost.** `{billedUsd, subscriptionUsd, basis, unpriced, repricing}`: the two known USD figures, never added, with the one
 basis of their runs, `mixed` when they differ, or `unavailable`. A run without one ready
@@ -165,7 +165,8 @@ with the window.
 | `reviewProfile` | `review` | A profile is a review profile when a part of its id (between `-` or `_`) starts with this text. |
 | `stuckHours` | 2 | An agent run still preparing and never started for longer is stuck. |
 
-**Daily use.** HAL0's Daily agent work report trigger reads it once a day and reports what stands out.
+**Daily use.** The [HAL0 daily trigger](fleet-delivery-pipeline.md#9-work-converges) reads the report once when enabled.
+HAL0 acts on findings and stays silent when there are none.
 The coordinator itself runs the [pricing refresh](#provider-pricing-refresh).
 
 **Query cost** (production, 2026-11-30, 1,628 agent runs in 48 hours among 100,000 gateway calls, read role without

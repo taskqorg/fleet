@@ -47,7 +47,7 @@ var workReportNotes = []string{
 	"Review sessions are found by profile id (a part of it starts with thresholds.reviewProfile); unit.reviewRounds counts recorded review verdicts instead.",
 	"Question churn, stuck runs and queue wait carry no cost: none is recorded for them.",
 	"unit.unownedP50Ms and unownedP95Ms run from the loss of a run to the next start in its task, also while another run of the task works.",
-	"Work in local Codex or Claude sessions that Fleet did not run is not recorded.",
+	"Local Codex and Claude token totals are unknown: the report has no daily local-agent usage input. Fleet run totals cover managed work.",
 	"The report covers every project the caller can read.",
 }
 
