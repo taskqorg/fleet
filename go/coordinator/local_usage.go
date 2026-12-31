@@ -82,9 +82,17 @@ func queueLocalUsage(q *Request, now time.Time) (string, error) {
 				return err
 			}
 			for _, cid := range pending {
-				if old, err := commandGet(w, cid); err == nil {
-					old.Status, old.StopDetail = "stopped", "superseded"
-					if err := commandPut(w, &old); err != nil {
+				old, err := commandGet(w, cid)
+				if err != nil {
+					return err
+				}
+				old.Status, old.StopDetail = "stopped", "superseded"
+				if err := commandPut(w, &old); err != nil {
+					return err
+				}
+				if oldEx, err := getExecution(w, old.ExecutionID); err == nil && !oldEx.terminal() {
+					oldEx.State, oldEx.StopDetail, oldEx.FinishedAt = "cancelled", "superseded", jsonBytes(nowMs())
+					if err := executionPut(w, &oldEx); err != nil {
 						return err
 					}
 				}
