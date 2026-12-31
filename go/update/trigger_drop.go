@@ -436,10 +436,11 @@ func (guard triggerDropGuard) checkRestart(u *updater, p *part, candidate string
 	return !applied, nil
 }
 
-// rollbackTarget keeps pending-migration recovery restricted to an unguarded
-// previous. A later applied switch can restore a guarded previous only if its
-// exact executable was already attested to fail closed without first-start approval.
-func (guard triggerDropGuard) rollbackTarget(u *updater, p *part, candidate string) (triggerDropRollback, error) {
+var errRollbackNeedsAppliedLedger = errors.New("applied trigger drop rollback has no checked first-start fence for previous")
+
+// A guarded previous needs either a fresh applied read or an already applied
+// switch with proof that its exact executable fails closed without approval.
+func (guard triggerDropGuard) rollbackTarget(u *updater, p *part, candidate string, ledgerApplied bool) (triggerDropRollback, error) {
 	receipt, err := u.readTriggerDropRollback()
 	if err != nil {
 		return receipt, fmt.Errorf("cannot read checked rollback receipt: %w", err)
@@ -451,11 +452,11 @@ func (guard triggerDropGuard) rollbackTarget(u *updater, p *part, candidate stri
 	}
 	guardedPrevious := *receipt.RollbackGuarded
 	if receipt.AppliedBeforeSwitch {
-		if !receipt.CandidateStartFenced || (guardedPrevious && !receipt.RollbackStartFenced) {
+		if !receipt.CandidateStartFenced {
 			return receipt, errors.New("applied trigger drop rollback has no checked first-start fence for previous")
 		}
-	} else if guardedPrevious || !slices.Contains(guard.manifest.CheckedWith, target) {
-		return receipt, errors.New("checked rollback receipt does not identify an unguarded release for current")
+	} else if !slices.Contains(guard.manifest.CheckedWith, target) {
+		return receipt, errors.New("checked rollback receipt does not identify a checked release for current")
 	}
 	manifest, err := verifyTriggerDropReleaseIdentity(p.r, receipt.Candidate, true)
 	if err != nil {
@@ -467,7 +468,13 @@ func (guard triggerDropGuard) rollbackTarget(u *updater, p *part, candidate stri
 	if _, err := verifyTriggerDropReleaseIdentity(p.r, receipt.Rollback, guardedPrevious); err != nil {
 		return receipt, err
 	}
-	return receipt, checkTriggerDropRollbackLinks(p.r, candidate, target)
+	if err := checkTriggerDropRollbackLinks(p.r, candidate, target); err != nil {
+		return receipt, err
+	}
+	if guardedPrevious && !ledgerApplied && (!receipt.AppliedBeforeSwitch || !receipt.RollbackStartFenced) {
+		return receipt, errRollbackNeedsAppliedLedger
+	}
+	return receipt, nil
 }
 
 func verifyTriggerDropReleaseIdentity(root *os.Root, expected triggerDropIdentity, guarded bool) (triggerDropManifest, error) {
@@ -498,12 +505,16 @@ func (u *updater) resumingAppliedRollback(p *part, version string) (bool, error)
 		receipt.Candidate.Version == version || p.st.Refused[receipt.Candidate.Version] != "unhealthy" {
 		return false, nil
 	}
-	if !receipt.CandidateStartFenced || !receipt.RollbackStartFenced ||
-		receipt.RollbackGuarded == nil || !*receipt.RollbackGuarded {
+	if receipt.RollbackGuarded == nil || !*receipt.RollbackGuarded {
 		return false, errors.New("interrupted trigger drop rollback has no checked first-start fence")
 	}
 	if _, err := verifyTriggerDropReleaseIdentity(p.r, receipt.Rollback, true); err != nil {
 		return false, err
+	}
+	if !receipt.CandidateStartFenced || !receipt.RollbackStartFenced {
+		// A fresh applied ledger can admit the ordinary guarded path. Missing
+		// prior fence proof cannot bypass that check on the next timer pass.
+		return false, nil
 	}
 	return true, checkTriggerDropRollbackLinks(p.r, version, version)
 }

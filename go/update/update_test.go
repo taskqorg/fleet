@@ -440,7 +440,11 @@ func migrationNeedsUsableDump(t *testing.T) {
 			var refusedSaved bool
 			if c.unhealthy || c.listenerLedger != "" {
 				f.p.saveState = func() error {
-					if f.current() != version || f.p.st.Refused[version] != triggerDropRestartDenied {
+					want := triggerDropRestartDenied
+					if c.exhaustedLedger == "t" {
+						want = "unhealthy"
+					}
+					if f.current() != version || f.p.st.Refused[version] != want {
 						t.Fatal("the checked rollback refusal was not retained before switching")
 					}
 					refusedSaved = true
@@ -594,7 +598,7 @@ func migrationNeedsUsableDump(t *testing.T) {
 					wantRefusal = "unhealthy"
 				}
 				if r.State != "refused" || str(r.Error) != wantRefusal || f.current() != previous ||
-					err != nil || saved != previous || f.restarts != 5 || refusedSaved != (wantRefusal == triggerDropRestartDenied) ||
+					err != nil || saved != previous || f.restarts != 5 || !refusedSaved ||
 					dumped || relied != wantReceipt {
 					t.Fatalf("guarded rollback: result=%+v current=%s previous=%q (%v) restarts=%d dumped=%t relied=%q",
 						r, f.current(), saved, err, f.restarts, dumped, relied)
@@ -618,12 +622,16 @@ func appliedGuardedRollback(t *testing.T) {
 	const previous = "1.261110.9"
 	const candidate = "1.261111.0"
 	for _, tc := range []struct {
-		name, wantError              string
-		interrupt, unproven, pending bool
-		replace                      bool
+		name, wantError                            string
+		interrupt, beforeRelink, appliedExhaustion bool
+		unproven, pending, replace                 bool
 	}{
 		{name: "third start then unknown ledger"},
 		{name: "resume after relink before restarting previous", interrupt: true},
+		{name: "applied exhaustion resume after relink before restarting previous", appliedExhaustion: true, interrupt: true},
+		{name: "applied exhaustion resume after saving refusal before relink", appliedExhaustion: true, beforeRelink: true},
+		{name: "applied exhaustion keeps rollback without prior fenced proof", appliedExhaustion: true, unproven: true},
+		{name: "applied exhaustion resumes the unfenced pair only with fresh applied ledger", appliedExhaustion: true, beforeRelink: true, unproven: true},
 		{name: "no installed guarded proof", unproven: true, wantError: "no checked first-start fence"},
 		{name: "previous executable replaced", replace: true, wantError: "SHA-256 changed"},
 		{name: "previous carries known pending drop", pending: true, wantError: "previous also carries the pending migration"},
@@ -689,7 +697,7 @@ func appliedGuardedRollback(t *testing.T) {
 				return up
 			}
 			f.u.restartLedger = func() ([]byte, error) {
-				if candidateStarts < 3 {
+				if candidateStarts < 3 || tc.appliedExhaustion {
 					return []byte("t\n"), nil
 				}
 				if tc.pending {
@@ -710,7 +718,23 @@ func appliedGuardedRollback(t *testing.T) {
 				if f.current() != candidate || f.p.st.Refused[candidate] != "unhealthy" {
 					t.Fatal("the ordinary refusal must be persisted before relinking previous")
 				}
-				return writeJSON(stateFile, f.p.st, 0o600)
+				if err := writeJSON(stateFile, f.p.st, 0o600); err != nil {
+					return err
+				}
+				if tc.beforeRelink && !interrupted {
+					interrupted = true
+					healthy := previous + "/healthy"
+					if err := f.p.r.Remove(healthy); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.p.r.Mkdir(healthy, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.p.r.WriteFile(healthy+"/fixture", nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
 			}
 			r := f.run(candidate)
 			previousLink, err := f.p.r.Readlink("previous")
@@ -727,9 +751,6 @@ func appliedGuardedRollback(t *testing.T) {
 				}
 				return
 			}
-			if r.State != "refused" || str(r.Error) != "unhealthy" || f.current() != previous {
-				t.Fatalf("ordinary rollback failed: %+v current=%s", r, f.current())
-			}
 			var saved State
 			if !readJSON(stateFile, &saved) || saved.Refused[candidate] != "unhealthy" {
 				t.Fatalf("ordinary rollback refusal not retained: %+v", saved.Refused)
@@ -738,14 +759,38 @@ func appliedGuardedRollback(t *testing.T) {
 				t.Fatal("the fixture did not interrupt the rollback restart")
 			}
 			f.p.st = &saved
+			var resumedLedgerReads int
 			f.u.restartLedger = func() ([]byte, error) {
+				if tc.beforeRelink && tc.unproven && resumedLedgerReads == 0 {
+					resumedLedgerReads++
+					return []byte("t\n"), nil
+				}
 				t.Fatal("a timer finishing the proved applied rollback must not gate it on the unavailable ledger")
 				return nil, nil
+			}
+			if tc.beforeRelink {
+				if !interrupted || r.State != "error" || !strings.Contains(str(r.Error), "cannot reset rollback health marker") ||
+					f.current() != candidate || rollbackStarts != 0 {
+					t.Fatalf("the fixture did not interrupt before relinking: %+v current=%s", r, f.current())
+				}
+				if err := f.p.r.RemoveAll(previous + "/healthy"); err != nil {
+					t.Fatal(err)
+				}
+				r = f.run(candidate)
+			}
+			if r.State != "refused" || str(r.Error) != "unhealthy" || f.current() != previous {
+				t.Fatalf("ordinary rollback failed: %+v current=%s", r, f.current())
+			}
+			if _, err := f.p.r.Stat(previous + "/healthy"); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("rollback kept a stale healthy marker: %v", err)
 			}
 			if resumed := f.run(candidate); resumed == nil || resumed.State != "ok" || f.current() != previous ||
 				candidateStarts != 3 || rollbackStarts != 1 || firstStartListeners != 3 {
 				t.Fatalf("timer result=%+v current=%s candidate starts=%d rollback starts=%d listeners=%d",
 					resumed, f.current(), candidateStarts, rollbackStarts, firstStartListeners)
+			}
+			if tc.beforeRelink && tc.unproven && resumedLedgerReads != 1 {
+				t.Fatal("resuming the unfenced pair did not recheck the applied ledger")
 			}
 		})
 	}

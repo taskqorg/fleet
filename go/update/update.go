@@ -591,6 +591,8 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 
 func (u *updater) settleWithDrain(p *part, ver string, restart bool, release func()) *Result {
 	startsFile, healthyFile := ver+"/starts", ver+"/healthy"
+	refused := p.st.Refused[ver]
+	rollbackRequested := refused == triggerDropRestartDenied || refused == "unhealthy"
 	var restartGuard *triggerDropGuard
 	var resumeAppliedRollback bool
 	if p.dump {
@@ -665,7 +667,7 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		if restart && restartGuard != nil && !checkedRestart && !resumeAppliedRollback {
 			blocked := errors.New("guarded restart was refused before rollback")
 			var pending bool
-			if reason := p.st.Refused[ver]; reason != triggerDropRestartDenied && reason != "unhealthy" {
+			if !rollbackRequested {
 				pending, blocked = restartGuard.checkRestart(u, p, ver)
 			}
 			if blocked != nil {
@@ -772,6 +774,12 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		}
 		defer release()
 		if restartGuard != nil {
+			// A resumed probe can enter exhaustion without a restart when the
+			// failed attempts and the refusal were already saved before relinking.
+			if rollbackRequested {
+				blocked := errors.New("guarded restart was refused before rollback")
+				return u.recoverBlockedGuardedRestart(p, ver, *restartGuard, blocked, false)
+			}
 			applied, ledgerErr := triggerDropApplied(u.restartLedger)
 			if ledgerErr != nil {
 				blocked := fmt.Errorf("guarded coordinator is unhealthy and its migration ledger is unverified: %w", ledgerErr)
@@ -786,6 +794,7 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 				r.Error = optional("unhealthy")
 				return r
 			}
+			return u.restoreGuardedPrevious(p, ver, prev, "unhealthy", "guarded coordinator is unhealthy")
 		}
 		if err := stepSpan("rollback", ver, func() error { return relink(p.r, "current", filepath.Base(prev)) }); err != nil {
 			return u.result(ver, "failed", err.Error())
@@ -803,25 +812,44 @@ func (u *updater) recoverBlockedGuardedRestart(p *part, candidate string, guard 
 	if health, _, _ := p.checkHealth(candidate); health != down {
 		return u.result(candidate, "pending", fmt.Sprintf("%v; coordinator is no longer confirmed unhealthy", blocked))
 	}
-	receipt, err := guard.rollbackTarget(u, p, candidate)
+	receipt, err := guard.rollbackTarget(u, p, candidate, false)
+	if errors.Is(err, errRollbackNeedsAppliedLedger) && !pending && p.st.Refused[candidate] == "unhealthy" {
+		// A process can stop after committing the ordinary rollback refusal
+		// but before switching the links. Finish only the same checked pair
+		// after a new applied read if the old binary has no retained fence.
+		if applied, ledgerErr := triggerDropApplied(u.restartLedger); applied && ledgerErr == nil {
+			receipt, err = guard.rollbackTarget(u, p, candidate, true)
+		}
+	}
 	if err != nil {
 		return u.result(candidate, "error", fmt.Sprintf("%v; checked rollback unavailable: %v", blocked, err))
 	}
 	if pending && *receipt.RollbackGuarded {
 		return u.result(candidate, "error", fmt.Sprintf("%v; previous also carries the pending migration", blocked))
 	}
-	target := receipt.Rollback.Version
 	reason := triggerDropRestartDenied
-	if receipt.AppliedBeforeSwitch {
+	if receipt.AppliedBeforeSwitch || p.st.Refused[candidate] == "unhealthy" {
 		reason = "unhealthy"
 	}
+	return u.restoreGuardedPrevious(p, candidate, receipt.Rollback.Version, reason, blocked.Error())
+}
+
+// Both guarded rollback decisions use the same recoverable order. No restart
+// of previous here supplies first-start approval.
+func (u *updater) restoreGuardedPrevious(p *part, candidate, target, reason, context string) *Result {
+	if !verRe.MatchString(target) || target == candidate {
+		return u.result(candidate, "error", context+"; invalid previous release for guarded rollback")
+	}
+	if err := checkTriggerDropRollbackLinks(p.r, candidate, target); err != nil {
+		return u.result(candidate, "error", fmt.Sprintf("%s; checked rollback failed: %v", context, err))
+	}
 	if err := persistGuardedRestartRefusal(p, candidate, reason); err != nil {
-		return u.result(candidate, "error", fmt.Sprintf("%v; cannot retain rollback refusal: %v", blocked, err))
+		return u.result(candidate, "error", fmt.Sprintf("%s; cannot retain rollback refusal: %v", context, err))
 	}
 	// The old healthy marker describes its previous activation. Probe it again
 	// even if this process is interrupted between switching and restarting it.
 	if err := p.r.Remove(target + "/healthy"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return u.result(candidate, "error", fmt.Sprintf("%v; cannot reset rollback health marker: %v", blocked, err))
+		return u.result(candidate, "error", fmt.Sprintf("%s; cannot reset rollback health marker: %v", context, err))
 	}
 	if err := stepSpan("rollback", candidate, func() error {
 		if err := checkTriggerDropRollbackLinks(p.r, candidate, target); err != nil {
@@ -829,12 +857,12 @@ func (u *updater) recoverBlockedGuardedRestart(p *part, candidate string, guard 
 		}
 		return relink(p.r, "current", target)
 	}); err != nil {
-		return u.result(candidate, "error", fmt.Sprintf("%v; checked rollback failed: %v", blocked, err))
+		return u.result(candidate, "error", fmt.Sprintf("%s; checked rollback failed: %v", context, err))
 	}
 	if err := p.restart(); err != nil {
-		return u.refuse(p, candidate, reason, fmt.Sprintf("%v; current restored to %s but restart failed: %v", blocked, target, err))
+		return u.refuse(p, candidate, reason, fmt.Sprintf("%s; current restored to %s but restart failed: %v", context, target, err))
 	}
-	return u.refuse(p, candidate, reason, fmt.Sprintf("%v; rolled back to %s", blocked, target))
+	return u.refuse(p, candidate, reason, fmt.Sprintf("%s; rolled back to %s", context, target))
 }
 
 func persistGuardedRestartRefusal(p *part, candidate, reason string) error {
