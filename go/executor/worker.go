@@ -596,7 +596,7 @@ func runWorker(args []string) error {
 			mcp.mu.Lock()
 			mcp.projectEnv = env
 			mcp.mu.Unlock()
-			servers, err = wrapMCPServers(servers, mcp.socket, spec.Work, filepath.Join(receiptRoot, spec.Execution+".mcp"))
+			servers, err = spec.wrapHarnessMCPServers(mcp.socket, receiptRoot)
 			if err != nil {
 				sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 				return err
