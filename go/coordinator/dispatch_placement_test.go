@@ -141,7 +141,7 @@ func TestContinuationPlace(t *testing.T) {
 			{name: "one paused just now, one used up", causes: []string{paused, limit}, resets: 2 * continuationHostWait},
 			{name: "one paused for long, one on a full host", causes: []string{paused, cause("concurrency")}, waited: continuationHostWait},
 			{name: "a bot", causes: []string{paused, limit}, resets: 2 * continuationHostWait, waited: continuationHostWait,
-				change: func(e *dispatchExecution) { e.BotContext = &botExecutionContext{} }},
+				change: func(e *dispatchExecution) { e.BotContext = &botExecutionContext{} }, leaves: true},
 			{name: "a reviewer", causes: []string{limit}, resets: 2 * continuationHostWait,
 				change: func(e *dispatchExecution) { e.Dispatch.Reviewer = reviewCodex }},
 			{name: "task placement names another harness", causes: []string{taskPlacementCause},
