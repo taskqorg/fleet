@@ -238,11 +238,12 @@ func migrationNeedsUsableDump(t *testing.T) {
 	// depends on when it runs (a wall-clock minute boundary used to put a fresh .verified proof after now).
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
-		name, carried, snapshot, invalidate, reliesOn string
-		age                                           time.Duration
-		dump                                          bool
-		manifest, wantError                           string
-		expires, wrongPair, applied, moved, unhealthy bool
+		name, carried, snapshot, invalidate, reliesOn    string
+		age                                              time.Duration
+		dump                                             bool
+		manifest, wantError                              string
+		expires, wrongPair, applied, moved, unhealthy    bool
+		blockedRollback, listenerLedger, exhaustedLedger string
 	}{
 		{name: "all applied", carried: "1"},
 		{name: "recent nightly", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump"},
@@ -260,6 +261,33 @@ func migrationNeedsUsableDump(t *testing.T) {
 			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
 		{name: "guarded drop rolls back to the checked release", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
 			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", unhealthy: true,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "third failed start with unknown ledger restores checked rollback", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", unhealthy: true, exhaustedLedger: "unavailable",
+			manifest: ",\"guardedTriggerDrop\":true,\"checkedWith\":[\"" + previous + "\"]"},
+		{name: "third failed start with applied migration retains ordinary rollback", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", unhealthy: true, exhaustedLedger: "t",
+			manifest: ",\"guardedTriggerDrop\":true,\"checkedWith\":[\"" + previous + "\"]"},
+		{name: "listener unavailable with pending migration restores checked rollback", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", listenerLedger: "f",
+			manifest: ",\"guardedTriggerDrop\":true,\"checkedWith\":[\"" + previous + "\"]"},
+		{name: "listener and ledger unavailable restore checked rollback", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", listenerLedger: "unavailable",
+			manifest: ",\"guardedTriggerDrop\":true,\"checkedWith\":[\"" + previous + "\"]"},
+		{name: "listener unavailable with applied migration still starts candidate", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", listenerLedger: "t",
+			manifest: ",\"guardedTriggerDrop\":true,\"checkedWith\":[\"" + previous + "\"]"},
+		{name: "ledger timeout restores checked rollback after first failed start", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", blockedRollback: "allowed",
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "ledger timeout resumes a durable rollback refusal", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", blockedRollback: "interrupted",
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "ledger timeout refuses a replaced rollback binary", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", blockedRollback: "replacement",
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
+		{name: "ledger timeout refuses a corrupt rollback receipt", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", blockedRollback: "corrupt",
 			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
 		{name: "guarded drop outside checked window", carried: "1\n" + guardedTriggerDrop,
 			snapshot: "daily/fleet-20261211.dump", age: time.Hour,
@@ -281,6 +309,7 @@ func migrationNeedsUsableDump(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			if c.manifest != "" {
+				f.u.cacheDir = t.TempDir()
 				f.release(previous, 0)
 				if result := f.run(previous); result.State != "ok" {
 					t.Fatal(result)
@@ -384,7 +413,18 @@ func migrationNeedsUsableDump(t *testing.T) {
 			}
 			f.release(version, 0)
 			if c.unhealthy {
-				f.u.restartLedger = func() ([]byte, error) { return []byte("f\n"), nil }
+				f.u.restartLedger = func() ([]byte, error) {
+					// The first restart installs previous; the next three start the candidate.
+					if f.restarts == 4 {
+						switch c.exhaustedLedger {
+						case "unavailable":
+							return nil, errors.New("fixture ledger unavailable after the third failed start")
+						case "t":
+							return []byte("t\n"), nil
+						}
+					}
+					return []byte("f\n"), nil
+				}
 				f.p.health = func(ver string) probe {
 					if ver != version {
 						return up
@@ -393,10 +433,145 @@ func migrationNeedsUsableDump(t *testing.T) {
 					return down
 				}
 			}
+			var restartOrder []string
+			var refusedSaved bool
+			if c.unhealthy || c.listenerLedger != "" {
+				f.p.saveState = func() error {
+					if f.current() != version || f.p.st.Refused[version] != triggerDropRestartDenied {
+						t.Fatal("the checked rollback refusal was not retained before switching")
+					}
+					refusedSaved = true
+					return nil
+				}
+			}
+			var listenerCalls int
+			if c.listenerLedger != "" {
+				f.p.guardFirstStart = true
+				f.u.listenFirstStart = func(_ *part, _ triggerDropGuard, ver string) (func(), error) {
+					listenerCalls++
+					if ver != version {
+						t.Fatal("listener asked to approve the rollback release")
+					}
+					return nil, errors.New("fixture listener unavailable")
+				}
+				f.u.restartLedger = func() ([]byte, error) {
+					if c.listenerLedger == "unavailable" {
+						return nil, errors.New("fixture ledger unavailable")
+					}
+					return []byte(c.listenerLedger + "\n"), nil
+				}
+				f.p.health = func(ver string) probe {
+					if ver == version && f.restarts == 1 {
+						return down
+					}
+					return up
+				}
+				f.p.restart = func() error {
+					f.restarts++
+					restartOrder = append(restartOrder, f.current())
+					return nil
+				}
+			}
+			if c.blockedRollback != "" {
+				f.p.health = func(ver string) probe {
+					if ver == version {
+						observedAt = observedAt.Add(f.u.window)
+						return down
+					}
+					return up
+				}
+				f.p.restart = func() error {
+					restartOrder = append(restartOrder, f.current())
+					return nil
+				}
+				f.p.saveState = func() error {
+					if f.current() != version || f.p.st.Refused[version] != triggerDropRestartDenied {
+						t.Fatal("the checked rollback refusal was not retained before switching")
+					}
+					refusedSaved = true
+					return nil
+				}
+				f.u.restartLedger = func() ([]byte, error) {
+					f.u.triggerDropProof = func() (triggerDropProof, error) { return triggerDropProof{}, fs.ErrNotExist }
+					switch c.blockedRollback {
+					case "interrupted":
+						// Interrupt rollback after saving the refusal but before relinking current.
+						healthy := filepath.Join(f.root, previous, "healthy")
+						if err := os.Remove(healthy); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Mkdir(healthy, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(healthy, "fixture"), nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					case "replacement":
+						if err := os.Remove(filepath.Join(f.root, previous, "fleet-coordinator")); err != nil {
+							t.Fatal(err)
+						}
+						if err := f.p.r.WriteFile(previous+"/fleet-coordinator", []byte("another binary"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					case "corrupt":
+						if err := os.WriteFile(filepath.Join(f.u.cacheDir, "trigger-drop-rollback.json"), []byte("{broken"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return nil, errors.New("ledger timeout")
+				}
+			}
 			r := f.run(version)
 			wantReceipt := ""
 			if c.reliesOn != "" {
 				wantReceipt = "release=" + version + " archive=" + c.reliesOn
+			}
+			if c.blockedRollback != "" {
+				if c.blockedRollback == "interrupted" {
+					if r.State != "error" || !strings.Contains(str(r.Error), "cannot reset rollback health marker") ||
+						!refusedSaved || f.current() != version || !slices.Equal(restartOrder, []string{version}) {
+						t.Fatalf("rollback did not stop after saving its refusal: %+v current=%s restarts=%v", r, f.current(), restartOrder)
+					}
+					if err := os.RemoveAll(filepath.Join(f.root, previous, "healthy")); err != nil {
+						t.Fatal(err)
+					}
+					f.u.restartLedger = func() ([]byte, error) {
+						t.Fatal("a persisted refusal must not retry the ledger or denied release")
+						return nil, nil
+					}
+					r = f.run(version)
+				}
+				if c.blockedRollback == "allowed" || c.blockedRollback == "interrupted" {
+					if r.State != "refused" || str(r.Error) != triggerDropRestartDenied || !refusedSaved ||
+						f.current() != previous || !slices.Equal(restartOrder, []string{version, previous}) {
+						t.Fatalf("checked rollback did not recover: %+v current=%s restarts=%v", r, f.current(), restartOrder)
+					}
+					// The next timer pass observes the restored release and must not retry the denied candidate.
+					if next := f.run(version); next == nil || next.State != "ok" ||
+						f.current() != previous || !slices.Equal(restartOrder, []string{version, previous}) {
+						t.Fatalf("timer retried denied candidate: %+v current=%s restarts=%v", next, f.current(), restartOrder)
+					}
+				} else if r.State != "error" || !strings.Contains(str(r.Error), "checked rollback unavailable") || refusedSaved ||
+					f.current() != version || !slices.Equal(restartOrder, []string{version}) {
+					t.Fatalf("unsafe rollback was not refused: %+v current=%s restarts=%v", r, f.current(), restartOrder)
+				}
+				if target, err := f.p.r.Readlink("previous"); err != nil || target != previous || dumped || relied != wantReceipt {
+					t.Fatalf("rollback altered retained evidence: previous=%q (%v) dumped=%t relied=%q", target, err, dumped, relied)
+				}
+				return
+			}
+			if c.listenerLedger != "" {
+				wantCurrent, wantState, wantRefusal := previous, "refused", triggerDropRestartDenied
+				if c.listenerLedger == "t" {
+					wantCurrent, wantState, wantRefusal = version, "ok", ""
+				}
+				if string(r.State) != wantState || str(r.Error) != wantRefusal ||
+					f.current() != wantCurrent || refusedSaved != (wantRefusal != "") ||
+					listenerCalls != 1 || !slices.Equal(restartOrder, []string{wantCurrent}) {
+					t.Fatalf("listener recovery: %+v current=%s listener=%d restarts=%v saved=%t",
+						r, f.current(), listenerCalls, restartOrder, refusedSaved)
+				}
+				return
 			}
 			if c.moved {
 				got, currentErr := f.p.r.Readlink("current")
@@ -411,8 +586,13 @@ func migrationNeedsUsableDump(t *testing.T) {
 			}
 			if c.unhealthy {
 				saved, err := f.p.r.Readlink("previous")
-				if r.State != "refused" || str(r.Error) != "unhealthy" || f.current() != previous ||
-					err != nil || saved != previous || f.restarts != 5 || dumped || relied != wantReceipt {
+				wantRefusal := triggerDropRestartDenied
+				if c.exhaustedLedger == "t" {
+					wantRefusal = "unhealthy"
+				}
+				if r.State != "refused" || str(r.Error) != wantRefusal || f.current() != previous ||
+					err != nil || saved != previous || f.restarts != 5 || refusedSaved != (wantRefusal == triggerDropRestartDenied) ||
+					dumped || relied != wantReceipt {
 					t.Fatalf("guarded rollback: result=%+v current=%s previous=%q (%v) restarts=%d dumped=%t relied=%q",
 						r, f.current(), saved, err, f.restarts, dumped, relied)
 				}
@@ -471,7 +651,8 @@ func resumedGuardedCoordinator(t *testing.T) {
 		{name: "ambiguous ledger", malformed: true, wantError: "cannot establish"},
 		{name: "fresh exact pair"},
 		{name: "already applied without proof", applied: true, revoked: true, expired: true},
-		{name: "unhealthy candidate rolls back to checked release", broken: true},
+		{name: "unhealthy guarded candidate stops without a checked rollback receipt", broken: true},
+		{name: "unhealthy ordinary coordinator uses the ordinary rollback", broken: true, ordinary: true},
 		{name: "healthy coordinator is observed without restarting", healthy: true},
 		{name: "ordinary coordinator resumes without the restart ledger", ordinary: true, revoked: true},
 	} {
@@ -585,10 +766,24 @@ func resumedGuardedCoordinator(t *testing.T) {
 				}
 			} else {
 				result := f.run(candidate)
-				if c.broken {
+				if c.broken && c.ordinary {
+					// The initial unhealthy resume probe consumes an ordinary attempt without
+					// restarting: two candidate restarts and one rollback restart follow.
+					starts, startsErr := r.ReadFile(candidate + "/starts")
+					saved, previousErr := r.Readlink("previous")
 					if result == nil || result.State != "refused" || str(result.Error) != "unhealthy" ||
-						f.current() != previous || f.restarts != 4 {
-						t.Fatalf("resume did not roll back to %s: %+v; current=%s restarts=%d", previous, result, f.current(), f.restarts)
+						f.current() != previous || saved != previous || previousErr != nil ||
+						f.restarts != 3 || string(starts) != "3\n" || startsErr != nil {
+						t.Fatalf("ordinary resume did not roll back to %s: %+v; current=%s previous=%q (%v) restarts=%d starts=%q (%v)",
+							previous, result, f.current(), saved, previousErr, f.restarts, starts, startsErr)
+					}
+					return
+				}
+				if c.broken {
+					saved, err := r.Readlink("previous")
+					if result == nil || result.State != "error" || !strings.Contains(str(result.Error), "checked rollback unavailable") ||
+						f.current() != candidate || err != nil || saved != previous || f.restarts != 3 {
+						t.Fatalf("guarded resume used unchecked rollback: %+v; current=%s restarts=%d", result, f.current(), f.restarts)
 					}
 					return
 				}

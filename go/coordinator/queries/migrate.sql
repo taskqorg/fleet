@@ -12,6 +12,10 @@ SELECT (NOT EXISTS (
 -- name: MigrationApplied :one
 SELECT EXISTS(SELECT 1 FROM schema_migration WHERE id = @id::text);
 
+-- name: MigrationTriggerDropDatabaseMatches :one
+SELECT (pg_catalog.current_database()::text = @database_name::text
+ AND session_user::text = @role_name::text AND current_user::text = @role_name::text)::boolean AS matches;
+
 -- name: MigrationRecord :exec
 INSERT INTO schema_migration(id) VALUES (@id::text);
 

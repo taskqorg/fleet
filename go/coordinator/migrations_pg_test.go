@@ -2,10 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"fleet/coordinator/db"
+	"fleet/updatedrain"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -52,6 +59,9 @@ func TestMigrationKeepsRows(t *testing.T) {
 	cloneTestDB(t, name)
 	ctx := t.Context()
 	url := testPGURL("fleet", name, sock, port)
+	t.Run("guarded trigger drop first execution", func(t *testing.T) {
+		guardedTriggerDropFirstExecution(t, url)
+	})
 	apply := func(id, body string) {
 		t.Helper()
 		if err := applyMigrations(ctx, url, []migration{{id: id, body: body}}); err != nil {
@@ -182,6 +192,115 @@ INSERT INTO account_inspection(id,account_id,execution_id,host_id,project_id,pay
 SELECT o.id,o.account_id,o.execution_id,o.host_id,o.project_id,o.payload FROM fleet_saved.migration_row s, jsonb_populate_record(NULL::account_inspection, s.old_row) o
 WHERE s.migration='$from' AND s.table_name='account_inspection' ON CONFLICT DO NOTHING;`, "$from", "20991231T2358Z_one_record"))
 	expect("two records again", state, strings.Replace(before, "1 readings", "0 readings", 1))
+}
+
+// This database is already a disposable clone. Wrap its Unix transport so this
+// one branch exercises the guarded path without contacting a real updater.
+func guardedTriggerDropFirstExecution(t *testing.T, url string) {
+	ctx := t.Context()
+	if runtime.GOOS == "linux" {
+		actual, err := pgx.Connect(ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		isolated := updatedrain.IsolatedTriggerDropDB(actual.PgConn().Conn())
+		actual.Close(context.Background())
+		if !isolated {
+			t.Fatal("the real disposable PostgreSQL socket did not qualify under the non-service test identity")
+		}
+	}
+	cfg, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := cfg.DialFunc
+	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return struct{ net.Conn }{conn}, nil
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	const id = updatedrain.TriggerDropMigrationID
+	if _, err := conn.Exec(ctx, "DELETE FROM schema_migration WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "CREATE TABLE isolated_drop_probe (keep text, remove text)"); err != nil {
+		t.Fatal(err)
+	}
+	ms := []migration{{id: id, body: "ALTER TABLE isolated_drop_probe DROP COLUMN remove"}}
+	check := func(wantApplied bool) {
+		t.Helper()
+		var applied, columnPresent bool
+		err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM schema_migration WHERE id = $1),
+			EXISTS (SELECT FROM pg_catalog.pg_attribute
+				WHERE attrelid = 'isolated_drop_probe'::regclass AND attname = 'remove' AND NOT attisdropped)`, id).
+			Scan(&applied, &columnPresent)
+		if err != nil || applied != wantApplied || columnPresent == wantApplied {
+			t.Fatalf("applied=%t column-present=%t, want %t/%t: %v", applied, columnPresent, wantApplied, !wantApplied, err)
+		}
+	}
+	denied := errors.New("updater stopped, proof revoked or unavailable")
+	wrongDB := errors.New("different migration database or role")
+	identityCheck := func(databaseName, roleName string) func(context.Context, *db.Queries, net.Conn) error {
+		return func(ctx context.Context, q *db.Queries, _ net.Conn) error {
+			matches, err := q.MigrationTriggerDropDatabaseMatches(ctx, db.MigrationTriggerDropDatabaseMatchesParams{
+				DatabaseName: databaseName, RoleName: roleName,
+			})
+			if err != nil {
+				return err
+			}
+			if !matches {
+				return wrongDB
+			}
+			return nil
+		}
+	}
+	checkDB := identityCheck(cfg.Database, cfg.User)
+	for _, target := range []struct{ database, role string }{{"other", cfg.User}, {cfg.Database, "other"}} {
+		neverApprove := func(context.Context) (time.Time, error) {
+			t.Fatal("incorrect database or role requested startup approval")
+			return time.Time{}, denied
+		}
+		err := applyMigrationStepsWithTriggerDropApproval(ctx, conn, ms, identityCheck(target.database, target.role), neverApprove)
+		if !errors.Is(err, wrongDB) {
+			t.Fatalf("guarded migration accepted the wrong database or role: %v", err)
+		}
+		check(false)
+	}
+	apply := func(until time.Time, approvalError error) error {
+		return applyMigrationStepsWithTriggerDropApproval(ctx, conn, ms, checkDB, func(context.Context) (time.Time, error) {
+			return until, approvalError
+		})
+	}
+	if err := apply(time.Time{}, denied); !errors.Is(err, denied) {
+		t.Fatalf("first start with no approval: %v", err)
+	}
+	check(false)
+	if err := apply(time.Now().Add(-time.Second), nil); err == nil || !strings.Contains(err.Error(), "expired before execution") {
+		t.Fatalf("first start with stale approval: %v", err)
+	}
+	check(false)
+	if err := apply(time.Now().Add(5*time.Second), nil); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := applyMigrationStepsWithTriggerDropApproval(ctx, conn, ms, checkDB, func(context.Context) (time.Time, error) {
+		t.Fatal("already-applied migration requested another approval")
+		return time.Time{}, denied
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	// Later checks in the enclosing fixture use the cloned schema at HEAD.
+	if _, err := conn.Exec(ctx, "DROP TABLE isolated_drop_probe"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // applyMigrations applies the migrations schema_migration does not list yet, in the order given.

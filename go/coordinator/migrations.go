@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"fleet/coordinator/db"
+	"fleet/updatedrain"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -273,6 +275,29 @@ func migrationCurrent(ctx context.Context, conn *pgx.Conn, ms []migration, files
 }
 
 func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
+	return applyMigrationStepsWithTriggerDropApproval(ctx, conn, ms, checkTriggerDropDatabase, updatedrain.RequestTriggerDropStart)
+}
+
+func checkTriggerDropDatabase(ctx context.Context, q *db.Queries, conn net.Conn) error {
+	if err := updatedrain.CheckProductionTriggerDropPeer(ctx, conn); err != nil {
+		return err
+	}
+	matches, err := q.MigrationTriggerDropDatabaseMatches(ctx, db.MigrationTriggerDropDatabaseMatchesParams{
+		DatabaseName: updatedrain.TriggerDropDatabase, RoleName: updatedrain.TriggerDropDatabaseRole,
+	})
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return errors.New("guarded trigger migration database or role differs from the PDS18 backup/ledger endpoint")
+	}
+	return nil
+}
+
+func applyMigrationStepsWithTriggerDropApproval(ctx context.Context, conn *pgx.Conn, ms []migration,
+	checkTriggerDropDB func(context.Context, *db.Queries, net.Conn) error,
+	approveTriggerDrop func(context.Context) (time.Time, error),
+) error {
 	if err := migrateLocked(ctx, conn, "", func(_ *db.Queries, tx pgx.Tx) error {
 		saving, err := migrationSaveFunctions()
 		if err != nil {
@@ -285,13 +310,19 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 	}
 	for _, m := range ms {
 		pinnedIndex := m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body)
+		guardedDrop := m.id == updatedrain.TriggerDropMigrationID
 		var isolation pgx.TxIsoLevel
-		if pinnedIndex {
-			// The type check must use a snapshot taken after the table lock,
+		if pinnedIndex || guardedDrop {
+			// These checks must use a new snapshot after taking the lock,
 			// even when the connection defaults to Repeatable Read.
 			isolation = pgx.ReadCommitted
 		}
 		err := migrateLocked(ctx, conn, isolation, func(q *db.Queries, tx pgx.Tx) error {
+			if guardedDrop {
+				if err := q.MigrationSetSearchPath(ctx, "pg_catalog, public, pg_temp"); err != nil {
+					return err
+				}
+			}
 			// Decided under the lock: another coordinator may have applied this migration while this one waited for it.
 			if applied, err := q.MigrationApplied(ctx, m.id); err != nil || applied {
 				return err
@@ -313,6 +344,23 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 					// builds while keeping the standard lock and run timeouts.
 					if err := q.LiveStatementTimeout(ctx, "60s"); err != nil {
 						return err
+					}
+				}
+				if guardedDrop && !updatedrain.IsolatedTriggerDropDB(conn.PgConn().Conn()) {
+					if err := checkTriggerDropDB(ctx, q, conn.PgConn().Conn()); err != nil {
+						return err
+					}
+					// The reviewed migration takes this same lock first. Obtain it
+					// before authorization so waiting for the table cannot spend the grant.
+					if _, err := tx.Exec(ctx, "LOCK TABLE public.trigger IN ACCESS EXCLUSIVE MODE"); err != nil {
+						return err
+					}
+					until, err := approveTriggerDrop(ctx)
+					if err != nil {
+						return err
+					}
+					if !time.Now().Before(until) {
+						return errors.New("guarded trigger migration first-start approval expired before execution")
 					}
 				}
 				// Simple protocol runs the whole migration in one query inside the transaction.

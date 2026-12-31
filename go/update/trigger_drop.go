@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"fleet/obs"
+	"fleet/updatedrain"
 )
 
 const triggerDropProofPath = "/var/lib/fleet-update/trigger-drop-proof.json"
+const triggerDropRestartDenied = "guarded-restart-denied"
 
 type triggerDropManifest struct {
 	Version            string
@@ -68,7 +70,8 @@ func readManualTriggerDrop() ([]byte, error) {
 
 func manualTriggerDropCommand(ctx context.Context) *obs.Cmd {
 	cmd := obs.CommandContext(ctx, "/usr/bin/psql", "-XwAt", "-v", "ON_ERROR_STOP=1",
-		"-h", "/var/run/postgresql", "-p", "5432", "-U", "fleet", "-d", "fleet",
+		"-h", updatedrain.TriggerDropDatabaseSocket, "-p", updatedrain.TriggerDropDatabasePort,
+		"-U", updatedrain.TriggerDropDatabaseRole, "-d", updatedrain.TriggerDropDatabase,
 		"-c", "SELECT EXISTS (SELECT FROM public.schema_migration WHERE id = '"+guardedTriggerDrop+"')")
 	// Connection parameters in the caller's environment must not redirect the ledger read.
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "PGPASSFILE=/dev/null"}
@@ -132,27 +135,60 @@ type triggerDropProof struct {
 	EvidenceSHA256 string
 }
 
+// triggerDropRollback is an updater receipt, not authority to start Candidate.
+// It survives expiry or removal of the proof used to permit the switch.
+type triggerDropRollback struct {
+	Candidate       triggerDropIdentity
+	Rollback        triggerDropIdentity
+	RollbackGuarded *bool
+}
+
 func readTriggerDropProof() (triggerDropProof, error) {
 	var proof triggerDropProof
-	f, err := os.OpenFile(triggerDropProofPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	err := readTriggerDropState(triggerDropProofPath, 0, &proof)
+	return proof, err
+}
+
+func readTriggerDropState(path string, uid uint32, into any) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return proof, err
+		return err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return proof, err
+		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 ||
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uid ||
 		info.Size() > 16*1024 {
-		return proof, errors.New("invalid trigger drop proof file")
+		return errors.New("invalid trigger drop state file")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 16*1024))
 	if err != nil {
-		return proof, err
+		return err
 	}
-	err = json.Unmarshal(data, &proof)
-	return proof, err
+	return json.Unmarshal(data, into)
+}
+
+func (u *updater) triggerDropRollbackPath() (string, error) {
+	// runPDS18 sets cacheDir to the root updater's state directory, outside the
+	// service user's releases tree. A symlink or writable directory is not trusted.
+	info, err := os.Lstat(u.cacheDir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", errors.New("untrusted updater state directory")
+	}
+	return filepath.Join(u.cacheDir, "trigger-drop-rollback.json"), nil
+}
+
+func (u *updater) saveTriggerDropRollback(receipt triggerDropRollback) error {
+	path, err := u.triggerDropRollbackPath()
+	if err != nil {
+		return err
+	}
+	return writeJSON(path, receipt, 0o600)
 }
 
 type triggerDropGuard struct {
@@ -202,53 +238,50 @@ func (u *updater) planDatabase(p *part, candidate, staged string) (triggerDropGu
 	return guard, u.prepareDatabase(candidate, plan.mode)
 }
 
-func (guard triggerDropGuard) check(u *updater, p *part, candidate string, prepared bool) (string, error) {
+func (guard triggerDropGuard) check(u *updater, p *part, candidate string, prepared bool) (triggerDropRollback, error) {
 	// Return the exact rollback target so the guarded switch can write it to previous.
 	target, err := p.r.Readlink("current")
 	if err != nil || !verRe.MatchString(target) {
-		return "", errors.New("trigger drop requires a known coordinator rollback release")
+		return triggerDropRollback{}, errors.New("trigger drop requires a known coordinator rollback release")
 	}
-	if err := guard.checkPair(u, p, candidate, target, prepared); err != nil {
-		return "", err
-	}
-	return target, nil
+	return guard.checkPair(u, p, candidate, target, prepared)
 }
 
-func (guard triggerDropGuard) checkPair(u *updater, p *part, candidate, target string, prepared bool) error {
+func (guard triggerDropGuard) checkPair(u *updater, p *part, candidate, target string, prepared bool) (checked triggerDropRollback, err error) {
 	if !slices.Contains(guard.manifest.CheckedWith, target) {
-		return fmt.Errorf("trigger drop rollback release %s is outside checkedWith for %s", target, candidate)
+		return checked, fmt.Errorf("trigger drop rollback release %s is outside checkedWith for %s", target, candidate)
 	}
 	proof, err := u.triggerDropProof()
 	if err != nil {
-		return fmt.Errorf("trigger drop exact-pair proof: %w", err)
+		return checked, fmt.Errorf("trigger drop exact-pair proof: %w", err)
 	}
 	if proof.Evidence == "" || !fullHex(proof.EvidenceSHA256, 64) {
-		return errors.New("trigger drop exact-pair proof requires a retained evidence reference and SHA-256")
+		return checked, errors.New("trigger drop exact-pair proof requires a retained evidence reference and SHA-256")
 	}
 	data, err := p.r.ReadFile(target + "/release.json")
 	if err != nil {
-		return err
+		return checked, err
 	}
 	var rollback triggerDropManifest
 	if err := json.Unmarshal(data, &rollback); err != nil {
-		return err
+		return checked, err
 	}
 	if rollback.Version != target || proof.Rollback.Version != target || !fullHex(rollback.Commit, 40) ||
 		proof.Rollback.Commit != rollback.Commit || guard.manifest.Version != candidate ||
 		proof.Candidate.Version != candidate || !fullHex(guard.manifest.Commit, 40) ||
 		proof.Candidate.Commit != guard.manifest.Commit {
-		return errors.New("trigger drop exact-pair proof does not match release identities")
+		return checked, errors.New("trigger drop exact-pair proof does not match release identities")
 	}
 	old, err := p.r.Open(target + "/fleet-coordinator")
 	if err != nil {
-		return err
+		return checked, err
 	}
 	oldDigest, err := hashCoordinator(old)
 	if err != nil {
-		return err
+		return checked, err
 	}
 	if oldDigest != proof.Rollback.CoordinatorSHA256 {
-		return errors.New("trigger drop exact-pair proof does not match rollback coordinator SHA-256")
+		return checked, errors.New("trigger drop exact-pair proof does not match rollback coordinator SHA-256")
 	}
 	var next *os.File
 	if prepared {
@@ -257,19 +290,19 @@ func (guard triggerDropGuard) checkPair(u *updater, p *part, candidate, target s
 		next, err = os.Open(filepath.Join(guard.staged, "fleet-coordinator"))
 	}
 	if err != nil {
-		return err
+		return checked, err
 	}
 	nextDigest, err := hashCoordinator(next)
 	if err != nil {
-		return err
+		return checked, err
 	}
 	if nextDigest != proof.Candidate.CoordinatorSHA256 {
-		return errors.New("trigger drop exact-pair proof does not match candidate coordinator SHA-256")
+		return checked, errors.New("trigger drop exact-pair proof does not match candidate coordinator SHA-256")
 	}
 	if recentVerifiedDump(u.backupDir, candidate, u.now()) == "" {
-		return errors.New("trigger drop requires a full restore-tested PostgreSQL archive no older than 24 hours")
+		return checked, errors.New("trigger drop requires a full restore-tested PostgreSQL archive no older than 24 hours")
 	}
-	return nil
+	return triggerDropRollback{Candidate: proof.Candidate, Rollback: proof.Rollback, RollbackGuarded: &rollback.GuardedTriggerDrop}, nil
 }
 
 // checkRestart revalidates a guarded release already linked as current. The
@@ -285,7 +318,7 @@ func (guard triggerDropGuard) checkRestart(u *updater, p *part, candidate string
 		if err != nil || !verRe.MatchString(rollback) || rollback == candidate {
 			return errors.New("trigger drop requires a known coordinator rollback release")
 		}
-		if err := guard.checkPair(u, p, candidate, rollback, true); err != nil {
+		if _, err := guard.checkPair(u, p, candidate, rollback, true); err != nil {
 			return err
 		}
 		if previous, err := p.r.Readlink("previous"); err != nil || previous != rollback {
@@ -294,6 +327,68 @@ func (guard triggerDropGuard) checkRestart(u *updater, p *part, candidate string
 	}
 	if current, err := p.r.Readlink("current"); err != nil || current != candidate {
 		return errors.New("guarded coordinator release is no longer current")
+	}
+	return nil
+}
+
+// rollbackTarget trusts the retained switch receipt only to start an unguarded
+// rollback. With an unknown ledger a guarded previous release could run DROP.
+func (guard triggerDropGuard) rollbackTarget(u *updater, p *part, candidate string) (string, error) {
+	path, err := u.triggerDropRollbackPath()
+	if err != nil {
+		return "", err
+	}
+	var receipt triggerDropRollback
+	if err := readTriggerDropState(path, uint32(os.Geteuid()), &receipt); err != nil {
+		return "", fmt.Errorf("cannot read checked rollback receipt: %w", err)
+	}
+	target := receipt.Rollback.Version
+	if receipt.Candidate.Version != candidate || receipt.Candidate.Commit != guard.manifest.Commit ||
+		!verRe.MatchString(target) || target == candidate || !slices.Contains(guard.manifest.CheckedWith, target) ||
+		receipt.RollbackGuarded == nil || *receipt.RollbackGuarded {
+		return "", errors.New("checked rollback receipt does not identify an unguarded release for current")
+	}
+	for index, identity := range []triggerDropIdentity{receipt.Candidate, receipt.Rollback} {
+		if !fullHex(identity.Commit, 40) || !fullHex(identity.CoordinatorSHA256, 64) {
+			return "", errors.New("invalid checked rollback identity")
+		}
+		data, err := p.r.ReadFile(identity.Version + "/release.json")
+		if err != nil {
+			return "", err
+		}
+		var manifest triggerDropManifest
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			return "", err
+		}
+		isCandidate := index == 0
+		if manifest.Version != identity.Version || manifest.Commit != identity.Commit ||
+			manifest.GuardedTriggerDrop != isCandidate || (isCandidate && !slices.Contains(manifest.CheckedWith, target)) {
+			return "", fmt.Errorf("checked coordinator manifest changed for %s", identity.Version)
+		}
+		binary, err := p.r.Open(identity.Version + "/fleet-coordinator")
+		if err != nil {
+			return "", err
+		}
+		digest, err := hashCoordinator(binary)
+		if err != nil {
+			return "", err
+		}
+		if digest != identity.CoordinatorSHA256 {
+			return "", fmt.Errorf("checked coordinator SHA-256 changed for %s", identity.Version)
+		}
+	}
+	if err := checkTriggerDropRollbackLinks(p.r, candidate, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func checkTriggerDropRollbackLinks(root *os.Root, candidate, target string) error {
+	if current, err := root.Readlink("current"); err != nil || current != candidate {
+		return errors.New("guarded coordinator release is no longer current")
+	}
+	if previous, err := root.Readlink("previous"); err != nil || previous != target {
+		return errors.New("checked rollback release is no longer previous")
 	}
 	return nil
 }

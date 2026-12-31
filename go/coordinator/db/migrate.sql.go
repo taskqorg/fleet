@@ -143,6 +143,23 @@ func (q *Queries) MigrationSetSearchPath(ctx context.Context, searchPath interfa
 	return err
 }
 
+const migrationTriggerDropDatabaseMatches = `-- name: MigrationTriggerDropDatabaseMatches :one
+SELECT (pg_catalog.current_database()::text = $1::text
+ AND session_user::text = $2::text AND current_user::text = $2::text)::boolean AS matches
+`
+
+type MigrationTriggerDropDatabaseMatchesParams struct {
+	DatabaseName string
+	RoleName     string
+}
+
+func (q *Queries) MigrationTriggerDropDatabaseMatches(ctx context.Context, arg MigrationTriggerDropDatabaseMatchesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, migrationTriggerDropDatabaseMatches, arg.DatabaseName, arg.RoleName)
+	var matches bool
+	err := row.Scan(&matches)
+	return matches, err
+}
+
 const schemaFileHash = `-- name: SchemaFileHash :one
 SELECT sha256 FROM schema_file WHERE name = $1
 `

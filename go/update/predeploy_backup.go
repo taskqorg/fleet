@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"fleet/obs"
+	"fleet/updatedrain"
 )
 
 const backupRoot = "/backup/fleet"
@@ -29,7 +30,7 @@ const (
 	backupFresh
 )
 
-const guardedTriggerDrop = "20261230T1411Z_drop_trigger_task_project"
+const guardedTriggerDrop = updatedrain.TriggerDropMigrationID
 
 type databasePlan struct {
 	mode               backupMode

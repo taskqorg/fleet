@@ -357,7 +357,7 @@ func (u *updater) runPDS18() error {
 		log.Printf("pre-deploy restore check: %v", err)
 	}
 	save := func() error { return writeJSON(stateFile, st, 0o644) }
-	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
+	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, guardFirstStart: true, app: "dist/app", uiPool: "/home/fleet/ui",
 		bins: []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"}, drainHome: "/home/fleet",
 		restart: restartPDS18Coordinator, coordinatorHealth: u.coordinatorHealth, saveState: save, st: &st.Coordinator}
 	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: pdsExecutorData, drainHome: "/home/fleet-agent", selfExec: true, bins: []string{"fleet-executor"},

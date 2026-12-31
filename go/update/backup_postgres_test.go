@@ -26,6 +26,56 @@ func TestBackup(t *testing.T) {
 	t.Run("manual trigger drop", manualTriggerDropNeedsAppliedLedger)
 	t.Run("manual coordinator rollback", manualCoordinatorRollback)
 	t.Run("guarded previous ledger", guardedPreviousNeedsAppliedLedger)
+	t.Run("guarded restore expiry stays inside the backup root", guardedRestoreExpiryUsesBackupRoot)
+}
+
+func guardedRestoreExpiryUsesBackupRoot(t *testing.T) {
+	const ver = "1.261111.7"
+	for _, name := range []string{"daily/fleet-20261231.dump", "pre-deploy/fleet-pre-" + ver + ".dump"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			archive := filepath.Join(dir, name)
+			started := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+			now := started.Add(time.Hour)
+			u := &updater{backupDir: dir, now: func() time.Time { return now }}
+			if err := os.Mkdir(filepath.Dir(archive), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(archive, []byte("isolated archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(archive, started, started); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark := archive + ".verified"
+			if err := os.WriteFile(mark, []byte(archiveIdentity(info)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at := started.Add(time.Minute)
+			if err := os.Chtimes(mark, at, at); err != nil {
+				t.Fatal(err)
+			}
+			want := started.Add(24 * time.Hour)
+			if expiry, err := u.triggerDropRestoreExpiry(ver); err != nil || !expiry.Equal(want) {
+				t.Fatalf("expiry %s, want %s: %v", expiry, want, err)
+			}
+			now = want.Add(time.Millisecond)
+			if _, err := u.triggerDropRestoreExpiry(ver); err == nil {
+				t.Fatal("expired restore proof accepted")
+			}
+			now = started.Add(time.Hour)
+			if err := os.Remove(mark); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := u.triggerDropRestoreExpiry(ver); err == nil {
+				t.Fatal("withdrawn restore proof accepted")
+			}
+		})
+	}
 }
 
 // An old global marker cannot skip the next drill. A failed proof must retain older dumps.
