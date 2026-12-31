@@ -1294,12 +1294,16 @@ func telemetryWhere(q *Request, r *contract.TelemetryQueryRequest, out *contract
 func readAtlasSpanRows(q *Request, where, selector string, params map[string]string) ([]spanRow, error) {
 	const attrs = `mapFilter((k,v) -> k IN ('fleet.tool', 'fleet.mcp.tool', 'fleet.operation',
 		'fleet.decision.version', 'fleet.decision.outcome', 'fleet.decision.reason', 'http.response.status_code'), attrs)`
+	limit := ""
+	if params["limit"] != "" {
+		limit = " LIMIT {limit:UInt32}"
+	}
 	var rows []spanRow
 	err := spanStore.QueryWith(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, attrs)+`, actor AS Actor FROM span
 	WHERE (`+where+`) AND (`+selector+`) AND start < {to:DateTime64(6, 'UTC')}
 	AND `+spanEndSQL+` >= {from:DateTime64(6, 'UTC')}
 	AND `+spanEndSQL+` < {to:DateTime64(6, 'UTC')}
-	ORDER BY `+spanEndSQL+` DESC, trace_id, span_id LIMIT 1 BY trace_id, span_id LIMIT {limit:UInt32}`,
+	ORDER BY `+spanEndSQL+` DESC, trace_id, span_id LIMIT 1 BY trace_id, span_id`+limit,
 		params, telemetryQueryLimits, &rows)
 	return rows, err
 }

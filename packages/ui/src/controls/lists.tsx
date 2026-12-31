@@ -185,6 +185,8 @@ export function Presets(p: {
   system?: string[];
   /** Optional tooltip and accessible description per system preset to clarify its scope. */
   systemTips?: Record<string, string>;
+  detail?: (name: string) => string;
+  saveLabel?: string;
   presets: string[]; active: string | null; onPick: (name: string) => void; onSave: (name: string) => void; onUnpin: (name: string) => void;
   /**
    * The view the section's navigation counter counts (nav-rail.md, Counters), null when the counter is off. With onCount,
@@ -229,7 +231,7 @@ export function Presets(p: {
                 onContextMenu={e => onContext(n, e)}
                 onKeyDown={e => onKey(n, e)}
               >
-                {n}
+                {n}<Show when={p.detail?.(n)}>{detail => <small>{detail()}</small>}</Show>
               </button>
             </span>
           );
@@ -246,7 +248,7 @@ export function Presets(p: {
               onContextMenu={e => onContext(n, e)}
               onKeyDown={e => onKey(n, e)}
             >
-              <Icon name="pin" />{n}
+              <Icon name="pin" />{n}<Show when={p.detail?.(n)}>{detail => <small>{detail()}</small>}</Show>
             </button>
             <button type="button" class="x" aria-label={`Remove view ${n}`} data-tip="Remove" onClick={() => p.onUnpin(n)}>
               <Icon name="x" />
@@ -256,7 +258,7 @@ export function Presets(p: {
       </For>
       <Show
         when={naming() !== null}
-        fallback={<Button label="Save view" icon="save" iconOnly kind="quiet" onClick={() => setNaming('')} />}
+        fallback={<Button label={p.saveLabel ?? 'Save view'} icon="save" iconOnly={!p.saveLabel} kind="quiet" onClick={() => setNaming('')} />}
       >
         <span class="naming">
           <Input

@@ -1,6 +1,6 @@
 import { runCaption } from "./observations.ts";
 // Atlas 02 geometry from the selected renderer. Rendering state and caches are private to each mounted map.
-import { channelName, familyTone, grammar, key as groupKey, outcomes, tone } from "./model.ts";
+import { channelName, dayMs, familyTone, grammar, key as groupKey, outcomes, tone } from "./model.ts";
 import {
   tau,
   sky,
@@ -59,9 +59,8 @@ export function createMap(extensions = {}, storage) {
     (y - h * S.cy) * S.z + h / 2,
   ];
   const angleOf = (t) => tau * ((t - L - S.from) / S.span - 0.25);
-  function exchange(r, x, y, sz, active = true, large = false) {
-    let c = tint(r) || sky,
-      fresh = S.arrivals.has(r.id);
+  function exchange(r, x, y, sz, active = true) {
+    let c = tint(r) || sky;
     let rule = outcomes[r.outcome] || outcomes.unknown;
     let tail =
       rule.glyph === "dot"
@@ -85,9 +84,7 @@ export function createMap(extensions = {}, storage) {
       c +
       '" stroke-linecap="round" fill="none" opacity="' +
       (active ? 1 : 0.22) +
-      '"><g class="' +
-      (fresh && !large ? "arrival " + rule.motion : "") +
-      '"><path d="M-10 -4Q-17 0 -10 4" stroke-width="2.6" opacity=".6"/>' +
+      '"><g><path d="M-10 -4Q-17 0 -10 4" stroke-width="2.6" opacity=".6"/>' +
       tail +
       "</g></g>"
     );
@@ -304,16 +301,72 @@ export function createMap(extensions = {}, storage) {
     }
     return state;
   }
+  function packDay() {
+    const width = Math.max(1, w - 28), height = Math.max(1, h - 45);
+    const weights = bins.map(b => 1.7 + Math.pow(b.a.length, .29));
+    const scale = Math.sqrt(width * height * .465 / (Math.PI * weights.reduce((sum, value) => sum + value ** 2, 0)));
+    let packed = [];
+    function partition(first, last, x, y, width, height) {
+      if (last === first + 1) {
+        packed[first] = { x: x + width / 2, y: y + height / 2, r: Math.max(1, .43 * Math.min(width, height)) };
+        return;
+      }
+      const total = weights.slice(first, last).reduce((sum, weight) => sum + weight ** 2, 0);
+      let middle = first + 1, left = weights[first] ** 2;
+      while (middle < last - 1 && left + weights[middle] ** 2 / 2 < total / 2) left += weights[middle++] ** 2;
+      const fraction = left / total;
+      if (width > height) {
+        partition(first, middle, x, y, width * fraction, height);
+        partition(middle, last, x + width * fraction, y, width * (1 - fraction), height);
+      } else {
+        partition(first, middle, x, y, width, height * fraction);
+        partition(middle, last, x, y + height * fraction, width, height * (1 - fraction));
+      }
+    }
+    if (bins.length <= 60) {
+      for (let factor = 1; factor > .1; factor *= .956) {
+        packed = [];
+        for (const [index, weight] of weights.entries()) {
+          const r = Math.min(.435 * Math.min(width, height), weight * scale) * factor;
+          let point, best = -Infinity;
+          for (let sample = 0; sample < 530; sample++) {
+            const x = 14 + r + ((.31 + .618033989 * sample) % 1) * (width - 2 * r);
+            const y = 30 + r + van(sample + 1) * (height - 2 * r);
+            let gap = Math.min(x - r - 14, w - 14 - x - r, y - r - 30, h - 15 - y - r);
+            for (const q of packed) {
+              gap = Math.min(gap, Math.hypot(x - q.x, y - q.y) - r - q.r - 10);
+              if (gap < 0) break;
+            }
+            if (gap < 0) continue;
+            const score = index ? gap - .08 * Math.hypot(x - w * .5, y - h * .5)
+              : -Math.hypot(x - w * .34, y - h * .52);
+            if (score <= best) continue;
+            best = score;
+            point = { x, y, r };
+          }
+          if (!point) break;
+          packed.push(point);
+        }
+        if (packed.length === bins.length) break;
+      }
+    }
+    if (packed.length !== bins.length) partition(0, bins.length, 14, 30, width, height);
+    for (const [index, b] of bins.entries()) {
+      const slots = new Map(b.a.map((r, i) => [r.id, i]));
+      Object.assign(b, packed[index], { slots, phases: slots });
+    }
+  }
   function layout() {
     pos = new Map();
     areas = [];
     if (!ev.length) return;
-    const state = territory(w, h);
+    const dense = ev.length > 100 || bins.length > 10;
+    const state = dense ? (packDay(), null) : territory(w, h);
     for (const b of bins) {
       areas.push(b);
       grow(b, b.r);
     }
-    saveCheckpoint(state);
+    if (state) saveCheckpoint(state);
   }
 
   const rules = [
@@ -326,6 +379,13 @@ export function createMap(extensions = {}, storage) {
           : r.layer === "Coordinator"
             ? "hive"
             : "branch",
+    },
+    {
+      when: (r, lens) => lens === "events",
+      shape: (r) => ({
+        run: "fern", call: "seed", task: "clock", conversation: "hive",
+        question: "branch", delivery: "seed", problem: "fern",
+      })[r.kind] ?? "branch",
     },
     {
       when: (r, lens) =>
@@ -506,6 +566,8 @@ export function createMap(extensions = {}, storage) {
         let p = b.a.map((r) => points.get(r.id)),
           s = "";
 
+        // In the day view the marks themselves trace the spiral at high density.
+        if (S.lens === "events" && p.length > 1000 && !deep) return "";
         let stride = p.length > 55 ? 13 : p.length > 20 ? 8 : 3;
         p.forEach(([u, v], i) => {
           let r = b.a[i],
@@ -634,7 +696,7 @@ export function createMap(extensions = {}, storage) {
         }
       }
     }
-    if (S.lens === "runs") {
+    if (S.lens === "runs" || S.span > dayMs / 96) {
       let ratio = R / b.r;
       for (let r of b.a) {
         let [px, py] = pos.get(r.id),
@@ -970,7 +1032,7 @@ export function createMap(extensions = {}, storage) {
           let t = "No host recorded   " + (S.focus ? count + " / " : "") + n;
           base += path("M12," + (y - 16) + "H" + (w - 12), muted, 0.28);
           labels += group(
-            "group:Unspecified",
+            "group:No host recorded",
             t,
             text(20, y, t, muted, 12, 500, "start"),
           );
@@ -1105,13 +1167,19 @@ export function createMap(extensions = {}, storage) {
           if (!sets.has(key(r))) sets.set(key(r), []);
           sets.get(key(r)).push(r);
         }
+      const byGroup = new Map(areas.map(b => [b.k, b]));
       for (let [task, sets] of threads) {
         if (sets.size < 2) continue;
-        let nodes = areas.filter((b) => sets.has(b.k));
+        let nodes = [...sets.keys()].map(k => byGroup.get(k));
         let centers = nodes.map((b) => screen([b.x, b.y]));
         let mid = [0, 1].map(
           (i) => centers.reduce((v, p) => v + p[i], 0) / centers.length,
         );
+        if (S.span > dayMs / 96) {
+          for (const center of centers) edges += poly([center, mid], tone("task"), .9, .25);
+          labels += group("follow:task:" + task, task, ring(...mid, 4, tone("task"), .8));
+          continue;
+        }
         let center = mid,
           score = Infinity;
         for (let j = -6; j <= 6; j++)
@@ -1321,7 +1389,19 @@ export function createMap(extensions = {}, storage) {
     const singletonFailures = new Set(bins.flatMap(({ a }) =>
       S.lens === "runs" && a.length === 1 && a[0].run && fail(a[0]) ? [a[0].id] : [],
     ));
+    const dotSizes = new Map(areas.map(b => [
+      b.k, Math.max(.55, Math.min(2.45, b.r * 1.4 / Math.sqrt(b.a.length))),
+    ]));
     let colony = "", cores = "", failureFrames = "";
+    const quiet = new Map();
+    const quietOverview = ev.length > 100;
+    function quietDot(x, y, r, color, sharp) {
+      let path = quiet.get(color);
+      if (!path) quiet.set(color, path = []);
+      const px = num(x), py = num(y), radius = num(r);
+      path.push(sharp ? `M${px} ${num(y - r)}l${radius} ${radius} -${radius} ${radius} -${radius} -${radius}Z`
+        : `M${num(x - r)} ${py}a${radius} ${radius} 0 1 0 ${num(2 * r)} 0a${radius} ${radius} 0 1 0 -${num(2 * r)} 0Z`);
+    }
     for (let r of ev) {
       let [x, y] = points.get(r.id);
       if (S.highlight?.has(r.id)) {
@@ -1343,16 +1423,20 @@ export function createMap(extensions = {}, storage) {
       let c = tintOf(r),
         hot = focused(r),
         active = selected === r,
-        size = limit(2.45 * Math.sqrt(S.z), 1.5, 6);
-      if (S.lens === "host" && !r.host) size = 1.65;
+        size = limit((dotSizes.get(key(r)) ?? 2.45) * Math.sqrt(S.z), .55, 6);
+      if (S.lens === "host" && !r.host) size = Math.min(1.65, size);
       if (deep) size = diveMarks.has(r.id) ? 4.1 : 1.75;
+      if (S.depth === "groups" && !deep && !active) continue;
+      if (quietOverview && !active && !isRelated(r)) {
+        quietDot(x, y, size * .49, c, fail(r) || denied(r));
+        continue;
+      }
       let mark =
         r.layer !== "History" || denied(r) || cancelled(r)
           ? denied(r) ||
             active ||
             S.z > 1.6 ||
-            (deep && diveMarks.has(r.id) && S.lens !== "runs") ||
-            S.arrivals.has(r.id)
+            (deep && diveMarks.has(r.id) && S.lens !== "runs")
             ? exchange(r, x + 4, y, denied(r) ? 7 : 4.7, hot || denied(r))
             : cancelled(r)
               ? poly(
@@ -1396,7 +1480,7 @@ export function createMap(extensions = {}, storage) {
         ) +
         "</title>" +
         mark +
-        circle(x, y, 5, "transparent") +
+        circle(x, y, Math.max(size, 1.2) + 1, "transparent") +
         "</g>";
       if (active || denied(r)) top += s;
       else if (fail(r)) top = s + top;
@@ -1413,6 +1497,9 @@ export function createMap(extensions = {}, storage) {
         "</g></g>" +
         (colony ? '<g class="atlas-colony" aria-hidden="true" pointer-events="none">' + colony + "</g>" : "") +
         (failureFrames ? '<g aria-hidden="true" pointer-events="none">' + failureFrames + "</g>" : "") +
+        '<g class="atlas-quiet-points" aria-hidden="true" pointer-events="none">' +
+        [...quiet].map(([color, path]) => '<path fill="' + color + '" d="' + path.join('') + '"/>').join('') +
+        "</g>" +
         dots +
         top +
         (cores ? '<g class="atlas-colony-cores" aria-hidden="true" pointer-events="none">' + cores + "</g>" : "") +
@@ -1449,10 +1536,19 @@ export function createMap(extensions = {}, storage) {
     key,
     matches,
     tone: (r) => tone(familyTone(r, classify)),
+    point(id) {
+      return points?.get(id);
+    },
     picked(x, y) {
-      if (!points) return undefined;
-      for (const [id, p] of points)
-        if (Math.hypot(x - p[0], y - p[1]) < 6) return id;
+      if (!points || S.depth === "groups" && !deep) return undefined;
+      let nearest, distance = 3.5;
+      for (const [id, p] of points) {
+        const delta = Math.hypot(x - p[0], y - p[1]);
+        if (delta >= distance) continue;
+        nearest = id;
+        distance = delta;
+      }
+      return nearest;
     },
   };
 }

@@ -9,6 +9,11 @@ import { Icon, Button, StateBadge, Ago, SearchBox, HarnessMark, focusOnMount } f
 import { MarkedStatus } from './status-line.tsx';
 import { draftEpoch, draftPersistence } from '../drafts.ts';
 
+/** A native slider with the keyboard and pointer behavior of the browser. */
+export function RangeInput(p: Omit<JSX.InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  return <input {...p} type="range" />;
+}
+
 /** An unsaved form value; it never claims that a setting was applied (controls/text-field.md). */
 export function TextField(p: {
   label: string; value: string; onChange: (value: string) => void; multiline?: boolean; name?: string;

@@ -31,11 +31,11 @@ export type MapState = {
   operationMembers?: ReadonlySet<string>;
   suffixes: ReadonlyMap<string, string>;
   inside: boolean;
+  depth: 'all' | 'groups';
   event?: string;
   z: number;
   cx: number;
   cy: number;
-  arrivals: ReadonlySet<string>;
   empty: string;
 };
 export function createMap(extensions?: Extensions, storage?: Pick<Storage, 'getItem' | 'setItem'>): {
@@ -43,5 +43,6 @@ export function createMap(extensions?: Extensions, storage?: Pick<Storage, 'getI
   matches(mark: Mark, focus?: Focus): boolean;
   tone(mark: Mark): string;
   paint(state: MapState): string;
+  point(id: string): Point | undefined;
   picked(x: Point[0], y: Point[1]): string | undefined;
 };

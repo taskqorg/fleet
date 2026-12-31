@@ -127,6 +127,7 @@ type personSettingPayload struct {
 	NavCollapsed       bool                                         `json:"navCollapsed"`
 	RailPinned         bool                                         `json:"railPinned"`
 	NavCounters        map[string]string                            `json:"navCounters"`
+	AtlasResume        map[string]string                            `json:"atlasResume,omitempty"`
 	LastViews          map[string]string                            `json:"lastViews"`
 	ListGroups         map[string][]string                          `json:"listGroups"`
 	LiveHost           *string                                      `json:"liveHost,omitempty"`
@@ -141,7 +142,7 @@ type personSettingPayload struct {
 func putPersonSettings(q *Request, ps contract.PersonSettings) error {
 	payload := personSettingPayload{TranscriptDepth: ps.TranscriptDepth, Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
 		Ignored: ps.Ignored, Widths: ps.Widths, RowPins: ps.RowPins, NavCollapsed: ps.NavCollapsed, RailPinned: ps.RailPinned,
-		NavCounters: ps.NavCounters, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, LiveHost: ps.LiveHost, Timezone: ps.Timezone, GithubLogin: ps.GithubLogin,
+		NavCounters: ps.NavCounters, AtlasResume: ps.AtlasResume, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, LiveHost: ps.LiveHost, Timezone: ps.Timezone, GithubLogin: ps.GithubLogin,
 		TelegramNotify: ps.TelegramNotify, HarnessPreferences: ps.HarnessPreferences, ModelPreferences: ps.ModelPreferences}
 	return putPersonSettingPayload(q, ps.Email, jsonBytes(payload))
 }
@@ -315,6 +316,13 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 				next.Widths[k] = w
 			}
 		}
+	}
+	if r.AtlasResume != nil {
+		next.AtlasResume = maps.Clone(prev.AtlasResume)
+		if next.AtlasResume == nil {
+			next.AtlasResume = map[string]string{}
+		}
+		maps.Copy(next.AtlasResume, r.AtlasResume)
 	}
 	if r.LastViews != nil {
 		next.LastViews = maps.Clone(prev.LastViews)
@@ -567,6 +575,16 @@ func checkPrefs(q *Request, r *contract.PersonSettingsSetRequest) error {
 			return fail(400, "panels: the navigation is navCollapsed, not panels.nav")
 		}
 	}
+	// Each resume save patches only its own scope in the caller's settings.
+	if len(r.AtlasResume) > 1 {
+		return fail(400, "atlasResume: give one scope")
+	}
+	for key, value := range r.AtlasResume {
+		var state map[string]json.RawMessage
+		if key == "" || len(key) > 2048 || len(value) > 8192 || json.Unmarshal([]byte(value), &state) != nil || state == nil {
+			return fail(400, "atlasResume: expected a scope key and a state object")
+		}
+	}
 	// A last view is that section's own list: /<id> or /<id>?<query>, short, never another origin; section ids are short
 	// lower-case words and a request names at most 64 of them.
 	if len(r.LastViews) > 64 {
@@ -651,7 +669,7 @@ func candidateResetAt(c *candidate, readings map[string][]Reading, aliases map[s
 func timezoneOnlyPatch(r *contract.PersonSettingsSetRequest) bool {
 	return r.Order == nil && r.Pins == nil && r.Views == nil && r.Focus == nil && r.FocusPresets == nil &&
 		r.Ignored == nil && r.Widths == nil && r.RowPins == nil && r.NavCollapsed == nil && r.RailPinned == nil &&
-		r.LastViews == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil && r.LiveHost == nil &&
+		r.LastViews == nil && r.AtlasResume == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil && r.LiveHost == nil &&
 		r.TelegramNotify == nil && r.GithubLogin == nil && r.ViewPut == nil && r.ViewDelete == nil && r.RowPin == nil &&
 		r.FocusPresetPut == nil && r.FocusPresetDelete == nil && r.Ignore == nil
 }

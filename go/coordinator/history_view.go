@@ -136,6 +136,10 @@ func historyStage(q *Request, name string) func(error) {
 const historyRaw = 4
 
 func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryViewReply, error) {
+	return historyViewLimit(q, r, historyMaxLimit)
+}
+
+func historyViewLimit(q *Request, r *contract.HistoryViewRequest, maxLimit int) (contract.HistoryViewReply, error) {
 	out := contract.HistoryViewReply{Entries: []contract.HistoryEntry{}}
 	filter := *r
 	r = &filter
@@ -150,7 +154,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	limit := historyLimit
 	if r.Limit != nil {
-		limit = min(max(int(*r.Limit), 1), historyMaxLimit)
+		limit = min(max(int(*r.Limit), 1), maxLimit)
 	}
 	var before int64
 	if r.Before != nil {
