@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import type { Browser, BrowserContext } from 'playwright';
+import type { Browser, BrowserContext, Request } from 'playwright';
 import type { AtlasReply } from '../../app/src/views/atlas/model.ts';
 
 const count = 24_015;
@@ -48,8 +48,8 @@ const markerNames = [
   'trusted_click', 'filtered_scan', 'filtered_dom', 'filtered_visible', 'long_task',
 ] as const;
 type Marker = typeof markerNames[number];
-type Signal = { time: number; request?: number; end?: number; at?: number; now?: number;
-  count?: number; circles?: number; diamonds?: number; duration?: number; visibility?: string };
+type Signal = { time: number; timeOrigin: number; request?: number; end?: number; at?: number; now?: number;
+  status?: number; count?: number; circles?: number; diamonds?: number; duration?: number; visibility?: string };
 
 export async function checkAtlasColdDay(browser: Browser, origin: string) {
   const started = performance.now();
@@ -118,8 +118,13 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       const page = await fresh.newPage();
       page.setDefaultTimeout(deadlineMs);
       page.on('pageerror', () => { if (!closed) { pageErrors++; record('page_error_node'); } });
+      let validatedRequest: Request | undefined;
+      const requestFinished = Promise.withResolvers<void>();
       page.on('requestfinished', request => {
-        if (!closed && request.url() === api) record('request_finished_node');
+        if (!closed && request === validatedRequest) {
+          record('request_finished_node');
+          requestFinished.resolve();
+        }
       });
       page.on('requestfailed', request => {
         if (!closed && request.url() === api) record('request_failed_node');
@@ -131,7 +136,8 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
         if (!text.startsWith(markerPrefix) || text.length > 1_024) return;
         let packet: { name: Marker } & Signal;
         try { packet = JSON.parse(text.slice(markerPrefix.length)); } catch { return; }
-        if (!packet || !markerNames.includes(packet.name) || !Number.isFinite(packet.time) || packet.time < 0) return;
+        if (!packet || !markerNames.includes(packet.name) || !Number.isFinite(packet.time) || packet.time < 0 ||
+            !Number.isFinite(packet.timeOrigin) || packet.timeOrigin <= 0) return;
         if (packet.name === 'long_task') {
           if (typeof packet.duration === 'number' && Number.isFinite(packet.duration)) {
             longTasks++;
@@ -141,8 +147,8 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
           return;
         }
         if (signals[packet.name]) return;
-        const { name, time, request, end, at, now, count, circles, diamonds, visibility } = packet;
-        const signal = { time, request, end, at, now, count, circles, diamonds, visibility };
+        const { name, time, timeOrigin, request, end, at, now, status, count, circles, diamonds, visibility } = packet;
+        const signal = { time, timeOrigin, request, end, at, now, status, count, circles, diamonds, visibility };
         signals[name] = signal;
         record(name + '_browser', time);
         record(name + '_received_node');
@@ -157,8 +163,10 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
 
       await page.clock.setFixedTime(at);
       await page.addInitScript(({ url, prefix, expected, failed }) => {
-        const report = (name: Marker, data: Omit<Signal, 'time'> = {}) =>
-          console.info(prefix + JSON.stringify({ name, time: performance.now(), ...data }));
+        if (window !== window.top) return;
+        const timeOrigin = performance.timeOrigin;
+        const report = (name: Marker, data: Omit<Signal, 'time' | 'timeOrigin'> = {}) =>
+          console.info(prefix + JSON.stringify({ name, time: performance.now(), timeOrigin, ...data }));
         report('document', { visibility: document.visibilityState });
         new PerformanceObserver(list => {
           const entry = list.getEntries().find(entry => entry.name === url) as PerformanceResourceTiming | undefined;
@@ -175,7 +183,7 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
           const decoded = await json.call(this);
           if (this.url === url && !decodedAtlas) {
             decodedAtlas = true;
-            report('json', { at: decoded?.at, count: decoded?.facts?.length, now: Date.now() });
+            report('json', { at: decoded?.at, count: decoded?.facts?.length, now: Date.now(), status: this.status });
             setTimeout(() => report('post_json_task'), 0);
             scheduleProjection();
           }
@@ -294,14 +302,16 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
         record('request_node');
         try {
           assert.equal(request.url(), api);
+          assert.equal(request.frame(), page.mainFrame());
           assert.equal(request.method(), 'POST');
           assert.deepEqual(request.postDataJSON(), { day: true });
         } catch {
           await refuse('atlas-scope-mismatch');
           return;
         }
+        validatedRequest = request;
         record('request_validated_node');
-        await route.fulfill({ contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body });
+        await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body });
       });
       if (closed) return;
       step = 'Atlas navigation';
@@ -310,12 +320,19 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       if (closed) return;
 
       step = 'body and JSON';
-      const [resource, decoded] = await Promise.all([waitForSignal('resource'), waitForSignal('json')]);
+      const [documentSignal, resource, decoded] = await Promise.all([
+        waitForSignal('document'), waitForSignal('resource'), waitForSignal('json'), requestFinished.promise,
+      ]);
       if (closed) return;
-      assert.ok('request_validated_node' in stages);
-      assert.deepEqual({ at: decoded.at, count: decoded.count, now: decoded.now }, { at, count, now: at });
-      assert.ok(typeof resource.request === 'number' && typeof resource.end === 'number' &&
-        resource.request < resource.end && resource.end <= decoded.time);
+      assert.ok(atlasRequests === 1 && !routeFailure && 'request_validated_node' in stages);
+      assert.deepEqual({ at: decoded.at, count: decoded.count, now: decoded.now, status: decoded.status },
+        { at, count, now: at, status: 200 });
+      assert.equal(resource.timeOrigin, documentSignal.timeOrigin);
+      assert.equal(decoded.timeOrigin, documentSignal.timeOrigin);
+      // Intercepted Chromium responses can report responseEnd after the app has decoded the JSON.
+      const { request, end } = resource;
+      assert.ok(typeof request === 'number' && Number.isFinite(request) && request >= 0 &&
+        typeof end === 'number' && Number.isFinite(end) && end > request && decoded.time > request);
 
       step = 'plotted projection';
       const geometry = await waitForSignal('projection_dom');
