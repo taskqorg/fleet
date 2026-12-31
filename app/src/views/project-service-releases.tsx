@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from 'solid-js';
+import { For, Show, createEffect, createSignal } from 'solid-js';
 import { Button, ConfigurationFacts, DetailSection, Disclosure, EntityCode, ErrorBanner, MarkedStatus, stamp } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useLocation } from '../router.ts';
@@ -15,6 +15,21 @@ export function ProjectServiceReleases(props: { project: string; current: boolea
   const [, go] = useLocation();
   const [request, setRequest] = createSignal<Service>();
   const [sent, setSent] = createSignal(false);
+  const [expiry, expire] = createSignal(0);
+  createEffect(() => [props.services, expiry()] as const, ([services]) => {
+    const now = Date.now();
+    let next = Infinity;
+    for (const { validUntil } of services) {
+      if (validUntil !== undefined && validUntil > now) next = Math.min(next, validUntil);
+    }
+    if (next === Infinity) return;
+    const timer = setTimeout(() => expire(n => n + 1), Math.min(next - now, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  });
+  const observationCurrent = (service: Service) => {
+    expiry();
+    return props.current && service.validUntil !== undefined && Date.now() < service.validUntil;
+  };
   let section: HTMLDivElement | undefined;
   let requestId: string | undefined;
   let savedScroll = 0;
@@ -29,15 +44,16 @@ export function ProjectServiceReleases(props: { project: string; current: boolea
     });
   };
   const open = (service: Service, button: HTMLElement) => {
+    if (!observationCurrent(service) || !canRequest(service)) return;
     requestId = button.dataset.returnKey;
     savedScroll = scrollport()?.scrollTop ?? 0;
     setRequest(service);
   };
   const history = (task: string, opener: HTMLElement) => go(
     projectFacetPath(props.project, 'history') + '&releaseTask=' + encodeURIComponent(task), { opener, retainSource: true });
-  const requestCurrent = (snapshot: Service) => props.current && props.services.some(service =>
+  const requestCurrent = (snapshot: Service) => props.services.some(service =>
     service.id === snapshot.id && service.unit === snapshot.unit && service.environment === snapshot.environment &&
-    service.candidate === snapshot.candidate && service.rollback === snapshot.rollback && canRequest(service));
+    service.candidate === snapshot.candidate && service.rollback === snapshot.rollback && observationCurrent(service) && canRequest(service));
 
   return <Show when={props.services.length || request()}>
     <div ref={section} tabindex={-1} onKeyDown={event => {
@@ -47,17 +63,18 @@ export function ProjectServiceReleases(props: { project: string; current: boolea
       back();
     }}>
       <Show when={request()} keyed fallback={<For each={props.services}>{(service, i) => {
+        const fresh = () => observationCurrent(service);
         const failed = () => service.outcome === 'rollback_failed';
         return <DetailSection title={i() === 0 ? 'Service releases' : service.name}>
           <Show when={i() === 0}><h3>{service.name}</h3></Show>
           <div class="muted">{service.environment}</div>
           <Show when={props.current && service.readiness === 'endpoint_missing'} fallback={<>
             <Show when={failed()} fallback={<ConfigurationFacts rows={[
-              { label: 'Release readiness', value: !props.current ? 'Unknown' : canRequest(service) ? 'Ready'
+              { label: 'Release readiness', value: !fresh() ? 'Unknown' : canRequest(service) ? 'Ready'
                 : service.readiness === 'awaiting_approval' ? 'Awaiting approval' : 'Unknown' },
-              { label: 'Verified installed release', value: revision(props.current ? service.installed : undefined) },
-              { label: 'Health', value: !props.current || service.healthy === undefined ? 'Unknown' : service.healthy ? 'Healthy' : 'Unhealthy' },
-              { label: 'Last checked', value: props.current && service.checkedAt ? stamp(service.checkedAt, Date.now()) : 'Verification unavailable' },
+              { label: 'Verified installed release', value: revision(fresh() ? service.installed : undefined) },
+              { label: 'Health', value: !fresh() || service.healthy === undefined ? 'Unknown' : service.healthy ? 'Healthy' : 'Unhealthy' },
+              { label: 'Last checked', value: fresh() && service.checkedAt ? stamp(service.checkedAt, Date.now()) : 'Verification unavailable' },
             ]} />}>
               <ErrorBanner text="Rollback failed. Fleet could not verify the previous release or its health." />
               <p>Contact the host operator and share the release history.</p>
@@ -66,10 +83,10 @@ export function ProjectServiceReleases(props: { project: string; current: boolea
                 { label: 'Last checked', value: 'Verification unavailable' },
               ]} />
             </Show>
-            <Show when={props.current && service.readiness === 'unverified' && !failed() && !service.checkedAt}>
-              <p class="muted">The release endpoint or its authorization has not been verified.</p>
+            <Show when={props.current && !fresh() && !failed()}>
+              <p class="muted">{service.validUntil === undefined ? 'The release endpoint or its authorization has not been verified.' : 'Release verification expired.'}</p>
             </Show>
-            <Show when={props.current && canRequest(service)}>
+            <Show when={fresh() && canRequest(service)}>
               <Button returnKey={'release-request-' + service.id} label="Request release via PM" icon="messages-square"
                 onClick={e => open(service, e.currentTarget as HTMLElement)} />
             </Show>
@@ -79,8 +96,8 @@ export function ProjectServiceReleases(props: { project: string; current: boolea
             <Disclosure summary="Release details">
               <ConfigurationFacts rows={[
                 { label: 'System service', value: revision(service.unit) },
-                { label: 'Verified candidate', value: revision(props.current ? service.candidate : undefined) },
-                { label: 'Rollback release', value: revision(props.current ? service.rollback : undefined) },
+                { label: 'Verified candidate', value: revision(fresh() ? service.candidate : undefined) },
+                { label: 'Rollback release', value: revision(fresh() ? service.rollback : undefined) },
                 { label: 'Audit record', value: props.current && service.auditTask ? <EntityCode kind="task" code={service.auditTask} /> : 'Unavailable' },
               ]} />
             </Disclosure>
@@ -94,9 +111,10 @@ export function ProjectServiceReleases(props: { project: string; current: boolea
           action={<Button label="Return to Setup" icon="arrow-left" iconOnly onClick={back} />}>
           <ConfigurationFacts rows={[
             { label: 'Environment', value: service.environment },
-            { label: 'Verified release', value: revision(service.candidate) },
-            { label: 'Rollback release', value: revision(service.rollback) },
+            { label: 'Verified release', value: revision(requestCurrent(service) ? service.candidate : undefined) },
+            { label: 'Rollback release', value: revision(requestCurrent(service) ? service.rollback : undefined) },
           ]} />
+          <Show when={!sent() && !requestCurrent(service)}><p role="status">Release verification is unavailable or has changed.</p></Show>
           <Show when={!sent()} fallback={<p role="status">Request sent to Project PM for {service.name}.</p>}>
             <QuickTalk inlinePM={{
               project: props.project, draftId: [service.id, service.candidate, service.rollback].join(':'),

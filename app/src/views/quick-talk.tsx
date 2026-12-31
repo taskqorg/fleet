@@ -83,6 +83,14 @@ export function QuickTalk(props: {
   const unknown = () => setError('Confirming send…');
   const sendPM = async (r: Recipient, text: string) => {
     const scope = authorizedDraftScope({ kind: 'project', id: r.project, roleId: 'quick-talk-pm' });
+    let releaseDeliveryUnconfirmed = false;
+    const onUnknown = () => {
+      releaseDeliveryUnconfirmed = !!props.inlinePM;
+      unknown();
+    };
+    const beforeSend = () => {
+      if (props.inlinePM && !props.inlinePM.current()) throw Error('Release observation is unavailable or has changed');
+    };
     try {
       let destination = talkDestination(scope, text);
       if (!destination) {
@@ -94,19 +102,19 @@ export function QuickTalk(props: {
       if ('sessionId' in destination) {
         const messageScope = authorizedDraftScope({ kind: 'session', id: destination.sessionId });
         const request = await prepareSending(messageScope, 'message_send', { sessionId: destination.sessionId, text });
-        await writeOnce('message_send', request, unknown, { signal: alive });
+        await writeOnce('message_send', request, onUnknown, { signal: alive, beforeSend });
         sendingId(messageScope, null, text);
         sendingId(scope, null, text);
         return destination.code ?? destination.sessionId;
       }
       const startScope = authorizedDraftScope({ kind: 'project', id: r.project, roleId: destination.preset });
       const request = await prepareSending(startScope, 'session_start', { projectId: r.project, preset: destination.preset, text });
-      const reply = await writeOnce('session_start', request, unknown, { signal: alive });
+      const reply = await writeOnce('session_start', request, onUnknown, { signal: alive, beforeSend });
       sendingId(startScope, null, text);
       sendingId(scope, null, text);
       return reply.sessionId;
     } catch (e) {
-      if (!unknownOutcome(e) && !alive.aborted) sendingId(scope, null, text);
+      if (!releaseDeliveryUnconfirmed && !unknownOutcome(e) && !alive.aborted) sendingId(scope, null, text);
       throw e;
     }
   };

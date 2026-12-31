@@ -796,6 +796,7 @@ type ProjectServiceReleaseStatus struct {
 	Readiness   string  `json:"readiness"`
 	Rollback    *string `json:"rollback,omitempty"`
 	Unit        string  `json:"unit"`
+	ValidUntil  *int64  `json:"validUntil,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

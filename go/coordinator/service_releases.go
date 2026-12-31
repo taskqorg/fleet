@@ -75,7 +75,7 @@ func serviceReleaseStatus(binding serviceReleaseBinding, service contract.Projec
 		return status
 	}
 	status.Outcome, status.AuditTask = optStr(observation.outcome), optStr(observation.auditTask)
-	status.CheckedAt, status.Healthy = ptr(observation.checkedAt), observation.healthy
+	status.CheckedAt, status.ValidUntil, status.Healthy = ptr(observation.checkedAt), ptr(observation.validUntil), observation.healthy
 	status.Installed, status.Candidate, status.Rollback = optStr(observation.installed), optStr(observation.candidate), optStr(observation.rollback)
 	if observation.healthy == nil || !*observation.healthy || observation.installed == "" || observation.candidate == "" ||
 		observation.installed != observation.rollback || observation.installed == observation.candidate || observation.outcome == "verifying" {
