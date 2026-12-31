@@ -3,10 +3,10 @@ import { life, railPinOrder, states, type AvatarState, type Harness, type RailPi
 import { timeOf } from '../../packages/ui/src/format.ts';
 import type { BotListItem } from '../../contracts/generated/ops-bots.ts';
 import type { SessionRow } from '../../contracts/generated/ops.ts';
-import { DEFAULT_SESSION_SORT, formatView } from '../../packages/view-url/view-url.ts';
+import { DEFAULT_SESSION_SORT } from '../../packages/view-url/view-url.ts';
 import { PIN_LISTS, prefs, scopeIds, prefsRead } from './prefs.ts';
 import { useOp } from './store.ts';
-import { botAvatarState, botPicture, botColor } from './bot-view.ts';
+import { botAvatarState, botPicture, botColor, botPath } from './bot-view.ts';
 
 export { PIN_LISTS } from './prefs.ts';
 const SESSION = 'session:', BOT = 'bot:';
@@ -41,7 +41,7 @@ export function useWorkPins(open: () => boolean) {
     return {
       key, name: b.name, word: botWords[st], state: st, asks: st === 'waiting', at: ms(b.lastRunAt),
       mark: { letter: b.name, tone: 'success', picture: botPicture(b), color: botColor(b) },
-      href: formatView({ view: 'conversations', bot: b.code || b.id }),
+      href: botPath(b),
     };
   };
   const pins = createMemo<RailPin[]>(() => {

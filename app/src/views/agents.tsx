@@ -19,8 +19,8 @@ import { listGroups, prefs, prefsRead, scopeIds, setListGroups, usePins } from '
 import { useOp, useView } from '../store.ts';
 import { parseMs as ms } from '../task-facts.ts';
 import { Changes, changesNeedingYou } from './changes.tsx';
-import { BotCreateForm, BotDetail, botPath } from './bots.tsx';
-import { botAvatarState, botPicture, botColor } from '../bot-view.ts';
+import { BotCreateForm, BotDetail } from './bots.tsx';
+import { botAvatarState, botPicture, botColor, botPath } from '../bot-view.ts';
 import { DefinitionDetail, baseAgentDefaults } from './definitions.tsx';
 import type { DefinitionKey, DefinitionListItem, SkillSummary } from '../../../contracts/generated/ops.ts';
 import type { BotListItem } from '../../../contracts/generated/ops-bots.ts';

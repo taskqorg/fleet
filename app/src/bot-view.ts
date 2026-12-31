@@ -3,6 +3,9 @@ import { states, type StateOf } from '../../packages/ui/src/states.ts';
 import type { AvatarPicture, AvatarState } from '../../packages/ui/src/controls/avatar.tsx';
 import { exact, timeOf } from '../../packages/ui/src/format.ts';
 
+/** A bot's Library route uses its D17 code (B-FLT-1) or its id. */
+export const botPath = (b: { id: string; code?: string | null }) => '/library/bots/' + encodeURIComponent(b.code || b.id);
+
 export type BotTab = 'activity' | 'automations' | 'tasks' | 'runs' | 'settings';
 export type BotTaskBucket = 'all' | 'active' | 'waiting' | 'history';
 export type BotRunFilter = 'all' | 'active' | 'quiet' | 'skipped' | 'queued' | 'failed' | 'unconfirmed';
