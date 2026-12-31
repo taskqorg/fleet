@@ -475,15 +475,15 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 		t.Fatalf("batch files: %v %v", entries, err)
 	}
 	name := entries[0].Name()
-	readFixture := func(name string) []byte { return readUpdaterBatch(dir, "spans", name, uint32(os.Geteuid())) }
-	data := readFixture(name)
-	if data == nil || decodeUpdaterBatch(data) == nil {
+	readFixture := func(name string) ([]byte, bool) { return readUpdaterBatch(dir, "spans", name, uint32(os.Geteuid())) }
+	data, _ := readFixture(name)
+	if decoded, _ := decodeUpdaterBatch(data); data == nil || decoded == nil {
 		t.Fatal("the real updater batch format, including its separate loss trace, was refused")
 	}
-	if got := readUpdaterBatch(dir, "spans", name, uint32(os.Geteuid())+1); got != nil {
+	if got, _ := readUpdaterBatch(dir, "spans", name, uint32(os.Geteuid())+1); got != nil {
 		t.Fatal("file from the wrong owner qualified")
 	}
-	if os.Geteuid() != 0 && readUpdaterBatch(dir, "spans", name, 0) != nil {
+	if got, _ := readUpdaterBatch(dir, "spans", name, 0); os.Geteuid() != 0 && got != nil {
 		t.Fatal("non-root file qualified as a root source")
 	}
 
@@ -498,8 +498,9 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 	}
 	lost := bytes.Replace(footer, []byte(`"fleet.span_dropped":"0"`), []byte(`"fleet.span_dropped":"1"`), 1)
 	withLoss := bytes.Replace(data, footer, lost, 1)
-	if bytes.Equal(data, withLoss) || decodeUpdaterBatch(withLoss) != nil ||
-		decodeUpdaterBatch(bytes.TrimSuffix(data, append(slices.Clone(footer), '\n'))) != nil {
+	droppedBatch, _ := decodeUpdaterBatch(withLoss)
+	withoutLoss, _ := decodeUpdaterBatch(bytes.TrimSuffix(data, append(slices.Clone(footer), '\n')))
+	if bytes.Equal(data, withLoss) || droppedBatch != nil || withoutLoss != nil {
 		t.Fatal("lost spans or a missing final loss reading qualified")
 	}
 
@@ -578,7 +579,8 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 		}
 	}
 
-	if err := storeProtectedUpdaterBatch(data, name); err != nil {
+	path := filepath.Join(spool, name)
+	if err := storeUpdateSpanFile(path, name, readFixture); err != nil {
 		t.Fatal(err)
 	}
 	var rows, lossRows []spanRow
@@ -594,7 +596,7 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 	}
 	req := &contract.TelemetryTraceRequest{TraceId: &child.TraceID}
 	q := &Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Owner: true}}
-	check := func(want string, person *Request, readBatch func(string) []byte) int {
+	check := func(want string, person *Request, readBatch updaterBatchReader) int {
 		t.Helper()
 		out, err := telemetryTraceFrom(person, req, readBatch)
 		if err != nil {
@@ -643,8 +645,7 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 		lossTrace.Spans[0].Attrs[updaterSource] != "" {
 		t.Fatalf("ordinary loss reading: %+v, %v", lossTrace, err)
 	}
-	check("", q, func(string) []byte { return nil })
-	path := filepath.Join(spool, name)
+	check("", q, func(string) ([]byte, bool) { return nil, false })
 	if err := os.WriteFile(path, bytes.Replace(data, []byte(digest), []byte(strings.Repeat("a", 64)), 1), 0o644); err != nil {
 		t.Fatal(err)
 	}

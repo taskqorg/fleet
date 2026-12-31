@@ -2,4 +2,4 @@
 
 package main
 
-func readUpdaterBatch(string, string, string, uint32) []byte { return nil }
+func readUpdaterBatch(string, string, string, uint32) ([]byte, bool) { return nil, false }

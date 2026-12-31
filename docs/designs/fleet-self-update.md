@@ -199,6 +199,21 @@ For a manual PDS18 coordinator rollback, read the release named by `previous` un
 
 Use a direct `telemetry_trace` read with existing full system access. The coordinator may report `fleet.update.self_source=pds18-root-spool` on the verified digest child only. It matches the complete, unique `fleet-update` span set in the retained root batch to its persisted rows, including the original timestamps, nanosecond durations, version, parents and attributes. This includes exactly one matching zero-drop reading in the batch's separate loss trace. Other services' spans, including the coordinator health replies, remain visible under the usual trace rules and cannot supply updater evidence. A span ID collision, a spoofed evidence attribute, a hidden or truncated trace, or missing, changed or unreadable proof leaves the observation unverified. Use a fresh `current` observation after normal update and independently compare its digest with the updater member of the verified signed Linux archive for the reported version. Retain that comparison separately from the trace.
 
+A complete, fully visible direct trace containing a PDS18 updater root or digest child can return `updaterEvidenceReason` when verification fails. The reason identifies an observed stop in the evidence chain.
+
+| Reason | What the coordinator observed |
+|---|---|
+| `no_intake_source` | The updater rows have no source or recorded intake diagnosis. The prior intake outcome is unknown. |
+| `intake_untrusted_file` | Protected intake observed a failed file or directory trust check and used ordinary intake. |
+| `intake_protected_read_failed` | Protected intake could not read and verify the file and used ordinary intake. The underlying cause is unknown. |
+| `intake_batch_shape`, `intake_batch_time`, `intake_batch_loss` | Protected intake read the file but rejected its encoding or structure, time, or independent loss reading, respectively. |
+| `protected_reread_failed`, `protected_identity` | The bound batch could not be reread through the protected path, or the source or its identity could not be confirmed. |
+| `batch_shape`, `batch_time`, `batch_loss` | The bound batch failed decoding or structural checks, time checks, or the independent loss reading check, respectively. |
+| `producer_row_mismatch`, `producer_row_time` | The persisted producer rows failed reconciliation, or a matched row's time differed or was unreadable. |
+| `independent_loss_unverified` | The separate stored loss trace could not establish one matching zero-drop row. |
+
+Intake records an observed failure in the existing private source attribute in place of a binding. The first stored batch for a filename wins, including across coordinator restart while the existing deduplication key is retained. A later attempt cannot retroactively supply a source or diagnosis for those rows. The trace returns only a reason code for a failed check. Hidden, truncated, indirect, scoped, Hub and unauthorized reads receive no code. Ordinary span reads and filters also keep the internal source and intake diagnosis private.
+
 Failure classes:
 
 | Failure | Result |
