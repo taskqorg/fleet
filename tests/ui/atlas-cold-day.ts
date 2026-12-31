@@ -70,6 +70,7 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
     return signal ? Promise.resolve(signal) : new Promise<Signal>(resolve => listeners.set(name, resolve));
   };
   let context: BrowserContext | undefined;
+  let styleDiagnostic: (() => Promise<void>) | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let step = 'fixture';
@@ -117,12 +118,76 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       await fresh.route(url => url.origin !== origin, route => route.abort());
       const page = await fresh.newPage();
       page.setDefaultTimeout(deadlineMs);
-      const cdp = await fresh.newCDPSession(page);
-      await cdp.send('Performance.enable');
-      const traceComplete = new Promise<{ stream?: string }>(resolve => cdp.once('Tracing.tracingComplete', resolve));
-      await cdp.send('Tracing.start', {
-        categories: 'devtools.timeline,blink,disabled-by-default-blink.debug', transferMode: 'ReturnAsStream',
-      });
+      styleDiagnostic = async () => {
+        const cdp = await fresh.newCDPSession(page);
+        await cdp.send('Performance.enable');
+        async function metrics() {
+          const reply = await cdp.send('Performance.getMetrics');
+          return Object.fromEntries(reply.metrics.map(metric => [metric.name, metric.value]));
+        }
+        for (const variant of ['full', 'without vector effect', 'literal paint', 'without quiet contours', 'without shared selectors']) {
+          const before = await metrics();
+          const result = await page.evaluate(variant => {
+            const svg = (window as Window & { __atlasStyleSample?: SVGSVGElement }).__atlasStyleSample;
+            const world = document.querySelector('.atlas-map');
+            if (!svg || !world) throw Error('Original unfiltered SVG unavailable');
+            const w = performance.now();
+            const probe = document.createElement('div');
+            probe.className = 'atlas-map-graphics';
+            let markup = svg.outerHTML;
+            if (variant === 'literal paint') {
+              const temporary = document.createElementNS(svg.namespaceURI, 'svg');
+              const path = document.createElementNS(svg.namespaceURI, 'path');
+              temporary.append(path);
+              world.append(temporary);
+              const colors = new Map<string, string>();
+              markup = markup.replace(/(stroke|fill)="(var\(--[\w-]+\))"/g, (match, property: string, value: string) => {
+                const key = property + ':' + value;
+                let color = colors.get(key);
+                if (!color) {
+                  path.setAttribute(property, value);
+                  color = getComputedStyle(path).getPropertyValue(property);
+                  colors.set(key, color);
+                }
+                return color ? property + '="' + color + '"' : match;
+              });
+              temporary.remove();
+            }
+            probe.innerHTML = markup;
+            const node = probe.querySelector('svg')!;
+            if (variant === 'without quiet contours') node.querySelector('.atlas-quiet-points')?.replaceChildren();
+            const styles = [...document.styleSheets].filter(sheet => !sheet.disabled);
+            let override: HTMLStyleElement | undefined;
+            if (variant === 'without vector effect' || variant === 'without shared selectors') {
+              override = document.createElement('style');
+              const tokens = variant === 'without shared selectors'
+                ? styles.flatMap(sheet => [...sheet.cssRules]).filter(rule => rule.cssText.startsWith('@layer tokens {'))
+                  .map(rule => rule.cssText).join('\n')
+                : '';
+              if (tokens) styles.forEach(sheet => { sheet.disabled = true; });
+              override.textContent = tokens + (variant === 'without vector effect'
+                ? '.atlas-map-graphics[data-diagnostic] :is(path,circle){vector-effect:none}'
+                : '.atlas-map-graphics svg{display:block;width:940px;height:670px}.atlas-map-graphics :is(path,circle){vector-effect:non-scaling-stroke}');
+              probe.dataset.diagnostic = '';
+              document.head.append(override);
+            }
+            world.append(probe);
+            const flushStart = performance.now();
+            node.getScreenCTM();
+            const flushMs = performance.now() - flushStart;
+            probe.remove();
+            override?.remove();
+            styles.forEach(sheet => { sheet.disabled = false; });
+            return { variant, flushMs, jsAndFlushMs: performance.now() - w, svgNodes: node.querySelectorAll('*').length };
+          }, variant);
+          const after = await metrics();
+          console.log('::notice title=Atlas style isolation::' + JSON.stringify({ ...result,
+            styleMs: (after.RecalcStyleDuration - before.RecalcStyleDuration) * 1000,
+            layoutMs: (after.LayoutDuration - before.LayoutDuration) * 1000 }));
+        }
+        await cdp.detach();
+      };
+
       page.on('pageerror', () => { if (!closed) { pageErrors++; record('page_error_node'); } });
       let validatedRequest: Request | undefined;
       const requestFinished = Promise.withResolvers<void>();
@@ -277,6 +342,7 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
               scheduleProjection();
             } else {
               baseline = true;
+              Object.defineProperty(window, '__atlasStyleSample', { value: paths[0]?.closest('svg') });
               report('frame', { visibility: document.visibilityState });
             }
           });
@@ -389,34 +455,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       record('capture_node');
       assert.equal(pageErrors, 0, 'Atlas page errors');
       assert.ok(atlasRequests === 1 && !routeFailure);
-      const metrics = (await cdp.send('Performance.getMetrics')).metrics.filter(metric =>
-        ['LayoutDuration', 'RecalcStyleDuration', 'ScriptDuration', 'TaskDuration'].includes(metric.name));
-      await cdp.send('Tracing.end');
-      const { stream } = await traceComplete;
-      if (stream) {
-        const chunks: Buffer[] = [];
-        for (;;) {
-          const { data, eof, base64Encoded } = await cdp.send('IO.read', { handle: stream, size: 1_048_576 });
-          chunks.push(Buffer.from(data, base64Encoded ? 'base64' : 'utf8'));
-          if (eof) break;
-        }
-        await cdp.send('IO.close', { handle: stream });
-        const { traceEvents } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { traceEvents: Array<{
-          name: string; pid: number; tid: number; ts: number; dur?: number;
-          args?: { selector_stats?: { selector_timings: Array<{
-            selector: string; 'elapsed (us)': number; match_attempts: number; match_count: number;
-          }> } };
-        }> };
-        const longest = traceEvents.filter(event => event.dur).sort((a, b) => b.dur! - a.dur!).slice(0, 20);
-        const styles = longest.find(event => event.name === 'UpdateLayoutTree');
-        const selectorStats = traceEvents.filter(event => event.name === 'SelectorStats');
-        const timings = selectorStats.filter(event => !styles || (event.pid === styles.pid && event.tid === styles.tid &&
-          event.ts >= styles.ts && event.ts <= styles.ts + styles.dur!))
-          .flatMap(event => event.args?.selector_stats?.selector_timings ?? [])
-          .sort((a, b) => b['elapsed (us)'] - a['elapsed (us)']).slice(0, 16);
-        console.log('::notice title=Atlas selector diagnostic::' + JSON.stringify({ metrics,
-          events: longest.map(event => [event.name, event.dur]), selectors: timings, selectorBatches: selectorStats.length }));
-      }
       observation = 'passed';
     };
 
@@ -433,6 +471,13 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
     if (process.env.GITHUB_ACTIONS === 'true') console.log('::notice title=Atlas cold day observation::' + snapshot);
   }
 
+  if (observation === 'passed' && styleDiagnostic) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([styleDiagnostic(), new Promise<void>(resolve => { timer = setTimeout(resolve, 45_000); })]);
+    } catch (error) { console.log('::notice title=Atlas style isolation error::' + String(error)); }
+    finally { clearTimeout(timer); }
+  }
   if (context) {
     const closeGraceMs = 2_000; // teardown only, outside the unchanged 60 s observation
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
