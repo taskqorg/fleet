@@ -30,6 +30,9 @@ step() {
   echo "check: starting $*"
   "$@"
   echo "check: $* ($((SECONDS - t)) s)"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    echo "::notice title=CI phase timing::$* ($((SECONDS - t)) s)"
+  fi
 }
 in_dir() (cd "$1" || exit; shift; "$@")
 # The build and run stages each own their job list. In a Fleet execution, finish
