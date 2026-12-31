@@ -634,7 +634,8 @@ func (q *Queries) WaitingTaskOpenAcceptances(ctx context.Context, taskIds []stri
 }
 
 const waitingTaskOriginalArtifacts = `-- name: WaitingTaskOriginalArtifacts :many
-SELECT task_id::text AS task_id, coalesce(legacy_id,id)::text AS id, name
+SELECT task_id::text AS task_id, coalesce(legacy_id,id)::text AS id, name,
+ (execution_id IS NULL)::boolean AS task_only
 FROM artifact
 WHERE task_id = ANY($1::text[]) AND state='stored' AND role='original'
   AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
@@ -642,9 +643,10 @@ ORDER BY task_id, seq
 `
 
 type WaitingTaskOriginalArtifactsRow struct {
-	TaskID string
-	ID     string
-	Name   string
+	TaskID   string
+	ID       string
+	Name     string
+	TaskOnly bool
 }
 
 func (q *Queries) WaitingTaskOriginalArtifacts(ctx context.Context, taskIds []string) ([]WaitingTaskOriginalArtifactsRow, error) {
@@ -656,7 +658,12 @@ func (q *Queries) WaitingTaskOriginalArtifacts(ctx context.Context, taskIds []st
 	var items []WaitingTaskOriginalArtifactsRow
 	for rows.Next() {
 		var i WaitingTaskOriginalArtifactsRow
-		if err := rows.Scan(&i.TaskID, &i.ID, &i.Name); err != nil {
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ID,
+			&i.Name,
+			&i.TaskOnly,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -1388,17 +1388,6 @@ func (q *Queries) TaskHasFailureTriage(ctx context.Context, taskID *string) (boo
 	return column_1, err
 }
 
-const taskHasLinkedExecution = `-- name: TaskHasLinkedExecution :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1)::boolean
-`
-
-func (q *Queries) TaskHasLinkedExecution(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasLinkedExecution, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const taskHasOpenBlockingQuestion = `-- name: TaskHasOpenBlockingQuestion :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind <> 'acceptance' AND question_blocks_work(holds_work, question.id, task_id, data))::boolean
 `
@@ -3211,4 +3200,30 @@ func (q *Queries) TaskWriterWaitingOnLegacyDesignDeclaration(ctx context.Context
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const tasksWithLinkedExecution = `-- name: TasksWithLinkedExecution :many
+SELECT t.id::text AS task_id
+FROM unnest($1::text[]) AS t(id)
+WHERE EXISTS (SELECT 1 FROM execution WHERE task_id=t.id)
+`
+
+func (q *Queries) TasksWithLinkedExecution(ctx context.Context, taskIds []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, tasksWithLinkedExecution, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var task_id string
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
