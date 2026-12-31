@@ -128,22 +128,30 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
         }
         const atlasCss = readFileSync('app/src/views/atlas/atlas.css', 'utf8');
         const controls = readFileSync('packages/ui/src/styles/controls.css', 'utf8');
-        const units = await page.evaluate(css => {
-          const sheet = new CSSStyleSheet();
-          sheet.replaceSync(css);
-          function collect(rules: CSSRuleList, wrap: (css: string) => string): Array<{ label: string; css: string }> {
-            return [...rules].flatMap(rule => {
-              if (rule instanceof CSSGroupingRule && !(rule instanceof CSSStyleRule)) {
-                const header = rule.cssText.slice(0, rule.cssText.indexOf('{'));
-                return collect(rule.cssRules, inner => wrap(header + '{' + inner + '}'));
-              }
-              return [{ label: rule instanceof CSSStyleRule ? rule.selectorText : rule.cssText.slice(0, 80), css: wrap(rule.cssText) }];
-            });
-          }
-          return collect(sheet.cssRules, css => css);
-        }, controls);
-        type Unit = typeof units[number];
-        async function flush(label: string, group: Unit[]) {
+        const beforeSelector = '.kv-status-text ~ *';
+        const afterSelector = ':nth-child(n+3 of :where(.kv-row-status > *))';
+        const rule = controls.split('\n').find(line => line.includes(beforeSelector));
+        assert.ok(rule);
+        const variants = new Map([
+          ['status sibling alone', '@layer components {\n' + rule + '\n}'],
+          ['controls without status sibling', controls.replace(rule, '')],
+          ['row-scoped status sibling', controls.replace(rule, '@scope (.kv-row) { ' +
+            rule.replace(beforeSelector, ':where(:scope) > .kv-status-text ~ *') + ' }')],
+          ['parent-filtered status value', controls.replace(beforeSelector, afterSelector)],
+        ]);
+        const rowEquivalence = await page.evaluate(({ beforeSelector, afterSelector }) => {
+          const fixture = document.createElement('div');
+          fixture.innerHTML = '<div class="kv-row kv-row-status">' +
+            '<span class="status-marker" id="marker"></span><span class="kv-status-text" id="text"></span>' +
+            'optional text<button id="button"></button><span id="value"></span><span id="another-marker" class="status-marker"></span></div>' +
+            '<div class="kv-row"><b></b><span class="grow"></span><span id="ordinary"></span></div>';
+          const matches = (selector: string) => [...fixture.querySelectorAll(selector)].map(node => node.id);
+          return { before: matches(beforeSelector), after: matches(afterSelector) };
+        }, { beforeSelector, afterSelector });
+        assert.deepEqual(rowEquivalence.after, rowEquivalence.before);
+        assert.deepEqual(rowEquivalence.after, ['button', 'value', 'another-marker']);
+        console.log('::notice title=Atlas status row selector equivalence::' + JSON.stringify(rowEquivalence));
+        async function flush(variant: string, sharedCss: string) {
           const before = await metrics();
           const result = await page.evaluate(({ atlasCss, sharedCss }) => {
             const svg = (window as Window & { __atlasStyleSample?: SVGSVGElement }).__atlasStyleSample;
@@ -168,30 +176,14 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
             document.adoptedStyleSheets = document.adoptedStyleSheets.filter(input => input !== sheet);
             styles.forEach(input => { input.disabled = false; });
             return { flushMs, svgNodes: node.querySelectorAll('*').length };
-          }, { atlasCss, sharedCss: group.map(rule => rule.css).join('\n') });
+          }, { atlasCss, sharedCss });
           const after = await metrics();
-          console.log('::notice title=Atlas controls rule isolation::' + JSON.stringify({ label, rules: group.length, first: group.at(0)?.label, last: group.at(-1)?.label, ...result,
+          console.log('::notice title=Atlas status sibling isolation::' + JSON.stringify({ variant, ...result,
             styleMs: (after.RecalcStyleDuration - before.RecalcStyleDuration) * 1000,
             layoutMs: (after.LayoutDuration - before.LayoutDuration) * 1000 }));
           return result.flushMs;
         }
-        const low = await flush('Atlas rules and tokens', []);
-        const high = await flush('all controls', units);
-        const threshold = low + (high - low) / 2;
-        const runners = units.filter(rule => rule.label.includes('.runner-rows') && rule.label.includes(':nth-child('));
-        const remaining = units.filter(rule => !runners.includes(rule));
-        let group = units;
-        if (runners.length && await flush('without runner ordinal rules', remaining) < threshold &&
-            await flush('runner ordinal rules only', runners) > threshold) group = runners;
-        while (group.length > 1) {
-          const middle = Math.ceil(group.length / 2);
-          const left = group.slice(0, middle);
-          const right = group.slice(middle);
-          if (await flush('left half', left) > threshold) group = left;
-          else if (await flush('right half', right) > threshold) group = right;
-          else break;
-        }
-        console.log('::notice title=Atlas isolated controls rules::' + JSON.stringify(group.length < 8 ? group : { rules: group.length }));
+        for (const [variant, stylesheet] of variants) await flush(variant, stylesheet);
         await cdp.detach();
       };
 
