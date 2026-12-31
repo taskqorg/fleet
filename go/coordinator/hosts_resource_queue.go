@@ -157,19 +157,23 @@ func resourceQueueRows(q *Request, hosts []contract.HostResourceQueue, queues ma
 	runs := make(map[string]resourceQueueRun, len(executions))
 	taskIDs := make(map[string]struct{})
 	for _, row := range executions {
-		run, err := executionAs[agentExecution](row)
+		// Use the same routing fields and object validation as executionAs.
+		// The queue only reads project and task IDs from the resulting object.
+		fields, err := executionRawOf(row)
 		if err != nil {
 			// A newer visible release may make an older entry irrelevant.
 			// Report decode errors only when the projection uses the row.
 			runs[row.ID] = resourceQueueRun{err: err}
 			continue
 		}
-		if q.seriesProjects != nil && !slices.Contains(q.seriesProjects, run.ProjectID) {
+		projectID := fields.text("projectId")
+		if q.seriesProjects != nil && !slices.Contains(q.seriesProjects, projectID) {
 			continue
 		}
-		runs[row.ID] = resourceQueueRun{projectID: run.ProjectID, taskID: run.TaskID}
-		if run.TaskID != "" {
-			taskIDs[run.TaskID] = struct{}{}
+		taskID := fields.text("taskId")
+		runs[row.ID] = resourceQueueRun{projectID: projectID, taskID: taskID}
+		if taskID != "" {
+			taskIDs[taskID] = struct{}{}
 		}
 	}
 	if len(taskIDs) == 0 {
