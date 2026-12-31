@@ -154,10 +154,14 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 			public := signingKey.Public().(ed25519.PublicKey)
 			other := *launch
 			other.Challenge = sha([]byte("unrelated synthetic challenge"))
-			if !validQuestionsZoomReceipt(receipt, *launch, public, now) ||
-				validQuestionsZoomReceipt(receipt, other, public, now) ||
-				validQuestionsZoomReceipt(receipt, *launch, public, now.Add(contract.QuestionsZoomReceiptTTL)) {
-				t.Error("Questions zoom verifier failed its fresh, mismatched or expired receipt control")
+			deadline := now.Add(contract.QuestionsZoomReceiptTTL)
+			slowClock := now.Add(-30 * time.Millisecond)
+			if !validQuestionsZoomReceipt(receipt, *launch, public, now, deadline) ||
+				!validQuestionsZoomReceipt(receipt, *launch, public, slowClock, deadline) ||
+				validQuestionsZoomReceipt(receipt, other, public, now, deadline) ||
+				validQuestionsZoomReceipt(receipt, *launch, public, deadline, deadline.Add(time.Millisecond)) ||
+				validQuestionsZoomReceipt(receipt, *launch, public, slowClock, slowClock) {
+				t.Error("Questions zoom verifier failed its fresh, clock lag, mismatched, expired or old challenge control")
 			}
 			reply.QuestionsZoomReceipt = &receipt
 		case "stop":

@@ -166,13 +166,15 @@ func questionsZoomRequest(input *os.File, output io.Writer) ([]byte, error) {
 		return nil, err
 	}
 	local := contract.QuestionsZoomLaunch{Pid: int64(pid), Birth: birth, Cgroup: scope, Challenge: hex.EncodeToString(challenge[:])}
+	challengeDeadline := time.Now().Add(contract.QuestionsZoomReceiptTTL)
 	if err := json.NewEncoder(output).Encode(local); err != nil {
 		return nil, err
 	}
 	reader := bufio.NewReader(input)
 	line, err := reader.ReadSlice('\n')
 	var receipt contract.QuestionsZoomReceipt
-	if err != nil || json.Unmarshal(line, &receipt) != nil || !validQuestionsZoomReceipt(receipt, local, key, time.Now()) {
+	if err != nil || json.Unmarshal(line, &receipt) != nil ||
+		!validQuestionsZoomReceipt(receipt, local, key, time.Now(), challengeDeadline) {
 		return nil, errors.New("Questions zoom receipt rejected")
 	}
 	request, err := io.ReadAll(io.LimitReader(reader, receipt.Launch.RequestBytes))
@@ -180,13 +182,17 @@ func questionsZoomRequest(input *os.File, output io.Writer) ([]byte, error) {
 	if err != nil || int64(len(request)) != receipt.Launch.RequestBytes || sha(request) != receipt.Launch.RequestSha256 ||
 		len(request) == 0 || request[len(request)-1] != '\n' ||
 		json.Unmarshal(request, &mode) != nil || mode.Profile != contract.QuestionsZoomPurpose ||
-		time.Now().UnixMilli() >= receipt.ExpiresAt {
+		!freshQuestionsZoomReceipt(receipt, time.Now(), challengeDeadline) {
 		return nil, errors.New("Questions zoom request differs from receipt")
 	}
 	return request, nil
 }
 
-func validQuestionsZoomReceipt(receipt contract.QuestionsZoomReceipt, local contract.QuestionsZoomLaunch, key ed25519.PublicKey, now time.Time) bool {
+func freshQuestionsZoomReceipt(receipt contract.QuestionsZoomReceipt, now, challengeDeadline time.Time) bool {
+	return now.Before(challengeDeadline) && now.UnixMilli() < receipt.ExpiresAt
+}
+
+func validQuestionsZoomReceipt(receipt contract.QuestionsZoomReceipt, local contract.QuestionsZoomLaunch, key ed25519.PublicKey, now, challengeDeadline time.Time) bool {
 	launch := receipt.Launch
 	if !launch.ValidBinding() {
 		return false
@@ -195,7 +201,7 @@ func validQuestionsZoomReceipt(receipt contract.QuestionsZoomReceipt, local cont
 	signature, err := hex.DecodeString(receipt.Signature)
 	return err == nil && launch == local && receipt.Host != "" && receipt.Execution != "" &&
 		receipt.Ticket.RequestId != "" && receipt.Ticket.Generation > 0 && receipt.Ticket.Round > 0 &&
-		receipt.ExpiresAt > now.UnixMilli() && receipt.ExpiresAt <= now.Add(contract.QuestionsZoomReceiptTTL).UnixMilli() &&
+		freshQuestionsZoomReceipt(receipt, now, challengeDeadline) &&
 		ed25519.Verify(key, receipt.SigningMessage(), signature)
 }
 

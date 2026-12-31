@@ -246,6 +246,7 @@ jobs:
           SHA: ${{ needs.gate.outputs.sha }}
           URGENCY: ${{ needs.gate.outputs.urgency }}
           RECENT: ${{ needs.gate.outputs.recent }}
+          FLEET_QUESTIONS_ZOOM_PUBLIC_KEY: ${{ vars.FLEET_QUESTIONS_ZOOM_PUBLIC_KEY }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |

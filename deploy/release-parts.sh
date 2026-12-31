@@ -23,9 +23,19 @@ digest() {
 # A failed go list must fail the run: a digest without the packages would look unchanged forever.
 exec_pkgs=$(pkgs ./executor ./update) && [ -n "$exec_pkgs" ] || { echo "release-parts: go list failed for the executor" >&2; exit 1; }
 coord_pkgs=$(pkgs ./coordinator ./gateway) && [ -n "$coord_pkgs" ] || { echo "release-parts: go list failed for the coordinator" >&2; exit 1; }
+questions_zoom_public=${FLEET_QUESTIONS_ZOOM_PUBLIC_KEY:-}
+questions_zoom_blob=
+if [ -n "$questions_zoom_public" ]; then
+  case "$questions_zoom_public" in *[!0-9a-f]*) exit 2 ;; esac
+  [ "${#questions_zoom_public}" -eq 64 ] || exit 2
+  questions_zoom_blob=$(printf '%s' "$questions_zoom_public" | git hash-object --stdin)
+fi
 # Linux capture staging invokes the signed designer bundle alongside fleet-executor.
 executor=$( {
   blobs $exec_pkgs
+  if [ -n "$questions_zoom_blob" ]; then
+    printf '100644 blob %s\t%s\n' "$questions_zoom_blob" 'release-input/questions-zoom-public-verifier'
+  fi
   trees go/go.mod go/go.sum config/executor-defaults.json deploy/hosts scripts/lab \
     deploy/design-verifier deploy/stage-python-yaml.sh scripts/app-originals-fixture.ts packages/ui/scripts/capture-scene.mjs \
     packages/view-url/view-url.ts contracts/vocabulary.json contracts/ops*.schema.json

@@ -171,6 +171,8 @@ Owner decision of 2026-11-26. Releases were built per merge batch, every few min
 ### Parts by content digest
 
 Each native release carries one digest per part. `deploy/release-parts.sh <commit>` computes them in the release `build` job: a part's digest is the SHA-256 of the sorted lines `<git blob id> <path>` of its files at the commit, without `*_test.go`, `*.md` and `testdata/`.
+The executor digest also includes the hash of the [Questions zoom public verifier](../contracts/managed-browser.md#private-zoom-replay)
+when configured, so a replacement verifier is paced as an executor change.
 
 | Part | Files | Installed by |
 |---|---|---|

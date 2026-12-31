@@ -196,10 +196,11 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     `questions-zoom-signing-seed` service credential on its read-only systemd credential mount. Verify that
     gateway, access guard and other processes sharing the Fleet UID cannot read it through the filesystem or
     process inspection. Shared environment files and backups cannot hold the credential. Supply the matching
-    hex public key to the signed, paced Linux executor build through `FLEET_QUESTIONS_ZOOM_PUBLIC_KEY`.
-    Keep the coordinator and executor clocks synchronized for receipt expiry.
+    hex public key through the native release workflow's `FLEET_QUESTIONS_ZOOM_PUBLIC_KEY` repository variable.
+    The release uses the same value for the signed Linux executor build and its pacing digest.
+    The worker checks the signed expiry and caps acceptance by the elapsed time since it issued its challenge.
     Missing or invalid credentials or verifier refuse interactive launches. To rotate, drain Questions replays,
-    provision the replacement credential and install the matching signed executor before resuming.
+    provision the replacement credential and install a new matching signed native release before resuming.
     This key authorizes only `questions-f3-v1`. Passive replay uses its existing admission protocol.
   - Both folders carry a byte-identical `questions-fixture.json` with the fixed route, clock and recorded
     `responses`, and a `questions-pictures.json` with the reference and candidate PNG SHA-256 values and
