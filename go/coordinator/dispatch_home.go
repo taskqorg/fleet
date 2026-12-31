@@ -50,6 +50,31 @@ func (d *dispatchSpec) selectHarness(harness string) {
 	}
 }
 
+func hostHasManagedCodex(accounts []dispatchAccountRec, host string) bool {
+	for _, a := range accounts {
+		for _, b := range a.parsedBindings {
+			if deref(b.HostID) == host {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unmanagedCodexAllowed reports whether host may run Codex without a managed account
+// (the executor's legacy FLEET_NATIVE_HOME / FLEET_CODEX_HOME path). A host that uses
+// FLEET_NATIVE_ACCOUNTS (codex-home-provision-v1) or has managed Codex bindings does not
+// fall back to an unmanaged login; an existing unmanaged Codex session keeps its home host.
+func unmanagedCodexAllowed(harness, reviewer, host string, last, lastAccount *string, hostManagedCodex bool, caps []string) bool {
+	if harness != "codex" || reviewer != "" {
+		return false
+	}
+	if deref(last) == host && lastAccount == nil {
+		return true
+	}
+	return !hostManagedCodex && !contract.HasCapability(caps, string(contract.CapabilityCodexHomeProvisionV1))
+}
+
 // continuationHostWait bounds an offline, updating or unmeasured-capability home hold (work allocation B12).
 const continuationHostWait = int64(15 * time.Minute / time.Millisecond)
 
