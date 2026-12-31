@@ -30,8 +30,7 @@ const (
 	signalLimit, signalMaxLimit = 500, 1000
 	// The feed keeps 24 hours (StreamPruneChanges); a position this old may have lost rows behind it.
 	signalHistory = 23 * time.Hour
-	// The Hub cuts a reply at 64 KiB in the middle (agentHubMaxReplyBytes): a cut page under a whole cursor would be
-	// acknowledged with events the reader never saw. So a page ends by size too, and the cursor stops with it.
+	// A page ends by size as well as row count. The cursor advances only through the events in the page.
 	signalReplyBytes, signalSnapshotBytes = 48 << 10, 32 << 10
 )
 

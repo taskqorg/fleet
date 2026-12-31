@@ -326,7 +326,7 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 	return hubToolOutcome{projectID: &project, result: out}, err
 }
 
-// hubPipelineAnswer: a run in its short form. A result over the hub's reply cap keeps only its error: resultArtifact and
+// hubPipelineAnswer: a run in its short form. A result over the pipeline reply budget keeps only its error: resultArtifact and
 // outcome.files then name what artifact_get reads.
 func hubPipelineAnswer(full any) (contract.PipelineRunReply, error) {
 	run, err := asT[contract.PipelineRunReply](full)

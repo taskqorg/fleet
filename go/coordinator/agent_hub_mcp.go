@@ -463,7 +463,7 @@ func hubSummaryTool(name string, op contract.Operation, projects []string) mcpse
 		triad["default"] = json.RawMessage("true")
 		props["triad"] = jsonBytes(triad)
 		description = "Read hourly task flow, closes, wait reasons, time to result and cost for a granted project. " +
-			"Defaults to the latest 24 complete UTC hours. Set window to a shorter interval if the hub truncates the reply."
+			"Defaults to the latest 24 complete UTC hours."
 	}
 	var required []string
 	_ = json.Unmarshal(schema["required"], &required)
@@ -814,7 +814,6 @@ type hubToolOutcome struct {
 	errorCode      *string
 	refusal        string // with the code tool-error: why Fleet refused (refusalReason)
 	result         any
-	noTruncate     bool
 	detail         *string // the audit text of a write (sql_execute)
 	providerTool   string  // the provider's tool a connection_call reached: prices and per-tool figures are by it
 	sharedRow      bool    // the gateway's spool line of callID writes the same execution (connRecord)
@@ -999,13 +998,12 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 			decision: out.decision,
 		}, nil
 	}
-	wire := jsonBytes(out.result)
-	text := string(wire)
-	if !out.noTruncate && len(text) > agentHubMaxReplyBytes {
-		text = text[:agentHubMaxReplyBytes] + fmt.Sprintf("\n...[truncated at %d bytes]", agentHubMaxReplyBytes)
+	wire, err := json.Marshal(out.result)
+	if err != nil {
+		return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not encode tool reply"}
 	}
 	return hubCallResult{
-		Content:  []hubTextContent{{Type: "text", Text: text}},
+		Content:  []hubTextContent{{Type: "text", Text: string(wire)}},
 		decision: out.decision,
 	}, nil
 }
@@ -1378,7 +1376,7 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 		hubFleetOwn: hubServesFleetOwn(name, pid),
 	}
 	res, err := a.runOp(q, name, jsonBytes(args), nil)
-	if err == nil && rows && limit > 1 && len(jsonBytes(res)) > agentHubMaxReplyBytes { // a cut page would lose its cursor
+	if err == nil && rows && limit > 1 && len(jsonBytes(res)) > agentHubMaxReplyBytes {
 		return hubToolOutcome{projectID: &pid}, fail(400, "The reply is over 64 KiB. Ask again with a smaller limit")
 	}
 	return hubToolOutcome{projectID: &pid, result: res}, err
@@ -1429,7 +1427,7 @@ func (a *App) dispatchHubSpanRead(ctx context.Context, r *http.Request, auth *hu
 	return hubToolOutcome{projectID: optStr(pid), result: res}, err
 }
 
-// boundedHubTrace keeps a trace within the hub's reply cap: the longest spans that fit, still in start order.
+// boundedHubTrace keeps a trace within its operation-specific reply budget: the longest spans that fit, still in start order.
 func boundedHubTrace(trace contract.TelemetryTraceReply) contract.TelemetryTraceReply {
 	if len(jsonBytes(trace)) <= agentHubMaxReplyBytes {
 		return trace
@@ -1802,8 +1800,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return asLink()
 	}
 	return hubToolOutcome{
-		projectID:  &pid,
-		noTruncate: true,
+		projectID: &pid,
 		result: hubArtifactGetReply{
 			ID:          art.ID,
 			Code:        art.Code,
@@ -1932,7 +1929,7 @@ func hubReadReason(state string) bool {
 	return strings.HasPrefix(state, "42") && state != "42000" && !strings.HasPrefix(state, "42S")
 }
 
-// boundedHubWriteReply keeps the commit receipt and trims whole rows within the hub's reply cap.
+// boundedHubWriteReply keeps the commit receipt and trims whole rows within its operation-specific reply budget.
 func boundedHubWriteReply(output json.RawMessage) json.RawMessage {
 	if len(jsonBytes(output)) <= agentHubMaxReplyBytes {
 		return output

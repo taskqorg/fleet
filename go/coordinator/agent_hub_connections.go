@@ -275,7 +275,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 			"). Either the project's setting outsideConnections does not name it, the connection's access does not cover you, its grant expired, or its files grant names only some of the project's people (a stored file would be readable by all of them). Next step: read my_access, then ask the Fleet owner.")
 	}
 	if tool == hubConnectionTools {
-		return hubToolOutcome{projectID: &pid, noTruncate: true, result: hubConnectionSpecs(proj.Connections, conn)}, nil
+		return hubToolOutcome{projectID: &pid, result: hubConnectionSpecs(proj.Connections, conn)}, nil
 	}
 	// A call refused here never reached the provider: its record names the connection in the detail only, so a budget of
 	// the connection's calls does not count it.
