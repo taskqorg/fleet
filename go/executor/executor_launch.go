@@ -465,6 +465,8 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	if name == "claude" {
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
+	} else if name == "antigravity" {
+		resolved.Runtime = antigravityLaunchInstructions(p)
 	}
 	resolved.Runtime += sourceGap
 	if staleNotice != "" {

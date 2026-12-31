@@ -172,6 +172,12 @@ func readOnlyRunCannotWrite(t *testing.T) {
 	if _, _, _, err := s.Receive(j(`{"id":4,"result":{}}`)); err == nil {
 		t.Fatal("prompted without the confirmed plan mode")
 	}
+	if got := antigravityLaunchInstructions(M{"readOnly": true}); !strings.Contains(got, "run_command") || !strings.Contains(got, "read_file") || !strings.Contains(got, "unverified") {
+		t.Fatalf("read-only Antigravity launch notice missing: %q", got)
+	}
+	if got := antigravityLaunchInstructions(M{}); got != "" {
+		t.Fatalf("writable Antigravity launch should not include read-only notice: %q", got)
+	}
 }
 
 func acpPermissions(t *testing.T) {
