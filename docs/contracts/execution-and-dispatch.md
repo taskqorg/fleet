@@ -119,6 +119,7 @@ Live, Hosts and agents call `hosts_resource_queue`, one authorized coordinator p
 - Report the recorded wait reason and next condition for the applicable host and request round. Show visible holders only when the journal confirms a reservation on that host and retain their applicable times when observed. A grant by itself does not prove a process started. An unconfirmed holder, unrecorded work type or unavailable condition reads unknown. Require the host's release evidence before reporting a reservation returned. Cleanup can finish while a request remains queued for a later round.
 - Apply the caller's existing visibility before returning task, execution, project or request details. Other work contributes host-level aggregates only. Keep continuation payloads internal. An unavailable read or loss of contact leaves the affected current facts unknown. A confirmed empty queue, confirmed disabled mode and unknown mode are distinct states.
 - Load the executions and tasks needed for the selected hosts in scoped batches after reading the admission journal. Reuse those rows only within the current read snapshot.
+- Read the project and task from the execution's routing fields. Use the stored payload's task ID when the task column is absent. A malformed execution record fails the read when the projection needs that record.
 
 ### Project readiness
 
