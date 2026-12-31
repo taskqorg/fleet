@@ -472,6 +472,10 @@ func viewerRunWait(q *Request, id, detail string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return viewerExecutionWait(q, e, detail), nil
+}
+
+func viewerExecutionWait(q *Request, e dispatchExecution, detail string) string {
 	row := db.WorkStallsViewRow{HostID: deref(e.HostID), Reason: deref(e.WaitReason), WaitDetail: detail}
 	if e.QuotaWait != nil {
 		row.QuotaWait = jsonBytes(e.QuotaWait)
@@ -479,7 +483,7 @@ func viewerRunWait(q *Request, id, detail string) (string, error) {
 	if e.PlacementWait != nil && e.PlacementWait.Detail == detail {
 		row.PlacementCode = string(e.PlacementWait.Code)
 	}
-	return viewerWait(q, detail, row, db.ExecutionUnhandedStartsRow{Status: "pending"}), nil
+	return viewerWait(q, detail, row, db.ExecutionUnhandedStartsRow{Status: "pending"})
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
