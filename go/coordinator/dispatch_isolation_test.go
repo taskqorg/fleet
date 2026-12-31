@@ -683,6 +683,61 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// A work-report-only check has no provider or browser authorization, even with a grant-capable PM profile.
+		check := deliveryCheckSession{Key: "invented-work-report", Source: session.SessionId, Reads: []string{workReportOperation}}
+		if _, err := q.tx.Exec(q.ctx(), `UPDATE session SET payload=payload || $2::text::jsonb WHERE id=$1`, session.SessionId,
+			string(jsonBytes(doc{deliveryCheckField: check, "access": "read", "branch": false, "setup": "run"}))); err != nil {
+			t.Fatal(err)
+		}
+		x, err := executionGetAs[dispatchExecution](q, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := roleProfile(q, "pm")
+		profile["connections"] = jsonBytes([]string{"tavily"})
+		profile["mcpServers"] = jsonBytes([]doc{{"id": "design-rules"}})
+		x.AgentConfig = jsonBytes(profile)
+		x.Dispatch.Payload = jsonBytes(doc{"webRoute": "builtin", "skills": []doc{{"id": "invented", "text": "Unused."}}})
+		var frozen projectSnapshot
+		if err := lenientDecode(x.ProjectSnapshot, &frozen); err != nil {
+			t.Fatal(err)
+		}
+		settings := recOf(frozen.Settings)
+		settings["execution"] = jsonBytes(doc{"tools": []string{"node", "browser"}, "forge": true, "environment": doc{"kind": "fixture"}})
+		frozen.Settings = jsonBytes(settings)
+		x.ProjectSnapshot = jsonBytes(frozen)
+		specs, err := mintSpecs(q, mintRun{ExecutionID: &run, DirectedBy: x.DirectedBy, ProjectID: ptr(project), SessionRole: "pm", SessionProfile: "pm", ReadOnly: true}, []string{"tavily"})
+		if err != nil || !slices.Contains(specs.names, "tavily") {
+			t.Fatalf("the fixture did not expose a mintable connection: %v, %v", specs.names, err)
+		}
+		var beforeTokens, afterTokens int
+		if err := q.tx.QueryRow(q.ctx(), `SELECT count(*) FROM run_token WHERE execution_id=$1`, run).Scan(&beforeTokens); err != nil {
+			t.Fatal(err)
+		}
+		reportStart, err := e.app.startCommand(q, &x, host, nil)
+		var reportPayload contract.StartPayload
+		if err := errors.Join(err, lenientDecode(reportStart.Payload, &reportPayload)); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.tx.QueryRow(q.ctx(), `SELECT count(*) FROM run_token WHERE execution_id=$1`, run).Scan(&afterTokens); err != nil {
+			t.Fatal(err)
+		}
+		tools := reportPayload.FleetOperations
+		if len(tools) != 1 || agentView[agentOperation](tools[0]).Name != workReportOperation ||
+			reportPayload.RunToken != nil || len(reportPayload.Connections) != 0 || afterTokens != beforeTokens {
+			t.Errorf("work-report start operations=%d, run token=%t, connections=%d, stored tokens=%d→%d", len(tools),
+				reportPayload.RunToken != nil, len(reportPayload.Connections), beforeTokens, afterTokens)
+		}
+		execution := recOf(reportPayload.Project["execution"])
+		if deref(reportPayload.WebRoute) != "connections" || deref(reportPayload.Setup) != "skip" {
+			t.Errorf("work-report start must disable native web search and skip project setup: web route %q, setup %q",
+				deref(reportPayload.WebRoute), deref(reportPayload.Setup))
+		}
+		if reportPayload.GitNetwork != nil || jsonGiven(reportPayload.Project["agentSiteAccess"]) ||
+			jsonGiven(reportPayload.AgentConfig["mcpServers"]) || jsonGiven(reportPayload.AgentConfig["connections"]) || len(reportPayload.Skills) != 0 ||
+			slices.Contains(jsonStrings(execution["tools"]), "browser") || jsonGiven(execution["forge"]) || jsonGiven(execution["environment"]) {
+			t.Error("work-report start retains an unrelated tool, route or profile grant")
+		}
 		q.checkProject = "another project"
 		if _, err := fplanGet(q, &contract.FplanGetRequest{TaskId: probed}); !errors.Is(err, errNotFound) {
 			t.Errorf("a delivery check of another project reads the plan: %v", err)

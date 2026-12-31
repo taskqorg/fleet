@@ -58,6 +58,394 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
+	// A moved conversation keeps its ID while its earlier executions retain their own project.
+	t.Run("work report does not expose a moved conversation in its former project", func(t *testing.T) {
+		const project, other = "invented-work-report-a", "invented-work-report-b"
+		session, run := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,title) VALUES ($1,$2,$3,'former title')`, session, project, testOwnerEmail)
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			body := doc{"id": run, "sessionId": session, "hostId": "invented-work-report-host", "startedAt": now.UnixMilli(), "directedBy": testOwnerEmail}
+			return executionStart(q, starter{testOwnerEmail}, &body)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2,title='other-project title' WHERE id=$1`, session, other)
+		foreignTask, foreignReview := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Other task','in_progress',$3)`, foreignTask, other, testOwnerEmail)
+		lifecycleSQL(t, e, `UPDATE execution SET review_task_id=$2 WHERE id=$1`, run, foreignTask)
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			body := doc{"id": foreignReview, "sessionId": session, "hostId": "invented-work-report-host", "startedAt": now.UnixMilli(), "directedBy": testOwnerEmail}
+			return executionStart(q, starter{testOwnerEmail}, &body)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		head, target := strings.Repeat("b", 40), "publishing:fixture/work-report"
+		lifecycleSQL(t, e, `INSERT INTO review_result_work(execution_id,status,review_head,verdict,delivered_at)
+			VALUES($1,'completed',$2,'pass',now())`, foreignReview, head)
+		for _, p := range []struct {
+			project, run string
+			number       int64
+		}{{project, run, 982401}, {other, foreignReview, 982402}} {
+			lifecycleSQL(t, e, `INSERT INTO delivery_pr(id,number,payload,project_id) VALUES($1,$2,
+				jsonb_build_object('merged',$3::text,'number',$2::bigint),$4)`, newID(), p.number, now.Format(time.RFC3339), p.project)
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id) VALUES($1,$2,'publish_draft',
+				jsonb_build_object('number',$3::bigint,'sourceExecutionId',$4::text,'headSha',$5::text),$6,$7)`,
+				newID(), target, p.number, p.run, head, testOwnerEmail, p.project)
+		}
+		// PR numbers can appear in another project's publishing audit. The globally retained delivery PR row is unique.
+		otherHead := strings.Repeat("c", 40)
+		lifecycleSQL(t, e, `INSERT INTO review_result_work(execution_id,status,review_head,verdict,delivered_at)
+			VALUES($1,'completed',$2,'pass',now())`, run, otherHead)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id) VALUES($1,$2,'publish_draft',
+			jsonb_build_object('number',982401,'sourceExecutionId',$3::text,'headSha',$4::text),$5,$6)`, newID(), target, run, otherHead, testOwnerEmail, other)
+		for _, unavailable := range []string{newID(), foreignReview} {
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id) VALUES($1,$2,'publish_draft',
+				jsonb_build_object('number',982401,'sourceExecutionId',$3::text,'headSha',$4::text),$5,$6)`,
+				newID(), target, unavailable, otherHead, testOwnerEmail, project)
+		}
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			// Use a broad database actor so ordinary RLS does not mask a missing scoped join.
+			args := db.WorkReportRunsParams{WinFrom: now.Add(-time.Minute), WinTo: now.Add(time.Minute)}
+			all, err := q.db().WorkReportRuns(q.ctx(), args)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(all, func(r db.WorkReportRunsRow) bool {
+				return r.ID == run && r.ProjectID == project && r.SessionID == session && r.SessionTitle == "other-project title"
+			}) {
+				t.Error("fixture did not make the retained run and moved conversation both visible to the broad actor")
+			}
+			args.ProjectID = ptr(project)
+			scoped, err := q.db().WorkReportRuns(q.ctx(), args)
+			if err != nil {
+				return err
+			}
+			if len(scoped) != 1 || scoped[0].ID != run || scoped[0].SessionID != "" || scoped[0].SessionTitle != "" || scoped[0].SessionCode != "" {
+				t.Errorf("scoped report exposed an out-of-project conversation or dropped the run: %+v", scoped)
+			}
+			prArgs := db.WorkReportPrRunsParams{MergedFrom: now.Add(-time.Minute).Format(time.RFC3339), MergedTo: now.Add(time.Minute).Format(time.RFC3339), Target: target}
+			allPrs, err := q.db().WorkReportPrRuns(q.ctx(), prArgs)
+			if err != nil {
+				return err
+			}
+			if len(allPrs) != 2 || !slices.ContainsFunc(allPrs, func(r db.WorkReportPrRunsRow) bool {
+				return r.ExecutionID == run && r.TaskID == foreignTask && r.SessionID == session && r.ReviewedHead == head
+			}) {
+				t.Errorf("the broad actor did not see the moved identifiers and reused review head: %+v", allPrs)
+			}
+			prArgs.ProjectID = ptr(project)
+			scopedPrs, err := q.db().WorkReportPrRuns(q.ctx(), prArgs)
+			if err != nil {
+				return err
+			}
+			if len(scopedPrs) != 2 || slices.ContainsFunc(scopedPrs, func(row db.WorkReportPrRunsRow) bool {
+				return row.Number != 982401 || row.ExecutionID != "" && row.ExecutionID != run ||
+					row.TaskID != "" || row.SessionID != "" || row.ReviewedHead != ""
+			}) || scopedPrs[0].ExecutionID == scopedPrs[1].ExecutionID {
+				t.Errorf("scoped publishing leaked a task, session, pull request or review from another project: %+v", scopedPrs)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("work report receipt commits only under current project access", func(t *testing.T) {
+		fixture := openTestCoordinator(t, false)
+		const director, other = "member@trial.test", "desiign"
+		const host = "fixture-work-report-host"
+		const requirement = "Compare the installed work report with the fixed source window"
+		// The report's retained delivery history is specific to the Fleet project.
+		status, project := fixture.callJSON(t, http.MethodPost, "/api/ops/project_create", doc{
+			"id": ciProject, "requestId": "fixture-work-report-project",
+			"content": doc{
+				"contextFiles": []doc{{"path": "rules.md", "text": "Disposable work report fixture."}},
+				"settings": doc{"id": ciProject, "name": "Work report fixture", "contextFiles": []string{"rules.md"}, "repos": []doc{
+					{"id": "main", "remote": "git@github.com:" + githubPublicRepo + ".git", "defaultBranch": "main"},
+				}},
+			},
+		}, fixture.ownerHeaders())
+		if status != http.StatusOK {
+			t.Fatalf("create work report fixture project: HTTP %d: %v", status, project)
+		}
+		lifecycleSQL(t, fixture, `INSERT INTO person_grant(email,object_kind,object_id)
+			VALUES($1,'project',$2) ON CONFLICT DO NOTHING`, director, ciProject)
+		bearer := map[string]string{"Authorization": "Bearer " + fixture.registerHost(t, host)}
+		task := newID()
+		// No runs are expected in a fully covered historical window. The verifier itself starts after installation.
+		from, to := now.Add(-4*time.Hour).Truncate(time.Second), now.Add(-3*time.Hour).Truncate(time.Second)
+		installed := now.Add(-time.Hour).Truncate(time.Second)
+		pr := deliveryMergedPR{
+			Number: 987601, Repo: githubPublicRepo, URL: "https://github.com/" + githubPublicRepo + "/pull/987601",
+			HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), ReleaseTarget: strings.Repeat("c", 40),
+			Stage: "installed", Delivered: true, Release: "v1.2.3", ReleaseCovered: true,
+			MergedAt: installed.Add(-time.Minute).Format(time.RFC3339), DeliveredAt: installed.Format(time.RFC3339),
+			InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", SHA: strings.Repeat("c", 40)}},
+		}
+		key := deliveryCheckKey(task, requirement, pr)
+		lifecycleSQL(t, fixture, `INSERT INTO task(id,project_id,title,state,directed_by,completion_requirements)
+			VALUES($1,$2,'Work report receipt fixture','waiting',$3,jsonb_build_object('visualImpact','nonvisual','liveCheck',$4::text))`,
+			task, ciProject, director, requirement)
+		lifecycleSQL(t, fixture, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
+			VALUES($1,$2,$3::text::jsonb,$4)`, task, ciProject,
+			string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
+		seedRun := func(runProject string, check bool) (string, string, string) {
+			t.Helper()
+			session, execution, command := newID(), newID(), newID()
+			payload := doc{"access": "read", "branch": false}
+			if check {
+				payload[deliveryCheckField] = deliveryCheckSession{Key: key, Source: session, Reads: []string{workReportOperation}}
+			}
+			lifecycleSQL(t, fixture, `INSERT INTO session(id,task_id,project_id,directed_by,payload)
+				VALUES($1,$2,$3,$4,$5::text::jsonb)`, session, task, ciProject, director, string(jsonBytes(payload)))
+			lifecycleSQL(t, fixture, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,host_id,directed_by,started_at,data)
+				VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,$6,$7,'{"agentConfig":{"id":"pm","fleetOperations":true}}')`,
+				execution, task, session, runProject, host, director, now)
+			lifecycleSQL(t, fixture, `INSERT INTO command(id,execution_id,host_id,kind,status,payload)
+				VALUES($1,$2,$3,'start','started','{}')`, command, execution, host)
+			return session, execution, command
+		}
+		session, execution, command := seedRun(ciProject, true)
+		lifecycleSQL(t, fixture, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+			VALUES($1,$2,$3,$4,$5,1)`, key, task, ciProject, execution, now.Add(time.Hour))
+		lifecycleSQL(t, fixture, `INSERT INTO delivery_history_state(id,project_id,backfilled_from,refreshed_at)
+			VALUES('delivery-history',$1,$2,$3)`, ciProject, workReportPreviousStart(from, to).Format(time.DateOnly), installed.Format(time.RFC3339))
+
+		fromText, toText := from.Format(time.RFC3339), to.Format(time.RFC3339)
+		hostTool := func(execution, command, method string, params doc) (int, map[string]any) {
+			t.Helper()
+			return fixture.callJSON(t, http.MethodPost, contract.RouteAgentTools.Path, doc{
+				"hostId": host, "commandId": command, "executionId": execution,
+				"request": doc{"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+			}, bearer)
+		}
+		status, reply := hostTool(execution, command, "tools/list", doc{})
+		var list struct {
+			Result struct {
+				Tools []struct{ Name string }
+			}
+		}
+		if err := json.Unmarshal(jsonBytes(reply), &list); err != nil || status != http.StatusOK {
+			t.Fatalf("native work report tool list: HTTP %d: %v (%v)", status, reply, err)
+		}
+		var names []string
+		for _, tool := range list.Result.Tools {
+			names = append(names, tool.Name)
+		}
+		if !slices.Equal(names, []string{workReportOperation, "worker_done"}) {
+			t.Fatalf("native work report tool list exposes unexpected operations: %v", names)
+		}
+		status, reply = fixture.callJSON(t, http.MethodPost, contract.RouteArtifactsList.Path, doc{"hostId": host, "executionId": execution}, bearer)
+		if status != http.StatusForbidden || !strings.Contains(js(reply), "The work-report check cannot list artifacts") {
+			t.Fatalf("direct artifact route did not enforce read isolation: HTTP %d: %v", status, reply)
+		}
+
+		for _, name := range []string{"analytics_query", "problem_get", "site_call"} {
+			status, reply := hostTool(execution, command, "tools/call", doc{"name": name, "arguments": doc{}})
+			if status != http.StatusForbidden || !strings.Contains(js(reply), "The work-report check has only its named read and completion") {
+				t.Errorf("direct %s did not reach the named-read restriction: HTTP %d: %v", name, status, reply)
+			}
+		}
+
+		readParams := doc{"name": workReportOperation, "arguments": doc{"from": fromText, "to": toText}}
+		_, foreign, foreignCommand := seedRun(other, true)
+		status, reply = hostTool(foreign, foreignCommand, "tools/call", readParams)
+		if status != http.StatusForbidden || !strings.Contains(js(reply), "The work report requires a named check in the execution's own task and project") {
+			t.Errorf("cross-project run did not reach the work-report project restriction: HTTP %d: %v", status, reply)
+		}
+
+		readReport := func(execution, command string) contract.AnalyticsWorkReportReply {
+			t.Helper()
+			status, reply := hostTool(execution, command, "tools/call", readParams)
+			var rpc struct {
+				Result struct {
+					IsError bool
+					Content []struct{ Text string }
+				}
+			}
+			if err := json.Unmarshal(jsonBytes(reply), &rpc); err != nil || status != http.StatusOK || rpc.Result.IsError || len(rpc.Result.Content) != 1 {
+				t.Fatalf("native work report: HTTP %d: %v (%v)", status, reply, err)
+			}
+			var report contract.AnalyticsWorkReportReply
+			if err := json.Unmarshal([]byte(rpc.Result.Content[0].Text), &report); err != nil || report.From != fromText || report.To != toText {
+				t.Fatalf("native work report did not return the requested window: %s (%v)", rpc.Result.Content[0].Text, err)
+			}
+			return report
+		}
+		_, ordinary, ordinaryCommand := seedRun(ciProject, false)
+		status, reply = fixture.callJSON(t, http.MethodPost, contract.RouteArtifactsList.Path, doc{"hostId": host, "executionId": ordinary}, bearer)
+		if status != http.StatusOK {
+			t.Fatalf("ordinary artifact list: HTTP %d: %v", status, reply)
+		}
+		ordinaryReport := readReport(ordinary, ordinaryCommand)
+		if ordinaryReport.CheckReceiptId != nil {
+			t.Fatalf("ordinary work report unexpectedly has an observation: %q", *ordinaryReport.CheckReceiptId)
+		}
+		queries := db.New(fixture.ownerStore.pool)
+		for _, withoutReceipt := range []string{ordinary, foreign} {
+			if count, err := queries.TelemetryCheckReadCount(fixture.ctx, withoutReceipt); err != nil || count != 0 {
+				t.Fatalf("run %s stored %d work-report observations: %v", withoutReceipt, count, err)
+			}
+		}
+
+		report := readReport(execution, command)
+		if deref(report.CheckReceiptId) == "" {
+			t.Fatal("native work report has no saved observation")
+		}
+		saved, err := queries.TelemetryCheckRead(fixture.ctx, *report.CheckReceiptId)
+		if err != nil || saved.ExecutionID != execution || saved.TaskID != task || saved.ProjectID != ciProject || saved.CheckKey != key || saved.Sample != nil {
+			t.Fatalf("unexpected persisted work-report observation: %+v (%v)", saved, err)
+		}
+		var facts telemetryMeasurementFacts
+		if err := json.Unmarshal(saved.Facts, &facts); err != nil ||
+			facts.Operation != workReportOperation || facts.Unit != workReportCheckUnit || !facts.Complete || facts.Count != 1 ||
+			facts.Director != director || deref(facts.From) != fromText || deref(facts.To) != toText ||
+			deref(facts.InstalledAt) != installed.Format(time.RFC3339Nano) || facts.InstallationBinding == "" ||
+			jsonGiven(facts.Request) || saved.ObservedAt.Before(installed) {
+			t.Fatalf("unexpected observation facts: %+v (%v)", facts, err)
+		}
+
+		// Run the production read and save in separate transactions, with the change committed between them.
+		freshDirector := func() (*Person, error) {
+			var person *Person
+			err := fixture.app.store.Read(fixture.ctx, nil, func(q *Request) error {
+				var err error
+				person, err = resolveAccessTx(q.ctx(), q.tx, director)
+				return err
+			})
+			return person, err
+		}
+		actor, err := freshDirector()
+		if err != nil || !mayAccessProjectID(actor, ciProject) || !mayAccessProjectID(actor, other) {
+			t.Fatalf("fixture director needs both project grants: %v", err)
+		}
+		checkRequest := func(executionID string) *Request {
+			request := scopedRequest(fixture.ctx, fixture.app, actor)
+			request.agent = "execution:" + executionID
+			request.agentRunTask, request.agentRunProject = task, ciProject
+			request.checkProject, request.checkWorkReport = ciProject, true
+			return request
+		}
+		stageRead := func(t *testing.T) (*Request, workReportCheckRead) {
+			t.Helper()
+			request := checkRequest(execution)
+			var read workReportCheckRead
+			if err := fixture.app.store.Read(fixture.ctx, request, func(q *Request) error {
+				q.workReportRead = &read
+				defer func() { q.workReportRead = nil }()
+				_, err := analyticsWorkReport(q, &contract.AnalyticsWorkReportRequest{From: jsonBytes(fromText), To: jsonBytes(toText)})
+				return err
+			}); err != nil || read.check.execution != execution || read.check.key != key || read.reason != "" {
+				t.Fatalf("the still-authorized read did not stage a complete observation: %+v (%v)", read, err)
+			}
+			return request, read
+		}
+		claim := fmt.Sprintf("Work report receipt: %s %s %s", saved.ID, fromText, toText)
+		checkClaim := func(t *testing.T, claimant, want string) {
+			t.Helper()
+			var reason string
+			err := fixture.app.store.Read(fixture.ctx, checkRequest(claimant), func(q *Request) (err error) {
+				reason, err = workReportReceiptRefusal(q, claimant, key, claim)
+				return err
+			})
+			if err != nil || reason != want {
+				t.Fatalf("receipt claim by %s: got %q (%v), want %q", claimant, reason, err, want)
+			}
+		}
+		assertNoNewReceipt := func(t *testing.T, request *Request, read workReportCheckRead, code int, reason string) {
+			t.Helper()
+			id, err := saveWorkReportCheckRead(request, read)
+			var refusal *HTTPError
+			if id != "" || !errors.As(err, &refusal) || refusal.Code != code || refusal.Msg != reason {
+				t.Fatalf("stale read: got receipt %q (%v), want HTTP %d %q", id, err, code, reason)
+			}
+			rows, err := queries.TelemetryCheckReadByCheck(fixture.ctx, db.TelemetryCheckReadByCheckParams{TaskID: task, CheckKey: key})
+			if err != nil || len(rows) != 1 || rows[0].ID != saved.ID || rows[0].ExecutionID != execution || !bytes.Equal(rows[0].Facts, saved.Facts) {
+				t.Fatalf("stale read changed the saved control observation: %+v (%v)", rows, err)
+			}
+		}
+		checkClaim(t, execution, "")
+		t.Run("task takeover invalidates the read and receipt", func(t *testing.T) {
+			request, read := stageRead(t)
+			status, reply := fixture.callJSON(t, http.MethodPost, "/api/ops/task_take", doc{"taskId": task}, fixture.ownerHeaders())
+			if status != http.StatusOK {
+				t.Fatalf("take over work-report task: HTTP %d: %v", status, reply)
+			}
+			t.Cleanup(func() {
+				lifecycleSQL(t, fixture, `UPDATE task SET directed_by=$2,taken_from=NULL WHERE id=$1`, task, director)
+			})
+			const reason = "The work-report check no longer belongs to the current task director"
+			assertNoNewReceipt(t, request, read, 403, reason)
+			checkClaim(t, execution, reason)
+		})
+		t.Run("reinstallation at the same head invalidates the read and receipt", func(t *testing.T) {
+			request, read := stageRead(t)
+			reinstalled := installed.Add(time.Minute)
+			lifecycleSQL(t, fixture, `UPDATE task_delivery_result SET proof=jsonb_set(proof,'{deliveredAt}',to_jsonb($2::text)) WHERE task_id=$1`, task, reinstalled.Format(time.RFC3339))
+			t.Cleanup(func() {
+				lifecycleSQL(t, fixture, `UPDATE task_delivery_result SET proof=jsonb_set(proof,'{deliveredAt}',to_jsonb($2::text)) WHERE task_id=$1`, task, pr.DeliveredAt)
+			})
+			if err := fixture.app.store.Read(fixture.ctx, request, func(q *Request) error {
+				qualified, err := authorizedWorkReportCheck(q, execution)
+				if err == nil && (qualified.key != read.check.key || !qualified.subject.installedAt.Equal(reinstalled) || qualified.subject.key == read.check.subject.key) {
+					err = fmt.Errorf("fixture did not change only the installed observation: %+v", qualified.subject)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertNoNewReceipt(t, request, read, 409, "The work-report check changed between the read and its receipt")
+			checkClaim(t, execution, "The receipt belongs to another installation.")
+		})
+		t.Run("changed declared operation invalidates the read", func(t *testing.T) {
+			request, read := stageRead(t)
+			const updateReads = `UPDATE session SET payload=jsonb_set(payload,ARRAY[$2::text,'reads'],$3::text::jsonb) WHERE id=$1`
+			lifecycleSQL(t, fixture, updateReads, session, deliveryCheckField, `["telemetry_query"]`)
+			t.Cleanup(func() {
+				lifecycleSQL(t, fixture, updateReads, session, deliveryCheckField, string(jsonBytes([]string{workReportOperation})))
+			})
+			assertNoNewReceipt(t, request, read, 403, "This delivery check was not admitted with the work report")
+		})
+		t.Run("new attempt invalidates the read and cannot claim its receipt", func(t *testing.T) {
+			request, read := stageRead(t)
+			nextSession, nextExecution := newID(), newID()
+			lifecycleSQL(t, fixture, `INSERT INTO session(id,task_id,project_id,directed_by,payload)
+				SELECT $2,task_id,project_id,directed_by,payload FROM session WHERE id=$1`, session, nextSession)
+			lifecycleSQL(t, fixture, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,host_id,directed_by,started_at,data)
+				SELECT $2,kind,'running',observation,task_id,$3,project_id,host_id,directed_by,$4,data FROM execution WHERE id=$1`,
+				execution, nextExecution, nextSession, now)
+			lifecycleSQL(t, fixture, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+				VALUES($1,$2,$3,$4,$5,2)`, key, task, ciProject, nextExecution, now.Add(time.Hour))
+			t.Cleanup(func() {
+				lifecycleSQL(t, fixture, `DELETE FROM task_delivery_verification WHERE verification_key=$1 AND attempt=2`, key)
+				lifecycleSQL(t, fixture, `DELETE FROM execution WHERE id=$1`, nextExecution)
+				lifecycleSQL(t, fixture, `DELETE FROM session WHERE id=$1`, nextSession)
+			})
+			assertNoNewReceipt(t, request, read, 409, "This execution is not the current work-report check for the task")
+			checkClaim(t, nextExecution, "The receipt belongs to another run, task, project or director.")
+			attempts, err := queries.TaskDeliveryVerificationAttempts(fixture.ctx, key)
+			if err != nil || len(attempts) != 2 || attempts[0].ExecutionID != execution || attempts[1].ExecutionID != nextExecution {
+				t.Fatalf("receipt write or claim changed the two admissions: %+v (%v)", attempts, err)
+			}
+		})
+		checkClaim(t, execution, "")
+		request, read := stageRead(t)
+		lifecycleSQL(t, fixture, `DELETE FROM person_grant WHERE email=$1 AND object_kind='project' AND object_id=$2`, director, ciProject)
+		current, err := freshDirector()
+		if err != nil || mayAccessProjectID(current, ciProject) || !mayAccessProjectID(current, other) || !mayAccessProjectID(request.person, ciProject) {
+			t.Fatalf("fixture grant was not revoked only for Fleet while the original request retained its snapshot: %v", err)
+		}
+		id, err := saveWorkReportCheckRead(request, read)
+		var refusal *HTTPError
+		if id != "" || !errors.As(err, &refusal) || (refusal.Code != 403 && refusal.Code != 404) {
+			t.Fatalf("a stale read saved a receipt or did not return an authorization refusal: %q (%v)", id, err)
+		}
+		count, err := queries.TelemetryCheckReadCount(fixture.ctx, execution)
+		if err != nil || count != 1 {
+			t.Fatalf("revoked read changed the receipt count: %d (%v)", count, err)
+		}
+	})
+
 	// Live must scope work on a shared host by the execution, including work without a task.
 	t.Run("runner project attribution", func(t *testing.T) {
 		const project, other, host = "invented-runners-a", "invented-runners-b", "invented-runners-host"

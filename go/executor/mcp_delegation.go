@@ -59,6 +59,11 @@ type delegationContext struct {
 // execution: the context's execution id, and whether it is a string.
 func (c *delegationContext) execution() (string, bool) { return valStr(c.ExecutionId) }
 
+func (c *delegationContext) allowsTool(name string) bool {
+	// Dedicated work-report launches carry only the authorized report operation.
+	return len(c.Operations) != 1 || c.Operations[0].Name != contract.WorkReportOperation || contract.WorkReportCheckTool(name)
+}
+
 // fleetOperation: one of the director's operations (the start command's fleetOperations).
 type fleetOperation struct {
 	Name        string    `json:"name"`
@@ -206,7 +211,7 @@ var yes, no = true, false
 func mcpTools(ctx any) M {
 	c := contextOf(ctx)
 	hideByGrant := func(name string) bool {
-		return (c.HideQueueList && name == "queue_list") || (c.HideSessionHandoffs && name == "session_handoffs")
+		return !c.allowsTool(name) || (c.HideQueueList && name == "queue_list") || (c.HideSessionHandoffs && name == "session_handoffs")
 	}
 	out := []any{}
 	names := []string{}
@@ -501,6 +506,10 @@ func pendingToolReply(name, key string, lookup bool) M {
 }
 
 func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
+	c := contextOf(ctx)
+	if !c.allowsTool(name) {
+		return nil, errors.New("The work-report check has only its named read and completion")
+	}
 	if !truth(q) {
 		q = M{}
 	}
@@ -513,7 +522,6 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			}
 		}
 	}
-	c := contextOf(ctx)
 	if name == "agent_tool_result" {
 		key := typed[struct {
 			RequestKey string `json:"requestKey"`

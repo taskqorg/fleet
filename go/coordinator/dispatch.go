@@ -3936,6 +3936,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			briefTask = firstString(run.DeliveryID, run.TaskID)
 		}
 	}
+	workReportOnly := isWorkReportCheck(deliveryCheckOf(liveSession.rest))
 	hasAgreement, readsAgreement := false, false
 	if briefTask != "" {
 		anchors, err := q.db().FplanAnchorsForTask(q.ctx(), db.FplanAnchorsForTaskParams{ProjectID: briefProject, LinkedTask: briefTask})
@@ -3971,6 +3972,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			input = head + "\n" + input
 		}
 	}
+	readsAgreement = readsAgreement && !workReportOnly
 	if readsAgreement {
 		input = "This task has an accepted agreement. Call fplan_get with taskId " + briefTask +
 			" for the source outcomes, current revision and verification criteria.\n" + input
@@ -4086,7 +4088,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if snapshot != nil {
 		snapSettings = snapshot.Settings
 	}
-	if !design && gitNetworkOf(q, struct {
+	if !design && !workReportOnly && gitNetworkOf(q, struct {
 		AgentConfig     json.RawMessage `json:"agentConfig"`
 		ProjectID       *string         `json:"projectId"`
 		Role            *string         `json:"role"`
@@ -4157,7 +4159,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			p.FleetOperations = rawList(ops)
 		}
-		if toolPerson != nil && !design && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
+		if toolPerson != nil && !design && !workReportOnly && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
 			readOnly := deref(liveSession.Access) == "read" || deref(d.Access) == "read"
 			var site []agentOperation
 			if err := withSavepoint(q, func(sub *Request) (err error) {
@@ -4434,7 +4436,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if binding != nil {
 		subscriptionHolder = strPtr(binding.Holder)
 	}
-	granted := runConnections(jsonStrings(prof.Connections))
 	if deref(d.ProjectID) == "" && liveSession.row.DirectorAccessRevokedAt != nil {
 		return none, errTaskMessagePermission
 	}
@@ -4457,7 +4458,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, errTaskMessagePermission
 		}
 	}
-	if !design && e.PipelineRunID == nil {
+	if !design && !workReportOnly && e.PipelineRunID == nil {
+		granted := runConnections(jsonStrings(prof.Connections))
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
 			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID,
@@ -4487,7 +4489,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + sandboxInstruction + "\n\n" + readerInstruction))
 	}
-	p.Instructions = ptr(fdesignInstructions(deref(p.ProjectId)) + "\n\n" + deref(p.Instructions))
+	if workReportOnly {
+		if err := restrictWorkReportStart(p); err != nil {
+			return none, err
+		}
+	} else {
+		p.Instructions = ptr(fdesignInstructions(deref(p.ProjectId)) + "\n\n" + deref(p.Instructions))
+	}
 	if noCheckout { // last: every step above reads the project as it is
 		if err := withoutCheckout(p, host); err != nil {
 			return none, err

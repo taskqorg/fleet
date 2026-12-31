@@ -31,9 +31,10 @@ type telemetryCheck struct {
 
 type telemetryMeasurementFacts struct {
 	contract.TelemetryMeasurement
-	Director string          `json:"director"`
-	Request  json.RawMessage `json:"request"`
-	Replay   *signalReplay   `json:"replay,omitempty"` // an open signal replay observation
+	Director            string          `json:"director"`
+	Request             json.RawMessage `json:"request"`
+	Replay              *signalReplay   `json:"replay,omitempty"` // an open signal replay observation
+	InstallationBinding string          `json:"installationBinding,omitempty"`
 }
 
 // telemetryCheckRun names the delivery check whose run is reading, nil for any other caller. It keeps the run's span
@@ -196,6 +197,8 @@ func readTelemetryMeasurement(q *Request, id string) (contract.TelemetryQueryRep
 		return out, err
 	}
 	switch {
+	case f.Operation == workReportOperation:
+		out.Narrow = ptr("Only work-report receipt metadata is stored.")
 	case !fullAccess(q.person) && (q.person == nil || q.person.Email != f.Director):
 		out.Narrow = ptr("The sample is readable by the check's director and full-access readers.")
 	case row.Sample == nil:
@@ -245,6 +248,8 @@ func measurementRefusal(q *Request, executionID, taskID, key, summary string) (s
 		}
 		installed, _ := time.Parse(time.RFC3339Nano, deref(f.InstalledAt))
 		switch {
+		case f.Operation == workReportOperation:
+			return "Measurement " + id + " is a work-report receipt, not a telemetry measurement.", nil
 		case !f.Complete:
 			return "Measurement " + id + " is incomplete: " + deref(f.Reason), nil
 		case row.CheckKey != key || subject.checkKey != key:

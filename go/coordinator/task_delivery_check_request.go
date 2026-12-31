@@ -347,6 +347,10 @@ func deliveryCheckState(q *Request, t db.Task, now time.Time) (deliveryCheckCase
 		err := signalReplayState(q, &c)
 		return c, err
 	}
+	if missing := deliveryWorkReportGap(t, deref(gap.Report.Summary)); missing != "" {
+		return blocked(deliveryWorkReportUnavailable+" Reported: "+missing+".",
+			"Follow the recovery Problem: a scoped check and its saved evidence are required.")
+	}
 	c.reads = deliveryRoleReads(t, deref(gap.Report.Summary))
 	if c.reads == nil {
 		return blocked("The recorded gap is not only a missing telemetry or Problem read, or the task is visual.",

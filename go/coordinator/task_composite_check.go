@@ -201,6 +201,8 @@ func compositeMeasurementRefusal(q *Request, t db.Task, s liveCheckSubject, m *c
 	switch {
 	case row.CheckKey != s.checkKey:
 		return name + " belongs to another delivery or criterion.", f, none, nil
+	case f.Operation == workReportOperation:
+		return name + " is a work-report receipt without a composite evidence sample.", f, none, nil
 	case !f.Complete:
 		return name + " is incomplete: " + deref(f.Reason), f, none, nil
 	case !installed.Equal(s.installedAt):

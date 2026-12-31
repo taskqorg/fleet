@@ -13,12 +13,14 @@ import (
 const workReportMergedPrs = `-- name: WorkReportMergedPrs :many
 SELECT project_id, payload FROM delivery_pr
 WHERE payload->>'merged' >= $1::text AND payload->>'merged' < $2::text
+  AND ($3::text IS NULL OR project_id = $3::text)
 ORDER BY id
 `
 
 type WorkReportMergedPrsParams struct {
 	MergedFrom string
 	MergedTo   string
+	ProjectID  *string
 }
 
 type WorkReportMergedPrsRow struct {
@@ -29,7 +31,7 @@ type WorkReportMergedPrsRow struct {
 // The delivery history's pull requests merged in [merged_from, merged_to) (RFC 3339 UTC text of whole seconds, as the
 // records keep it), with their project. No index: a scan of the records, 1,330 in 2.5 ms on production (2026-11-30).
 func (q *Queries) WorkReportMergedPrs(ctx context.Context, arg WorkReportMergedPrsParams) ([]WorkReportMergedPrsRow, error) {
-	rows, err := q.db.Query(ctx, workReportMergedPrs, arg.MergedFrom, arg.MergedTo)
+	rows, err := q.db.Query(ctx, workReportMergedPrs, arg.MergedFrom, arg.MergedTo, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -122,13 +124,14 @@ WITH calls AS MATERIALIZED (
     AND s.started_at < $3::pg_catalog.timestamptz
 )
 SELECT c.started_at::pg_catalog.timestamptz AS started_at, (c.system_actor IS NOT NULL)::bool AS own, coalesce(c.project_id, '')::text AS project_id,
-  coalesce(e.session_id, '')::text AS session_id, coalesce(tk.id, '')::text AS task_id, coalesce(tk.state::text, '')::text AS task_state,
+  coalesce(CASE WHEN $1::text IS NULL THEN e.session_id ELSE s.id END, '')::text AS session_id, coalesce(tk.id, '')::text AS task_id, coalesce(tk.state::text, '')::text AS task_state,
   coalesce(tk.wait_reason, '')::text AS task_wait_reason, coalesce(c.cost_value, 0)::float8 AS cost_value,
   coalesce(c.cost_currency, '')::text AS cost_currency, coalesce(c.cost_basis, '')::text AS cost_basis,
   c.repricing::bool AS cost_repricing, (c.cost_unpriced > 0)::bool AS cost_partial
 FROM calls c
-JOIN execution e ON e.id = c.execution_id
-LEFT JOIN LATERAL (SELECT x.task_id FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
+JOIN execution e ON e.id = c.execution_id AND ($1::text IS NULL OR e.project_id = c.project_id)
+LEFT JOIN LATERAL (SELECT x.id, x.task_id FROM session x WHERE x.id = e.session_id
+  AND ($1::text IS NULL OR x.project_id = e.project_id) LIMIT 1) s ON true
 LEFT JOIN LATERAL (SELECT x.id, x.state, x.wait_reason FROM task x
   WHERE x.id = CASE WHEN e.review_task_id IS NOT NULL THEN e.review_task_id WHEN s.task_id IS NOT NULL THEN s.task_id ELSE e.task_id END
     AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
@@ -196,22 +199,37 @@ const workReportPrRuns = `-- name: WorkReportPrRuns :many
 WITH merged AS MATERIALIZED (
   SELECT p.project_id, p.number, p.number::text AS number_text
   FROM delivery_pr p
-  WHERE p.payload->>'merged' >= $1::text AND p.payload->>'merged' < $2::text
+  WHERE p.payload->>'merged' >= $2::text AND p.payload->>'merged' < $3::text
+    AND ($1::text IS NULL OR p.project_id = $1::text)
 ), receipts AS MATERIALIZED (
   SELECT m.project_id, m.number, a.value->>'sourceExecutionId' AS execution_id, a.value->>'headSha' AS head
   FROM merged m
-  JOIN audit_log a ON a.project_id = m.project_id AND a.publishing_target = $3::text AND a.publishing_number = m.number_text
+  JOIN audit_log a ON a.project_id = m.project_id AND a.publishing_target = $4::text AND a.publishing_number = m.number_text
   WHERE a.field IN ('publish_draft', 'republish_draft')
     AND coalesce(a.value->>'outcome', 'completed') = 'completed' AND coalesce(a.value->>'error', '') = ''
 )
-SELECT DISTINCT r.project_id, r.number, e.id AS execution_id, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id, coalesce(e.session_id, '')::text AS session_id,
-  coalesce(CASE WHEN r.head IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN r.head END, '')::text AS reviewed_head
+SELECT DISTINCT r.project_id, r.number, coalesce(e.id, '')::text AS execution_id,
+  coalesce(CASE WHEN $1::text IS NULL THEN coalesce(e.review_task_id, s.task_id, e.task_id) ELSE t.id END, '')::text AS task_id,
+  coalesce(CASE WHEN $1::text IS NULL THEN e.session_id ELSE s.id END, '')::text AS session_id,
+  coalesce(CASE WHEN e.id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM review_result_work rw
+    WHERE rw.review_head = r.head AND rw.verdict <> ''
+      AND ($1::text IS NULL OR EXISTS (
+        SELECT 1 FROM execution reviewer WHERE reviewer.id = rw.execution_id AND reviewer.project_id = r.project_id
+      ))
+  ) THEN r.head END, '')::text AS reviewed_head
 FROM receipts r
-JOIN execution e ON e.id = r.execution_id AND e.project_id = r.project_id AND e.kind = 'agent_run'
+LEFT JOIN execution e ON e.id = r.execution_id AND e.project_id = r.project_id AND e.kind = 'agent_run'
 LEFT JOIN session s ON s.id = e.session_id AND s.project_id = r.project_id
+  AND ($1::text IS NULL OR s.tombstoned_at IS NULL)
+LEFT JOIN task t ON $1::text IS NOT NULL
+  AND t.id = coalesce(e.review_task_id, s.task_id, e.task_id)
+  AND t.project_id = r.project_id AND t.tombstoned_at IS NULL
+WHERE $1::text IS NOT NULL OR e.id IS NOT NULL
 `
 
 type WorkReportPrRunsParams struct {
+	ProjectID  *string
 	MergedFrom string
 	MergedTo   string
 	Target     string
@@ -230,7 +248,12 @@ type WorkReportPrRunsRow struct {
 // publishing receipts, with each published head that has a review verdict. A pull request without a row has no Fleet run.
 // Materialized steps finish the number and the run id first, so row security can use the keys of audit_log and execution (S2a).
 func (q *Queries) WorkReportPrRuns(ctx context.Context, arg WorkReportPrRunsParams) ([]WorkReportPrRunsRow, error) {
-	rows, err := q.db.Query(ctx, workReportPrRuns, arg.MergedFrom, arg.MergedTo, arg.Target)
+	rows, err := q.db.Query(ctx, workReportPrRuns,
+		arg.ProjectID,
+		arg.MergedFrom,
+		arg.MergedTo,
+		arg.Target,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +281,8 @@ func (q *Queries) WorkReportPrRuns(ctx context.Context, arg WorkReportPrRunsPara
 
 const workReportPreparing = `-- name: WorkReportPreparing :many
 SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id,
-  coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
+  coalesce(e.host_id, '')::text AS host_id,
+  coalesce(CASE WHEN $1::text IS NULL OR EXISTS (SELECT 1 FROM session s WHERE s.id = e.session_id AND s.project_id = e.project_id) THEN e.session_id END, '')::text AS session_id,
   (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$' THEN to_timestamp((e.data->>'createdAt')::float8 / 1000.0) ELSE e.updated_at END)::pg_catalog.timestamptz AS since
 FROM execution e
 WHERE e.kind = 'agent_run' AND e.state = 'preparing' AND e.started_at IS NULL AND e.ended_at IS NULL
@@ -375,16 +399,17 @@ SELECT coalesce(nullif(q.source, ''), 'direct')::text AS source, count(*)::bigin
   coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM e.started_at - q.created_at) * 1000), 0)::float8 AS p95_ms
 FROM queued_message q
 LEFT JOIN execution e ON e.id = q.execution_id AND e.started_at >= q.created_at
-WHERE q.created_at >= $1::pg_catalog.timestamptz AND q.created_at < $2::pg_catalog.timestamptz
-  AND ($3::text IS NULL OR q.project_id = $3::text)
+  AND ($1::text IS NULL OR e.project_id = q.project_id)
+WHERE q.created_at >= $2::pg_catalog.timestamptz AND q.created_at < $3::pg_catalog.timestamptz
+  AND ($1::text IS NULL OR q.project_id = $1::text)
 GROUP BY 1
 ORDER BY 2 DESC, 1
 `
 
 type WorkReportQueueWaitParams struct {
+	ProjectID *string
 	WinFrom   time.Time
 	WinTo     time.Time
-	ProjectID *string
 }
 
 type WorkReportQueueWaitRow struct {
@@ -398,7 +423,7 @@ type WorkReportQueueWaitRow struct {
 // Queued messages created in [win_from, win_to) by source, and the wait of those whose run started after them
 // (a message steered into a running run has no wait).
 func (q *Queries) WorkReportQueueWait(ctx context.Context, arg WorkReportQueueWaitParams) ([]WorkReportQueueWaitRow, error) {
-	rows, err := q.db.Query(ctx, workReportQueueWait, arg.WinFrom, arg.WinTo, arg.ProjectID)
+	rows, err := q.db.Query(ctx, workReportQueueWait, arg.ProjectID, arg.WinFrom, arg.WinTo)
 	if err != nil {
 		return nil, err
 	}
@@ -431,9 +456,11 @@ WITH lost AS MATERIALIZED (
     AND ($3::text IS NULL OR e.project_id = $3::text)
 ), resumed AS MATERIALIZED (
   SELECT extract(epoch FROM n.started_at - l.ended_at) * 1000 AS ms,
-    EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id = n.session_id AND m.execution_id = n.id AND m.source IS NULL AND m.sent_by LIKE '%@%') AS by_person
+    EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id = n.session_id AND m.execution_id = n.id AND m.source IS NULL AND m.sent_by LIKE '%@%'
+      AND ($3::text IS NULL OR m.project_id = $3::text)) AS by_person
   FROM lost l CROSS JOIN LATERAL (SELECT x.id, x.session_id, x.started_at FROM execution x
-    WHERE x.task_id = l.task_id AND x.kind = 'agent_run' AND x.started_at > l.ended_at ORDER BY x.started_at LIMIT 1) n
+    WHERE x.task_id = l.task_id AND x.kind = 'agent_run' AND x.started_at > l.ended_at
+      AND ($3::text IS NULL OR x.project_id = $3::text) ORDER BY x.started_at LIMIT 1) n
 ), decisions AS MATERIALIZED (
   SELECT r.id, r.execution_id, r.at, r.winner IS NULL AS refused, lead(r.at) OVER (PARTITION BY r.execution_id ORDER BY r.id) AS next_at
   FROM route_decision r
@@ -441,7 +468,7 @@ WITH lost AS MATERIALIZED (
     AND ($3::text IS NULL OR r.project_id = $3::text)
 ), ended AS MATERIALIZED (
   SELECT d.id, d.at, coalesce(d.next_at, e.started_at, e.ended_at, CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.updated_at END, now()) AS until
-  FROM decisions d JOIN execution e ON e.id = d.execution_id
+  FROM decisions d JOIN execution e ON e.id = d.execution_id AND ($3::text IS NULL OR e.project_id = $3::text)
   WHERE d.refused AND (d.next_at IS NULL OR d.next_at > $1::pg_catalog.timestamptz)
 ), waits AS MATERIALIZED (
   SELECT id, greatest(at, $1::pg_catalog.timestamptz) AS since, least(until, $2::pg_catalog.timestamptz) AS until
@@ -501,12 +528,13 @@ const workReportRuns = `-- name: WorkReportRuns :many
 
 SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem,
   coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id, coalesce(e.spend_bot_id, '')::text AS spend_bot_id,
-  coalesce(nullif(t.model, ''), nullif(e.model, ''), '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
+  coalesce(nullif(t.model, ''), nullif(e.model, ''), '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(CASE WHEN $1::text IS NULL THEN e.session_id ELSE s.id END, '')::text AS session_id,
   coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
   coalesce(tk.id, '')::text AS task_id, coalesce(tk.code, '')::text AS task_code, left(coalesce(tk.title, ''), 120)::text AS task_title,
   coalesce(tk.state::text, '')::text AS task_state, coalesce(tk.wait_reason, '')::text AS task_wait_reason,
   coalesce(t.tokens_input, 0)::bigint AS tokens_input, coalesce(t.tokens_output, 0)::bigint AS tokens_output,
   coalesce(t.tokens_cache_read, 0)::bigint AS tokens_cache_read, coalesce(t.wall_ms, 0)::bigint AS wall_ms, coalesce(t.turn_count, 0)::bigint AS turn_count,
+  (t.execution_id IS NOT NULL)::bool AS has_totals,
   coalesce(sp.cost_value, 0)::float8 AS cost_value, coalesce(sp.cost_currency, '')::text AS cost_currency, coalesce(sp.cost_basis, '')::text AS cost_basis,
   (sp.execution_id IS NULL OR sp.stale OR sp.payload IS NOT NULL)::bool AS cost_open,
   coalesce(sp.stale OR sp.payload IS NOT NULL, false)::bool AS cost_repricing,
@@ -514,7 +542,8 @@ SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS start
 FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
-LEFT JOIN LATERAL (SELECT x.task_id, x.code, x.title FROM session x WHERE x.id = e.session_id LIMIT 1) s ON true
+LEFT JOIN LATERAL (SELECT x.id, x.task_id, x.code, x.title FROM session x WHERE x.id = e.session_id
+  AND ($1::text IS NULL OR x.project_id = e.project_id) LIMIT 1) s ON true
 LEFT JOIN LATERAL (SELECT x.id, x.code, x.title, x.state, x.wait_reason FROM task x
   WHERE x.id = CASE WHEN e.review_task_id IS NOT NULL THEN e.review_task_id WHEN s.task_id IS NOT NULL THEN s.task_id ELSE e.task_id END
     AND x.project_id IS NOT DISTINCT FROM e.project_id LIMIT 1) tk ON true
@@ -556,6 +585,7 @@ type WorkReportRunsRow struct {
 	TokensCacheRead int64
 	WallMs          int64
 	TurnCount       int64
+	HasTotals       bool
 	CostValue       float64
 	CostCurrency    string
 	CostBasis       string
@@ -606,6 +636,7 @@ func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) 
 			&i.TokensCacheRead,
 			&i.WallMs,
 			&i.TurnCount,
+			&i.HasTotals,
 			&i.CostValue,
 			&i.CostCurrency,
 			&i.CostBasis,
@@ -625,18 +656,20 @@ func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) 
 
 const workReportTaskFlow = `-- name: WorkReportTaskFlow :one
 WITH tasks AS (
-  SELECT id, state::text AS state, created_at,
+  SELECT id, project_id, state::text AS state, created_at,
     CASE WHEN state = 'completed' THEN coalesce(accepted_at, state_at) WHEN state IN ('failed', 'cancelled') THEN state_at END AS closed_at
   FROM task
   WHERE tombstoned_at IS NULL AND created_at < $3::pg_catalog.timestamptz
     AND ($4::text IS NULL OR project_id = $4::text)
 ), done AS MATERIALIZED (
-  SELECT id FROM tasks
+  SELECT id, project_id FROM tasks
   WHERE state = 'completed' AND closed_at >= $1::pg_catalog.timestamptz AND closed_at < $3::pg_catalog.timestamptz
 ), runs AS MATERIALIZED (
-  SELECT d.id, e.id AS execution_id FROM done d JOIN execution e ON e.review_task_id = d.id WHERE e.tombstoned_at IS NULL
+  SELECT d.id, e.id AS execution_id FROM done d JOIN execution e ON e.review_task_id = d.id
+  WHERE e.tombstoned_at IS NULL AND ($4::text IS NULL OR e.project_id = d.project_id)
   UNION ALL
-  SELECT d.id, e.id FROM done d JOIN execution e ON e.task_id = d.id WHERE e.review_task_id IS NULL AND e.tombstoned_at IS NULL
+  SELECT d.id, e.id FROM done d JOIN execution e ON e.task_id = d.id
+  WHERE e.review_task_id IS NULL AND e.tombstoned_at IS NULL AND ($4::text IS NULL OR e.project_id = d.project_id)
 ), reviews AS (
   SELECT r.id, count(DISTINCT coalesce(w.review_head, w.execution_id)) AS rounds
   FROM runs r JOIN review_result_work w ON w.execution_id = r.execution_id

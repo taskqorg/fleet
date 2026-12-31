@@ -429,7 +429,11 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 // viewerWait: a recorded wait detail as this reader may see it. The detail can name hosts, host paths and accounts of
 // others, so a reader with a project scope gets the text of the task page (preparingStallReason) without them.
 func viewerWait(q *Request, detail string, row db.WorkStallsViewRow, start db.ExecutionUnhandedStartsRow) string {
-	if detail == "" || scopeOf(q.person) == nil {
+	return viewerWaitDetail(detail, row, start, scopeOf(q.person) != nil)
+}
+
+func viewerWaitDetail(detail string, row db.WorkStallsViewRow, start db.ExecutionUnhandedStartsRow, scoped bool) string {
+	if detail == "" || !scoped {
 		return detail
 	}
 	short := preparingStallReason(row, start, nowMs(), false)

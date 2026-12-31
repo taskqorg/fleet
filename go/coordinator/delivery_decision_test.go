@@ -14,6 +14,208 @@ import (
 // L4 Delivery recovery: from the facts of a change, wait, wake the author with the true reason, or open a Problem for CI
 // that hangs. The failures are a change that nobody wakes, a wake while CI still works, and a wake for an old head.
 func TestDeliveryRecovery(t *testing.T) {
+	t.Run("a scoped work report hides raw placement details from its broad director", func(t *testing.T) {
+		q := &Request{person: &Person{Owner: true}}
+		const raw = "invented private host at /invented/account"
+		if out := workReportWait(q, raw); out != raw {
+			t.Errorf("ordinary broad report changed its reason: %q", out)
+		}
+		q.checkProject = "fleet"
+		if out := workReportWait(q, raw); out != "Waiting for an eligible host" || workReportWait(q, "") != "" {
+			t.Errorf("scoped report reason was not scrubbed: %q", out)
+		}
+	})
+	t.Run("a scoped publishing receipt with no local source adds no anonymous costs", func(t *testing.T) {
+		in := workReportIn{projectCheck: true, prRuns: []db.WorkReportPrRunsRow{{ProjectID: "fleet", Number: 42, ExecutionID: "publisher"}}}
+		linked := workLinkedPrs(in)["fleet"]
+		if len(linked.sources) != 0 || linked.prs[42] == nil || !linked.prs[42].executions["publisher"] {
+			t.Errorf("a publishing receipt was misattributed or lost: %+v", linked)
+		}
+	})
+	t.Run("work report check cannot call unrelated operations", func(t *testing.T) {
+		named := &deliveryCheckSession{Reads: []string{workReportOperation}}
+		for _, name := range []string{workReportOperation, "worker_done"} {
+			if !workReportCheckOp(named, name) {
+				t.Errorf("refused the named check operation %s", name)
+			}
+		}
+		for _, name := range []string{"analytics_query", "analytics_series", "telemetry_query", "fplan_get", "problem_get", "site_call", "task_update", "session_transition", "message_send"} {
+			if workReportCheckOp(named, name) {
+				t.Errorf("admitted unrelated operation %s", name)
+			}
+			if !workReportCheckOp(nil, name) {
+				t.Errorf("changed checks unrelated to the work report for %s", name)
+			}
+		}
+	})
+	t.Run("work report receipt requires complete source coverage", func(t *testing.T) {
+		start := time.Date(2026, 12, 30, 6, 0, 0, 0, time.UTC)
+		whole := workReportIn{delivery: true, from: start, to: start.Add(2 * time.Hour), deliveryFrom: "2026-12-30", refreshedAt: "2026-12-30T08:00:00Z"}
+		if reason := workReportCoverageRefusal(whole); reason != "" {
+			t.Errorf("a complete zero-event window was refused: %s", reason)
+		}
+		for _, change := range []func(*workReportIn){
+			func(in *workReportIn) { in.delivery = false },
+			func(in *workReportIn) { in.deliveryRowsMissing = true },
+			func(in *workReportIn) { in.prRunsMissing = true },
+			func(in *workReportIn) { in.deliveryFrom = "2026-12-31" },
+			func(in *workReportIn) { in.refreshedAt = "2026-12-30T07:59:59Z" },
+			func(in *workReportIn) { in.runs = []db.WorkReportRunsRow{{Kind: "agent_run", HasTotals: false}} },
+		} {
+			partial := whole
+			change(&partial)
+			if reason := workReportCoverageRefusal(partial); reason == "" {
+				t.Error("missing source data was treated as complete")
+			}
+		}
+	})
+	t.Run("work report receipt rejects a different binding", func(t *testing.T) {
+		at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		installed := at.Add(-5 * time.Minute)
+		from, to := at.Add(-25*time.Hour), at.Add(-24*time.Hour)
+		stamp := func(at time.Time) *string { return ptr(at.Format(time.RFC3339Nano)) }
+		check := telemetryCheck{execution: "run-a", project: "fleet", task: "task-a", key: "check-a", director: "director-a",
+			subject: liveCheckSubject{key: "install-a", checkKey: "check-a", taskID: "task-a", projectID: "fleet", installedAt: installed, now: at.Add(time.Second),
+				delivery: deliveryMergedPR{Release: "release-a", HeadSHA: "head-a", MergeSHA: "merge-a"}}}
+		row := db.TelemetryCheckRead{ID: "receipt-a", ExecutionID: check.execution, ProjectID: check.project, TaskID: check.task, CheckKey: check.key, ObservedAt: at}
+		facts := telemetryMeasurementFacts{Director: check.director, InstallationBinding: check.subject.key,
+			TelemetryMeasurement: contract.TelemetryMeasurement{Operation: workReportOperation, Unit: workReportCheckUnit, Count: 1, Complete: true,
+				From: stamp(from), To: stamp(to), ObservedAt: stamp(at), CheckKey: &check.key, InstalledAt: stamp(installed),
+				Release: ptr("release-a"), HeadSha: ptr("head-a"), MergeSha: ptr("merge-a")}}
+		claim := workReportClaim{id: row.ID, from: from, to: to}
+		if reason := workReportReceiptMismatch(row, facts, check, claim); reason != "" {
+			t.Errorf("valid receipt for a past window: %s", reason)
+		}
+		for _, tc := range []struct {
+			name   string
+			change func(*db.TelemetryCheckRead, *telemetryMeasurementFacts, *telemetryCheck, *workReportClaim)
+		}{
+			{"execution", func(r *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.ExecutionID = "run-b"
+			}},
+			{"task", func(r *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.TaskID = "task-b"
+			}},
+			{"project", func(r *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.ProjectID = "other"
+			}},
+			{"director", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.Director = "other"
+			}},
+			{"key", func(r *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.CheckKey = "other"
+			}},
+			{"row key copy", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.CheckKey = ptr("other")
+			}},
+			{"installation", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.InstallationBinding = "install-b"
+			}},
+			{"reinstall same head", func(_ *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, c *telemetryCheck, _ *workReportClaim) {
+				c.subject.installedAt = at.Add(time.Second)
+			}},
+			{"release", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.Release = ptr("release-b")
+			}},
+			{"head", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.HeadSha = ptr("head-b")
+			}},
+			{"merge", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.MergeSha = ptr("merge-b")
+			}},
+			{"observation before installation", func(r *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.ObservedAt = installed.Add(-time.Second)
+				f.ObservedAt = stamp(r.ObservedAt)
+			}},
+			{"observation time mismatch", func(r *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.ObservedAt = at.Add(time.Second)
+			}},
+			{"from", func(_ *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, c *workReportClaim) {
+				c.from = from.Add(time.Second)
+			}},
+			{"to", func(_ *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, c *workReportClaim) {
+				c.to = to.Add(time.Second)
+			}},
+			{"partial", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.Complete = false
+			}},
+			{"telemetry", func(_ *db.TelemetryCheckRead, f *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				f.Operation = "telemetry_trace"
+			}},
+			{"unexpected sample", func(r *db.TelemetryCheckRead, _ *telemetryMeasurementFacts, _ *telemetryCheck, _ *workReportClaim) {
+				r.Sample = ptr("{}")
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, f, c, reported := row, facts, check, claim
+				tc.change(&r, &f, &c, &reported)
+				if reason := workReportReceiptMismatch(r, f, c, reported); reason == "" {
+					t.Error("accepted a receipt that did not match the check")
+				}
+			})
+		}
+		line := "Work report receipt: " + row.ID + " " + *stamp(from) + " " + *stamp(to)
+		if decoded, ok := workReportClaimOf(line); !ok || decoded.id != row.ID || !decoded.from.Equal(from) || !decoded.to.Equal(to) {
+			t.Errorf("cannot read a valid claim: %+v", decoded)
+		}
+		for _, text := range []string{"", line + "\n" + line, "Work report receipt: receipt-a now now", line + " added"} {
+			if _, ok := workReportClaimOf(text); ok {
+				t.Errorf("accepted an invalid or repeated receipt claim: %q", text)
+			}
+		}
+	})
+	t.Run("nonvisual work report gap preserves all prerequisites", func(t *testing.T) {
+		report := "Missing capability: tool:analytics_work_report"
+		browser := "Missing capability: tool:project-browser"
+		task := db.Task{CompletionRequirements: jsonBytes(map[string]string{"visualImpact": "nonvisual"})}
+		for _, summary := range []string{report + "\n" + browser, browser + "\n" + report} {
+			if got := deliveryWorkReportGap(task, summary); got != "analytics_work_report, project-browser" {
+				t.Errorf("gap %q: missing %q", summary, got)
+			}
+			if reads := deliveryRoleReads(task, summary); len(reads) != 0 {
+				t.Errorf("unqualified mixed gap was admitted: %v", reads)
+			}
+		}
+		if got := deliveryWorkReportGap(task, browser); got != "" {
+			t.Errorf("browser-only gap was treated as a work report: %q", got)
+		}
+		task.CompletionRequirements = jsonBytes(map[string]string{"visualImpact": "visual"})
+		if got := deliveryWorkReportGap(task, report); got != "" {
+			t.Errorf("visual gap was treated as nonvisual: %q", got)
+		}
+		for _, impact := range []string{"visual", "minor-ui"} {
+			task.CompletionRequirements = jsonBytes(map[string]string{"visualImpact": impact})
+			for _, summary := range []string{report + "\n" + browser, browser + "\n" + report} {
+				if got := deliveryWorkReportGap(task, summary); got != "analytics_work_report, project-browser" {
+					t.Errorf("%s mixed gap lost prerequisites: %q", impact, got)
+				}
+			}
+		}
+	})
+	t.Run("work report scope is the authorized check task project", func(t *testing.T) {
+		allowed := &Person{Owner: true}
+		for _, tc := range []struct {
+			name    string
+			q       Request
+			want    string
+			refused bool
+		}{
+			{name: "ordinary Hub read", q: Request{hubProject: "hub"}, want: "hub"},
+			{name: "named check", q: Request{checkProject: "fleet", checkWorkReport: true, person: allowed, agentRunProject: "fleet", agentRunTask: "task"}, want: "fleet"},
+			{name: "unnamed read", q: Request{checkProject: "fleet", person: allowed, agentRunProject: "fleet", agentRunTask: "task"}, refused: true},
+			{name: "missing task binding", q: Request{checkProject: "fleet", checkWorkReport: true, person: allowed, agentRunProject: "fleet"}, refused: true},
+			{name: "run project mismatch", q: Request{checkProject: "fleet", checkWorkReport: true, person: allowed, agentRunProject: "specq", agentRunTask: "task"}, refused: true},
+			{name: "off-project Hub argument", q: Request{checkProject: "fleet", checkWorkReport: true, person: allowed, agentRunProject: "fleet", agentRunTask: "task", hubProject: "specq"}, refused: true},
+			{name: "revoked access", q: Request{checkProject: "fleet", checkWorkReport: true, person: &Person{}, agentRunProject: "fleet", agentRunTask: "task"}, refused: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := workReportProject(&tc.q)
+				if (err != nil) != tc.refused || deref(got) != tc.want {
+					t.Errorf("project %q, err %v, want %q (refused %t)", deref(got), err, tc.want, tc.refused)
+				}
+			})
+		}
+	})
 	head, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	ended := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) // the run ended and its change was ready
 	at := func(minutes int) time.Time { return ended.Add(time.Duration(minutes) * time.Minute) }
