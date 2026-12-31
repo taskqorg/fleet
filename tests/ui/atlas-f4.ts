@@ -326,7 +326,10 @@ try {
   assert.ok(hasView(finalA));
   assert.equal(saved(await setup<Settings>(person.B, 'person_settings_get'), project.P)?.offset, bp.offset);
   await aReturn.page.locator('.atlas-views-trigger').click();
-  await aReturn.page.getByRole('button', { name: /^F4 fixture private view/ }).click();
+  // The trigger can have the same prefix as the saved-view button.
+  const viewsMenu = aReturn.page.getByRole('group', { name: 'Atlas views', exact: true });
+  await viewsMenu.getByRole('button', { name: /^F4 fixture private view(?:\s|$)/ }).click();
+  await viewsMenu.waitFor({ state: 'hidden' });
   assert.equal((await timeline(aReturn.page)).cursor, p.offset);
   assert.ok(await aReturn.page.locator('.atlas-views-trigger').evaluate(el => document.activeElement === el));
   await screenshot(aReturn.page, '07-A-P-return');
