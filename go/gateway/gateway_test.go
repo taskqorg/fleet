@@ -286,6 +286,7 @@ func TestNoRepeat(t *testing.T) {
 		{"database commit", commitOutcome},
 		{"provider cut", providerCut},
 		{"Meshy pre-cutover", meshyPreflightKeepsLegacyCallsAndUsesExistingGrant},
+		{"Meshy v2", meshyV2Calls},
 		{"redirect", redirectedCall},
 		{"caller left", callerLeft},
 		{"upload", uploadOutcome},
@@ -419,6 +420,95 @@ func providerCut(t *testing.T) {
 	if s, _, _ := gw.call("web_search", testToken); s != 200 {
 		t.Fatalf("a repeatable call did not use the second key: %d", s)
 	}
+}
+
+func meshyV2Calls(t *testing.T) {
+	type observed struct{ method, path, body string }
+	calls := make(chan observed, 12)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		calls <- observed{r.Method, r.URL.RequestURI(), string(raw)}
+		switch r.URL.Path {
+		case "/openapi/v2/balance":
+			io.WriteString(w, `{"balance":100,"monthly_resets_at":1798761600000}`)
+		case "/openapi/v2/tasks":
+			io.WriteString(w, `{"data":[{"id":"abcd","type":"image-to-3d","status":"SUCCEEDED","consumed_credits":30}],"has_more":false}`)
+		case "/openapi/v2/tasks/abcd":
+			io.WriteString(w, `{"id":"abcd","type":"image-to-3d","status":"SUCCEEDED","consumed_credits":30,"input":null,"output":{"model_urls":{"glb":"https://fixture.invalid/model.glb"}}}`)
+		case "/openapi/v2/tasks/dead":
+			io.WriteString(w, `{"id":"dead","type":"image-to-3d","status":"SUCCEEDED","consumed_credits":null,"input":null,"output":null}`)
+		case "/openapi/v2/tasks/cafe":
+			io.WriteString(w, `{"id":"cafe","type":"rig","status":"SUCCEEDED","consumed_credits":5,"output":{"rigged_character_glb_url":"https://fixture.invalid/rig.glb"}}`)
+		default:
+			switch stringAt(raw, "image_url") {
+			case "https://fixture.invalid/uncertain.png":
+				w.WriteHeader(503)
+				io.WriteString(w, `{"type":"server_error"}`)
+			case "https://fixture.invalid/missing-id.png":
+				w.WriteHeader(202)
+				io.WriteString(w, `{"type":"image-to-3d","status":"PENDING"}`)
+			default:
+				w.WriteHeader(202)
+				io.WriteString(w, `{"id":"abcd","type":"image-to-3d","status":"PENDING","consumed_credits":30,"output":null}`)
+			}
+		}
+	}))
+	defer upstream.Close()
+	const a, b = "invented-key-a", "invented-key-b"
+	gw := newFixture(t, upstream.URL, a, b)
+	snapshot := testSnapshot(upstream.URL, []keyState{{a, "active"}, {b, "active"}}, []string{testToken}, "all")
+	providers := snapshot["providers"].(map[string]any)
+	connections := snapshot["connections"].(map[string]any)
+	providers["meshy"] = map[string]any{"baseUrl": upstream.URL, "tools": map[string]any{
+		"balance": map[string]any{"method": "GET", "path": "/openapi/v2/balance", "unit": "calls", "idempotent": true},
+		"recent_tasks": map[string]any{"method": "GET", "path": "/openapi/v2/tasks?type=image-to-3d&page_size=20&sort_by=-created_at",
+			"unit": "credits", "idempotent": true},
+		"image_to_3d": map[string]any{"method": "POST", "path": contract.MeshyV2GatewayPrefix + "/openapi/v2/image-to-3d", "unit": "credits", "usageField": "consumed_credits",
+			"pathPatterns": map[string]string{contract.MeshyV2GatewayField: "^$"},
+			"usageWhen":    map[string]any{"field": "status", "equals": "SUCCEEDED"}, "job": map[string]any{"id": "id", "read": "job_status", "keepHours": 72}, "idempotent": false},
+		"job_status": map[string]any{"method": "GET", "path": contract.MeshyV2GatewayPrefix + "/openapi/v2/tasks/{jobId}", "unit": "credits", "idempotent": true,
+			"pathPatterns": map[string]string{contract.MeshyV2GatewayField: "^$", "jobId": "^[0-9a-f-]+$"},
+			"usageOnce":    "jobId", "usageField": "consumed_credits", "usageWhen": map[string]any{"field": "status", "equals": "SUCCEEDED"}},
+	}}
+	connections["tavily"] = map[string]any{"provider": "meshy", "tools": []string{"image_to_3d", "job_status", "balance", "recent_tasks"}, "intake": "all",
+		"keys": field(connections, "tavily", "keys"), "keyPolicy": map[string]any{"failoverStatuses": []int{503}}}
+	gw.write(snapshot)
+	gw.adoptWritten()
+	call := func(tool, request string) (int, map[string]any) {
+		status, _, out := gw.raw("POST", "/v1/call/tavily/"+tool, "Bearer "+testToken, request)
+		return status, out
+	}
+	status, out := call("image_to_3d", `{"image_url":"https://fixture.invalid/front.png"}`)
+	expect(t, []any{status, out["id"]}, []any{202, "abcd"}, "Meshy create")
+	submit := <-calls
+	expect(t, []any{submit.method, submit.path, stringAt([]byte(submit.body), "ai_model"), stringAt([]byte(submit.body), "texture_model")},
+		[]any{"POST", "/openapi/v2/image-to-3d", "meshy-7.5", "meshy-7"}, "Meshy v2 defaults")
+	var sent map[string]any
+	_ = json.Unmarshal([]byte(submit.body), &sent)
+	expect(t, sent["target_formats"], []any{"glb", "obj", "fbx", "stl", "usdz"}, "Meshy v1 output formats")
+	for _, id := range []string{"abcd", "abcd", "dead"} {
+		status, out = call("job_status", fmt.Sprintf(`{"jobId":%q}`, id))
+		expect(t, []any{status, out["id"]}, []any{200, id}, "Meshy task read")
+		read := <-calls
+		expect(t, []any{read.method, read.path}, []any{"GET", "/openapi/v2/tasks/" + id}, "Meshy task request")
+	}
+	lines, _ := gw.spool()
+	expect(t, []any{lines[0]["usageKey"], lines[0]["usage"], lines[1]["usageKey"], field(lines[1], "usage", "amount"),
+		lines[2]["usageKey"], lines[3]["usage"]},
+		[]any{"tavily:abcd", nil, "tavily:abcd", 30, "tavily:abcd", nil}, "Meshy spool dedupe identity and null charge")
+	status, out = call("job_status", `{"jobId":"cafe"}`)
+	expect(t, []any{status, out["error"], (<-calls).method, lastLine(t, gw)["usage"]},
+		[]any{404, "provider-job-type", "GET", nil}, "a typed read returns no data or credits for a different task type")
+	status, out = call("recent_tasks", "{}")
+	listed, _ := out["data"].([]any)
+	expect(t, []any{status, out["has_more"], len(listed), (<-calls).path, lastLine(t, gw)["usage"]},
+		[]any{200, false, 1, "/openapi/v2/tasks?type=image-to-3d&page_size=20&sort_by=-created_at", nil}, "typed list")
+	status, out = call("balance", "{}")
+	expect(t, []any{status, out["balance"], (<-calls).path}, []any{200, 100, "/openapi/v2/balance"}, "balance")
+	status, out = call("image_to_3d", `{"image_url":"https://fixture.invalid/missing-id.png"}`)
+	expect(t, []any{status, out["error"], lastLine(t, gw)["outcome"]}, []any{502, "provider-job-unconfirmed", "unknown"}, "Meshy create without a task ID")
+	status, _ = call("image_to_3d", `{"image_url":"https://fixture.invalid/uncertain.png"}`)
+	expect(t, []any{status, lastLine(t, gw)["outcome"], len(calls)}, []any{503, "unknown", 2}, "unclear Meshy writes send once despite failover")
 }
 
 // Go's client follows a 307 with the same method and body, so a redirected POST would be charged a second time.

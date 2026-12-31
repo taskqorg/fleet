@@ -858,6 +858,7 @@ func pipelineSubmitted(q *Request, c *kitClaim, run *runRecord, i int, line cont
 		}
 		token, idempotent, refused := pipelineClaimCall(q, run, row, connection, tool)
 		revision := run.revision()
+		finished := float64(nowMs())
 		c.Call = func(ctx context.Context) any {
 			recent := refused
 			if recent == nil {
@@ -865,7 +866,7 @@ func pipelineSubmitted(q *Request, c *kitClaim, run *runRecord, i int, line cont
 				recent = &l
 			}
 			return pipelineRecord{revision: revision, revoke: row, apply: func(q *Request, run *runRecord) error {
-				return pipelineAdopt(q, run, i, code, *recent, resolved, submitTool)
+				return pipelineAdopt(q, run, i, code, *recent, resolved, submitTool, finished)
 			}}
 		}
 		return nil
@@ -892,13 +893,8 @@ func pipelineSubmitted(q *Request, c *kitClaim, run *runRecord, i int, line cont
 
 // pipelineAdopt: after a job submit without a clear answer, the one recent task created since the call started that no
 // step owns and that matches the request is the step's job; otherwise the submit is unknown and never sent again.
-func pipelineAdopt(q *Request, run *runRecord, i int, code string, recent contract.CallLine, resolved json.RawMessage, submitTool *contract.GatewayTool) error {
+func pipelineAdopt(q *Request, run *runRecord, i int, code string, recent contract.CallLine, resolved json.RawMessage, submitTool *contract.GatewayTool, finished float64) error {
 	s := &run.Steps[i]
-	listed := json.RawMessage(jsonBytes(callOutput(recent)))
-	tasks := jsonList(listed)
-	if tasks == nil {
-		tasks = jsonList(pipelineRuleOf(listed)["result"])
-	}
 	owned := map[string]bool{}
 	rs, err := q.db().PipelineOwnedJobIDs(q.ctx())
 	if err != nil {
@@ -911,24 +907,17 @@ func pipelineAdopt(q *Request, run *runRecord, i int, code string, recent contra
 	if s.StartedAt != nil {
 		started = float64(*s.StartedAt)
 	}
-	mine := []string{}
+	var mine []string
+	covered := false
 	if recent.Outcome == contract.CallOutcomeOk {
-		for _, x := range tasks {
-			t := pipelineRuleOf(x)
-			id, ok := jsonString(t["id"])
-			var created float64
-			if jsonKind(t["created_at"]) != '"' {
-				json.Unmarshal(t["created_at"], &created)
-			}
-			if ok && id != "" && jobCreatedDuring(created, started, float64(nowMs())) && !owned[id] && jobMatchesRaw(t, pipelineRuleOf(resolved), submitTool) {
-				mine = append(mine, id)
-			}
-		}
+		mine, covered = pipelineJobMatches(recent.Output, resolved, submitTool, owned, started, finished)
 	}
-	if len(mine) != 1 {
+	if len(mine) != 1 || !covered {
 		why := fmt.Sprintf("%d matching tasks", len(mine))
 		if recent.Outcome != contract.CallOutcomeOk {
 			why = "recent tasks unreadable"
+		} else if !covered {
+			why = "recent tasks did not establish the original submit window and inputs"
 		}
 		return run.failStep(q, i, "unknown:submit-unconfirmed", fmt.Sprintf("Job submit %s; %s; not sent again", code, why))
 	}
@@ -982,6 +971,8 @@ type meshyTask struct {
 	ModelURLs    json.RawMessage `json:"model_urls"`
 	ThumbnailURL json.RawMessage `json:"thumbnail_url"`
 	ImageURLs    json.RawMessage `json:"image_urls"`
+	Type         string          `json:"type"`
+	Output       json.RawMessage `json:"output"`
 	TaskError    struct {
 		Message json.RawMessage `json:"message"`
 	} `json:"task_error"`
@@ -1038,7 +1029,7 @@ func pipelinePolled(ctx context.Context, a *App, run *runRecord, i int, line con
 		return nil, "", nil
 	}
 	s := &run.Steps[i]
-	raw := json.RawMessage(jsonBytes(callOutput(line)))
+	raw := line.Output
 	out := &pipelinePoll{}
 	lenientDecode(raw, out)
 	if jsonKind(raw) != '{' {
@@ -1053,12 +1044,19 @@ func pipelinePolled(ctx context.Context, a *App, run *runRecord, i int, line con
 		} else if *m.Status == "FAILED" || *m.Status == "CANCELED" || *m.Status == "EXPIRED" {
 			state = "failed"
 		}
-		urls := m.ModelURLs
-		if isNull(urls) {
-			urls = json.RawMessage("{}")
+		models, thumb, images, result := m.ModelURLs, m.ThumbnailURL, m.ImageURLs, m.Result
+		if m.Output != nil { // v2 includes output even when it is null.
+			fields := pipelineRuleOf(m.Output)
+			models, thumb, images, result = fields["model_urls"], fields["thumbnail_url"], fields["image_urls"], nil
+			if m.Type == "rig" {
+				result = m.Output
+			}
 		}
-		out = &pipelinePoll{State: state, Output: jsonBytes(meshyOutput{JobID: s.JobID, Request: orNull(s.Arguments), Result: orNull(m.Result), ModelURLs: urls,
-			ThumbnailURL: orNull(m.ThumbnailURL), ImageURLs: orNull(m.ImageURLs), Receipt: raw}), Error: m.TaskError.Message}
+		if isNull(models) {
+			models = json.RawMessage("{}")
+		}
+		out = &pipelinePoll{State: state, Output: jsonBytes(meshyOutput{JobID: s.JobID, Request: orNull(s.Arguments), Result: orNull(result), ModelURLs: models,
+			ThumbnailURL: orNull(thumb), ImageURLs: orNull(images), Receipt: raw}), Error: m.TaskError.Message}
 	}
 	if g := geminiInteractionPoll(raw); g != nil {
 		out = g
@@ -1081,10 +1079,10 @@ func pipelinePollRecord(q *Request, now time.Time, run *runRecord, i int, line c
 	s, def := &run.Steps[i], run.def(i)
 	runID := run.ID
 	if line.Outcome != contract.CallOutcomeOk {
-		if line.Outcome == contract.CallOutcomeUnknown {
+		code := deref(line.ErrorCode)
+		if line.Outcome == contract.CallOutcomeUnknown || meshyGatewayHandoff(code, line.Output) {
 			return pipelineLater(q, runID)
 		}
-		code := deref(line.ErrorCode)
 		return run.failStepDetail(q, i, problemOf(string(line.Outcome), code), "Job poll failed: "+code, callErrorDetail(line.Output))
 	}
 	var polls int64
@@ -1118,6 +1116,14 @@ func pipelinePollRecord(q *Request, now time.Time, run *runRecord, i int, line c
 		return err
 	}
 	return pipelineLater(q, runID)
+}
+
+func meshyGatewayHandoff(code string, output json.RawMessage) bool {
+	if code != "bad-request" {
+		return false
+	}
+	reason, _ := jsonString(pipelineRuleOf(output)["reason"])
+	return strings.HasPrefix(reason, `missing path argument "`+contract.MeshyV2GatewayField+`".`)
 }
 
 // callOutput: the provider's reply body of an in-process call, decoded; nil when there is none.
@@ -1393,6 +1399,83 @@ func (def *pipelineDefStep) withArguments(overrides *pipelineOverrides) json.Raw
 	return jsonBytes(out)
 }
 
+// pipelineJobMatches reads the typed Meshy v2 list, or the existing list shape for other job adapters.
+func pipelineJobMatches(listed, resolved json.RawMessage, tool *contract.GatewayTool, owned map[string]bool, started, finished float64) ([]string, bool) {
+	args := pipelineRuleOf(resolved)
+	if args == nil || tool == nil || started == 0 {
+		return nil, false
+	}
+	kind := contract.MeshyV2SubmitInput(tool.Path, args)
+	tasks := jsonList(listed)
+	if tasks == nil {
+		tasks = jsonList(pipelineRuleOf(listed)["result"])
+	}
+	covered := tasks != nil
+	var hasMore bool
+	if kind != "" {
+		list := pipelineRuleOf(listed)
+		tasks = jsonList(list["data"])
+		page := string(list["has_more"])
+		if tasks == nil || (page != "true" && page != "false") {
+			return nil, false
+		}
+		hasMore = page == "true"
+		covered = true
+	}
+	var matches []string
+	for _, entry := range tasks {
+		task := pipelineRuleOf(entry)
+		var created float64
+		_ = json.Unmarshal(task["created_at"], &created)
+		id, _ := jsonString(task["id"])
+		if kind != "" {
+			taskKind, _ := jsonString(task["type"])
+			if created <= 0 || id == "" || taskKind != kind {
+				return nil, false
+			}
+		}
+		if id == "" || owned[id] || !jobCreatedDuring(created, started, finished) {
+			continue
+		}
+		if kind != "" {
+			input := pipelineRuleOf(task["input"])
+			if input == nil {
+				return nil, false
+			}
+			if !sameMeshyInput(task["input"], args) {
+				continue
+			}
+			task = input
+		}
+		if jobMatchesRaw(task, args, tool) {
+			matches = append(matches, id)
+		}
+	}
+	if hasMore && len(tasks) > 0 {
+		// The list is newest first. A further page can still contain a match if its oldest
+		// entry is inside or newer than the start of the window.
+		var last float64
+		_ = json.Unmarshal(pipelineRuleOf(tasks[len(tasks)-1])["created_at"], &last)
+		covered = last < started-5000
+	} else if hasMore {
+		covered = false
+	}
+	return matches, covered
+}
+
+func sameMeshyInput(input json.RawMessage, expected pipelineRule) bool {
+	normalize := func(raw []byte) []byte {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var value any
+		if dec.Decode(&value) != nil {
+			return nil
+		}
+		return jsonBytes(value)
+	}
+	return bytes.Equal(normalize(input), normalize(jsonBytes(expected)))
+}
+
 // jobMatchesRaw requires every declared input; output views never establish request identity.
 func jobMatchesRaw(task, args pipelineRule, tool *contract.GatewayTool) bool {
 	if tool == nil || deref(tool.AdoptMatch) == "" {
@@ -1435,7 +1518,7 @@ func jobMatchesRaw(task, args pipelineRule, tool *contract.GatewayTool) bool {
 	return false
 }
 
-// Meshy timestamps are Unix seconds; test adapters may return Unix milliseconds.
+// Legacy adapters may return Unix seconds. Meshy v2 returns Unix milliseconds.
 func jobCreatedDuring(created, started, finished float64) bool {
 	if created >= 1e9 && created < 1e11 {
 		created *= 1000

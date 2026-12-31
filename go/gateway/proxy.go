@@ -1034,7 +1034,12 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	if gitLabSettingsWrite && !gitLabProjectSettingsBodyAllowed(args) {
 		return refusal(400, "error", "bad-request", "Supply project_id and one or more supported GitLab project merge settings as JSON booleans")
 	}
-	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite ||
+	meshySubmit := c.Provider == "meshy" && t.Job != nil
+	meshyV2Type := ""
+	if meshySubmit {
+		meshyV2Type = contract.MeshyV2SubmitInput(t.Path, args)
+	}
+	singleWrite := meshySubmit || hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite ||
 		c.Provider == "youtrack" && (q.tool == "handoff_post_comment" || q.tool == "handoff_review_apply") ||
 		c.Provider == "healthchecks" && t.Method == http.MethodPost
 	if (singleWrite || q.meshyV2Read) && c.KeyPolicy != nil {
@@ -1116,6 +1121,29 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		// Keep the HTTP status and error code without provider text or data.
 		a.body = refusal(a.status, a.outcome, a.err, "The Meshy v2 compatibility read did not produce a receipt").body
 		a.detail = ""
+		return a
+	}
+	if a.outcome != "ok" {
+		if meshyV2Type != "" {
+			a.usage = nil
+		}
+		return a
+	}
+	if meshyV2Type != "" && (stringAt(a.body, "type") != meshyV2Type || stringAt(a.body, t.Job.Id) == "") {
+		return refusal(502, "unknown", "provider-job-unconfirmed", "Meshy did not confirm the submitted task ID and type")
+	}
+	if c.Provider == "meshy" && t.Path == "/openapi/v2/tasks/{jobId}" {
+		id := stringAt(raw, "jobId")
+		if stringAt(a.body, "id") != id {
+			return refusal(502, "error", "provider-job-mismatch", "Meshy returned a different task ID")
+		}
+		expected := map[string]string{
+			"job_status": "image-to-3d", "multi_job_status": "multi-image-to-3d",
+			"image_job_status": "image-to-image", "rigging_job_status": "rig",
+		}
+		if stringAt(a.body, "type") != expected[q.tool] {
+			return refusal(404, "error", "provider-job-type", "Meshy returned a task of a different type")
+		}
 	}
 	return a
 }

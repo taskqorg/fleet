@@ -62,6 +62,10 @@ func parseSnapshot(data []byte) (*snapshot, error) {
 		}
 		p.BaseUrl = strings.TrimRight(p.BaseUrl, "/")
 		for toolName, t := range p.Tools {
+			if name == "meshy" && strings.HasPrefix(t.Path, contract.MeshyV2GatewayPrefix+"/openapi/v2/") {
+				t.Path = strings.TrimPrefix(t.Path, contract.MeshyV2GatewayPrefix)
+				delete(t.PathPatterns, contract.MeshyV2GatewayField)
+			}
 			if t.File != nil && *t.File == contract.GatewayFileModeUpload && t.Method != "" && strings.ToUpper(t.Method) != "POST" {
 				return nil, fmt.Errorf("upload tool %s must POST", toolName)
 			}

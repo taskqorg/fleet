@@ -106,6 +106,21 @@ func snapshotProviders() map[string]contract.GatewayProvider {
 	p := out[contract.GitLabHygiene]
 	p.BaseUrl = firstString(gitlab, p.BaseUrl)
 	out[contract.GitLabHygiene] = p
+	meshy := out["meshy"]
+	meshy.Tools = maps.Clone(meshy.Tools)
+	for name, t := range meshy.Tools {
+		if t.Job != nil || t.Path == "/openapi/v2/tasks/{jobId}" {
+			// The coordinator can publish its snapshot before the gateway handoff.
+			t.Path = contract.MeshyV2GatewayPrefix + t.Path
+			t.PathPatterns = maps.Clone(t.PathPatterns)
+			if t.PathPatterns == nil {
+				t.PathPatterns = map[string]string{}
+			}
+			t.PathPatterns[contract.MeshyV2GatewayField] = "^$"
+			meshy.Tools[name] = t
+		}
+	}
+	out["meshy"] = meshy
 	return out
 }
 
@@ -600,12 +615,12 @@ const providersJSON = `
  },
  "meshy": {
   "baseUrl": "https://api.meshy.ai",
-  "usage": {"path": "/openapi/v1/balance", "field": "balance", "balance": true, "cycle": "monthly_resets_at"},
+  "usage": {"path": "/openapi/v2/balance", "field": "balance", "balance": true, "cycle": "monthly_resets_at"},
   "instructions": "Image and 3D submits return task IDs. Read known IDs through their registered status tools. Never repeat an uncertain submit; recent tasks must exactly identify the original submitted inputs or the outcome remains unknown.",
   "tools": {
    "balance": {
     "method": "GET",
-    "path": "/openapi/v1/balance",
+    "path": "/openapi/v2/balance",
     "unit": "calls",
     "charge": "free", "idempotent": true,
     "description": "The account's credit balance: {balance}.",
@@ -613,12 +628,14 @@ const providersJSON = `
    },
    "image_to_3d": {
     "method": "POST",
-    "path": "/openapi/v1/image-to-3d",
+    "path": "/openapi/v2/image-to-3d",
     "unit": "credits",
     "charge": "reported",
-    "job": {"id": "result", "read": "job_status", "keepHours": 72},
+    "job": {"id": "id", "read": "job_status", "keepHours": 72},
+    "usageField": "consumed_credits",
+    "usageWhen": {"field": "status", "equals": "SUCCEEDED", "or": ["FAILED", "CANCELED"]},
     "idempotent": false,
-    "description": "Start an Image to 3D task from an image URL. Returns {result: <task id>}.",
+    "description": "Start an Image to 3D task from an image URL. Returns a v2 task with its ID in id.",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -647,7 +664,7 @@ const providersJSON = `
       },
       "ai_model": {
        "type": "string",
-       "description": "meshy-4, meshy-5 or latest"
+       "description": "Geometry model. Defaults to meshy-7.5."
       },
       "topology": {
        "type": "string",
@@ -664,29 +681,24 @@ const providersJSON = `
       "enable_pbr": {
        "type": "boolean"
       },
+      "texture_model": {
+       "type": "string",
+       "description": "Texture model. Fleet supplies the v1-equivalent model when omitted."
+      },
       "texture_resolution": {
        "type": "string",
        "description": "for example 2k"
       }
      }
     },
-    "adoptMatch": "image_url",
-    "adoptFields": [
-     "ai_model",
-     "target_polycount",
-     "topology",
-     "should_texture",
-     "enable_pbr",
-     "texture_resolution",
-     "target_formats"
-    ]
+    "adoptMatch": "image_url"
    },
    "job_status": {
     "method": "GET",
-    "path": "/openapi/v1/image-to-3d/{jobId}",
+    "path": "/openapi/v2/tasks/{jobId}",
     "unit": "credits",
     "charge": "free", "idempotent": true,
-    "description": "Read an Image to 3D task: status, model_urls, consumed_credits.",
+    "description": "Read an Image to 3D task: status, output.model_urls, consumed_credits.",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -711,7 +723,7 @@ const providersJSON = `
    },
    "recent_tasks": {
     "method": "GET",
-    "path": "/openapi/v1/image-to-3d?page_size=20&sort_by=-created_at",
+    "path": "/openapi/v2/tasks?type=image-to-3d&page_size=20&sort_by=-created_at",
     "unit": "credits",
     "charge": "free", "idempotent": true,
     "description": "The newest Image to 3D tasks of this key.",
@@ -722,12 +734,14 @@ const providersJSON = `
    },
    "multi_image_to_3d": {
     "method": "POST",
-    "path": "/openapi/v1/multi-image-to-3d",
+    "path": "/openapi/v2/multi-image-to-3d",
     "unit": "credits",
     "charge": "reported",
-    "job": {"id": "result", "read": "multi_job_status", "keepHours": 72},
+    "job": {"id": "id", "read": "multi_job_status", "keepHours": 72},
+    "usageField": "consumed_credits",
+    "usageWhen": {"field": "status", "equals": "SUCCEEDED", "or": ["FAILED", "CANCELED"]},
     "idempotent": false,
-    "description": "Start a Multi-Image to 3D task from one to four views of one object. Returns {result: <task id>}.",
+    "description": "Start a Multi-Image to 3D task from one to four views of one object. Returns a v2 task with its ID in id.",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -761,7 +775,7 @@ const providersJSON = `
       },
       "ai_model": {
        "type": "string",
-       "description": "latest (Meshy7.1), meshy-7.1, meshy-6 or meshy-6-lite; record actual model choice."
+       "description": "Geometry model. Defaults to meshy-7.5."
       },
       "topology": {
        "type": "string",
@@ -777,6 +791,10 @@ const providersJSON = `
       },
       "enable_pbr": {
        "type": "boolean"
+      },
+      "texture_model": {
+       "type": "string",
+       "description": "Texture model. Fleet supplies the v1-equivalent model when omitted."
       },
       "texture_resolution": {
        "type": "string",
@@ -796,30 +814,17 @@ const providersJSON = `
       }
      }
     },
-    "adoptMatch": "image_urls",
-    "adoptFields": [
-     "ai_model",
-     "target_polycount",
-     "topology",
-     "should_texture",
-     "enable_pbr",
-     "texture_resolution",
-     "target_formats",
-     "should_remesh",
-     "pose_mode",
-     "texture_prompt",
-     "save_pre_remeshed_model"
-    ]
+    "adoptMatch": "image_urls"
    },
    "multi_job_status": {
     "method": "GET",
-    "path": "/openapi/v1/multi-image-to-3d/{jobId}",
+    "path": "/openapi/v2/tasks/{jobId}",
     "unit": "credits",
     "charge": "free", "idempotent": true,
     "pathPatterns": {
      "jobId": "^[0-9a-f-]+$"
     },
-    "description": "Read a Multi-Image to 3D task: status, model_urls, consumed_credits.",
+    "description": "Read a Multi-Image to 3D task: status, output.model_urls, consumed_credits.",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -841,7 +846,7 @@ const providersJSON = `
    },
    "multi_recent_tasks": {
     "method": "GET",
-    "path": "/openapi/v1/multi-image-to-3d?page_size=20&sort_by=-created_at",
+    "path": "/openapi/v2/tasks?type=multi-image-to-3d&page_size=20&sort_by=-created_at",
     "unit": "credits",
     "charge": "free", "idempotent": true,
     "description": "The newest Multi-Image to 3D tasks of this key.",
@@ -852,18 +857,15 @@ const providersJSON = `
    },
    "image_to_image": {
     "method": "POST",
-    "path": "/openapi/v1/image-to-image",
+    "path": "/openapi/v2/image-to-image",
     "unit": "credits",
     "charge": "reported",
-    "job": {"id": "result", "read": "image_job_status", "keepHours": 72},
+    "job": {"id": "id", "read": "image_job_status", "keepHours": 72},
+    "usageField": "consumed_credits",
+    "usageWhen": {"field": "status", "equals": "SUCCEEDED", "or": ["FAILED", "CANCELED"]},
     "idempotent": false,
     "description": "Prepare images from exact reference images and prompt; returns a job ID. Never repeat an uncertain submit.",
     "adoptMatch": "reference_image_urls",
-    "adoptFields": [
-     "prompt",
-     "ai_model",
-     "generate_multi_view"
-    ],
     "inputSchema": {
      "type": "object",
      "required": [
@@ -886,6 +888,10 @@ const providersJSON = `
       "ai_model": {
        "type": "string"
       },
+      "background": {
+       "type": "string",
+       "enum": ["opaque", "transparent"]
+      },
       "generate_multi_view": {
        "type": "boolean"
       }
@@ -894,10 +900,10 @@ const providersJSON = `
    },
    "image_job_status": {
     "method": "GET",
-    "path": "/openapi/v1/image-to-image/{jobId}",
+    "path": "/openapi/v2/tasks/{jobId}",
     "unit": "credits",
     "charge": "free", "idempotent": true,
-    "description": "Read image preparation status, retained image_urls and actual consumed_credits.",
+    "description": "Read image preparation status, output.image_urls and actual consumed_credits.",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -922,7 +928,7 @@ const providersJSON = `
    },
    "image_recent_tasks": {
     "method": "GET",
-    "path": "/openapi/v1/image-to-image?page_size=20&sort_by=-created_at",
+    "path": "/openapi/v2/tasks?type=image-to-image&page_size=20&sort_by=-created_at",
     "unit": "credits",
     "charge": "free", "idempotent": true,
     "description": "Read newest image preparation tasks; omitted request identity cannot establish adoption.",
@@ -933,16 +939,15 @@ const providersJSON = `
    },
    "rigging": {
     "method": "POST",
-    "path": "/openapi/v1/rigging",
+    "path": "/openapi/v2/rigging",
     "unit": "credits",
     "charge": "reported",
-    "job": {"id": "result", "read": "rigging_job_status", "keepHours": 72},
+    "job": {"id": "id", "read": "rigging_job_status", "keepHours": 72},
+    "usageField": "consumed_credits",
+    "usageWhen": {"field": "status", "equals": "SUCCEEDED", "or": ["FAILED", "CANCELED"]},
     "idempotent": false,
     "description": "Rig the confirmed generated textured humanoid task for source joint guides; output mesh is reference only. Never repeat an uncertain submit.",
     "adoptMatch": "input_task_id",
-    "adoptFields": [
-     "height_meters"
-    ],
     "inputSchema": {
      "type": "object",
      "required": [
@@ -953,6 +958,10 @@ const providersJSON = `
       "input_task_id": {
        "type": "string"
       },
+      "skeleton_template": {
+       "type": "string",
+       "description": "Biped bone convention. Defaults to meshyrig."
+      },
       "height_meters": {
        "type": "number"
       }
@@ -961,10 +970,10 @@ const providersJSON = `
    },
    "rigging_job_status": {
     "method": "GET",
-    "path": "/openapi/v1/rigging/{jobId}",
+    "path": "/openapi/v2/tasks/{jobId}",
     "unit": "credits",
     "charge": "free", "idempotent": true,
-    "description": "Read rigging status, result.rigged_character_glb_url and actual consumed_credits.",
+    "description": "Read rigging status, output.rigged_character_glb_url and actual consumed_credits.",
     "inputSchema": {
      "type": "object",
      "required": [
@@ -989,7 +998,7 @@ const providersJSON = `
    },
    "rigging_recent_tasks": {
     "method": "GET",
-    "path": "/openapi/v1/rigging?page_size=20&page_num=1",
+    "path": "/openapi/v2/tasks?type=rig&page_size=20&sort_by=-created_at",
     "unit": "credits",
     "charge": "free", "idempotent": true,
     "description": "Read newest rigging tasks. Missing submitted input_task_id/height cannot establish adoption.",

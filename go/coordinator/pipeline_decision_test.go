@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -115,6 +116,7 @@ func TestPipelineStep(t *testing.T) {
 			t.Errorf("job of %.0f belongs to this call: %t, want %t", at, got, want)
 		}
 	}
+	checkMeshyPipeline(t)
 
 	// An input that no later read can bring fails the run at once, in the gateway's words and without a hint it cannot use.
 	for _, c := range []struct {
@@ -162,5 +164,85 @@ func TestPipelineStep(t *testing.T) {
 	}
 	if _, err := scriptRecoveryLaunch([]scriptRecoveryCommand{{ID: "a", Kind: "script"}, {ID: "b", Kind: "script"}}); err == nil {
 		t.Error("a script with a second launch is repeated")
+	}
+}
+
+func checkMeshyPipeline(t *testing.T) {
+	t.Helper()
+	provider := gatewayProviders["meshy"]
+	if provider.Usage.Path != "/openapi/v2/balance" || provider.Tools["balance"].Path != provider.Usage.Path {
+		t.Errorf("Meshy balance routes do not agree on v2")
+	}
+	snapshot := snapshotProviders()["meshy"].Tools
+	if !meshyGatewayHandoff("bad-request", json.RawMessage(`{"error":"bad-request","reason":"missing path argument \"meshy_v2_gateway\". Required arguments are jobId."}`)) {
+		t.Error("a poll refused by the old gateway during handoff must wait for the new gateway")
+	}
+	for _, c := range []struct {
+		tool, status, recent, endpoint, kind, input, result, field, want string
+	}{
+		{"image_to_3d", "job_status", "recent_tasks", "image-to-3d", "image-to-3d",
+			`{"image_url":"https://fixture.invalid/front.png"}`,
+			`{"model_urls":{"glb":"https://fixture.invalid/model.glb"}}`, "model_urls", `{"glb":"https://fixture.invalid/model.glb"}`},
+		{"multi_image_to_3d", "multi_job_status", "multi_recent_tasks", "multi-image-to-3d", "multi-image-to-3d",
+			`{"image_urls":["https://fixture.invalid/front.png"],"should_texture":false,"target_formats":["glb"]}`,
+			`{"model_urls":{"glb":"https://fixture.invalid/multi.glb"}}`, "model_urls", `{"glb":"https://fixture.invalid/multi.glb"}`},
+		{"image_to_image", "image_job_status", "image_recent_tasks", "image-to-image", "image-to-image",
+			`{"reference_image_urls":["https://fixture.invalid/front.png"],"ai_model":"nano-banana-2","prompt":"blue","generate_multi_view":true}`,
+			`{"image_urls":["https://fixture.invalid/view.png"]}`, "image_urls", `["https://fixture.invalid/view.png"]`},
+		{"rigging", "rigging_job_status", "rigging_recent_tasks", "rigging", "rig",
+			`{"input_task_id":"abcd","height_meters":1.8}`,
+			`{"rigged_character_glb_url":"https://fixture.invalid/rig.glb"}`, "result", `{"rigged_character_glb_url":"https://fixture.invalid/rig.glb"}`},
+	} {
+		submit, status, list := provider.Tools[c.tool], provider.Tools[c.status], provider.Tools[c.recent]
+		if submit.Path != "/openapi/v2/"+c.endpoint || submit.Idempotent || submit.Job == nil || submit.Job.Id != "id" || submit.Job.Read != c.status ||
+			status.Path != "/openapi/v2/tasks/{jobId}" || deref(status.UsageOnce) != "jobId" ||
+			list.Path != "/openapi/v2/tasks?type="+c.kind+"&page_size=20&sort_by=-created_at" {
+			t.Errorf("%s catalogue does not map the v2 routes and job identity", c.tool)
+		}
+		for _, name := range []string{c.tool, c.status} {
+			written := snapshot[name]
+			if written.Path != contract.MeshyV2GatewayPrefix+provider.Tools[name].Path || written.PathPatterns[contract.MeshyV2GatewayField] != "^$" {
+				t.Errorf("%s can reach a gateway before it supports the v2 adapter", name)
+			}
+		}
+		request := json.RawMessage(c.input)
+		echoed := pipelineRuleOf(request)
+		contract.MeshyV2SubmitInput(submit.Path, echoed)
+		const started = 1794400000000
+		task := map[string]any{"id": "abcd", "type": c.kind, "created_at": started, "input": echoed}
+		listed := func(more bool, tasks ...map[string]any) json.RawMessage {
+			return jsonBytes(map[string]any{"data": tasks, "has_more": more})
+		}
+		matches := func(raw json.RawMessage, owned map[string]bool, count int, complete bool) {
+			t.Helper()
+			ids, covered := pipelineJobMatches(raw, request, &submit, owned, started, started+1000)
+			if len(ids) != count || covered != complete {
+				t.Errorf("%s matches %v, covered %v, want %d and %v", c.tool, ids, covered, count, complete)
+			}
+		}
+		matches(listed(false, task), nil, 1, true)
+		matches(listed(false, task), map[string]bool{"abcd": true}, 0, true)
+		matches(listed(true, task), nil, 1, false)
+		matches(listed(false, task, task), nil, 2, true)
+		echoed["texture_url"] = json.RawMessage(`"https://fixture.invalid/other.png"`)
+		matches(listed(false, task), nil, 0, true)
+		task["input"] = nil
+		matches(listed(false, task), nil, 0, false)
+		task["status"], task["output"] = "SUCCEEDED", json.RawMessage(c.result)
+		receipt := json.RawMessage(jsonBytes(task))
+		// An already-materialized step uses the same artifact body without writing another object.
+		run := &runRecord{Steps: []runStep{{JobID: "abcd", Arguments: request, OutputArtifactID: "invented"}}}
+		poll, artifact, err := pipelinePolled(context.Background(), nil, run, 0, contract.CallLine{Outcome: contract.CallOutcomeOk, Output: receipt})
+		if err != nil || artifact != "invented" || poll.State != "succeeded" ||
+			string(jsonNorm(pipelineRuleOf(poll.Output)[c.field])) != c.want ||
+			string(jsonNorm(pipelineRuleOf(poll.Output)["receipt"])) != string(jsonNorm(receipt)) {
+			t.Errorf("%s artifact %s: %+v (%v)", c.tool, artifact, poll, err)
+		}
+	}
+	model := `{"model_type":"lowpoly","image_url":"https://fixture.invalid/front.png"}`
+	unsupported := pipelineRuleOf([]byte(model))
+	contract.MeshyV2SubmitInput(provider.Tools["image_to_3d"].Path, unsupported)
+	if string(unsupported["model_type"]) != `"lowpoly"` {
+		t.Error("a retired model must be refused by Meshy, not replaced by a paid default")
 	}
 }
