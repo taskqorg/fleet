@@ -16,6 +16,11 @@ cd "$(dirname "$0")/.."
 commit=$(git rev-parse "$1^{commit}") version=$3 previous=$4
 shift 4
 [ $# -gt 0 ] || set -- linux/amd64 darwin/arm64
+questions_zoom_public=${FLEET_QUESTIONS_ZOOM_PUBLIC_KEY:-}
+if [ -n "$questions_zoom_public" ]; then
+  case "$questions_zoom_public" in *[!0-9a-f]*) exit 2 ;; esac
+  [ "${#questions_zoom_public}" -eq 64 ] || exit 2
+fi
 work=$(mktemp -d)
 trap 'code=$?; chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; [ "$code" -eq 0 ] || status error "" "build failed"' EXIT
 status working 5 "extracting $commit"
@@ -42,7 +47,11 @@ for target in "$@"; do
   status working $((30 + 60 * step / $#)) "building $os/$arch"
   mkdir -p "$stage/dist"
   (cd go && for cmd in coordinator gateway executor update; do
-    CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-X main.version=$version" -o "$stage/fleet-$cmd" "./$cmd"
+    flags="-X main.version=$version"
+    if [ "$os/$cmd" = linux/executor ] && [ -n "$questions_zoom_public" ]; then
+      flags="$flags -X main.questionsZoomPublicKeyHex=$questions_zoom_public"
+    fi
+    CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$flags" -o "$stage/fleet-$cmd" "./$cmd"
   done)
   cp -R dist/app dist/public-limits "$stage/dist/" && cp -R config deploy "$stage/" && mkdir -p "$stage/scripts" && cp -R scripts/lab "$stage/scripts/"
   sh deploy/stage-python-yaml.sh "$os-$arch" "$stage"

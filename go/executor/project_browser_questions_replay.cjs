@@ -461,7 +461,7 @@ async function questionsSample(build, index, percent) {
 }
 
 async function questionsReplay(request,rest) {
-  if (cfg.admitted !== true || rest.length ||
+  if (cfg.questionsAuthorized !== true || rest.length ||
       !questionsShape(request,['profile','questions','probePort']) || request.profile !== questionsProfile ||
       !Number.isInteger(request.probePort) || request.probePort < 1 || request.probePort > 65535)
     throw new QuestionsReplayError('questions-replay-not-admitted');

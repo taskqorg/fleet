@@ -72,11 +72,13 @@
       "required": ["hostId", "action"],
       "properties": {
         "hostId": {"type": "string"},
-        "action": {"type": "string", "enum": ["poll", "resample", "submit", "status", "stop", "report"]},
+        "action": {"type": "string", "enum": ["poll", "resample", "submit", "status", "stop", "report", "confirm-questions-zoom"]},
         "ticket": {"$ref": "#/$defs/HeavyCommandTicket"},
         "executionId": {"type": "string"}, "continuation": {"type": "string"},
         "demands": {"type": "array", "items": {"$ref": "#/$defs/HeavyCommandDemand"}},
-        "answer": {"$ref": "#/$defs/HeavyCommandHostAnswer"}
+        "answer": {"$ref": "#/$defs/HeavyCommandHostAnswer"},
+        "purpose": {"type": "string", "enum": ["questions-f3-v1"]},
+        "questionsZoomLaunch": {"$ref": "#/$defs/QuestionsZoomLaunch"}
       }
     },
     "HeavyCommandReply": {
@@ -85,7 +87,25 @@
       "properties": {
         "enabled": {"type": "boolean"}, "work": {"type": "array", "items": {"$ref": "#/$defs/HeavyCommandWork"}},
         "state": {"type": "string"}, "reason": {"type": "string"}, "continuation": {"type": "string"},
-        "queuedAt": {"type": "integer"}, "changedAt": {"type": "integer"}
+        "queuedAt": {"type": "integer"}, "changedAt": {"type": "integer"},
+        "questionsZoomReceipt": {"$ref": "#/$defs/QuestionsZoomReceipt"}
+      }
+    },
+    "QuestionsZoomLaunch": {
+      "type": "object", "additionalProperties": false,
+      "required": ["pid", "birth", "cgroup", "challenge", "requestSha256", "requestBytes"],
+      "properties": {
+        "pid": {"type": "integer"}, "birth": {"type": "string"}, "cgroup": {"type": "string"},
+        "challenge": {"type": "string"}, "requestSha256": {"type": "string"}, "requestBytes": {"type": "integer"}
+      }
+    },
+    "QuestionsZoomReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ticket", "host", "execution", "launch", "expiresAt", "signature"],
+      "properties": {
+        "ticket": {"$ref": "#/$defs/HeavyCommandTicket"}, "host": {"type": "string"}, "execution": {"type": "string"},
+        "launch": {"$ref": "#/$defs/QuestionsZoomLaunch"}, "expiresAt": {"type": "integer"},
+        "signature": {"type": "string"}
       }
     },
     "AntigravityQuotaRequest": {

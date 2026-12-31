@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 
+	"fleet/contract"
 	"fleet/obs"
 )
 
@@ -17,7 +20,7 @@ const (
 	zoomReplaySocketPath = "/run/fleet-browser-zoom-replay/replay.sock"
 	fullChromeZoomSHA256 = "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e"
 	zoomJournalPrefix    = "private-zoom:"
-	zoomBrowserMemory    = 2 << 30 // MemoryMax of the installed private zoom service.
+	zoomBrowserMemory    = contract.QuestionsZoomMemory // MemoryMax of the installed private zoom service.
 )
 
 //go:embed project_browser_zoom_replay.cjs
@@ -37,9 +40,16 @@ func zoomReplaySocket() string {
 
 // runZoomReplayWorker serves one request on stdin and stdout, which systemd connects to the accepted socket.
 func runZoomReplayWorker([]string) error {
-	admitted, err := waitZoomAdmission()
+	request, err := questionsZoomRequest(os.Stdin, os.Stdout)
 	if err != nil {
 		return err
+	}
+	admitted := request != nil
+	if !admitted {
+		admitted, err = waitZoomAdmission()
+		if err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -60,9 +70,13 @@ func runZoomReplayWorker([]string) error {
 	}
 	defer os.RemoveAll(home)
 	cmd := obs.Command("node", "-e", zoomUnitScript+questionsReplayScript+zoomReplayScript,
-		enc(M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": chrome, "admitted": admitted}))
+		enc(M{"module": os.Getenv("FLEET_PLAYWRIGHT_MODULE"), "executable": chrome, "questionsAuthorized": request != nil}))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "LANG=C.UTF-8"}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	var input io.Reader = os.Stdin
+	if request != nil {
+		input = bytes.NewReader(request)
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, os.Stdout, os.Stderr
 	if admitted {
 		// systemd owns the unit's whole cgroup, including detached Chrome
 		// helpers. End the worker promptly if its admitted peer disappears.

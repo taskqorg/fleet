@@ -3,6 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -30,6 +33,18 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	defer db.Close()
 	journal := heavyCommandJournal{path: journalPath, db: db, enabled: true}
 	const host, execution = "browser-fixture", "zoom-smoke"
+	seedPath := os.Getenv("FLEET_BROWSER_SMOKE_QUESTIONS_SEED")
+	rawSeed, err := os.ReadFile(seedPath)
+	noErr(t, err)
+	seed, err := hex.DecodeString(string(rawSeed))
+	noErr(t, err)
+	if len(seed) != ed25519.SeedSize {
+		t.Fatal("synthetic Questions zoom issuer unavailable")
+	}
+	signingKey := ed25519.NewKeyFromSeed(seed)
+	clear(seed)
+	clear(rawSeed)
+	defer clear(signingKey)
 	q := phaseadmission.Queue{Enabled: true}
 	var mu sync.Mutex
 	var siteAccess contract.BrowserAccessReply
@@ -86,7 +101,8 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 				return
 			}
 			err = q.Submit(phaseadmission.Request{Key: key, Execution: boundExecution, OriginHost: host,
-				Continuation: str0(req.Continuation), Hosts: map[string]phaseadmission.Demand{host: {Bytes: zoomBrowserMemory}}}, now)
+				Continuation: str0(req.Continuation), Purpose: str0(req.Purpose),
+				Hosts: map[string]phaseadmission.Demand{host: {Bytes: zoomBrowserMemory}}}, now)
 			if err == nil {
 				queued <- key
 			}
@@ -109,6 +125,41 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 				}
 			default:
 			}
+		case "confirm-questions-zoom":
+			launch := req.QuestionsZoomLaunch
+			if req.Ticket == nil || launch == nil || !launch.ValidBinding() {
+				http.Error(w, "missing synthetic launch binding", 409)
+				return
+			}
+			ticket := phaseadmission.Ticket{Key: key, Round: uint64(req.Ticket.Round)}
+			if q.ClaimQuestionsZoom(phaseadmission.Ticket{Key: key, Round: ticket.Round + 1}, boundExecution, host, contract.QuestionsZoomPurpose) ||
+				q.ClaimQuestionsZoom(ticket, boundExecution, host+"-other", contract.QuestionsZoomPurpose) {
+				t.Error("Questions zoom grant accepted the wrong round or host")
+			}
+			var committed int
+			err = db.QueryRow(`SELECT count(*) FROM heavy_command_reservation
+				WHERE request_id=? AND generation=? AND round=? AND pid=? AND process_identity=?
+				AND instr(scope, ?) = 1 AND state='start-intent' AND closing_at IS NULL`,
+				key.ID, key.Generation, ticket.Round, launch.Pid, launch.Birth, zoomJournalPrefix+launch.Cgroup+"\n").Scan(&committed)
+			if err != nil || committed != 1 || !q.ClaimQuestionsZoom(ticket, boundExecution, host, contract.QuestionsZoomPurpose) {
+				http.Error(w, "synthetic grant or launch commit missing", 409)
+				return
+			}
+			receipt := contract.QuestionsZoomReceipt{Ticket: *req.Ticket, Host: host, Execution: boundExecution,
+				Launch: *launch, ExpiresAt: now.Add(contract.QuestionsZoomReceiptTTL).UnixMilli()}
+			receipt.Signature = hex.EncodeToString(ed25519.Sign(signingKey, receipt.SigningMessage()))
+			if q.ClaimQuestionsZoom(ticket, boundExecution, host, contract.QuestionsZoomPurpose) {
+				t.Error("Questions zoom grant accepted a second confirmation")
+			}
+			public := signingKey.Public().(ed25519.PublicKey)
+			other := *launch
+			other.Challenge = sha([]byte("unrelated synthetic challenge"))
+			if !validQuestionsZoomReceipt(receipt, *launch, public, now) ||
+				validQuestionsZoomReceipt(receipt, other, public, now) ||
+				validQuestionsZoomReceipt(receipt, *launch, public, now.Add(contract.QuestionsZoomReceiptTTL)) {
+				t.Error("Questions zoom verifier failed its fresh, mismatched or expired receipt control")
+			}
+			reply.QuestionsZoomReceipt = &receipt
 		case "stop":
 			err = q.Stop(key, "fixture completion", now)
 			if entry, ok := q.Command(key, boundExecution, host); ok && err == nil {
@@ -370,12 +421,29 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 			t.Fatalf("invalid Questions input reached a unit: %s", enc(report))
 		}
 	}
-	// An old, unadmitted client can reach the private socket, but it cannot
-	// use the Questions profile. This probes the worker's independent guard.
+	// A complete synthetic Questions request still needs the worker's signed
+	// launch receipt. Build the same wire payload used by the normal adapter.
+	var pair []M
+	for _, directory := range positive["builds"].([]string) {
+		files := M{}
+		var replies []any
+		for _, name := range []string{"index.html", "questions-fixture.json", "questions-pictures.json"} {
+			raw, err := os.ReadFile(filepath.Join(directory, name))
+			noErr(t, err)
+			files[name] = base64.StdEncoding.EncodeToString(raw)
+		}
+		replies = []any{}
+		if len(pair) == 1 {
+			raw, err := os.ReadFile(filepath.Join(directory, "replay.json"))
+			noErr(t, err)
+			replies = jArr(decM(string(raw)), "replies")
+		}
+		pair = append(pair, M{"files": files, "replies": replies})
+	}
 	conn, err := net.DialTimeout("unix", zoomReplaySocket(), probeWait)
 	noErr(t, err)
 	noErr(t, conn.SetDeadline(time.Now().Add(probeWait)))
-	_, err = fmt.Fprintln(conn, enc(M{"profile": "questions-f3-v1", "questions": []M{}, "probePort": 1}))
+	_, err = fmt.Fprintln(conn, enc(M{"profile": contract.QuestionsZoomPurpose, "questions": pair, "probePort": 1}))
 	noErr(t, err)
 	refusal, readErr := bufio.NewReader(conn).ReadString('\n')
 	noErr(t, conn.Close())

@@ -106,8 +106,9 @@ jobs:
           fi
           # Match ci.yml's disposable Go runner user-namespace setup. The
           # shell guard, Chromium sandbox and zoom unit stay in use.
+          keydir=$(mktemp -d "$RUNNER_TEMP/replay-key.XXXXXX")
           userns_restriction=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
-          trap 'sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$userns_restriction"; sudo apparmor_parser -R "$profile"' EXIT
+          trap 'rm -rf "$keydir"; sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$userns_restriction"; sudo apparmor_parser -R "$profile"' EXIT
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           /usr/bin/bwrap --dev-bind / / /bin/true
 
@@ -118,7 +119,16 @@ jobs:
           sudo cp -a "${full%/*}" "$root/chrome"
           sudo cp -a "${playwright%/*}" "$root/playwright"
           sudo cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")" "$root/node"
-          go build -o "$RUNNER_TEMP/fleet-executor" ./executor
+          (
+            umask 077
+            openssl genpkey -algorithm Ed25519 -out "$keydir/fixture.pem"
+            openssl pkey -in "$keydir/fixture.pem" -outform DER |
+              tail -c 32 | od -An -tx1 -v | tr -d ' \n' > "$keydir/seed"
+          )
+          public=$(openssl pkey -in "$keydir/fixture.pem" -pubout -outform DER |
+            tail -c 32 | od -An -tx1 -v | tr -d ' \n')
+          rm -f "$keydir/fixture.pem"
+          go build -ldflags "-X main.questionsZoomPublicKeyHex=$public" -o "$RUNNER_TEMP/fleet-executor" ./executor
           sudo install -m 0755 "$RUNNER_TEMP/fleet-executor" "$root/fleet-executor"
           sudo chown -R root:root "$root"
           sudo chmod -R go-w,a+rX "$root"
@@ -149,6 +159,7 @@ jobs:
           slice="/sys/fs/cgroup${scope#0::}"
           if ! env PATH="$root/node/bin:$PATH" FLEET_BROWSER_SMOKE_REPLAY=1 FLEET_BROWSER_SMOKE_PLAYWRIGHT="$root/playwright/index.js" \
               FLEET_BROWSER_SMOKE_ADMISSION="$root/fleet-executor" \
+              FLEET_BROWSER_SMOKE_QUESTIONS_SEED="$keydir/seed" \
               FLEET_BROWSER_SMOKE_SLICE="${slice%/*}" \
               FLEET_BROWSER_SMOKE_EVIDENCE="$RUNNER_TEMP/fleet-browser-proof" \
               FLEET_BROWSER_SMOKE_EXECUTABLE="$full" \
@@ -157,6 +168,7 @@ jobs:
             sudo journalctl --no-pager -n 100 -u 'fleet-browser-zoom-replay@*'
             exit 1
           fi
+          rm -rf "$keydir"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             bash ../tests/browser/acp-ci.sh "$update" "$RUNNER_TEMP/fleet-executor"
           fi

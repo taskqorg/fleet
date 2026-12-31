@@ -61,7 +61,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			Round: uint64(req.Ticket.Round),
 		}
 	}
-	err = q.app.changeHeavyCommandGroup(q.ctx(), group, func(tx *Request, queue *phaseadmission.Queue) error {
+	apply := func(tx *Request, queue *phaseadmission.Queue) error {
 		now := time.Now().UTC()
 		reply := contract.HeavyCommandReply{Enabled: queue.Enabled, Work: []contract.HeavyCommandWork{}}
 		readMoved := false
@@ -83,6 +83,11 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			}
 			if req.Ticket == nil || ticket.Round != 0 || execution == "" || deref(req.Continuation) == "" {
 				return fail(400, "Expected heavy command identity and continuation")
+			}
+			purpose := deref(req.Purpose)
+			if purpose != "" && (purpose != contract.QuestionsZoomPurpose || passive || len(req.Demands) != 1 ||
+				req.Demands[0].HostId != host || req.Demands[0].Bytes != contract.QuestionsZoomMemory || req.Demands[0].Unknown) {
+				return fail(400, "Invalid Questions zoom admission binding")
 			}
 			if passive {
 				if ticket.Generation != 1 || *req.Continuation != ticket.ID || len(req.Demands) != 1 ||
@@ -114,7 +119,7 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 				bundle[demand.HostId] = phaseadmission.Demand{Bytes: uint64(demand.Bytes), Unknown: demand.Unknown}
 			}
 			if err := queue.Submit(phaseadmission.Request{Key: ticket.Key, Execution: execution, OriginHost: host,
-				Continuation: *req.Continuation, BrowserReadiness: passive, Hosts: bundle}, now); err != nil {
+				Continuation: *req.Continuation, Purpose: purpose, BrowserReadiness: passive, Hosts: bundle}, now); err != nil {
 				return fail(409, err.Error())
 			}
 		case "report":
@@ -157,6 +162,11 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 					return err
 				}
 			}
+		case "confirm-questions-zoom":
+			if passive || req.Ticket == nil || ticket.Round == 0 ||
+				req.QuestionsZoomLaunch == nil || !req.QuestionsZoomLaunch.ValidBinding() {
+				return fail(400, "Invalid Questions zoom launch confirmation")
+			}
 		default:
 			return fail(400, "Unknown heavy command action")
 		}
@@ -167,6 +177,16 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 			return err
 		}
 		queue.Next(now)
+		if req.Action == "confirm-questions-zoom" {
+			if !queue.ClaimQuestionsZoom(ticket, execution, host, contract.QuestionsZoomPurpose) {
+				return fail(409, "Questions zoom grant is no longer available")
+			}
+			receipt, err := signQuestionsZoom(*req.Ticket, host, execution, *req.QuestionsZoomLaunch, time.Now())
+			if err != nil {
+				return err
+			}
+			reply.QuestionsZoomReceipt = &receipt
+		}
 		if req.Action == "status" || req.Action == "submit" || req.Action == "stop" {
 			entry, ok := queue.Command(ticket.Key, execution, host)
 			if readMoved {
@@ -187,7 +207,28 @@ func heavyCommandRoute(q *Request, req *contract.HeavyCommandRequest) (contract.
 		}
 		out = reply
 		return nil
-	})
+	}
+	if req.Action == "confirm-questions-zoom" {
+		err = q.app.store.Write(q.ctx(), nil, []string{NOLOCK}, func(tx *Request) error {
+			execution := deref(req.ExecutionId)
+			if execution == "" {
+				return fail(400, "Expected Questions zoom execution")
+			}
+			if _, err := tx.db().ExecutionLockState(tx.ctx(), execution); err != nil {
+				return err
+			}
+			run, err := executionMaybe(tx, execution)
+			if err != nil {
+				return err
+			}
+			if run == nil || deref(run.HostID) != host || run.State != "running" || isTrue(run.StopRequested) {
+				return fail(409, "Questions zoom execution is no longer active")
+			}
+			return changeHeavyCommandGroup(tx, group, apply)
+		})
+	} else {
+		err = q.app.changeHeavyCommandGroup(q.ctx(), group, apply)
+	}
 	if errors.Is(err, phaseadmission.ErrDisabled) {
 		return out, nil
 	}

@@ -15,7 +15,9 @@ import (
 	"syscall"
 	"time"
 
+	"fleet/contract"
 	"fleet/errtrack"
+	"fleet/phaseadmission"
 
 	"golang.org/x/sys/unix"
 )
@@ -82,6 +84,18 @@ func recordZoomUnit(ctx context.Context, backend net.Conn, reply heavyLocalReply
 		return err
 	}
 	pid := int(binary.BigEndian.Uint32(raw[:]))
+	if _, err := commitZoomUnit(ctx, reply.Journal, *reply.Ticket, pid, nil); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	_, err := backend.Write([]byte{zoomGate})
+	return err
+}
+
+func commitZoomUnit(ctx context.Context, journalPath string, ticket phaseadmission.Ticket, pid int, expected *contract.QuestionsZoomLaunch) (heavyCommandLaunch, error) {
+	var launch heavyCommandLaunch
 	birth, err := processIdentity(pid)
 	program, pathErr := processExecutable(pid)
 	image, imageErr := filepath.EvalSymlinks(exe())
@@ -89,41 +103,36 @@ func recordZoomUnit(ctx context.Context, backend net.Conn, reply heavyLocalReply
 	// the trusted current link in the same release installation.
 	current, currentErr := filepath.EvalSymlinks(filepath.Join(filepath.Dir(filepath.Dir(image)), "current", filepath.Base(image)))
 	if err != nil || pathErr != nil || imageErr != nil || program != image && (currentErr != nil || program != current) {
-		return errors.New("zoom replay: unit executable not verified")
+		return launch, errors.New("zoom replay: unit executable not verified")
 	}
 	cgroup, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
 	path, ok := strings.CutPrefix(strings.TrimSpace(string(cgroup)), "0::")
 	scope := "/sys/fs/cgroup" + path
 	if err != nil || !ok || filepath.Clean(scope) != scope || !zoomCgroup.MatchString(scope) ||
 		memoryBytes(cgroupValue(scope, "memory.max")) != zoomBrowserMemory {
-		return errors.New("zoom replay: unit cgroup or memory bound not verified")
+		return launch, errors.New("zoom replay: unit cgroup or memory bound not verified")
 	}
 	privateTmp, err := zoomPrivateTmp(pid, filepath.Base(scope))
 	if err != nil {
-		return err
+		return launch, err
 	}
 	if now, err := processIdentity(pid); err != nil || now != birth {
-		return errors.New("zoom replay: unit identity changed")
+		return launch, errors.New("zoom replay: unit identity changed")
 	}
-	db, err := openHeavyCommandJournal(reply.Journal)
+	if expected != nil && (expected.Birth != birth || expected.Cgroup != scope) {
+		return launch, errors.New("zoom replay: launch identity differs")
+	}
+	db, err := openHeavyCommandJournal(journalPath)
 	if err != nil {
-		return err
+		return launch, err
 	}
 	defer db.Close()
-	journal := heavyCommandJournal{db: db, path: reply.Journal, enabled: true}
-	ticket := *reply.Ticket
-	launch := heavyCommandLaunch{Scope: zoomJournalPrefix + scope + "\n" + privateTmp, PID: pid, Identity: birth}
+	journal := heavyCommandJournal{db: db, path: journalPath, enabled: true}
+	launch = heavyCommandLaunch{Scope: zoomJournalPrefix + scope + "\n" + privateTmp, PID: pid, Identity: birth}
 	if ok, err := journal.stageStart(ctx, ticket, launch.Scope, false); err != nil || !ok {
-		return errors.Join(errors.New("zoom replay: unit start is no longer available"), err)
+		return launch, errors.Join(errors.New("zoom replay: unit start is no longer available"), err)
 	}
-	if err := journal.recordLaunch(ctx, ticket, launch); err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	_, err = backend.Write([]byte{zoomGate})
-	return err
+	return launch, journal.recordLaunch(ctx, ticket, launch)
 }
 
 func zoomPrivateTmp(pid int, unit string) (string, error) {
@@ -198,13 +207,15 @@ func dialAdmittedZoomUnit(ctx context.Context, socket string, reply heavyLocalRe
 }
 
 func runZoomTransport(args []string) error {
-	const questionsProfile = "questions-f3-v1"
-	if (len(args) != 1 && (len(args) != 2 || args[1] != questionsProfile)) ||
+	if (len(args) != 1 && (len(args) != 2 || args[1] != contract.QuestionsZoomPurpose)) ||
 		!filepath.IsAbs(args[0]) || os.Getenv("FLEET_HEAVY_CONTROL") == "" {
 		return errors.New("zoom replay: admission binding unavailable")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
+	if len(args) == 2 {
+		return runQuestionsZoomTransport(ctx, args[0])
+	}
 	reply, socket, err := askHeavyLocal(ctx, "chrome-zoom")
 	if err != nil {
 		return err
@@ -212,9 +223,6 @@ func runZoomTransport(args []string) error {
 	defer socket.Close()
 	lease, endLease := observeHeavyOwner(ctx, socket, reply.Ticket)
 	defer endLease()
-	if len(args) == 2 && reply.Ticket == nil {
-		return errors.New("zoom replay: Questions requires a chrome-zoom ticket")
-	}
 	stopInput := context.AfterFunc(lease, func() { _ = os.Stdin.Close() })
 	defer stopInput()
 	if _, err := fmt.Fprintln(os.Stdout, "admission-ready"); err != nil {

@@ -187,9 +187,20 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   - The optional `profile: "questions-f3-v1"` takes exactly two distinct build folders in reference, candidate order.
     The profile fixes the synthetic Questions route, desktop, dark, UTC, reduced motion, and fresh profiles at
     100%, 125%, 200%, and 100%. Additional arguments are refused. Close the ordinary page first. The adapter
-    validates the inputs before connecting and requires an actual `chrome-zoom` ticket. The worker checks the
-    same inputs and the unit handshake before it launches Chrome. Disconnect and cancellation use that ticket's
-    existing unit and private directory cleanup.
+    validates the inputs before connecting and requires a `chrome-zoom` ticket bound to this profile. After the
+    host owner commits the unit's launch identity to the admission journal, the coordinator issues one short-lived
+    signed receipt for that live ticket and round. The Go worker verifies the receipt against its own fresh
+    challenge, PID, birth, cgroup and exact request bytes before starting the interactive browser. Disconnect
+    and cancellation use the ticket's existing unit and private directory cleanup.
+  - Provision the dedicated hex Ed25519 seed only as the coordinator's protected
+    `questions-zoom-signing-seed` service credential on its read-only systemd credential mount. Verify that
+    gateway, access guard and other processes sharing the Fleet UID cannot read it through the filesystem or
+    process inspection. Shared environment files and backups cannot hold the credential. Supply the matching
+    hex public key to the signed, paced Linux executor build through `FLEET_QUESTIONS_ZOOM_PUBLIC_KEY`.
+    Keep the coordinator and executor clocks synchronized for receipt expiry.
+    Missing or invalid credentials or verifier refuse interactive launches. To rotate, drain Questions replays,
+    provision the replacement credential and install the matching signed executor before resuming.
+    This key authorizes only `questions-f3-v1`. Passive replay uses its existing admission protocol.
   - Both folders carry a byte-identical `questions-fixture.json` with the fixed route, clock and recorded
     `responses`, and a `questions-pictures.json` with the reference and candidate PNG SHA-256 values and
     `referenceTitle` (the selected source's heading before the version separator). Their

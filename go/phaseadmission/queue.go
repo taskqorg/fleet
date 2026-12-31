@@ -26,6 +26,7 @@ type Request struct {
 	Execution    string
 	OriginHost   string
 	Continuation string
+	Purpose      string `json:",omitempty"`
 	// Capture is an internal fixed renderer child, owned by the designer's execution.
 	Capture bool `json:",omitempty"`
 	// BrowserReadiness is a passive run owned by the authenticated origin host.
@@ -116,6 +117,19 @@ type Entry struct {
 	OriginLaunchRecorded bool                 `json:",omitempty"`
 	BrowserCallerAt      time.Time            `json:",omitzero"`
 	Stop                 bool
+	QuestionsZoomIssued  bool `json:",omitempty"`
+}
+
+// ClaimQuestionsZoom spends the single launch receipt on the current grant.
+// The caller commits this mutation under the admission group fence.
+func (q *Queue) ClaimQuestionsZoom(ticket Ticket, execution, host, purpose string) bool {
+	e, err := q.entry(ticket.Key)
+	if err != nil || e.Round != ticket.Round || e.State != Granted || e.Stop || e.QuestionsZoomIssued ||
+		e.Execution != execution || e.OriginHost != host || e.Purpose != purpose {
+		return false
+	}
+	e.QuestionsZoomIssued = true
+	return true
 }
 
 func (e Entry) BrowserCallerLastSeen() time.Time {

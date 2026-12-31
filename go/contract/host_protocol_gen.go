@@ -1997,17 +1997,23 @@ func (v *HeavyCommandHostAnswer) Validate() error {
 }
 
 type HeavyCommandReply struct {
-	ChangedAt    *int64             `json:"changedAt,omitempty"`
-	Continuation *string            `json:"continuation,omitempty"`
-	Enabled      bool               `json:"enabled"`
-	QueuedAt     *int64             `json:"queuedAt,omitempty"`
-	Reason       *string            `json:"reason,omitempty"`
-	State        *string            `json:"state,omitempty"`
-	Work         []HeavyCommandWork `json:"work"`
+	ChangedAt            *int64                `json:"changedAt,omitempty"`
+	Continuation         *string               `json:"continuation,omitempty"`
+	Enabled              bool                  `json:"enabled"`
+	QuestionsZoomReceipt *QuestionsZoomReceipt `json:"questionsZoomReceipt,omitempty"`
+	QueuedAt             *int64                `json:"queuedAt,omitempty"`
+	Reason               *string               `json:"reason,omitempty"`
+	State                *string               `json:"state,omitempty"`
+	Work                 []HeavyCommandWork    `json:"work"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *HeavyCommandReply) Validate() error {
+	if v.QuestionsZoomReceipt != nil {
+		if err := Check(v.QuestionsZoomReceipt, "questionsZoomReceipt"); err != nil {
+			return err
+		}
+	}
 	if v.Work == nil {
 		return Missing("work")
 	}
@@ -2020,13 +2026,15 @@ func (v *HeavyCommandReply) Validate() error {
 }
 
 type HeavyCommandRequest struct {
-	Action       string                  `json:"action"`
-	Answer       *HeavyCommandHostAnswer `json:"answer,omitempty"`
-	Continuation *string                 `json:"continuation,omitempty"`
-	Demands      []HeavyCommandDemand    `json:"demands,omitempty"`
-	ExecutionId  *string                 `json:"executionId,omitempty"`
-	HostId       string                  `json:"hostId"`
-	Ticket       *HeavyCommandTicket     `json:"ticket,omitempty"`
+	Action              string                  `json:"action"`
+	Answer              *HeavyCommandHostAnswer `json:"answer,omitempty"`
+	Continuation        *string                 `json:"continuation,omitempty"`
+	Demands             []HeavyCommandDemand    `json:"demands,omitempty"`
+	ExecutionId         *string                 `json:"executionId,omitempty"`
+	HostId              string                  `json:"hostId"`
+	Purpose             *string                 `json:"purpose,omitempty"`
+	QuestionsZoomLaunch *QuestionsZoomLaunch    `json:"questionsZoomLaunch,omitempty"`
+	Ticket              *HeavyCommandTicket     `json:"ticket,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2038,6 +2046,11 @@ func (v *HeavyCommandRequest) Validate() error {
 	}
 	for i := range v.Demands {
 		if err := Check(&v.Demands[i], "demands"); err != nil {
+			return err
+		}
+	}
+	if v.QuestionsZoomLaunch != nil {
+		if err := Check(v.QuestionsZoomLaunch, "questionsZoomLaunch"); err != nil {
 			return err
 		}
 	}
@@ -4189,6 +4202,40 @@ func (v *PublishingRetirementRequest) Validate() error {
 
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*PublishingRetirementRequest) Closed() bool { return true }
+
+type QuestionsZoomLaunch struct {
+	Birth         string `json:"birth"`
+	Cgroup        string `json:"cgroup"`
+	Challenge     string `json:"challenge"`
+	Pid           int64  `json:"pid"`
+	RequestBytes  int64  `json:"requestBytes"`
+	RequestSha256 string `json:"requestSha256"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *QuestionsZoomLaunch) Validate() error {
+	return nil
+}
+
+type QuestionsZoomReceipt struct {
+	Execution string              `json:"execution"`
+	ExpiresAt int64               `json:"expiresAt"`
+	Host      string              `json:"host"`
+	Launch    QuestionsZoomLaunch `json:"launch"`
+	Signature string              `json:"signature"`
+	Ticket    HeavyCommandTicket  `json:"ticket"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *QuestionsZoomReceipt) Validate() error {
+	if err := Check(&v.Launch, "launch"); err != nil {
+		return err
+	}
+	if err := Check(&v.Ticket, "ticket"); err != nil {
+		return err
+	}
+	return nil
+}
 
 // Readiness: data of a readiness event
 type Readiness struct {

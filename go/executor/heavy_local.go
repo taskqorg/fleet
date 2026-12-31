@@ -66,12 +66,13 @@ func newHeavyInvocation() heavyInvocation {
 }
 
 type heavyLocalReply struct {
-	State, Launch   string
-	Error           string
-	Enabled         bool
-	Journal, Slice  string
-	Ticket          *phaseadmission.Ticket
-	ScopeProperties []string
+	State, Launch        string
+	Error                string
+	Enabled              bool
+	Journal, Slice       string
+	Ticket               *phaseadmission.Ticket
+	ScopeProperties      []string
+	confirmQuestionsZoom func(contract.QuestionsZoomLaunch) (*contract.QuestionsZoomReceipt, error)
 }
 
 const heavyGoShimEnv = "FLEET_HEAVY_GO_DIR"
@@ -178,10 +179,19 @@ func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, request ownerRequest
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	peerDone := make(chan struct{})
+	questions := request.Tool == contract.QuestionsZoomPurpose
+	confirmation := make(chan contract.QuestionsZoomLaunch, 1)
 	errtrack.Go("heavy-command.peer", func() {
 		defer close(peerDone)
+		defer cancel()
+		if questions {
+			var launch contract.QuestionsZoomLaunch
+			if err := json.NewDecoder(io.LimitReader(socket, 4096)).Decode(&launch); err != nil {
+				return
+			}
+			confirmation <- launch
+		}
 		_, _ = io.Copy(io.Discard, socket)
-		cancel()
 	})
 	invocation := heavyInvocation{}
 	if request.HeavyInvocation != nil {
@@ -198,6 +208,21 @@ func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, request ownerRequest
 		_ = socket.SetWriteDeadline(time.Now().Add(probeWait))
 		if err := json.NewEncoder(socket).Encode(reply); err != nil {
 			return err
+		}
+		if questions && reply.Ticket != nil {
+			select {
+			case launch := <-confirmation:
+				receipt, err := reply.confirmQuestionsZoom(launch)
+				if err != nil {
+					return err
+				}
+				_ = socket.SetWriteDeadline(time.Now().Add(probeWait))
+				if err := json.NewEncoder(socket).Encode(receipt); err != nil {
+					return err
+				}
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		if reply.Ticket != nil {
 			<-peerDone
@@ -227,7 +252,7 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		demand = reviewRunMemory
 	case "chrome":
 		demand = binding.ChromeBytes
-	case "chrome-zoom":
+	case "chrome-zoom", contract.QuestionsZoomPurpose:
 		demand = zoomBrowserMemory
 	default:
 		return errors.New("unknown local heavy command")
@@ -264,6 +289,9 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 		Ticket:       &contract.HeavyCommandTicket{RequestId: invocation.ID, Generation: invocation.Generation},
 		Demands:      []contract.HeavyCommandDemand{{HostId: binding.Host, Bytes: demand}},
 	}
+	if tool == contract.QuestionsZoomPurpose {
+		request.Purpose = new(contract.QuestionsZoomPurpose)
+	}
 	if o.execution != "" {
 		request.ExecutionId = &o.execution
 	} else if tool != "chrome" || invocation.Recover {
@@ -294,7 +322,14 @@ func (o *mcpOwner) withHeavyLocalGrant(ctx context.Context, binding *heavyLocalB
 	if ticket == nil {
 		return errors.New("heavy command mode changed before launch")
 	}
-	return use(heavyLocalReply{Journal: binding.Journal, Slice: binding.Slice, Ticket: ticket, ScopeProperties: binding.ScopeProperties})
+	reply := heavyLocalReply{Journal: binding.Journal, Slice: binding.Slice, Ticket: ticket, ScopeProperties: binding.ScopeProperties}
+	if tool == contract.QuestionsZoomPurpose {
+		reply = heavyLocalReply{Ticket: ticket}
+		reply.confirmQuestionsZoom = func(launch contract.QuestionsZoomLaunch) (*contract.QuestionsZoomReceipt, error) {
+			return confirmQuestionsZoom(ctx, client, binding.Journal, *ticket, o.execution, launch)
+		}
+	}
+	return use(reply)
 }
 
 // Recovery never enters the grant path. The coordinator checks ownership of

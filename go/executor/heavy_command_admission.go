@@ -48,7 +48,9 @@ func (c heavyCommandClient) exchange(ctx context.Context, req contract.HeavyComm
 		return reply, failure
 	}
 	if err := exactKeys(raw, "enabled", "work", "state", "reason", "continuation", "queuedAt", "changedAt",
-		"action", "ticket", "demand", "requestId", "generation", "round", "hostId", "bytes", "unknown"); err != nil {
+		"action", "ticket", "demand", "requestId", "generation", "round", "hostId", "bytes", "unknown",
+		"questionsZoomReceipt", "host", "execution", "launch", "expiresAt", "signature",
+		"pid", "birth", "cgroup", "challenge", "requestSha256", "requestBytes"); err != nil {
 		return reply, errors.New("ambiguous heavy command admission reply")
 	}
 	var wire struct {
