@@ -9,11 +9,11 @@ import (
 	"time"
 )
 
-func ListenTriggerDropStart(func(int, int) (bool, time.Time)) (func(), error) {
+func ListenTriggerDropStart(func(int, int) bool, func(int, uint32) time.Time) (func(), error) {
 	return nil, errors.New("guarded trigger migration updater is Linux-only")
 }
 
-func RequestTriggerDropStart(context.Context) (time.Time, error) {
+func RequestTriggerDropStart(context.Context, uint32) (time.Time, error) {
 	return time.Time{}, errors.New("guarded trigger migration startup requires Linux Fleet")
 }
 

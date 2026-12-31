@@ -27,15 +27,14 @@ func (u *updater) listenTriggerDropStart(p *part, guard triggerDropGuard, ver st
 	if err != nil || uid <= 0 {
 		return nil, errors.New("guarded migration has no unprivileged fleet service user")
 	}
-	return updatedrain.ListenTriggerDropStart(func(pid, peerUID int) (bool, time.Time) {
-		if peerUID != uid || !triggerDropServicePID(pid) {
-			return false, time.Time{}
-		}
-		until, err := u.approveTriggerDropStart(p, guard, ver, pid)
+	return updatedrain.ListenTriggerDropStart(func(pid, peerUID int) bool {
+		return peerUID == uid && triggerDropServicePID(pid)
+	}, func(pid int, backendPID uint32) time.Time {
+		until, err := u.approveTriggerDropStart(p, guard, ver, pid, backendPID)
 		if err != nil {
 			log.Printf("%s: guarded trigger migration startup: %v", ver, err)
 		}
-		return true, until
+		return until
 	})
 }
 
@@ -49,7 +48,7 @@ func triggerDropServicePID(pid int) bool {
 	return err == nil && strings.TrimSpace(string(out)) == strconv.Itoa(pid)
 }
 
-func (u *updater) approveTriggerDropStart(p *part, guard triggerDropGuard, ver string, pid int) (time.Time, error) {
+func (u *updater) approveTriggerDropStart(p *part, guard triggerDropGuard, ver string, pid int, backendPID uint32) (time.Time, error) {
 	if current, err := p.r.Readlink("current"); err != nil || current != ver {
 		return time.Time{}, errors.New("guarded coordinator is no longer current")
 	}
@@ -98,6 +97,12 @@ func (u *updater) approveTriggerDropStart(p *part, guard triggerDropGuard, ver s
 	}
 	if latest, err := u.triggerDropProof(); err != nil || latest != proof {
 		return time.Time{}, errors.New("guarded trigger migration proof was revoked or changed")
+	}
+	// PostgreSQL's backend owns the migration connection. Its working directory
+	// pins the cluster even if the fixed listener was replaced while SQL waited.
+	backendDirectory, err := triggerDropDataDirectory(fmt.Sprintf("/proc/%d/cwd", backendPID))
+	if err != nil || backendDirectory != proof.Backup.Source.DataDirectory {
+		return time.Time{}, errors.New("guarded trigger migration connection does not match the backup source")
 	}
 	now := u.now()
 	until := now.Add(time.Second)

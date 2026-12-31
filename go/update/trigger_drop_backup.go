@@ -92,12 +92,23 @@ func parseTriggerDropBackupSource(line string) (triggerDropBackupSource, error) 
 	if !ok || err != nil || systemID == 0 || !filepath.IsAbs(dir) || strings.ContainsAny(dir, "\r\n\t") {
 		return source, errors.New("invalid local PostgreSQL source identity")
 	}
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
+	dataDirectory, err := triggerDropDataDirectory(dir)
+	if err != nil {
 		return source, errors.New("cannot identify the local PostgreSQL data directory")
 	}
+	return triggerDropBackupSource{systemID, dataDirectory}, nil
+}
+
+func triggerDropDataDirectory(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("PostgreSQL data directory is not a directory")
+	}
 	st := info.Sys().(*syscall.Stat_t)
-	return triggerDropBackupSource{systemID, fmt.Sprintf("%d:%d", st.Dev, st.Ino)}, nil
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
 }
 
 func (u *updater) triggerDropRestoreExpiry(backup triggerDropBackup, verifyBytes bool) (time.Time, error) {

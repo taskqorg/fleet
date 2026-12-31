@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func guardedArchiveProducer(t *testing.T) {
@@ -142,7 +144,12 @@ func guardedArchiveProducer(t *testing.T) {
 	}
 	t.Logf("exported snapshot: source task rows=%s, restored %s; archive SHA-256=%s", sourceTasks, receipt.Restore, receipt.Backup.SHA256)
 	t.Logf("synthetic typed receipt: %s", strings.TrimSpace(string(record)))
-	checkQualifiedFirstStart(t, root, receipt.Backup)
+	connection, err := pgx.Connect(ctx, "host="+socketDir+" port=54339 user=postgres dbname=fleet sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close(context.Background())
+	checkQualifiedFirstStart(t, root, receipt.Backup, connection.PgConn().PID())
 	if err := qualifyTriggerDropBackup(ctx, root, capture, restore, report); err == nil ||
 		!strings.Contains(err.Error(), "slot must be absent") {
 		t.Fatalf("existing slot was not refused: %v", err)
@@ -214,7 +221,7 @@ func guardedArchiveProducer(t *testing.T) {
 	t.Log("existing slot, truncated input and cancellation refused; private restore scratch removed")
 }
 
-func checkQualifiedFirstStart(t *testing.T, backupRoot string, backup triggerDropBackup) {
+func checkQualifiedFirstStart(t *testing.T, backupRoot string, backup triggerDropBackup, backendPID uint32) {
 	t.Helper()
 	const candidate, rollback = "1.261111.0", "1.261110.9"
 	executable, err := os.Executable()
@@ -260,16 +267,19 @@ func checkQualifiedFirstStart(t *testing.T, backupRoot string, backup triggerDro
 	if err := f.u.saveTriggerDropRollback(switched); err != nil {
 		t.Fatal(err)
 	}
-	approve := func() error {
-		_, err := f.u.approveTriggerDropStart(f.p, guard, candidate, os.Getpid())
+	approve := func(connectionPID uint32) error {
+		_, err := f.u.approveTriggerDropStart(f.p, guard, candidate, os.Getpid(), connectionPID)
 		return err
 	}
-	if err := approve(); err != nil {
+	if err := approve(backendPID); err != nil {
 		t.Fatalf("first-start exact pair with the real fixture receipt: %v", err)
 	}
+	if err := approve(uint32(os.Getpid())); err == nil || !strings.Contains(err.Error(), "connection does not match the backup source") {
+		t.Fatalf("first start accepted a backend outside the backup data directory: %v", err)
+	}
 	proof.Evidence = "replacement exact-pair evidence"
-	if err := approve(); err == nil || !strings.Contains(err.Error(), "checked switch receipt") {
+	if err := approve(backendPID); err == nil || !strings.Contains(err.Error(), "checked switch receipt") {
 		t.Fatalf("first start accepted a different exact-pair seal: %v", err)
 	}
-	t.Log("first-start helper accepted the sealed exact pair and refused a changed proof")
+	t.Log("first-start helper accepted the fixture PostgreSQL backend and sealed exact pair, and refused a foreign working directory and a changed proof")
 }

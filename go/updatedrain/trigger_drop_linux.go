@@ -20,7 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const triggerDropSocket = "@fleet.trigger-drop.start.v1"
+const triggerDropSocket = "@fleet.trigger-drop.start.v2"
 
 // triggerDropPeer reads the kernel identity on the connected Unix socket.
 func triggerDropPeer(c *net.UnixConn) (*unix.Ucred, error) {
@@ -41,7 +41,7 @@ func triggerDropPeer(c *net.UnixConn) (*unix.Ucred, error) {
 // ListenTriggerDropStart exists only while the updater is attempting a restart.
 // Its abstract socket disappears when the updater dies. Other local peers can
 // occupy that address, but their kernel UID cannot authorize a migration.
-func ListenTriggerDropStart(qualify func(pid, uid int) (matched bool, until time.Time)) (func(), error) {
+func ListenTriggerDropStart(authenticate func(pid, uid int) bool, qualify func(pid int, backendPID uint32) time.Time) (func(), error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("trigger drop startup authority requires the installed updater")
 	}
@@ -58,7 +58,7 @@ func ListenTriggerDropStart(qualify func(pid, uid int) (matched bool, until time
 			if err != nil {
 				return
 			}
-			matched := answerTriggerDropStart(ctx, conn, qualify)
+			matched := answerTriggerDropStart(ctx, conn, authenticate, qualify)
 			conn.Close()
 			if matched {
 				return
@@ -71,25 +71,42 @@ func ListenTriggerDropStart(qualify func(pid, uid int) (matched bool, until time
 	}, nil
 }
 
-func answerTriggerDropStart(ctx context.Context, conn *net.UnixConn, qualify func(int, int) (bool, time.Time)) bool {
+func answerTriggerDropStart(ctx context.Context, conn *net.UnixConn, authenticate func(int, int) bool, qualify func(int, uint32) time.Time) bool {
 	peer, err := triggerDropPeer(conn)
 	if err != nil || peer == nil || peer.Pid <= 0 || ctx.Err() != nil {
 		return false
 	}
-	matched, until := qualify(int(peer.Pid), int(peer.Uid))
-	if matched && ctx.Err() == nil && time.Now().Before(until) {
+	if !authenticate(int(peer.Pid), int(peer.Uid)) {
+		return false
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		return true
+	}
+	var request [4]byte
+	if _, err := io.ReadFull(conn, request[:]); err != nil || ctx.Err() != nil {
+		return true
+	}
+	backendPID := binary.BigEndian.Uint32(request[:])
+	if backendPID == 0 {
+		return true
+	}
+	until := qualify(int(peer.Pid), backendPID)
+	if ctx.Err() == nil && time.Now().Before(until) {
 		var reply [8]byte
 		binary.BigEndian.PutUint64(reply[:], uint64(until.UnixNano()))
 		if err := conn.SetWriteDeadline(until); err == nil {
 			_, _ = conn.Write(reply[:])
 		}
 	}
-	return matched
+	return true
 }
 
 // RequestTriggerDropStart accepts a single short-lived answer from a root peer.
 // Neither an environment setting nor a lingering socket can produce an answer.
-func RequestTriggerDropStart(ctx context.Context) (time.Time, error) {
+func RequestTriggerDropStart(ctx context.Context, backendPID uint32) (time.Time, error) {
+	if backendPID == 0 {
+		return time.Time{}, errors.New("guarded trigger migration has no PostgreSQL backend identity")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	dialer := &net.Dialer{}
@@ -105,7 +122,12 @@ func RequestTriggerDropStart(ctx context.Context) (time.Time, error) {
 		return time.Time{}, errors.New("guarded trigger migration updater peer could not be verified")
 	}
 	deadline, _ := ctx.Deadline()
-	if err := conn.SetReadDeadline(deadline); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
+		return time.Time{}, err
+	}
+	var request [4]byte
+	binary.BigEndian.PutUint32(request[:], backendPID)
+	if _, err := conn.Write(request[:]); err != nil {
 		return time.Time{}, err
 	}
 	var reply [8]byte
