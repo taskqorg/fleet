@@ -73,7 +73,8 @@ func executionEventRecords(q *Request, id string) ([]eventRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	return eventRecordsOf(q, es)
+	// Archive-heavy full reads spent most of their time waiting on downloads.
+	return eventRecordsOf(q, es, 16)
 }
 
 // eventsExecution: the execution's record remainder (data) and state; not found when it is no agent run or host job.
@@ -107,7 +108,7 @@ func eventsWhere(q *Request, executionID string, typ *string) ([]eventRecord, er
 	if err != nil {
 		return nil, err
 	}
-	return eventRecordsOf(q, es)
+	return eventRecordsOf(q, es, 8)
 }
 
 func eventKind(v eventRecord) string {
