@@ -2179,7 +2179,7 @@ async function questionsZoomReplay(args, signal) {
     }));
   } catch { return refused('invalid-questions-replay-input'); }
   let reached = false, isolated = false, socket, input, complete = false;
-  let closing = false;
+  let closing = false, transportFailed = false;
   let reason = 'questions-replay-unit-ended', step = 0;
   const probe = net.createServer(peer => { reached = true; peer.destroy(); });
   try {
@@ -2188,15 +2188,18 @@ async function questionsZoomReplay(args, signal) {
       probe.listen(0,'127.0.0.1',resolve);
     });
     socket = await connectZoomUnit(replaySocket,signal,false,profile);
-    // Keep an error listener through explicit teardown of the transport's Duplex.
-    socket.on('error', () => {
+    // Keep the socket covered after readline detaches. While it is active,
+    // let readline forward the error before closing the interface.
+    socket.on('error', () => {});
+    input = readline.createInterface({input:socket,crlfDelay:Infinity});
+    socket.once('close', () => input.close());
+    input.on('error', () => {
       if (!closing) {
-        complete = false;
-        reason = 'questions-replay-transport-failed';
-        input?.close();
+        transportFailed = true;
+        reason = signal.aborted ? 'questions-replay-cancelled' : 'questions-replay-transport-failed';
+        input.close();
       }
     });
-    input = readline.createInterface({input:socket,crlfDelay:Infinity});
     socket.write(JSON.stringify({profile,questions:prepared,probePort:probe.address().port})+'\n');
     for await (const line of input) {
       const packet = JSON.parse(line);
@@ -2226,6 +2229,7 @@ async function questionsZoomReplay(args, signal) {
       step++;
     }
   } catch {
+    transportFailed = true;
     reason = signal.aborted ? 'questions-replay-cancelled' : 'questions-replay-transport-failed';
   } finally {
     closing = true;
@@ -2233,6 +2237,7 @@ async function questionsZoomReplay(args, signal) {
     socket?.destroy();
     probe.close();
   }
+  if (signal.aborted) reason = 'questions-replay-cancelled';
   if (!isolated || reached) return textResult({status:'failed',reason});
   for (const {samples} of buildsProof) {
     const first = samples[0], reset = samples[3];
@@ -2242,10 +2247,10 @@ async function questionsZoomReplay(args, signal) {
         first.readbackSha256 === reset.readbackSha256 ? 'verified' : 'differs';
     }
   }
-  const success = complete && buildsProof.every(({samples}) =>
+  const success = complete && !transportFailed && !signal.aborted && buildsProof.every(({samples}) =>
     samples[3]?.reset === 'verified' && samples.every(s => s.interaction === 'verified' && s.transport?.status === 'clean'));
   return textResult({status:success ? 'replayed' : 'failed',profile,
-    ...(!success && {reason:complete ? 'questions-replay-evidence-failed' : reason}),
+    ...(!success && {reason:complete && !transportFailed && !signal.aborted ? 'questions-replay-evidence-failed' : reason}),
     isolation:{interfaces:['lo'],hostLoopback:'unreachable'}, builds:buildsProof});
 }
 async function zoomReplay(args, signal) {

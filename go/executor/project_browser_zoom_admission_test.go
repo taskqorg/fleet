@@ -422,14 +422,14 @@ func browserZoomAdmissionSmoke(t *testing.T, candidate string) {
 	interrupted := startQuestions()
 	_, err = fmt.Fprintln(in, enc(M{"method": "notifications/cancelled", "params": M{"requestId": 1}}))
 	noErr(t, err)
-	if report := decM(read()); report["status"] != "failed" {
-		t.Fatalf("cancelled Questions replay returned success: %s", enc(report))
+	if report := decM(read()); report["status"] != "failed" || report["reason"] != "questions-replay-cancelled" {
+		t.Fatalf("cancelled Questions replay did not return its cancellation result: status=%v reason=%v", report["status"], report["reason"])
 	}
 	settle("Questions replay cancelled after launch", interrupted)
 	disconnected := startQuestions()
 	noErr(t, in.Close())
-	if report := decM(read()); report["status"] != "failed" {
-		t.Fatalf("disconnected Questions replay returned success: %s", enc(report))
+	if report := decM(read()); report["status"] != "failed" || report["reason"] != "questions-replay-cancelled" {
+		t.Fatalf("disconnected Questions replay did not return its cancellation result: status=%v reason=%v", report["status"], report["reason"])
 	}
 	settle("Questions replay disconnected after launch", disconnected)
 	browserSceneAdmissionSmoke(t, owner, dir, captures, grant, settle)
