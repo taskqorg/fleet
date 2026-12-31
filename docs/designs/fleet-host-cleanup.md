@@ -140,7 +140,7 @@ On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so t
 ### 8. Test PostgreSQL
 
 *   **Shared default.** Outside the Linux Fleet heavy-check path, the Go schema drift checks and `tests/harness.ts` use `~/.cache/fleet-test/pg` (`FLEET_TEST_PGDATA`), started on first use and left running. `initdb` runs only when the directory is empty ([checks per change](fleet-delivery-pipeline.md#checks-per-change)).
-*   **One template per schema version.** The first Go test that needs a database migrates `fleet_tmpl_<hash of schema.sql>` once. Each Go test gets `CREATE DATABASE ... TEMPLATE` (a file copy taking milliseconds) and drops it at test end. At start a test process drops test databases older than a day, so one killed run does not leave databases behind.
+*   **One template per schema version.** The first Go test that needs a database migrates `fleet_tmpl_<hash of schema.sql>` once. Each Go test gets its own `CREATE DATABASE ... TEMPLATE` clone and drops it at test end. PostgreSQL's default cloning strategy avoids forcing two cluster-wide checkpoints for each test database. At start a test process drops test databases older than a day, so one killed run does not leave databases behind.
 *   **Later:** tests isolated by their own ids in one shared database, in a separate task.
 
 ### Linux Fleet heavy checks

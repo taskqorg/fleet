@@ -28,11 +28,8 @@ fi
 step() {
   local t=$SECONDS
   echo "check: starting $*"
-  "$@"
+  "$@" || return "$?"
   echo "check: $* ($((SECONDS - t)) s)"
-  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-    echo "::notice title=CI phase timing::$* ($((SECONDS - t)) s)"
-  fi
 }
 in_dir() (cd "$1" || exit; shift; "$@")
 # The build and run stages each own their job list. In a Fleet execution, finish
@@ -114,8 +111,17 @@ smoke_checks() {
   step pnpm install --frozen-lockfile
   step pnpm exec playwright install chromium
   step pnpm run app:bundle
-  step node tests/trial/run.ts
-  step node tests/ui/app.check.ts --stability-only
+  if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${FLEET_CHECK_SCRATCH:-} == 1 ]]; then
+    step node tests/trial/run.ts
+    step node tests/ui/app.check.ts --stability-only
+    return
+  fi
+  # These checks share the prepared binaries and bundle, but each owns its coordinator and database.
+  local pids=() p failed=0
+  check_job step node tests/trial/run.ts
+  check_job step node tests/ui/app.check.ts --stability-only
+  for p in "${pids[@]}"; do wait "$p" || failed=1; done
+  return "$failed"
 }
 go_test_checks() {
   local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
