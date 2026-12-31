@@ -121,7 +121,7 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       await cdp.send('Performance.enable');
       const traceComplete = new Promise<{ stream?: string }>(resolve => cdp.once('Tracing.tracingComplete', resolve));
       await cdp.send('Tracing.start', {
-        categories: 'toplevel,devtools.timeline,blink,blink.user_timing', transferMode: 'ReturnAsStream',
+        categories: 'devtools.timeline,blink,disabled-by-default-blink.debug', transferMode: 'ReturnAsStream',
       });
       page.on('pageerror', () => { if (!closed) { pageErrors++; record('page_error_node'); } });
       let validatedRequest: Request | undefined;
@@ -196,7 +196,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
           const decoded = await json.call(this);
           if (this.url === url && !decodedAtlas) {
             decodedAtlas = true;
-            performance.mark('atlas-profile-json');
             report('json', { at: decoded?.at, count: decoded?.facts?.length, now: Date.now(), status: this.status });
             setTimeout(() => report('post_json_task'), 0);
             scheduleProjection();
@@ -230,7 +229,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
               filter?.getAttribute('aria-pressed') !== String(isFiltered)) return;
           const paths = Array.from(quiet.querySelectorAll('path[d]'));
           if (!scanned || scanned.quiet !== quiet || recount) {
-            if (!isFiltered) performance.mark('atlas-profile-scan-start');
             const stats = { circles: 0, diamonds: 0 };
             for (const path of paths) {
               const commands = path.getAttribute('d') ?? '';
@@ -241,7 +239,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
               }
             }
             scanned = { quiet, ...stats };
-            if (!isFiltered) performance.mark('atlas-profile-scan-end');
             report(isFiltered ? 'filtered_scan' : 'projection_scan', stats);
           }
           const { circles, diamonds } = scanned;
@@ -406,15 +403,19 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
         await cdp.send('IO.close', { handle: stream });
         const { traceEvents } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { traceEvents: Array<{
           name: string; pid: number; tid: number; ts: number; dur?: number;
+          args?: { selector_stats?: { selector_timings: Array<{
+            selector: string; 'elapsed (us)': number; match_attempts: number; match_count: number;
+          }> } };
         }> };
-        const first = traceEvents.find(event => event.name === 'atlas-profile-json');
-        const last = traceEvents.find(event => event.name === 'atlas-profile-scan-end');
-        const scanStart = traceEvents.find(event => event.name === 'atlas-profile-scan-start');
-        const events = first && last ? traceEvents.filter(event => event.pid === first.pid && event.tid === first.tid &&
-          event.dur && event.ts <= last.ts && event.ts + event.dur >= first.ts)
-          .sort((a, b) => b.dur! - a.dur!).slice(0, 35).map(event => [event.name, event.dur, event.ts - first.ts]) : [];
-        console.log('::notice title=Atlas diagnostic trace::' + JSON.stringify({ metrics, events,
-          scanUs: last && scanStart ? last.ts - scanStart.ts : undefined }));
+        const longest = traceEvents.filter(event => event.dur).sort((a, b) => b.dur! - a.dur!).slice(0, 20);
+        const styles = longest.find(event => event.name === 'UpdateLayoutTree');
+        const selectorStats = traceEvents.filter(event => event.name === 'SelectorStats');
+        const timings = selectorStats.filter(event => !styles || (event.pid === styles.pid && event.tid === styles.tid &&
+          event.ts >= styles.ts && event.ts <= styles.ts + styles.dur!))
+          .flatMap(event => event.args?.selector_stats?.selector_timings ?? [])
+          .sort((a, b) => b['elapsed (us)'] - a['elapsed (us)']).slice(0, 16);
+        console.log('::notice title=Atlas selector diagnostic::' + JSON.stringify({ metrics,
+          events: longest.map(event => [event.name, event.dur]), selectors: timings, selectorBatches: selectorStats.length }));
       }
       observation = 'passed';
     };
