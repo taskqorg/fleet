@@ -2035,23 +2035,23 @@ type activityBlockMeta struct {
 }
 
 func harnessActivityCoverage(harness string) (contract.ExecutionActivityCoverage, bool) {
-	switch strings.ToLower(strings.TrimSpace(harness)) {
-	case "codex":
+	h := strings.ToLower(strings.TrimSpace(harness))
+	switch {
+	case h == "codex":
 		return contract.ExecutionActivityCoverage{
 			Harness:         "codex",
 			InFlightActions: false,
 			ModelStream:     false,
 			Summary:         "completed items only",
 		}, true
-	case "claude":
+	case h == "claude":
 		return contract.ExecutionActivityCoverage{
 			Harness:         "claude",
 			InFlightActions: true,
 			ModelStream:     false,
 			Summary:         "in-flight actions, no model stream",
 		}, true
-	case "antigravity", "acp":
-		h := strings.ToLower(strings.TrimSpace(harness))
+	case contract.IsACPHarness(h):
 		return contract.ExecutionActivityCoverage{
 			Harness:         h,
 			InFlightActions: true,

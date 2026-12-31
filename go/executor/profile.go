@@ -16,8 +16,6 @@ func sha(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 func profileHash(v any) string { return sha([]byte(enc(v))) }
 
-func acp(h string) bool { return h == "antigravity" || h == "acp" }
-
 // profileValidate accepts only the profile shapes Fleet can apply to each harness (contract.ParseProfile, the validator
 // the coordinator uses too).
 func profileValidate(v any) error {

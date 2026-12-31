@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"fleet/contract"
 	"fleet/obs"
 )
 
@@ -27,9 +28,6 @@ func init() {
 	}
 	NewBlocks = func() Blocks { return &blocks{tools: map[string]*openTool{}} }
 }
-
-// isACP: Antigravity, and kind `acp`, any agent the host binds with {executable, args, environment} (people-access §4).
-func isACP(h string) bool { return h == "antigravity" || h == "acp" }
 
 // pharness is harness::name for a payload: harness, else agentConfig.harness, else codex.
 func pharness(p any) string {
@@ -133,7 +131,7 @@ func (h harness) Command(dir, native string, p map[string]any) (*exec.Cmd, []byt
 	if (n != "antigravity" && has(p, "settings")) || has(p, "environment") || (n == "codex" && has(p, "tools")) {
 		return nil, nil, errors.New("requested native settings/environment/tools mapping unsupported")
 	}
-	if !(n == "codex" || n == "claude" || isACP(n)) {
+	if !(n == "codex" || n == "claude" || contract.IsACPHarness(n)) {
 		return nil, nil, errors.New("unknown harness")
 	}
 	if n == "codex" && !has(p, "account") {
@@ -317,7 +315,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		}
 	}
 	credentialHome := ""
-	if (isACP(h) || h == "claude") && jAt(a, "credentialAuthority") == "native-current" {
+	if (contract.IsACPHarness(h) || h == "claude") && jAt(a, "credentialAuthority") == "native-current" {
 		ch, ok := str(jAt(a, "credentialHome"))
 		if !ok {
 			return fail("credentialHome required for native-current")
@@ -359,7 +357,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			return fail("Claude is ineligible on this host: " + err.Error())
 		}
 	}
-	if isACP(h) || h == "claude" {
+	if contract.IsACPHarness(h) || h == "claude" {
 		binding["transport"] = map[bool]string{true: "stream-json", false: "acp-1"}[h == "claude"]
 		binding["credentialAuthority"] = jAt(a, "credentialAuthority")
 		binding["credentialHome"] = nil

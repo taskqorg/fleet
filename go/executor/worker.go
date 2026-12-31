@@ -551,7 +551,7 @@ func runWorker(args []string) error {
 			}
 		}
 		mcp.browserTools = spec.BrowserTools
-		if spec.Kind == "harness" && isACP(spec.Harness) && runtime.GOOS == "linux" && has(spec.Servers, "project-browser") {
+		if spec.Kind == "harness" && contract.IsACPHarness(spec.Harness) && runtime.GOOS == "linux" && has(spec.Servers, "project-browser") {
 			if exePath, hash, ok := ownerBrowserExecutable(spec.Servers); ok {
 				mcp.browserOutsideGuard = true
 				mcp.browserExecutable = exePath
@@ -729,7 +729,7 @@ func runWorker(args []string) error {
 		worktreeAtStart = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "start")
 	}
 
-	if spec.Kind == "harness" && isACP(spec.Harness) {
+	if spec.Kind == "harness" && contract.IsACPHarness(spec.Harness) {
 		if err := guardHarnessCommand(cmd); err != nil {
 			if pw != nil {
 				pw.Close()

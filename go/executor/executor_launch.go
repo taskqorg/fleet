@@ -908,7 +908,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		Root:         root,
 		InputDir:     inputDir,
 		Harness:      name,
-		ACP:          acp(name),
+		ACP:          contract.IsACPHarness(name),
 		Native:       native,
 		NativeInput:  string(nativeInput),
 		CmdPath:      cmd.Path,

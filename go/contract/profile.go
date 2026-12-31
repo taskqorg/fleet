@@ -16,6 +16,9 @@ var ExecutorMCPServers = []string{"fleet", "code", "design-rules", "project-brow
 
 const FleetDesignerProfileID = "codex-designer"
 
+// IsACPHarness reports whether the harness uses the Agent Client Protocol.
+func IsACPHarness(harness string) bool { return harness == "antigravity" || harness == "acp" }
+
 func IsFleetDesigner(project, profile string) bool {
 	return project == "fleet" && profile == FleetDesignerProfileID
 }
