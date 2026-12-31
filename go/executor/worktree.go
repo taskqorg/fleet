@@ -1122,6 +1122,24 @@ func syncReusedSessionWorktree(top, w, branch string, project contract.ProjectCo
 	_ = hardenedGit("-C", w, "merge", "--ff-only", "--no-overwrite-ignore", remoteHead).Run()
 }
 
+// checkoutBranch names the branch a checkout works on, also while a rebase that a turn left unfinished detaches HEAD.
+func checkoutBranch(w string) string {
+	if out, err := hardenedGit("-C", w, "symbolic-ref", "--quiet", "--short", "HEAD").Output(); err == nil {
+		return strings.TrimSpace(string(out))
+	}
+	for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name"} {
+		out, err := hardenedGit("-C", w, "rev-parse", "--path-format=absolute", "--git-path", name).Output()
+		if err != nil {
+			continue
+		}
+		ref, err := os.ReadFile(strings.TrimSpace(string(out)))
+		if branch, ok := strings.CutPrefix(strings.TrimSpace(string(ref)), "refs/heads/"); err == nil && ok {
+			return branch
+		}
+	}
+	return ""
+}
+
 func linkWorktreePaths(top, w string, wt *contract.ProjectWorktree) error {
 	if wt == nil {
 		return nil

@@ -142,3 +142,30 @@ func fetchLeavesCheckoutOut(t *testing.T) {
 		t.Errorf("temporary repositories left: %v", left)
 	}
 }
+
+// A turn can stop in the middle of a rebase. Its checkout keeps the branch name, so the next start is not refused.
+func branchKeptDuringRebase(t *testing.T) {
+	top := fixtureRepo(t)
+	write := func(text string) {
+		noErr(t, os.WriteFile(filepath.Join(top, "conflict"), []byte(text), 0o644))
+		runGit(t, top, "add", "conflict")
+		runGit(t, top, "commit", "-q", "-m", text)
+	}
+	base := runGit(t, top, "symbolic-ref", "--short", "HEAD")
+	runGit(t, top, "checkout", "-q", "-b", "fleet/work")
+	write("work")
+	runGit(t, top, "checkout", "-q", base)
+	write("another change")
+	runGit(t, top, "checkout", "-q", "fleet/work")
+	if exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@t", "rebase", base).Run() == nil {
+		t.Fatal("the rebase did not stop on its conflict")
+	}
+	if got := checkoutBranch(top); got != "fleet/work" {
+		t.Errorf("branch during a rebase: %q", got)
+	}
+	runGit(t, top, "rebase", "--abort")
+	runGit(t, top, "checkout", "-q", "--detach")
+	if got := checkoutBranch(top); got != "" {
+		t.Errorf("branch of a detached checkout: %q", got)
+	}
+}

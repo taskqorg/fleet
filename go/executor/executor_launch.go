@@ -586,8 +586,12 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			return fail(1, reason)
 		}
 		store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
-		branchBytes, err := obs.Command("git", "-C", work, "symbolic-ref", "--short", "HEAD").Output()
-		if err != nil || !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {
+		branch := checkoutBranch(work)
+		if hasW && branch == "" {
+			// The session's own checkout, not the host: a host cause here would close the host for every other run.
+			return fail(1, "session checkout is on no branch")
+		}
+		if branch == "" || !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {
 			return fail(1, "project-forge-unready")
 		}
 		prefix, mergeMethod, branchUpdate := "fleet", "squash", "rebase"
@@ -643,7 +647,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			Connection:         str0(repo.Connection),
 			ConnectionsDir:     connectionsDir(),
 			Base:               base,
-			Branch:             strings.TrimSpace(string(branchBytes)),
+			Branch:             branch,
 			SessionBranch:      contract.SessionBranch(project, branchSession),
 			Prefix:             prefix,
 			AutoMerge:          autoMerge,

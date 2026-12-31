@@ -26,6 +26,8 @@ A route with no row is `healthy`. An observation that proves nothing changes not
 
 Every state change writes an audit entry.
 
+The state of one session's checkout is no host cause. A checkout that a turn left in the middle of a rebase keeps its branch name (`checkoutBranch`), and a checkout on no branch at all fails only its own run.
+
 ## No start without origin
 
 A run that is to begin from origin and cannot fetch does not start (FLT-118: no answer from the forge means no start). The executor tries a failed fetch once more after 5 s, then ends the start before the agent with `readiness-check-failed: remote fetch-failed: <git's reason>`, cause `host-remote`: the task waits, another host is tried and the route is tested. Two failures have their own code in front instead: `git-read-refused`, a refusal by Fleet or GitHub, which every host gets, so the run fails with its reason and the route keeps its state; and `checkout-layout`, a checkout that borrows the objects of another clone, keeps its refs as a reftable, has a link in place of a folder of its objects or refs, or names another repository as its origin, cause `host-setting`. A Git read that something before Fleet answered, such as the sign-in of its public address, is `git-read-blocked`, cause `host-remote`: another host may still reach Fleet. A fetch that no longer finds the default branch on origin is a failed fetch. This holds for the default branch, an `origin/<branch>` base, a review head that is not in the checkout, the base a review is compared with and Fleet `main` of a recovery review. Code: `go/executor/worktree.go`.

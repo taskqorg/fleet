@@ -34,6 +34,7 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("review commands", reviewerRunsOnlyTheHead)
 	t.Run("start origin", startNeedsItsRepository)
 	t.Run("start refused without origin", startRefusedWithoutOrigin)
+	t.Run("branch kept during a rebase", branchKeptDuringRebase)
 	t.Run("start after a short outage", startAfterShortOutage)
 	t.Run("fetch without the settings of the checkout", fetchLeavesCheckoutOut)
 }
