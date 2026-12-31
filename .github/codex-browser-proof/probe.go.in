@@ -46,7 +46,7 @@ func codexBrowserWaitProof(t *testing.T, owner *mcpOwner, dir string, journal *s
 	}))
 	defer page.Close()
 	chrome := os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE")
-	module := os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT")
+	module := os.Getenv("FLEET_PLAYWRIGHT_MODULE")
 	node, err := exec.LookPath("node")
 	noErr(t, err)
 	cfg := M{"previewOrigins": []string{page.URL}, "module": module, "executable": chrome,
