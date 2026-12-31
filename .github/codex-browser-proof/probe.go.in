@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,8 +56,10 @@ func codexBrowserWaitProof(t *testing.T, owner *mcpOwner, dir string, journal *s
 	owner.mu.Unlock()
 	t.Setenv("HOME", dir)
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
 	t.Setenv(mcpOwnerPIDKey, fmt.Sprint(os.Getpid()))
 	noErr(t, os.Mkdir(filepath.Join(dir, "codex"), 0700))
+	noErr(t, os.Mkdir(os.Getenv("TMPDIR"), 0700))
 	spec := workerSpec{Harness: "codex", Work: dir, Execution: owner.execution, HeavyLocal: owner.heavyLocal,
 		Servers: M{"project-browser": projectBrowserServer(cfg, true)}}
 	servers, err := spec.wrapHarnessMCPServers(owner.socket, dir)
@@ -113,7 +117,7 @@ func codexBrowserWaitProof(t *testing.T, owner *mcpOwner, dir string, journal *s
 	}
 	read := func(id int) M {
 		got := acpBrowserAwait(t, ctx, responses, fmt.Sprint("native response ", id))
-		if got["id"] != float64(id) {
+		if got["id"] != json.Number(strconv.Itoa(id)) {
 			t.Fatalf("unexpected native response: %s", enc(got))
 		}
 		return got
