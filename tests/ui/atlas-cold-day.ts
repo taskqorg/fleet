@@ -48,7 +48,7 @@ const markerNames = [
   'trusted_click', 'filtered_scan', 'filtered_dom', 'filtered_visible', 'long_task',
 ] as const;
 type Marker = typeof markerNames[number];
-type Signal = { time: number; timeOrigin: number; request?: number; end?: number; at?: number; now?: number;
+type Signal = { time: number; timeOrigin: number; documentId: string; request?: number; end?: number; at?: number; now?: number;
   status?: number; count?: number; circles?: number; diamonds?: number; duration?: number; visibility?: string };
 
 export async function checkAtlasColdDay(browser: Browser, origin: string) {
@@ -137,7 +137,12 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
         let packet: { name: Marker } & Signal;
         try { packet = JSON.parse(text.slice(markerPrefix.length)); } catch { return; }
         if (!packet || !markerNames.includes(packet.name) || !Number.isFinite(packet.time) || packet.time < 0 ||
-            !Number.isFinite(packet.timeOrigin) || packet.timeOrigin <= 0) return;
+            !Number.isFinite(packet.timeOrigin) || packet.timeOrigin <= 0 ||
+            typeof packet.documentId !== 'string' || !packet.documentId) return;
+        const { name, time, timeOrigin, documentId, request, end, at, now, status, count, circles, diamonds, visibility } = packet;
+        const documentSignal = signals.document;
+        if (name !== 'document' &&
+            (!documentSignal || documentId !== documentSignal.documentId || timeOrigin !== documentSignal.timeOrigin)) return;
         if (packet.name === 'long_task') {
           if (typeof packet.duration === 'number' && Number.isFinite(packet.duration)) {
             longTasks++;
@@ -147,8 +152,7 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
           return;
         }
         if (signals[packet.name]) return;
-        const { name, time, timeOrigin, request, end, at, now, status, count, circles, diamonds, visibility } = packet;
-        const signal = { time, timeOrigin, request, end, at, now, status, count, circles, diamonds, visibility };
+        const signal = { time, timeOrigin, documentId, request, end, at, now, status, count, circles, diamonds, visibility };
         signals[name] = signal;
         record(name + '_browser', time);
         record(name + '_received_node');
@@ -164,9 +168,12 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       await page.clock.setFixedTime(at);
       await page.addInitScript(({ url, prefix, expected, failed }) => {
         if (window !== window.top) return;
-        const timeOrigin = performance.timeOrigin;
-        const report = (name: Marker, data: Omit<Signal, 'time' | 'timeOrigin'> = {}) =>
-          console.info(prefix + JSON.stringify({ name, time: performance.now(), timeOrigin, ...data }));
+        const documentId = crypto.randomUUID();
+        const report = (name: Marker, data: Omit<Signal, 'time' | 'timeOrigin' | 'documentId'> = {}) => {
+          // Playwright replays the fixed-time setup on the first now() call.
+          const time = performance.now();
+          console.info(prefix + JSON.stringify({ name, time, timeOrigin: performance.timeOrigin, documentId, ...data }));
+        };
         report('document', { visibility: document.visibilityState });
         new PerformanceObserver(list => {
           const entry = list.getEntries().find(entry => entry.name === url) as PerformanceResourceTiming | undefined;
@@ -320,19 +327,18 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       if (closed) return;
 
       step = 'body and JSON';
-      const [documentSignal, resource, decoded] = await Promise.all([
-        waitForSignal('document'), waitForSignal('resource'), waitForSignal('json'), requestFinished.promise,
+      const [resource, decoded] = await Promise.all([
+        waitForSignal('resource'), waitForSignal('json'), requestFinished.promise,
       ]);
       if (closed) return;
       assert.ok(atlasRequests === 1 && !routeFailure && 'request_validated_node' in stages);
       assert.deepEqual({ at: decoded.at, count: decoded.count, now: decoded.now, status: decoded.status },
         { at, count, now: at, status: 200 });
-      assert.equal(resource.timeOrigin, documentSignal.timeOrigin);
-      assert.equal(decoded.timeOrigin, documentSignal.timeOrigin);
-      // Intercepted Chromium responses can report responseEnd after the app has decoded the JSON.
+      // Resource Timing is native. Successful parsing ties the decode to this request
+      // without comparing the native timestamps with Playwright's clock.
       const { request, end } = resource;
       assert.ok(typeof request === 'number' && Number.isFinite(request) && request >= 0 &&
-        typeof end === 'number' && Number.isFinite(end) && end > request && decoded.time > request);
+        typeof end === 'number' && Number.isFinite(end) && end > request);
 
       step = 'plotted projection';
       const geometry = await waitForSignal('projection_dom');
