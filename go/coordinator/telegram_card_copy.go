@@ -268,6 +268,12 @@ func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestion
 			facts = append(facts, say(lang, "decisionRead", ""))
 		case "pending":
 			facts = append(facts, say(lang, "decisionAwaitingDelivery", ""))
+		case "undelivered":
+			delivery := say(lang, "decisionUndelivered", "")
+			if row.Status == "no task worker or PM session" {
+				delivery += " · " + say(lang, "decisionNoRecipient", "")
+			}
+			facts = append(facts, delivery)
 		case "unknown":
 			facts = append(facts, say(lang, "decisionDeliveryUnknown", ""))
 		}

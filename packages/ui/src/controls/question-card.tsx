@@ -235,14 +235,14 @@ const receiptCopy = {
   en: {
     rework: 'Request changes', recorded: 'Recorded', unknownActor: 'Author unknown', behalf: 'on behalf of',
     agentUnknown: 'agent unconfirmed', unknownChannel: 'channel unknown', recordedOnly: 'No handoff required',
-    pending: 'Awaiting delivery', delivered: 'Delivered', read: 'Read by asking session', unknown: 'Delivery unconfirmed',
+    pending: 'Awaiting delivery', undelivered: 'Not delivered', noRecipient: 'No receiving conversation', delivered: 'Delivered', read: 'Read by asking session', unknown: 'Delivery unconfirmed',
     failed: 'PilotQ · card update failed', note: 'Remark', shortened: 'shortened', noNote: 'No remark',
     expand: 'Full remark', collapse: 'Collapse remark',
   },
   ru: {
     rework: 'Запросить изменения', recorded: 'Записано', unknownActor: 'Автор неизвестен', behalf: 'поручитель',
     agentUnknown: 'агент не подтверждён', unknownChannel: 'канал неизвестен', recordedOnly: 'Передача не требуется',
-    pending: 'Ожидает доставки', delivered: 'Доставлено', read: 'Прочитано в разговоре', unknown: 'Доставка не подтверждена',
+    pending: 'Ожидает доставки', undelivered: 'Не доставлено', noRecipient: 'Нет разговора для доставки', delivered: 'Доставлено', read: 'Прочитано в разговоре', unknown: 'Доставка не подтверждена',
     failed: 'PilotQ · карточка не обновилась', note: 'Замечание', shortened: 'сокращено', noNote: 'Без замечания',
     expand: 'Полный текст замечания', collapse: 'Свернуть замечание',
   },
@@ -262,6 +262,7 @@ export function QuestionReceipt(p: {
   const delivery = () => {
     switch (receipt()?.deliveryState) {
       case 'pending': return copy().pending;
+      case 'undelivered': return copy().undelivered;
       case 'delivered': return copy().delivered;
       case 'read': return copy().read;
       case 'recorded': return copy().recordedOnly;
@@ -300,7 +301,7 @@ export function QuestionReceipt(p: {
     <div class="receipt-facts" role="status">
       <span class={['delivered', 'read'].includes(receipt()?.deliveryState ?? '') ? 'receipt-delivery' : undefined}>
         {delivery()}<Show when={receipt()?.recipient}>{name => <> · {name()}</>}</Show>
-        <Show when={receipt()?.waitReason}>{reason => <> · {reason()}</>}</Show>
+        <Show when={receipt()?.waitReason}>{reason => <> · {reason() === "no task worker or PM session" ? copy().noRecipient : reason()}</>}</Show>
         <Show when={receipt()?.deliveredAt}>{at => <> · {time(Date.parse(at()))}</>}</Show>
       </span>
       <Show when={receipt()?.channelUpdateFailed}><span class="receipt-channel">{copy().failed}</span></Show>

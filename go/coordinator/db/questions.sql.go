@@ -189,17 +189,30 @@ WITH answered AS MATERIALIZED (
   (CASE WHEN q.session_id IS NOT NULL THEN ARRAY[q.session_id]
    ELSE ARRAY(SELECT s.id FROM session s WHERE s.task_id=q.task_id) END)::text[] AS reply_sessions
  FROM question q WHERE q.id=ANY($1::text[]) AND q.state='answered'
+), needs_edit AS MATERIALIZED (
+ SELECT DISTINCT ON (o.chat_id,o.edit_message_id)
+  split_part(o.id, ':', 3) AS question_id,o.state
+ FROM telegram_outbox o
+ JOIN answered a ON a.id=split_part(o.id, ':', 3)
+ WHERE o.id >= 'qend:qn:' AND o.id < 'qend:qo:'
+   AND starts_with(o.id, 'qend:qn:') AND o.state IN ('sent','failed')
+ ORDER BY o.chat_id,o.edit_message_id,o.created_at DESC,o.id DESC
+), failed_needs AS (
+ SELECT DISTINCT question_id FROM needs_edit WHERE state='failed'
 )
 SELECT question.id, (question.data->'answerReceipt')::jsonb AS receipt, coalesce(question.data->>'reworkNote','')::text AS rework_note,
  e.started_at AS delivered_at,
- coalesce(edit.state='failed',false)::boolean AS channel_update_failed,
+ (coalesce(edit.state='failed',false) OR failed_needs.question_id IS NOT NULL)::boolean AS channel_update_failed,
+ (coalesce(w.disposition NOT IN ('ordinary message admitted','ordinary message recorded',
+   'read by asking session','decision recorded','design selection advances implementation'),false)
+  OR coalesce(qm.state IN ('failed','cancelled'),false)
+  OR coalesce(e.state IN ('failed','cancelled') AND e.started_at IS NULL,false))::boolean AS delivery_ended,
  coalesce(s.title,'')::text AS recipient,
  coalesce(nullif(e.profile_id,''),nullif(origin.profile_id,''),nullif(origin.harness,''),'agent')::text AS agent,
  coalesce(CASE
-  WHEN w.disposition='read by asking session' THEN w.disposition
+  WHEN w.disposition NOT IN ('ordinary message admitted','ordinary message recorded') THEN w.disposition
   WHEN e.id IS NOT NULL THEN coalesce(nullif(e.data->>'waitDetail',''),e.wait_reason::text,
    CASE WHEN e.state IN ('failed','cancelled') THEN 'reply run ended before starting' ELSE 'host placement' END)
-  WHEN w.disposition IN ('read by asking session','design selection advances implementation','decision recorded') THEN w.disposition
   WHEN w.cursor_id IS NOT NULL THEN coalesce(w.disposition,w.wait_reason,'waiting for answer read confirmation')
   WHEN qm.state IN ('failed','cancelled') THEN coalesce(nullif(qm.payload->>'error',''),'reply requires recovery')
   WHEN qm.id IS NOT NULL THEN coalesce(nullif(qm.payload->>'error',''),'earlier conversation work')
@@ -209,6 +222,7 @@ SELECT question.id, (question.data->'answerReceipt')::jsonb AS receipt, coalesce
  coalesce(CASE WHEN e.data->>'waitDetail'<>'' THEN e.id END,'')::text AS waiting_run
 FROM answered question
 LEFT JOIN task_wake w ON w.id=question.reply_id
+LEFT JOIN failed_needs ON failed_needs.question_id=question.id
 LEFT JOIN LATERAL (
  SELECT m.execution_id,m.session_id FROM message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
  AND m.session_id=ANY(question.reply_sessions)
@@ -234,6 +248,7 @@ type QuestionAnswerReceiptsRow struct {
 	ReworkNote          string
 	DeliveredAt         *time.Time
 	ChannelUpdateFailed bool
+	DeliveryEnded       bool
 	Recipient           string
 	Agent               string
 	Status              string
@@ -259,6 +274,7 @@ func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]Q
 			&i.ReworkNote,
 			&i.DeliveredAt,
 			&i.ChannelUpdateFailed,
+			&i.DeliveryEnded,
 			&i.Recipient,
 			&i.Agent,
 			&i.Status,

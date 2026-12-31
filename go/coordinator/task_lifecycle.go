@@ -507,7 +507,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	if err := q.db().TaskWakeFinish(q.ctx(), db.TaskWakeFinishParams{ID: w.ID, Disposition: &disposition}); err != nil {
 		return err
 	}
-	if w.Kind == "reply" && disposition == "read by asking session" {
+	if w.Kind == "reply" {
 		return q.db().QuestionReceiptChange(q.ctx(), w.SourceID)
 	}
 	return nil

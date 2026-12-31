@@ -339,7 +339,7 @@ func telegramPhotoPresentation(o db.TelegramOutbox, keys tgMarkup, frames []tele
 	}
 	caption, mode := telegramFitPhotoCaption(text, closed || reminder, deref(o.Error) == "html-refused")
 	return contract.TelegramPhotoCaption{ChatID: o.ChatID, MessageID: deref64(o.EditMessageID),
-		Caption: caption, ParseMode: mode, ReplyMarkup: jsonBytes(keys)}
+		Caption: caption, ParseMode: mode, ReplyMarkup: telegramReplyMarkup(jsonBytes(keys))}
 }
 
 func telegramFitPhotoCaption(body string, keepEnding, plain bool) (string, string) {

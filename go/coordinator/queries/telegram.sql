@@ -331,7 +331,7 @@ ORDER BY q.seq;
 
 -- name: TelegramPrivateDecisions :many
 -- Delivery candidates and existing cards. humanOnly contributes to delivery routing.
-SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, q.updated_at, t.code AS task_code,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   (q.project_id IS NULL)::boolean AS outside_project, q.addressed_to,
@@ -558,7 +558,7 @@ CROSS JOIN LATERAL (VALUES (CASE
     -- and every message of the session was read for each waiting card.
     -- Worked out in its own lateral step with OFFSET 0, the statement took 4.9 s a call in production, not 0.3 s (2026-12-29).
     AND (EXISTS (SELECT 1 FROM task_wake w WHERE w.id=ANY(ARRAY(SELECT 'reply:'||q.id))
-           AND w.disposition='read by asking session')
+           AND w.disposition NOT IN ('ordinary message admitted','ordinary message recorded'))
       OR EXISTS (SELECT 1 FROM (
         SELECT m.execution_id FROM message m
         WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
@@ -616,8 +616,10 @@ ORDER BY q.seq;
 -- name: TelegramQuestionMessage :one
 -- The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
 -- The IDs distinguish room cards, /needs replies, private cards and reminders.
-SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHERE chat_id = @chat_id AND telegram_message_id = @telegram_message_id
-  AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1;
+SELECT split_part(id, ':', 2)::text AS question_id, id,
+  coalesce(payload->>'questionVersion', '')::text AS question_version, created_at
+FROM telegram_outbox WHERE chat_id = @chat_id AND telegram_message_id = @telegram_message_id AND state='sent'
+  AND id ~ '^(q|qn|qp|qr):' LIMIT 1;
 
 -- name: TelegramQuestionGet :one
 SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id, q.updated_at,

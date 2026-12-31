@@ -1203,7 +1203,7 @@ func (q *Queries) TelegramPrivateCardDrop(ctx context.Context, id string) error 
 }
 
 const telegramPrivateDecisions = `-- name: TelegramPrivateDecisions :many
-SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
+SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, q.updated_at, t.code AS task_code,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
   (q.project_id IS NULL)::boolean AS outside_project, q.addressed_to,
@@ -1328,6 +1328,7 @@ type TelegramPrivateDecisionsRow struct {
 	Data             []byte
 	TaskID           *string
 	SessionID        *string
+	UpdatedAt        time.Time
 	TaskCode         *string
 	TaskTitle        string
 	TaskOutcome      string
@@ -1376,6 +1377,7 @@ func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPriv
 			&i.Data,
 			&i.TaskID,
 			&i.SessionID,
+			&i.UpdatedAt,
 			&i.TaskCode,
 			&i.TaskTitle,
 			&i.TaskOutcome,
@@ -1477,8 +1479,10 @@ func (q *Queries) TelegramQuestionGet(ctx context.Context, id string) (TelegramQ
 }
 
 const telegramQuestionMessage = `-- name: TelegramQuestionMessage :one
-SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHERE chat_id = $1 AND telegram_message_id = $2
-  AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1
+SELECT split_part(id, ':', 2)::text AS question_id, id,
+  coalesce(payload->>'questionVersion', '')::text AS question_version, created_at
+FROM telegram_outbox WHERE chat_id = $1 AND telegram_message_id = $2 AND state='sent'
+  AND id ~ '^(q|qn|qp|qr):' LIMIT 1
 `
 
 type TelegramQuestionMessageParams struct {
@@ -1487,8 +1491,10 @@ type TelegramQuestionMessageParams struct {
 }
 
 type TelegramQuestionMessageRow struct {
-	QuestionID string
-	ID         string
+	QuestionID      string
+	ID              string
+	QuestionVersion string
+	CreatedAt       time.Time
 }
 
 // The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
@@ -1496,7 +1502,12 @@ type TelegramQuestionMessageRow struct {
 func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuestionMessageParams) (TelegramQuestionMessageRow, error) {
 	row := q.db.QueryRow(ctx, telegramQuestionMessage, arg.ChatID, arg.TelegramMessageID)
 	var i TelegramQuestionMessageRow
-	err := row.Scan(&i.QuestionID, &i.ID)
+	err := row.Scan(
+		&i.QuestionID,
+		&i.ID,
+		&i.QuestionVersion,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
@@ -1559,7 +1570,7 @@ CROSS JOIN LATERAL (VALUES (CASE
     -- and every message of the session was read for each waiting card.
     -- Worked out in its own lateral step with OFFSET 0, the statement took 4.9 s a call in production, not 0.3 s (2026-12-29).
     AND (EXISTS (SELECT 1 FROM task_wake w WHERE w.id=ANY(ARRAY(SELECT 'reply:'||q.id))
-           AND w.disposition='read by asking session')
+           AND w.disposition NOT IN ('ordinary message admitted','ordinary message recorded'))
       OR EXISTS (SELECT 1 FROM (
         SELECT m.execution_id FROM message m
         WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL

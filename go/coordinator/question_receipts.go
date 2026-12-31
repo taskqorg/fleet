@@ -85,6 +85,9 @@ func answerDelivery(receipt answerReceiptRow) string {
 	if receipt.DeliveredAt != nil {
 		return "delivered to " + receipt.Agent + " " + receipt.DeliveredAt.UTC().Format("15:04 UTC")
 	}
+	if receipt.DeliveryEnded {
+		return "not delivered: " + receipt.Status
+	}
 	switch receipt.Status {
 	case "read by asking session", "design selection advances implementation", "decision recorded":
 		return receipt.Status
@@ -114,6 +117,9 @@ func questionReceiptView(row answerReceiptRow) *contract.QuestionAnswerReceipt {
 		v.Recipient = optStr(firstString(row.Recipient, row.Agent))
 	case row.Status == "design selection advances implementation" || row.Status == "decision recorded":
 		v.DeliveryState = "recorded"
+	case row.DeliveryEnded:
+		v.DeliveryState = "undelivered"
+		v.WaitReason = optStr(row.Status)
 	case row.Status == "delivery state unavailable":
 		v.DeliveryState = "unknown"
 	default:

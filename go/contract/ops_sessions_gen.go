@@ -2301,6 +2301,7 @@ type SessionViewQuestion struct {
 	MachineEnrollment *MachineEnrollmentCard    `json:"machineEnrollment,omitempty"`
 	Options           []string                  `json:"options"`
 	OwnerAction       *QuestionOwnerAction      `json:"ownerAction,omitempty"`
+	QuestionVersion   *string                   `json:"questionVersion,omitempty"`
 	SessionId         string                    `json:"sessionId"`
 	TaskId            *string                   `json:"taskId,omitempty"`
 	Text              string                    `json:"text"`
