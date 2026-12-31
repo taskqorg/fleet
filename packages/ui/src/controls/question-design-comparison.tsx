@@ -1,5 +1,5 @@
 import type { DesignOptionComparison } from '../../../../contracts/generated/ops.ts';
-import { createEffect, createSignal, For, Show, untrack, useContext } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show, untrack, useContext } from 'solid-js';
 import { Choice } from './forms.tsx';
 import { EntityCards, EntityCode, openResultImage, scrollParents } from './overlays.tsx';
 import { Button, DetailSection } from './primitives.tsx';
@@ -99,7 +99,15 @@ export function QuestionDesignComparison(p: { comparison: DesignOptionComparison
               return <section class="qcard-comparison-side" data-current={String(side() === id)} aria-label={frame().label}>
                 <h3>{frame().label}</h3>
                 <div class="qcard-comparison-frame" role="region" aria-label={frame().label} tabindex={0}
-                  style={{ 'aspect-ratio': aspect() }} ref={pane => { panes.set(id, pane); }} onScroll={event => pan(event.currentTarget)}>
+                  style={{ 'aspect-ratio': aspect() }} ref={pane => {
+                    panes.set(id, pane);
+                    const resize = new ResizeObserver(alignImages);
+                    resize.observe(pane);
+                    onCleanup(() => {
+                      resize.disconnect();
+                      panes.delete(id);
+                    });
+                  }} onScroll={event => pan(event.currentTarget)}>
                   <Show when={url()} fallback={<p>{entry?.read() === undefined && entry ? 'Loading frame…' : 'Frame unavailable'}</p>}>{src =>
                     <Show when={!failed()} fallback={<p>Frame unavailable</p>}>
                       <img src={src()} alt={frame().label} decoding="async" style={{ 'inline-size': scale() + '%' }}
