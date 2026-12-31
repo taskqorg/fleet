@@ -343,6 +343,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return out, fail(503, "This agent connection has no gateway token. Next step: disconnect it in Fleet and connect again.")
 	}
 	spec := gatewayProviders[conn.Provider].Tools[args.Tool]
+	meshySubmit := conn.Provider == "meshy" && spec.Job != nil
 	callTool := args.Tool
 	if args.MeshyV2Read {
 		callTool += contract.MeshyV2ReadSuffix
@@ -350,8 +351,12 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	running, end := a.hub().beginCall(auth.connID, pid, conn.Name, callTool, args.Arguments)
 	if end == nil {
 		out.status, out.errorCode = 409, new("already-running")
+		next := " Repeat the call only when neither that entry nor the provider shows that it succeeded."
+		if meshySubmit {
+			next = " Use Meshy read tools to confirm the task. Do not repeat the submit if its outcome is unclear."
+		}
 		return out, fail(409, "The same call is still running since "+running.at.UTC().Format(time.RFC3339)+", so Fleet did not send it again. Next step: wait, then read history_view of project "+pid+
-			": when the call has ended its detail names the artifact with the reply (artifact_get). Repeat the call only when neither that entry nor the provider shows that it succeeded.")
+			": when the call has ended its detail names the artifact with the reply (artifact_get)."+next)
 	}
 	defer end()
 	target := gatewayTarget(token, spec.Idempotent)
@@ -379,7 +384,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		out = hubGatewayOutcome(line, token, &pid)
 		out.detail, out.connection, out.providerTool = detail, conn.Name, args.Tool
 		if line.Outcome != contract.CallOutcomeOk {
-			return out, hubConnectionFailure(line)
+			return out, hubConnectionFailure(line, meshySubmit)
 		}
 		var saved struct {
 			Path string `json:"path"`
@@ -404,7 +409,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	out.detail, out.connection, out.providerTool, out.sharedRow = detail, conn.Name, args.Tool, true
 	out.meshyV2Read = args.MeshyV2Read
 	if line.Outcome != contract.CallOutcomeOk {
-		return out, hubConnectionFailure(line)
+		return out, hubConnectionFailure(line, meshySubmit)
 	}
 	// A reply nobody may have read is kept too: the caller left, or already asked for the same call again.
 	fits := len(jsonBytes(line.Output)) <= agentHubMaxReplyBytes // as the hub writes it: escaping can grow a reply
@@ -485,7 +490,7 @@ func hubConnectionSpecs(all []hubConnection, one *hubConnection) any {
 }
 
 // hubConnectionFailure: a failed call's reason and what to do next.
-func hubConnectionFailure(line contract.CallLine) error {
+func hubConnectionFailure(line contract.CallLine, meshySubmit bool) error {
 	msg := firstString(deref(line.ErrorCode), string(line.Outcome))
 	if len(line.Output) > 0 {
 		reply := strings.ToValidUTF8(string(line.Output), "")
@@ -495,6 +500,8 @@ func hubConnectionFailure(line contract.CallLine) error {
 		msg += ": " + reply // the provider's or the gateway's own words, so the agent can correct the arguments
 	}
 	switch {
+	case line.Outcome == contract.CallOutcomeUnknown && meshySubmit:
+		msg += ". The submit outcome is unknown. Use Meshy read tools to confirm the task. Do not submit again."
 	case line.Outcome == contract.CallOutcomeUnknown:
 		msg += ". The outcome is unknown: check with the provider's read tools before repeating a call that creates something."
 	case deref(line.ErrorCode) == "not-granted":
