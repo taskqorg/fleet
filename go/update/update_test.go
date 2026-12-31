@@ -61,6 +61,7 @@ func newFixture(t *testing.T) *fixture {
 	}))
 	t.Cleanup(srv.Close)
 	f.u = newUpdater(pub)
+	f.u.triggerDropBackupSource = func() (triggerDropBackupSource, error) { return syntheticGuardedBackupSource, nil }
 	f.u.restartLedger = func() ([]byte, error) {
 		t.Fatal("unexpected restart ledger read in fixture")
 		return nil, nil
@@ -244,6 +245,7 @@ func migrationNeedsUsableDump(t *testing.T) {
 		manifest, wantError                              string
 		expires, wrongPair, applied, moved, unhealthy    bool
 		blockedRollback, listenerLedger, exhaustedLedger string
+		wrongSource, changedBackup                       bool
 	}{
 		{name: "all applied", carried: "1"},
 		{name: "recent nightly", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump"},
@@ -253,6 +255,12 @@ func migrationNeedsUsableDump(t *testing.T) {
 		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
 		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
 		{name: "unreadable list", dump: true},
+		{name: "guarded drop refuses another PostgreSQL cluster", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, wrongSource: true,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`, wantError: "backup source"},
+		{name: "guarded drop refuses a different proof after drain", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
+			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump", changedBackup: true,
+			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`, wantError: "backup changed"},
 		{name: "guarded drop with checked rollback", carried: "1\n" + guardedTriggerDrop + " reuse-safe",
 			snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump",
 			manifest: `,"guardedTriggerDrop":true,"checkedWith":["` + previous + `"]`},
@@ -308,6 +316,7 @@ func migrationNeedsUsableDump(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
+			var proof triggerDropProof
 			if c.manifest != "" {
 				f.u.cacheDir = t.TempDir()
 				f.release(previous, 0)
@@ -317,7 +326,7 @@ func migrationNeedsUsableDump(t *testing.T) {
 				f.manifestFields = c.manifest
 				digest := sha256.Sum256([]byte("synthetic coordinator"))
 				sum := hex.EncodeToString(digest[:])
-				proof := triggerDropProof{
+				proof = triggerDropProof{
 					Candidate:      triggerDropIdentity{version, strings.Repeat("a", 40), sum},
 					Rollback:       triggerDropIdentity{previous, strings.Repeat("a", 40), sum},
 					Evidence:       "synthetic report",
@@ -329,6 +338,11 @@ func migrationNeedsUsableDump(t *testing.T) {
 				var proofReads int
 				f.u.triggerDropProof = func() (triggerDropProof, error) {
 					proofReads++
+					if c.changedBackup && proofReads == 2 {
+						other := proof
+						other.Backup.OriginEvidence = "different capture receipt"
+						return other, nil
+					}
 					if c.moved && proofReads == 2 {
 						// An older manual script did not take the releases-directory lock.
 						if err := relink(f.p.r, "current", unchecked); err != nil {
@@ -379,6 +393,14 @@ func migrationNeedsUsableDump(t *testing.T) {
 			}
 			if c.snapshot != "" {
 				writeArchive(c.snapshot, c.age, c.invalidate)
+				if c.manifest != "" {
+					proof.Backup = writeQualifiedTriggerDropBackup(t, f.u.backupDir, now.Add(-c.age), c.invalidate != "missing")
+				}
+			}
+			if c.wrongSource {
+				f.u.triggerDropBackupSource = func() (triggerDropBackupSource, error) {
+					return triggerDropBackupSource{43, "1:3"}, nil
+				}
 			}
 			var dumped bool
 			var relied string
@@ -531,7 +553,11 @@ func migrationNeedsUsableDump(t *testing.T) {
 			r := f.run(version)
 			wantReceipt := ""
 			if c.reliesOn != "" {
-				wantReceipt = "release=" + version + " archive=" + c.reliesOn
+				archive := c.reliesOn
+				if c.manifest != "" && !c.applied {
+					archive = filepath.Join(triggerDropBackupDir, triggerDropBackupName)
+				}
+				wantReceipt = "release=" + version + " archive=" + archive
 			}
 			if c.blockedRollback != "" {
 				if c.blockedRollback == "interrupted" {
@@ -846,6 +872,7 @@ func resumedGuardedCoordinator(t *testing.T) {
 			f := newFixture(t)
 			f.p.name, f.p.dump = "coordinator", true
 			f.p.stage = t.TempDir()
+			f.u.cacheDir = t.TempDir()
 			r := f.p.r
 			write := func(root *os.Root, path string, data []byte) {
 				t.Helper()
@@ -895,6 +922,12 @@ func resumedGuardedCoordinator(t *testing.T) {
 				if c.applied {
 					return []byte("t\n"), nil
 				}
+				if c.broken && f.restarts >= 3 {
+					path := filepath.Join(f.u.cacheDir, "trigger-drop-rollback.json")
+					if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						t.Fatal(err)
+					}
+				}
 				return []byte("f\n"), nil
 			}
 			f.u.triggerDropProof = func() (triggerDropProof, error) {
@@ -906,30 +939,16 @@ func resumedGuardedCoordinator(t *testing.T) {
 			now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 			f.u.now = func() time.Time { return now }
 			f.u.backupDir = t.TempDir()
-			daily := filepath.Join(f.u.backupDir, "daily")
-			if err := os.Mkdir(daily, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			archive := filepath.Join(daily, "fleet-20261230.dump")
 			snapshotAt := now.Add(-time.Hour)
 			if c.expired {
 				snapshotAt = now.Add(-25 * time.Hour)
 			}
-			if err := os.WriteFile(archive, []byte("synthetic archive"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chtimes(archive, snapshotAt, snapshotAt); err != nil {
-				t.Fatal(err)
-			}
-			info, err := os.Stat(archive)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mark := archive + ".verified"
-			if err := os.WriteFile(mark, []byte(archiveIdentity(info)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chtimes(mark, snapshotAt, snapshotAt); err != nil {
+			proof.Backup = writeQualifiedTriggerDropBackup(t, f.u.backupDir, snapshotAt, true)
+			guardedPrevious := false
+			if err := f.u.saveTriggerDropRollback(triggerDropRollback{
+				Candidate: proof.Candidate, Rollback: proof.Rollback, RollbackGuarded: &guardedPrevious,
+				CandidateStartFenced: true, ProofSeal: proof.seal(),
+			}); err != nil {
 				t.Fatal(err)
 			}
 			f.p.health = func(ver string) probe {

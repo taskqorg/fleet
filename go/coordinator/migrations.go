@@ -275,7 +275,13 @@ func migrationCurrent(ctx context.Context, conn *pgx.Conn, ms []migration, files
 }
 
 func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
-	return applyMigrationStepsWithTriggerDropApproval(ctx, conn, ms, checkTriggerDropDatabase, updatedrain.RequestTriggerDropStart)
+	return applyMigrationStepsWithTriggerDropApproval(ctx, conn, ms, checkTriggerDropDatabase, func(ctx context.Context) (time.Time, error) {
+		until, err := updatedrain.RequestTriggerDropStart(ctx, conn.PgConn().PID())
+		if err != nil {
+			return time.Time{}, err
+		}
+		return until, updatedrain.CheckProductionTriggerDropPeer(ctx, conn.PgConn().Conn())
+	})
 }
 
 func checkTriggerDropDatabase(ctx context.Context, q *db.Queries, conn net.Conn) error {

@@ -218,7 +218,7 @@ func (a *App) importBackupReceipt(ctx context.Context, root *os.Root, name, micr
 	job, status, detail := fields[0], fields[1], fields[2]
 	switch job {
 	case "postgres-backup", "postgres-restore", "postgres-retention", "pre-deploy-backup", "pre-deploy-restore",
-		"pre-deploy-reuse", "pre-deploy-retention", "fleet-backup", "garage-restore":
+		"pre-deploy-reuse", "pre-deploy-retention", "fleet-backup", "garage-restore", "guarded-trigger-drop-backup":
 	default:
 		return errors.New("unknown backup job")
 	}

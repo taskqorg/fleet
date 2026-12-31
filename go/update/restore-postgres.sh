@@ -5,7 +5,7 @@ umask 077
 archive=$1
 unset PGSERVICE PGOPTIONS
 pg=$(pg_config --bindir)
-scratch=$(mktemp -d -- /var/tmp/fleet-pg-restore.XXXXXX)
+scratch=$(mktemp -d -- "${3:-/var/tmp}/fleet-pg-restore.XXXXXX")
 cleanup() {
     if "$pg/pg_ctl" -D "$scratch/data" status >/dev/null 2>&1; then
         "$pg/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null || return

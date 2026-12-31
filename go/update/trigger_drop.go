@@ -133,6 +133,12 @@ type triggerDropProof struct {
 	Rollback       triggerDropIdentity
 	Evidence       string
 	EvidenceSHA256 string
+	Backup         triggerDropBackup
+}
+
+func (proof triggerDropProof) seal() string {
+	data, _ := json.Marshal(proof) // the proof contains only JSON scalars and structs
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 // triggerDropRollback is an updater receipt, not authority to start Candidate.
@@ -141,9 +147,10 @@ type triggerDropRollback struct {
 	Candidate            triggerDropIdentity
 	Rollback             triggerDropIdentity
 	RollbackGuarded      *bool
-	AppliedBeforeSwitch  bool `json:",omitempty"`
-	CandidateStartFenced bool `json:",omitempty"`
-	RollbackStartFenced  bool `json:",omitempty"`
+	AppliedBeforeSwitch  bool   `json:",omitempty"`
+	CandidateStartFenced bool   `json:",omitempty"`
+	RollbackStartFenced  bool   `json:",omitempty"`
+	ProofSeal            string `json:",omitempty"`
 }
 
 func readTriggerDropProof() (triggerDropProof, error) {
@@ -208,6 +215,7 @@ type triggerDropGuard struct {
 	applied      bool
 	staged       string
 	stagedDigest string
+	proofSeal    string
 	manifest     triggerDropManifest
 }
 
@@ -245,8 +253,14 @@ func (u *updater) planDatabase(p *part, candidate, staged string) (triggerDropGu
 	}
 	if plan.triggerDrop {
 		guard = triggerDropGuard{required: true, staged: staged, manifest: manifest}
-		if _, err := guard.check(u, p, candidate, false); err != nil {
+		checked, err := guard.check(u, p, candidate, false)
+		if err != nil {
 			return guard, err
+		}
+		guard.proofSeal = checked.ProofSeal
+		if plan.mode == backupMayReuse {
+			archive := filepath.Join(triggerDropBackupDir, triggerDropBackupName)
+			return guard, u.backupReport("pre-deploy-reuse", "ok", "release="+candidate+" archive="+archive)
 		}
 	} else if manifest.GuardedTriggerDrop && plan.triggerDropApplied {
 		binary, err := os.Open(filepath.Join(staged, "fleet-coordinator"))
@@ -272,12 +286,16 @@ func (guard triggerDropGuard) check(u *updater, p *part, candidate string, prepa
 }
 
 func (guard triggerDropGuard) checkPair(u *updater, p *part, candidate, target string, prepared bool) (checked triggerDropRollback, err error) {
-	if !slices.Contains(guard.manifest.CheckedWith, target) {
-		return checked, fmt.Errorf("trigger drop rollback release %s is outside checkedWith for %s", target, candidate)
-	}
 	proof, err := u.triggerDropProof()
 	if err != nil {
 		return checked, fmt.Errorf("trigger drop exact-pair proof: %w", err)
+	}
+	return guard.checkPairProof(u, p, candidate, target, prepared, proof)
+}
+
+func (guard triggerDropGuard) checkPairProof(u *updater, p *part, candidate, target string, prepared bool, proof triggerDropProof) (checked triggerDropRollback, err error) {
+	if !slices.Contains(guard.manifest.CheckedWith, target) {
+		return checked, fmt.Errorf("trigger drop rollback release %s is outside checkedWith for %s", target, candidate)
 	}
 	if proof.Evidence == "" || !fullHex(proof.EvidenceSHA256, 64) {
 		return checked, errors.New("trigger drop exact-pair proof requires a retained evidence reference and SHA-256")
@@ -323,11 +341,28 @@ func (guard triggerDropGuard) checkPair(u *updater, p *part, candidate, target s
 	if nextDigest != proof.Candidate.CoordinatorSHA256 {
 		return checked, errors.New("trigger drop exact-pair proof does not match candidate coordinator SHA-256")
 	}
-	if recentVerifiedDump(u.backupDir, candidate, u.now()) == "" {
-		return checked, errors.New("trigger drop requires a full restore-tested PostgreSQL archive no older than 24 hours")
+	seal := proof.seal()
+	if guard.proofSeal != "" && guard.proofSeal != seal {
+		return checked, errors.New("trigger drop backup changed or exact-pair proof changed during the guarded switch")
+	}
+	if _, err := u.triggerDropRestoreExpiry(proof.Backup, !prepared); err != nil {
+		return checked, err
+	}
+	currentSource, err := u.triggerDropBackupSource()
+	if err != nil || currentSource != proof.Backup.Source {
+		return checked, errors.New("trigger drop backup source does not match the current local PostgreSQL cluster")
 	}
 	return triggerDropRollback{Candidate: proof.Candidate, Rollback: proof.Rollback, RollbackGuarded: &rollback.GuardedTriggerDrop,
-		CandidateStartFenced: guard.manifest.GuardedTriggerDrop}, nil
+		CandidateStartFenced: guard.manifest.GuardedTriggerDrop, ProofSeal: seal}, nil
+}
+
+func (u *updater) checkSwitchedTriggerDropProof(checked triggerDropRollback) error {
+	saved, err := u.readTriggerDropRollback()
+	if err != nil || saved.AppliedBeforeSwitch || checked.ProofSeal == "" || saved.ProofSeal != checked.ProofSeal ||
+		saved.Candidate != checked.Candidate || saved.Rollback != checked.Rollback {
+		return errors.New("trigger drop backup does not match the checked switch receipt")
+	}
+	return nil
 }
 
 // An ordinary update after the DROP retains its exact pair for failure recovery.
@@ -423,7 +458,11 @@ func (guard triggerDropGuard) checkRestart(u *updater, p *part, candidate string
 		if err != nil || !verRe.MatchString(rollback) || rollback == candidate {
 			return true, errors.New("trigger drop requires a known coordinator rollback release")
 		}
-		if _, err := guard.checkPair(u, p, candidate, rollback, true); err != nil {
+		checked, err := guard.checkPair(u, p, candidate, rollback, true)
+		if err != nil {
+			return true, err
+		}
+		if err := u.checkSwitchedTriggerDropProof(checked); err != nil {
 			return true, err
 		}
 		if previous, err := p.r.Readlink("previous"); err != nil || previous != rollback {

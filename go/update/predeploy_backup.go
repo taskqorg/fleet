@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -504,11 +505,15 @@ func proveDump(root *os.Root, name string, restore func(*os.File, int64) (string
 }
 
 func restoreDump(f *os.File, size int64) (string, error) {
-	cmd := obs.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
-		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(size, 10))
-	cmd.Stdin, cmd.Stderr = f, os.Stderr
-	out, err := cmd.Output()
+	out, err := postgresRestoreCommand(context.Background(), "runuser", f, size).Output()
 	return string(out), err
+}
+
+func postgresRestoreCommand(ctx context.Context, runuser string, archive io.Reader, size int64) *obs.Cmd {
+	cmd := obs.CommandContext(ctx, runuser, "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
+		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(size, 10))
+	cmd.Stdin, cmd.Stderr = archive, os.Stderr
+	return cmd
 }
 
 // Count restore points by release, even if a legacy release left both dump variants.

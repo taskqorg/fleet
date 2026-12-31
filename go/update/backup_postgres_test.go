@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -27,54 +30,141 @@ func TestBackup(t *testing.T) {
 	t.Run("manual coordinator rollback", manualCoordinatorRollback)
 	t.Run("guarded previous ledger", guardedPreviousNeedsAppliedLedger)
 	t.Run("guarded restore expiry stays inside the backup root", guardedRestoreExpiryUsesBackupRoot)
+	t.Run("guarded archive producer", guardedArchiveProducer)
+}
+
+var syntheticGuardedBackupSource = triggerDropBackupSource{42, "1:2"}
+
+func writeQualifiedTriggerDropBackup(t *testing.T, dir string, started time.Time, verified bool) triggerDropBackup {
+	t.Helper()
+	slot := filepath.Join(dir, triggerDropBackupDir)
+	if err := os.MkdirAll(slot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(slot, triggerDropBackupName)
+	data := []byte("isolated archive")
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, started, started); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := archiveIdentity(info)
+	if verified {
+		mark := file + ".verified"
+		if err := os.WriteFile(mark, []byte(identity), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(mark, started, started); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := triggerDropBackup{Source: syntheticGuardedBackupSource, SnapshotAt: started,
+		Identity: identity, Device: uint64(info.Sys().(*syscall.Stat_t).Dev), ChangedAt: triggerDropArchiveChangeTime(info),
+		SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), OriginEvidence: "synthetic#capture", RestoreEvidence: "synthetic#restore"}
+	if verified {
+		writeFixtureTriggerDropQualification(t, slot, backup)
+	}
+	return backup
+}
+
+func writeFixtureTriggerDropQualification(t *testing.T, slot string, backup triggerDropBackup) {
+	t.Helper()
+	root, err := openCheckedDir(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	err = writeTriggerDropQualification(root, triggerDropQualification{
+		ID: "synthetic", Updater: "synthetic", SnapshotAt: backup.SnapshotAt, RestoredAt: backup.SnapshotAt,
+		Socket: "/var/run/postgresql", Port: "5432", Database: "fleet", Backup: backup, Restore: "synthetic restore",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func guardedRestoreExpiryUsesBackupRoot(t *testing.T) {
-	const ver = "1.261111.7"
-	for _, name := range []string{"daily/fleet-20261231.dump", "pre-deploy/fleet-pre-" + ver + ".dump"} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			archive := filepath.Join(dir, name)
-			started := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
-			now := started.Add(time.Hour)
-			u := &updater{backupDir: dir, now: func() time.Time { return now }}
-			if err := os.Mkdir(filepath.Dir(archive), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(archive, []byte("isolated archive"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chtimes(archive, started, started); err != nil {
-				t.Fatal(err)
-			}
-			info, err := os.Stat(archive)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mark := archive + ".verified"
-			if err := os.WriteFile(mark, []byte(archiveIdentity(info)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			at := started.Add(time.Minute)
-			if err := os.Chtimes(mark, at, at); err != nil {
-				t.Fatal(err)
-			}
-			want := started.Add(24 * time.Hour)
-			if expiry, err := u.triggerDropRestoreExpiry(ver); err != nil || !expiry.Equal(want) {
-				t.Fatalf("expiry %s, want %s: %v", expiry, want, err)
-			}
-			now = want.Add(time.Millisecond)
-			if _, err := u.triggerDropRestoreExpiry(ver); err == nil {
-				t.Fatal("expired restore proof accepted")
-			}
-			now = started.Add(time.Hour)
-			if err := os.Remove(mark); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := u.triggerDropRestoreExpiry(ver); err == nil {
-				t.Fatal("withdrawn restore proof accepted")
-			}
-		})
+	dir := t.TempDir()
+	started := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+	now := started.Add(time.Hour)
+	u := &updater{backupDir: dir, now: func() time.Time { return now }}
+	backup := writeQualifiedTriggerDropBackup(t, dir, started, true)
+	want := started.Add(24 * time.Hour)
+	for _, readBytes := range []bool{true, false} {
+		if expiry, err := u.triggerDropRestoreExpiry(backup, readBytes); err != nil || !expiry.Equal(want) {
+			t.Fatalf("expiry %s, want %s: %v", expiry, want, err)
+		}
+	}
+	wrong := backup
+	wrong.SHA256 = strings.Repeat("0", 64)
+	slot := filepath.Join(dir, triggerDropBackupDir)
+	writeFixtureTriggerDropQualification(t, slot, wrong)
+	if _, err := u.triggerDropRestoreExpiry(wrong, false); err != nil {
+		t.Fatalf("wrong digest fixture must pass metadata qualification: %v", err)
+	}
+	if _, err := u.triggerDropRestoreExpiry(wrong, true); err == nil {
+		t.Fatal("wrong archive digest accepted at preparation")
+	}
+	writeFixtureTriggerDropQualification(t, slot, backup)
+	now = want
+	if _, err := u.triggerDropRestoreExpiry(backup, false); err == nil {
+		t.Fatal("expired restore proof accepted")
+	}
+	now = started.Add(time.Hour)
+	file := filepath.Join(dir, triggerDropBackupDir, triggerDropBackupName)
+	if err := os.Rename(file, file+".kept"); err != nil {
+		t.Fatal(err)
+	}
+	replacement := writeQualifiedTriggerDropBackup(t, dir, started.Add(time.Minute), true)
+	if _, err := u.triggerDropRestoreExpiry(replacement, false); err != nil {
+		t.Fatalf("newer backup must independently pass: %v", err)
+	}
+	if _, err := u.triggerDropRestoreExpiry(backup, false); err == nil {
+		t.Fatal("newer replacement satisfied the original backup proof")
+	}
+	staged := replacement
+	staged.SnapshotAt = started
+	writeFixtureTriggerDropQualification(t, slot, staged)
+	now = want.Add(time.Second)
+	if _, err := u.triggerDropRestoreExpiry(staged, false); err == nil {
+		t.Fatal("a newer staging mtime extended the original snapshot deadline")
+	}
+	now = started.Add(time.Hour)
+	if _, err := u.triggerDropRestoreExpiry(replacement, false); err == nil {
+		t.Fatal("the archive passed with a typed restoration receipt for a different snapshot")
+	}
+	writeFixtureTriggerDropQualification(t, slot, replacement)
+	if err := os.Remove(file + ".verified"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.triggerDropRestoreExpiry(replacement, false); err == nil {
+		t.Fatal("withdrawn restore proof accepted")
+	}
+
+	u.cacheDir = t.TempDir()
+	proof := triggerDropProof{
+		Candidate: triggerDropIdentity{Version: "1.261231.1"},
+		Rollback:  triggerDropIdentity{Version: "1.261230.1"},
+		Backup:    backup,
+	}
+	saved := triggerDropRollback{
+		Candidate: proof.Candidate, Rollback: proof.Rollback, ProofSeal: proof.seal(),
+	}
+	if err := u.saveTriggerDropRollback(saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.checkSwitchedTriggerDropProof(saved); err != nil {
+		t.Fatalf("switch should preserve the original backup seal: %v", err)
+	}
+	proof.Backup = replacement
+	saved.ProofSeal = proof.seal()
+	if err := u.checkSwitchedTriggerDropProof(saved); err == nil {
+		t.Fatal("another backup satisfied the retained switch receipt")
 	}
 }
 

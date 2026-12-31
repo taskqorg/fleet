@@ -150,6 +150,8 @@ type updater struct {
 	bugsinkDir       string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
 	captureDir       string               // the design capture's installation, whose tools stay (captureTools)
 	published        map[string]time.Time // release version -> publish time, when a fetch learned it cheaply (lazily made)
+
+	triggerDropBackupSource func() (triggerDropBackupSource, error)
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
@@ -157,7 +159,8 @@ func newUpdater(key ed25519.PublicKey) *updater {
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
 		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink", captureDir: "/opt/fleet-design-verifier",
-		dumpCmd: pgDump, migrates: stagedMigrates, triggerDropProof: readTriggerDropProof, restartLedger: readRestartTriggerDrop,
+		dumpCmd: pgDump, migrates: stagedMigrates, triggerDropProof: readTriggerDropProof,
+		triggerDropBackupSource: readTriggerDropBackupSource, restartLedger: readRestartTriggerDrop,
 		backupDir: backupRoot, backupReport: reportBackup}
 	u.listenFirstStart = u.listenTriggerDropStart
 	return u
