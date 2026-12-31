@@ -69,7 +69,7 @@ func main() {
 	if command != "selftest" {
 		done = spanDestination(command)
 		name := "unknown" // never the raw argument
-		if slices.Contains([]string{"install-local", "verify-guarded-rollback", "stage-candidate", "replay-executor", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup"}, command) {
+		if slices.Contains([]string{"install-local", "verify-guarded-rollback", "stage-candidate", "replay-executor", "pds18", "executor", "backup-postgres", "prove-postgres-backup", "prove-pre-deploy-backup", "prepare-trigger-drop-backup"}, command) {
 			name = command
 		}
 		finish = obs.Root("update." + name)
@@ -97,7 +97,7 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "replay-executor" {
 		return replayExecutor(args[1:])
 	}
-	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | verify-guarded-rollback <version> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>"
+	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | prepare-trigger-drop-backup | selftest | install-local <verified-stage> <releases> | verify-guarded-rollback <version> | stage-candidate <kind> <name> <candidates> <asset json> | replay-executor <verify-artifact|startup|disposable> <vTAG> <commit> <linux|win32>"
 	if len(args) == 2 && args[0] == "verify-guarded-rollback" && runtime.GOOS == "linux" {
 		root, err := os.OpenRoot("/proc/self/fd/9")
 		if err != nil {
@@ -201,6 +201,8 @@ func run(args []string) error {
 		return backupPostgres("dump")
 	case "prove-postgres-backup":
 		return backupPostgres("prove")
+	case "prepare-trigger-drop-backup":
+		return prepareTriggerDropBackup()
 	case "prove-pre-deploy-backup":
 		return provePredeployDumps(filepath.Join(backupRoot, "pre-deploy"), postgresBackupLock, restoreDump, reportBackup)
 	}

@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +75,11 @@ func (u *updater) approveTriggerDropStart(p *part, guard triggerDropGuard, ver s
 	if err != nil || digest != proof.Candidate.CoordinatorSHA256 {
 		return time.Time{}, errors.New("guarded coordinator executable does not match the live proof")
 	}
-	if _, err := guard.checkPair(u, p, ver, previous, true); err != nil {
+	checked, err := guard.checkPairProof(u, p, ver, previous, true, proof)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if err := u.checkSwitchedTriggerDropProof(checked); err != nil {
 		return time.Time{}, err
 	}
 	installed, err := p.r.Stat(ver + "/fleet-coordinator")
@@ -89,7 +92,7 @@ func (u *updater) approveTriggerDropStart(p *part, guard triggerDropGuard, ver s
 	if target, err := p.r.Readlink("previous"); err != nil || target != previous {
 		return time.Time{}, errors.New("guarded rollback target changed during first-start verification")
 	}
-	restoreUntil, err := u.triggerDropRestoreExpiry(ver)
+	restoreUntil, err := u.triggerDropRestoreExpiry(proof.Backup, false)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -105,28 +108,4 @@ func (u *updater) approveTriggerDropStart(p *part, guard triggerDropGuard, ver s
 		return time.Time{}, errors.New("guarded restore proof expired before first-start approval")
 	}
 	return until, nil
-}
-
-// triggerDropRestoreExpiry returns a deadline for the same file proved by its
-// restore marker. Only metadata and the marker are read, never archive data.
-func (u *updater) triggerDropRestoreExpiry(ver string) (time.Time, error) {
-	archive := recentVerifiedDump(u.backupDir, ver, u.now())
-	if archive == "" {
-		return time.Time{}, errors.New("guarded coordinator has no recent verified restore")
-	}
-	root, err := openCheckedDir(filepath.Join(u.backupDir, filepath.Dir(archive)))
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer root.Close()
-	name := filepath.Base(archive)
-	before, err := root.Lstat(name)
-	if err != nil || !before.Mode().IsRegular() || before.Size() == 0 || !holdsIdentity(root, name, ".verified") {
-		return time.Time{}, errors.New("guarded restore archive changed during first-start verification")
-	}
-	after, err := root.Lstat(name)
-	if err != nil || !after.Mode().IsRegular() || archiveIdentity(before) != archiveIdentity(after) || before.ModTime().After(u.now()) {
-		return time.Time{}, errors.New("guarded restore archive changed during first-start verification")
-	}
-	return before.ModTime().Add(24 * time.Hour), nil
 }
