@@ -298,15 +298,15 @@ func (p Profile) checkFixed() error {
 	if p.Harness != nil {
 		harness = *p.Harness
 	}
-	switch harness {
-	case ProfileHarnessCodex:
+	switch {
+	case harness == ProfileHarnessCodex:
 		if p.Effort == nil || badArg(*p.Effort) || role != "" && role != "developer" || len(p.Tools) != 0 || p.Settings != nil && (p.Settings.Mode != nil || p.Settings.IncludeDefaultCustomizations != nil) {
 			return errors.New("unsupported Codex profile: effort, instruction role, tools or settings other than sandbox")
 		}
 		if p.Tools != nil && p.ImageGeneration != nil && *p.ImageGeneration {
 			return errors.New("Codex with an empty tools grant cannot enable image generation")
 		}
-	case ProfileHarnessClaude:
+	case harness == ProfileHarnessClaude:
 		if p.ImageGeneration != nil {
 			return errors.New("imageGeneration is Codex only")
 		}
@@ -318,7 +318,7 @@ func (p Profile) checkFixed() error {
 				return errors.New("unsupported Claude tool grant")
 			}
 		}
-	case ProfileHarnessAntigravity, ProfileHarnessAcp:
+	case IsACPHarness(string(harness)):
 		if p.ImageGeneration != nil {
 			return errors.New("imageGeneration is Codex only")
 		}
@@ -354,11 +354,11 @@ func (p Profile) ProfileForCandidate(c ModelClassCandidate) (Profile, error) {
 	p.ModelClass, p.Required, p.HarnessSettings = nil, nil, nil
 	p.Harness, p.Model, p.Effort = &c.Harness, &c.Model, c.Effort
 	if p.InstructionRole == nil {
-		switch c.Harness {
-		case ProfileHarnessClaude:
+		switch {
+		case c.Harness == ProfileHarnessClaude:
 			role := "system"
 			p.InstructionRole = &role
-		case ProfileHarnessAcp, ProfileHarnessAntigravity:
+		case IsACPHarness(string(c.Harness)):
 			role := "user"
 			p.InstructionRole = &role
 		}

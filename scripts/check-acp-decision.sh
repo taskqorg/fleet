@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
 
-# Count explicit ACP name pairs in Go production code, including switch labels.
-equality='==[[:space:]]*"antigravity"[[:space:]]*\|\|[^|&]*==[[:space:]]*"acp"|==[[:space:]]*"acp"[[:space:]]*\|\|[^|&]*==[[:space:]]*"antigravity"'
-labels='case[[:space:]]+("antigravity",[[:space:]]*"acp"|"acp",[[:space:]]*"antigravity")[[:space:]]*:'
+# Count explicit ACP name pairs in Go production code, including typed switch labels.
+antigravity='("antigravity"|(contract\.)?ProfileHarnessAntigravity)'
+acp='("acp"|(contract\.)?ProfileHarnessAcp)'
+or='[[:space:]]*\|\|[^|&]*==[[:space:]]*'
+equality="==[[:space:]]*($antigravity$or$acp|$acp$or$antigravity)"
+labels="case[[:space:]]+($antigravity,[[:space:]]*$acp|$acp,[[:space:]]*$antigravity)[[:space:]]*:"
 matches=$(git grep -nE "$equality|$labels" "$@" -- 'go/*.go' ':!**/*_test.go' ':!**/*_gen.go') || {
     status=$?
     if [ "$status" -eq 1 ]; then
