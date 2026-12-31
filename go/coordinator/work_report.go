@@ -799,7 +799,16 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		for project, n := range merged {
 			l := linked[project]
 			prs := int64(len(l.prs))
-			row := contract.WorkReportPrCost{ProjectId: project, MergedPrs: n, LinkedPrs: prs, UnlinkedPrs: n - prs, Cost: l.cost.figure(), ReviewRounds: int64(len(l.rounds))}
+			row := contract.WorkReportPrCost{ProjectId: project, MergedPrs: n, LinkedPrs: prs, UnlinkedPrs: n - prs,
+				Cost: l.cost.figure(), PullRequests: make([]contract.WorkReportLinkedPr, 0, len(l.prs))}
+			for number, pr := range l.prs {
+				rounds := int64(len(pr.rounds))
+				row.PullRequests = append(row.PullRequests, contract.WorkReportLinkedPr{
+					Number: number, PublisherExecutionIds: workKeys(pr.executions), ReviewRounds: rounds,
+				})
+				row.ReviewRounds += rounds
+			}
+			slices.SortFunc(row.PullRequests, func(a, b contract.WorkReportLinkedPr) int { return cmp.Compare(a.Number, b.Number) })
 			if prs > 0 {
 				row.ReviewRoundsPerLinkedPr = ptr(math.Round(float64(row.ReviewRounds)/float64(prs)*10) / 10)
 				if m := l.cost.money(); m != nil && rank(m.BilledUsd, m.SubscriptionUsd) > 0 {
@@ -833,9 +842,14 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 }
 
 type workLinked struct {
-	prs             map[int64]bool
-	rounds, sources map[string]bool // reviewed heads; tasks, and sessions without a task
-	cost            workCost
+	prs     map[int64]*workLinkedPr
+	sources map[string]bool // tasks, and sessions without a task
+	cost    workCost
+}
+
+type workLinkedPr struct {
+	executions map[string]bool
+	rounds     map[string]bool // reviewed heads
 }
 
 // workLinkedPrs: per project, the merged pull requests that Fleet's runs published and the agent runs behind them.
@@ -844,11 +858,17 @@ func workLinkedPrs(in workReportIn) map[string]workLinked {
 	for _, r := range in.prRuns {
 		l, ok := out[r.ProjectID]
 		if !ok {
-			l = workLinked{prs: map[int64]bool{}, rounds: map[string]bool{}, sources: map[string]bool{}}
+			l = workLinked{prs: map[int64]*workLinkedPr{}, sources: map[string]bool{}}
 		}
-		l.prs[r.Number], l.sources[firstString(r.TaskID, r.SessionID)] = true, true
+		pr := l.prs[r.Number]
+		if pr == nil {
+			pr = &workLinkedPr{executions: map[string]bool{}, rounds: map[string]bool{}}
+			l.prs[r.Number] = pr
+		}
+		pr.executions[r.ExecutionID] = true
+		l.sources[firstString(r.TaskID, r.SessionID)] = true
 		if r.ReviewedHead != "" {
-			l.rounds[r.ReviewedHead] = true
+			pr.rounds[r.ReviewedHead] = true
 		}
 		out[r.ProjectID] = l
 	}
