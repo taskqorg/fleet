@@ -2027,12 +2027,13 @@ WITH RECURSIVE
   WHERE e.kind = 'tool_run' AND e.delegation IS NULL
  ),
  delegated_sessions AS (
-  SELECT s.id FROM own_execs p JOIN session s ON s.parent_execution_id = p.id
+  SELECT id FROM session WHERE parent_execution_id = ANY(ARRAY(SELECT id FROM own_execs))
   UNION
-  SELECT s.id FROM own_execs p JOIN session s ON s.created_by_execution_id = p.id WHERE nullif(s.task_id, '') IS NULL
+  SELECT id FROM session WHERE created_by_execution_id = ANY(ARRAY(SELECT id FROM own_execs))
+  AND nullif(task_id, '') IS NULL
   UNION
-  SELECT s.id FROM (SELECT session_id FROM direct_sessions) p JOIN session s ON s.created_by_session_id = p.session_id
-  WHERE nullif(s.task_id, '') IS NULL
+  SELECT id FROM session WHERE created_by_session_id = ANY(ARRAY(SELECT session_id FROM direct_sessions))
+  AND nullif(task_id, '') IS NULL
  ),
  del_seed AS (
   -- Resolve children by parent before filtering. An unrestricted join can
@@ -2081,16 +2082,17 @@ WITH RECURSIVE
    WHERE dt.follow_session AND e.session_id = dt.session_id AND e.task_id IS NULL AND e.session_id NOT IN (SELECT session_id FROM direct_sessions)
   ) e
  ),
- spawned_task_roots AS (
-  SELECT t.id FROM (SELECT id FROM own_execs UNION SELECT id FROM del_tree) e JOIN task t ON t.created_by_execution_id = e.id
-  UNION
-  SELECT t.id FROM (SELECT session_id FROM direct_sessions
-   UNION SELECT session_id FROM own_execs WHERE session_id IS NOT NULL
-   UNION SELECT session_id FROM del_tree WHERE session_id IS NOT NULL) s(session_id) JOIN task t ON t.created_by_session_id = s.session_id
- ),
  spawned_tasks AS (
-  SELECT t.id, t.code, t.title, t.state::text AS state, t.project_id, t.seq
-  FROM spawned_task_roots x JOIN task t ON t.id = x.id WHERE t.id <> $1
+  -- Resolve both creator keys once; a task matching both links still contributes one row.
+  SELECT id, code, title, state::text AS state, project_id, seq
+  FROM task
+  WHERE id <> $1 AND (
+   created_by_execution_id = ANY(ARRAY(SELECT id FROM own_execs UNION SELECT id FROM del_tree))
+   OR created_by_session_id = ANY(ARRAY(
+    SELECT session_id FROM direct_sessions
+    UNION SELECT session_id FROM own_execs WHERE session_id IS NOT NULL
+    UNION SELECT session_id FROM del_tree WHERE session_id IS NOT NULL))
+  )
  ),
  spawned_task_ids AS MATERIALIZED (SELECT id FROM spawned_tasks),
  spawned_sessions AS MATERIALIZED (
