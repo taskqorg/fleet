@@ -86,7 +86,8 @@ SELECT a.task_id::text AS task_id, a.project_id::text AS project_id, a.at, a.val
 FROM receipts a;
 
 -- name: WaitingTaskOriginalArtifacts :many
-SELECT task_id::text AS task_id, coalesce(legacy_id,id)::text AS id, name
+SELECT task_id::text AS task_id, coalesce(legacy_id,id)::text AS id, name,
+ (execution_id IS NULL)::boolean AS task_only
 FROM artifact
 WHERE task_id = ANY(sqlc.arg(task_ids)::text[]) AND state='stored' AND role='original'
   AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL

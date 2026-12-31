@@ -33,6 +33,7 @@ type waitingRecoveryBatch struct {
 	eligibleTasks           map[string]bool
 	latest                  map[string]db.TaskAcceptanceExecutionRow
 	earlier                 map[string]db.TaskAcceptanceExecutionRow
+	linkedExecution         map[string]bool
 	proofs                  map[string]db.TaskDeliveryResult
 	receiptTasks            map[string]bool
 	receipts                map[[2]string][]db.TaskPublishingStatusReceiptsRow
@@ -40,6 +41,7 @@ type waitingRecoveryBatch struct {
 	pubHistoryLoaded        map[waitingPubHistoryKey]bool
 	pubHistory              map[waitingPubHistoryKey][]db.RetainedPublishingDisplayHistoryRow
 	originals               map[string][]db.TaskOriginalArtifactsRow
+	taskOnlyOriginals       map[string][]db.TaskStoredArtifactNamesRow
 	unscopedFlags           map[string]db.WaitingTaskUnscopedFlagsRow
 	livenessWakes           map[string]db.WaitingTaskLivenessWakesRow
 	recoveryProblems        map[string][]db.WaitingTaskRecoveryProblemsRow
@@ -106,6 +108,7 @@ func preloadWaitingRecoveryBatch(q *Request, rows []db.ProblemsListRow) (*waitin
 		eligibleTasks:           make(map[string]bool, len(taskIDs)),
 		latest:                  make(map[string]db.TaskAcceptanceExecutionRow, len(taskIDs)),
 		earlier:                 make(map[string]db.TaskAcceptanceExecutionRow, len(taskIDs)),
+		linkedExecution:         make(map[string]bool, len(taskIDs)),
 		proofs:                  make(map[string]db.TaskDeliveryResult, len(taskIDs)),
 		receiptTasks:            make(map[string]bool, len(taskIDs)),
 		receipts:                make(map[[2]string][]db.TaskPublishingStatusReceiptsRow),
@@ -113,6 +116,7 @@ func preloadWaitingRecoveryBatch(q *Request, rows []db.ProblemsListRow) (*waitin
 		pubHistoryLoaded:        make(map[waitingPubHistoryKey]bool),
 		pubHistory:              make(map[waitingPubHistoryKey][]db.RetainedPublishingDisplayHistoryRow),
 		originals:               make(map[string][]db.TaskOriginalArtifactsRow),
+		taskOnlyOriginals:       make(map[string][]db.TaskStoredArtifactNamesRow),
 		unscopedFlags:           make(map[string]db.WaitingTaskUnscopedFlagsRow, len(taskIDs)),
 		livenessWakes:           make(map[string]db.WaitingTaskLivenessWakesRow, len(taskIDs)),
 		recoveryProblems:        make(map[string][]db.WaitingTaskRecoveryProblemsRow),
@@ -179,6 +183,14 @@ func preloadWaitingRecoveryBatch(q *Request, rows []db.ProblemsListRow) (*waitin
 		}
 	}
 
+	linked, err := q.db().TasksWithLinkedExecution(q.ctx(), eligibleIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range linked {
+		b.linkedExecution[id] = true
+	}
+
 	earlierRows, err := q.db().WaitingTaskEarlierExecutions(q.ctx(), eligibleIDs)
 	if err != nil {
 		return nil, err
@@ -206,6 +218,9 @@ func preloadWaitingRecoveryBatch(q *Request, rows []db.ProblemsListRow) (*waitin
 	}
 	for _, r := range origRows {
 		b.originals[r.TaskID] = append(b.originals[r.TaskID], db.TaskOriginalArtifactsRow{ID: r.ID, Name: r.Name})
+		if r.TaskOnly {
+			b.taskOnlyOriginals[r.TaskID] = append(b.taskOnlyOriginals[r.TaskID], db.TaskStoredArtifactNamesRow{ID: r.ID, Name: r.Name})
+		}
 	}
 
 	refRows, err := q.db().TaskDeliveryForgeRefs(q.ctx(), eligibleIDs)

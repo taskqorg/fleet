@@ -829,8 +829,10 @@ FROM task_derived_drift() d;
 -- The task's row as a record keyed by column name (taskRow).
 SELECT to_jsonb(t)::jsonb FROM task t WHERE t.id=$1;
 
--- name: TaskHasLinkedExecution :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1)::boolean;
+-- name: TasksWithLinkedExecution :many
+SELECT t.id::text AS task_id
+FROM unnest(sqlc.arg(task_ids)::text[]) AS t(id)
+WHERE EXISTS (SELECT 1 FROM execution WHERE task_id=t.id);
 
 -- name: TaskDeliveryCandidates :many
 -- Unaccepted tasks eligible for delivery reconciliation.

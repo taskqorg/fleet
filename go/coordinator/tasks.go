@@ -1565,8 +1565,20 @@ func acceptanceExecution(q *Request, taskID string, earlier bool, latest *db.Tas
 		if row, err, ok := q.waitingBatch.earlierExec(taskID); ok {
 			return row, err
 		}
+	} else if row, err, ok := q.waitingBatch.latestExec(taskID); ok && (err != nil || !row.NeverStarted) {
+		// With no primary run, or a latest run that started, acceptance
+		// ordering cannot change the result of the page's primary-run read.
+		return row, err
 	}
 	return q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier, Acceptance: true})
+}
+
+func taskHasLinkedExecution(q *Request, taskID string) (bool, error) {
+	if b := q.waitingBatch; b != nil && b.eligibleTasks[taskID] {
+		return b.linkedExecution[taskID], nil
+	}
+	ids, err := q.db().TasksWithLinkedExecution(q.ctx(), []string{taskID})
+	return len(ids) != 0, err
 }
 
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
@@ -1596,25 +1608,26 @@ func acceptanceResultWithLatest(q *Request, taskID string, earlier, pending, req
 			return result, fail(409, "No successful earlier work result is available")
 		}
 		// Results may be supplied without a Fleet execution; required task artifacts still apply.
-		linked, err := q.db().TaskHasLinkedExecution(q.ctx(), &taskID)
+		linked, err := taskHasLinkedExecution(q, taskID)
 		if err != nil {
 			return result, err
 		}
 		if linked {
 			return result, fail(409, "No primary task result is available")
 		}
-		rawRules, rerr := q.db().ArtTaskArtifactRules(q.ctx(), taskID)
-		if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
-			return result, rerr
-		}
-		stored, serr := q.db().TaskStoredArtifactNames(q.ctx(), &taskID)
-		if serr != nil {
-			return result, serr
+		var stored []db.TaskStoredArtifactNamesRow
+		if b := q.waitingBatch; b != nil && b.eligibleTasks[taskID] {
+			stored = b.taskOnlyOriginals[taskID]
+		} else {
+			stored, err = q.db().TaskStoredArtifactNames(q.ctx(), &taskID)
+			if err != nil {
+				return result, err
+			}
 		}
 		for _, row := range stored {
 			result.artifacts = append(result.artifacts, row.ID)
 		}
-		for _, p := range taskArtifactPatterns(rawRules) {
+		for _, p := range taskArtifactPatterns(task.CompletionRequirements) {
 			g := glob(p)
 			matched := false
 			for _, row := range stored {
@@ -4314,7 +4327,7 @@ func init() {
 			if t.State != db.TaskStateQueued {
 				return none, fail(409, "Task is not in progress")
 			}
-			hasExec, err := q.db().TaskHasLinkedExecution(q.ctx(), &id)
+			hasExec, err := taskHasLinkedExecution(q, id)
 			if err != nil {
 				return none, err
 			}

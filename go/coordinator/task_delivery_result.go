@@ -1160,6 +1160,10 @@ func eligibleTaskResultWithLatest(q *Request, taskID string, earlier, pending, r
 // guardOwedResult: a lost required file stays owed whatever later runs report, so it takes the existing result
 // reconciliation route (task-lifecycle.md#owed-results). An explicitly selected earlier result is the requester's decision.
 func guardOwedResult(q *Request, taskID string) error {
+	if b := q.waitingBatch; b != nil && b.eligibleTasks[taskID] && !b.linkedExecution[taskID] {
+		// TaskOwedResult requires a visible prior execution in this snapshot.
+		return nil
+	}
 	owed, err := q.db().TaskOwedResult(q.ctx(), taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
