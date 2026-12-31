@@ -15,6 +15,7 @@ import (
 
 	"fleet/executor/supervise"
 	"fleet/phaseadmission"
+	"golang.org/x/sys/unix"
 )
 
 // The existing systemd worker scope contains the launcher, the command and its
@@ -152,16 +153,67 @@ func heavyBrowserScratch(scope string) string {
 
 func cleanHeavyBrowserScratch(scope string) (bool, error) {
 	dir := heavyBrowserScratch(scope)
-	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	} else if err != nil {
+	fd, err := unix.Open(filepath.Dir(dir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
 		return false, err
 	}
-	if err := validPrivateOwnedDir(dir); err != nil {
-		return false, err
-	}
-	err := os.RemoveAll(dir)
+	parent := os.NewFile(uintptr(fd), filepath.Dir(dir))
+	defer parent.Close()
+	err = removeHeavyBrowserDir(parent, filepath.Base(dir), 0)
 	return err == nil, err
+}
+
+// The scope fence precedes scratch cleanup. Anchor traversal at directory
+// descriptors so links and mounts cannot redirect removal or permission changes.
+func removeHeavyBrowserDir(parent *os.File, name string, depth int) error {
+	parentFD := int(parent.Fd())
+	fd, err := unix.Openat2(parentFD, name, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dir := os.NewFile(uintptr(fd), name)
+	defer dir.Close()
+	st, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if owner(st) != os.Geteuid() || depth == 0 && st.Mode().Perm() != 0o700 {
+		return errors.New("browser scratch directory is not private and owned")
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	// mcpPrivatePath seals this directory with mode 0555. If the scope died
+	// before the MCP owner's defer, restore write access only to that directory.
+	if depth == 2 && strings.HasPrefix(parent.Name(), "fleet-mcp-") &&
+		strings.HasPrefix(name, "bin-") && st.Mode().Perm() == 0o555 &&
+		len(entries) == 1 && entries[0].Name() == "fleet-browser-chromium" && entries[0].Type() == os.ModeSymlink {
+		if err := dir.Chmod(0o700); err != nil {
+			return err
+		}
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			err = removeHeavyBrowserDir(dir, entry.Name(), depth+1)
+		} else {
+			err = unix.Unlinkat(fd, entry.Name(), 0)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	err = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func heavyScopePopulated(root *os.Root, name string) (bool, error) {
