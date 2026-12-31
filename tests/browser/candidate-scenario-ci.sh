@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Entry point for the two fixed, manually dispatched candidate checks.
+# Entry point for the two fixed candidate checks, after workflow admission.
 set -euo pipefail
-[[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/main ]]
+[[ "${GITHUB_REPOSITORY:-}" == taskqorg/fleet && "${GITHUB_REF:-}" == refs/heads/main ]]
+case "${GITHUB_EVENT_NAME:-}" in
+  workflow_dispatch) ;;
+  push) [[ "${GITHUB_RUN_ATTEMPT:-}" == 1 ]] ;;
+  *) exit 2 ;;
+esac
+[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
 [[ "${RUNNER_OS:-}" == Linux && "$(uname -m)" == x86_64 ]]
 if [[ "$#" != 1 ]]; then exit 2; fi
 scenario=$1
@@ -23,6 +29,9 @@ product="$scratch/product"
 proof="$RUNNER_TEMP/fleet-candidate-browser-proof"
 mkdir -p "$product" "$proof"
 printf 'scenario %s\nworkflow %s\npull %s\nexpected_candidate %s\n' "$scenario" "$(git rev-parse HEAD)" "$pull" "$candidate" > "$proof/provenance.txt"
+if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+  printf 'batch T-FLT-1945\nrun_number %s\nrun_attempt %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" >> "$proof/provenance.txt"
+fi
 git fetch --no-tags --depth=1 origin "refs/pull/$pull/head"
 observed=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
 printf 'observed_candidate %s\n' "$observed" >> "$proof/provenance.txt"

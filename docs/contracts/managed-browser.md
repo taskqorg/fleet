@@ -103,11 +103,19 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   uses the original launch flags, scoped origins and temporary profile. The release keeps its shell pin while
   full Chrome is unqualified on managed hosts. The [Design verifier](../../deploy/design-verifier/README.md)
   uses its own shell renderer.
-- The same workflow has two manual-only candidate scenarios from `main`. The runner selects a fixed commit
+- The same workflow has two fixed candidate scenarios from `main`. The runner selects a fixed commit
   and a fixed test for each scenario. If the pull request head has changed, it stops before building. It
   builds and runs the verified source in an isolated
   Linux process tree with loopback only. The job uses synthetic fixtures and records the checkout, browser
   pin, measured state and cleanup in its artifact. A trigger cannot provide a commit, script, URL or data.
+  Manual dispatch is available until a separately reviewed `main` change adds the T1945 request marker.
+  The marker contains only the batch name, its exact prior `main` commit and its one GitHub run number.
+  Its first addition admits both scenarios serially on standard public Linux runners. Later edits,
+  unrelated pushes, pull requests and job reruns cannot admit another automatic batch. An earlier possible
+  manual dispatch or an unavailable GitHub run census stops the automatic path before either scenario.
+  The operator checks for pending or uncertain manual requests before merging the marker. While the marker
+  is present, the automatic batch owns these two checks. The ordinary adapter fixture keeps its existing
+  dispatch path.
   - `questions-native-return` uses the candidate's managed adapter. It measures native 100%, 125%, 200%
     and a fresh default window, including original-image return, focus, scroll, crop and draft at the
     enlarged levels. The comparison and its images are synthetic.
