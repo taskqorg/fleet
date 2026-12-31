@@ -18,7 +18,6 @@ jobs:
       WITNESS_VERSION: ${{ matrix.version }}
       WITNESS_BASE: ${{ github.event.pull_request.base.sha }}
       WITNESS_HEAD: ${{ github.event.pull_request.head.sha }}
-      WITNESS_ENV: ${{ runner.environment }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +28,8 @@ jobs:
         with:
           name: go-test
       - name: Observe reclaim in a disposable cgroup v2 guest
+        env:
+          WITNESS_ENV: ${{ runner.environment }}
         run: bash tests/reclaim-ci/run.sh
       - name: Expose observations
         if: always()
