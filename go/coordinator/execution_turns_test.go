@@ -11265,7 +11265,7 @@ func TestSQLRules(t *testing.T) {
 			if hints := askHints("session", "Alpha"); len(hints) != 1 || hints[0].Count != 2 || !strings.Contains(hints[0].Label, "Alpha") {
 				t.Errorf("suggestion for a past session name: %+v", hints)
 			}
-			date := time.Date(2026, time.December, 18, 23, 30, 0, 0, time.UTC)
+			date := time.Date(2025, time.December, 18, 23, 30, 0, 0, time.UTC)
 			lifecycleSQL(t, e, "UPDATE activity SET at=$1 WHERE subject='execution:history-batch-1'", date)
 			checkHistorySearch(person, doc{"query": "19 Dec batchprobe", "timezone": "Asia/Bangkok", "since": date.Add(-time.Hour).UnixMilli(), "until": date.Add(time.Hour).UnixMilli()}, 1)
 			lifecycleSQL(t, e, "DELETE FROM activity WHERE subject LIKE 'execution:history-batch-%'")
