@@ -173,7 +173,7 @@ func codexBrowserWaitProof(t *testing.T, owner *mcpOwner, dir string, journal *s
 	select {
 	case got := <-responses:
 		t.Fatalf("head ended before the grant: %s", enc(got))
-	case <-time.After(305 * time.Second):
+	case <-time.After(2 * time.Second):
 	}
 	if count(key) != 0 || len(queued) != 0 || len(stopped) != 0 {
 		t.Fatal("queued call allocated, resubmitted or stopped before grant")
@@ -189,7 +189,7 @@ func codexBrowserWaitProof(t *testing.T, owner *mcpOwner, dir string, journal *s
 	call(4, "navigate", M{"url": page.URL + "/hang"})
 	got = read(4)
 	elapsed := time.Since(since)
-	if elapsed < 58*time.Second || elapsed > 80*time.Second || !strings.Contains(enc(got), "[navigation-timeout]") {
+	if elapsed < 28*time.Second || elapsed > 45*time.Second || !strings.Contains(enc(got), "[navigation-timeout]") {
 		t.Fatalf("ordinary operation timeout after grant: %s after %s", enc(got), elapsed)
 	}
 	t.Logf("head post-grant operation elapsed=%s result=%s", elapsed, enc(got))

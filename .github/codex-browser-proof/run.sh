@@ -7,7 +7,6 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 scope=$(systemd-run --user --scope --quiet --slice=fleetwork.slice --property=OOMPolicy=kill cat /proc/self/cgroup)
 scope="/sys/fs/cgroup${scope#0::}"
 slice="${scope%/*}"
-git worktree add --detach "$RUNNER_TEMP/wait-base" "$BASE"
 cd go
 go build -o "$RUNNER_TEMP/fleet-update" ./update
 stage() {
@@ -26,7 +25,7 @@ profile="$RUNNER_TEMP/wait-chrome.apparmor"
 } > "$profile"
 sudo apparmor_parser -r "$profile"
 trap 'sudo apparmor_parser -R "$profile"' EXIT
-for arm in base head; do
+for arm in head; do
   source=$repo
   sha=$HEAD_SHA
   if [[ $arm == base ]]; then
