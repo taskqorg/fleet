@@ -165,8 +165,8 @@ func browserPassiveAdmissionSmoke(t *testing.T, dir string, binding *heavyLocalB
 	productionDone := make(chan string, 1)
 	productionRuntime := configuredLocalBrowser()
 	go func() {
-		ready, detail := e.probeProductionBrowser(productionRuntime)
-		if !ready && detail == "" {
+		ready, detail, _ := e.probeProductionBrowser(t.Context(), productionRuntime)
+		if (ready == nil || !*ready) && detail == "" {
 			detail = "production probe not ready"
 		}
 		productionDone <- detail

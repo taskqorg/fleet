@@ -426,7 +426,7 @@ func (e browserLaunchProbeError) Error() string { return "browser-launch-failed:
 
 var browserLaunchProbeOutput = regexp.MustCompile(`^launch_failed: (spawn (EACCES|ENOENT|EPERM|unknown)|exit ([0-9]{1,3}|unknown)|signal (SIGABRT|SIGBUS|SIGILL|SIGINT|SIGKILL|SIGSEGV|SIGTERM|SIGTRAP|unknown)|CDP connect failed|no DevTools endpoint|no DevTools endpoint before timeout)$`)
 
-func browserProbeWith(ctx context.Context, binding *heavyLocalBinding, config M, home string, authority *browserAuthority) error {
+func runBrowserIdentityProbe(ctx context.Context, reply heavyLocalReply, config M, home string, authority *browserAuthority) error {
 	cmd := browserCommand(config, home, true)
 	if authority != nil {
 		cmd = browserNodeCommand(authority.Node, config, home, true)
@@ -437,7 +437,7 @@ func browserProbeWith(ctx context.Context, binding *heavyLocalBinding, config M,
 		defer r.Close()
 		cmd.ExtraFiles = []*os.File{r}
 	}
-	return withBrowserProbeScope(ctx, binding, "", newHeavyInvocation(), cmd, func(bool) error {
+	return runBrowserProbeScope(ctx, reply, cmd, func() error {
 		if authority != nil && authority.Fence != nil && !authority.Fence.currentContext(ctx) {
 			return browserProbeError("authority-changed")
 		}
@@ -460,7 +460,10 @@ func (e *executor) browserProbe(config M, home string, authority *browserAuthori
 	runtime := configuredLocalBrowser()
 	ctx, cancel := context.WithTimeout(e.baseCtx(), probeWait)
 	defer cancel()
-	err := browserProbeWith(ctx, e.heavyLocalBinding(), config, home, authority)
+	var owner mcpOwner
+	err := owner.withHeavyLocalGrant(ctx, e.heavyLocalBinding(), "chrome", newHeavyInvocation(), func(reply heavyLocalReply) error {
+		return runBrowserIdentityProbe(ctx, reply, config, home, authority)
+	})
 	if err == nil && configuredLocalBrowser() != runtime {
 		return browserProbeError("browser-runtime-unready")
 	}
@@ -774,6 +777,9 @@ func (h *localBrowserHealth) ready() bool {
 func (e *executor) browserCapabilityReady() bool {
 	runtime := configuredLocalBrowser()
 	e.browserHealth.Lock()
+	if e.browserHealth.current != runtime && e.browserHealth.cancel != nil {
+		e.browserHealth.cancel()
+	}
 	e.browserHealth.current = runtime
 	e.browserHealth.Unlock()
 	ready, _ := e.productionBrowserStatus()
@@ -1174,9 +1180,9 @@ const productionBrowserTimeout = "Production browser readiness check timed out"
 type productionBrowserHealth struct {
 	sync.Mutex
 	last    time.Time
-	busy    bool
+	cancel  context.CancelFunc
 	detail  string
-	ready   bool
+	ready   *bool
 	runtime localBrowserRuntime
 	current localBrowserRuntime
 }
@@ -1184,7 +1190,7 @@ type productionBrowserHealth struct {
 func (h *productionBrowserHealth) proves(runtime localBrowserRuntime) bool {
 	h.Lock()
 	defer h.Unlock()
-	return h.ready && h.runtime == runtime && time.Since(h.last) < browserReadinessInterval+probeWait
+	return h.ready != nil && *h.ready && h.runtime == runtime && time.Since(h.last) < browserReadinessInterval+probeWait
 }
 
 // productionBrowserStatus samples readiness in the background, independently of launches.
@@ -1193,84 +1199,134 @@ func (e *executor) productionBrowserStatus() (*bool, []contract.EdgeProblem) {
 	h.Lock()
 	defer h.Unlock()
 	interval := browserReadinessInterval
-	if h.detail == productionBrowserTimeout {
+	if h.detail == productionBrowserTimeout || h.ready == nil {
 		interval = time.Minute
 	}
 	staleRuntime := h.runtime != h.current
-	if !h.busy && (staleRuntime || time.Since(h.last) >= interval) {
-		h.busy = true
+	if h.cancel == nil && h.current.node != "" && (staleRuntime || time.Since(h.last) >= interval) {
+		ctx, cancel := context.WithCancel(e.baseCtx())
+		h.cancel = cancel
+		runtime := h.current
 		errtrack.Go("browser.production.check", func() {
-			runtime := configuredLocalBrowser()
-			ready, detail := e.probeProductionBrowser(runtime)
+			defer cancel()
+			ready, detail, checkedAt := e.probeProductionBrowser(ctx, runtime)
 			h.Lock()
-			h.ready, h.detail, h.last, h.busy = ready, detail, time.Now(), false
-			h.runtime = runtime
-			h.Unlock()
+			defer h.Unlock()
+			if ctx.Err() == nil && h.current == runtime {
+				h.ready, h.detail, h.last, h.runtime = ready, detail, checkedAt, runtime
+			}
+			h.cancel = nil
 		})
 	}
-	// Keep the last observation while one refresh can still finish within its own deadlines.
-	if staleRuntime || h.ready && h.current.node == "" || time.Since(h.last) > browserReadinessInterval+outboxClient.Timeout+probeWait {
+	// A queued refresh does not extend the lifetime of the previous result.
+	if staleRuntime || h.current.node == "" || time.Since(h.last) > browserReadinessInterval+outboxClient.Timeout+probeWait {
 		return nil, nil
 	}
-	ready := h.ready
 	if h.detail == "" {
-		return &ready, nil
+		return h.ready, nil
 	}
-	return &ready, []contract.EdgeProblem{{Kind: contract.ProblemKindBrowserProductionUnready, Detail: h.detail}}
+	return h.ready, []contract.EdgeProblem{{Kind: contract.ProblemKindBrowserProductionUnready, Detail: h.detail}}
 }
 
-func (e *executor) probeProductionBrowser(runtime localBrowserRuntime) (bool, string) {
-	access, status := e.browserAccess(e.baseCtx(), contract.ProductionBrowserProject)
+const (
+	productionAccessAbsent = browserProbeError("production-browser-access-absent")
+	productionUnobserved   = browserProbeError("production-browser-unobserved")
+)
+
+func (e *executor) productionProbeAccess(ctx context.Context) (contract.BrowserAccessReply, error) {
+	access, status := e.browserAccess(ctx, contract.ProductionBrowserProject)
 	switch status {
-	case http.StatusNoContent:
-		return false, "" // the host has no production browser grant
-	case http.StatusServiceUnavailable:
-		return false, "Coordinator production browser credential is missing or invalid"
 	case http.StatusOK:
+		return access, nil
+	case http.StatusNoContent:
+		return access, productionAccessAbsent
+	case http.StatusServiceUnavailable:
+		return access, browserProbeError("Coordinator production browser credential is missing or invalid")
 	default:
-		return false, "Production browser credential could not be retrieved"
+		return access, productionUnobserved
 	}
-	authority, err := newBrowserAuthority(M{"projectId": contract.ProductionBrowserProject}, access)
-	if err != nil {
-		return false, "Production browser runtime or project configuration is unavailable"
-	}
-	home, err := os.MkdirTemp("", "fleet-browser-check-")
-	if err != nil {
-		return false, "Production browser probe could not prepare an isolated home"
-	}
-	defer os.RemoveAll(home)
-	if err := e.browserProbe(authority.Config, home, authority); err != nil {
-		var launch browserLaunchProbeError
-		if errors.As(err, &launch) {
-			return false, "Production browser launch failed: " + string(launch)
-		}
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			return false, productionBrowserTimeout
-		case errors.Is(err, browserProbeError("identity_mismatch")):
-			return false, "Production browser reported an unexpected site-agents identity"
-		case errors.Is(err, browserProbeError("auth_rejected")):
-			return false, "Production browser access was refused"
-		case errors.Is(err, browserProbeError("unexpected_status")):
-			return false, "Production browser identity endpoint returned an unexpected status"
-		default:
-			return false, "Production browser readiness could not be verified"
-		}
-	}
-	if runtime.node != "" {
-		ctx, cancel := context.WithTimeout(e.baseCtx(), probeWait)
+}
+
+func (e *executor) runProductionBrowserProbe(ctx context.Context, runtime localBrowserRuntime, run func(context.Context, heavyLocalReply, *browserAuthority) error) error {
+	var owner mcpOwner
+	admitted := false
+	err := owner.withHeavyLocalGrant(ctx, e.heavyLocalBinding(), "chrome", newHeavyInvocation(), func(reply heavyLocalReply) error {
+		admitted = true
+		probe, cancel := context.WithTimeout(ctx, probeWait)
 		defer cancel()
-		if err := scopedLocalBrowserProbe(ctx, runtime, e.heavyLocalBinding(), "", newHeavyInvocation(), true); err != nil {
-			detail := "Production browser does not start the way a run starts it: " + err.Error()
-			if errors.Is(err, context.DeadlineExceeded) {
-				detail = productionBrowserTimeout
-			}
-			log.Print(detail)
-			return false, detail
+		access, err := e.productionProbeAccess(probe)
+		if err != nil {
+			return err
 		}
+		if configuredLocalBrowser() != runtime {
+			return productionUnobserved
+		}
+		authority, err := newBrowserAuthority(M{"projectId": contract.ProductionBrowserProject}, access)
+		if err != nil {
+			return browserProbeError("Production browser runtime or project configuration is unavailable")
+		}
+		return run(probe, reply, authority)
+	})
+	if !admitted || ctx.Err() != nil || configuredLocalBrowser() != runtime {
+		return productionUnobserved
 	}
-	if runtime != configuredLocalBrowser() {
-		return false, "Production browser runtime changed during readiness"
+	return err
+}
+
+func (e *executor) probeProductionBrowser(ctx context.Context, runtime localBrowserRuntime) (*bool, string, time.Time) {
+	result := func(err error, runStyle bool) (*bool, string, time.Time) {
+		now := time.Now()
+		var launch browserLaunchProbeError
+		switch {
+		case errors.Is(err, productionUnobserved):
+			return nil, "", now
+		case errors.Is(err, productionAccessAbsent):
+			return new(false), "", now
+		case errors.Is(err, context.DeadlineExceeded):
+			return new(false), productionBrowserTimeout, now
+		case errors.As(err, &launch):
+			return new(false), "Production browser launch failed: " + string(launch), now
+		case errors.Is(err, browserProbeError("identity_mismatch")):
+			return new(false), "Production browser reported an unexpected site-agents identity", now
+		case errors.Is(err, browserProbeError("auth_rejected")):
+			return new(false), "Production browser access was refused", now
+		case errors.Is(err, browserProbeError("unexpected_status")):
+			return new(false), "Production browser identity endpoint returned an unexpected status", now
+		}
+		var detail browserProbeError
+		if errors.As(err, &detail) {
+			return new(false), string(detail), now
+		}
+		if runStyle {
+			detail := "Production browser does not start the way a run starts it: " + err.Error()
+			log.Print(detail)
+			return new(false), detail, now
+		}
+		return new(false), "Production browser readiness could not be verified", now
 	}
-	return true, ""
+	// Avoid queueing a Chrome probe on hosts without access. Fetch the current
+	// credential again inside each grant because admission can outlast this read.
+	if _, err := e.productionProbeAccess(ctx); err != nil {
+		return result(err, false)
+	}
+	var checkedAt time.Time
+	err := e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, authority *browserAuthority) error {
+		home, err := os.MkdirTemp("", "fleet-browser-check-")
+		if err != nil {
+			return browserProbeError("Production browser probe could not prepare an isolated home")
+		}
+		defer os.RemoveAll(home)
+		checkedAt = time.Now()
+		return runBrowserIdentityProbe(probe, reply, authority.Config, home, authority)
+	})
+	if err != nil {
+		return result(err, false)
+	}
+	err = e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, _ *browserAuthority) error {
+		return runLocalBrowserProbe(probe, probe, runtime, reply, true, probeWait)
+	})
+	if err != nil {
+		return result(err, true)
+	}
+	return new(true), "", checkedAt
 }
