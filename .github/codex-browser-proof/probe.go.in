@@ -1,0 +1,202 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/phaseadmission"
+)
+
+func TestCodexBrowserWaitProof(t *testing.T) {
+	links, err := net.Interfaces()
+	noErr(t, err)
+	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || os.Getuid() == 0 ||
+		len(links) != 1 || links[0].Flags&net.FlagLoopback == 0 {
+		t.Fatal("requires the isolated GitHub-hosted Linux fixture")
+	}
+	browserZoomAdmissionSmoke(t, os.Getenv("WAIT_FLEET_EXECUTOR"))
+}
+
+func codexBrowserWaitProof(t *testing.T, owner *mcpOwner, dir string, journal *sql.DB,
+	queued <-chan phaseadmission.Key, stopped <-chan phaseadmission.Ticket, allow chan<- struct{},
+	settle func(string, phaseadmission.Key, ...bool)) {
+	t.Helper()
+	base := os.Getenv("WAIT_ARM") == "base"
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+	defer cancel()
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hang" {
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, "<!doctype html><title>Codex WAIT</title><main>original-call</main>")
+	}))
+	defer page.Close()
+	chrome := os.Getenv("FLEET_BROWSER_SMOKE_EXECUTABLE")
+	module := os.Getenv("FLEET_BROWSER_SMOKE_PLAYWRIGHT")
+	node, err := exec.LookPath("node")
+	noErr(t, err)
+	cfg := M{"previewOrigins": []string{page.URL}, "module": module, "executable": chrome,
+		"ownedExecutor": exe(), "captureDir": filepath.Join(dir, "captures")}
+	owner.mu.Lock()
+	owner.browser = &browserAuthority{Node: node, Config: cfg}
+	owner.mu.Unlock()
+	t.Setenv("HOME", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	t.Setenv(mcpOwnerPIDKey, fmt.Sprint(os.Getpid()))
+	noErr(t, os.Mkdir(filepath.Join(dir, "codex"), 0700))
+	spec := workerSpec{Harness: "codex", Work: dir, Execution: owner.execution, HeavyLocal: owner.heavyLocal,
+		Servers: M{"project-browser": projectBrowserServer(cfg, true)}}
+	servers, err := spec.wrapHarnessMCPServers(owner.socket, dir)
+	noErr(t, err)
+	cmd := exec.CommandContext(ctx, os.Getenv("WAIT_CODEX"), "app-server",
+		"-c", `approval_policy="never"`, "-c", `sandbox_mode="danger-full-access"`)
+	noErr(t, Harnesses["codex"].WireMCP(cmd, nil, servers, nil))
+	cmd.Dir, cmd.Stderr = dir, os.Stderr
+	var configured string
+	for _, arg := range cmd.Args {
+		if strings.HasPrefix(arg, "mcp_servers.project-browser.tool_timeout_sec=") {
+			configured = arg
+		}
+	}
+	if base && configured != "" || !base && configured != "mcp_servers.project-browser.tool_timeout_sec=5400" {
+		t.Fatalf("unexpected rendered timeout %q", configured)
+	}
+	t.Logf("arm=%s rendered_timeout=%q", os.Getenv("WAIT_ARM"), configured)
+	in, err := cmd.StdinPipe()
+	noErr(t, err)
+	out, err := cmd.StdoutPipe()
+	noErr(t, err)
+	noErr(t, cmd.Start())
+	closed := false
+	stop := func() {
+		if !closed {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			closed = true
+		}
+	}
+	defer stop()
+	responses := make(chan M, 24)
+	go func() {
+		defer close(responses)
+		scanner := bufio.NewScanner(out)
+		scanner.Buffer(make([]byte, 65536), 2<<20)
+		for scanner.Scan() {
+			if reply := decM(scanner.Text()); reply["id"] != nil {
+				select {
+				case responses <- reply:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	send := func(id int, method string, params M) {
+		req := M{"jsonrpc": "2.0", "method": method, "params": params}
+		if id != 0 {
+			req["id"] = id
+		}
+		_, err := fmt.Fprintln(in, enc(req))
+		noErr(t, err)
+	}
+	read := func(id int) M {
+		got := acpBrowserAwait(t, ctx, responses, fmt.Sprint("native response ", id))
+		if got["id"] != float64(id) {
+			t.Fatalf("unexpected native response: %s", enc(got))
+		}
+		return got
+	}
+	send(1, "initialize", M{"clientInfo": M{"name": "fleet-wait-proof", "version": "1"}})
+	if got := read(1); got["error"] != nil {
+		t.Fatalf("initialize: %s", enc(got))
+	}
+	send(0, "initialized", nil)
+	send(2, "thread/start", M{"cwd": dir, "ephemeral": true})
+	got := read(2)
+	thread := jStr(got, "result", "thread", "id")
+	if thread == "" {
+		t.Fatalf("thread start: %s", enc(got))
+	}
+	call := func(id int, tool string, args M) {
+		send(id, "mcpServer/tool/call", M{"threadId": thread, "server": "project-browser", "tool": tool, "arguments": args})
+	}
+	count := func(key phaseadmission.Key) int {
+		var starts int
+		noErr(t, journal.QueryRow("SELECT count(*) FROM heavy_command_reservation WHERE request_id=? AND generation=? AND pid IS NOT NULL",
+			key.ID, key.Generation).Scan(&starts))
+		return starts
+	}
+	since := time.Now()
+	call(3, "emulate", M{"viewport": "desktop", "colorScheme": "light"})
+	var key phaseadmission.Key
+	select {
+	case key = <-queued:
+	case unexpected := <-responses:
+		t.Fatalf("native call ended before admission submit: %s", enc(unexpected))
+	case <-time.After(30 * time.Second):
+		t.Fatal("original admission submit missing")
+	}
+	if count(key) != 0 {
+		t.Fatal("browser started before admission")
+	}
+	t.Logf("waiting id=%s generation=%d starts=0", key.ID, key.Generation)
+	if base {
+		got := read(3)
+		elapsed := time.Since(since)
+		if elapsed < 299*time.Second || !strings.Contains(enc(got), "timed out awaiting tools/call after 300s") || count(key) != 0 {
+			t.Fatalf("expected native 300s timeout before grant, after %s: %s", elapsed, enc(got))
+		}
+		t.Logf("base elapsed=%s result=%s starts=0", elapsed, enc(got))
+		stop()
+		ticket := acpBrowserAwait(t, ctx, stopped, "base cleanup after transport close")
+		if ticket.Key != key || ticket.Round != 0 {
+			t.Fatalf("base stopped another ticket: %v", ticket)
+		}
+		return
+	}
+	select {
+	case got := <-responses:
+		t.Fatalf("head ended before the grant: %s", enc(got))
+	case <-time.After(305 * time.Second):
+	}
+	if count(key) != 0 || len(queued) != 0 || len(stopped) != 0 {
+		t.Fatal("queued call allocated, resubmitted or stopped before grant")
+	}
+	allow <- struct{}{}
+	got = read(3)
+	if got["error"] != nil || jIsTrue(got, "result", "isError") || count(key) != 1 {
+		t.Fatalf("original native call failed or allocated more than once: %s", enc(got))
+	}
+	t.Logf("head elapsed=%s id=%s generation=%d starts=1 result=%s", time.Since(since), key.ID, key.Generation, enc(got))
+
+	since = time.Now()
+	call(4, "navigate", M{"url": page.URL + "/hang"})
+	got = read(4)
+	elapsed := time.Since(since)
+	if elapsed < 58*time.Second || elapsed > 80*time.Second || !strings.Contains(enc(got), "[navigation-timeout]") {
+		t.Fatalf("ordinary operation timeout after grant: %s after %s", enc(got), elapsed)
+	}
+	t.Logf("head post-grant operation elapsed=%s result=%s", elapsed, enc(got))
+	settle("Codex original browser", key)
+
+	call(5, "emulate", M{"viewport": "desktop", "colorScheme": "light"})
+	key = acpBrowserAwait(t, ctx, queued, "queued cancellation submit")
+	stop()
+	ticket := acpBrowserAwait(t, ctx, stopped, "queued cancellation stop")
+	if ticket.Key != key || ticket.Round != 0 || count(key) != 0 || len(queued) != 0 {
+		t.Fatal("cancelling the native transport before grant changed the ticket or started a browser")
+	}
+	t.Logf("head cancellation id=%s generation=%d round=0 starts=0", key.ID, key.Generation)
+}
