@@ -9636,9 +9636,11 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('meshy-preflight-client','fixture',ARRAY['http://localhost/callback'])`)
 		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','meshy-preflight-client','fixture',$3)`, agent, testOwnerEmail, token)
 		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: agent}
+		ctx, span := obs.Start(e.ctx, "meshy-preflight-audit", obs.KindInternal)
+		defer span.End(nil)
 		write := func(f func(q *Request) error) {
 			t.Helper()
-			if err := e.app.store.Write(e.ctx, nil, nil, f); err != nil {
+			if err := e.app.store.Write(ctx, nil, nil, f); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -9658,13 +9660,15 @@ func TestSQLRules(t *testing.T) {
 					return insertHubToolRun(q, auth, "", hubConnectionCall, hubToolOutcome{
 						callID: call, sharedRow: true, connection: connection, providerTool: "balance", projectID: ptr(project),
 						outcome: outcome, status: status, errorCode: code, meshyV2Read: preflight,
+						decision: obs.HTTPDecision(int(status), nil),
 					}, at, 5)
 				})
 			}
 			gateway := func() {
 				write(func(q *Request) error {
 					line := contract.CallLine{CallId: call, TokenSha256: ptr(agent), ExecutionId: ptr(""),
-						Connection: connection, Tool: "balance", Status: status, Outcome: outcome, ErrorCode: code, StartedAt: at, Ms: 5}
+						Connection: connection, Tool: "balance", Status: status, Outcome: outcome, ErrorCode: code, StartedAt: at, Ms: 5,
+						DecisionVersion: new(int64(obs.DecisionVersion))}
 					if preflight {
 						line.MeshyV2Read = ptr(true)
 					}
@@ -9710,9 +9714,14 @@ func TestSQLRules(t *testing.T) {
 			}
 			return row, tokenHealth
 		}
-		for _, succeeded := range []bool{true, false} {
-			v1, v2 := newID(), newID()
+		var failedV1, failedV2 []string
+		for _, hubFirst := range []bool{false, true} {
+			succeeded := !hubFirst
+			v1 := newID()
 			record(v1, succeeded, false, false)
+			if !succeeded {
+				failedV1 = append(failedV1, v1)
+			}
 			before, tokenBefore := readHealth()
 			want := "failed"
 			if succeeded {
@@ -9721,37 +9730,54 @@ func TestSQLRules(t *testing.T) {
 			if before.LastID != "call:"+v1 || before.HealthState != want || tokenBefore == "{}" {
 				t.Fatalf("missing v1 baseline: %+v, token %s", before, tokenBefore)
 			}
-			record(v2, !succeeded, true, !succeeded)
-			after, tokenAfter := readHealth()
-			if after != before || tokenAfter != tokenBefore {
-				t.Errorf("v2 changed ordinary health: %+v -> %+v, token %s -> %s", before, after, tokenBefore, tokenAfter)
-			}
-			var audited int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution e JOIN execution_spend s ON s.execution_id=e.id
-				WHERE e.id='call:'||$1 AND e.project_id=$2 AND s.connection=$3 AND e.data->'meshyV2Read'='true'::jsonb`, v2, project, connection).Scan(&audited); err != nil || audited != 1 {
-				t.Errorf("expected one project audit row for the v2 call, got %d, %v", audited, err)
-			}
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-				gaps, err := q.db().AgentGapFailedCalls(q.ctx(), gapTime(time.UnixMilli(at-1000)))
-				if err != nil {
-					return err
+			for _, v2Succeeded := range []bool{false, true} {
+				v2 := newID()
+				record(v2, v2Succeeded, true, hubFirst)
+				after, tokenAfter := readHealth()
+				if after != before || tokenAfter != tokenBefore {
+					t.Errorf("v2 changed ordinary health: %+v -> %+v, token %s -> %s", before, after, tokenBefore, tokenAfter)
 				}
-				hasCall := func(id string) bool {
-					return slices.ContainsFunc(gaps, func(call db.AgentGapFailedCallsRow) bool { return call.ID == "call:"+id })
+				if !v2Succeeded {
+					failedV2 = append(failedV2, v2)
+				} else {
+					var audited int
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution e JOIN execution_spend s ON s.execution_id=e.id
+						WHERE e.id='call:'||$1 AND e.project_id=$2 AND s.connection=$3 AND e.state='succeeded'
+						AND e.data->'meshyV2Read'='true'::jsonb`, v2, project, connection).Scan(&audited); err != nil || audited != 1 {
+						t.Errorf("expected one project audit row for the v2 success, got %d, %v", audited, err)
+					}
 				}
-				if hasCall(v2) || hasCall(v1) == succeeded {
-					return errors.New("gap rebuild must include the ordinary failure and exclude the diagnostic")
-				}
-				return nil
-			}); err != nil {
-				t.Error(err)
-			}
-			var v1Gap, v2Gap bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM agent_gap WHERE id='call:'||$1),
-				EXISTS (SELECT 1 FROM agent_gap WHERE id='call:'||$2)`, v1, v2).Scan(&v1Gap, &v2Gap); err != nil || v2Gap || v1Gap == succeeded {
-				t.Errorf("expected a gap only for the ordinary failure, got v1=%t v2=%t: %v", v1Gap, v2Gap, err)
 			}
 		}
+		checkGapsAndAudit := func(stage string) {
+			t.Helper()
+			for _, v2 := range failedV2 {
+				var audited int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution e JOIN execution_spend s ON s.execution_id=e.id
+					WHERE e.id='call:'||$1 AND e.project_id=$2 AND s.connection=$3 AND e.directed_by=$4 AND e.state='failed'
+					AND e.data->'meshyV2Read'='true'::jsonb AND e.data->>'agentConnectionId'=$5
+					AND e.data->>'errorCode'='provider-unreachable' AND e.data->'status'='502'::jsonb
+					AND e.data->'gatewayLine'='true'::jsonb AND e.data->'gatewayDecision' IS NOT NULL
+					AND e.data->'hubDecision'->>'traceId'=$6`, v2, project, connection, testOwnerEmail, agent, span.TraceID).Scan(&audited); err != nil || audited != 1 {
+					t.Errorf("%s: expected one attributed v2 failure with gateway decision and Hub trace, got %d, %v", stage, audited, err)
+				}
+				var v2Gap bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM agent_gap WHERE id='call:'||$1)`, v2).Scan(&v2Gap); err != nil || v2Gap {
+					t.Errorf("%s: expected no v2 gap, got %t, %v", stage, v2Gap, err)
+				}
+			}
+			for _, v1 := range failedV1 {
+				var class string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT class FROM agent_gap WHERE id='call:'||$1`, v1).Scan(&class); err != nil || class != "gateway-provider-down:"+connection {
+					t.Errorf("%s: expected v1 provider-down gap, got %q, %v", stage, class, err)
+				}
+			}
+		}
+		checkGapsAndAudit("before reclassification")
+		if _, err := reclassifyGaps(e.ctx, e.app, nil, 1, false); err != nil {
+			t.Fatal(err)
+		}
+		checkGapsAndAudit("after reclassification")
 	})
 
 	// An outside agent's connection_call has two records, the hub's and the gateway's line. Risk: its spend is lost or
