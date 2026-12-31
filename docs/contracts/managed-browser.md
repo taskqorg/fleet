@@ -218,6 +218,17 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   request path, refuses redirects and requires HTTP 200 with the exact `text/plain` bytes
   `dam-agents`. The adapter stops reading at the first mismatch or excess byte.
 
+### Private preview replay
+
+The private preview method uses the existing private network unit on an eligible Fleet host. The runner opens each scene in a fresh credential-free browser context. A recipe can set desktop or mobile size, click a CSS target, check visibility, compare exact text or an ARIA or data attribute, and capture the viewport. A failed step ends the batch with its scene and position and retains the completed frames. Fleet verifies returned PNG digests before handing the originals to artifact transfer. See the [Hub invocation](external-agents.md#private-preview-replay).
+
+The job requests the private zoom unit's existing `chrome-zoom` reservation through its worker owner before connecting to the unit. It retains the reservation through the unit connection and uses the same launch and cleanup journal as managed zoom replay. A missing owner binding refuses the job before opening the unit.
+
+- Each submission names the same project and task, an immutable preview input, and a declarative browser recipe. Fleet checks current caller and input access. The same request ID and inputs return the original run. Reusing the ID with different inputs conflicts. A new revision starts on the same task with independent browser state and preserves earlier results.
+- Fleet admits replay through its existing execution and host placement. The recipe can check readiness, identity, visibility and exact state, select an option, open a detail, verify both returns, and capture desktop and mobile views for three scenes. Fleet runs the allowed actions inside the credential-free private-scene boundary. Inputs confer no command, host path, network, site, or general browser access.
+- The run stores original PNGs and an ordered stage report as ordinary artifacts of the project for the task. The report binds the input revision, recipe and frame hashes to the run and records observed action results and stage errors. An interrupted or incomplete report cannot certify success. On terminal settlement, Fleet closes the browser and releases the execution slot and its scratch state, retaining only the result and diagnostic artifacts.
+- Measure from the request through the agent's inspected comparison, including queue time and artifact reads. Retain separate timings for cold and busy runs. Compare the batch with the equivalent step-by-step run on matching data and state.
+
 ## Site access grants
 
 - A restricted-role check uses a separately declared, explicitly selected `verify_read_only` target

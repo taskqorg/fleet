@@ -258,7 +258,36 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, bodySpan := hubPhase(r, "mcp.body")
-	body, err := io.ReadAll(io.LimitReader(r.Body, agentHubMaxRequestBodySize))
+	body, err := io.ReadAll(io.LimitReader(r.Body, agentHubMaxRequestBodySize+1))
+	large := len(body) > agentHubMaxRequestBodySize
+	if err == nil && large {
+		if !mayWriteProject(auth.person) {
+			http.Error(w, "MCP request too large", http.StatusRequestEntityTooLarge)
+			bodySpan.End(nil)
+			return
+		}
+		if _, err := a.verifyHubProjectAccess(r.Context(), auth.person, "fleet"); err != nil {
+			http.Error(w, "MCP request too large", http.StatusRequestEntityTooLarge)
+			bodySpan.End(nil)
+			return
+		}
+		// Charge the authenticated upload for its request, JSON copies and
+		// decoded bytes through dispatch, using the existing upload budget.
+		const reserved = int64(4 * hubPreviewRequestBytes)
+		if err := uploadMemory.acquire(r.Context(), reserved); err != nil {
+			bodySpan.End(err)
+			http.Error(w, "Upload memory busy", http.StatusServiceUnavailable)
+			return
+		}
+		defer uploadMemory.release(reserved)
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(partTime(hubPreviewRequestBytes)))
+		body, err = io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(body), r.Body), hubPreviewRequestBytes+1))
+		if len(body) > hubPreviewRequestBytes {
+			bodySpan.End(nil)
+			http.Error(w, "MCP upload part too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
 	bodySpan.End(err)
 	if err != nil {
 		writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
@@ -273,6 +302,10 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 			JSONRPC: "2.0",
 			Error:   &hubRPCError{Code: -32700, Message: "Invalid JSON-RPC request"},
 		})
+		return
+	}
+	if large && (rpc.Method != "tools/call" || jsonPathString(rpc.Params, "name") != hubPreviewUploadTool) {
+		http.Error(w, "MCP request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	r, rpcSpan := hubPhase(r, "mcp.rpc")
@@ -793,6 +826,9 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 	tools = append(tools, listHubSiteTool(projects)...)
 	tools = append(tools, listHubConnectionTools(projects)...)
 	tools = append(tools, listHubServerTools(projects)...)
+	if mayWriteProject(p) && slices.Contains(allIDs, "fleet") {
+		tools = append(tools, hubPreviewUploadSpec())
+	}
 	return append(tools, hubFleetTools(p, allIDs)...)
 }
 
@@ -926,6 +962,10 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		rawArgs = json.RawMessage(`{}`)
 	}
 	asked := rawArgs
+	if tool == hubPreviewUploadTool {
+		// Upload bytes are payload, not audit arguments.
+		asked = json.RawMessage(`{"projectId":"fleet"}`)
+	}
 	if taskCodeRef.MatchString(jsonPathString(asked, "taskId")) { // the operations take the task's id, agents also name its code
 		_ = a.store.Read(ctx, nil, func(q *Request) error { // an unknown code stays, and the operation refuses it
 			t, err := hubTask(q, asked)
@@ -960,7 +1000,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	} else {
 		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
-	callErr = a.hubElsewhere(dispatchCtx, auth.person, tool, rawArgs, callErr)
+	if tool != hubPreviewUploadTool {
+		callErr = a.hubElsewhere(dispatchCtx, auth.person, tool, rawArgs, callErr)
+	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
 		out.connection = "agent-hub"
@@ -1032,7 +1074,7 @@ func hubToolClass(tool string, fleet bool) string {
 	switch tool {
 	case "my_access", hubDoctorTool, hubRepairTool, "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "history_summary", "history_suggestions", "access_grants":
 		return "read"
-	case "artifact_get":
+	case "artifact_get", hubPreviewUploadTool:
 		return "artifact"
 	case "sql_schema", "sql_query", "sql_execute":
 		return "database"
@@ -1240,6 +1282,8 @@ func scopedPerson(p *Person, projectID string) *Person {
 
 func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	switch tool {
+	case hubPreviewUploadTool:
+		return a.dispatchHubPreviewUpload(ctx, auth, rawArgs)
 	case "my_access":
 		var projects []agentHubProject
 		var access contract.MyAccessReply

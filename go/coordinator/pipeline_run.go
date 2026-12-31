@@ -1045,6 +1045,10 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 			return err
 		}
 		if len(prev) > 0 {
+			if prev[0].PipelineID == contract.PrivatePreviewMethod &&
+				(q.person == nil || prev[0].RequestedBy.Email != q.person.Email || !mayWriteProject(q.person)) {
+				return fail(404, "Unknown private preview request")
+			}
 			if prev[0].Signature != signature {
 				return fail(409, "Request identity conflict")
 			}
@@ -1072,6 +1076,30 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 			return err
 		}
 		method := agentView[labMethod](entry)
+		if method.ID == contract.PrivatePreviewMethod {
+			boundTask := taskID
+			if strings.HasPrefix(q.agent, "execution:") {
+				parent, err := q.db().PipelineCaller(q.ctx(), strings.TrimPrefix(q.agent, "execution:"))
+				if err != nil {
+					return err
+				}
+				boundTask = deref(parent.TaskID)
+			}
+			if !mayWriteProject(q.person) || boundTask == "" {
+				return fail(403, "Private preview requires project write access and an existing task")
+			}
+			if len(staged) != 1 || len(pending) != 0 || staged[0].Path != contract.PrivatePreviewInput {
+				return fail(400, "Private preview requires one stored preview.json artifact")
+			}
+			input, err := artifactRow(withTx(q), q.app, staged[0].ArtifactID)
+			if err != nil {
+				return err
+			}
+			if deref(input.ProjectID) != projectID || input.Role != "attachment" || input.State != "stored" ||
+				input.Size <= 0 || input.Size > contract.PrivatePreviewPackageBytes {
+				return fail(400, "Private preview requires a stored project upload within the package size")
+			}
+		}
 		file := method.Pipeline
 		if file == "" {
 			return fail(400, "Selected method is task-bound. Start the project designer role on the task.")

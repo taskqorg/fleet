@@ -259,7 +259,7 @@ func uploadBegin(q *Request, b *contract.ArtifactUploadBeginRequest) (contract.A
 	if !mayAccessProjectID(q.person, deref(projectID)) && (projectID != nil || !hasRole(q.person, "architect")) {
 		return none, fail(404, "Unknown project")
 	}
-	u, err := uploadInsert(q, q.person.Email, b.Name, deref(b.MediaType), b.Size, sessionID, projectID)
+	u, err := uploadInsert(q, q.person.Email, b.Name, deref(b.MediaType), b.Size, sessionID, projectID, nil)
 	if err != nil {
 		return none, err
 	}
@@ -272,14 +272,14 @@ func uploadBegin(q *Request, b *contract.ArtifactUploadBeginRequest) (contract.A
 
 // uploadInsert records a new upload of person's into projectID (and sessionID) on a reachable store of the project:
 // artifact_upload_begin's, and an input by reference's (pipeline_refs.go).
-func uploadInsert(q *Request, person, name, mediaType string, size int64, sessionID, projectID *string) (upload, error) {
+func uploadInsert(q *Request, person, name, mediaType string, size int64, sessionID, projectID *string, preview *hubPreviewUploadPin) (upload, error) {
 	part := uploadGrid(size)
 	if part == 0 {
 		return upload{}, fail(400, "A file this large is more than the transfer protocol carries (10,000 parts of 95 MiB)")
 	}
 	name = attachmentName(name)
 	u := upload{ID: newID(), Person: person, SessionID: sessionID, ProjectID: projectID, uploadPayload: uploadPayload{Name: name,
-		MediaType: mediaTypeOf(name, mediaType), Size: size, PartBytes: part, Parts: []S3Part{}, CreatedAt: nowMs()}}
+		MediaType: mediaTypeOf(name, mediaType), Size: size, PartBytes: part, Parts: []S3Part{}, CreatedAt: nowMs(), Preview: preview}}
 	target, err := selectStore(withTx(q), q.app, artifactLocations(q.app, projectID), "")
 	if err != nil {
 		return upload{}, err
@@ -310,16 +310,17 @@ type upload struct {
 }
 
 type uploadPayload struct {
-	Name      string   `json:"name"`
-	MediaType string   `json:"mediaType"`
-	Size      int64    `json:"size"`
-	PartBytes int64    `json:"partBytes"`
-	Parts     []S3Part `json:"parts"`
-	CreatedAt int64    `json:"createdAt"`
-	StoreID   string   `json:"storeId"`
-	Staging   string   `json:"staging"`
-	Sha       string   `json:"sha,omitempty"`       // the running SHA-256 of the parts received (hashState)
-	Completed bool     `json:"completed,omitempty"` // the store's upload is complete: the staging object holds the file
+	Preview   *hubPreviewUploadPin `json:"preview,omitempty"`
+	Name      string               `json:"name"`
+	MediaType string               `json:"mediaType"`
+	Size      int64                `json:"size"`
+	PartBytes int64                `json:"partBytes"`
+	Parts     []S3Part             `json:"parts"`
+	CreatedAt int64                `json:"createdAt"`
+	StoreID   string               `json:"storeId"`
+	Staging   string               `json:"staging"`
+	Sha       string               `json:"sha,omitempty"`       // the running SHA-256 of the parts received (hashState)
+	Completed bool                 `json:"completed,omitempty"` // the store's upload is complete: the staging object holds the file
 }
 
 func uploadOf(r db.UploadGetRow) (upload, error) {
@@ -466,6 +467,9 @@ func (a *App) uploadPart(w http.ResponseWriter, r *http.Request) {
 		u, err := a.uploadRecord(ctx, q.person, id)
 		if err != nil {
 			return nil, err
+		}
+		if u.Preview != nil {
+			return nil, fail(404, "Unknown upload")
 		}
 		if aid := deref(u.ArtifactID); aid != "" {
 			return a.uploadView(ctx, q.person, aid)
@@ -681,6 +685,14 @@ func (a *App) finishUpload(ctx context.Context, p *Person, id string) (any, erro
 // finishNow completes the store upload once, copies the staging object to its content key and records the stored
 // attachment with its verified copy; each step repeats safely.
 func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
+	h, err := hashFrom(u.Sha)
+	if err != nil {
+		return nil, err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if u.Preview != nil && sum != u.Preview.SHA256 {
+		return nil, fail(409, "Private preview bytes differ from the submitted digest")
+	}
 	s, t, err := a.uploadStore(ctx, u)
 	if err != nil {
 		return nil, err
@@ -709,11 +721,6 @@ func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
 			return nil, err
 		}
 	}
-	h, err := hashFrom(u.Sha)
-	if err != nil {
-		return nil, err
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
 	projectID := u.ProjectID
 	// As artifactReserve: purged content is never stored again.
 	if purged, err := connDB(ctx, a).UploadContentPurged(ctx, db.UploadContentPurgedParams{ProjectKey: projectKey(projectID), ContentHash: sum}); err != nil {
