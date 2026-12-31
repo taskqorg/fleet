@@ -1436,20 +1436,17 @@ func artifactParts(q *Request, b *contract.ArtifactPartsRequest) (any, error) {
 }
 
 // clearCommittedUpload clears only the multipart session that the store already completed or lost.
-func clearCommittedUpload(ctx context.Context, a *App, artifactID string, c *copyRow) error {
-	return txCtx(ctx, a, func(tx pgx.Tx) error {
+func clearCommittedUpload(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) error {
+	return writeArtifactReservation(ctx, a, x, s, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
-		if err := lockArtifactCopy(tctx, tx, artifactID, c.StoreID); err != nil {
-			return err
-		}
-		fresh, err := copyOf(tctx, a, artifactID, c.StoreID)
+		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil {
 			return err
 		}
 		if !c.sameReservation(fresh) {
 			return fail(503, "Artifact reservation changed")
 		}
-		return lease(tctx, a, artifactID, c.StoreID, true, false)
+		return lease(tctx, a, x.ID, s.ID, true, false)
 	})
 }
 
@@ -1494,7 +1491,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	if c.UploadID != nil {
 		if err := t.CompleteMultipartUpload(s.Bucket, *c.StagingKey, *c.UploadID, parts); err != nil {
 			if isMissingUpload(err) {
-				if err := clearCommittedUpload(ctx, a, x.ID, c); err != nil {
+				if err := clearCommittedUpload(ctx, a, x, s, c); err != nil {
 					return nil, err
 				}
 				return nil, failCode(409, "Multipart upload session not found (NoSuchUpload)", "no_such_upload")
@@ -1507,7 +1504,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 		return nil, err
 	}
 	if size < 0 {
-		if err := clearCommittedUpload(ctx, a, x.ID, c); err != nil {
+		if err := clearCommittedUpload(ctx, a, x, s, c); err != nil {
 			return nil, err
 		}
 		return nil, failCode(409, "Staging object not found (NoSuchKey)", "no_such_key")
