@@ -12604,6 +12604,23 @@ func checkPipelineRequestRecovery(t *testing.T, e *testCoordEnv) {
 	if code, reply := e.callJSON(t, "POST", contract.RouteProjectOperations.Path, native, headers); code != 403 {
 		t.Fatalf("native recovery accepted an unbound project: %d %v", code, reply)
 	}
+	// When fleetOperations also advertises pipeline_get, the executor calls agent-tools.
+	for _, check := range []struct {
+		args doc
+		want int
+	}{
+		{doc{"requestId": requestID}, 200},
+		{doc{"runId": run.Id}, 200},
+		{doc{"projectId": other, "requestId": requestID}, 403},
+	} {
+		wire := contract.AgentToolsRequest{HostId: host, CommandId: command, ExecutionId: new(execution),
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "pipeline_get", "arguments": check.args}}),
+		}
+		code, reply := e.callJSON(t, "POST", contract.RouteAgentTools.Path, wire, headers)
+		if code != check.want || code == 200 && !strings.Contains(string(jsonBytes(reply)), run.Id) {
+			t.Fatalf("native agent-tools pipeline_get %v: %d %v, want %d", check.args, code, reply, check.want)
+		}
+	}
 	// An app and its approver are separate callers, as are two apps of one project.
 	const appID, appRequest = "invented-recovery-app", "invented-app-request"
 	lifecycleSQL(t, e, `INSERT INTO project_app(id,project_id,name,state,request_id,asked_by,approved_by,payload,created_at,updated_at)

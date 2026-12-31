@@ -870,7 +870,11 @@ func init() {
 					}
 				}
 			}
-			if name == "project_update" || name == "project_prepare_checkout" || name == "project_context" || name == "project_readiness" || name == "service_grant_ask" || name == "service_grant_status" || isResourceRead(name) {
+			pipelineRecovery := name == "pipeline_get" && a["requestId"] != nil
+			if pipelineRecovery && a["projectId"] != nil && rawText(a["projectId"]) == "" {
+				return nil, fail(400, "Expected exact projectId")
+			}
+			if name == "project_update" || name == "project_prepare_checkout" || name == "project_context" || name == "project_readiness" || name == "service_grant_ask" || name == "service_grant_status" || isResourceRead(name) || pipelineRecovery {
 				out, err := projectAgentArguments(q, a, executionID, isResourceRead(name))
 				if err != nil {
 					return nil, err

@@ -17,7 +17,7 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 	db := journal(t)
 	_, err := db.Exec("INSERT INTO commands(id,body) VALUES('command','{\"id\":\"command\",\"executionId\":\"execution\",\"kind\":\"start\"}')")
 	noErr(t, err)
-	offered := []any{M{"name": "gitlab_ci_jobs"}, M{"name": "telemetry_summary"}, M{"name": "project_readiness"}}
+	offered := []any{M{"name": "gitlab_ci_jobs"}, M{"name": "telemetry_summary"}, M{"name": "project_readiness"}, M{"name": "pipeline_get"}}
 	call := func(name string, args M) string {
 		t.Helper()
 		r, err := delegationCall(name, args, M{"hostId": "host", "commandId": "command", "executionId": "execution", "projectId": "fixture", "operations": offered}, db)
