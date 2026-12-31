@@ -57,6 +57,8 @@ export function through(rows: readonly Mark[], at: number) {
   return left;
 }
 
+const dateTime = (at: number) => new Date(at).toISOString().replace('T', ' ').replace('Z', ' UTC');
+
 const duration = (ms: number) => {
   const minutes = Math.floor(ms / 60_000);
   return minutes ? (minutes >= 60 ? Math.floor(minutes / 60) + 'h' : '') + minutes % 60 + 'm' : Math.round(ms / 1000) + 's';
@@ -163,7 +165,7 @@ export function Timeline(p: {
     </div>
     <div class="atlas-overview-row">
       <div class="atlas-overview-controls">
-        <span class="atlas-trail-label" title={'History start ' + utc(p.history) + ' UTC'}><span class="atlas-duration-label">Trail </span>{duration(Math.max(0, p.start - p.history))}</span>
+        <span class="atlas-trail-label" title={'History start ' + dateTime(p.history)}><span class="atlas-duration-label">Trail </span>{duration(Math.max(0, p.start - p.history))}</span>
         <span class="atlas-activity-label" title="Activity duration"><span class="atlas-duration-label">Activity </span>{duration(p.span)}</span>
         <Button label="Solo" kind="quiet" pressed={p.solo} onClick={p.soloToggle} />
         <Button label="Latest" kind="quiet" onClick={p.latest} />
@@ -177,7 +179,7 @@ export function Timeline(p: {
           style={{ left: (100 * ratio(p.start)) + '%', width: (100 * (ratio(p.start + p.span) - ratio(p.start))) + '%' }} />
         <For each={handles}>{([kind, label], index) => <span class="atlas-overview-handle" role="slider" tabindex={0}
           aria-label={label} aria-valuemin={limits(kind)[0]} aria-valuemax={limits(kind)[1]} aria-valuenow={boundary(kind)}
-          aria-valuetext={utc(boundary(kind), 3) + ' UTC'} data-handle={kind}
+          aria-valuetext={dateTime(boundary(kind))} data-handle={kind}
           style={{ left: positions()[index()] + 'px' }}
           onPointerDown={event => {
             if (event.button !== 0 || !event.isPrimary || !width()) return;

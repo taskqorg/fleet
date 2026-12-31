@@ -212,7 +212,7 @@ export function Atlas(props: { extensions?: Extensions }) {
   const [clock, setClock] = createSignal(Date.now());
   let root: HTMLElement | undefined, canvas: HTMLElement | undefined, graphics: HTMLDivElement | undefined;
   let activityLayer: HTMLCanvasElement | undefined;
-  const panel = () => root?.querySelector<HTMLElement>('.atlas-items');
+  const panel = () => root?.querySelector<HTMLElement>('.atlas-items > .vl');
   let gesture: { x: number; y: number; cx: number; cy: number; moved: boolean } | undefined;
   let wheel: { start: Entry; camera: Camera } | undefined;
   let wheelFrame = 0;
@@ -240,6 +240,9 @@ export function Atlas(props: { extensions?: Extensions }) {
     setRetained(null);
     setProjection(null);
     latestPending = false;
+    rangeEntry = undefined;
+    rangeAnchor = undefined;
+    rangePreview = undefined;
     cancelAnimationFrame(wheelFrame);
     clearTimeout(wheelEnd);
     wheel = undefined;
@@ -368,12 +371,16 @@ export function Atlas(props: { extensions?: Extensions }) {
     return allMarks().filter(r => r.at >= history() && r.at <= end() && (!target || r.fact[target.kind] === target.id));
   });
   const filtered = createMemo(() => rangeMarks().filter(r => accepts(r, query(), filters())));
-  const activity = createMemo(() => filtered().slice(through(filtered(), start() - .001), through(filtered(), start() + span())));
-  const visible = createMemo(() => solo() ? activity() : filtered());
-  const trailFailures = createMemo(() => failures(filtered()) - failures(activity()));
-  const shownFailures = () => solo() ? failures(activeRows()) : trailFailures() + failures(activeRows());
+  const trailEnd = createMemo(() => through(filtered(), start()));
+  const activityEnd = createMemo(() => through(filtered(), start() + span()));
+  const trail = createMemo(() => filtered().slice(0, trailEnd()));
+  const activity = createMemo(() => filtered().slice(trailEnd(), activityEnd()));
+  const visible = createMemo(() => solo() ? activity() : filtered().slice(0, activityEnd()));
+  const trailFailures = createMemo(() => failures(trail()));
+  const shownFailures = () => (solo() ? 0 : trailFailures()) + failures(activeRows());
   const reached = createMemo(() => through(activity(), start() + offset()));
   const activeRows = createMemo(() => activity().slice(0, reached()));
+  const revealedAt = () => activeRows().at(-1)?.at ?? start();
   const groupCounts = (rows: readonly Mark[]) => {
     const counts = new Map<string, number>();
     for (const row of rows) {
@@ -399,7 +406,7 @@ export function Atlas(props: { extensions?: Extensions }) {
   });
   const selectionRows = createMemo(() => {
     const name = operation();
-    const rows = chosen().toReversed();
+    const rows = chosen().slice(0, through(chosen(), revealedAt())).toReversed();
     if (!name) return rows;
     const runCounts = Object.groupBy(visible(), r => r.run ?? '');
     const exceptions = visible().filter(r => r.tool === name && r.run && runCounts[r.run]?.length === 1 &&
@@ -482,7 +489,9 @@ export function Atlas(props: { extensions?: Extensions }) {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     context.clearRect(0, 0, width, height);
     if (untrack(atlasDepth) === 'groups' || !rows.length) return;
-    const colors = getComputedStyle(target);
+    const activityColor = getComputedStyle(target).color;
+    const failureControl = root?.querySelector('.atlas-failure');
+    const failureColor = failureControl ? getComputedStyle(failureControl).color : activityColor;
     const selectedFocus = untrack(focus);
     for (const row of rows) {
       if (selectedFocus && !matches(row, selectedFocus)) continue;
@@ -490,7 +499,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       if (!point) continue;
       const [x, y] = point;
       const failed = row.outcome === 'error' || row.outcome === 'refused';
-      context.fillStyle = colors.getPropertyValue(failed ? '--danger-fg' : '--id-teal');
+      context.fillStyle = failed ? failureColor : activityColor;
       context.beginPath();
       if (failed) {
         context.moveTo(x, y - 3); context.lineTo(x + 3, y);
@@ -522,7 +531,7 @@ export function Atlas(props: { extensions?: Extensions }) {
     return element?.closest('.atlas-explore') ? workFocus : element ?? undefined;
   };
   const remember = (opener = activeOpener()): Entry => ({
-    view: view(), offset: offset(), direction: direction(), scroll: panel()?.scrollTop ?? 0, routeScroll: routeScroll()?.scrollTop ?? 0, opener,
+    view: wheel ? { ...view(), ...wheel.camera } : view(), offset: offset(), direction: direction(), scroll: panel()?.scrollTop ?? 0, routeScroll: routeScroll()?.scrollTop ?? 0, opener,
     returnKey: opener?.getAttribute('data-return-key') ?? undefined,
   });
   const record = (entry: Entry) => {
@@ -542,19 +551,24 @@ export function Atlas(props: { extensions?: Extensions }) {
     const { start, camera } = wheel;
     wheel = undefined;
     setWheelActive(false);
-    if (!sameCamera(start.view, camera)) record(start);
-    setPaintCamera(sameCamera(start.view, camera) ? start.view : camera);
+    const changed = !sameCamera(start.view, camera);
+    if (changed) record(start);
+    setPaintCamera(changed ? camera : start.view);
+    return changed ? start : undefined;
   };
   const push = (opener = activeOpener()) => {
+    const entry = remember(opener);
     finishWheel();
-    record(remember(opener));
+    record(entry);
   };
   const restore = (later = false) => {
-    finishWheel();
+    const current = remember();
+    const wheelEdit = finishWheel();
+    if (later && wheelEdit) return;
     const [stack, setStack, setOther] = later ? [forward, setForward, setBack] : [back, setBack, setForward];
-    const previous = stack().at(-1);
+    const previous = wheelEdit ?? stack().at(-1);
     if (!previous) return;
-    setOther(entries => [...entries.slice(-79), remember()]);
+    setOther(entries => [...entries.slice(-79), current]);
     setStack(entries => entries.slice(0, -1));
     clearTimeout(cameraEnd);
     setPaintCamera(previous.view);
@@ -773,9 +787,9 @@ export function Atlas(props: { extensions?: Extensions }) {
     cameraEnd = setTimeout(() => setPaintCamera(untrack(camera)), 160);
   };
   const zoom = (by: number) => {
-    finishWheel();
-    const next = cameraAt(view(), by);
-    if (sameCamera(view(), next)) return;
+    const current = wheel?.camera ?? view();
+    const next = cameraAt(current, by);
+    if (sameCamera(current, next)) return;
     push();
     moveCamera(next);
   };
@@ -812,25 +826,30 @@ export function Atlas(props: { extensions?: Extensions }) {
   });
   let rangeEntry: Entry | undefined;
   let rangeAnchor: { start: number; history: number; end: number } | undefined;
+  let rangePreview: ReturnType<typeof adjustWindow> | undefined;
   const beginRange = () => {
-    finishWheel();
     rangeEntry = remember();
+    finishWheel();
+    rangePreview = undefined;
     rangeAnchor = { start: start(), history: history(), end: end() };
     patch({ playing: false });
   };
   const adjustRange = (handle: RangeHandle, delta: number) => {
-    if (!rangeEntry || !rangeAnchor || !delta) return;
+    if (!rangeEntry || !rangeAnchor) return;
     const original = rangeEntry.view;
     const next = adjustWindow({ ...rangeAnchor, floor: rangeAnchor.end - dayMs, span: original.span, offset: rangeEntry.offset }, handle, delta);
+    rangePreview = next;
     patch({ historyStart: next.history, historyEnd: rangeAnchor.end, fixedStart: next.start, span: next.span, playing: false });
     setOffset(next.offset);
   };
   const finishRange = () => {
-    const before = rangeEntry, origin = rangeAnchor;
+    const before = rangeEntry, origin = rangeAnchor, next = rangePreview;
     rangeEntry = undefined;
     rangeAnchor = undefined;
+    rangePreview = undefined;
     if (!before || !origin) return;
-    if (start() === origin.start && span() === before.view.span && history() === origin.history) {
+    // The final keyboard edit and its commit can run inside the same DOM event.
+    if (!next || next.start === origin.start && next.span === before.view.span && next.history === origin.history) {
       setView(before.view);
       setOffset(before.offset);
       return;
@@ -886,6 +905,12 @@ export function Atlas(props: { extensions?: Extensions }) {
     const position = view().playing ? saved.offset : offset();
     return raw === namedValue(view(), position, direction()) ? selected.name : null;
   });
+  const viewsLabel = () => {
+    const current = view().preset;
+    if (!current) return 'Views';
+    if (!cleanView()) return current + ' · Modified';
+    return Object.hasOwn(presets, current) ? 'Views' : current;
+  };
   const freshness = () => {
     const reply = snapshot();
     if (feed.error || feed.state === 'offline' || feed.state === 'signed-out') return 'Freshness unknown';
@@ -974,10 +999,10 @@ export function Atlas(props: { extensions?: Extensions }) {
   }}>
     <div class="atlas-top">
       <div class="atlas-explore" role="group" aria-label="Exploration history">
-        <Button label={view().preset && !cleanView() ? 'Views · Modified' : 'Views'} icon="layers-2" cls="atlas-views-trigger" kind="quiet"
-          name={view().preset && !cleanView() ? view().preset + ' · Modified' : 'Atlas views'}
+        <Button label={viewsLabel()} icon="layers-2" cls="atlas-views-trigger" kind="quiet"
+          name={viewsLabel() === 'Views' ? 'Atlas views' : viewsLabel()}
           expanded={showViews()} onClick={() => { closeSearch(); setShowViews(!showViews()); }}>
-          <span class="atlas-views-label">{view().preset && !cleanView() ? 'Views · Modified' : 'Views'}</span>
+          <span class="atlas-views-label">{viewsLabel()}</span>
         </Button>
         <Show when={showViews()}>
           <div class="atlas-view-menu" aria-label="Atlas views">
@@ -1063,7 +1088,7 @@ export function Atlas(props: { extensions?: Extensions }) {
               requestAnimationFrame(() => panel()?.querySelector<HTMLElement>('button')?.focus());
             }} />
           <span class="atlas-map-counts">
-            <span>Trail <b>{formatCount(filtered().length - activity().length)}</b></span>
+            <span>Trail <b>{formatCount(solo() ? 0 : trail().length)}</b></span>
             <span>Activity <b>{formatCount(reached())}/{formatCount(activity().length)}</b></span>
             <Button label={'Failed ' + formatCount(shownFailures())} cls="atlas-failure" kind="quiet"
               pressed={filters().some(f => f.field === 'outcome' && f.value === 'Failed')} onClick={() => {

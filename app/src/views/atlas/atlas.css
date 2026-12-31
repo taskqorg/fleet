@@ -85,6 +85,8 @@
   padding: 2px 10px 4px;
   border-bottom: 1px solid var(--line);
 }
+.atlas-views-trigger { max-width: min(38vw, 220px); }
+.atlas-views-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .atlas-view-menu {
   position: absolute;
   inset: 100% auto auto 10px;
@@ -125,7 +127,8 @@
 .atlas-map-graphics svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .atlas-map-graphics .canvas-art { opacity: .62; }
 .atlas-quiet-points { opacity: .65; }
-.atlas-map-activity { pointer-events: none; }
+.atlas-map-activity { pointer-events: none; color: var(--id-teal); }
+.atlas-map-counts .atlas-failure { color: var(--danger-fg); }
 .atlas-map path, .atlas-map circle { vector-effect: non-scaling-stroke; }
 .atlas-map text { font-family: var(--font-sans); user-select: none; pointer-events: none; }
 .atlas-map .canvas-caption text { paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
@@ -166,7 +169,7 @@
 .atlas-interval { display: flex; gap: 6px; flex-wrap: wrap; justify-content: space-between; }
 .atlas-links { flex-wrap: wrap; }
 .atlas-links .btn { color: var(--id-sky); padding-inline: 4px; }
-.atlas-items { flex: 1; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.atlas-items > .vl { scrollbar-width: thin; overscroll-behavior: contain; }
 
 .atlas-items .atlas-item {
   width: 100%;
