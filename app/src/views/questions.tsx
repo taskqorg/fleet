@@ -112,7 +112,7 @@ function QuestionDetail(props: { id: string }) {
   const error = () => workFault('Question', failed() ? failed()!.status : 404);
   return <>
     <WorkReturn parent="/questions" />
-    <article class="detail" data-ui="detail" aria-label="Question" tabindex={-1}>
+    <article class="detail" data-ui="detail" data-question-detail aria-label="Question" tabindex={-1}>
       <DetailHead title={q()?.text.split("\n", 1)[0] || "Question"} />
       <Switch fallback={<Skeleton rows={3} />}>
         <Match when={!q() && (failed() || read.data || (resolved.data && !id()))}>
