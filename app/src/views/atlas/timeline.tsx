@@ -2,7 +2,7 @@ import { For, createMemo, createSignal, onSettled } from 'solid-js';
 import { Button, PickMenu, RangeInput } from '../../../../packages/ui/src/index.ts';
 import { action, type Mark } from './model.ts';
 
-export const minSpan = 1000;
+export const minSpan = 60_000;
 export const speeds = [1, 5, 10, 30, 120] as const;
 export const repeatModes = ['bounce', 'once', 'loop'] as const;
 export type RepeatMode = typeof repeatModes[number];
@@ -95,7 +95,7 @@ export function Timeline(p: {
     }
     return buckets.map(rows => ({
       lead: rows.find(r => r.id === p.selected) ?? rows.find(r => r.outcome === 'error' || r.outcome === 'refused') ?? rows[0],
-      at: rows[0].at, ids: rows.map(r => r.id),
+      ids: rows.map(r => r.id),
     }));
   });
   const boundary = (kind: RangeHandle) => ({
@@ -130,7 +130,10 @@ export function Timeline(p: {
       <div class="atlas-transport">
         <Button label={p.direction > 0 ? 'Reverse playback' : 'Play forward'} icon={p.direction > 0 ? 'arrow-right' : 'arrow-left'} iconOnly
           kind="quiet" onClick={p.reverse} />
-        <Button label={p.playing ? 'Pause' : 'Play'} icon={p.playing ? 'pause' : 'play'} kind="quiet" cls="atlas-play" onClick={p.play} />
+        <Button label={p.playing ? 'Pause' : 'Play'} name={p.playing ? 'Pause' : 'Play'} icon={p.playing ? 'pause' : 'play'}
+          kind="quiet" cls="atlas-play" onClick={p.play}>
+          <span class="atlas-play-label">{p.playing ? 'Pause' : 'Play'}</span>
+        </Button>
         <PickMenu label="Playback speed" icon="clock" value={String(p.speed)} options={speeds.map(speed => [String(speed), speed + '×'])}
           onChange={speed => p.changeSpeed(Number(speed) as Speed)} />
         <Button label={p.mode[0].toUpperCase() + p.mode.slice(1)} name={'Playback mode: ' + p.mode} kind="quiet" onClick={p.repeat} />
@@ -149,7 +152,8 @@ export function Timeline(p: {
           }} />
         <div class="atlas-cursor-position" aria-hidden="true" style={{ translate: (100 * p.offset / p.span) + '% 0' }}><i /></div>
         <For each={dots()}>{dot => <span class="atlas-dot-position" data-outcome={dot.lead.outcome}
-          style={{ left: (100 * (dot.at - p.start) / p.span) + '%' }}>
+          style={{ left: (100 * (dot.lead.at - p.start) / p.span) + '%',
+            '--atlas-dot-stack': dot.ids.slice(1, 5).map((_, i) => '0 ' + (i % 2 ? 1 : -1) * (Math.floor(i / 2) + 1) * 4 + 'px currentColor').join(',') || 'none' }}>
           <Button cls="atlas-activity-dot" label="•" kind="quiet"
             name={utc(dot.lead.at, 3) + ' · ' + action(dot.lead) + (dot.ids.length > 1 ? ' · ' + dot.ids.length + ' events' : '')}
             pressed={dot.ids.includes(p.selected ?? '')} onClick={() => { p.seek(dot.lead.at - p.start); p.open(dot.ids); }} />
@@ -159,8 +163,8 @@ export function Timeline(p: {
     </div>
     <div class="atlas-overview-row">
       <div class="atlas-overview-controls">
-        <span class="atlas-trail-label" title={'History start ' + utc(p.history) + ' UTC'}>Trail {duration(Math.max(0, p.start - p.history))}</span>
-        <span class="atlas-activity-label">Activity {duration(p.span)}</span>
+        <span class="atlas-trail-label" title={'History start ' + utc(p.history) + ' UTC'}><span class="atlas-duration-label">Trail </span>{duration(Math.max(0, p.start - p.history))}</span>
+        <span class="atlas-activity-label" title="Activity duration"><span class="atlas-duration-label">Activity </span>{duration(p.span)}</span>
         <Button label="Solo" kind="quiet" pressed={p.solo} onClick={p.soloToggle} />
         <Button label="Latest" kind="quiet" onClick={p.latest} />
       </div>
@@ -191,12 +195,13 @@ export function Timeline(p: {
           }}
           onLostPointerCapture={() => { drag = undefined; p.finish(); }}
           onKeyDown={event => {
-            const keys = ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'Home', 'End'];
+            const keys = ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'];
             const key = keys.indexOf(event.key);
             if (key < 0) return;
             event.preventDefault();
             const delta = key < 4 ? (key < 2 ? -1 : 1) * (event.shiftKey ? 60_000 : 1000)
-              : limits(kind)[key - 4] - boundary(kind);
+              : key < 6 ? limits(kind)[key - 4] - boundary(kind)
+              : (key === 6 ? -1 : 1) * 60 * 60_000;
             p.begin(); p.adjust(kind, delta); p.finish();
           }} />}</For>
       </div>

@@ -384,6 +384,10 @@ export function Atlas(props: { extensions?: Extensions }) {
   };
   const activeGroups = createMemo(() => groupCounts(activeRows()));
   const activityTotals = createMemo(() => groupCounts(activity()));
+  const activityErrors = createMemo(() => groupCounts(activity().filter(row => row.outcome === 'error')));
+  const reachedErrors = createMemo(() => groupCounts(activeRows().filter(row => row.outcome === 'error')));
+  const groupFailures = (name: string, rows: readonly Mark[]) => solo() ? reachedErrors().get(name) ?? 0
+    : failures(rows) - (activityErrors().get(name) ?? 0) + (reachedErrors().get(name) ?? 0);
   const atlasDepth = createMemo(() => view().depth);
   const colonies = createMemo(() => singletonBuckets(visible()));
   const suffixes = createMemo(() => uniqueSuffixes(visible()));
@@ -932,29 +936,29 @@ export function Atlas(props: { extensions?: Extensions }) {
         ...selectionRows().map(event => ({ id: 'event:' + event.id, event }))]
       : railGroups().map(group => ({ id: 'group:' + group.name, group })));
   const renderGroupRow = (g: GroupRow) => <Button cls="atlas-item" kind="quiet" label={g.name} name={isColony(g.name) ? colonyName(g.name) + ' · ' + g.rows.length + ' successful reads' : undefined} returnKey={'atlas-group:' + g.name} onClick={e => group(g.name, view().lens, true, e.currentTarget as Element)}>
-              <i data-family="" data-outcome={singleton(g.rows) ? g.rows[0].outcome : undefined} class={failures(g.rows) ? 'atlas-failed' : undefined}
-                style={{ '--atlas-family-tone': map.tone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0]) }} aria-hidden="true" /><span>
-                <b>{isColony(g.name) ? colonyName(g.name) : singleton(g.rows) ? rowOperation(g.rows[0])
-                  : [view().lens === 'runs' ? g.rows.find(r => r.run && r.host)?.host : undefined, g.name].filter(Boolean).join(' · ')}</b>
-                <small>{isColony(g.name) ? (g.rows.every(r => r.read === true) ? 'Reads' : g.rows.every(r => r.read === false) ? 'Changes' : '')
-                  : singleton(g.rows) ? [context(g.rows[0]), accessKind(g.rows[0]), suffix(g.rows[0])].filter(Boolean).join(' · ')
-                  : [view().lens === 'runs' ? g.rows.find(r => r.task)?.task : undefined, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
-                  refusals(g.rows) ? refusals(g.rows) + ' refused' : '', failures(g.rows) ? failures(g.rows) + ' failed' : ''].filter(Boolean).join(' · ')}</small>
-              </span><time data-observations={g.rows.length}>{isColony(g.name) ? '×' : ''}{formatCount(!solo() && !isColony(g.name) ? g.rows.length - (activityTotals().get(g.name) ?? 0) : g.rows.length)}</time>
-              <small class="atlas-activity-label">{formatCount(activeGroups().get(g.name) ?? 0)}</small>
-            </Button>;
+    <i data-family="" data-outcome={singleton(g.rows) ? g.rows[0].outcome : undefined} class={failures(g.rows) ? 'atlas-failed' : undefined}
+      style={{ '--atlas-family-tone': map.tone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0]) }} aria-hidden="true" /><span>
+      <b>{isColony(g.name) ? colonyName(g.name) : singleton(g.rows) ? rowOperation(g.rows[0])
+        : [view().lens === 'runs' ? g.rows.find(r => r.run && r.host)?.host : undefined, g.name].filter(Boolean).join(' · ')}</b>
+      <small>{isColony(g.name) ? (g.rows.every(r => r.read === true) ? 'Reads' : g.rows.every(r => r.read === false) ? 'Changes' : '')
+        : singleton(g.rows) ? [context(g.rows[0]), accessKind(g.rows[0]), suffix(g.rows[0])].filter(Boolean).join(' · ')
+        : [view().lens === 'runs' ? g.rows.find(r => r.task)?.task : undefined, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
+        refusals(g.rows) ? refusals(g.rows) + ' refused' : '', groupFailures(g.name, g.rows) ? groupFailures(g.name, g.rows) + ' failed' : ''].filter(Boolean).join(' · ')}</small>
+    </span><time data-observations={g.rows.length}>{isColony(g.name) ? '×' : ''}{formatCount(!solo() && !isColony(g.name) ? g.rows.length - (activityTotals().get(g.name) ?? 0) : g.rows.length)}</time>
+    <small class="atlas-activity-label">{formatCount(activeGroups().get(g.name) ?? 0)}</small>
+  </Button>;
   const renderEventRow = (r: Mark) => <Button cls="atlas-item" kind="quiet" label={action(r)} name={view().operation ? [rowOperation(r), context(r), suffix(r), utc(r.at)].filter(Boolean).join(' · ') : undefined} pressed={view().event === r.id} returnKey={'atlas-event:' + r.id} onClick={e => pick(r.id, e.currentTarget as Element)}>
-              <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': map.tone(r) }} aria-hidden="true" /><span><b>{view().operation ? [consequence(r), suffix(r)].filter(Boolean).join(' · ') : action(r)}</b>
-                <Show when={!view().operation || (!selectionContext() && context(r))}>
-                  <small>{view().operation ? context(r) : eventMeta(r)}</small>
-                </Show></span>
-              <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
-            </Button>;
+    <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': map.tone(r) }} aria-hidden="true" /><span><b>{view().operation ? [consequence(r), suffix(r)].filter(Boolean).join(' · ') : action(r)}</b>
+      <Show when={!view().operation || (!selectionContext() && context(r))}>
+        <small>{view().operation ? context(r) : eventMeta(r)}</small>
+      </Show></span>
+    <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
+  </Button>;
   const renderRelatedRow = (entry: RelatedRow) => <Button cls="atlas-item" label={entry.name} kind="quiet" onClick={() => {
-              openBundle(chosen().filter(r => key(r, view().lens) === entry.name).map(r => r.id));
-            }}>
-              <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
-            </Button>;
+    openBundle(chosen().filter(r => key(r, view().lens) === entry.name).map(r => r.id));
+  }}>
+    <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
+  </Button>;
   return <section class="atlas" aria-label="Atlas" ref={el => { root = el; }} onFocusIn={e => {
     if (e.target instanceof Element && !e.target.closest('.atlas-explore')) workFocus = e.target;
   }} onKeyDown={e => {
@@ -971,7 +975,10 @@ export function Atlas(props: { extensions?: Extensions }) {
     <div class="atlas-top">
       <div class="atlas-explore" role="group" aria-label="Exploration history">
         <Button label={view().preset && !cleanView() ? 'Views · Modified' : 'Views'} icon="layers-2" cls="atlas-views-trigger" kind="quiet"
-          expanded={showViews()} onClick={() => { closeSearch(); setShowViews(!showViews()); }} />
+          name={view().preset && !cleanView() ? view().preset + ' · Modified' : 'Atlas views'}
+          expanded={showViews()} onClick={() => { closeSearch(); setShowViews(!showViews()); }}>
+          <span class="atlas-views-label">{view().preset && !cleanView() ? 'Views · Modified' : 'Views'}</span>
+        </Button>
         <Show when={showViews()}>
           <div class="atlas-view-menu" aria-label="Atlas views">
             <Presets system={Object.keys(presets)} presets={viewList.list.filter(item => !item.system).map(item => item.name)}
@@ -979,6 +986,16 @@ export function Atlas(props: { extensions?: Extensions }) {
                 viewList.remove(name);
                 if (view().preset === name) { patch({ preset: null }); changed(); }
               }} />
+            <div class="atlas-source-status" role="group" aria-label="Observation sources">
+              <span role="status" data-state={freshness()}>{freshness()}</span>
+              <For each={sourceKeys}>{source => {
+                const read = () => snapshot()?.sources.find(s => s.source === source);
+                return <Button label={sources[source] + ' ' + (read()?.count ?? '—') + (read()?.state === 'partial' ? '+' : '')}
+                  name={sources[source] + (!read() ? ' unknown' : read()?.state === 'unavailable' ? ' unavailable' : read()?.state === 'partial' ? ' partial' : '')}
+                  pressed={filters().some(f => f.field === 'layer' && f.value === sources[source])}
+                  kind="quiet" onClick={() => sourceCondition(source)} />;
+              }}</For>
+            </div>
           </div>
         </Show>
         <Button label="Back in exploration" icon="arrow-left" iconOnly kind="quiet"
@@ -1031,12 +1048,20 @@ export function Atlas(props: { extensions?: Extensions }) {
       </div>
     </div>
     <div class="atlas-map-controls" role="group" aria-label="Map view">
+          <span class="atlas-control-caption">Group by</span>
           <PickMenu label="Group by" icon="layers-2" value={lens()} options={perspectives} onChange={value => changeLens(value as Lens)} />
-          <PickMenu label="Map depth" icon="list" value={atlasDepth()} options={[[ 'all', 'All marks' ], [ 'groups', 'Groups' ]]}
-            onChange={value => { push(); patch({ depth: value as View['depth'] }); }} />
+          <span class="atlas-depth-picker"><PickMenu label="Map depth" icon="layers-2" value={atlasDepth()} options={[[ 'all', 'All marks' ], [ 'groups', 'Groups' ]]}
+            onChange={value => { push(); patch({ depth: value as View['depth'] }); }} /></span>
           <Button label="Zoom out" icon="minus" iconOnly kind="quiet" disabledReason={view().z <= 1 ? "Map is fitted" : undefined} onClick={() => zoom(2 / 3)} />
-          <Button label={+view().z.toFixed(2) + '×'} name="Fit map" tip="Fit map" cls="atlas-magnification" kind="quiet" disabledReason={view().z <= 1 ? 'Map is fitted' : undefined} onClick={() => zoom(0)} />
+          <Button label={Math.round(view().z * 100) + '%'} name="Fit map" tip="Fit map" cls="atlas-magnification" kind="quiet" disabledReason={view().z <= 1 ? 'Map is fitted' : undefined} onClick={() => zoom(0)} />
           <Button label="Zoom in" icon="plus" iconOnly kind="quiet" disabledReason={view().z >= 8 ? "Maximum map zoom" : undefined} onClick={() => zoom(1.5)} />
+          <Button cls="atlas-drawer" label="Observations" icon="list" iconOnly kind="quiet" expanded={view().panel}
+            onClick={() => {
+              if (view().panel) { closeObservations(); changed(); return; }
+              push();
+              patch({ panel: true });
+              requestAnimationFrame(() => panel()?.querySelector<HTMLElement>('button')?.focus());
+            }} />
           <span class="atlas-map-counts">
             <span>Trail <b>{formatCount(filtered().length - activity().length)}</b></span>
             <span>Activity <b>{formatCount(reached())}/{formatCount(activity().length)}</b></span>
@@ -1045,14 +1070,10 @@ export function Atlas(props: { extensions?: Extensions }) {
                 const current = filters().find(f => f.field === 'outcome' && f.value === 'Failed');
                 if (current) removeCondition(current); else selectCondition('outcome', 'Failed');
               }} />
+            <Show when={feed.error || snapshot()?.sources.some(source => source.state !== 'complete')}>
+              <span class="atlas-source-warning" role="status">{feed.error || snapshot()?.sources.every(source => source.state === 'unavailable') ? 'Sources unavailable' : 'Partial source data'}</span>
+            </Show>
           </span>
-          <Button cls="atlas-drawer" label="Observations" icon="list" iconOnly kind="quiet" expanded={view().panel}
-            onClick={() => {
-              if (view().panel) { closeObservations(); changed(); return; }
-              push();
-              patch({ panel: true });
-              requestAnimationFrame(() => panel()?.querySelector<HTMLElement>('button')?.focus());
-            }} />
     </div>
     <div class={['atlas-workspace', { 'atlas-open': view().panel }]}>
       <div class="atlas-world">
@@ -1159,16 +1180,6 @@ export function Atlas(props: { extensions?: Extensions }) {
             }</Show>}>{relatedRow => renderRelatedRow(relatedRow)}</Show>}>{groupRow => renderGroupRow(groupRow)}</Show>;
           }} />
       </aside>
-    </div>
-    <div class="atlas-source-status" role="group" aria-label="Observation sources">
-      <span role="status" data-state={freshness()}>{freshness()}</span>
-      <For each={sourceKeys}>{source => {
-        const read = () => snapshot()?.sources.find(s => s.source === source);
-        return <Button label={sources[source] + ' ' + (read()?.count ?? '—') + (read()?.state === 'partial' ? '+' : '')}
-          name={sources[source] + (!read() ? ' unknown' : read()?.state === 'unavailable' ? ' unavailable' : read()?.state === 'partial' ? ' partial' : '')}
-          pressed={filters().some(f => f.field === 'layer' && f.value === sources[source])}
-          kind="quiet" onClick={() => sourceCondition(source)} />;
-      }}</For>
     </div>
     <Timeline floor={floor()} history={history()} end={end()} start={start()} span={span()} all={filtered()} activity={activity()}
       offset={offset()} direction={direction()} playing={view().playing} speed={view().speed} mode={view().mode} solo={solo()}

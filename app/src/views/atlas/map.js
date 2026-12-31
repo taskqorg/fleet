@@ -383,8 +383,8 @@ export function createMap(extensions = {}, storage) {
     {
       when: (r, lens) => lens === "events",
       shape: (r) => ({
-        run: "fern", call: "seed", task: "seed", conversation: "hive",
-        question: "fern", delivery: "fern", problem: "fern",
+        run: "fern", call: "seed", task: "clock", conversation: "hive",
+        question: "branch", delivery: "seed", problem: "fern",
       })[r.kind] ?? "branch",
     },
     {
@@ -557,7 +557,7 @@ export function createMap(extensions = {}, storage) {
           let f = (i + 0.5) / n,
             d =
               R *
-              Math.sqrt(S.lens === "runs" || (S.lens === "events" && (b.a[0].kind === "run" || b.a[0].kind === "call")) ? 0.12 + 0.77 * f : 0.012 + 0.88 * f),
+              Math.sqrt(S.lens === "runs" ? 0.12 + 0.77 * f : 0.012 + 0.88 * f),
             ang = phi + b.phases.get(r.id) * 2.399963;
           put(r, Math.cos(ang) * d, Math.sin(ang) * d);
         });
@@ -1428,7 +1428,7 @@ export function createMap(extensions = {}, storage) {
       if (deep) size = diveMarks.has(r.id) ? 4.1 : 1.75;
       if (S.depth === "groups" && !deep && !active) continue;
       if (quietOverview && !active && !isRelated(r)) {
-        quietDot(x, y, fail(r) || denied(r) ? size * 1.3 : size * .49, c, fail(r) || denied(r));
+        quietDot(x, y, size * .49, c, fail(r) || denied(r));
         continue;
       }
       let mark =
