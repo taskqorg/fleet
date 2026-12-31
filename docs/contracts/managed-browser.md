@@ -33,8 +33,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   current production access and the sampled runtime before starting. A pending or interrupted admission conveys
   no browser result. The run-style check precedes the production identity check, so readiness uses the credential
   fetched for the final admitted probe. Access shows the host diagnostic reason for unverified or failed checks.
-  During refresh a previous observation is usable only within its original freshness window
-  and for the same runtime. A timeout after admission and a failed identity check remain failures.
+  The freshness window starts with the first admitted probe and applies to the same runtime during refresh. A timeout after admission and a failed identity check remain failures.
 - An explicit project readiness command for declared web access and applicable coding browser requirements waits for
   a shared local Playwright launch check. The existing checkout, account, instruction, tool and forge checks still
   apply. The launch check opens a blank page in a temporary profile without project credentials. Per-target

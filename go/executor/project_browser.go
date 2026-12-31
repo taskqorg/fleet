@@ -1309,20 +1309,21 @@ func (e *executor) probeProductionBrowser(ctx context.Context, runtime localBrow
 	if _, err := e.productionProbeAccess(ctx); err != nil {
 		return result(err, false)
 	}
+	var checkedAt time.Time
 	err := e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, _ *browserAuthority) error {
+		// Both checks must be fresh. A later admission cannot renew the first check.
+		checkedAt = time.Now()
 		return runLocalBrowserProbe(probe, probe, runtime, reply, true, probeWait)
 	})
 	if err != nil {
 		return result(err, true)
 	}
-	var checkedAt time.Time
 	err = e.runProductionBrowserProbe(ctx, runtime, func(probe context.Context, reply heavyLocalReply, authority *browserAuthority) error {
 		home, err := os.MkdirTemp("", "fleet-browser-check-")
 		if err != nil {
 			return browserProbeError("Production browser probe could not prepare an isolated home")
 		}
 		defer os.RemoveAll(home)
-		checkedAt = time.Now()
 		return runBrowserIdentityProbe(probe, reply, authority.Config, home, authority)
 	})
 	if err != nil {
