@@ -80,6 +80,14 @@ func whomOf(q *Request, email, none string) string {
 	return signatureWord(name, signatureLetters)
 }
 
+// questionReceiptDirector freezes the established director label without exposing their email.
+func questionReceiptDirector(q *Request) string {
+	if byAgent(q) && q.person != nil {
+		return whomOf(q, q.person.Email, "")
+	}
+	return ""
+}
+
 // sessionLive: a session counts as live for this long after its last call.
 const sessionLive = time.Hour
 

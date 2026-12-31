@@ -433,6 +433,7 @@ type tgAnswerAt struct {
 	revision              string
 	roomID, email         string
 	private, replied      bool
+	editUnverified        bool
 }
 
 func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer string, at tgAnswerAt) {
@@ -446,15 +447,12 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			return out
 		}
 		version := questionVersion(qr.ID, qr.UpdatedAt)
+		updatedAt := qr.UpdatedAt
 		if receipt, recorded := questionReceiptOf(qr.Data); qr.State == "answered" && recorded {
 			version = receipt.Version
+			updatedAt = questionVersionTime(qr.ID, version)
 		}
-		updatedAt := qr.UpdatedAt
-		if qr.State == "answered" {
-			_, storedAt, _ := strings.Cut(version, "@")
-			updatedAt, _ = time.Parse(time.RFC3339Nano, storedAt)
-		}
-		if qr.State == "withdrawn" ||
+		if at.editUnverified || qr.State == "withdrawn" ||
 			at.revision != "" && at.revision != telegramQuestionRevision(updatedAt) ||
 			qr.State == "open" && !at.sourceAt.IsZero() && qr.UpdatedAt.After(at.sourceAt) {
 			out.err = fail(409, "Question changed. Open the current question in Fleet")

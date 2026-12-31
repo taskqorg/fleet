@@ -40,6 +40,7 @@ type telegramPhotoCardResult struct {
 type telegramPhotoEditResult struct {
 	line         contract.CallLine
 	presentation *contract.TelegramPhotoCaption
+	revision     string
 }
 
 func telegramPhotoCardOriginal(q *Request, chat int64, message *int64) (db.TelegramOutbox, error) {
@@ -217,7 +218,7 @@ func telegramSendFrameEdit(q *Request, c *kitClaim, o db.TelegramOutbox, id stri
 			if len(frames) != len(view) {
 				return telegramPhotoEditResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("decision-frame-unavailable")}}
 			}
-			return telegramPhotoEditResult{line: telegramUploadCardPhoto(ctx, app, caption, upload), presentation: &caption}
+			return telegramPhotoEditResult{line: telegramUploadCardPhoto(ctx, app, caption, upload), presentation: &caption, revision: visible.QuestionVersion}
 		}
 		return nil
 	}
@@ -258,6 +259,7 @@ func telegramSettlePhotoEdit(q *Request, now time.Time, o db.TelegramOutbox, res
 				if err := json.Unmarshal(result.presentation.ReplyMarkup, &payload.tgMarkup); err != nil {
 					return err
 				}
+				payload.QuestionVersion = result.revision
 			} else if len(o.Payload) > 0 {
 				if err := json.Unmarshal(o.Payload, &payload); err != nil {
 					return err

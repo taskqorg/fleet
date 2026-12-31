@@ -596,9 +596,14 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramDone(q, row.ID, "command", "")
 	}
 	if r := m.ReplyToMessage; r != nil {
-		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID})
+		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID, QuotedEditAt: r.EditDate})
 		if err == nil {
-			telegramAnswer(q, c, p, qm.QuestionID, text, tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, sourceAt: qm.CreatedAt, revision: qm.QuestionVersion, roomID: room.ID, email: tp.Email})
+			at := tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID,
+				revision: qm.QuestionVersion, editUnverified: qm.EditUnverified, roomID: room.ID, email: tp.Email}
+			if at.revision == "" {
+				at.sourceAt = qm.CreatedAt
+			}
+			telegramAnswer(q, c, p, qm.QuestionID, text, at)
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1942,8 +1947,9 @@ func telegramReplyMarkup(payload []byte) json.RawMessage {
 func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine, photoEdit bool) error {
 	legacyPhoto := o.Kind == "photo" && !telegramPrivateCardID(o.ID)
 	r, err := tgParse(line)
+	var providerEditAt *int64
 	settle := func(state string, id *int64, cause *string) error {
-		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause})
+		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause, ProviderEditAt: providerEditAt})
 		if err != nil {
 			return err
 		}
@@ -1962,10 +1968,14 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 	if err == nil {
 		var sent struct {
 			MessageID int64             `json:"message_id"`
+			EditDate  int64             `json:"edit_date"`
 			Photo     []json.RawMessage `json:"photo"`
 			Caption   string            `json:"caption"`
 		}
 		_ = json.Unmarshal(r.Result, &sent)
+		if o.Kind == "edit" && sent.EditDate > 0 && sent.MessageID == deref64(o.EditMessageID) {
+			providerEditAt = &sent.EditDate
+		}
 		if legacyPhoto && (sent.MessageID == 0 || len(sent.Photo) == 0) {
 			return settle("unknown", nil, ptr("no photo acknowledgment"))
 		}

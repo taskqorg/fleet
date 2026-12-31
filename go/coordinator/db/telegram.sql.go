@@ -936,14 +936,17 @@ func (q *Queries) TelegramOutboxRestoreFormat(ctx context.Context, arg TelegramO
 
 const telegramOutboxSettle = `-- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = $1, telegram_message_id = $2, sent_at = clock_timestamp(),
-  error = $3
-WHERE id = $4 AND state = 'pending'
+  error = $3,
+  payload = CASE WHEN $4::bigint IS NOT NULL AND payload ? 'questionVersion'
+    THEN payload || jsonb_build_object('providerEditAt', $4::bigint) ELSE payload END
+WHERE id = $5 AND state = 'pending'
 `
 
 type TelegramOutboxSettleParams struct {
 	State             string
 	TelegramMessageID *int64
 	Error             *string
+	ProviderEditAt    *int64
 	ID                string
 }
 
@@ -952,6 +955,7 @@ func (q *Queries) TelegramOutboxSettle(ctx context.Context, arg TelegramOutboxSe
 		arg.State,
 		arg.TelegramMessageID,
 		arg.Error,
+		arg.ProviderEditAt,
 		arg.ID,
 	)
 	return err
@@ -1479,13 +1483,31 @@ func (q *Queries) TelegramQuestionGet(ctx context.Context, id string) (TelegramQ
 }
 
 const telegramQuestionMessage = `-- name: TelegramQuestionMessage :one
-SELECT split_part(id, ':', 2)::text AS question_id, id,
-  coalesce(payload->>'questionVersion', '')::text AS question_version, created_at
-FROM telegram_outbox WHERE chat_id = $1 AND telegram_message_id = $2 AND state='sent'
-  AND id ~ '^(q|qn|qp|qr):' LIMIT 1
+SELECT split_part(card.id, ':', 2)::text AS question_id, card.id,
+  coalesce(edit.version, card.payload->>'questionVersion', '')::text AS question_version,
+  card.created_at,
+  ($1::bigint > 0 AND edit.version IS NULL
+    AND (coalesce(card.payload ? 'questionVersion', false) OR edit.matched))::boolean AS edit_unverified
+FROM telegram_outbox card
+CROSS JOIN LATERAL (
+  SELECT CASE WHEN min(revision) = max(revision) THEN nullif(min(revision), '') END AS version,
+    count(*) > 0 AS matched
+  FROM (
+    SELECT coalesce(e.payload->>'questionVersion', '') AS revision
+    FROM telegram_outbox e
+    WHERE $1::bigint > 0
+      AND e.chat_id=card.chat_id AND e.telegram_message_id=card.telegram_message_id AND e.edit_message_id=card.telegram_message_id
+      AND e.state='sent' AND e.kind='edit' AND e.id ~ '^(qcopy|qrem|qrepair|qmedia|qframe):'
+      AND split_part(e.id, ':', 2)=split_part(card.id, ':', 2)
+      AND e.payload->>'providerEditAt'=$1::bigint::text
+  ) versions
+) edit
+WHERE card.chat_id=$2::bigint AND card.telegram_message_id=$3::bigint AND card.state='sent'
+  AND card.id ~ '^(q|qn|qp|qr):' LIMIT 1
 `
 
 type TelegramQuestionMessageParams struct {
+	QuotedEditAt      int64
 	ChatID            int64
 	TelegramMessageID *int64
 }
@@ -1495,18 +1517,20 @@ type TelegramQuestionMessageRow struct {
 	ID              string
 	QuestionVersion string
 	CreatedAt       time.Time
+	EditUnverified  bool
 }
 
 // The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
 // The IDs distinguish room cards, /needs replies, private cards and reminders.
 func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuestionMessageParams) (TelegramQuestionMessageRow, error) {
-	row := q.db.QueryRow(ctx, telegramQuestionMessage, arg.ChatID, arg.TelegramMessageID)
+	row := q.db.QueryRow(ctx, telegramQuestionMessage, arg.QuotedEditAt, arg.ChatID, arg.TelegramMessageID)
 	var i TelegramQuestionMessageRow
 	err := row.Scan(
 		&i.QuestionID,
 		&i.ID,
 		&i.QuestionVersion,
 		&i.CreatedAt,
+		&i.EditUnverified,
 	)
 	return i, err
 }

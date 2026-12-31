@@ -185,7 +185,9 @@ WHERE id = @id AND state = 'pending' AND kind = 'photo';
 
 -- name: TelegramOutboxSettle :exec
 UPDATE telegram_outbox SET state = @state, telegram_message_id = sqlc.narg(telegram_message_id), sent_at = clock_timestamp(),
-  error = sqlc.narg(error)
+  error = sqlc.narg(error),
+  payload = CASE WHEN sqlc.narg(provider_edit_at)::bigint IS NOT NULL AND payload ? 'questionVersion'
+    THEN payload || jsonb_build_object('providerEditAt', sqlc.narg(provider_edit_at)::bigint) ELSE payload END
 WHERE id = @id AND state = 'pending';
 
 -- name: TelegramOutboxFence :execrows
@@ -616,10 +618,27 @@ ORDER BY q.seq;
 -- name: TelegramQuestionMessage :one
 -- The question a Fleet message in a chat asks (a Telegram reply to it answers the question).
 -- The IDs distinguish room cards, /needs replies, private cards and reminders.
-SELECT split_part(id, ':', 2)::text AS question_id, id,
-  coalesce(payload->>'questionVersion', '')::text AS question_version, created_at
-FROM telegram_outbox WHERE chat_id = @chat_id AND telegram_message_id = @telegram_message_id AND state='sent'
-  AND id ~ '^(q|qn|qp|qr):' LIMIT 1;
+SELECT split_part(card.id, ':', 2)::text AS question_id, card.id,
+  coalesce(edit.version, card.payload->>'questionVersion', '')::text AS question_version,
+  card.created_at,
+  (sqlc.arg(quoted_edit_at)::bigint > 0 AND edit.version IS NULL
+    AND (coalesce(card.payload ? 'questionVersion', false) OR edit.matched))::boolean AS edit_unverified
+FROM telegram_outbox card
+CROSS JOIN LATERAL (
+  SELECT CASE WHEN min(revision) = max(revision) THEN nullif(min(revision), '') END AS version,
+    count(*) > 0 AS matched
+  FROM (
+    SELECT coalesce(e.payload->>'questionVersion', '') AS revision
+    FROM telegram_outbox e
+    WHERE sqlc.arg(quoted_edit_at)::bigint > 0
+      AND e.chat_id=card.chat_id AND e.telegram_message_id=card.telegram_message_id AND e.edit_message_id=card.telegram_message_id
+      AND e.state='sent' AND e.kind='edit' AND e.id ~ '^(qcopy|qrem|qrepair|qmedia|qframe):'
+      AND split_part(e.id, ':', 2)=split_part(card.id, ':', 2)
+      AND e.payload->>'providerEditAt'=sqlc.arg(quoted_edit_at)::bigint::text
+  ) versions
+) edit
+WHERE card.chat_id=sqlc.arg(chat_id)::bigint AND card.telegram_message_id=sqlc.narg(telegram_message_id)::bigint AND card.state='sent'
+  AND card.id ~ '^(q|qn|qp|qr):' LIMIT 1;
 
 -- name: TelegramQuestionGet :one
 SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id, q.updated_at,

@@ -31,6 +31,16 @@ func questionVersion(id string, updatedAt time.Time) string {
 	return id + "@" + timeText(updatedAt)
 }
 
+// questionVersionTime recovers the timestamp using the same question ID and separator as questionVersion.
+func questionVersionTime(id, version string) time.Time {
+	stamp, found := strings.CutPrefix(version, id+"@")
+	if !found {
+		return time.Time{}
+	}
+	at, _ := time.Parse(time.RFC3339Nano, stamp)
+	return at
+}
+
 func questionReceiptOf(data []byte) (storedQuestionReceipt, bool) {
 	return jsonAs[storedQuestionReceipt](recOf(data)["answerReceipt"])
 }
@@ -110,9 +120,7 @@ func (s questionSubmission) check(q *Request, row db.Question, sourceID, answer 
 	if sourceID != row.ID {
 		receipt.SourceQuestionID = sourceID
 	}
-	if byAgent(q) && q.person != nil {
-		receipt.OnBehalfOf = personName(q.person)
-	}
+	receipt.OnBehalfOf = questionReceiptDirector(q)
 	fields := map[string]any{"answerReceipt": receipt}
 	if s.ReworkNote != nil {
 		fields["reworkNote"] = *s.ReworkNote
