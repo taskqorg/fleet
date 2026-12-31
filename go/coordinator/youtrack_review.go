@@ -50,9 +50,20 @@ func (w youtrackReviewWork) apply(ctx context.Context, a *App, call youtrackCall
 	if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
 		return err
 	}
-	// Reuse the current plan projection from SYNC so a revision or an
-	// invalidated verification cannot authorize an already stale write.
-	err = a.store.Read(ctx, nil, func(q *Request) error {
+	planIDs := make([]string, 0, len(w.observations))
+	for _, observation := range w.observations {
+		planIDs = append(planIDs, observation.PlanID)
+	}
+	slices.Sort(planIDs)
+	var line contract.CallLine
+	// Serialize the provider write with revision commits on these anchors.
+	// A Store retry must never repeat an uncertain external write.
+	err = a.store.writeOnce(ctx, nil, nil, func(q *Request) error {
+		for _, id := range planIDs {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				return err
+			}
+		}
 		rows, err := q.db().YoutrackCardPlans(q.ctx(), db.YoutrackCardPlansParams{BindingID: b.ID, IssueID: w.issue.ID})
 		if err != nil {
 			return err
@@ -76,15 +87,15 @@ func (w youtrackReviewWork) apply(ctx context.Context, a *App, call youtrackCall
 				return fail(409, "YouTrack review plan observation changed")
 			}
 		}
+		line = call(q.ctx(), "handoff_review_apply", map[string]any{
+			"issue": w.issue.ID, "issueKey": w.issue.Key, "issueUpdated": w.issue.Updated, "observations": w.observations,
+		})
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 
-	line := call(ctx, "handoff_review_apply", map[string]any{
-		"issue": w.issue.ID, "issueKey": w.issue.Key, "issueUpdated": w.issue.Updated, "observations": w.observations,
-	})
 	readback, err := youtrackRead[receipt](ctx, call, "handoff_review_read", params)
 	applied, ok := jsonAs[receipt](line.Output)
 	if err != nil || line.Outcome != contract.CallOutcomeOk || !ok || applied.IssueKey != w.issue.Key ||

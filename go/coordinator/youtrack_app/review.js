@@ -63,7 +63,7 @@ function apply(ctx) {
   }
   const next = { owned: tagged && previous.owned, bases: [...bases].sort(), revisions };
   // A manual removal suppresses a repeat application for the outstanding bases.
-  if (!tagged && previous.bases.length === 0 && next.bases.length > 0) {
+  if (!tagged && next.bases.some((basis) => !previous.bases.includes(basis))) {
     issue.tag(tag);
     next.owned = true;
   }
