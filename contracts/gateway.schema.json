@@ -133,6 +133,7 @@
       "connection": {"type": "string"},
       "tool": {"type": "string"},
       "keyFingerprint": {"type": "string"},
+      "meshyV2Read": {"type": "boolean", "$comment": "Spool only. The scoped Meshy v2 pre-cutover read is audited separately from the live connection health and accounting."},
       "usageKey": {"$comment": "<connection>:<job id>; set on the call that started a job (job), and with usage on a call that read it (usageOnce).", "type": "string"},
       "status": {"type": "integer"},
       "retriedAfterStatus": {"$comment": "Spool only: the upstream HTTP status that triggered one GitHub GET retry within this call.", "type": "integer"},

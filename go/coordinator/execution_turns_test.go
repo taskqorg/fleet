@@ -9619,6 +9619,111 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	t.Run("Meshy v2 preflight is audited outside v1 health", func(t *testing.T) {
+		const project, agent = "specq", "meshy-preflight-agent"
+		const token = "run-token:" + agent
+		const connection = "meshy-preflight-fixture"
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('meshy-preflight-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','meshy-preflight-client','fixture',$3)`, agent, testOwnerEmail, token)
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: agent}
+		write := func(f func(q *Request) error) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, nil, f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(func(q *Request) error {
+			return runTokenPut(q, runToken{ID: token, Sha256: agent, DirectedBy: ptr(testOwnerEmail), Personal: ptr(agentHubTokenPrefix + agent), CreatedAt: jsonBytes(nowMs())})
+		})
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:meshy-preflight-fixture',$1,'meshy','{"intake":"all","tools":["balance"]}')`, connection)
+		at := nowMs() - 10000
+		record := func(call string, succeeded, preflight, hubFirst bool) {
+			at += 100
+			outcome, status, code := contract.CallOutcomeError, int64(502), ptr("provider-unreachable")
+			if succeeded {
+				outcome, status, code = contract.CallOutcomeOk, 200, nil
+			}
+			hub := func() {
+				write(func(q *Request) error {
+					return insertHubToolRun(q, auth, "", hubConnectionCall, hubToolOutcome{
+						callID: call, sharedRow: true, connection: connection, providerTool: "balance", projectID: ptr(project),
+						outcome: outcome, status: status, errorCode: code, meshyV2Read: preflight,
+					}, at, 5)
+				})
+			}
+			gateway := func() {
+				write(func(q *Request) error {
+					line := contract.CallLine{CallId: call, TokenSha256: ptr(agent), ExecutionId: ptr(""),
+						Connection: connection, Tool: "balance", Status: status, Outcome: outcome, ErrorCode: code, StartedAt: at, Ms: 5}
+					if preflight {
+						line.MeshyV2Read = ptr(true)
+					}
+					_, err := connRecord(q, line)
+					return err
+				})
+			}
+			if hubFirst {
+				hub()
+				gateway()
+			} else {
+				gateway()
+				hub()
+			}
+		}
+		readHealth := func() (db.AccessLastCallsRow, string) {
+			t.Helper()
+			var row db.AccessLastCallsRow
+			var tokenHealth string
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				health, err := q.db().AccessLastCalls(q.ctx(), db.AccessLastCallsParams{
+					Names: []string{connection}, Split: true, CallerCodes: []string{"provider-unreachable"}, NonHealthCodes: []string{},
+				})
+				if err != nil {
+					return err
+				}
+				if len(health) != 1 {
+					return fmt.Errorf("expected one health row, got %d", len(health))
+				}
+				row = health[0]
+				run, err := runTokenMaybe(q, token)
+				if err != nil {
+					return err
+				}
+				if run == nil {
+					return errors.New("fixture token disappeared")
+				}
+				tokenHealth = string(jsonBytes(run.Calls[connection]))
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return row, tokenHealth
+		}
+		for _, succeeded := range []bool{true, false} {
+			v1, v2 := newID(), newID()
+			record(v1, succeeded, false, false)
+			before, tokenBefore := readHealth()
+			want := "failed"
+			if succeeded {
+				want = "succeeded"
+			}
+			if before.LastID != "call:"+v1 || before.HealthState != want || tokenBefore == "{}" {
+				t.Fatalf("missing v1 baseline: %+v, token %s", before, tokenBefore)
+			}
+			record(v2, !succeeded, true, !succeeded)
+			after, tokenAfter := readHealth()
+			if after != before || tokenAfter != tokenBefore {
+				t.Errorf("v2 changed ordinary health: %+v -> %+v, token %s -> %s", before, after, tokenBefore, tokenAfter)
+			}
+			var audited int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution e JOIN execution_spend s ON s.execution_id=e.id
+				WHERE e.id='call:'||$1 AND e.project_id=$2 AND s.connection=$3 AND e.data->'meshyV2Read'='true'::jsonb`, v2, project, connection).Scan(&audited); err != nil || audited != 1 {
+				t.Errorf("expected one project audit row for the v2 call, got %d, %v", audited, err)
+			}
+		}
+	})
+
 	// An outside agent's connection_call has two records, the hub's and the gateway's line. Risk: its spend is lost or
 	// counted twice, so a stop budget does not hold, it has no price, or the call is missing in the project's History.
 	t.Run("spend of an outside agent", func(t *testing.T) {

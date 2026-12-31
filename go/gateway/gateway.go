@@ -413,6 +413,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	route, _ := strings.CutPrefix(r.URL.Path, "/v1/call/")
 	connectionName, toolName, found := strings.Cut(route, "/")
+	toolName, meshyV2Read := strings.CutSuffix(toolName, contract.MeshyV2ReadSuffix)
 	if r.Method != "POST" || !found || !strings.HasPrefix(r.URL.Path, "/v1/call/") || !isName(connectionName) || !isName(toolName) {
 		writeJSON(w, 404, map[string]string{"error": "not-found", "reason": "unknown route"})
 		return
@@ -421,7 +422,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer g.handling.Add(-1)
 	startedMs := nowMs()
 	q := &request{id: fmt.Sprintf("%x-%x-%x", startedMs, os.Getpid(), g.calls.Add(1)-1), connection: connectionName, tool: toolName,
-		startedMs: startedMs, begun: time.Now()}
+		startedMs: startedMs, begun: time.Now(), meshyV2Read: meshyV2Read}
 	admissionID := q.id
 	if t, ok := bearer(r); ok {
 		q.run, q.bearer = g.authenticate(t), t

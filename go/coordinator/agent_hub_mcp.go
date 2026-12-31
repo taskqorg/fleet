@@ -852,6 +852,7 @@ type hubToolOutcome struct {
 	result         any
 	detail         *string // the audit text of a write (sql_execute)
 	providerTool   string  // the provider's tool a connection_call reached: prices and per-tool figures are by it
+	meshyV2Read    bool    // diagnostic tool call, excluded from ordinary connection health
 	sharedRow      bool    // the gateway's spool line of callID writes the same execution (connRecord)
 	grantID        string  // the access grant the call used: its person's last call (access_grant_call)
 }
@@ -1148,6 +1149,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Subagent:           optStr(statedName(auth.subagent)),
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
+		MeshyV2Read:        out.meshyV2Read,
 		Asked:              out.asked,
 	}
 	if deref(out.projectID) != "" {

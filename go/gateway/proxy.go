@@ -75,6 +75,7 @@ type body struct {
 	data                   []byte
 	uncertainOnServerError bool
 	omitProviderBody       bool
+	meshyV2Read            bool
 	ciLog                  *deliveryCILog
 	ciArtifact             *deliveryCIArtifact
 	githubArtifact         bool
@@ -302,7 +303,7 @@ func (g *gateway) advanceCurrent(name string) {
 // orderedKeys returns candidate keys in the order dictated by c.KeyPolicy, filtering out disabled and
 // cooling-down keys. If active non-disabled keys exist but all are cooling down, it returns nil and a positive
 // Retry-After duration in seconds.
-func (g *gateway) orderedKeys(name string, c connection) ([]contract.GatewayKey, int64) {
+func (g *gateway) orderedKeys(name string, c connection, meshyV2Read bool) ([]contract.GatewayKey, int64) {
 	appOnly := slices.ContainsFunc(c.Keys, func(k contract.GatewayKey) bool {
 		return k.State == "active" && deref(k.Kind) == githubapp.Kind
 	})
@@ -328,7 +329,9 @@ func (g *gateway) orderedKeys(name string, c connection) ([]contract.GatewayKey,
 	for _, k := range active {
 		if cd, ok := g.cooldown[k.Id]; ok {
 			if now >= cd.until || (k.EnabledAt != nil && *k.EnabledAt > cd.setAt) {
-				delete(g.cooldown, k.Id)
+				if !meshyV2Read {
+					delete(g.cooldown, k.Id)
+				}
 				ready = append(ready, k)
 			} else if earliestUntil == 0 || cd.until < earliestUntil {
 				earliestUntil = cd.until
@@ -340,6 +343,11 @@ func (g *gateway) orderedKeys(name string, c connection) ([]contract.GatewayKey,
 	g.cooldownLock.Unlock()
 	if len(ready) == 0 {
 		return nil, max(int64(1), (earliestUntil-now+999)/1000)
+	}
+	if meshyV2Read {
+		// The same ready key wins across both reads without advancing production balancing.
+		key := slices.MinFunc(ready, func(a, b contract.GatewayKey) int { return cmp.Compare(a.Id, b.Id) })
+		return []contract.GatewayKey{key}, 0
 	}
 
 	strategy := contract.GatewayKeyStrategySticky
@@ -404,7 +412,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]contract.GatewayKey,
 func (g *gateway) call(ctx context.Context, name string, c connection, p provider, t tool, path string, b body) (result *answer) {
 	retryDeadline := time.Now().Add(g.config.requestTimeout)
 	retried, attempted := false, false
-	keys, retryAfterSec := g.orderedKeys(name, c)
+	keys, retryAfterSec := g.orderedKeys(name, c, b.meshyV2Read)
 	if len(keys) == 0 {
 		if retryAfterSec > 0 {
 			a := refusal(503, "error", "all-keys-cooling-down", "all active keys are cooling down; retry later")
@@ -549,6 +557,11 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			if errors.As(err, &op) && op.Op == "dial" {
 				lastFailure = "connect"
 			}
+			if b.meshyV2Read {
+				a := refusal(502, "error", "provider-unreachable", "the Meshy v2 check got no answer on the selected key")
+				a.key, a.attemptedAt = id, attemptedAt
+				return a
+			}
 			if !t.Idempotent {
 				a := refusal(502, "unknown", "provider-unreachable", "no answer; the call is not sent again")
 				a.key = id
@@ -581,7 +594,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			a.key = id
 			return a
 		}
-		if installation == nil && ((status == 401 && !isInsufficientScope401(response, data)) || status == 402) {
+		if !b.meshyV2Read && installation == nil && ((status == 401 && !isInsufficientScope401(response, data)) || status == 402) {
 			if b.open == nil && hasNext && c.KeyPolicy != nil && len(c.KeyPolicy.FailoverStatuses) > 0 {
 				g.onDisabled(id, status, attemptedAt)
 				g.advanceCurrent(name)
@@ -607,6 +620,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
 		retryAfter := response.Header.Get("Retry-After")
+		if b.meshyV2Read {
+			retryAfter = ""
+		}
 		if c.Provider == "healthchecks" {
 			keys := [][]byte{[]byte(value)}
 			data = redactProviderReply(data, keys)
@@ -658,8 +674,8 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		if t.UsageField != nil {
 			field = *t.UsageField
 		}
-		counts := true
-		if w := t.UsageWhen; w != nil {
+		counts := !b.meshyV2Read
+		if w := t.UsageWhen; w != nil && counts {
 			state := stringAt(data, w.Field)
 			counts = state == w.Equals || slices.Contains(w.Or, state)
 			if slices.Contains(w.Free, state) {
@@ -688,7 +704,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			// The provider may have completed the action before reporting a server error.
 			a.outcome = "unknown"
 		}
-		if status == 401 || (installation != nil && status == 402) || (status == http.StatusForbidden && !callForbidden) || status == 432 || status == 433 {
+		if !b.meshyV2Read && (status == 401 || (installation != nil && status == 402) || (status == http.StatusForbidden && !callForbidden) || status == 432 || status == 433) {
 			// Redact over the whole body first, so a key cut at the 500-character mark cannot leave a prefix behind.
 			message := strings.ReplaceAll(strings.ToValidUTF8(string(data), "\ufffd"), value, "[key]")
 			n := 0
@@ -855,6 +871,7 @@ type request struct {
 	t                    tool
 	offered              bool
 	fileClient           bool
+	meshyV2Read          bool
 	usageKey             string
 	phase                *contract.CallPhase
 	startedMs            int64
@@ -875,6 +892,14 @@ func (g *gateway) resolve(q *request) {
 		}
 	}
 	q.t, q.offered = q.p.Tools[q.tool]
+	if q.meshyV2Read {
+		q.offered = q.offered && q.connection == contract.MeshyV2ReadConnection && c.Provider == "meshy" &&
+			q.tool == contract.MeshyV2ReadTool && q.t.Method == http.MethodGet && q.t.File == nil &&
+			q.run != nil && q.run.AgentHub != nil && *q.run.AgentHub
+		if !q.offered {
+			return
+		}
+	}
 	if isTelegramMediaGroup(q) {
 		q.offered = q.offered && known && contains(c.Tools, "send_photo")
 	} else if isTelegramDocument(q) {
@@ -945,6 +970,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	if readErr != nil || json.Unmarshal(raw, &args) != nil || args == nil {
 		return refusal(400, "error", "bad-request", "the body must be a JSON object of at most 1 MiB")
 	}
+	if q.meshyV2Read && len(args) != 0 {
+		return refusal(400, "error", "bad-request", "The Meshy balance check accepts no arguments")
+	}
 	if isTelegramCaptionEdit(q) {
 		if _, ok := telegramPhotoCaption(args, true); !ok {
 			return refusal(400, "error", "bad-request", "a private chat, message ID and valid photo caption are required")
@@ -972,6 +1000,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	}
 	var path string
 	c := q.c
+	if q.meshyV2Read {
+		t.Path = "/openapi/v2/balance"
+	}
 	var ciLog *deliveryCILog
 	if q.tool == "delivery_job_excerpt" && (c.Provider == "github" || c.Provider == "gitlab") {
 		job, ok := deliveryCILogRequest(c.Provider, q.p.BaseUrl, raw)
@@ -1002,8 +1033,8 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite ||
 		c.Provider == "youtrack" && (q.tool == "handoff_post_comment" || q.tool == "handoff_review_apply") ||
 		c.Provider == "healthchecks" && t.Method == http.MethodPost
-	if singleWrite && c.KeyPolicy != nil {
-		// These writes require readback before deciding whether to retry.
+	if (singleWrite || q.meshyV2Read) && c.KeyPolicy != nil {
+		// An inconclusive write needs readback; the compatibility probe stays on its selected key.
 		policy := *c.KeyPolicy
 		policy.FailoverStatuses = nil
 		c.KeyPolicy = &policy
@@ -1068,11 +1099,19 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		return g.serveDownload(w, r, q, path, sent)
 	}
 	a := g.call(r.Context(), q.connection, c, q.p, t, path, body{
-		data: sent, uncertainOnServerError: singleWrite, omitProviderBody: gitLabSettingsWrite, ciLog: ciLog, ciArtifact: ciArtifact,
+		data: sent, uncertainOnServerError: singleWrite, meshyV2Read: q.meshyV2Read, omitProviderBody: gitLabSettingsWrite, ciLog: ciLog, ciArtifact: ciArtifact,
 		githubArtifact: c.Provider == "github" && q.tool == "artifact_download", readRepo: readRepo,
 	})
 	if c.Provider == "healthchecks" && a.outcome == "ok" && (q.tool == "checks_list" || q.tool == "usage") {
 		return healthchecksListReply(a, q.tool == "usage", c.Limits)
+	}
+	if q.meshyV2Read {
+		if a.outcome == "ok" {
+			return meshyV2BalanceEvidence(a)
+		}
+		// Keep the HTTP status and error code without provider text or data.
+		a.body = refusal(a.status, a.outcome, a.err, "The Meshy v2 compatibility read did not produce a receipt").body
+		a.detail = ""
 	}
 	return a
 }
@@ -1084,7 +1123,11 @@ func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	if q.run != nil {
 		line.ExecutionId, line.TokenSha256 = &q.run.ExecutionId, &q.run.Sha256
 	}
-	if a.key != "" {
+	if q.meshyV2Read {
+		line.MeshyV2Read = new(true)
+	}
+	// A v2 preflight result must not settle an existing production key Problem.
+	if a.key != "" && !q.meshyV2Read {
 		line.KeyFingerprint = &a.key
 	}
 	if a.err != "" {
@@ -1165,6 +1208,17 @@ func replyCall(w http.ResponseWriter, q *request, a *answer) {
 	}
 	if a.retryAfter != "" {
 		w.Header().Set("Retry-After", a.retryAfter)
+	}
+	if q.meshyV2Read && a.outcome == "ok" {
+		// Scope equality to the Hub connection. The provider's credential and its
+		// stored fingerprint never leave the gateway in this reply.
+		writeJSON(w, a.status, struct {
+			APIVersion string          `json:"apiVersion"`
+			AccountRef string          `json:"accountRef"`
+			CallID     string          `json:"callId"`
+			Result     json.RawMessage `json:"result"`
+		}{"v2", sha(q.run.Sha256 + ":" + q.connection + ":" + a.key), q.id, a.body})
+		return
 	}
 	writeJSON(w, a.status, a.body)
 }

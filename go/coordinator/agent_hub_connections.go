@@ -235,9 +235,10 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 			Properties           map[string]any `json:"properties"`
 			AdditionalProperties bool           `json:"additionalProperties"`
 		}{Type: "object", Required: []string{"projectId", "connection", "tool"}, Properties: map[string]any{
-			"projectId":  hubProjectProp(ids),
-			"connection": hubSchemaProp{Type: "string", Description: "Connection name"},
-			"tool":       hubSchemaProp{Type: "string", Description: "Tool of that connection"},
+			"projectId":   hubProjectProp(ids),
+			"connection":  hubSchemaProp{Type: "string", Description: "Connection name"},
+			"tool":        hubSchemaProp{Type: "string", Description: "Tool of that connection"},
+			"meshyV2Read": hubSchemaProp{Type: "boolean", Description: "Fleet Meshy pre-cutover only: read v2 balance through the existing balance grant. Require apiVersion v2 in the reply."},
 			"arguments": struct {
 				Type                 string `json:"type"`
 				Description          string `json:"description"`
@@ -249,10 +250,11 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 
 func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	var args struct {
-		ProjectID  string          `json:"projectId"`
-		Connection string          `json:"connection"`
-		Tool       string          `json:"tool"`
-		Arguments  json.RawMessage `json:"arguments"`
+		ProjectID   string          `json:"projectId"`
+		Connection  string          `json:"connection"`
+		Tool        string          `json:"tool"`
+		Arguments   json.RawMessage `json:"arguments"`
+		MeshyV2Read bool            `json:"meshyV2Read"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
@@ -279,17 +281,33 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	}
 	// A call refused here never reached the provider: its record names the connection in the detail only, so a budget of
 	// the connection's calls does not count it.
-	out := hubToolOutcome{projectID: &pid, detail: new("connection: " + conn.Name + "; tool: " + youtrackAuditText(args.Tool))}
+	out := hubToolOutcome{projectID: &pid, meshyV2Read: args.MeshyV2Read, detail: new("connection: " + conn.Name + "; tool: " + youtrackAuditText(args.Tool))}
 	if !slices.Contains(conn.Tools, args.Tool) {
 		out.status, out.errorCode = 403, new("tool-not-offered")
 		return out, fail(403, "Connection "+conn.Name+" has no tool "+youtrackAuditText(args.Tool)+". Its tools: "+strings.Join(conn.Tools, ", "))
 	}
 	detail := new("tool: " + args.Tool)
+	if args.MeshyV2Read {
+		if pid != "fleet" || conn.Name != contract.MeshyV2ReadConnection || conn.Provider != "meshy" || args.Tool != contract.MeshyV2ReadTool {
+			return out, fail(400, "The Meshy v2 check requires Fleet's existing Meshy balance grant")
+		}
+		for field := range recOf(rawArgs) {
+			switch field {
+			case "projectId", "connection", "tool", "arguments", "meshyV2Read":
+			default:
+				return out, fail(400, "The Meshy v2 check received an unknown field")
+			}
+		}
+		detail = new(*detail + "; Meshy API v2 pre-cutover read")
+	}
 	if isNull(args.Arguments) {
 		args.Arguments = json.RawMessage(`{}`)
 	}
 	if jsonKind(args.Arguments) != '{' {
 		return out, fail(400, "arguments must be a JSON object")
+	}
+	if args.MeshyV2Read && len(recOf(args.Arguments)) != 0 {
+		return out, fail(400, "The Meshy balance check accepts no arguments")
 	}
 	if isAccessProvider(conn.Provider) { // the record of a file read names the file; a provider call's arguments are not kept
 		detail = new(*detail + "; path: " + youtrackAuditText(rawText(recOf(args.Arguments)["path"])))
@@ -300,7 +318,11 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return out, fail(503, "This agent connection has no gateway token. Next step: disconnect it in Fleet and connect again.")
 	}
 	spec := gatewayProviders[conn.Provider].Tools[args.Tool]
-	running, end := a.hub().beginCall(auth.connID, pid, conn.Name, args.Tool, args.Arguments)
+	callTool := args.Tool
+	if args.MeshyV2Read {
+		callTool += contract.MeshyV2ReadSuffix
+	}
+	running, end := a.hub().beginCall(auth.connID, pid, conn.Name, callTool, args.Arguments)
 	if end == nil {
 		out.status, out.errorCode = 409, new("already-running")
 		return out, fail(409, "The same call is still running since "+running.at.UTC().Format(time.RFC3339)+", so Fleet did not send it again. Next step: wait, then read history_view of project "+pid+
@@ -343,12 +365,19 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		}
 		return a.hubConnectionStored(callCtx, auth, out, saved.Path, saved.refFile)
 	}
-	line := gatewayCallTarget(callCtx, target, conn.Name, args.Tool, args.Arguments)
+	var line contract.CallLine
+	if args.MeshyV2Read {
+		// An old gateway refuses the suffix without saying anything about the v1 tool grant.
+		line = contract.GatewayCall(callCtx, target, conn.Name, callTool, args.Arguments)
+	} else {
+		line = gatewayCallTarget(callCtx, target, conn.Name, args.Tool, args.Arguments)
+	}
 	if line.CallId == "" {
 		line.CallId = contract.GatewayWriteCallID(token, nonce)
 	}
 	out = hubGatewayOutcome(line, token, &pid)
 	out.detail, out.connection, out.providerTool, out.sharedRow = detail, conn.Name, args.Tool, true
+	out.meshyV2Read = args.MeshyV2Read
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, hubConnectionFailure(line)
 	}
