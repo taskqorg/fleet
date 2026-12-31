@@ -23,7 +23,7 @@ HAL0 works through Fleet operations and its granted connections only. Its profil
   |---|---|
   | Repeat a check or a run | `task_delivery_check_request`, `problem_recover` with `retry` or `request_review_again`, `message_send` to the task's conversation |
   | Choose another host | `task_retry` with `avoidHost` for a failed task, `session_start` with `hostId` |
-  | Start a linked repair | `task_create`, `task_release`, then `problem_update` with the task in `work` |
+  | Start a linked repair | Follow [repair intake and release](../../config/skills/fleet-ops-cycle/SKILL.md#create-and-release-a-repair), then `problem_update` with the task in `work` |
   | Hand the work to another agent | `session_start` for the task, then `problem_update` with its run in `work` |
 
   Each keeps its own checks. Money, access and grants, deletion and design go to the owner as a question ([closed to every agent](persistent-bots.md#closed-to-every-agent)); HAL0 never accepts its own work. It closes a handed-up Problem only in the run that was woken because nobody took it, with a note and `proof` ([One holder](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner)); it never chooses there `offer`, `complete_with_gap`, `fail` or `supersede`.
