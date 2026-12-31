@@ -97,6 +97,10 @@ Canvas [screens/projects.bl](../board/screens/projects.bl): idle, a task open in
   * **Tasks, Results, Delivery:** the list views of [Tasks](tasks.md), [Results](results.md) and [Delivery](delivery.md), scoped to the project; an opened item replaces the list. A task opens by its code, a result by its code; an earlier link by id, or one outside its project, is replaced by the facet route of the item's project.
   * **Setup:** `project_context {projectId}` supplies the saved settings, source, readiness and retention confirmations. Access reads `access_grants {projectId}`, Apps reads `project_apps {projectId}`, and task intake and open questions use `project_view`. The [Setup scene](../../../packages/ui/book/scenes/pages/projects/wave-3-setup) illustrates the layout and state distinction.
 
+### Service releases
+
+Setup shows declared service releases after Access grants, before general Readiness. Use the coordinator's scoped status from `project_context`. Show missing or unverified endpoints without a release action. For a verified service show the environment, installed release, health and observation time, with secondary release details disclosed on demand. The inline PM request keeps the service, candidate and rollback visible and returns to its originating control. A failed rollback leads with recovery guidance, groups unavailable facts as Unknown, and links to History. Follow the [system service release contract](../../designs/fleet-project-access.md#onboard-a-verified-system-service-release).
+
 ## Independent configuration and confirmed resources
 
 When advertised by the server, `project_detail` loads the editor independently of `project_resources` by default, including a fresh ordinary project URL. Explicit per-tab opt-out retains the legacy path. Summary preparation, failure and refresh never block editing, saving or configuration readback. Summary updates never replace dirty fields. A changed definition while dirty shows an explicit conflict; optimistic revision checking remains authoritative. Save readback verifies revision and content hash through configuration only.

@@ -26,6 +26,7 @@ import { Delivery } from './delivery.tsx';
 import { ProjectGroupMembership, ProjectMyAccess } from './person-groups.tsx';
 import { ProjectAccess } from './access-grants.tsx';
 import { ProjectApps } from './project-apps.tsx';
+import { ProjectServiceReleases } from './project-service-releases.tsx';
 import { retentionRuleLabel, retentionRules } from '../project-retention.ts';
 import { resourceTotals } from './resources.tsx';
 import { Schedule } from './schedule.tsx';
@@ -451,7 +452,7 @@ function changesLine(integration: Record<string, unknown>, repos: Record<string,
 }
 
 /** Settings that Setup reads as its own sections (Code, Where agents work, Who works) or that the Pipelines facet shows. */
-const SHOWN = new Set(['repos', 'environments', 'roles', 'integration.mode', 'integration.mergeMethod', 'integration.autoMerge', 'capability', 'recommendedMethod']);
+const SHOWN = new Set(['serviceReleases', 'repos', 'environments', 'roles', 'integration.mode', 'integration.mergeMethod', 'integration.autoMerge', 'capability', 'recommendedMethod']);
 
 /**
  * Setup: About (the context text), Code, Where agents work, Who works, Access, Apps, Open questions, then what differs from the
@@ -543,6 +544,9 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
             <Show when={source()} fallback={<>
               <ProjectGroupMembership projectId={props.projectId} />
               <DetailSection title="Access grants"><ProjectAccess projectId={props.projectId} data={dataClass()} /></DetailSection>
+              <Show when={props.projectId} keyed>{project =>
+                <ProjectServiceReleases project={project} current={current()} services={doc.data?.serviceReleases ?? []} />
+              }</Show>
               <DetailSection title="Readiness" action={fromBot() ? <Button label="Return to bot" icon="arrow-left" iconOnly onClick={() => closeWork(setupPath())} /> : undefined}>
                 <ConfigurationFacts rows={[
                   { label: 'Repository', value: <For each={repos()} fallback="No repository configured">{r => <div><a href={repoLink(r)}>{remoteParts(str(r.remote)).path || 'Repository'}</a></div>}</For> },

@@ -27,9 +27,12 @@ export async function sendToBot(botId: string, text: string, signal: AbortSignal
   }
 }
 
-export function QuickTalk(props: { project?: string; bot?: string | null; onClose: () => void; onPreset: () => void; onStarted: (id: string) => void }) {
-  const projects = useOp('project_list', {});
-  const bots = useOp('bot_list', () => scopeIds(false));
+export function QuickTalk(props: {
+  project?: string; bot?: string | null; onClose?: () => void; onPreset?: () => void; onStarted: (id: string) => void;
+  inlinePM?: { project: string; draftId: string; text: string; label: string; current: () => boolean };
+}) {
+  const projects = useOp('project_list', () => props.inlinePM ? null : {});
+  const bots = useOp('bot_list', () => props.inlinePM ? null : scopeIds(false));
   const alive = useAlive();
   const [selected, select] = createSignal<string>();
   const [open, setOpen] = createSignal(false);
@@ -39,7 +42,7 @@ export function QuickTalk(props: { project?: string; bot?: string | null; onClos
   const focus = () => root?.querySelector('textarea')?.focus();
   onSettled(() => {
     const frame = root?.closest('.work-route');
-    if (document.activeElement === frame || document.activeElement === document.body) focus();
+    if (props.inlinePM || document.activeElement === frame || document.activeElement === document.body) focus();
   });
 
   const recipients = createMemo<Recipient[]>(() => [
@@ -48,6 +51,7 @@ export function QuickTalk(props: { project?: string; bot?: string | null; onClos
     ...(bots.data?.bots ?? []).map(bot => ({ key: 'bot:' + bot.id, name: bot.name, project: bot.projectId, bot })),
   ]);
   const target = () => {
+    if (props.inlinePM) return { key: 'pm:' + props.inlinePM.project, name: props.inlinePM.label, project: props.inlinePM.project } satisfies Recipient;
     const picks = recipients();
     const picked = selected();
     if (picked) return picks.find(r => r.key === picked);
@@ -67,9 +71,10 @@ export function QuickTalk(props: { project?: string; bot?: string | null; onClos
   const reason = () => {
     const r = target();
     if (!online.value) return 'Offline';
+    if (props.inlinePM && !props.inlinePM.current()) return 'Release observation is unavailable or has changed';
     if (!r) return 'Choose a recipient';
     if (r.bot) return !fresh(bots) ? 'Bot unavailable' : r.bot.paused ? 'Bot paused' : undefined;
-    if (!fresh(projects) || pm.error) return 'Project manager unavailable';
+    if ((!props.inlinePM && !fresh(projects)) || pm.error) return 'Project manager unavailable';
     if (!pm.data || !fresh(pm)) return 'Checking the project manager';
     if (pm.data.sessions.length) return;
     if (!presets.data || !fresh(presets)) return presets.error ? 'Presets unavailable' : 'Loading presets';
@@ -82,7 +87,7 @@ export function QuickTalk(props: { project?: string; bot?: string | null; onClos
       let destination = talkDestination(scope, text);
       if (!destination) {
         const existing = (await pm.refresh()).sessions[0], selectedPreset = preset();
-        if (target()?.key !== r.key || !online.value) throw Error('Check the selected recipient and send again.');
+        if (target()?.key !== r.key || !online.value || (props.inlinePM && !props.inlinePM.current())) throw Error('Check the selected recipient and send again.');
         if (!existing && !selectedPreset) throw Error('No available project manager preset.');
         destination = talkDestination(scope, text, existing ? { sessionId: existing.id, code: existing.code } : { preset: selectedPreset!.id })!;
       }
@@ -118,7 +123,15 @@ export function QuickTalk(props: { project?: string; bot?: string | null; onClos
       throw e;
     } finally { setBusy(false); }
   };
-  const draft = createMemo(() => createDraftPersistence(authorizedDraftScope(talkDraftTarget)));
+  const draft = createMemo(() => createDraftPersistence(authorizedDraftScope(props.inlinePM
+    ? { kind: 'project', id: props.inlinePM.project, roleId: 'service-release:' + props.inlinePM.draftId }
+    : talkDraftTarget)));
+  const initialDraft = props.inlinePM && !draft().read() ? { text: props.inlinePM.text, seq: 1 } : undefined;
+  if (props.inlinePM) return <div ref={el => { root = el; }}>
+    <Show when={error()}>{message => <ErrorBanner text={message()} />}</Show>
+    <Composer draftPersistence={draft()} placeholder={props.inlinePM.label}
+      fill={initialDraft} sendDisabledReason={reason()} onSend={send} />
+  </div>;
   const pick = (r: Recipient) => {
     select(r.key);
     setOpen(false);
