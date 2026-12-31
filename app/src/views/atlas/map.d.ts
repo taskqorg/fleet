@@ -43,5 +43,6 @@ export function createMap(extensions?: Extensions, storage?: Pick<Storage, 'getI
   matches(mark: Mark, focus?: Focus): boolean;
   tone(mark: Mark): string;
   paint(state: MapState): string;
+  point(id: string): Point | undefined;
   picked(x: Point[0], y: Point[1]): string | undefined;
 };

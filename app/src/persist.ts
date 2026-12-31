@@ -48,6 +48,10 @@ async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRe
 /** Whether answers of some person may be shown before this page validates (a person validated here before). */
 export const mirrored = () => owner !== null;
 
+/** Names a same-tab checkpoint using the established person and grants, without exposing their values. */
+export const personalTabKey = (name: string) => owner === null ? undefined : `fleet-tab:${owner}:${name}`;
+
+
 /** The stored answer of key for the current owner; undefined when there is none or the owner changed meanwhile. */
 export async function restore(key: string): Promise<Stored | undefined> {
   const o = owner, e = epoch; if (o === null) return undefined;

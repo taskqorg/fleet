@@ -302,44 +302,55 @@ export function createMap(extensions = {}, storage) {
     return state;
   }
   function packDay() {
-    const left = 16, top = 24, width = Math.max(1, w - 32), height = Math.max(1, h - 42);
-    const weights = bins.map(b => Math.pow(b.a.length, 1 / 3));
-    const area = weights.reduce((sum, weight) => sum + weight * weight, 0);
+    const width = Math.max(1, w - 28), height = Math.max(1, h - 45);
+    const weights = bins.map(b => 1.7 + Math.pow(b.a.length, .29));
+    const scale = Math.sqrt(width * height * .465 / (Math.PI * weights.reduce((sum, value) => sum + value ** 2, 0)));
     let packed = [];
-    // A deterministic fit keeps labels and cell boundaries inside the viewport.
-    if (bins.length <= 48) {
-      let scale = Math.min(Math.sqrt(width * height * .47 / Math.PI / area),
-        Math.min(width, height) * .31 / weights[0]);
-      for (let attempt = 0; attempt < 9; attempt++, scale *= .88) {
+    function partition(first, last, x, y, width, height) {
+      if (last === first + 1) {
+        packed[first] = { x: x + width / 2, y: y + height / 2, r: Math.max(1, .43 * Math.min(width, height)) };
+        return;
+      }
+      const total = weights.slice(first, last).reduce((sum, weight) => sum + weight ** 2, 0);
+      let middle = first + 1, left = weights[first] ** 2;
+      while (middle < last - 1 && left + weights[middle] ** 2 / 2 < total / 2) left += weights[middle++] ** 2;
+      const fraction = left / total;
+      if (width > height) {
+        partition(first, middle, x, y, width * fraction, height);
+        partition(middle, last, x + width * fraction, y, width * (1 - fraction), height);
+      } else {
+        partition(first, middle, x, y, width, height * fraction);
+        partition(middle, last, x, y + height * fraction, width, height * (1 - fraction));
+      }
+    }
+    if (bins.length <= 60) {
+      for (let factor = 1; factor > .1; factor *= .956) {
         packed = [];
-        for (const [index, b] of bins.entries()) {
-          const r = weights[index] * scale;
+        for (const [index, weight] of weights.entries()) {
+          const r = Math.min(.435 * Math.min(width, height), weight * scale) * factor;
           let point, best = -Infinity;
-          for (let sample = 0; sample < 500; sample++) {
-            const x = left + r + ((hash(b.k) + sample * .61803398875) % 1) * (width - 2 * r);
-            const y = top + r + van(sample + 1) * (height - 2 * r);
-            let gap = Math.min(x - left, left + width - x, y - top, top + height - y) - r;
-            if (!index) gap -= Math.hypot(x - w * .35, y - h * .54);
-            for (const q of packed) gap = Math.min(gap, Math.hypot(x - q.x, y - q.y) - r - q.r - 15);
-            if (gap <= best) continue;
-            best = gap;
+          for (let sample = 0; sample < 530; sample++) {
+            const x = 14 + r + ((.31 + .618033989 * sample) % 1) * (width - 2 * r);
+            const y = 30 + r + van(sample + 1) * (height - 2 * r);
+            let gap = Math.min(x - r - 14, w - 14 - x - r, y - r - 30, h - 15 - y - r);
+            for (const q of packed) {
+              gap = Math.min(gap, Math.hypot(x - q.x, y - q.y) - r - q.r - 10);
+              if (gap < 0) break;
+            }
+            if (gap < 0) continue;
+            const score = index ? gap - .08 * Math.hypot(x - w * .5, y - h * .5)
+              : -Math.hypot(x - w * .34, y - h * .52);
+            if (score <= best) continue;
+            best = score;
             point = { x, y, r };
           }
-          if (index && best < 0) break;
+          if (!point) break;
           packed.push(point);
         }
         if (packed.length === bins.length) break;
       }
     }
-    // Crowded layouts use a grid, so the cost never depends on all cell pairs.
-    if (packed.length !== bins.length) {
-      const columns = Math.max(1, Math.ceil(Math.sqrt(bins.length * width / height)));
-      const rows = Math.ceil(bins.length / columns), cellW = width / columns, cellH = height / rows;
-      packed = bins.map((_, i) => ({
-        x: left + (i % columns + .5) * cellW, y: top + (Math.floor(i / columns) + .5) * cellH,
-        r: Math.min(cellW, cellH) * .37,
-      }));
-    }
+    if (packed.length !== bins.length) partition(0, bins.length, 14, 30, width, height);
     for (const [index, b] of bins.entries()) {
       const slots = new Map(b.a.map((r, i) => [r.id, i]));
       Object.assign(b, packed[index], { slots, phases: slots });
@@ -349,7 +360,7 @@ export function createMap(extensions = {}, storage) {
     pos = new Map();
     areas = [];
     if (!ev.length) return;
-    const dense = S.span > dayMs / 96 || bins.length > 48 || ev.length > checkpointSlotLimit;
+    const dense = ev.length > 100 || bins.length > 10;
     const state = dense ? (packDay(), null) : territory(w, h);
     for (const b of bins) {
       areas.push(b);
@@ -1382,6 +1393,15 @@ export function createMap(extensions = {}, storage) {
       b.k, Math.max(.55, Math.min(2.45, b.r * 1.4 / Math.sqrt(b.a.length))),
     ]));
     let colony = "", cores = "", failureFrames = "";
+    const quiet = new Map();
+    const quietOverview = ev.length > 100;
+    function quietDot(x, y, r, color, sharp) {
+      let path = quiet.get(color);
+      if (!path) quiet.set(color, path = []);
+      const px = num(x), py = num(y), radius = num(r);
+      path.push(sharp ? `M${px} ${num(y - r)}l${radius} ${radius} -${radius} ${radius} -${radius} -${radius}Z`
+        : `M${num(x - r)} ${py}a${radius} ${radius} 0 1 0 ${num(2 * r)} 0a${radius} ${radius} 0 1 0 -${num(2 * r)} 0Z`);
+    }
     for (let r of ev) {
       let [x, y] = points.get(r.id);
       if (S.highlight?.has(r.id)) {
@@ -1404,8 +1424,13 @@ export function createMap(extensions = {}, storage) {
         hot = focused(r),
         active = selected === r,
         size = limit((dotSizes.get(key(r)) ?? 2.45) * Math.sqrt(S.z), .55, 6);
-      if (S.lens === "host" && !r.host) size = 1.65;
+      if (S.lens === "host" && !r.host) size = Math.min(1.65, size);
       if (deep) size = diveMarks.has(r.id) ? 4.1 : 1.75;
+      if (S.depth === "groups" && !deep && !active) continue;
+      if (quietOverview && !active && !isRelated(r)) {
+        quietDot(x, y, fail(r) || denied(r) ? size * 1.3 : size * .49, c, fail(r) || denied(r));
+        continue;
+      }
       let mark =
         r.layer !== "History" || denied(r) || cancelled(r)
           ? denied(r) ||
@@ -1457,7 +1482,6 @@ export function createMap(extensions = {}, storage) {
         mark +
         circle(x, y, Math.max(size, 1.2) + 1, "transparent") +
         "</g>";
-      if (S.depth === "groups" && !deep && !active) continue;
       if (active || denied(r)) top += s;
       else if (fail(r)) top = s + top;
       else dots += s;
@@ -1473,6 +1497,9 @@ export function createMap(extensions = {}, storage) {
         "</g></g>" +
         (colony ? '<g class="atlas-colony" aria-hidden="true" pointer-events="none">' + colony + "</g>" : "") +
         (failureFrames ? '<g aria-hidden="true" pointer-events="none">' + failureFrames + "</g>" : "") +
+        '<g class="atlas-quiet-points" aria-hidden="true" pointer-events="none">' +
+        [...quiet].map(([color, path]) => '<path fill="' + color + '" d="' + path.join('') + '"/>').join('') +
+        "</g>" +
         dots +
         top +
         (cores ? '<g class="atlas-colony-cores" aria-hidden="true" pointer-events="none">' + cores + "</g>" : "") +
@@ -1509,10 +1536,19 @@ export function createMap(extensions = {}, storage) {
     key,
     matches,
     tone: (r) => tone(familyTone(r, classify)),
+    point(id) {
+      return points?.get(id);
+    },
     picked(x, y) {
-      if (!points) return undefined;
-      for (const [id, p] of points)
-        if (Math.hypot(x - p[0], y - p[1]) < 6) return id;
+      if (!points || S.depth === "groups" && !deep) return undefined;
+      let nearest, distance = 3.5;
+      for (const [id, p] of points) {
+        const delta = Math.hypot(x - p[0], y - p[1]);
+        if (delta >= distance) continue;
+        nearest = id;
+        distance = delta;
+      }
+      return nearest;
     },
   };
 }

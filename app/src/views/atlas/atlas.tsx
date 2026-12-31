@@ -5,18 +5,22 @@ import { RouteFrameContext, useSearch } from '../../router.ts';
 import type { View as SavedViewShape } from '../../../../packages/view-url/view-url.ts';
 import { access } from '../../access.ts';
 import { feedState } from '../../feed.ts';
+import { personalTabKey } from '../../persist.ts';
 import { useView } from '../../store.ts';
 import { Go } from '../project-overview.tsx';
 import {
   accepts, action, activityMs, dayMs, fields, lensLabels, marks, outcomes, sources, value,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
-import { Timeline, advance, adjustWindow, clamp, minSpan, speeds, through, utc, type Direction, type RangeHandle, type Speed } from './timeline.tsx';
+import { Timeline, advance, adjustWindow, clamp, minSpan, repeatModes, speeds, through, utc, type Direction, type RangeHandle, type RepeatMode, type Speed } from './timeline.tsx';
 import { createMap, type Extensions } from './map.js';
 import { access as accessKind, colonyPrefix, consequence, context, rowOperation, singletonBuckets, uniqueSuffixes } from './observations.ts';
 
 const perspectives = Object.entries(lensLabels);
-const presets = { Events: 'events', Hosts: 'host', Runs: 'runs', Streams: 'streams' } as const;
+const presets: Record<string, Partial<View>> = {
+  Events: { lens: 'events' }, Hosts: { lens: 'host' }, Actors: { lens: 'actor' },
+  Failures: { lens: 'task', filters: [{ field: 'outcome', value: 'Failed' }] },
+};
 const viewDefaults = { z: 1, cx: .5, cy: .5, query: '', filters: [], inside: false, panel: false } as const;
 const sourceKeys = Object.keys(sources) as Source[];
 const fieldKeys = Object.keys(fields) as ConditionField[];
@@ -40,7 +44,7 @@ type View = {
   fixedStart?: number;
   span: number;
   speed: Speed;
-  once: boolean;
+  mode: RepeatMode;
   playing: boolean;
   solo: boolean;
   depth: 'all' | 'groups';
@@ -55,11 +59,19 @@ const sameCamera = (a: Camera, b: Camera) =>
   Math.abs(a.z - b.z) < 1e-9 && Math.abs(a.cx - b.cx) < 1e-9 && Math.abs(a.cy - b.cy) < 1e-9;
 
 const overview: View = {
-  ...viewDefaults, lens: 'events', span: activityMs, speed: 30, once: false, playing: true, solo: false, preset: 'Events', depth: 'all',
+  ...viewDefaults, lens: 'events', span: activityMs, speed: 30, mode: 'bounce', playing: true, solo: false, preset: 'Events', depth: 'all',
 };
 type NamedView = Pick<View, 'lens' | 'filters' | 'query' | 'z' | 'cx' | 'cy' | 'solo' | 'depth'>;
 const namedView = ({ lens, filters, query, z, cx, cy, solo, depth }: View): NamedView =>
   ({ lens, filters, query, z, cx, cy, solo, depth });
+const resumeValue = (view: View, offset: number, direction: Direction) => ({
+  view: { ...namedView(view), span: view.span, historyEnd: view.historyEnd, historyStart: view.historyStart,
+    fixedStart: view.fixedStart, preset: view.preset, panel: view.panel, playing: view.playing, mode: view.mode,
+    event: view.event, speed: view.speed },
+  offset: Math.round(offset), direction,
+});
+const namedValue = (view: View, offset: number, direction: Direction) =>
+  JSON.stringify(resumeValue({ ...view, preset: null, panel: false, event: undefined }, offset, direction));
 
 function decode(raw: string | undefined) {
   try { return JSON.parse(raw ?? '') as Record<string, unknown> | null; } catch { return null; }
@@ -91,10 +103,11 @@ function restoreResume(raw: string | undefined, reduced: boolean) {
     ...overview, ...readNamed(data), span,
     historyEnd: end, historyStart: end && history ? clamp(history, end - dayMs, end - span) : undefined,
     fixedStart: end && fixed ? clamp(fixed, history ?? end - dayMs, end - span) : undefined,
-    preset: typeof data.preset === 'string' ? data.preset : overview.preset,
+    preset: data.preset === null || typeof data.preset === 'string' ? data.preset : overview.preset,
     panel: data.panel === true,
     playing: typeof data.playing === 'boolean' ? data.playing : !reduced,
-    once: data.once === true,
+    mode: repeatModes.includes(data.mode as RepeatMode) ? data.mode as RepeatMode : 'bounce',
+    event: typeof data.event === 'string' ? data.event : undefined,
     speed: speeds.includes(data.speed as Speed) ? data.speed as Speed : overview.speed,
   };
   return {
@@ -175,10 +188,11 @@ export function Atlas(props: { extensions?: Extensions }) {
   const [direction, setDirection] = createSignal<Direction>(1);
   const [readyScope, setReadyScope] = createSignal('');
   const [showViews, setShowViews] = createSignal(false);
-  const viewList = useViews('atlas', Object.entries(presets).map(([name, lens]) => ({
-    name, view: { view: 'atlas', extra: { settings: JSON.stringify(namedView({ ...overview, lens })) } } as SavedViewShape,
+  const viewList = useViews('atlas', Object.entries(presets).map(([name, settings]) => ({
+    name, view: { view: 'atlas', extra: { settings: namedValue({ ...overview, ...settings, playing: !reduced }, 0, 1) } } as SavedViewShape,
   })));
   let pendingSave: ReturnType<typeof setTimeout> | undefined;
+  let lastResume = '';
   let entered = false;
   const patch = (data: Partial<View>) => setView(v => ({ ...v, ...data }));
   type Entry = { view: View; offset: number; direction: Direction; scroll: number; routeScroll: number; opener?: Element; returnKey?: string };
@@ -196,7 +210,8 @@ export function Atlas(props: { extensions?: Extensions }) {
   const [activeChoice, setActiveChoice] = createSignal(-1);
   const [held, setHeld] = createSignal<ScopedSnapshot | null>(null);
   const [clock, setClock] = createSignal(Date.now());
-  let root: HTMLElement | undefined, canvas: HTMLElement | undefined;
+  let root: HTMLElement | undefined, canvas: HTMLElement | undefined, graphics: HTMLDivElement | undefined;
+  let activityLayer: HTMLCanvasElement | undefined;
   const panel = () => root?.querySelector<HTMLElement>('.atlas-items');
   let gesture: { x: number; y: number; cx: number; cy: number; moved: boolean } | undefined;
   let wheel: { start: Entry; camera: Camera } | undefined;
@@ -219,6 +234,7 @@ export function Atlas(props: { extensions?: Extensions }) {
   createEffect(() => [scope(), access.value.state === 'open' && prefsRead.value] as const, ([key, ready]) => {
     clearTimeout(pendingSave);
     entered = false;
+    lastResume = '';
     setReadyScope('');
     setHeld(null);
     setRetained(null);
@@ -232,7 +248,14 @@ export function Atlas(props: { extensions?: Extensions }) {
     setBack([]);
     setForward([]);
     clearTimeout(cameraEnd);
-    const resume = restoreResume(ready ? prefs.peek().atlasResume?.[preferenceScope()] : undefined, reduced);
+    const stored = ready ? prefs.peek().atlasResume?.[preferenceScope()] : undefined;
+    let checkpoint: string | undefined;
+    try {
+      const key = ready ? personalTabKey('atlas:' + preferenceScope()) : undefined;
+      checkpoint = key ? tabStorage()?.getItem(key) ?? undefined : undefined;
+    } catch { /* The person's server setting remains available. */ }
+    const newer = Number(decode(checkpoint)?.at ?? 0) > Number(decode(stored)?.at ?? 0);
+    const resume = restoreResume(newer ? checkpoint : stored, reduced);
     setPaintCamera(resume.view);
     setView(resume.view);
     setOffset(resume.offset);
@@ -264,11 +287,17 @@ export function Atlas(props: { extensions?: Extensions }) {
 
   function saveResume(keepalive = false) {
     clearTimeout(pendingSave);
-    if (!entered || readyScope() !== scope() || access.value.state !== 'open') return;
+    if (!entered || rangeEntry || readyScope() !== scope() || access.value.state !== 'open') return;
     const key = preferenceScope();
-    const { focus: _focus, event: _event, bundle: _bundle, inside: _inside, operation: _operation, ...state } = view();
-    const value = JSON.stringify({ view: state, offset: Math.round(offset()), direction: direction() });
-    if (prefs.peek().atlasResume?.[key] === value) return;
+    const state = resumeValue(view(), offset(), direction());
+    const comparable = JSON.stringify(state);
+    if (lastResume === comparable) return;
+    lastResume = comparable;
+    const value = JSON.stringify({ ...state, at: Date.now() });
+    try {
+      const tabKey = personalTabKey('atlas:' + key);
+      if (tabKey) tabStorage()?.setItem(tabKey, value);
+    } catch { /* Keep saving the person's setting when storage is blocked. */ }
     savePrefs(s => ({ atlasResume: { ...s.atlasResume, [key]: value } }), { atlasResume: { [key]: value } }, keepalive);
   }
   function changed() {
@@ -297,13 +326,15 @@ export function Atlas(props: { extensions?: Extensions }) {
     function tick(now: number) {
       if (!view().playing || access.value.state !== 'open' || !active() || !shown()) return;
       const previous = direction();
-      const next = advance(offset(), previous, Math.max(0, now - last) * view().speed, span(), view().once);
+      const before = offset(), mode = view().mode;
+      const next = advance(before, previous, Math.max(0, now - last) * view().speed, span(), mode);
       last = now;
       entered = true;
       setOffset(next.offset);
       setDirection(next.direction);
-      if (next.direction === 1 && previous === -1 && !historyEnd() && !showSearch() && scopedReply(retained()))
-        setProjection(retained());
+      const restarted = mode === 'bounce' ? next.direction === 1 && previous === -1
+        : mode === 'loop' && (next.offset - before) * previous < 0;
+      if ((restarted || next.stopped) && !historyEnd() && !showSearch() && scopedReply(retained())) setProjection(retained());
       if (next.stopped) { patch({ playing: false }); changed(); }
       else frame = requestAnimationFrame(tick);
     }
@@ -432,25 +463,47 @@ export function Atlas(props: { extensions?: Extensions }) {
     });
   });
 
-  let eventNodes = new Map<string, SVGElement>();
-  let markedIds = new Set<string>();
-  const markActivity = (rows: readonly Mark[]) => {
-    const next = new Set(rows.map(row => row.id));
-    for (const id of markedIds) if (!next.has(id)) eventNodes.get(id)?.classList.remove('atlas-reached');
-    for (const id of next) if (!markedIds.has(id)) eventNodes.get(id)?.classList.add('atlas-reached');
-    markedIds = next;
+  const drawActivity = (rows: readonly Mark[]) => {
+    const target = activityLayer;
+    if (!target) return;
+    const { width, height } = untrack(size);
+    const pixelRatio = devicePixelRatio;
+    const pixelsWide = Math.round(width * pixelRatio), pixelsTall = Math.round(height * pixelRatio);
+    if (target.width !== pixelsWide || target.height !== pixelsTall) {
+      target.width = pixelsWide;
+      target.height = pixelsTall;
+    }
+    const context = target.getContext('2d');
+    if (!context) return;
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    if (untrack(atlasDepth) === 'groups' || !rows.length) return;
+    const colors = getComputedStyle(target);
+    const selectedFocus = untrack(focus);
+    for (const row of rows) {
+      if (selectedFocus && !matches(row, selectedFocus)) continue;
+      const point = map.point(row.id);
+      if (!point) continue;
+      const [x, y] = point;
+      const failed = row.outcome === 'error' || row.outcome === 'refused';
+      context.fillStyle = colors.getPropertyValue(failed ? '--danger-fg' : '--id-teal');
+      context.beginPath();
+      if (failed) {
+        context.moveTo(x, y - 3); context.lineTo(x + 3, y);
+        context.lineTo(x, y + 3); context.lineTo(x - 3, y);
+      } else context.arc(x, y, 2, 0, Math.PI * 2);
+      context.fill();
+    }
   };
-  createEffect(activeRows, markActivity);
+  createEffect(activeRows, drawActivity);
 
   // Replacing the SVG after an update must keep keyboard focus on the same group.
   createEffect(art, svg => {
-    if (!canvas) return;
+    if (!canvas || !graphics) return;
     const focus = document.activeElement;
     const command = focus && canvas.contains(focus) ? focus.getAttribute('data-do') : undefined;
-    canvas.innerHTML = svg;
-    eventNodes = new Map([...canvas.querySelectorAll<SVGElement>('.spot[data-i]')].map(node => [node.dataset.i!, node]));
-    markedIds = new Set();
-    markActivity(untrack(activeRows));
+    graphics.innerHTML = svg;
+    drawActivity(untrack(activeRows));
     fitCaptions(canvas);
     projectCamera();
     if (command) {
@@ -667,8 +720,13 @@ export function Atlas(props: { extensions?: Extensions }) {
     patch({ bundle: ids, operation: undefined, event: undefined, panel: true, inside: false });
     panel()?.scrollTo(0, 0);
   };
-  const command = (target: Element) => {
-    const dot = target.closest('[data-i]')?.getAttribute('data-i');
+  const command = (target: Element, pointer?: MouseEvent) => {
+    let dot = target.closest('[data-i]')?.getAttribute('data-i');
+    if (!dot && pointer && pointer.detail > 0 && target.localName !== 'text' && graphics) {
+      const bounds = graphics.getBoundingClientRect();
+      if (bounds.width && bounds.height) dot = map.picked((pointer.clientX - bounds.left) * size().width / bounds.width,
+        (pointer.clientY - bounds.top) * size().height / bounds.height);
+    }
     if (dot) { pick(dot, undefined, false); return; }
     const cmd = target.closest('[data-do]')?.getAttribute('data-do');
     if (cmd?.startsWith('group:')) group(cmd.slice(6), view().lens, true, target.closest('[data-do]') ?? undefined);
@@ -690,13 +748,19 @@ export function Atlas(props: { extensions?: Extensions }) {
   // Reuse the overview drawing while the camera moves. A drilldown has
   // separate camera rules for the open cell and its neighbours, so draw it directly.
   function projectCamera() {
-    const svg = canvas?.querySelector('svg');
-    if (!svg || inside()) return;
+    if (!graphics || !activityLayer) return;
+    if (inside()) {
+      graphics.style.transform = '';
+      activityLayer.style.transform = '';
+      return;
+    }
     const camera = view(), painted = paintCamera();
     const zoom = camera.z / painted.z;
     const x = (painted.cx - camera.cx) * size().width * camera.z;
     const y = (painted.cy - camera.cy) * size().height * camera.z;
-    svg.style.transform = sameCamera(camera, painted) ? '' : 'translate(' + x + 'px,' + y + 'px) scale(' + zoom + ')';
+    const transform = sameCamera(camera, painted) ? '' : 'translate(' + x + 'px,' + y + 'px) scale(' + zoom + ')';
+    graphics.style.transform = transform;
+    activityLayer.style.transform = transform;
   }
   createEffect(camera, () => projectCamera());
   const moveCamera = (next: Camera) => {
@@ -786,32 +850,37 @@ export function Atlas(props: { extensions?: Extensions }) {
     changed();
   };
   const play = () => {
-    if (!view().playing && view().once && (direction() > 0 ? offset() >= span() : offset() <= 0))
+    if (!view().playing && view().mode === 'once' && (direction() > 0 ? offset() >= span() : offset() <= 0))
       setOffset(direction() > 0 ? 0 : span());
     patch({ playing: !view().playing });
     changed();
   };
   const selectView = (name: string) => {
     const selected = viewList.list.find(item => item.name === name);
-    const settings = decode(selected?.view.extra?.settings);
-    if (!settings) return;
+    if (!selected?.view.extra?.settings) return;
     push();
-    const next = readNamed(settings);
-    patch({ ...next, preset: name, inside: false, focus: undefined, event: undefined, bundle: undefined, operation: undefined });
-    setPaintCamera(next);
-    setDraft(next.query);
+    const next = restoreResume(selected.view.extra.settings, reduced);
+    setView({ ...next.view, preset: name, panel: view().panel });
+    setOffset(next.offset);
+    setDirection(next.direction);
+    setPaintCamera(next.view);
+    setDraft(next.view.query);
     setShowViews(false);
     root?.querySelector<HTMLElement>('.atlas-views-trigger')?.focus({ preventScroll: true });
   };
   const saveNamed = (name: string) => {
     if (Object.hasOwn(presets, name)) return;
-    viewList.save({ name, view: { view: 'atlas', extra: { settings: JSON.stringify(namedView(view())) } } as SavedViewShape });
+    viewList.save({ name, view: { view: 'atlas', extra: { settings: namedValue(view(), offset(), direction()) } } as SavedViewShape });
     patch({ preset: name });
     changed();
   };
   const cleanView = createMemo(() => {
     const selected = viewList.list.find(item => item.name === view().preset);
-    return selected?.view.extra?.settings === JSON.stringify(namedView(view())) ? selected.name : null;
+    const raw = selected?.view.extra?.settings;
+    if (!raw) return null;
+    const saved = restoreResume(raw, reduced);
+    const position = view().playing ? saved.offset : offset();
+    return raw === namedValue(view(), position, direction()) ? selected.name : null;
   });
   const freshness = () => {
     const reply = snapshot();
@@ -935,7 +1004,7 @@ export function Atlas(props: { extensions?: Extensions }) {
             setActiveChoice(-1);
           }}
           suggestions={{ id: searchId, open: showSearch(), activeId: activeChoice() < 0 ? undefined : 'atlas-option-' + activeChoice() }} />
-        <Button cls={cleanView() === 'Events' ? 'atlas-hidden' : undefined} label={glossary.resetHistory.label} icon="rotate-ccw" iconOnly kind="quiet" onClick={() => {
+        <Button cls={JSON.stringify(namedView(view())) === JSON.stringify(namedView(overview)) ? 'atlas-hidden' : undefined} label={glossary.resetHistory.label} icon="rotate-ccw" iconOnly kind="quiet" onClick={() => {
           push(); patch({ ...namedView(overview), focus: undefined, event: undefined, inside: false, bundle: undefined, operation: undefined, preset: overview.preset }); setPaintCamera(overview); setDraft(''); closeSearch();
         }} />
         <Show when={showSearch()}>
@@ -989,7 +1058,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       <div class="atlas-world">
         <div class="atlas-map" aria-label="Event map" tabindex={0} data-zoomed={view().z > 1} ref={el => { canvas = el; }}
           onClick={e => {
-            if (!gesture?.moved && e.target instanceof Element) command(e.target);
+            if (!gesture?.moved && e.target instanceof Element) command(e.target, e);
             gesture = undefined;
           }}
           onKeyDown={e => {
@@ -1026,7 +1095,10 @@ export function Atlas(props: { extensions?: Extensions }) {
             moveCamera({ z, cx: clamp(gesture.cx - dx / (size().width * z), edge, 1 - edge),
               cy: clamp(gesture.cy - dy / (size().height * z), edge, 1 - edge) });
           }}
-          onPointerCancel={() => { gesture = undefined; }} />
+          onPointerCancel={() => { gesture = undefined; }}>
+          <div class="atlas-map-graphics" ref={el => { graphics = el; }} />
+          <canvas class="atlas-map-activity" aria-hidden="true" ref={el => { activityLayer = el; }} />
+        </div>
       </div>
       <aside class="atlas-detail" aria-label="Observations">
         <div class="atlas-heading">
@@ -1082,9 +1154,9 @@ export function Atlas(props: { extensions?: Extensions }) {
         <VirtualList items={panelRows()} getKey={row => row.id} label="Observations list" class="atlas-items"
           follow="top" fill dynamic keepRowFocus rowHeight={51} renderReactive={row => {
             const g = () => row().group, r = () => row().event, entry = () => row().related;
-            return <Show when={g()} fallback={<Show when={entry()} fallback={<Show when={r()}>{eventRow =>
-              renderEventRow(eventRow())
-            }</Show>}>{relatedRow => renderRelatedRow(relatedRow())}</Show>}>{groupRow => renderGroupRow(groupRow())}</Show>;
+            return <Show when={g()} keyed fallback={<Show when={entry()} keyed fallback={<Show when={r()} keyed>{eventRow =>
+              renderEventRow(eventRow)
+            }</Show>}>{relatedRow => renderRelatedRow(relatedRow)}</Show>}>{groupRow => renderGroupRow(groupRow)}</Show>;
           }} />
       </aside>
     </div>
@@ -1099,9 +1171,9 @@ export function Atlas(props: { extensions?: Extensions }) {
       }}</For>
     </div>
     <Timeline floor={floor()} history={history()} end={end()} start={start()} span={span()} all={filtered()} activity={activity()}
-      offset={offset()} direction={direction()} playing={view().playing} speed={view().speed} once={view().once} solo={solo()}
+      offset={offset()} direction={direction()} playing={view().playing} speed={view().speed} mode={view().mode} solo={solo()}
       selected={selected()?.id} play={play} reverse={() => { setDirection(direction() === 1 ? -1 : 1); changed(); }}
-      changeSpeed={speed => { patch({ speed }); changed(); }} repeat={() => { patch({ once: !view().once }); changed(); }}
+      changeSpeed={speed => { patch({ speed }); changed(); }} repeat={() => { patch({ mode: repeatModes[(repeatModes.indexOf(view().mode) + 1) % repeatModes.length] }); changed(); }}
       seek={seek} soloToggle={() => { push(); patch({ solo: !solo() }); }} latest={latest} open={openBundle}
       begin={beginRange} finish={finishRange} adjust={adjustRange} />
   </section>;

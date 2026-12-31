@@ -3,7 +3,9 @@ import { Button, PickMenu, RangeInput } from '../../../../packages/ui/src/index.
 import { action, type Mark } from './model.ts';
 
 export const minSpan = 1000;
-export const speeds = [1, 5, 15, 30, 60, 120] as const;
+export const speeds = [1, 5, 10, 30, 120] as const;
+export const repeatModes = ['bounce', 'once', 'loop'] as const;
+export type RepeatMode = typeof repeatModes[number];
 export type Speed = typeof speeds[number];
 export type RangeHandle = 'history' | 'start' | 'move' | 'end';
 export type Direction = -1 | 1;
@@ -11,10 +13,14 @@ export type Direction = -1 | 1;
 export const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 export const utc = (at: number, precision = 0) => new Date(at).toISOString().slice(11, precision ? 23 : 19);
 
-export function advance(offset: number, direction: Direction, elapsed: number, span: number, once: boolean) {
-  if (once) {
+export function advance(offset: number, direction: Direction, elapsed: number, span: number, mode: RepeatMode) {
+  if (mode === 'once') {
     const next = clamp(offset + direction * elapsed, 0, span);
     return { offset: next, direction, stopped: direction === 1 ? next === span : next === 0 };
+  }
+  if (mode === 'loop') {
+    const next = ((direction === 1 ? offset : span - offset) + elapsed) % span;
+    return { offset: direction === 1 ? next : span - next, direction, stopped: false };
   }
   const period = span * 2;
   const phase = ((direction === 1 ? offset : period - offset) + elapsed) % period;
@@ -59,7 +65,7 @@ const duration = (ms: number) => {
 export function Timeline(p: {
   floor: number; history: number; end: number; start: number; span: number;
   all: readonly Mark[]; activity: readonly Mark[]; selected?: string;
-  offset: number; direction: Direction; playing: boolean; speed: Speed; once: boolean; solo: boolean;
+  offset: number; direction: Direction; playing: boolean; speed: Speed; mode: RepeatMode; solo: boolean;
   play: () => void; reverse: () => void; changeSpeed: (speed: Speed) => void; repeat: () => void;
   seek: (offset: number) => void; soloToggle: () => void; latest: () => void; open: (ids: string[]) => void;
   adjust: (handle: RangeHandle, delta: number) => void; begin: () => void; finish: () => void;
@@ -127,7 +133,7 @@ export function Timeline(p: {
         <Button label={p.playing ? 'Pause' : 'Play'} icon={p.playing ? 'pause' : 'play'} kind="quiet" cls="atlas-play" onClick={p.play} />
         <PickMenu label="Playback speed" icon="clock" value={String(p.speed)} options={speeds.map(speed => [String(speed), speed + '×'])}
           onChange={speed => p.changeSpeed(Number(speed) as Speed)} />
-        <Button label={p.once ? 'Once' : 'Bounce'} name={'Playback mode: ' + (p.once ? 'Once' : 'Bounce')} kind="quiet" onClick={p.repeat} />
+        <Button label={p.mode[0].toUpperCase() + p.mode.slice(1)} name={'Playback mode: ' + p.mode} kind="quiet" onClick={p.repeat} />
         <time class="atlas-cursor-clock" aria-label="Playback time UTC">{utc(p.start + Math.floor(p.offset / 100) * 100)}</time>
       </div>
       <time class="atlas-endpoint" aria-label="Activity start UTC">{utc(p.start)}</time>
