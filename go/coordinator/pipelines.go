@@ -89,6 +89,27 @@ func (r runRecord) MarshalJSON() ([]byte, error) {
 	return restEncode(plain(r), r.rest)
 }
 
+// executionData encodes the run document. The projected fields come from lifecycle columns,
+// plan rows and selected step executions.
+func (r runRecord) executionData() ([]byte, error) {
+	type plain runRecord
+	r.Steps, r.Plan = nil, nil
+	r.State, r.Observation = "", ""
+	encoded, err := json.Marshal(plain(r))
+	if err != nil {
+		return nil, err
+	}
+	data, err := restObject(encoded, r.rest)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"steps", "state", "observation", "plan"} {
+		delete(data, key)
+	}
+	encoded, err = json.Marshal(data)
+	return jsonNulFree(encoded), err
+}
+
 // restAs: the run record's fields that no runRecord field names (an area's own keys on the run, such as the Lab's
 // cell and recovery), decoded once into v.
 func (r *runRecord) restAs(v any) error {
@@ -451,18 +472,15 @@ func (run *runRecord) put(q *Request) error {
 	if err := guardPipelineWrite(q, run); err != nil {
 		return err
 	}
-	rest, err := recordOf(run)
+	data, err := run.executionData()
 	if err != nil {
 		return err
-	}
-	for _, k := range []string{"steps", "state", "observation", "plan"} {
-		delete(rest, k)
 	}
 	state, obs, err := runState(run.ID, run.State, run.Observation)
 	if err != nil {
 		return err
 	}
-	cfg := pipelineConfigRef{Method: agentOpt(run.SelectedMethod), DefinitionSha256: run.DefinitionSha256}
+	cfg := jsonBytes(pipelineConfigRef{Method: agentOpt(run.SelectedMethod), DefinitionSha256: run.DefinitionSha256})
 	_, _, pipeID, pipeRev := definitionScalars(run.Definitions, "")
 	if pipeID == nil {
 		pipeID = nilIf(run.PipelineID)
@@ -480,7 +498,7 @@ func (run *runRecord) put(q *Request) error {
 		from = goesOnWith(run.ParentExecutionID, fleetPipeline)
 	}
 	inserted, err := executionInsert(q, db.ExecutionInsertParams{ID: run.ID, Kind: "pipeline_run", State: db.ExecutionState(state), Observation: &o, ProjectID: project,
-		StartedAt: msColumn(run.StartedAt), EndedAt: msColumn(run.FinishedAt), Data: jsonBytes(rest), ConfigRef: jsonBytes(cfg), ExperimentID: agentOpt(run.ExperimentID),
+		StartedAt: msColumn(run.StartedAt), EndedAt: msColumn(run.FinishedAt), Data: data, ConfigRef: cfg, ExperimentID: agentOpt(run.ExperimentID),
 		Variant: agentOpt(run.Variant), TaskID: taskID, BotID: botPtr, SessionID: sessID, DirectedBy: dir, PipelineID: pid, PipelineRevision: prev, ParentExecutionID: agentOpt(run.ParentExecutionID)}, from)
 	if err != nil {
 		return err
@@ -492,7 +510,7 @@ func (run *runRecord) put(q *Request) error {
 	}
 	if !inserted {
 		if err := q.db().PipelineRunUpdate(q.ctx(), db.PipelineRunUpdateParams{ID: run.ID, Observation: o, ProjectID: project,
-			StartedAt: msColumn(run.StartedAt), EndedAt: msColumn(run.FinishedAt), Data: jsonBytes(rest), ConfigRef: jsonBytes(cfg), ExperimentID: agentOpt(run.ExperimentID),
+			StartedAt: msColumn(run.StartedAt), EndedAt: msColumn(run.FinishedAt), Data: data, ConfigRef: cfg, ExperimentID: agentOpt(run.ExperimentID),
 			Variant: agentOpt(run.Variant), TaskID: taskID, BotID: botPtr, SessionID: sessID, DirectedBy: dir, PipelineID: pid, PipelineRevision: prev,
 			ParentExecutionID: agentOpt(run.ParentExecutionID)}); err != nil {
 			return err
