@@ -111,11 +111,24 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Manual dispatch is available until a separately reviewed `main` change adds the T1945 request marker.
   The marker contains only the batch name, its exact prior `main` commit and its one GitHub run number.
   Its first addition admits both scenarios serially on standard public Linux runners. Later edits,
-  unrelated pushes, pull requests and job reruns cannot admit another automatic batch. An earlier possible
+  unrelated pushes, pull requests and job reruns cannot activate the fixed scenarios. An earlier possible
   manual dispatch or an unavailable GitHub run census stops the automatic path before either scenario.
+  Run 80 has one recovery path through a separate reviewed change that adds only
+  `.github/ci-requests/t1945-browser-recovery80.json`. The recovery marker uses batch
+  `T-FLT-1945-recovery80`, the exact prior main commit and the recovery run number. The original marker
+  must retain its run-80 contents. GitHub must report only the original failed push run and the current
+  first-attempt push, with both original scenario jobs failed at the scenario step and both reviewed
+  proof artifacts present with their pinned digests. The recovery marker is a regular non-executable
+  file. Before merging, the activation reviewer checks the original failure logs and artifact contents.
+  The recovery jobs record the recovery batch in their proof.
   The operator checks for pending or uncertain manual requests before merging the marker. While the marker
   is present, the automatic batch owns these two checks. The ordinary adapter fixture keeps its existing
   dispatch path.
+  Each fixed scenario gets a private short `TMPDIR` directly under the resolved runner scratch volume.
+  Atlas keeps the existing disk and free-space checks in `check-scratch.sh`. Before the build and browser
+  launch, the unprivileged scenario user records the resolved path and socket length in bytes, then
+  binds a Chrome-shaped Unix socket at the scenario's nesting depth. On exit, the runner verifies
+  removal of the private directory and unloads its temporary AppArmor profile.
   - `questions-native-return` uses the candidate's managed adapter. It measures native 100%, 125%, 200%
     and a fresh default window, including original-image return, focus, scroll, crop and draft at the
     enlarged levels. The comparison and its images are synthetic.
