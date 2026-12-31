@@ -378,6 +378,7 @@
   }
 
   .atlas-map-controls { column-gap: 2px; padding-inline: 7px; }
+  .atlas-control-caption { display: none; }
   .atlas-depth-picker { margin-inline-start: 0; }
   .atlas-map-controls .pick-b { padding-inline: 4px; }
   .atlas-depth-picker .pick-b { justify-content: center; }
