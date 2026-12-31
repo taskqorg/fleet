@@ -3974,8 +3974,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	readsAgreement = readsAgreement && !workReportOnly
 	if readsAgreement {
-		input = "This task has an accepted agreement. Call fplan_get with taskId " + briefTask +
-			" for the source outcomes, current revision and verification criteria.\n" + input
+		input = "This task has an accepted agreement. Before the first call, load the fplan_get input schema. " +
+			"For direct Claude calls, use ToolSearch with query \"select:mcp__fleet__fplan_get\". " +
+			"In Code Mode, read the fplan_get entry from fleet.$tools(). " +
+			"Call fplan_get with taskId " + briefTask + " (the bound task UUID) for the source outcomes, current revision and verification criteria.\n" + input
 	}
 	var earlier []contract.EarlierReview
 	if liveSession.ReviewHead != "" && briefTask != "" {
@@ -4151,6 +4153,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			if hasAgreement {
 				names = append(names, "fplan_apply")
+				if task != "" {
+					names = append(names, "entity_resolve")
+				}
 			}
 			ops := make([]agentOperation, 0, len(names))
 			for _, name := range names {
