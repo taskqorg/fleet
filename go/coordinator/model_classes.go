@@ -256,12 +256,14 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 // durableHarnessRefusal reports whether a candidate's refusal is a durable incompatibility for its harness
 // (not a transient busy, budget, or fresh startup measurement wait). A pause counts once it lasts (harnessOut), a
 // used-up quota when its reset is known and further away than continuationHostWait.
-func durableHarnessRefusal(c *candidate, k *dispatchContext, now int64) bool {
+func durableHarnessRefusal(c *candidate, k *dispatchContext, p *contract.TaskPlacement, now int64) bool {
 	if c == nil || c.Skipped == "" || c.Stop {
 		return false
 	}
 	code, _ := ClassifyCauseString(c.Cause)
 	switch code {
+	case RefusalTaskPlacement:
+		return p != nil && (p.Harness != nil || p.Model != nil)
 	case RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalHostRequiredPlatform, RefusalHostDesignPlatform,
 		RefusalHostPathMissing, RefusalHostTrust, RefusalHostHolder, RefusalSubscriptionNotTaken, RefusalSubscriptionModel,
 		RefusalSubscriptionHarness, RefusalPlacementHarness, RefusalHostSubscriptionHarness, RefusalDirectorSubscription,
@@ -302,7 +304,7 @@ func harnessOut(e *dispatchExecution, k *dispatchContext, cs []*candidate, now i
 		if c.continuationSwitch {
 			continue // a route of another harness
 		}
-		if !durableHarnessRefusal(c, k, now) {
+		if !durableHarnessRefusal(c, k, e.taskPlacement, now) {
 			return false, false
 		}
 		code, _ := ClassifyCauseString(c.Cause)
@@ -379,7 +381,7 @@ func (a *App) continuationFallbackCandidates(q *Request, e *dispatchExecution, k
 	currentHarness := harnessOfProfile(e.AgentConfig)
 	altClass := contract.ModelClassDefinition{Id: class.Id}
 	for _, m := range class.Candidates {
-		if string(m.Harness) != currentHarness {
+		if string(m.Harness) != currentHarness || e.taskPlacement != nil && !taskModelMatches(e.taskPlacement, currentHarness, e.Model) {
 			altClass.Candidates = append(altClass.Candidates, m)
 		}
 	}
