@@ -851,6 +851,15 @@ func pipelineSubmitted(q *Request, c *kitClaim, run *runRecord, i int, line cont
 	connection, row := def.Connection, run.row(i)
 	job := def.Mode == "job"
 	code := deref(line.ErrorCode)
+	if line.CallId != "" && line.Status == 400 && meshyGatewayHandoff(code, line.Output) {
+		// The old gateway rejected the reserved path before sending a request.
+		// Reopen the existing reservation only on that local refusal.
+		run.entry(i).Dispatch = &contract.PipelineDispatch{Phase: contract.PipelineDispatchPhaseReserved}
+		if err := run.put(q); err != nil {
+			return err
+		}
+		return pipelineLater(q, run.ID)
+	}
 	if job && line.Outcome != contract.CallOutcomeOk && (line.Outcome == contract.CallOutcomeUnknown || http5xx.MatchString(code)) {
 		tool := def.jobTool("recent_tasks")
 		if !def.hasRecentTool(q, connection) {
@@ -911,6 +920,18 @@ func pipelineAdopt(q *Request, run *runRecord, i int, code string, recent contra
 	covered := false
 	if recent.Outcome == contract.CallOutcomeOk {
 		mine, covered = pipelineJobMatches(recent.Output, resolved, submitTool, owned, started, finished)
+	}
+	if covered && len(mine) == 1 {
+		// Direct calls and pipeline submits share the spool's connection-qualified key.
+		key := run.def(i).Connection + ":" + mine[0]
+		if err := acquireTxLock(q, "usageKey:"+key); err != nil {
+			return err
+		}
+		if _, err := q.db().ConnJobCall(q.ctx(), db.ConnJobCallParams{UsageKey: key}); err == nil {
+			mine = nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 	}
 	if len(mine) != 1 || !covered {
 		why := fmt.Sprintf("%d matching tasks", len(mine))
@@ -1406,6 +1427,15 @@ func pipelineJobMatches(listed, resolved json.RawMessage, tool *contract.Gateway
 		return nil, false
 	}
 	kind := contract.MeshyV2SubmitInput(tool.Path, args)
+	if kind != "" {
+		for field := range args {
+			// Meshy can redact credentials or signatures from an echoed URL or
+			// replace an uploaded image. That echo cannot establish identity.
+			if strings.HasSuffix(field, "_url") || strings.HasSuffix(field, "_urls") {
+				return nil, false
+			}
+		}
+	}
 	tasks := jsonList(listed)
 	if tasks == nil {
 		tasks = jsonList(pipelineRuleOf(listed)["result"])

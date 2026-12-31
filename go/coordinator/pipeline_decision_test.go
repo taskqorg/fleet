@@ -220,12 +220,17 @@ func checkMeshyPipeline(t *testing.T) {
 				t.Errorf("%s matches %v, covered %v, want %d and %v", c.tool, ids, covered, count, complete)
 			}
 		}
-		matches(listed(false, task), nil, 1, true)
-		matches(listed(false, task), map[string]bool{"abcd": true}, 0, true)
-		matches(listed(true, task), nil, 1, false)
-		matches(listed(false, task, task), nil, 2, true)
-		echoed["texture_url"] = json.RawMessage(`"https://fixture.invalid/other.png"`)
-		matches(listed(false, task), nil, 0, true)
+		if c.kind == "rig" {
+			matches(listed(false, task), nil, 1, true)
+			matches(listed(false, task), map[string]bool{"abcd": true}, 0, true)
+			matches(listed(true, task), nil, 1, false)
+			matches(listed(false, task, task), nil, 2, true)
+			echoed["height_meters"] = json.RawMessage(`2.0`)
+			matches(listed(false, task), nil, 0, true)
+		} else {
+			// The same public URL can be the redacted echo of a signed request.
+			matches(listed(false, task), nil, 0, false)
+		}
 		task["input"] = nil
 		matches(listed(false, task), nil, 0, false)
 		task["status"], task["output"] = "SUCCEEDED", json.RawMessage(c.result)
@@ -244,5 +249,9 @@ func checkMeshyPipeline(t *testing.T) {
 	contract.MeshyV2SubmitInput(provider.Tools["image_to_3d"].Path, unsupported)
 	if string(unsupported["model_type"]) != `"lowpoly"` {
 		t.Error("a retired model must be refused by Meshy, not replaced by a paid default")
+	}
+	failure := hubConnectionFailure(contract.CallLine{Outcome: contract.CallOutcomeUnknown}, true)
+	if !strings.Contains(failure.Error(), "Do not submit again.") {
+		t.Errorf("an outside Meshy submit with unknown outcome gave unsafe guidance: %v", failure)
 	}
 }

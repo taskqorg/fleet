@@ -478,7 +478,7 @@ func meshyV2Calls(t *testing.T) {
 		status, _, out := gw.raw("POST", "/v1/call/tavily/"+tool, "Bearer "+testToken, request)
 		return status, out
 	}
-	status, out := call("image_to_3d", `{"image_url":"https://fixture.invalid/front.png"}`)
+	status, out := call("image_to_3d", `{"image_url":"https://fixture.invalid/front.png","alpha_thumbnail":true}`)
 	expect(t, []any{status, out["id"]}, []any{202, "abcd"}, "Meshy create")
 	submit := <-calls
 	expect(t, []any{submit.method, submit.path, stringAt([]byte(submit.body), "ai_model"), stringAt([]byte(submit.body), "texture_model")},
@@ -486,6 +486,9 @@ func meshyV2Calls(t *testing.T) {
 	var sent map[string]any
 	_ = json.Unmarshal([]byte(submit.body), &sent)
 	expect(t, sent["target_formats"], []any{"glb", "obj", "fbx", "stl", "usdz"}, "Meshy v1 output formats")
+	if _, present := sent["alpha_thumbnail"]; present {
+		t.Fatal("the legacy thumbnail flag reached the v2 endpoint")
+	}
 	for _, id := range []string{"abcd", "abcd", "dead"} {
 		status, out = call("job_status", fmt.Sprintf(`{"jobId":%q}`, id))
 		expect(t, []any{status, out["id"]}, []any{200, id}, "Meshy task read")

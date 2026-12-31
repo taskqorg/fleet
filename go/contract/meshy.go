@@ -33,6 +33,7 @@ func MeshyV2SubmitInput(path string, args map[string]json.RawMessage) string {
 	}
 	switch kind {
 	case "image-to-3d", "multi-image-to-3d":
+		delete(args, "alpha_thumbnail") // v2 thumbnail_url already has a transparent background.
 		if kind == "image-to-3d" {
 			switch string(args["model_type"]) {
 			case `"smart-topology"`:
