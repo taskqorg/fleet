@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +48,49 @@ func readHostVolume(root string) (free, total *float64) {
 	return free, total
 }
 
+var (
+	wslInit       = "/init"
+	hostDiskErrMu sync.Mutex
+	hostDiskErr   string
+)
+
+// spawnWindowsExe starts a Windows .exe on WSL. When binfmt_misc has lost its WSLInterop
+// registration (ENOEXEC), it retries once through /init inside the same supervise span using
+// the kernel's P-flag argv layout: [/init, <full-path>, <original argv[0]>, <original argv[1:]...>].
+func spawnWindowsExe(spec supervise.Spec) (*supervise.Proc, error) {
+	orig := spec.Cmd
+	spec.Fallback = func() *exec.Cmd {
+		exe, err := filepath.Abs(orig.Path)
+		if err != nil {
+			exe = orig.Path
+		}
+		args := orig.Args
+		if len(args) == 0 {
+			args = []string{exe}
+		}
+		c := newCmd(wslInit, orig.Dir)
+		c.Args = append([]string{wslInit, exe}, args...)
+		c.Env = orig.Env
+		c.Stdout, c.Stderr, c.Stdin = orig.Stdout, orig.Stderr, orig.Stdin
+		return c
+	}
+	return supervise.Spawn(spec)
+}
+
+func noteHostDiskState(err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	hostDiskErrMu.Lock()
+	changed := msg != hostDiskErr
+	hostDiskErr = msg
+	hostDiskErrMu.Unlock()
+	if changed && msg != "" {
+		log.Printf("host volume: %s", msg)
+	}
+}
+
 func readHostDisk(root string) (free, total *float64, source string) {
 	if platform() == string(contract.PlatformWin32) {
 		distro := envOr("FLEET_WSL_DISTRO_NAME", os.Getenv("WSL_DISTRO_NAME"))
@@ -57,13 +103,23 @@ func readHostDisk(root string) (free, total *float64, source string) {
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "WSLENV=FLEET_WSL_VOLUME_DISTRO", "FLEET_WSL_VOLUME_DISTRO=" + distro}
 		var out bytes.Buffer
 		cmd.Stdout = &out
-		proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 4 * time.Second, KillLeftovers: true})
-		if err != nil || proc.Wait() != nil {
+		proc, err := spawnWindowsExe(supervise.Spec{Cmd: cmd, Deadline: 4 * time.Second, KillLeftovers: true})
+		if err != nil {
+			noteHostDiskState(err)
+			return nil, nil, ""
+		}
+		if err := proc.Wait(); err != nil {
+			noteHostDiskState(err)
 			return nil, nil, ""
 		}
 		sizes, id, _ := strings.Cut(out.String(), "\n")
 		free, total = parseWindowsVolume(sizes)
-		if id := strings.ToLower(strings.TrimSpace(id)); id != "" && free != nil {
+		if free == nil {
+			noteHostDiskState(errors.New("unparseable volume output"))
+			return nil, nil, ""
+		}
+		noteHostDiskState(nil)
+		if id := strings.ToLower(strings.TrimSpace(id)); id != "" {
 			source = fmt.Sprintf("wsl-volume:%x", sha256.Sum256([]byte(id)))
 		}
 		return free, total, source
