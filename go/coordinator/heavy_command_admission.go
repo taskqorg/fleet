@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -298,24 +299,44 @@ func fenceHeavyCommandHostChange(q *Request, host string) error {
 }
 
 func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queue, apply func(*Request, *phaseadmission.Queue) error) error {
-	previous := jsonBytes(queue)
+	previous := *queue
+	previous.Entries = nil
+	entryCount := len(queue.Entries)
 	// This is the fenced writer for both new groups and existing zero-value queues.
 	if queue.MaxBypass == 0 {
 		queue.MaxBypass = 1
 	}
-	before := make([][]byte, len(queue.Entries))
-	for i := range queue.Entries {
-		before[i] = heavyCommandEvent(queue.Entries[i])
+	type entrySnapshot struct {
+		event    []byte
+		callerAt time.Time
+	}
+	// Settled history is immutable and can be much larger than the active queue.
+	before := make(map[int]entrySnapshot)
+	for i, entry := range queue.Entries {
+		if entry.State != phaseadmission.Settled {
+			before[i] = entrySnapshot{event: heavyCommandEvent(entry), callerAt: entry.BrowserCallerAt}
+		}
 	}
 	if err := apply(q, queue); err != nil {
 		return err
 	}
+	current := *queue
+	current.Entries = nil
+	changed := !reflect.DeepEqual(previous, current)
 	for i, entry := range queue.Entries {
-		current := heavyCommandEvent(entry)
-		if i < len(before) && slices.Equal(before[i], current) {
+		prior, active := before[i]
+		if !active && i < entryCount {
 			continue
 		}
-		if err := q.db().HeavyCommandGroupEventAdd(q.ctx(), db.HeavyCommandGroupEventAddParams{GroupID: group, Entry: current}); err != nil {
+		event := heavyCommandEvent(entry)
+		if active {
+			changed = changed || !prior.callerAt.Equal(entry.BrowserCallerAt)
+			if slices.Equal(prior.event, event) {
+				continue
+			}
+		}
+		changed = true
+		if err := q.db().HeavyCommandGroupEventAdd(q.ctx(), db.HeavyCommandGroupEventAddParams{GroupID: group, Entry: event}); err != nil {
 			return err
 		}
 		if entry.BrowserReadiness {
@@ -329,7 +350,7 @@ func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queu
 			if err != nil {
 				return err
 			}
-			if n == 0 && i == len(before) {
+			if n == 0 && i == entryCount {
 				return fail(409, "The execution no longer owns the heavy command")
 			}
 		} else if err := q.db().HeavyCommandWaitResume(q.ctx(), db.HeavyCommandWaitResumeParams{
@@ -338,11 +359,10 @@ func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queu
 			return err
 		}
 	}
-	state := jsonBytes(queue)
-	if slices.Equal(state, previous) {
+	if !changed {
 		return nil
 	}
-	return q.db().HeavyCommandGroupUpdate(q.ctx(), db.HeavyCommandGroupUpdateParams{ID: group, State: state})
+	return q.db().HeavyCommandGroupUpdate(q.ctx(), db.HeavyCommandGroupUpdateParams{ID: group, State: jsonBytes(queue)})
 }
 
 func heavyCommandEvent(entry phaseadmission.Entry) []byte {
