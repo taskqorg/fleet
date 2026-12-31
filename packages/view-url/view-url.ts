@@ -1,7 +1,7 @@
 // View URL codec (docs/designs/fleet-view-urls-and-list-path.md §1): one canonical URL per operator-app view state.
 // Its one import is contracts/vocabulary.json, the words it shares with the coordinator (view_link reads the same file).
 import vocabulary from '../../contracts/vocabulary.json' with { type: 'json' };
-export type ViewName = 'tasks' | 'conversations' | 'hosts' | 'overview' | 'results' | 'projects' | 'delivery';
+export type ViewName = 'atlas' | 'tasks' | 'conversations' | 'hosts' | 'overview' | 'results' | 'projects' | 'delivery';
 export type View = {
   view: ViewName; focus?: string; group?: string; preset?: string; project?: (string | null)[];
   q?: string; sel?: string[]; sort?: string; state?: string[]; archived?: boolean; triage?: 'unacknowledged'; changedSince?: string;
@@ -102,6 +102,7 @@ function sortProjects(ps: (string | null)[]): (string | null)[] {
 
 // One table per view: every key the view understands, with its parse and canonical format. Anything else goes to extra.
 const TABLE: Record<ViewName, Record<string, Key>> = {
+  atlas: {},
   tasks: {
     changedSince: {
       parse: (v, raw) => { if (/^[1-9]\d{0,14}$/.test(raw)) v.changedSince = raw; },

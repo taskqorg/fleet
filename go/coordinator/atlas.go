@@ -15,13 +15,20 @@ import (
 
 func init() { op("atlas_view", atlasView) }
 
-// A refresh reads only the current window. A bound or source failure is exposed beside that source.
+// Legacy callers and formation recording retain the short window.
 const atlasWindow = 15 * time.Minute
+const atlasDay = 24 * time.Hour
 const atlasSpanRows = 2000
 const atlasHistoryPages = 4
 
 func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewReply, error) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
+	if r.Until != nil && (!valueOr(r.Day) || *r.Until > at.UnixMilli()) {
+		return contract.AtlasViewReply{}, fail(400, "Until requires a day ending in the past")
+	}
+	if r.Until != nil {
+		at = time.UnixMilli(*r.Until).UTC()
+	}
 	out := contract.AtlasViewReply{At: float64(at.UnixMilli()), Facts: []contract.AtlasFact{}, Sources: []contract.AtlasSourceRead{}}
 	if isViewer(q.person) {
 		return out, fail(403, "Atlas requires operator access")
@@ -37,6 +44,13 @@ func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewRepl
 		return out, err
 	}
 	return out, nil
+}
+
+func atlasStart(r *contract.AtlasViewRequest, at time.Time) time.Time {
+	if valueOr(r.Day) {
+		return at.Add(-atlasDay)
+	}
+	return at.Add(-atlasWindow)
 }
 
 func observeAtlas(q *Request, r *contract.AtlasViewRequest, at time.Time, out *contract.AtlasViewReply) {
@@ -149,13 +163,18 @@ func recordAtlasFormations(ctx context.Context, app *App) error {
 func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]contract.AtlasFact, string) {
 	filter := contract.HistoryViewRequest{
 		ProjectIds: r.ProjectIds, ExcludeProjectIds: r.ExcludeProjectIds,
-		Since: ptr(at.Add(-atlasWindow).UnixMilli()), Until: ptr(at.UnixMilli()),
+		Since: ptr(atlasStart(r, at).UnixMilli()), Until: ptr(at.UnixMilli()),
 		Limit: ptr(int64(historyMaxLimit)), EventTime: ptr(true),
 	}
 	facts := []contract.AtlasFact{}
 	seen := map[int64]bool{}
-	for range atlasHistoryPages {
-		reply, err := historyView(q, &filter)
+	pageSize := historyMaxLimit
+	if valueOr(r.Day) {
+		pageSize = 1000
+		filter.Limit = ptr(int64(pageSize))
+	}
+	for page := 0; valueOr(r.Day) || page < atlasHistoryPages; page++ {
+		reply, err := historyViewLimit(q, &filter, pageSize)
 		if err != nil {
 			if len(facts) == 0 {
 				return nil, "unavailable"
@@ -197,6 +216,9 @@ func atlasHistory(q *Request, r *contract.AtlasViewRequest, at time.Time) ([]con
 		if reply.NextCursor == nil {
 			return facts, "complete"
 		}
+		if filter.Before != nil && *filter.Before == *reply.NextCursor {
+			return facts, "partial"
+		}
 		filter.Before = reply.NextCursor
 	}
 	return facts, "partial"
@@ -213,9 +235,12 @@ func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source c
 		return nil, "unavailable"
 	}
 	params := map[string]string{
-		"from":  at.Add(-atlasWindow).Format(obs.TimeFormat),
+		"from":  atlasStart(r, at).Format(obs.TimeFormat),
 		"to":    at.Format(obs.TimeFormat),
 		"limit": strconv.Itoa(atlasSpanRows + 1),
+	}
+	if valueOr(r.Day) {
+		delete(params, "limit")
 	}
 	where := q.spanFilter(params)
 	projectPredicate := "if(empty(ifNull(project_id, '')), '-', project_id)"
@@ -239,7 +264,7 @@ func atlasSpans(q *Request, r *contract.AtlasViewRequest, at time.Time, source c
 		return nil, "unavailable"
 	}
 	state := "complete"
-	if len(rows) > atlasSpanRows {
+	if !valueOr(r.Day) && len(rows) > atlasSpanRows {
 		rows, state = rows[:atlasSpanRows], "partial"
 	}
 	facts := make([]contract.AtlasFact, 0, len(rows))

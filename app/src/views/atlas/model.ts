@@ -5,7 +5,9 @@ export type AtlasReply = Ops['atlas_view']['reply'];
 export type Fact = AtlasReply['facts'][number];
 export type Source = Fact['source'];
 
-export const windowMs = 15 * 60_000;
+export const dayMs = 24 * 60 * 60_000;
+export const activityMs = 5 * 60_000;
+export const noHost = 'No host recorded';
 export const sources = {
   history: 'History',
   tools: 'Tools',
@@ -87,7 +89,7 @@ export const outcomes = {
 } as const satisfies Record<Fact['outcome'], { name: string; motion: string; glyph: string }>;
 
 export const lensLabels = {
-  runs: 'Runs', streams: 'Streams', work: 'Work', task: 'Tasks', actor: 'Actors',
+  events: 'Events', runs: 'Runs', streams: 'Streams', work: 'Work', task: 'Tasks', actor: 'Actors',
   host: 'Hosts', ops: 'Actions', experiment: 'Lab', conversation: glossary.conversation.label, app: 'Harness',
 } as const;
 export type Lens = keyof typeof lensLabels;
@@ -169,12 +171,23 @@ export function kindLabel(r: Mark): string {
   return r.layer === 'History' ? 'Event' : r.layer === 'Tools' ? 'Tool' : 'Coordinator';
 }
 
+function eventGroup(r: Mark): string {
+  const labels: Record<string, string> = {
+    run: 'Runs', call: 'Hub calls', task: 'Tasks', conversation: 'Conversations', question: 'Questions',
+    lab: 'Lab', delivery: 'Delivery', problem: 'Problems', release: 'Releases', access: 'Access', settings: 'Settings',
+    tool: 'Tools', decision: 'Coordinator',
+  };
+  return labels[r.kind] ?? kindLabel(r);
+}
+
 export function action(r: Mark): string {
   return r.tool || r.route || kindLabel(r) + ' · ' + r.verb;
 }
 
 export function key(r: Mark, lens: Lens, classify = family): string {
   switch (lens) {
+    case 'events': return eventGroup(r);
+    case 'host': return r.host ?? noHost;
     case 'runs': return r.run ?? r.layer;
     case 'streams': return classify(r).group(r);
     case 'work': return r.task ?? r.tool ?? kindLabel(r);
@@ -200,6 +213,7 @@ export const fields: Record<ConditionField, string> = {
 };
 
 export function value(r: Mark, field: ConditionField): string | undefined {
+  if (field === 'host') return r.host ?? noHost;
   if (field === 'outcome') return r.outcome === 'error' ? 'Failed' : outcomes[r.outcome]?.name;
   if (field === 'tool') return r.tool;
   if (field === 'conversation') return r.conversation ? r.fact.conversationCode ?? 'Conversation' : undefined;

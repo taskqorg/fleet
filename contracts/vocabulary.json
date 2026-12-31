@@ -82,7 +82,7 @@
     {"id": "antigravity", "model": "gemini-4-hydrogen-low", "label": "Antigravity", "balanceOrder": 2, "balanceToken": "Ag", "icon": "antigravity", "login": "agy acp --login (may replace the shared native principal; explicit review required)", "loginArgv": ["acp", "--login"], "assets": true, "steer": true},
     {"id": "acp", "label": "ACP agent", "icon": "bot", "login": "the bound agent's own login command", "loginArgv": null, "assets": false}
   ],
-  "views": ["tasks", "conversations", "hosts", "overview", "results", "projects", "delivery"],
+  "views": ["atlas", "tasks", "conversations", "hosts", "overview", "results", "projects", "delivery"],
   "lists": {
     "tasks": {"keys": ["group", "preset", "project", "q", "sel", "sort", "state", "triage"], "states": ["queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"], "groups": ["priority", "state", "project", "agent", "host", "none"], "sorts": ["-changed", "-created", "changed", "created"], "group": "project", "sort": "-changed"},
     "conversations": {"keys": ["archived", "bot", "group", "origin", "preset", "project", "q", "sel", "sort", "state", "steps"], "states": ["idle", "preparing", "running", "waiting", "succeeded", "failed", "cancelled"], "groups": ["project", "state", "agent", "attention", "none"], "sorts": ["-activity", "-created", "activity", "created"], "group": "project", "sort": "-activity", "origins": ["person", "trigger", "task", "telegram", "fork", "pipeline", "lab", "bot", "direct"]},

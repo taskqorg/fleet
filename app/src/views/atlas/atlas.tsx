@@ -1,26 +1,27 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack, useContext } from 'solid-js';
-import { Button, SearchBox, glossary } from '../../../../packages/ui/src/index.ts';
-import { prefsRead, scopeIds } from '../../prefs.ts';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack, useContext } from 'solid-js';
+import { Button, PickMenu, Presets, SearchBox, VirtualList, glossary } from '../../../../packages/ui/src/index.ts';
+import { prefs, prefsRead, savePrefs, scopeIds, useViews } from '../../prefs.ts';
 import { RouteFrameContext, useSearch } from '../../router.ts';
+import type { View as SavedViewShape } from '../../../../packages/view-url/view-url.ts';
 import { access } from '../../access.ts';
 import { feedState } from '../../feed.ts';
 import { useView } from '../../store.ts';
 import { Go } from '../project-overview.tsx';
 import {
-  accepts, action, fields, lensLabels, marks, outcomes, sources, value, windowMs,
+  accepts, action, activityMs, dayMs, fields, lensLabels, marks, outcomes, sources, value,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
+import { Timeline, advance, adjustWindow, clamp, minSpan, speeds, through, utc, type Direction, type RangeHandle, type Speed } from './timeline.tsx';
 import { createMap, type Extensions } from './map.js';
 import { access as accessKind, colonyPrefix, consequence, context, rowOperation, singletonBuckets, uniqueSuffixes } from './observations.ts';
 
-const periods = [windowMs, 5 * 60_000, 60_000];
-const perspectives: readonly Lens[] = ['work', 'task', 'actor', 'host', 'ops'];
+const perspectives = Object.entries(lensLabels);
+const presets = { Events: 'events', Hosts: 'host', Runs: 'runs', Streams: 'streams' } as const;
+const viewDefaults = { z: 1, cx: .5, cy: .5, query: '', filters: [], inside: false, panel: false } as const;
 const sourceKeys = Object.keys(sources) as Source[];
 const fieldKeys = Object.keys(fields) as ConditionField[];
-const utc = (at: number, precision = 0) => new Date(at).toISOString().slice(11, precision ? 23 : 19);
 const formatCount = (n: number) => n.toLocaleString();
 const enc = encodeURIComponent;
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const failures = (m: readonly Mark[]) => m.filter(x => x.outcome === 'error').length;
 const refusals = (m: readonly Mark[]) => m.filter(x => x.outcome === 'refused').length;
 
@@ -34,8 +35,16 @@ type View = {
   panel: boolean;
   filters: readonly Condition[];
   query: string;
-  from: number;
+  historyStart?: number;
+  historyEnd?: number;
+  fixedStart?: number;
   span: number;
+  speed: Speed;
+  once: boolean;
+  playing: boolean;
+  solo: boolean;
+  depth: 'all' | 'groups';
+  preset: string | null;
   z: number;
   cx: number;
   cy: number;
@@ -46,9 +55,55 @@ const sameCamera = (a: Camera, b: Camera) =>
   Math.abs(a.z - b.z) < 1e-9 && Math.abs(a.cx - b.cx) < 1e-9 && Math.abs(a.cy - b.cy) < 1e-9;
 
 const overview: View = {
-  lens: 'runs', inside: false, panel: false, filters: [], query: '', from: 0, span: windowMs,
-  z: 1, cx: .5, cy: .5,
+  ...viewDefaults, lens: 'events', span: activityMs, speed: 30, once: false, playing: true, solo: false, preset: 'Events', depth: 'all',
 };
+type NamedView = Pick<View, 'lens' | 'filters' | 'query' | 'z' | 'cx' | 'cy' | 'solo' | 'depth'>;
+const namedView = ({ lens, filters, query, z, cx, cy, solo, depth }: View): NamedView =>
+  ({ lens, filters, query, z, cx, cy, solo, depth });
+
+function decode(raw: string | undefined) {
+  try { return JSON.parse(raw ?? '') as Record<string, unknown> | null; } catch { return null; }
+}
+
+function readNamed(raw: Record<string, unknown>): NamedView {
+  const number = (value: unknown, fallback: number, low: number, high: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : fallback;
+  return {
+    lens: typeof raw.lens === 'string' && Object.hasOwn(lensLabels, raw.lens) ? raw.lens as Lens : overview.lens,
+    filters: Array.isArray(raw.filters) ? raw.filters.filter((x): x is Condition => x &&
+      Object.hasOwn(fields, x.field) && typeof x.value === 'string' && (x.exclude === undefined || typeof x.exclude === 'boolean')) : [],
+    query: typeof raw.query === 'string' ? raw.query : '',
+    z: number(raw.z, 1, 1, 8), cx: number(raw.cx, .5, 0, 1), cy: number(raw.cy, .5, 0, 1),
+    solo: raw.solo === true, depth: raw.depth === 'groups' ? 'groups' : 'all',
+  };
+}
+
+function restoreResume(raw: string | undefined, reduced: boolean) {
+  const state = decode(raw);
+  const data = state && typeof state.view === 'object' && state.view ? state.view as Record<string, unknown> : {};
+  const stamp = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) &&
+    value >= dayMs && value <= Date.now() ? value : undefined;
+  const span = typeof data.span === 'number' && Number.isFinite(data.span) ? clamp(data.span, minSpan, dayMs) : activityMs;
+  const end = stamp(data.historyEnd);
+  const fixed = stamp(data.fixedStart);
+  const history = stamp(data.historyStart);
+  const view: View = {
+    ...overview, ...readNamed(data), span,
+    historyEnd: end, historyStart: end && history ? clamp(history, end - dayMs, end - span) : undefined,
+    fixedStart: end && fixed ? clamp(fixed, history ?? end - dayMs, end - span) : undefined,
+    preset: typeof data.preset === 'string' ? data.preset : overview.preset,
+    panel: data.panel === true,
+    playing: typeof data.playing === 'boolean' ? data.playing : !reduced,
+    once: data.once === true,
+    speed: speeds.includes(data.speed as Speed) ? data.speed as Speed : overview.speed,
+  };
+  return {
+    view,
+    direction: state?.direction === -1 ? -1 as const : 1 as const,
+    offset: typeof state?.offset === 'number' && Number.isFinite(state.offset) ? clamp(state.offset, 0, span) : 0,
+  };
+}
+
 const searchId = 'atlas-suggestions';
 
 type Choice = { id: string; label: string; count?: number; pressed?: boolean; select: () => void };
@@ -114,25 +169,35 @@ export function Atlas(props: { extensions?: Extensions }) {
   const active = () => route?.active() ?? true;
   const [paintCamera, setPaintCamera] = createSignal<Camera>(overview, { equals: sameCamera });
   let cameraEnd: ReturnType<typeof setTimeout> | undefined;
-  const [view, setView] = createSignal<View>(overview);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const [view, setView] = createSignal<View>({ ...overview, playing: !reduced });
+  const [offset, setOffset] = createSignal(0);
+  const [direction, setDirection] = createSignal<Direction>(1);
+  const [readyScope, setReadyScope] = createSignal('');
+  const [showViews, setShowViews] = createSignal(false);
+  const viewList = useViews('atlas', Object.entries(presets).map(([name, lens]) => ({
+    name, view: { view: 'atlas', extra: { settings: JSON.stringify(namedView({ ...overview, lens })) } } as SavedViewShape,
+  })));
+  let pendingSave: ReturnType<typeof setTimeout> | undefined;
+  let entered = false;
   const patch = (data: Partial<View>) => setView(v => ({ ...v, ...data }));
-  type Entry = { view: View; scroll: number; routeScroll: number; opener?: Element; returnKey?: string };
+  type Entry = { view: View; offset: number; direction: Direction; scroll: number; routeScroll: number; opener?: Element; returnKey?: string };
   const [back, setBack] = createSignal<Entry[]>([]);
   const [forward, setForward] = createSignal<Entry[]>([]);
   const [wheelActive, setWheelActive] = createSignal(false);
   const [size, setSize] = createSignal({ width: 1, height: 1 });
   type ScopedSnapshot = { scope: string; reply: AtlasReply };
   const [retained, setRetained] = createSignal<ScopedSnapshot | null>(null);
-  const [paused, setFrozen] = createSignal<ScopedSnapshot | null>(null);
+  const [projection, setProjection] = createSignal<ScopedSnapshot | null>(null);
+  let latestPending = false;
   const [showSearch, setSearch] = createSignal(false);
-  const [showPerspectives, setPerspectives] = createSignal(false);
   const [field, setField] = createSignal<ConditionField>();
   const [draft, setDraft] = createSignal('');
   const [activeChoice, setActiveChoice] = createSignal(-1);
   const [held, setHeld] = createSignal<ScopedSnapshot | null>(null);
-  const [arrivals, setArrivals] = createSignal<ReadonlySet<string>>(new Set<string>());
   const [clock, setClock] = createSignal(Date.now());
-  let root: HTMLElement | undefined, panel: HTMLElement | undefined, canvas: HTMLElement | undefined;
+  let root: HTMLElement | undefined, canvas: HTMLElement | undefined;
+  const panel = () => root?.querySelector<HTMLElement>('.atlas-items');
   let gesture: { x: number; y: number; cx: number; cy: number; moved: boolean } | undefined;
   let wheel: { start: Entry; camera: Camera } | undefined;
   let wheelFrame = 0;
@@ -140,16 +205,25 @@ export function Atlas(props: { extensions?: Extensions }) {
   const map = createMap(props.extensions, tabStorage());
   const { key, matches } = map;
 
-  const scope = createMemo(() => JSON.stringify([access.value.generation, scopeIds()]));
+  const preferenceScope = createMemo(() => {
+    const { projectIds, excludeProjectIds } = scopeIds();
+    return JSON.stringify([projectIds?.toSorted() ?? [], excludeProjectIds?.toSorted() ?? []]);
+  });
+  const scope = createMemo(() => JSON.stringify([access.value.generation, preferenceScope()]));
   const scopedReply = (entry: ScopedSnapshot | null) => entry?.scope === scope() ? entry.reply : null;
-  const frozen = () => scopedReply(paused());
   const tag = (reply: AtlasReply): ScopedSnapshot => ({ scope: scope(), reply });
-  const request = () => access.value.state === 'open' && prefsRead.value && active() && !frozen() ? scopeIds() : null;
+  const historyEnd = createMemo(() => view().historyEnd);
+  const request = () => access.value.state === 'open' && prefsRead.value && active() && readyScope() === scope()
+    ? { ...scopeIds(), day: true, until: historyEnd() } : null;
   const feed = useView('atlas_view', request, { quiet: 6_000, afterCurrent: true, revalidate: true });
-  createEffect(scope, () => {
-    setFrozen(null);
+  createEffect(() => [scope(), access.value.state === 'open' && prefsRead.value] as const, ([key, ready]) => {
+    clearTimeout(pendingSave);
+    entered = false;
+    setReadyScope('');
     setHeld(null);
     setRetained(null);
+    setProjection(null);
+    latestPending = false;
     cancelAnimationFrame(wheelFrame);
     clearTimeout(wheelEnd);
     wheel = undefined;
@@ -158,27 +232,84 @@ export function Atlas(props: { extensions?: Extensions }) {
     setBack([]);
     setForward([]);
     clearTimeout(cameraEnd);
-    setPaintCamera(overview);
-    setView(overview);
+    const resume = restoreResume(ready ? prefs.peek().atlasResume?.[preferenceScope()] : undefined, reduced);
+    setPaintCamera(resume.view);
+    setView(resume.view);
+    setOffset(resume.offset);
+    setDirection(resume.direction);
     workFocus = undefined;
     setSearch(false);
+    setShowViews(false);
     setField(undefined);
-    setDraft('');
-  }, { defer: true });
-  createEffect(() => feed.data, reply => { if (reply) setRetained(tag(reply)); });
-  const snapshot = createMemo(() => access.value.state === 'open'
-    ? frozen() ?? scopedReply(held()) ?? feed.data ?? scopedReply(retained())
-    : null);
-  createEffect(snapshot, (next, previous) => {
-    const known = new Set(previous?.facts.map(f => f.id));
-    const added = next && previous && next.at > previous.at && next.at - previous.at < 60_000 && !frozen()
-      ? next.facts.filter(f => !known.has(f.id) && f.at > next.at - 20_000).map(f => f.id) : [];
-    setArrivals(new Set(added));
-    if (added.length) {
-      const timer = setTimeout(() => setArrivals(new Set<string>()), 4_500);
-      return () => clearTimeout(timer);
+    setDraft(resume.view.query);
+    if (ready) setReadyScope(key);
+  });
+  createEffect(() => feed.data, reply => {
+    if (!reply || !request()) return;
+    const next = tag(reply);
+    setRetained(next);
+    if (latestPending || !scopedReply(projection()) || !view().playing) {
+      setProjection(next);
+      latestPending = false;
     }
   });
+  const snapshot = createMemo(() => access.value.state === 'open'
+    ? scopedReply(held()) ?? scopedReply(projection())
+    : null);
+  const end = createMemo(() => historyEnd() ?? snapshot()?.at ?? clock());
+  const floor = () => end() - dayMs;
+  const history = createMemo(() => view().historyStart ?? floor());
+  const span = createMemo(() => view().span);
+  const start = createMemo(() => view().fixedStart ?? end() - span());
+
+  function saveResume(keepalive = false) {
+    clearTimeout(pendingSave);
+    if (!entered || readyScope() !== scope() || access.value.state !== 'open') return;
+    const key = preferenceScope();
+    const { focus: _focus, event: _event, bundle: _bundle, inside: _inside, operation: _operation, ...state } = view();
+    const value = JSON.stringify({ view: state, offset: Math.round(offset()), direction: direction() });
+    if (prefs.peek().atlasResume?.[key] === value) return;
+    savePrefs(s => ({ atlasResume: { ...s.atlasResume, [key]: value } }), { atlasResume: { [key]: value } }, keepalive);
+  }
+  function changed() {
+    entered = true;
+    clearTimeout(pendingSave);
+    pendingSave = setTimeout(saveResume, 200);
+  }
+  createEffect(view, () => { if (entered) changed(); });
+  const [shown, setShown] = createSignal(!document.hidden);
+  onSettled(() => {
+    const leave = () => saveResume(true);
+    const visibility = () => { setShown(!document.hidden); if (document.hidden) leave(); };
+    window.addEventListener('pagehide', leave);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.removeEventListener('pagehide', leave);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  });
+  onCleanup(() => { if (entered) saveResume(true); });
+
+  createEffect(() => active() && shown() && !!snapshot() && view().playing, playing => {
+    if (!playing) return;
+    let last = performance.now();
+    let frame = requestAnimationFrame(tick);
+    function tick(now: number) {
+      if (!view().playing || access.value.state !== 'open' || !active() || !shown()) return;
+      const previous = direction();
+      const next = advance(offset(), previous, Math.max(0, now - last) * view().speed, span(), view().once);
+      last = now;
+      entered = true;
+      setOffset(next.offset);
+      setDirection(next.direction);
+      if (next.direction === 1 && previous === -1 && !historyEnd() && !showSearch() && scopedReply(retained()))
+        setProjection(retained());
+      if (next.stopped) { patch({ playing: false }); changed(); }
+      else frame = requestAnimationFrame(tick);
+    }
+    return () => cancelAnimationFrame(frame);
+  });
+
   onSettled(() => {
     const resize = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
@@ -191,9 +322,6 @@ export function Atlas(props: { extensions?: Extensions }) {
     return () => { resize.disconnect(); clearInterval(timer); };
   });
 
-  const start = () => (snapshot()?.at ?? clock()) - windowMs;
-  const from = createMemo(() => view().from);
-  const span = createMemo(() => view().span);
   const lens = createMemo(() => view().lens);
   const query = createMemo(() => view().query);
   const filters = createMemo(() => view().filters);
@@ -202,13 +330,30 @@ export function Atlas(props: { extensions?: Extensions }) {
   const bundle = createMemo(() => view().bundle);
   const inside = createMemo(() => view().inside);
   const operation = createMemo(() => view().operation);
+  const solo = createMemo(() => view().solo);
   const allMarks = createMemo(() => { const data = snapshot(); return data ? marks(data) : []; });
   const rangeMarks = createMemo(() => {
-    const first = start() + from(), until = first + span();
     const target = relation();
-    return allMarks().filter(r => r.at > first && r.at <= until && (!target || r.fact[target.kind] === target.id));
+    return allMarks().filter(r => r.at >= history() && r.at <= end() && (!target || r.fact[target.kind] === target.id));
   });
-  const visible = createMemo(() => rangeMarks().filter(r => accepts(r, query(), filters())));
+  const filtered = createMemo(() => rangeMarks().filter(r => accepts(r, query(), filters())));
+  const activity = createMemo(() => filtered().slice(through(filtered(), start() - .001), through(filtered(), start() + span())));
+  const visible = createMemo(() => solo() ? activity() : filtered());
+  const trailFailures = createMemo(() => failures(filtered()) - failures(activity()));
+  const shownFailures = () => solo() ? failures(activeRows()) : trailFailures() + failures(activeRows());
+  const reached = createMemo(() => through(activity(), start() + offset()));
+  const activeRows = createMemo(() => activity().slice(0, reached()));
+  const groupCounts = (rows: readonly Mark[]) => {
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const name = key(row, lens());
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const activeGroups = createMemo(() => groupCounts(activeRows()));
+  const activityTotals = createMemo(() => groupCounts(activity()));
+  const atlasDepth = createMemo(() => view().depth);
   const colonies = createMemo(() => singletonBuckets(visible()));
   const suffixes = createMemo(() => uniqueSuffixes(visible()));
   const suffix = (r: Mark) => suffixes().get(r.run ?? '');
@@ -232,7 +377,6 @@ export function Atlas(props: { extensions?: Extensions }) {
     const first = rows[0] && context(rows[0]);
     return first && rows.every(row => context(row) === first) ? first : undefined;
   });
-  const timelineSelection = createMemo(() => focus() || bundle() ? chosen() : []);
   const selected = createMemo(() => visible().find(r => r.id === event()));
   const groups = createMemo(() => Object.entries(Object.groupBy(visible(), r => key(r, lens())))
     .flatMap(([name, rows]) => rows ? [{ name, rows }] : [])
@@ -273,20 +417,30 @@ export function Atlas(props: { extensions?: Extensions }) {
     if (size().width < 20 || size().height < 20) return '';
     const { z, cx, cy } = inside() ? camera() : paintCamera();
     return map.paint({
-      ...size(), start: start(), from: from(), span: span(), lens: lens(),
+      ...size(), start: solo() ? start() : history(), from: 0, span: solo() ? span() : Math.max(1, end() - history()), lens: lens(),
       marks: visible(), focus: focus(), inside: inside(), event: event(),
       highlight: operation() ? new Set(chosen().map(r => r.id)) : undefined,
       operationMembers: operation() ? new Set(selectionRows().map(r => r.id)) : undefined,
       suffixes: suffixes(),
-      z, cx, cy, arrivals: arrivals(), empty: empty(),
+      z, cx, cy, depth: atlasDepth(), empty: empty(),
       // A restored document may be shown while the live read is pending. Its
       // layout must not seed the authoritative window or another project.
       layoutKey: JSON.stringify([scope(), relation(), query(), filters()]),
       provisional: feed.restored,
       remember: !relation() && lens() === 'runs' && !query() && !filters().length
-        && from() === 0 && span() === windowMs,
+        && solo() === false,
     });
   });
+
+  let eventNodes = new Map<string, SVGElement>();
+  let markedIds = new Set<string>();
+  const markActivity = (rows: readonly Mark[]) => {
+    const next = new Set(rows.map(row => row.id));
+    for (const id of markedIds) if (!next.has(id)) eventNodes.get(id)?.classList.remove('atlas-reached');
+    for (const id of next) if (!markedIds.has(id)) eventNodes.get(id)?.classList.add('atlas-reached');
+    markedIds = next;
+  };
+  createEffect(activeRows, markActivity);
 
   // Replacing the SVG after an update must keep keyboard focus on the same group.
   createEffect(art, svg => {
@@ -294,6 +448,9 @@ export function Atlas(props: { extensions?: Extensions }) {
     const focus = document.activeElement;
     const command = focus && canvas.contains(focus) ? focus.getAttribute('data-do') : undefined;
     canvas.innerHTML = svg;
+    eventNodes = new Map([...canvas.querySelectorAll<SVGElement>('.spot[data-i]')].map(node => [node.dataset.i!, node]));
+    markedIds = new Set();
+    markActivity(untrack(activeRows));
     fitCaptions(canvas);
     projectCamera();
     if (command) {
@@ -308,10 +465,11 @@ export function Atlas(props: { extensions?: Extensions }) {
     return element?.closest('.atlas-explore') ? workFocus : element ?? undefined;
   };
   const remember = (opener = activeOpener()): Entry => ({
-    view: view(), scroll: panel?.scrollTop ?? 0, routeScroll: routeScroll()?.scrollTop ?? 0, opener,
+    view: view(), offset: offset(), direction: direction(), scroll: panel()?.scrollTop ?? 0, routeScroll: routeScroll()?.scrollTop ?? 0, opener,
     returnKey: opener?.getAttribute('data-return-key') ?? undefined,
   });
   const record = (entry: Entry) => {
+    entered = true;
     setBack(stack => [...stack.slice(-79), entry]);
     setForward([]);
   };
@@ -344,10 +502,13 @@ export function Atlas(props: { extensions?: Extensions }) {
     clearTimeout(cameraEnd);
     setPaintCamera(previous.view);
     setView(previous.view);
+    setOffset(previous.offset);
+    setDirection(previous.direction);
     setDraft(previous.view.query);
     requestAnimationFrame(() => {
       if (view() !== previous.view || !root?.isConnected) return;
-      if (panel) panel.scrollTop = previous.scroll;
+      const list = panel();
+      if (list) list.scrollTop = previous.scroll;
       const scrollport = routeScroll();
       if (scrollport) scrollport.scrollTop = previous.routeScroll;
       if (previous.opener instanceof HTMLElement && previous.opener.isConnected) previous.opener.focus({ preventScroll: true });
@@ -357,7 +518,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       else if (previous.opener instanceof SVGElement) {
         const command = previous.opener.getAttribute('data-do') ?? '';
         (canvas?.querySelector<SVGElement>('[data-do="' + CSS.escape(command) + '"]') ?? canvas)?.focus({ preventScroll: true });
-      } else if (previous.view.panel) (panel?.querySelector<HTMLElement>('button') ?? canvas)?.focus({ preventScroll: true });
+      } else if (previous.view.panel) (panel()?.querySelector<HTMLElement>('button') ?? canvas)?.focus({ preventScroll: true });
       else canvas?.focus({ preventScroll: true });
     });
   };
@@ -396,9 +557,6 @@ export function Atlas(props: { extensions?: Extensions }) {
       { heading: 'What', grid: true, items: (['tool', 'outcome', 'layer'] as const).map(facet) },
       { heading: 'Who', grid: true, items: (['actor', 'app', 'run'] as const).map(facet) },
       { heading: 'Where', grid: true, items: (['task', 'host', 'conversation', ...available] as const).map(facet).filter(row => row.count) },
-      { heading: 'Group by', grid: true, items: (['runs', 'streams', 'task', 'host', 'actor', 'ops'] as Lens[]).map(lens => ({
-        id: 'group:' + lens, label: lensLabels[lens], pressed: view().lens === lens, select: () => { changeLens(lens); closeSearch(); },
-      })) },
     ];
   });
   const choices = createMemo(() => choiceGroups().flatMap(g => g.items));
@@ -430,14 +588,14 @@ export function Atlas(props: { extensions?: Extensions }) {
     push();
     patch({ filters: view().filters.filter(t => t !== c) });
   };
-  const drawerButton = () => root?.querySelector<HTMLElement>('.atlas-lens .atlas-drawer');
+  const drawerButton = () => root?.querySelector<HTMLElement>('.atlas-map-controls .atlas-drawer');
   const closeObservations = () => {
     patch({ panel: false });
     drawerButton()?.focus({ preventScroll: true });
   };
   const escape = () => {
     if (showSearch()) closeSearch();
-    else if (showPerspectives()) setPerspectives(false);
+    else if (showViews()) setShowViews(false);
     else if (view().panel && drawerButton()?.getClientRects().length) closeObservations();
     else restore();
   };
@@ -474,10 +632,9 @@ export function Atlas(props: { extensions?: Extensions }) {
   };
 
   const changeLens = (lens: Lens) => {
-    setPerspectives(false);
-    if (lens === 'runs' && view().lens === 'runs') return;
+    if (view().lens === lens) return;
     push();
-    patch({ lens: view().lens === lens ? 'runs' : lens, focus: undefined, event: undefined, inside: false, bundle: undefined, operation: undefined });
+    patch({ lens, focus: undefined, event: undefined, inside: false, bundle: undefined, operation: undefined });
   };
   const group = (name: string, lens = view().lens, inside = true, opener?: Element) => {
     if (lens === 'runs' && isColony(name)) {
@@ -486,8 +643,8 @@ export function Atlas(props: { extensions?: Extensions }) {
       push(opener);
       patch({ focus: undefined, event: undefined, inside: false, panel: true, operation: colonyName(name), bundle: rows.map(r => r.id) });
       requestAnimationFrame(() => {
-        if (panel) panel.scrollTop = 0;
-        panel?.querySelector<HTMLElement>('button.atlas-item')?.focus({ preventScroll: true });
+        panel()?.scrollTo(0, 0);
+        panel()?.querySelector<HTMLElement>('button.atlas-item')?.focus({ preventScroll: true });
       });
       return;
     }
@@ -495,7 +652,7 @@ export function Atlas(props: { extensions?: Extensions }) {
         view().panel && !view().event && !view().bundle) return;
     push(opener);
     patch({ operation: undefined, focus: { lens, key: name }, inside, event: undefined, bundle: undefined, panel: true });
-    if (panel) panel.scrollTop = 0;
+    panel()?.scrollTo(0, 0);
   };
   const pick = (id: string, opener?: Element, showPanel = true) => {
     const r = visible().find(m => m.id === id);
@@ -508,7 +665,7 @@ export function Atlas(props: { extensions?: Extensions }) {
     if (ids.length === 1) { pick(ids[0]); return; }
     push();
     patch({ bundle: ids, operation: undefined, event: undefined, panel: true, inside: false });
-    if (panel) panel.scrollTop = 0;
+    panel()?.scrollTo(0, 0);
   };
   const command = (target: Element) => {
     const dot = target.closest('[data-i]')?.getAttribute('data-i');
@@ -585,37 +742,83 @@ export function Atlas(props: { extensions?: Extensions }) {
       clearTimeout(cameraEnd);
     };
   });
-  const period = (direction?: -1 | 1) => {
-    const index = periods.indexOf(view().span);
-    const next = direction === undefined ? (index + 1) % periods.length
-      : clamp(index + direction, 0, periods.length - 1);
-    const span = periods[next];
-    if (span === view().span) return;
-    push();
-    patch({ span, from: clamp(view().from + view().span - span, 0, windowMs - span) });
+  let rangeEntry: Entry | undefined;
+  let rangeAnchor: { start: number; history: number; end: number } | undefined;
+  const beginRange = () => {
+    finishWheel();
+    rangeEntry = remember();
+    rangeAnchor = { start: start(), history: history(), end: end() };
+    patch({ playing: false });
   };
-  const timeTarget = (by: number) => clamp(view().from + view().span * by, 0, windowMs - view().span);
-  const moveTime = (by: number) => {
-    const from = timeTarget(by);
-    if (from === view().from) return;
-    push();
-    patch({ from });
+  const adjustRange = (handle: RangeHandle, delta: number) => {
+    if (!rangeEntry || !rangeAnchor || !delta) return;
+    const original = rangeEntry.view;
+    const next = adjustWindow({ ...rangeAnchor, floor: rangeAnchor.end - dayMs, span: original.span, offset: rangeEntry.offset }, handle, delta);
+    patch({ historyStart: next.history, historyEnd: rangeAnchor.end, fixedStart: next.start, span: next.span, playing: false });
+    setOffset(next.offset);
   };
-  const freeze = () => {
-    if (frozen()) {
-      setFrozen(null);
-    } else if (snapshot()) {
-      const current = snapshot();
-      closeSearch();
-      if (current) setFrozen(tag(current));
+  const finishRange = () => {
+    const before = rangeEntry, origin = rangeAnchor;
+    rangeEntry = undefined;
+    rangeAnchor = undefined;
+    if (!before || !origin) return;
+    if (start() === origin.start && span() === before.view.span && history() === origin.history) {
+      setView(before.view);
+      setOffset(before.offset);
+      return;
     }
+    record(before);
+    changed();
   };
+  const seek = (next: number) => {
+    patch({ playing: false });
+    setOffset(clamp(next, 0, span()));
+    changed();
+  };
+  const latest = () => {
+    push();
+    const next = scopedReply(retained());
+    if (historyEnd()) latestPending = true;
+    else if (next) setProjection(retained());
+    patch({ historyStart: undefined, historyEnd: undefined, fixedStart: undefined, span: activityMs });
+    setOffset(activityMs);
+    setDirection(-1);
+    changed();
+  };
+  const play = () => {
+    if (!view().playing && view().once && (direction() > 0 ? offset() >= span() : offset() <= 0))
+      setOffset(direction() > 0 ? 0 : span());
+    patch({ playing: !view().playing });
+    changed();
+  };
+  const selectView = (name: string) => {
+    const selected = viewList.list.find(item => item.name === name);
+    const settings = decode(selected?.view.extra?.settings);
+    if (!settings) return;
+    push();
+    const next = readNamed(settings);
+    patch({ ...next, preset: name, inside: false, focus: undefined, event: undefined, bundle: undefined, operation: undefined });
+    setPaintCamera(next);
+    setDraft(next.query);
+    setShowViews(false);
+    root?.querySelector<HTMLElement>('.atlas-views-trigger')?.focus({ preventScroll: true });
+  };
+  const saveNamed = (name: string) => {
+    if (Object.hasOwn(presets, name)) return;
+    viewList.save({ name, view: { view: 'atlas', extra: { settings: JSON.stringify(namedView(view())) } } as SavedViewShape });
+    patch({ preset: name });
+    changed();
+  };
+  const cleanView = createMemo(() => {
+    const selected = viewList.list.find(item => item.name === view().preset);
+    return selected?.view.extra?.settings === JSON.stringify(namedView(view())) ? selected.name : null;
+  });
   const freshness = () => {
-    if (frozen()) return 'Paused';
     const reply = snapshot();
     if (feed.error || feed.state === 'offline' || feed.state === 'signed-out') return 'Freshness unknown';
     if (feedState.value !== 'live') return reply ? 'Freshness unknown' : 'Loading…';
     if (feed.awaitingReply || feed.state === 'updating' || !reply) return 'Loading…';
+    if (historyEnd()) return 'History';
     if (feed.stale || feed.restored || !reply.sources.some(s => s.state !== 'unavailable') ||
         clock() - reply.at > 60_000) return 'Freshness unknown';
     return 'Live';
@@ -652,6 +855,37 @@ export function Atlas(props: { extensions?: Extensions }) {
       all: visible().filter(row => key(row, axis) === label).length,
     }] : []);
   });
+  type GroupRow = ReturnType<typeof railGroups>[number];
+  type RelatedRow = ReturnType<typeof relatedGroups>[number];
+  const panelRows = createMemo((): { id: string; group?: GroupRow; event?: Mark; related?: RelatedRow }[] =>
+    view().focus || view().event || view().bundle
+      ? [...relatedGroups().map(related => ({ id: 'related:' + related.name, related })),
+        ...selectionRows().map(event => ({ id: 'event:' + event.id, event }))]
+      : railGroups().map(group => ({ id: 'group:' + group.name, group })));
+  const renderGroupRow = (g: GroupRow) => <Button cls="atlas-item" kind="quiet" label={g.name} name={isColony(g.name) ? colonyName(g.name) + ' · ' + g.rows.length + ' successful reads' : undefined} returnKey={'atlas-group:' + g.name} onClick={e => group(g.name, view().lens, true, e.currentTarget as Element)}>
+              <i data-family="" data-outcome={singleton(g.rows) ? g.rows[0].outcome : undefined} class={failures(g.rows) ? 'atlas-failed' : undefined}
+                style={{ '--atlas-family-tone': map.tone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0]) }} aria-hidden="true" /><span>
+                <b>{isColony(g.name) ? colonyName(g.name) : singleton(g.rows) ? rowOperation(g.rows[0])
+                  : [view().lens === 'runs' ? g.rows.find(r => r.run && r.host)?.host : undefined, g.name].filter(Boolean).join(' · ')}</b>
+                <small>{isColony(g.name) ? (g.rows.every(r => r.read === true) ? 'Reads' : g.rows.every(r => r.read === false) ? 'Changes' : '')
+                  : singleton(g.rows) ? [context(g.rows[0]), accessKind(g.rows[0]), suffix(g.rows[0])].filter(Boolean).join(' · ')
+                  : [view().lens === 'runs' ? g.rows.find(r => r.task)?.task : undefined, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
+                  refusals(g.rows) ? refusals(g.rows) + ' refused' : '', failures(g.rows) ? failures(g.rows) + ' failed' : ''].filter(Boolean).join(' · ')}</small>
+              </span><time data-observations={g.rows.length}>{isColony(g.name) ? '×' : ''}{formatCount(!solo() && !isColony(g.name) ? g.rows.length - (activityTotals().get(g.name) ?? 0) : g.rows.length)}</time>
+              <small class="atlas-activity-label">{formatCount(activeGroups().get(g.name) ?? 0)}</small>
+            </Button>;
+  const renderEventRow = (r: Mark) => <Button cls="atlas-item" kind="quiet" label={action(r)} name={view().operation ? [rowOperation(r), context(r), suffix(r), utc(r.at)].filter(Boolean).join(' · ') : undefined} pressed={view().event === r.id} returnKey={'atlas-event:' + r.id} onClick={e => pick(r.id, e.currentTarget as Element)}>
+              <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': map.tone(r) }} aria-hidden="true" /><span><b>{view().operation ? [consequence(r), suffix(r)].filter(Boolean).join(' · ') : action(r)}</b>
+                <Show when={!view().operation || (!selectionContext() && context(r))}>
+                  <small>{view().operation ? context(r) : eventMeta(r)}</small>
+                </Show></span>
+              <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
+            </Button>;
+  const renderRelatedRow = (entry: RelatedRow) => <Button cls="atlas-item" label={entry.name} kind="quiet" onClick={() => {
+              openBundle(chosen().filter(r => key(r, view().lens) === entry.name).map(r => r.id));
+            }}>
+              <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
+            </Button>;
   return <section class="atlas" aria-label="Atlas" ref={el => { root = el; }} onFocusIn={e => {
     if (e.target instanceof Element && !e.target.closest('.atlas-explore')) workFocus = e.target;
   }} onKeyDown={e => {
@@ -667,7 +901,17 @@ export function Atlas(props: { extensions?: Extensions }) {
   }}>
     <div class="atlas-top">
       <div class="atlas-explore" role="group" aria-label="Exploration history">
-        <span>Explore</span>
+        <Button label={view().preset && !cleanView() ? 'Views · Modified' : 'Views'} icon="layers-2" cls="atlas-views-trigger" kind="quiet"
+          expanded={showViews()} onClick={() => { closeSearch(); setShowViews(!showViews()); }} />
+        <Show when={showViews()}>
+          <div class="atlas-view-menu" aria-label="Atlas views">
+            <Presets system={Object.keys(presets)} presets={viewList.list.filter(item => !item.system).map(item => item.name)}
+              active={cleanView()} onPick={selectView} onSave={saveNamed} onUnpin={name => {
+                viewList.remove(name);
+                if (view().preset === name) { patch({ preset: null }); changed(); }
+              }} />
+          </div>
+        </Show>
         <Button label="Back in exploration" icon="arrow-left" iconOnly kind="quiet"
           disabledReason={!back().length && !wheelActive() ? 'No previous view' : undefined} onClick={() => restore()} />
         <Button label="Forward in exploration" icon="arrow-right" iconOnly kind="quiet"
@@ -691,8 +935,8 @@ export function Atlas(props: { extensions?: Extensions }) {
             setActiveChoice(-1);
           }}
           suggestions={{ id: searchId, open: showSearch(), activeId: activeChoice() < 0 ? undefined : 'atlas-option-' + activeChoice() }} />
-        <Button cls={view() === overview ? 'atlas-hidden' : undefined} label={glossary.resetHistory.label} icon="rotate-ccw" iconOnly kind="quiet" onClick={() => {
-          push(); setView(overview); setDraft(''); closeSearch();
+        <Button cls={cleanView() === 'Events' ? 'atlas-hidden' : undefined} label={glossary.resetHistory.label} icon="rotate-ccw" iconOnly kind="quiet" onClick={() => {
+          push(); patch({ ...namedView(overview), focus: undefined, event: undefined, inside: false, bundle: undefined, operation: undefined, preset: overview.preset }); setPaintCamera(overview); setDraft(''); closeSearch();
         }} />
         <Show when={showSearch()}>
           <div id={searchId} class="atlas-suggestions" role="grid" aria-label="Event search">
@@ -717,31 +961,32 @@ export function Atlas(props: { extensions?: Extensions }) {
         </Show>
       </div>
     </div>
-    <div class={['atlas-workspace', { 'atlas-open': view().panel }]}>
-      <div class="atlas-world">
-        <div class="atlas-lens" role="group" aria-label="Map view">
-          <Button label={view().lens === 'runs' ? 'Perspectives' : lensLabels[view().lens]} icon="rows-3" iconOnly={view().lens === 'runs'}
-            name="Map perspectives" kind="quiet" expanded={showPerspectives()} onClick={() => setPerspectives(!showPerspectives())} />
-          <Show when={showPerspectives()}>
-            <div class="atlas-perspectives" onFocusOut={e => {
-              if (e.relatedTarget instanceof Node && !e.currentTarget.parentElement?.contains(e.relatedTarget)) setPerspectives(false);
-            }}>
-              <For each={['runs', ...perspectives, 'streams'] as Lens[]}>{lens =>
-                <Button label={lensLabels[lens]} kind="quiet" pressed={view().lens === lens} onClick={() => changeLens(lens)} />
-              }</For>
-            </div>
-          </Show>
+    <div class="atlas-map-controls" role="group" aria-label="Map view">
+          <PickMenu label="Group by" icon="layers-2" value={lens()} options={perspectives} onChange={value => changeLens(value as Lens)} />
+          <PickMenu label="Map depth" icon="list" value={atlasDepth()} options={[[ 'all', 'All marks' ], [ 'groups', 'Groups' ]]}
+            onChange={value => { push(); patch({ depth: value as View['depth'] }); }} />
           <Button label="Zoom out" icon="minus" iconOnly kind="quiet" disabledReason={view().z <= 1 ? "Map is fitted" : undefined} onClick={() => zoom(2 / 3)} />
           <Button label={+view().z.toFixed(2) + '×'} name="Fit map" tip="Fit map" cls="atlas-magnification" kind="quiet" disabledReason={view().z <= 1 ? 'Map is fitted' : undefined} onClick={() => zoom(0)} />
           <Button label="Zoom in" icon="plus" iconOnly kind="quiet" disabledReason={view().z >= 8 ? "Maximum map zoom" : undefined} onClick={() => zoom(1.5)} />
-          <span class="atlas-wheel-hint">Scroll to zoom</span>
+          <span class="atlas-map-counts">
+            <span>Trail <b>{formatCount(filtered().length - activity().length)}</b></span>
+            <span>Activity <b>{formatCount(reached())}/{formatCount(activity().length)}</b></span>
+            <Button label={'Failed ' + formatCount(shownFailures())} cls="atlas-failure" kind="quiet"
+              pressed={filters().some(f => f.field === 'outcome' && f.value === 'Failed')} onClick={() => {
+                const current = filters().find(f => f.field === 'outcome' && f.value === 'Failed');
+                if (current) removeCondition(current); else selectCondition('outcome', 'Failed');
+              }} />
+          </span>
           <Button cls="atlas-drawer" label="Observations" icon="list" iconOnly kind="quiet" expanded={view().panel}
             onClick={() => {
-              if (view().panel) { closeObservations(); return; }
+              if (view().panel) { closeObservations(); changed(); return; }
+              push();
               patch({ panel: true });
-              requestAnimationFrame(() => panel?.querySelector<HTMLElement>('button')?.focus());
+              requestAnimationFrame(() => panel()?.querySelector<HTMLElement>('button')?.focus());
             }} />
-        </div>
+    </div>
+    <div class={['atlas-workspace', { 'atlas-open': view().panel }]}>
+      <div class="atlas-world">
         <div class="atlas-map" aria-label="Event map" tabindex={0} data-zoomed={view().z > 1} ref={el => { canvas = el; }}
           onClick={e => {
             if (!gesture?.moved && e.target instanceof Element) command(e.target);
@@ -787,6 +1032,7 @@ export function Atlas(props: { extensions?: Extensions }) {
         <div class="atlas-heading">
           <div class="atlas-heading-line">
             <h2>{selectedHeading()}</h2>
+            <Show when={!view().focus && !view().event}><small>Trail · <span class="atlas-activity-label">Activity</span></small></Show>
             <Button cls="atlas-drawer" label="Close observations" icon="x" iconOnly kind="quiet" onClick={closeObservations} />
           </div>
           <Show when={selected()} fallback={<Show when={view().focus || view().event || view().bundle}>
@@ -833,142 +1079,30 @@ export function Atlas(props: { extensions?: Extensions }) {
             <Button label="Records" icon="arrow-left" kind="quiet" onClick={() => { push(); patch({ event: undefined }); }} />
           </>}</Show>
         </div>
-        <div class="atlas-items" ref={el => { panel = el; }}>
-          <Show when={view().focus || view().event || view().bundle} fallback={
-            <For each={railGroups()}>{(g, i) => <>
-              <Show when={view().lens === 'runs' && !g.rows[0].run && (i() === 0 || railGroups()[i() - 1].rows[0].run)}>
-                <p class="atlas-separate">Without a run · {groups().filter(g => !g.rows[0].run).reduce((n, g) => n + g.rows.length, 0)}</p>
-              </Show>
-              <Button cls="atlas-item" kind="quiet" label={g.name} name={isColony(g.name) ? colonyName(g.name) + ' · ' + g.rows.length + ' successful reads' : undefined} returnKey={'atlas-group:' + g.name} onClick={e => group(g.name, view().lens, true, e.currentTarget as Element)}>
-              <i data-family="" data-outcome={singleton(g.rows) ? g.rows[0].outcome : undefined} class={failures(g.rows) ? 'atlas-failed' : undefined}
-                style={{ '--atlas-family-tone': map.tone(g.rows.find(r => r.outcome !== 'error') ?? g.rows[0]) }} aria-hidden="true" /><span>
-                <b>{isColony(g.name) ? colonyName(g.name) : singleton(g.rows) ? rowOperation(g.rows[0])
-                  : [g.rows.find(r => r.run && r.host)?.host, g.name].filter(Boolean).join(' · ')}</b>
-                <small>{isColony(g.name) ? (g.rows.every(r => r.read === true) ? 'Reads' : g.rows.every(r => r.read === false) ? 'Changes' : '')
-                  : singleton(g.rows) ? [context(g.rows[0]), accessKind(g.rows[0]), suffix(g.rows[0])].filter(Boolean).join(' · ')
-                  : [g.rows.find(r => r.task)?.task, g.rows.some(r => r.layer === 'Tools') ? g.rows.filter(r => r.layer === 'Tools').length + ' tools' : '',
-                  refusals(g.rows) ? refusals(g.rows) + ' refused' : '', failures(g.rows) ? failures(g.rows) + ' failed' : ''].filter(Boolean).join(' · ')}</small>
-              </span><time data-observations={g.rows.length}>{isColony(g.name) ? '×' : ''}{formatCount(g.rows.length)}</time>
-            </Button></>}</For>
-          }>
-            <For each={relatedGroups()}>{entry => <Button cls="atlas-item" label={entry.name} kind="quiet" onClick={() => {
-              openBundle(chosen().filter(r => key(r, view().lens) === entry.name).map(r => r.id));
-            }}>
-              <i aria-hidden="true" /><span><b>{entry.name}</b><small>Within selection</small></span><time>{entry.count}</time>
-            </Button>}</For>
-            <For each={selectionRows()}>{r => <Button cls="atlas-item" kind="quiet" label={action(r)} name={view().operation ? [rowOperation(r), context(r), suffix(r), utc(r.at)].filter(Boolean).join(' · ') : undefined} pressed={view().event === r.id} returnKey={'atlas-event:' + r.id} onClick={e => pick(r.id, e.currentTarget as Element)}>
-              <i data-family="" data-outcome={r.outcome} style={{ '--atlas-family-tone': map.tone(r) }} aria-hidden="true" /><span><b>{view().operation ? [consequence(r), suffix(r)].filter(Boolean).join(' · ') : action(r)}</b>
-                <Show when={!view().operation || (!selectionContext() && context(r))}>
-                  <small>{view().operation ? context(r) : eventMeta(r)}</small>
-                </Show></span>
-              <time datetime={new Date(r.at).toISOString()}>{utc(r.at)}</time>
-            </Button>}</For>
-          </Show>
-        </div>
+        <VirtualList items={panelRows()} getKey={row => row.id} label="Observations list" class="atlas-items"
+          follow="top" fill dynamic keepRowFocus rowHeight={51} renderReactive={row => {
+            const g = () => row().group, r = () => row().event, entry = () => row().related;
+            return <Show when={g()} fallback={<Show when={entry()} fallback={<Show when={r()}>{eventRow =>
+              renderEventRow(eventRow())
+            }</Show>}>{relatedRow => renderRelatedRow(relatedRow())}</Show>}>{groupRow => renderGroupRow(groupRow())}</Show>;
+          }} />
       </aside>
     </div>
-    <div class="atlas-scale">
-      <div class="atlas-keys" role="group" aria-label="Observation sources and time">
-        <Button label={formatCount(visible().length) + ' events'} kind="quiet" onClick={() => { push(); patch({ focus: undefined, event: undefined, inside: false, filters: [], query: '', bundle: undefined, operation: undefined }); setDraft(''); }} />
-        <Button label={formatCount(failures(visible())) + ' failed'} cls="atlas-failure" kind="quiet"
-          pressed={view().filters.some(f => f.field === 'outcome' && f.value === 'Failed')} onClick={() => {
-            const current = view().filters.find(f => f.field === 'outcome' && f.value === 'Failed');
-            if (current) removeCondition(current); else selectCondition('outcome', 'Failed');
-          }} />
-        <Show when={refusals(visible()) || view().filters.some(f => f.value === 'Refused')}>
-          <Button label={formatCount(refusals(visible())) + ' refused'} cls="atlas-refusal" kind="quiet" onClick={() => {
-            const current = view().filters.find(f => f.field === 'outcome' && f.value === 'Refused');
-            if (current) removeCondition(current); else selectCondition('outcome', 'Refused');
-          }} />
-        </Show>
-        <div class="atlas-time-steps" role="group" aria-label="Time window controls">
-          <span>Time</span>
-          <Button label="Earlier window" icon="chevron-right" iconOnly cls="atlas-earlier" kind="quiet"
-            disabledReason={timeTarget(-1) === view().from ? 'Start of available window' : undefined} onClick={() => moveTime(-1)} />
-          <Button label={view().span / 60_000 + 'm'} name="Change time window" tip="Change time window" kind="quiet" onClick={() => period()} />
-          <Button label="Later window" icon="chevron-right" iconOnly kind="quiet"
-            disabledReason={timeTarget(1) === view().from ? 'End of available window' : undefined} onClick={() => moveTime(1)} />
-        </div>
-        <span class="atlas-spacer" />
-        <span class="atlas-window">{utc(start() + view().from)} – {utc(start() + view().from + view().span)} UTC</span>
-      </div>
-      <Timeline start={start() + view().from} span={view().span} all={visible()} selected={selected()?.id}
-        selection={timelineSelection()} open={openBundle} move={moveTime} zoom={period} />
-      <div class="atlas-keys atlas-sources" role="group" aria-label="Observation source counts">
-        <div class="atlas-broadcast" role="group" aria-label="Atlas feed">
-          <span class="atlas-freshness" role="status" data-state={freshness()}>{freshness()}</span>
-          <Show when={snapshot()}>
-            <time datetime={new Date(snapshot()!.at).toISOString()} title="Snapshot time">{utc(snapshot()!.at)} UTC</time>
-          </Show>
-          <Button label={frozen() ? 'Resume' : 'Pause'} icon={frozen() ? 'play' : 'pause'} cls="atlas-broadcast-action"
-            kind="quiet" disabledReason={!snapshot() ? 'Waiting for snapshot' : undefined} onClick={freeze} />
-        </div>
-        <For each={sourceKeys}>{source => {
-          const observation = () => snapshot()?.sources.find(s => s.source === source);
-          return <Button label={sources[source] + ' ' + (observation()?.count ?? '—') + (observation()?.state === 'partial' ? '+' : '')}
-            name={sources[source] + (observation()?.state === 'unavailable' ? ' unavailable' : observation()?.state === 'partial' ? ' partial' : '')}
-            pressed={view().filters.some(f => f.field === 'layer' && f.value === sources[source])}
-            tip={observation()?.latestAt !== undefined ? 'Latest ' + utc(observation()!.latestAt!, 3) + ' UTC' : 'No observed event time'}
-            kind="quiet" onClick={() => sourceCondition(source)} />;
-        }}</For>
-      </div>
+    <div class="atlas-source-status" role="group" aria-label="Observation sources">
+      <span role="status" data-state={freshness()}>{freshness()}</span>
+      <For each={sourceKeys}>{source => {
+        const read = () => snapshot()?.sources.find(s => s.source === source);
+        return <Button label={sources[source] + ' ' + (read()?.count ?? '—') + (read()?.state === 'partial' ? '+' : '')}
+          name={sources[source] + (!read() ? ' unknown' : read()?.state === 'unavailable' ? ' unavailable' : read()?.state === 'partial' ? ' partial' : '')}
+          pressed={filters().some(f => f.field === 'layer' && f.value === sources[source])}
+          kind="quiet" onClick={() => sourceCondition(source)} />;
+      }}</For>
     </div>
+    <Timeline floor={floor()} history={history()} end={end()} start={start()} span={span()} all={filtered()} activity={activity()}
+      offset={offset()} direction={direction()} playing={view().playing} speed={view().speed} once={view().once} solo={solo()}
+      selected={selected()?.id} play={play} reverse={() => { setDirection(direction() === 1 ? -1 : 1); changed(); }}
+      changeSpeed={speed => { patch({ speed }); changed(); }} repeat={() => { patch({ once: !view().once }); changed(); }}
+      seek={seek} soloToggle={() => { push(); patch({ solo: !solo() }); }} latest={latest} open={openBundle}
+      begin={beginRange} finish={finishRange} adjust={adjustRange} />
   </section>;
-}
-
-function Timeline(p: {
-  start: number; span: number; all: readonly Mark[]; selected?: string; selection: readonly Mark[];
-  open: (ids: readonly string[]) => void; move: (by: number) => void; zoom: (direction: -1 | 1) => void;
-}) {
-  const positions = [0, .25, .5, .75, 1];
-  const bins = createMemo(() => Object.entries(Object.groupBy(p.all, r => clamp(Math.floor(120 * (r.at - p.start) / p.span), 0, 119))));
-  const [width, setWidth] = createSignal(900);
-  let band: HTMLElement | undefined;
-  onSettled(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    if (band) observer.observe(band);
-    return () => observer.disconnect();
-  });
-  const trail = createMemo(() => {
-    const groups: Mark[][] = [];
-    for (const row of p.selection) {
-      const last = groups.at(-1);
-      if (!last || (row.at - last[0].at) * (width() - 24) / p.span >= 27) groups.push([row]);
-      else last.push(row);
-    }
-    return groups.map(rows => ({
-      ids: rows.map(row => row.id), count: rows.length,
-      left: 12 + (rows[0].at - p.start) * (width() - 24) / p.span,
-      mark: rows.find(r => r.id === p.selected) ?? rows.find(r => r.outcome === 'refused' || r.outcome === 'error') ?? rows[0],
-    }));
-  });
-  return <>
-    <div class={['atlas-trail', { 'atlas-trail-active': !!trail().length }]} aria-label="Events in selection" ref={el => { band = el; }}>
-      <For each={trail()}>{g => <span data-outcome={g.mark.outcome} style={{ left: g.left + 'px' }}>
-        <Button kind="quiet" cls="atlas-trail-mark" label={g.count === 1 ? '•' : String(g.count)}
-          name={utc(g.mark.at) + ' · ' + action(g.mark)} pressed={g.mark.id === p.selected} onClick={() => p.open(g.ids)} />
-      </span>}</For>
-    </div>
-    <div class="atlas-time" tabindex={0} aria-label="Time window, UTC" onKeyDown={e => {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        e.preventDefault(); p.move(e.key === 'ArrowLeft' ? -.25 : .25);
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '+' || e.key === '=' || e.key === '-')) {
-        e.preventDefault(); p.zoom(e.key === '-' ? -1 : 1);
-      }
-    }}>
-      <div class="atlas-time-plot" aria-hidden="true">
-        <For each={bins()}>{([index, rows]) =>
-          <div class="atlas-time-bin" style={{ left: ((Number(index) + .5) / 1.2) + '%' }}>
-            <For each={rows?.slice(0, 11)}>{row => <i data-source={row.fact.source} />}</For>
-            <Show when={rows?.some(r => r.outcome === 'refused')} fallback={
-              <Show when={rows?.some(r => r.outcome === 'error')}><i data-event="error" /></Show>
-            }><i data-event="refused" /></Show>
-          </div>}
-        </For>
-      </div>
-      <div class="atlas-time-labels"><For each={positions}>{pos =>
-        <time datetime={new Date(p.start + p.span * pos).toISOString()}>{utc(p.start + p.span * pos)}</time>
-      }</For></div>
-    </div>
-  </>;
 }

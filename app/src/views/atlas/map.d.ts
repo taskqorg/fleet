@@ -31,11 +31,11 @@ export type MapState = {
   operationMembers?: ReadonlySet<string>;
   suffixes: ReadonlyMap<string, string>;
   inside: boolean;
+  depth: 'all' | 'groups';
   event?: string;
   z: number;
   cx: number;
   cy: number;
-  arrivals: ReadonlySet<string>;
   empty: string;
 };
 export function createMap(extensions?: Extensions, storage?: Pick<Storage, 'getItem' | 'setItem'>): {

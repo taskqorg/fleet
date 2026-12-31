@@ -1,6 +1,6 @@
 import { runCaption } from "./observations.ts";
 // Atlas 02 geometry from the selected renderer. Rendering state and caches are private to each mounted map.
-import { channelName, familyTone, grammar, key as groupKey, outcomes, tone } from "./model.ts";
+import { channelName, dayMs, familyTone, grammar, key as groupKey, outcomes, tone } from "./model.ts";
 import {
   tau,
   sky,
@@ -59,9 +59,8 @@ export function createMap(extensions = {}, storage) {
     (y - h * S.cy) * S.z + h / 2,
   ];
   const angleOf = (t) => tau * ((t - L - S.from) / S.span - 0.25);
-  function exchange(r, x, y, sz, active = true, large = false) {
-    let c = tint(r) || sky,
-      fresh = S.arrivals.has(r.id);
+  function exchange(r, x, y, sz, active = true) {
+    let c = tint(r) || sky;
     let rule = outcomes[r.outcome] || outcomes.unknown;
     let tail =
       rule.glyph === "dot"
@@ -85,9 +84,7 @@ export function createMap(extensions = {}, storage) {
       c +
       '" stroke-linecap="round" fill="none" opacity="' +
       (active ? 1 : 0.22) +
-      '"><g class="' +
-      (fresh && !large ? "arrival " + rule.motion : "") +
-      '"><path d="M-10 -4Q-17 0 -10 4" stroke-width="2.6" opacity=".6"/>' +
+      '"><g><path d="M-10 -4Q-17 0 -10 4" stroke-width="2.6" opacity=".6"/>' +
       tail +
       "</g></g>"
     );
@@ -304,16 +301,61 @@ export function createMap(extensions = {}, storage) {
     }
     return state;
   }
+  function packDay() {
+    const left = 16, top = 24, width = Math.max(1, w - 32), height = Math.max(1, h - 42);
+    const weights = bins.map(b => Math.pow(b.a.length, 1 / 3));
+    const area = weights.reduce((sum, weight) => sum + weight * weight, 0);
+    let packed = [];
+    // A deterministic fit keeps labels and cell boundaries inside the viewport.
+    if (bins.length <= 48) {
+      let scale = Math.min(Math.sqrt(width * height * .47 / Math.PI / area),
+        Math.min(width, height) * .31 / weights[0]);
+      for (let attempt = 0; attempt < 9; attempt++, scale *= .88) {
+        packed = [];
+        for (const [index, b] of bins.entries()) {
+          const r = weights[index] * scale;
+          let point, best = -Infinity;
+          for (let sample = 0; sample < 500; sample++) {
+            const x = left + r + ((hash(b.k) + sample * .61803398875) % 1) * (width - 2 * r);
+            const y = top + r + van(sample + 1) * (height - 2 * r);
+            let gap = Math.min(x - left, left + width - x, y - top, top + height - y) - r;
+            if (!index) gap -= Math.hypot(x - w * .35, y - h * .54);
+            for (const q of packed) gap = Math.min(gap, Math.hypot(x - q.x, y - q.y) - r - q.r - 15);
+            if (gap <= best) continue;
+            best = gap;
+            point = { x, y, r };
+          }
+          if (index && best < 0) break;
+          packed.push(point);
+        }
+        if (packed.length === bins.length) break;
+      }
+    }
+    // Crowded layouts use a grid, so the cost never depends on all cell pairs.
+    if (packed.length !== bins.length) {
+      const columns = Math.max(1, Math.ceil(Math.sqrt(bins.length * width / height)));
+      const rows = Math.ceil(bins.length / columns), cellW = width / columns, cellH = height / rows;
+      packed = bins.map((_, i) => ({
+        x: left + (i % columns + .5) * cellW, y: top + (Math.floor(i / columns) + .5) * cellH,
+        r: Math.min(cellW, cellH) * .37,
+      }));
+    }
+    for (const [index, b] of bins.entries()) {
+      const slots = new Map(b.a.map((r, i) => [r.id, i]));
+      Object.assign(b, packed[index], { slots, phases: slots });
+    }
+  }
   function layout() {
     pos = new Map();
     areas = [];
     if (!ev.length) return;
-    const state = territory(w, h);
+    const dense = S.span > dayMs / 96 || bins.length > 48 || ev.length > checkpointSlotLimit;
+    const state = dense ? (packDay(), null) : territory(w, h);
     for (const b of bins) {
       areas.push(b);
       grow(b, b.r);
     }
-    saveCheckpoint(state);
+    if (state) saveCheckpoint(state);
   }
 
   const rules = [
@@ -326,6 +368,13 @@ export function createMap(extensions = {}, storage) {
           : r.layer === "Coordinator"
             ? "hive"
             : "branch",
+    },
+    {
+      when: (r, lens) => lens === "events",
+      shape: (r) => ({
+        run: "fern", call: "seed", task: "seed", conversation: "hive",
+        question: "fern", delivery: "fern", problem: "fern",
+      })[r.kind] ?? "branch",
     },
     {
       when: (r, lens) =>
@@ -497,7 +546,7 @@ export function createMap(extensions = {}, storage) {
           let f = (i + 0.5) / n,
             d =
               R *
-              Math.sqrt(S.lens === "runs" ? 0.12 + 0.77 * f : 0.012 + 0.88 * f),
+              Math.sqrt(S.lens === "runs" || (S.lens === "events" && (b.a[0].kind === "run" || b.a[0].kind === "call")) ? 0.12 + 0.77 * f : 0.012 + 0.88 * f),
             ang = phi + b.phases.get(r.id) * 2.399963;
           put(r, Math.cos(ang) * d, Math.sin(ang) * d);
         });
@@ -506,6 +555,8 @@ export function createMap(extensions = {}, storage) {
         let p = b.a.map((r) => points.get(r.id)),
           s = "";
 
+        // In the day view the marks themselves trace the spiral at high density.
+        if (S.lens === "events" && p.length > 1000 && !deep) return "";
         let stride = p.length > 55 ? 13 : p.length > 20 ? 8 : 3;
         p.forEach(([u, v], i) => {
           let r = b.a[i],
@@ -634,7 +685,7 @@ export function createMap(extensions = {}, storage) {
         }
       }
     }
-    if (S.lens === "runs") {
+    if (S.lens === "runs" || S.span > dayMs / 96) {
       let ratio = R / b.r;
       for (let r of b.a) {
         let [px, py] = pos.get(r.id),
@@ -970,7 +1021,7 @@ export function createMap(extensions = {}, storage) {
           let t = "No host recorded   " + (S.focus ? count + " / " : "") + n;
           base += path("M12," + (y - 16) + "H" + (w - 12), muted, 0.28);
           labels += group(
-            "group:Unspecified",
+            "group:No host recorded",
             t,
             text(20, y, t, muted, 12, 500, "start"),
           );
@@ -1105,13 +1156,19 @@ export function createMap(extensions = {}, storage) {
           if (!sets.has(key(r))) sets.set(key(r), []);
           sets.get(key(r)).push(r);
         }
+      const byGroup = new Map(areas.map(b => [b.k, b]));
       for (let [task, sets] of threads) {
         if (sets.size < 2) continue;
-        let nodes = areas.filter((b) => sets.has(b.k));
+        let nodes = [...sets.keys()].map(k => byGroup.get(k));
         let centers = nodes.map((b) => screen([b.x, b.y]));
         let mid = [0, 1].map(
           (i) => centers.reduce((v, p) => v + p[i], 0) / centers.length,
         );
+        if (S.span > dayMs / 96) {
+          for (const center of centers) edges += poly([center, mid], tone("task"), .9, .25);
+          labels += group("follow:task:" + task, task, ring(...mid, 4, tone("task"), .8));
+          continue;
+        }
         let center = mid,
           score = Infinity;
         for (let j = -6; j <= 6; j++)
@@ -1321,6 +1378,9 @@ export function createMap(extensions = {}, storage) {
     const singletonFailures = new Set(bins.flatMap(({ a }) =>
       S.lens === "runs" && a.length === 1 && a[0].run && fail(a[0]) ? [a[0].id] : [],
     ));
+    const dotSizes = new Map(areas.map(b => [
+      b.k, Math.max(.55, Math.min(2.45, b.r * 1.4 / Math.sqrt(b.a.length))),
+    ]));
     let colony = "", cores = "", failureFrames = "";
     for (let r of ev) {
       let [x, y] = points.get(r.id);
@@ -1343,7 +1403,7 @@ export function createMap(extensions = {}, storage) {
       let c = tintOf(r),
         hot = focused(r),
         active = selected === r,
-        size = limit(2.45 * Math.sqrt(S.z), 1.5, 6);
+        size = limit((dotSizes.get(key(r)) ?? 2.45) * Math.sqrt(S.z), .55, 6);
       if (S.lens === "host" && !r.host) size = 1.65;
       if (deep) size = diveMarks.has(r.id) ? 4.1 : 1.75;
       let mark =
@@ -1351,8 +1411,7 @@ export function createMap(extensions = {}, storage) {
           ? denied(r) ||
             active ||
             S.z > 1.6 ||
-            (deep && diveMarks.has(r.id) && S.lens !== "runs") ||
-            S.arrivals.has(r.id)
+            (deep && diveMarks.has(r.id) && S.lens !== "runs")
             ? exchange(r, x + 4, y, denied(r) ? 7 : 4.7, hot || denied(r))
             : cancelled(r)
               ? poly(
@@ -1396,8 +1455,9 @@ export function createMap(extensions = {}, storage) {
         ) +
         "</title>" +
         mark +
-        circle(x, y, 5, "transparent") +
+        circle(x, y, Math.max(size, 1.2) + 1, "transparent") +
         "</g>";
+      if (S.depth === "groups" && !deep && !active) continue;
       if (active || denied(r)) top += s;
       else if (fail(r)) top = s + top;
       else dots += s;
