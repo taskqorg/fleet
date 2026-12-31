@@ -29,9 +29,17 @@ SET outcome = CASE WHEN leader.outcome = 'delivered' THEN 'album-member' ELSE le
 FROM leader
 WHERE member.album_leader = leader.id AND member.id <> leader.id AND member.outcome = '' AND leader.outcome <> 'asked';
 
+-- name: TelegramAlbumWaiting :one
+SELECT EXISTS (
+  SELECT 1 FROM telegram_update
+  WHERE album_leader IS NULL AND outcome = '' AND payload->'message' ? 'media_group_id'
+);
+
 -- name: TelegramAlbumPending :many
 SELECT * FROM telegram_update
-WHERE chat_id = @chat_id AND from_id = @from_id AND outcome = '' AND album_leader IS NULL
+WHERE chat_id = @chat_id AND from_id = @from_id
+  AND (outcome = '' OR (outcome = 'asked' AND album_leader = id))
+  AND (album_leader IS NULL OR album_leader = id OR album_leader = @leader::text)
   AND payload->'message' ? 'media_group_id'
   AND payload->'message'->>'media_group_id' = @media_group::text
   AND CASE WHEN payload->'message'->>'is_topic_message' = 'true'
@@ -40,9 +48,6 @@ ORDER BY update_id;
 
 -- name: TelegramAlbumFreeze :exec
 UPDATE telegram_update SET album_leader = @leader WHERE id = ANY(@members::text[]) AND album_leader IS NULL;
-
--- name: TelegramAlbumMembers :many
-SELECT * FROM telegram_update WHERE album_leader = @leader ORDER BY update_id;
 
 -- name: TelegramMediaRoute :exec
 UPDATE telegram_update SET media_route = @route WHERE id = @id AND media_route IS NULL;
@@ -772,8 +777,15 @@ SELECT h.at AS at, h.author AS author, h.text AS text, 'import'::text AS source 
 UNION ALL
 SELECT u.received_at, coalesce(nullif(trim(coalesce(u.payload->'message'->'from'->>'first_name', '') || ' ' ||
     coalesce(u.payload->'message'->'from'->>'last_name', '')), ''), 'someone'),
-  coalesce(nullif(u.payload->'message'->>'text', ''), u.payload->'message'->>'caption', ''), 'person'
+  coalesce(album.text, nullif(u.payload->'message'->>'text', ''), u.payload->'message'->>'caption', ''), 'person'
 FROM telegram_update u
+LEFT JOIN LATERAL (
+  SELECT string_agg(nullif(coalesce(nullif(m.payload->'message'->>'text', ''), m.payload->'message'->>'caption'), ''),
+                    E'\n\n' ORDER BY m.update_id) AS text
+  FROM telegram_update m
+  WHERE m.album_leader = u.album_leader AND u.album_leader = u.id
+    AND m.outcome IN ('delivered', 'album-member')
+) album ON true
 WHERE u.chat_id = @chat_id AND u.outcome = 'delivered' AND u.id <> @except_id
   AND (CASE WHEN (u.payload->'message'->>'is_topic_message')::boolean THEN (u.payload->'message'->>'message_thread_id')::bigint ELSE 0 END) = @thread_id::bigint
 UNION ALL

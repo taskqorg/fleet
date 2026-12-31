@@ -1628,6 +1628,12 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 	_, replyBytes, stall, answerWait := limits(q.c)
 	lookup := g.call(r.Context(), q.connection, q.c, q.p, q.t, path, body{data: sent})
 	if lookup.outcome != "ok" || lookup.status < 200 || lookup.status > 299 {
+		if deref(q.t.FileFrom.KeyPrefix) != "" {
+			lookup.body = refusal(lookup.status, lookup.outcome, lookup.err, "The provider refused the keyed file lookup").body
+			if lookup.problem != nil {
+				lookup.problem = ptr("The provider refused the keyed file lookup")
+			}
+		}
 		return lookup
 	}
 	fail := func(status int, outcome, code, reason string) *answer {

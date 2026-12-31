@@ -46,6 +46,7 @@ const telegramConn = "telegram"
 // telegramLongPoll: how long one getUpdates waits for an update (below the gateway's 30 s request timeout).
 const telegramLongPoll = 20 * time.Second
 const telegramPollEvery = 2 * time.Second
+const telegramPollLimit = 100
 
 // telegramPollStage limits shared preparation timings to the existing poll pass.
 func telegramPollStage(ctx context.Context, stage string) (context.Context, *obs.Span) {
@@ -191,17 +192,18 @@ func telegramHome(q *Request, tp db.TelegramPerson) (*string, error) {
 
 var telegramHealth struct {
 	sync.Mutex
-	polledAt     int64
-	pollError    string
-	botID        int64
-	botKey       string
-	menuKeySet   string
-	botUsername  string
-	readsGroups  bool
-	menuSet      bool // the command menu is set (telegramMenu), once per start
-	menuRevision uint64
-	menuRetryAt  time.Time                       // next attempt to set it
-	conductor    *contract.TelegramConductorCall // the last model call
+	polledAt           int64
+	albumPolledThrough time.Time
+	pollError          string
+	botID              int64
+	botKey             string
+	menuKeySet         string
+	botUsername        string
+	readsGroups        bool
+	menuSet            bool // the command menu is set (telegramMenu), once per start
+	menuRevision       uint64
+	menuRetryAt        time.Time                       // next attempt to set it
+	conductor          *contract.TelegramConductorCall // the last model call
 }
 
 func telegramNote(err string) {
@@ -348,16 +350,25 @@ func telegramPoll(ctx context.Context, a *App) error {
 		telegramHealth.Unlock()
 	}
 	var offset int64
+	var albumWaiting bool
 	_, observation := telegramPollStage(ctx, "offset-read")
 	err = a.store.Read(ctx, nil, func(q *Request) (err error) {
 		offset, err = q.db().TelegramUpdateNext(q.ctx())
+		if err != nil {
+			return err
+		}
+		albumWaiting, err = q.db().TelegramAlbumWaiting(q.ctx())
 		return err
 	})
 	observation.End(err)
 	if err != nil {
 		return err
 	}
-	args := tgArgs{Timeout: ptr(int64(telegramLongPoll / time.Second)), AllowedUpdates: []string{"message", "edited_message", "callback_query"}}
+	timeout := telegramLongPoll
+	if albumWaiting {
+		timeout = telegramPollEvery
+	}
+	args := tgArgs{Limit: telegramPollLimit, Timeout: ptr(int64(timeout / time.Second)), AllowedUpdates: []string{"message", "edited_message", "callback_query"}}
 	if offset > 0 {
 		args.Offset = &offset
 	}
@@ -368,6 +379,7 @@ func telegramPoll(ctx context.Context, a *App) error {
 		return nil
 	}
 	defer release()
+	pollStarted := time.Now()
 	line := gatewayCall(ctx, token, telegramConn, "get_updates", args, true)
 	r, err := tgParse(line)
 	receivedAt := time.Now()
@@ -384,7 +396,11 @@ func telegramPoll(ctx context.Context, a *App) error {
 		telegramHealth.Unlock()
 	}
 	var raws []json.RawMessage
-	if err := json.Unmarshal(r.Result, &raws); err != nil || len(raws) == 0 {
+	if err := json.Unmarshal(r.Result, &raws); err != nil {
+		return nil
+	}
+	if len(raws) == 0 {
+		telegramAlbumPollComplete(pollStarted)
 		return nil
 	}
 	if !a.updateDrain.Enter(false) {
@@ -395,9 +411,15 @@ func telegramPoll(ctx context.Context, a *App) error {
 	if menuBot.key != "" && menuBot.key == deref(line.KeyFingerprint) {
 		observedBot = menuBot.id
 	}
-	return telegramRecordUpdates(ctx, a, observedBot, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
+	if err := telegramRecordUpdates(ctx, a, observedBot, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
 		return gatewayCall(ctx, token, telegramConn, "answer_callback_query", args, true)
-	})
+	}); err != nil {
+		return err
+	}
+	if len(raws) < telegramPollLimit {
+		telegramAlbumPollComplete(pollStarted)
+	}
+	return nil
 }
 
 func telegramRecordUpdates(ctx context.Context, a *App, botID int64, receivedAt time.Time, raws []json.RawMessage, acknowledge func(context.Context, tgArgs) contract.CallLine) error {
@@ -817,6 +839,17 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 					return fail(403, "The Telegram attachment destination is no longer available")
 				}
 			}
+			if m.MediaGroup != "" {
+				members, err := unscoped(pq, func() ([]db.TelegramUpdate, error) {
+					return telegramAlbumRows(pq, rid, m)
+				})
+				if err != nil {
+					return err
+				}
+				if len(members) != len(m.media) {
+					return fail(503, "Telegram album has more members to assemble")
+				}
+			}
 			sid, request := t.SessionID, rid
 			if t.NewHome || t.NewWork != "" {
 				// The first message is sent like every later one, so it too carries source telegram.
@@ -959,9 +992,6 @@ func telegramConduct(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 	}
 	// "Новая задача: …", "Другой вопрос: …", "New task: …" is the person's way to say "start fresh": always new work,
 	// never the model's choice (owner-tester F24).
-	if m.hasMedia() && messageText(m) == "" && len(open) == 1 {
-		return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{SessionID: open[0].SessionID, WorkID: open[0].ID})
-	}
 	if len(open) == 0 || forceNewWork.MatchString(strings.ToLower(messageText(m))) {
 		title := workTitle(forceNewWork.ReplaceAllString(messageText(m), ""))
 		if title == "" {
@@ -990,6 +1020,12 @@ func telegramConduct(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 			hint = fmt.Sprintf("The author's previous message went to %s %s; a follow-up continues it, a question about something else is new work.\n",
 				w.ID, sinceWords("en", time.Since(recent.ReceivedAt)))
 		}
+	}
+	if m.hasMedia() {
+		if len(open) == 1 {
+			return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{SessionID: open[0].SessionID, WorkID: open[0].ID})
+		}
+		return telegramApply(q, c, row, room, m, tp, p, conductorDecision{Choice: "ask"})
 	}
 	a, text, author := q.app, messageText(m), tp.Email
 	if pp := q.app.peopleSnapshot().person(tp.Email); pp != nil && pp.Name != "" {
@@ -1927,6 +1963,7 @@ type tgArgs struct {
 	Reaction        json.RawMessage `json:"reaction,omitempty"`
 	Action          string          `json:"action,omitempty"`
 	CallbackQueryID string          `json:"callback_query_id,omitempty"`
+	Limit           int             `json:"limit,omitempty"`
 	Offset          *int64          `json:"offset,omitempty"`
 	Timeout         *int64          `json:"timeout,omitempty"`
 	AllowedUpdates  []string        `json:"allowed_updates,omitempty"`

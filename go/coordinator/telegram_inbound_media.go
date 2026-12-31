@@ -74,53 +74,65 @@ func (m *tgMessage) inboundFile(row db.TelegramUpdate) tgInboundFile {
 	return f
 }
 
-// Freeze the album in the same transaction that starts routing. The raw updates are retained verbatim.
+// This watermark advances only after a poll has journalled every returned update and had room for more.
+func telegramAlbumPollComplete(started time.Time) {
+	telegramHealth.Lock()
+	telegramHealth.albumPolledThrough = started
+	telegramHealth.Unlock()
+}
+
+func telegramAlbumRows(q *Request, leader string, m *tgMessage) ([]db.TelegramUpdate, error) {
+	return q.db().TelegramAlbumPending(q.ctx(), db.TelegramAlbumPendingParams{
+		Leader: leader, ChatID: &m.Chat.ID, FromID: &m.From.ID, MediaGroup: m.MediaGroup, Topic: strconv.FormatInt(m.thread(), 10),
+	})
+}
+
+// Freeze the album before routing. A new member already journalled during staging can still join before submission.
 func telegramInboundMedia(q *Request, now time.Time, row *db.TelegramUpdate, m *tgMessage) (bool, error) {
 	if m.MediaGroup == "" {
 		m.media = []tgInboundFile{m.inboundFile(*row)}
 		return true, nil
 	}
-	var members []db.TelegramUpdate
-	if row.AlbumLeader == nil {
-		pending, err := q.db().TelegramAlbumPending(q.ctx(), db.TelegramAlbumPendingParams{
-			ChatID: &m.Chat.ID, FromID: &m.From.ID, MediaGroup: m.MediaGroup, Topic: strconv.FormatInt(m.thread(), 10),
-		})
-		if err != nil || len(pending) == 0 {
-			return false, err
+	if row.AlbumLeader != nil && *row.AlbumLeader != row.ID {
+		return false, nil
+	}
+	telegramHealth.Lock()
+	polledThrough := telegramHealth.albumPolledThrough
+	telegramHealth.Unlock()
+	members, err := telegramAlbumRows(q, row.ID, m)
+	if err != nil || len(members) == 0 {
+		return false, err
+	}
+	if members[0].ID != row.ID {
+		at := members[0].NextAttemptAt
+		if at.Before(now) {
+			at = now.Add(telegramPollEvery)
 		}
-		if pending[0].ID != row.ID {
-			// Its leader will run first, even if a retry has backed it off beyond this pass.
-			at := pending[0].NextAttemptAt
-			if at.Before(now) {
-				at = now.Add(telegramAlbumQuiet)
-			}
-			return false, kitSchedule(q, "telegram-intake", row.ID, at)
+		return false, kitSchedule(q, "telegram-intake", row.ID, at)
+	}
+	var quietAt time.Time
+	var ids []string
+	for _, member := range members {
+		if member.AlbumLeader != nil {
+			continue
 		}
-		var quietAt time.Time
-		ids := make([]string, 0, len(pending))
-		for _, member := range pending {
-			if after := member.ReceivedAt.Add(telegramAlbumQuiet); after.After(quietAt) {
-				quietAt = after
-			}
-			ids = append(ids, member.ID)
+		if after := member.ReceivedAt.Add(telegramAlbumQuiet); after.After(quietAt) {
+			quietAt = after
 		}
-		if now.Before(quietAt) {
-			return false, kitSchedule(q, "telegram-intake", row.ID, quietAt)
+		ids = append(ids, member.ID)
+	}
+	if polledThrough.Before(quietAt) {
+		if !quietAt.After(now) {
+			quietAt = now.Add(telegramPollEvery)
 		}
+		return false, kitSchedule(q, "telegram-intake", row.ID, quietAt)
+	}
+	if len(ids) != 0 {
 		if err := q.db().TelegramAlbumFreeze(q.ctx(), db.TelegramAlbumFreezeParams{Leader: &row.ID, Members: ids}); err != nil {
 			return false, err
 		}
-		members = pending
-	} else {
-		if *row.AlbumLeader != row.ID {
-			return false, nil
-		}
-		var err error
-		members, err = q.db().TelegramAlbumMembers(q.ctx(), row.AlbumLeader)
-		if err != nil {
-			return false, err
-		}
 	}
+
 	var captions []string
 	for _, member := range members {
 		var update tgUpdate
@@ -264,6 +276,10 @@ func telegramSafeMediaError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var coded *codedError
+	if errors.As(err, &coded) && coded.code == "no_store" {
+		return fail(503, "Telegram attachment storage is temporarily unavailable")
+	}
 	var h *HTTPError
 	if errors.As(err, &h) {
 		switch h.Code {
@@ -286,14 +302,15 @@ func telegramStageMedia(ctx context.Context, a *App, route tgMediaRoute, m *tgMe
 	}
 	scope := scopedRequest(ctx, a, p)
 	roomID := telegramRoomID(m.Chat.ID, m.thread())
-	if err := a.store.Read(ctx, scope, func(q *Request) error {
+	check := func(q *Request) error {
+		if err := refreshRequestAccess(q); err != nil {
+			return err
+		}
 		ok, err := telegramCheckMediaRoute(q, roomID, m.From.ID, route)
 		if err == nil && !ok {
 			return fail(403, "The Telegram attachment destination is no longer available")
 		}
 		return err
-	}); err != nil {
-		return nil, "", telegramSafeMediaError(err)
 	}
 
 	dir, err := os.MkdirTemp("", "fleet-telegram-")
@@ -303,7 +320,7 @@ func telegramStageMedia(ctx context.Context, a *App, route tgMediaRoute, m *tgMe
 	defer os.RemoveAll(dir)
 	var ids []string
 	for _, item := range m.media {
-		id, transcript, err := telegramStageFile(scope, route, item, dir)
+		id, transcript, err := telegramStageFile(scope, route, item, dir, check)
 		if err != nil {
 			return nil, "", telegramSafeMediaError(err)
 		}
@@ -321,8 +338,12 @@ func telegramStageMedia(ctx context.Context, a *App, route tgMediaRoute, m *tgMe
 	return ids, text, nil
 }
 
-func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir string) (string, string, error) {
+func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir string, check func(*Request) error) (string, string, error) {
 	ctx, a, p := q.ctx(), q.app, q.person
+	checkRoute := func() error { return a.store.Read(ctx, q, check) }
+	if err := checkRoute(); err != nil {
+		return "", "", err
+	}
 	var u upload
 	if item.update.MediaUpload != nil {
 		var err error
@@ -348,6 +369,10 @@ func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir s
 	if err != nil {
 		return "", "", err
 	}
+	if err := checkRoute(); err != nil {
+		release()
+		return "", "", err
+	}
 	const downloadTool = "download_file"
 	line := contract.GatewayDownload(ctx, gatewayTarget(token, true), telegramConn, downloadTool,
 		jsonBytes(map[string]string{"file_id": item.file.ID}), contract.Download{Root: dir})
@@ -368,6 +393,9 @@ func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir s
 		return "", "", fail(503, "Telegram file download is incomplete")
 	}
 	defer os.Remove(data.Path)
+	if err := checkRoute(); err != nil {
+		return "", "", err
+	}
 	file, err := os.Open(data.Path)
 	if err != nil {
 		return "", "", err
@@ -375,6 +403,9 @@ func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir s
 	defer file.Close()
 	if u.ID == "" {
 		err := a.store.Write(ctx, q, nil, func(q *Request) error {
+			if err := check(q); err != nil {
+				return err
+			}
 			var err error
 			u, err = uploadInsert(q, p.Email, firstString(item.file.Name, "document"), item.file.MIME,
 				data.Bytes, strPtr(route.Target.SessionID), strPtr(route.Project), nil)
@@ -402,7 +433,7 @@ func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir s
 			return "", "", fail(409, "Telegram attachment content changed")
 		}
 	} else {
-		id, err := uploadFile(q, u, file, data.SHA256)
+		id, err := uploadFile(q, u, file, data.SHA256, checkRoute)
 		if err != nil {
 			return "", "", err
 		}
@@ -411,7 +442,7 @@ func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir s
 	if needsVoice {
 		transcript, err = telegramTranscribe(q, route, item.update.ID, contract.Upload{
 			File: file, Size: data.Bytes, Name: u.Name, MediaType: u.MediaType, Sha256: data.SHA256,
-		})
+		}, check)
 		if err != nil {
 			return "", "", err
 		}
@@ -419,7 +450,7 @@ func telegramStageFile(q *Request, route tgMediaRoute, item tgInboundFile, dir s
 	return *u.ArtifactID, transcript, nil
 }
 
-func telegramTranscribe(q *Request, route tgMediaRoute, updateID string, audio contract.Upload) (string, error) {
+func telegramTranscribe(q *Request, route tgMediaRoute, updateID string, audio contract.Upload, check func(*Request) error) (string, error) {
 	ctx, a := q.ctx(), q.app
 	var connection string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -453,8 +484,15 @@ func telegramTranscribe(q *Request, route tgMediaRoute, updateID string, audio c
 	}
 	defer release()
 	var claimed int64
-	if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
-		claimed, err = q.db().TelegramVoiceClaim(q.ctx(), updateID)
+	if err := a.store.Write(ctx, q, nil, func(q *Request) error {
+		if err := check(q); err != nil {
+			return err
+		}
+		_, err := unscoped(q, func() (bool, error) {
+			var err error
+			claimed, err = q.db().TelegramVoiceClaim(q.ctx(), updateID)
+			return claimed != 0, err
+		})
 		return err
 	}); err != nil || claimed == 0 {
 		return "", err

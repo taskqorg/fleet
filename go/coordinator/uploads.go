@@ -774,7 +774,7 @@ func (a *App) uploadView(ctx context.Context, p *Person, id string) (contract.Ar
 }
 
 // uploadFile writes the remainder of a privately staged file on the regular upload grid, then verifies and promotes it.
-func uploadFile(q *Request, u upload, file io.ReaderAt, sha string) (string, error) {
+func uploadFile(q *Request, u upload, file io.ReaderAt, sha string, beforeTransfer func() error) (string, error) {
 	ctx, a, p := context.WithoutCancel(q.ctx()), q.app, q.person
 	defer uploadLock(u.ID)()
 	u, err := a.uploadRecord(ctx, p, u.ID)
@@ -794,6 +794,9 @@ func uploadFile(q *Request, u upload, file io.ReaderAt, sha string) (string, err
 		}
 		body := make([]byte, n)
 		_, err = file.ReadAt(body, first)
+		if err == nil && beforeTransfer != nil {
+			err = beforeTransfer()
+		}
 		if err == nil {
 			err = a.uploadWritePart(ctx, p, u.ID, first, body, func() {})
 		}
@@ -814,6 +817,11 @@ func uploadFile(q *Request, u upload, file io.ReaderAt, sha string) (string, err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != sha {
 		return "", fail(409, "The staged input differs from the upload")
+	}
+	if beforeTransfer != nil {
+		if err := beforeTransfer(); err != nil {
+			return "", err
+		}
 	}
 	v, err := a.finishNow(ctx, p, u)
 	if err != nil {

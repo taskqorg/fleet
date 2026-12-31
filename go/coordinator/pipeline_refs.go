@@ -338,6 +338,6 @@ func pipelineRefStore(q *Request, projectID, file string, meta refFile) (string,
 	}); err != nil || found != "" {
 		return found, size, err
 	}
-	id, err := uploadFile(q, u, f, sum)
+	id, err := uploadFile(q, u, f, sum, nil)
 	return id, size, err
 }
