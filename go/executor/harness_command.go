@@ -606,6 +606,13 @@ func claudeLaunchInstructions(cmd *exec.Cmd, inputDir, outputDir string) string 
 	return text
 }
 
+func antigravityLaunchInstructions(p M) string {
+	if !jIsTrue(p, "readOnly") {
+		return ""
+	}
+	return "\n\n# Fleet launch context\nShell commands (`run_command`) are unavailable in this read-only launch. Use `read_file` and granted MCP tools, or report shell-dependent checks as unverified."
+}
+
 // claudeExtraTools: built-in Claude tools a run adds to its grant: web only with `webRoute: builtin` (R3.4), Skill when
 // the profile grants skills. ToolSearch loads a tool's definition when the run needs it; without it the first request
 // carries the definitions of every Fleet operation and connection. Code Mode `only` has just its own two tools to load.
