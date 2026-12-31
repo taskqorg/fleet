@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/executor/supervise"
 )
 
 // Own test O3: cleanup, teardown and a new start delete no work that is in use, not stored elsewhere, or the only copy.
@@ -34,6 +37,7 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("volume trim", volumeTrimStartsNoBoundCall)
+	t.Run("wsl exe fallback", wslExeFallbackThroughInit)
 	t.Run("urgent sweep", urgentSweepWaitsForAChange)
 	t.Run("refused transcript", refusedTranscriptNamesItsReason)
 	t.Run("web build store", webBuildStoreIsKeptAndFilled)
@@ -87,6 +91,63 @@ func webBuildStoreIsKeptAndFilled(t *testing.T) {
 	noErr(t, os.MkdirAll(other, 0o700))
 	if units := boundedUnits(root, maxEvictionTier); len(units) != 1 || units[0].path != other {
 		t.Errorf("the sweep may remove %v, want only %s", units, other)
+	}
+}
+
+// When binfmt_misc has no WSLInterop entry, starting a Windows .exe fails with ENOEXEC and retries once through /init
+// with the kernel's P-flag argument vector; repeated identical failures log only once per state change.
+func wslExeFallbackThroughInit(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "powershell.exe")
+	noErr(t, os.WriteFile(exe, []byte("not-an-elf\n"), 0o700))
+	fakeInit := filepath.Join(dir, "init")
+	noErr(t, os.WriteFile(fakeInit, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o700))
+
+	prevInit := wslInit
+	t.Cleanup(func() { wslInit = prevInit })
+	wslInit = fakeInit
+
+	cmd := newCmd(exe, "")
+	cmd.Args = append(cmd.Args, "-NoProfile", "-Command", "ok")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	proc, err := spawnWindowsExe(supervise.Spec{Cmd: cmd, Deadline: 4 * time.Second, KillLeftovers: true})
+	noErr(t, err)
+	noErr(t, proc.Wait())
+	want := strings.Join([]string{exe, exe, "-NoProfile", "-Command", "ok"}, "\n") + "\n"
+	if out.String() != want {
+		t.Errorf("fallback args:\ngot:  %q\nwant: %q", out.String(), want)
+	}
+
+	wslInit = filepath.Join(dir, "missing-init")
+	_, failErr := spawnWindowsExe(supervise.Spec{Cmd: newCmd(exe, ""), Deadline: 4 * time.Second, KillLeftovers: true})
+	if failErr == nil {
+		t.Fatal("expected error when both direct start and /init fail")
+	}
+
+	prevOut := log.Writer()
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	hostDiskErrMu.Lock()
+	prevErr := hostDiskErr
+	hostDiskErr = ""
+	hostDiskErrMu.Unlock()
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		hostDiskErrMu.Lock()
+		hostDiskErr = prevErr
+		hostDiskErrMu.Unlock()
+	})
+
+	noteHostDiskState(failErr)
+	noteHostDiskState(failErr)
+	if n := strings.Count(logs.String(), "host volume:"); n != 1 {
+		t.Errorf("repeated failure logged %d times, want 1: %s", n, logs.String())
+	}
+	noteHostDiskState(nil)
+	noteHostDiskState(failErr)
+	if n := strings.Count(logs.String(), "host volume:"); n != 2 {
+		t.Errorf("failure after recovery logged %d times total, want 2: %s", n, logs.String())
 	}
 }
 
