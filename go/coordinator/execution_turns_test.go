@@ -11948,6 +11948,17 @@ func checkHubTaskAcceptance(t *testing.T, e *testCoordEnv, hub *hubFleetCall, pr
 	agreement.RoundId = roundID
 	call("fplan_apply", doc{"taskId": experiment, "requestId": newID(), "action": "implement", "baseRevision": 0, "agreement": agreement})
 
+	// The fixture starts the executor itself, so settle the agreement reply first.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		wake, err := q.db().TaskWakeGet(q.ctx(), "reply:"+roundID)
+		if err != nil {
+			return err
+		}
+		return applyTaskWake(q, wake.NextAttemptAt, &kitClaim{Key: wake.ID, Guard: []any{wake.Revision}})
+	}); err != nil {
+		t.Fatalf("process agreement reply: %v", err)
+	}
+
 	for _, id := range []string{experiment, ordinary} {
 		if id == ordinary {
 			call("task_release", doc{"taskId": ordinary})
