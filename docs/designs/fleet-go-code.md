@@ -6,6 +6,14 @@ The Go code target state, the coordinator rewrite and the executor and gateway p
 
 The rules are in [`fleet.md`](../../fleet.md#stack): standard library first, `CGO_ENABLED=0`, one module `go/` with one `go.sum`, `-mod=readonly`, the checksum database on, `govulncheck` once a day, contract types from `go/gen`, `-trimpath` release binaries from one Linux job. The schema `go/coordinator/schema.sql` is committed and embedded in the binary (`store.go`). Generated contract types live in `go/contract` and are committed; the `go` job fails when `go generate` changes them. CI gates on two jobs, the required checks `go` (generate diff, vet, the binaries, `go test ./...`, the smoke of the coordinator binary) and `app` (typecheck and bundle, the app unit tests), both `scripts/check.sh`; the release archives, the `CGO_ENABLED=0` check of every binary, the Linux selftests and the migration check run in `release.yml` after the merge ([checks per change](fleet-delivery-pipeline.md#checks-per-change)).
 
+### Decision registry
+
+| Decision ID | Owner | Detector from repository root | Baseline |
+| --- | --- | --- | --- |
+| `acp-harness` | [`contract.IsACPHarness`](../../go/contract/profile.go) classifies the exact harness names `antigravity` and `acp` as ACP. | `sh scripts/check-acp-decision.sh` | 1 |
+
+The existing `go-build` check runs this detector.
+
 ### Target state
 
 The goal of the quality round (2026-11-11). Each line stays `Not built:` until the code lands.

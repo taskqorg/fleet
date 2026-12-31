@@ -96,6 +96,7 @@ go_test_run() {
 # go_build_checks, smoke_checks and go_test_checks share no state: CI runs them as separate jobs on their own runners
 # (ci.yml go-build, ui-stability and go-test), and scripts/check.sh go runs all three.
 go_build_checks() {
+  step sh scripts/check-acp-decision.sh
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
   local before; before=$(tree)

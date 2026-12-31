@@ -94,7 +94,7 @@ func runnable(x registryEntry) error {
 		return errors.New("named host account is unprovisioned; operator login and readiness review required")
 	case !filepath.IsAbs(executable):
 		return errors.New("host executable must be absolute")
-	case x.CredentialAuthority != "" && (x.CredentialAuthority != "native-current" || !isACP(x.Harness) && x.Harness != "claude"):
+	case x.CredentialAuthority != "" && (x.CredentialAuthority != "native-current" || !contract.IsACPHarness(x.Harness) && x.Harness != "claude"):
 		// As commandRegistry: native-current is for ACP and Claude only; Codex reads its login from CODEX_HOME.
 		return errors.New("unsupported credential authority")
 	case x.CredentialAuthority == "native-current":

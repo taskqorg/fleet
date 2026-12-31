@@ -27,7 +27,7 @@ func toolsOf(h string, e harnessEvent) []any {
 			}
 		}
 		return out
-	case isACP(h) && (u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update"):
+	case contract.IsACPHarness(h) && (u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update"):
 		result := any(nil)
 		if u.Content.Set {
 			result = u.Content.V
@@ -38,9 +38,9 @@ func toolsOf(h string, e harnessEvent) []any {
 			result = u.RawOutput
 		}
 		return []any{M{"id": u.ToolCallID, "name": firstRaw(u.Name, u.Title), "arguments": u.RawInput, "result": result, "status": u.Status, "kind": u.Kind}}
-	case isACP(h) && step.StepType == "tool":
+	case contract.IsACPHarness(h) && step.StepType == "tool":
 		return []any{M{"id": step.StepIndex, "name": step.ToolName, "arguments": step.ToolInfo.Parameters, "result": step.ToolInfo.Result, "status": step.State}}
-	case isACP(h) && e.kind() == "PLANNER_RESPONSE":
+	case contract.IsACPHarness(h) && e.kind() == "PLANNER_RESPONSE":
 		out := []any{}
 		for _, b := range e.ToolCalls {
 			args := b.Args
@@ -50,7 +50,7 @@ func toolsOf(h string, e harnessEvent) []any {
 			out = append(out, M{"id": b.ID, "name": b.Name, "arguments": args, "result": nil, "status": "requested"})
 		}
 		return out
-	case isACP(h) && e.kind() == "TOOL_RESPONSE":
+	case contract.IsACPHarness(h) && e.kind() == "TOOL_RESPONSE":
 		return []any{M{"id": e.ToolCallID, "name": nil, "arguments": nil, "result": firstRaw(e.Content, e.Result), "status": e.Status.V}}
 	case h == "codex":
 		b := typed[codexItem](e.Item)
@@ -135,10 +135,10 @@ func projectEvent(h string, v M, e harnessEvent) M {
 		success = (e.event() == "result" && res.Status == "SUCCESS") || t == "turn.completed"
 	}
 	message := e.Item.V
-	switch h {
-	case "claude":
+	switch {
+	case h == "claude":
 		message = e.Message.V
-	case "antigravity", "acp":
+	case contract.IsACPHarness(h):
 		message = firstRaw(e.StepUpdate, e.Result)
 	}
 	errv := e.Error.V
@@ -291,7 +291,7 @@ func (b *blocks) Project(h string, v map[string]any, at uint64) map[string]any {
 func itoa(n int) string { return strings.TrimSpace(enc(n)) }
 
 func (b *blocks) chunk(h string, e harnessEvent) (string, string, bool) {
-	if !isACP(h) {
+	if !contract.IsACPHarness(h) {
 		return "", "", false
 	}
 	switch u := typed[acpUpdate](e.Update); u.SessionUpdate {
@@ -415,7 +415,7 @@ func (b *blocks) own(h string, v M, e harnessEvent, at uint64) []any {
 				out = append(out, toolBlock(x.name, x.input, c.Content, state, x.at, at))
 			}
 		}
-	case isACP(h):
+	case contract.IsACPHarness(h):
 		// Not a text block: a pipeline and Telegram take the run's last text as the agent's answer.
 		if action, ok := str(v["endedAfterRefusal"]); ok {
 			out = append(out, toolBlock("Run ended after a refusal", action, nil, "failed", at, at))
@@ -598,7 +598,7 @@ func (m *runMetrics) observeEvent(h string, v M, atMs int64) {
 		m.observeCodex(t, e, atMs)
 	case h == "claude":
 		m.observeClaude(t, e, atMs)
-	case isACP(h):
+	case contract.IsACPHarness(h):
 		m.observeACP(t, e, atMs)
 	}
 }

@@ -62,7 +62,7 @@ func (h harness) Normalize(event map[string]any) map[string]any {
 	case "capabilities", "session.started", "configuration.applied", "turn.started":
 		event["sessionSetup"] = true
 	}
-	if isACP(h.name) { // an ACP tool's name is its title, which can hold a command: record identifiers only
+	if contract.IsACPHarness(h.name) { // an ACP tool's name is its title, which can hold a command: record identifiers only
 		u := jAt(event, "update")
 		event["toolName"] = jAt(u, "kind") // read, edit, execute, …
 		if server, ok := str(jAt(u, "rawInput", "ServerName")); ok {
@@ -249,7 +249,7 @@ func (h harness) Protocol(cmd *exec.Cmd, root, native string, p map[string]any, 
 			s.fork, _ = str(jAt(p, "fork", "nativeSessionId"))
 		}
 		return codexAppServer(cmd), s
-	case isACP(h.name):
+	case contract.IsACPHarness(h.name):
 		return cmd, newACPSession(root, native, p, servers)
 	}
 	return cmd, nil

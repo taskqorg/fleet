@@ -2231,7 +2231,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if weightHeadroom {
 				c.Headroom = observedHostHeadroom(k.loads[id], slots, k.running[id], limitNow)
 			}
-			if harness == "antigravity" || harness == "acp" {
+			if contract.IsACPHarness(harness) {
 				c.Warnings = append(c.Warnings, "ACP-driven harness: provider terms note (terms research §2)")
 			}
 		}
