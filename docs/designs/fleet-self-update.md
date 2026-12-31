@@ -203,7 +203,7 @@ A complete, fully visible direct trace containing a PDS18 updater root or digest
 
 | Reason | What the coordinator observed |
 |---|---|
-| `no_intake_source` | The first updater row has no source or recorded intake diagnosis. The prior intake outcome is unknown. |
+| `no_intake_source` | The updater rows have no source or recorded intake diagnosis. The prior intake outcome is unknown. |
 | `intake_untrusted_file` | Protected intake observed a failed file or directory trust check and used ordinary intake. |
 | `intake_protected_read_failed` | Protected intake could not read and verify the file and used ordinary intake. The underlying cause is unknown. |
 | `intake_batch_shape`, `intake_batch_time`, `intake_batch_loss` | Protected intake read the file but rejected its encoding or structure, time, or independent loss reading, respectively. |

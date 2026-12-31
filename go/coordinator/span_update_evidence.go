@@ -157,16 +157,16 @@ func verifiedUpdaterEvidence(q *Request, trace string, rows []spanRow, readBatch
 	}
 	first := slices.IndexFunc(rows, func(row spanRow) bool { return row.Service == "fleet-update" })
 	source := rows[first].Attrs[updaterSource]
+	if slices.ContainsFunc(rows, func(row spanRow) bool {
+		return row.Service == "fleet-update" && row.Attrs[updaterSource] != source
+	}) {
+		return nil, contract.UpdaterEvidenceReasonProducerRowMismatch
+	}
 	switch reason := contract.UpdaterEvidenceReason(source); reason {
 	case "":
 		return nil, contract.UpdaterEvidenceReasonNoIntakeSource
 	case contract.UpdaterEvidenceReasonIntakeUntrustedFile, contract.UpdaterEvidenceReasonIntakeProtectedReadFailed,
 		contract.UpdaterEvidenceReasonIntakeBatchShape, contract.UpdaterEvidenceReasonIntakeBatchTime, contract.UpdaterEvidenceReasonIntakeBatchLoss:
-		if slices.ContainsFunc(rows, func(row spanRow) bool {
-			return row.Service == "fleet-update" && row.Attrs[updaterSource] != source
-		}) {
-			return nil, contract.UpdaterEvidenceReasonProducerRowMismatch
-		}
 		return nil, reason
 	}
 	name, digest, ok := strings.Cut(source, ":")
