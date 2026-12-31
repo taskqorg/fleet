@@ -8,17 +8,56 @@ func answerReceipts(q *Request, ids []string) (map[string]db.QuestionAnswerRecei
 	}
 	defer q.questionListTiming.start(questionListDeliveryContext)()
 	rows, err := q.db().QuestionAnswerReceipts(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	if scopeOf(q.person) != nil {
+		if err := redactAnswerReceiptWaits(q, rows); err != nil {
+			return nil, err
+		}
+	}
 	receipts := make(map[string]db.QuestionAnswerReceiptsRow, len(rows))
 	for _, row := range rows {
-		if row.WaitingRun != "" && row.DeliveredAt == nil { // Status is the wait detail of the reply's run
-			var err error
-			if row.Status, err = viewerRunWait(q, row.WaitingRun, row.Status); err != nil {
-				return nil, err
-			}
-		}
 		receipts[row.ID] = row
 	}
-	return receipts, err
+	return receipts, nil
+}
+
+// Read the waiting runs under the caller's RLS scope before composing their public wait reasons.
+func redactAnswerReceiptWaits(q *Request, receipts []db.QuestionAnswerReceiptsRow) error {
+	var ids []string
+	for _, r := range receipts {
+		if r.WaitingRun != "" && r.DeliveredAt == nil {
+			ids = append(ids, r.WaitingRun)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.db().ExecutionsByID(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	runs := make(map[string]db.Execution, len(rows))
+	for _, row := range rows {
+		runs[row.ID] = row
+	}
+	for i := range receipts {
+		r := &receipts[i]
+		if r.WaitingRun == "" || r.DeliveredAt != nil {
+			continue
+		}
+		run, ok := runs[r.WaitingRun]
+		if !ok {
+			return errNotFound
+		}
+		e, err := executionAs[dispatchExecution](run)
+		if err != nil {
+			return err
+		}
+		r.Status = viewerExecutionWait(q, e, r.Status)
+	}
+	return nil
 }
 
 func answerDelivery(receipt db.QuestionAnswerReceiptsRow) string {
