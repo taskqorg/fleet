@@ -285,6 +285,7 @@ func TestNoRepeat(t *testing.T) {
 	}{
 		{"database commit", commitOutcome},
 		{"provider cut", providerCut},
+		{"Meshy pre-cutover", meshyPreflightKeepsLegacyCallsAndUsesExistingGrant},
 		{"redirect", redirectedCall},
 		{"caller left", callerLeft},
 		{"upload", uploadOutcome},

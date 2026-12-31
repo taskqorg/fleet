@@ -39,6 +39,7 @@ type CallLine struct {
 	ExecutionId        *string          `json:"executionId,omitempty"`
 	KeyFingerprint     *string          `json:"keyFingerprint,omitempty"`
 	KeyProblem         *CallKeyProblem  `json:"keyProblem,omitempty"`
+	MeshyV2Read        *bool            `json:"meshyV2Read,omitempty"`
 	Model              *string          `json:"model,omitempty"`
 	Ms                 int64            `json:"ms"`
 	Outcome            CallOutcome      `json:"outcome"`

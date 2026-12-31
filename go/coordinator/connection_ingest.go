@@ -387,6 +387,7 @@ type callData struct {
 	CallFailureClasses      *int64                 `json:"callFailureClasses,omitempty"`
 	SQLState                *string                `json:"sqlState,omitempty"`
 	Tool                    string                 `json:"tool"`
+	MeshyV2Read             bool                   `json:"meshyV2Read,omitempty"`
 	HubTool                 string                 `json:"hubTool,omitempty"` // connection_call, when tool is the provider's tool it called
 	Connection              string                 `json:"connection"`
 	ErrorClass              contract.CallClass     `json:"errorClass,omitempty"`
@@ -498,7 +499,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	}
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, CallFailureClasses: l.CallFailureClasses, SQLState: l.SqlState, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, Billed: billed, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
-		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
+		Phase: l.Phase, MeshyV2Read: isTrue(l.MeshyV2Read), TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	data.TokenRef = callTokenRef(t.ID)
 	// A director can read their existing projectless history. Unbound decisions
 	// are retained in the service's spool and trace instead.
@@ -594,7 +595,8 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 				Usage           *contract.CallUsage `json:"usage"`
 				Billed          bool                `json:"billed,omitempty"`
 				GatewayDecision *storedCallDecision `json:"gatewayDecision,omitempty"`
-			}{l.KeyFingerprint, l.Usage, billed, gatewayDecision(l)})})
+				MeshyV2Read     bool                `json:"meshyV2Read,omitempty"`
+			}{l.KeyFingerprint, l.Usage, billed, gatewayDecision(l), isTrue(l.MeshyV2Read)})})
 		if err != nil || n == 0 {
 			return true, err
 		}
@@ -697,6 +699,9 @@ func siteLineRun(l contract.CallLine) string {
 
 // connAccount applies provider usage and key consequences after a call or upload completion is recorded.
 func connAccount(q *Request, id string, l contract.CallLine) error {
+	if isTrue(l.MeshyV2Read) {
+		return nil
+	}
 	charged := id
 	if l.UsageKey != nil {
 		// A job is charged once, on the call that started it, whoever read its end: a run, an outside agent, a pipeline step or
@@ -759,6 +764,9 @@ func connAccount(q *Request, id string, l contract.CallLine) error {
 func activeKeyProblemCause(fp string) string { return "key:" + fp + ":problem" }
 
 func connObserveKey(q *Request, l contract.CallLine) error {
+	if isTrue(l.MeshyV2Read) {
+		return nil
+	}
 	at := l.StartedAt
 	if l.ProviderAttemptAt != nil {
 		at = *l.ProviderAttemptAt

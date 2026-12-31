@@ -254,6 +254,9 @@ func createdMs(t runToken) int64 {
 
 // tokenCallNote keeps a personal token's last successful and last failed call per connection (connRecord).
 func tokenCallNote(q *Request, id string, l contract.CallLine) error {
+	if isTrue(l.MeshyV2Read) {
+		return nil
+	}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseStarted {
 		return nil
 	}

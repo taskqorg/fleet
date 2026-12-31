@@ -218,7 +218,7 @@ SELECT c.name::text AS connection,
  CASE WHEN l.state IN ('failed', 'cancelled') AND l.code = ANY(@caller_codes::text[]) THEN (
   SELECT count(*) FROM execution_spend s JOIN execution e ON e.id=s.execution_id
   CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
-  WHERE s.connection=c.name AND s.kind='tool_run' AND s.state IN ('failed', 'cancelled')
+  WHERE s.connection=c.name AND s.kind='tool_run' AND e.data->'meshyV2Read' IS DISTINCT FROM 'true'::jsonb AND s.state IN ('failed', 'cancelled')
    AND s.started_at >= date_trunc('day', now(), 'UTC')
    AND s.started_at < date_trunc('day', now(), 'UTC') + interval '24 hours'
    AND (CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
@@ -237,7 +237,7 @@ LEFT JOIN LATERAL (
    FROM execution_spend s
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
-   WHERE s.connection=c.name AND s.kind='tool_run'
+   WHERE s.connection=c.name AND s.kind='tool_run' AND e.data->'meshyV2Read' IS DISTINCT FROM 'true'::jsonb
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
   (SELECT r.id,'succeeded',NULL,r.tool,(extract(epoch FROM r.started_at)*1000)::bigint,r.started_at,NULL,NULL
@@ -253,7 +253,7 @@ LEFT JOIN LATERAL (
    FROM execution_spend s
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
-   WHERE s.connection=c.name AND s.kind='tool_run'
+   WHERE s.connection=c.name AND s.kind='tool_run' AND e.data->'meshyV2Read' IS DISTINCT FROM 'true'::jsonb
     AND coalesce(e.data->>'phase','') <> 'started'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
@@ -270,7 +270,7 @@ LEFT JOIN LATERAL (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at
    FROM execution_spend s
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
-   WHERE s.connection=c.name AND s.kind='tool_run' AND s.state='succeeded'
+   WHERE s.connection=c.name AND s.kind='tool_run' AND e.data->'meshyV2Read' IS DISTINCT FROM 'true'::jsonb AND s.state='succeeded'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
   (SELECT r.id,(extract(epoch FROM r.started_at)*1000)::bigint,r.started_at
