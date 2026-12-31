@@ -562,7 +562,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		}
 	case "accepted", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
 		if trigger == "delivered_with_gap" {
-			if err := carryRemainder(q, id, ""); err != nil {
+			if err := carryRemainder(q, id, "", ""); err != nil {
 				return "", err
 			}
 		}
@@ -2658,9 +2658,6 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
-	if err := carryRemainder(q, id, firstString(basis.remainderThrough, basis.executionID)); err != nil {
-		return err
-	}
 	evidence, err := basis.record(q, by)
 	if err != nil {
 		return err
@@ -2672,6 +2669,9 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
 		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: gap}),
 	}); err != nil {
+		return err
+	}
+	if err := carryRemainder(q, id, firstString(basis.remainderThrough, basis.executionID), basis.liveCheck); err != nil {
 		return err
 	}
 	if err := queueYoutrackOutcome(q, id, ""); err != nil {
@@ -3671,6 +3671,13 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	var remainder taskRemainder
 	if json.Unmarshal(told, &remainder) == nil {
 		d.Remainder = remainder.Parts
+	}
+	sources, err := taskRemainderSources(q, t.ID, t.ProjectID)
+	if err != nil {
+		return none, err
+	}
+	for _, source := range sources {
+		d.RemainderSources = append(d.RemainderSources, jsonBytes(source))
 	}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {

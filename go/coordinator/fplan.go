@@ -177,6 +177,22 @@ func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, 
 	if err != nil {
 		return reply, err
 	}
+	inherited := map[string][]fplanRemainderView{}
+	sources, err := taskRemainderSources(q, task.ID, task.ProjectID)
+	if err != nil {
+		return reply, err
+	}
+	for _, source := range sources {
+		for _, entry := range source.Agreement {
+			inherited[entry.AnchorTaskID] = append(inherited[entry.AnchorTaskID], fplanRemainderView{
+				SourceTaskID: source.TaskID, SourceTask: source.Task, remainderAgreement: entry,
+			})
+			if !slices.Contains(anchors, entry.AnchorTaskID) {
+				anchors = append(anchors, entry.AnchorTaskID)
+			}
+		}
+	}
+	slices.Sort(anchors)
 	for _, id := range anchors {
 		if _, err := fplanTask(q, id); errors.Is(err, errNotFound) {
 			continue
@@ -198,6 +214,9 @@ func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, 
 			return reply, err
 		}
 		view := map[string]any{"current": &plan}
+		if remainder := inherited[id]; len(remainder) != 0 {
+			view["remainder"] = remainder
+		}
 		anchor, err := fplanTask(q, id)
 		if err != nil {
 			return reply, err
@@ -791,4 +810,85 @@ func wakeFplanTaskChange(q *Request, task db.Task) error {
 		}
 	}
 	return nil
+}
+
+// A remainder links to the agreement version it received. It is a read path only, independent of item.TaskIds.
+type remainderAgreement struct {
+	AnchorTaskID     string `json:"anchorTaskId"`
+	Revision         int32  `json:"revision"`
+	AgreementVersion int32  `json:"agreementVersion"`
+	ItemID           string `json:"itemId"`
+	ItemVersion      int32  `json:"itemVersion"`
+	Criterion        string `json:"criterion"`
+	Disposition      string `json:"disposition"`
+	Reason           string `json:"reason,omitempty"`
+	EvidenceLink     string `json:"evidenceLink,omitempty"`
+	EvidenceVersion  string `json:"evidenceVersion,omitempty"`
+}
+
+type fplanRemainderView struct {
+	SourceTaskID string `json:"sourceTaskId"`
+	SourceTask   string `json:"sourceTask"`
+	remainderAgreement
+}
+
+func fplanRemainderAgreement(q *Request, source db.Task) ([]remainderAgreement, error) {
+	if deref(source.ProjectID) == "" {
+		return nil, nil
+	}
+	anchors, err := q.db().FplanAnchorsForTask(q.ctx(), db.FplanAnchorsForTaskParams{
+		ProjectID: *source.ProjectID, LinkedTask: source.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var entries []remainderAgreement
+	for _, anchor := range anchors {
+		if _, err := fplanTask(q, anchor); errors.Is(err, errNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		row, err := q.db().FplanLatest(q.ctx(), anchor)
+		if err != nil {
+			return nil, err
+		}
+		var plan fplanSnapshot
+		if err := json.Unmarshal(row.Snapshot, &plan); err != nil {
+			return nil, err
+		}
+		plan.Items = slices.DeleteFunc(plan.Items, func(item fplanItem) bool {
+			return !slices.Contains(item.TaskIds, source.ID) && !(source.ID == anchor && len(item.TaskIds) == 0)
+		})
+		if err := fplanProjectStatus(q, &plan); err != nil {
+			return nil, err
+		}
+		for _, item := range plan.Items {
+			entry := remainderAgreement{AnchorTaskID: anchor, Revision: row.Revision, AgreementVersion: plan.AgreementVersion,
+				ItemID: item.Id, ItemVersion: item.Version, Criterion: item.Check, Disposition: "carried",
+				Reason: "Use this criterion to assess the named missing work. The source agreement owns the acceptance decision."}
+			switch item.Status {
+			case "confirmed":
+				entry.Disposition, entry.Reason = "accepted_evidence", ""
+				entry.EvidenceLink, entry.EvidenceVersion = item.Evidence.Link, item.Evidence.Version
+			case "replaced":
+				entry.Disposition, entry.Reason = "excluded", "Replaced by agreement item "+deref(item.ReplacedBy)+"."
+			}
+			entries = append(entries, entry)
+		}
+	}
+	prior, err := taskRemainderSources(q, source.ID, source.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	for _, handoff := range prior {
+		for _, entry := range handoff.Agreement {
+			if !slices.ContainsFunc(entries, func(e remainderAgreement) bool {
+				return e.AnchorTaskID == entry.AnchorTaskID && e.ItemID == entry.ItemID && e.Revision == entry.Revision
+			}) {
+				entries = append(entries, entry)
+			}
+		}
+	}
+	return entries, nil
 }

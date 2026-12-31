@@ -3936,13 +3936,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			briefTask = firstString(run.DeliveryID, run.TaskID)
 		}
 	}
-	hasAgreement := false
+	hasAgreement, readsAgreement := false, false
 	if briefTask != "" {
 		anchors, err := q.db().FplanAnchorsForTask(q.ctx(), db.FplanAnchorsForTaskParams{ProjectID: briefProject, LinkedTask: briefTask})
 		if err != nil {
 			return none, err
 		}
 		hasAgreement = len(anchors) > 0
+		readsAgreement = hasAgreement
 		head, err := taskStartText(q, briefTask, briefProject)
 		if err != nil {
 			return none, err
@@ -3958,10 +3959,19 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if notice != "" {
 				head += "\n" + notice + "\n"
 			}
+			sources, err := taskRemainderSources(q, briefTask, strPtr(briefProject))
+			if err != nil {
+				return none, err
+			}
+			for _, source := range sources {
+				readsAgreement = readsAgreement || len(source.Agreement) != 0
+				head += fmt.Sprintf("\nRetained requirement dispositions from %s. Only carried conditions apply to this task.\n%s\n",
+					source.Task, jsonBytes(source.Conditions))
+			}
 			input = head + "\n" + input
 		}
 	}
-	if hasAgreement {
+	if readsAgreement {
 		input = "This task has an accepted agreement. Call fplan_get with taskId " + briefTask +
 			" for the source outcomes, current revision and verification criteria.\n" + input
 	}
@@ -4101,7 +4111,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if check := deliveryCheckOf(liveSession.rest); check != nil && len(check.Reads) > 0 {
 			// Read again at the start: the role or the director may have lost a right since the admission.
 			reads := check.Reads
-			if hasAgreement { // its start text sends it to the plan, and no gap report names this read
+			if readsAgreement { // its start text sends it to the plan, and no gap report names this read
 				reads = append(slices.Clone(reads), "fplan_get")
 			}
 			ops, refusal := deliveryCheckOperations(jsonBytes(cfg), toolPerson, reads)
@@ -4134,8 +4144,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 					}
 				}
 			}
+			if readsAgreement {
+				names = append(names, "fplan_get")
+			}
 			if hasAgreement {
-				names = append(names, "fplan_get", "fplan_apply")
+				names = append(names, "fplan_apply")
 			}
 			ops := make([]agentOperation, 0, len(names))
 			for _, name := range names {

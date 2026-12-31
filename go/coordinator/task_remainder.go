@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -19,13 +20,19 @@ const remainderField = "task_remainder" // audit field the daily summary reads
 
 // namedPart: one part a work report names as missing, under the reporter's own id.
 type namedPart struct {
-	id      string
-	missing string
-	tasks   []string // every task named as carrying it
+	id       string
+	missing  string
+	evidence string
+	tasks    []string // every task named as carrying it
 }
 
 // namedParts: what the succeeded work reports up to the accepted run upTo ("": all) still name as missing.
 func namedParts(q *Request, taskID, upTo string) ([]namedPart, error) {
+	all, err := reportedParts(q, taskID, upTo)
+	return missingParts(all), err
+}
+
+func reportedParts(q *Request, taskID, upTo string) ([]namedPart, error) {
 	rows, err := q.db().TaskReportedRequirements(q.ctx(), db.TaskReportedRequirementsParams{TaskID: taskID, UpTo: upTo})
 	if err != nil {
 		return nil, err
@@ -36,18 +43,27 @@ func namedParts(q *Request, taskID, upTo string) ([]namedPart, error) {
 			return nil, err
 		}
 	}
-	return mergeNamedParts(reports), nil
+	return mergeReportedParts(reports), nil
 }
 
 // mergeNamedParts: the entries of one report about one part add up; a later report replaces them, so a part it states as
 // built is gone. A part nobody names as missing does not exist.
 func mergeNamedParts(reports [][]contract.WorkerRequirement) []namedPart {
+	return missingParts(mergeReportedParts(reports))
+}
+
+func missingParts(parts []namedPart) []namedPart {
+	return slices.DeleteFunc(parts, func(p namedPart) bool { return p.missing == "" })
+}
+
+func mergeReportedParts(reports [][]contract.WorkerRequirement) []namedPart {
 	said := map[string]namedPart{}
 	for _, entries := range reports {
 		now := map[string]namedPart{}
 		for _, e := range entries {
 			p := now[e.Id]
 			p.id, p.missing = e.Id, firstString(p.missing, strings.TrimSpace(deref(e.Missing)))
+			p.evidence = firstString(p.evidence, strings.TrimSpace(deref(e.Evidence)))
 			if ref := strings.TrimSpace(deref(e.TaskId)); ref != "" {
 				p.tasks = append(p.tasks, ref)
 			}
@@ -57,9 +73,11 @@ func mergeNamedParts(reports [][]contract.WorkerRequirement) []namedPart {
 	}
 	var out []namedPart
 	for _, id := range slices.Sorted(maps.Keys(said)) {
-		if said[id].missing != "" {
-			out = append(out, said[id])
+		part := said[id]
+		if part.missing != "" {
+			part.evidence = ""
 		}
+		out = append(out, part)
 	}
 	return out
 }
@@ -80,49 +98,111 @@ func (r taskRemainder) lines() []contract.DailySummaryStopped {
 	return out
 }
 
-// carryRemainder runs in the transaction that completes the task: each named part goes to the first open task a report
-// named for it, the others to one new follow-up.
-func carryRemainder(q *Request, id, upTo string) error {
-	parts, err := namedParts(q, id, upTo)
-	if err != nil || len(parts) == 0 {
+type remainderCondition struct {
+	Condition   string   `json:"condition"`
+	Disposition string   `json:"disposition"`
+	Detail      string   `json:"detail"`
+	Evidence    []string `json:"evidence,omitempty"`
+}
+
+type remainderSource struct {
+	TaskID     string               `json:"taskId"`
+	Task       string               `json:"task"`
+	Conditions []remainderCondition `json:"conditions"`
+	Agreement  []remainderAgreement `json:"agreement,omitempty"`
+}
+
+const remainderSourceField = "task_remainder_source"
+
+func taskRemainderSources(q *Request, id string, projectID *string) ([]remainderSource, error) {
+	rows, err := q.db().TaskRemainderSources(q.ctx(), db.TaskRemainderSourcesParams{
+		Target: "task:" + id, ProjectID: projectID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]remainderSource, len(rows))
+	for i, row := range rows {
+		if err := json.Unmarshal(row, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// carryRemainder runs under the source task's closure lock. The source audit is also the receipt for the entire move.
+func carryRemainder(q *Request, id, upTo, checkedLive string) error {
+	if _, err := q.db().TaskRemainderTold(q.ctx(), "task:"+id); !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	t, err := taskLoad(q, id)
+	reported, err := reportedParts(q, id, upTo)
 	if err != nil {
 		return err
 	}
-	told := taskRemainder{Task: firstString(deref(t.Code), t.ID) + " " + t.Title}
-	var unnamed []string
+	parts := missingParts(slices.Clone(reported))
+	if len(parts) == 0 {
+		return nil
+	}
+	t, err := q.db().TaskGet(q.ctx(), id)
+	if err != nil {
+		return err
+	}
+	policy := remainderRequirements(t, checkedLive)
+	agreement, err := fplanRemainderAgreement(q, t)
+	if err != nil {
+		return err
+	}
+	name := firstString(deref(t.Code), t.ID)
+	told := taskRemainder{Task: name + " " + t.Title}
+	carried := map[string][]namedPart{}
 	for _, p := range parts {
-		var carrier *db.Task
+		carrierID := ""
 		for _, ref := range p.tasks {
-			if carrier, err = remainderCarrier(q, t, ref); err != nil {
+			carrier, err := remainderCarrier(q, t, policy, ref)
+			if err != nil {
 				return err
 			}
 			if carrier != nil {
+				carrierID = carrier.ID
 				break
 			}
 		}
-		if carrier == nil {
-			unnamed = append(unnamed, p.missing)
-			continue
-		}
-		told.Parts = append(told.Parts, contract.TaskRemainderPart{Text: truncateRunes(p.missing, 80), Carrier: firstString(deref(carrier.Code), carrier.ID)})
+		carried[carrierID] = append(carried[carrierID], p)
 	}
-	if len(unnamed) > 0 {
-		follow, err := remainderFollowUp(q, t, unnamed)
+	for _, carrierID := range slices.Sorted(maps.Keys(carried)) {
+		assigned := carried[carrierID]
+		source := remainderSource{TaskID: t.ID, Task: name, Agreement: agreement}
+		for _, p := range assigned {
+			source.Conditions = append(source.Conditions, remainderCondition{Condition: p.id, Disposition: "carried", Detail: p.missing})
+		}
+		for _, p := range reported {
+			if p.missing == "" && p.evidence != "" {
+				source.Conditions = append(source.Conditions, remainderCondition{Condition: p.id, Disposition: "reported_evidence",
+					Detail: "The source report records evidence for this part.", Evidence: []string{p.evidence}})
+			}
+		}
+		source.Conditions = append(source.Conditions, policy.conditions...)
+		var carrier db.Task
+		if carrierID == "" {
+			carrier, err = remainderFollowUp(q, t, policy, source, assigned)
+		} else {
+			carrier, err = taskLoad(q, carrierID)
+		}
 		if err != nil {
 			return err
 		}
-		for _, text := range unnamed {
-			told.Parts = append(told.Parts, contract.TaskRemainderPart{Text: truncateRunes(text, 80), Carrier: firstString(deref(follow.Code), follow.ID)})
+		if err := audit(q, "task:"+carrier.ID, remainderSourceField, nil, source, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return err
+		}
+		for _, p := range assigned {
+			told.Parts = append(told.Parts, contract.TaskRemainderPart{Text: truncateRunes(p.missing, 80), Carrier: firstString(deref(carrier.Code), carrier.ID)})
 		}
 	}
 	return audit(q, "task:"+t.ID, remainderField, nil, told, auditExtra{ProjectID: t.ProjectID})
 }
 
-// remainderCarrier: the named task when it is another open task of the same project, else nil.
-func remainderCarrier(q *Request, t db.Task, ref string) (*db.Task, error) {
+// remainderCarrier accepts existing work only when it already meets the source's carried restrictions.
+func remainderCarrier(q *Request, t db.Task, policy remainderPolicy, ref string) (*db.Task, error) {
 	id := ref
 	if code := strings.ToUpper(ref); strings.HasPrefix(code, "T-") && codePattern.FindString(code) == code {
 		found, err := resolveCodes(q, []string{code})
@@ -131,6 +211,9 @@ func remainderCarrier(q *Request, t db.Task, ref string) (*db.Task, error) {
 		}
 		id = found[code].Id
 	}
+	if id == t.ID {
+		return nil, nil
+	}
 	successor, err := taskLoad(q, id)
 	if errors.Is(err, errNotFound) {
 		return nil, nil
@@ -138,10 +221,23 @@ func remainderCarrier(q *Request, t db.Task, ref string) (*db.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	if successor.ID == t.ID || deref(successor.ProjectID) != deref(t.ProjectID) || !openTask[string(successor.State)] {
+	if deref(successor.ProjectID) != deref(t.ProjectID) || !openTask[string(successor.State)] {
 		return nil, nil
 	}
-	if !includesTaskPlacement(taskPlacementOf(successor.Placement), taskPlacementOf(t.Placement)) {
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+		return nil, err
+	}
+	successor, err = q.db().TaskGet(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !openTask[string(successor.State)] || deref(successor.ProjectID) != deref(t.ProjectID) ||
+		!sameText(successor.RepositoryID, t.RepositoryID) ||
+		!includesTaskPlacement(taskPlacementOf(successor.Placement), taskPlacementOf(t.Placement)) ||
+		!policy.accepts(t, successor) {
 		return nil, nil
 	}
 	if held, err := holdYoutrackIssue(q, t.ID, successor.ID); err != nil || !held {
@@ -166,22 +262,156 @@ func holdYoutrackIssue(q *Request, closed, carrier string) (bool, error) {
 	return err == nil && own.BindingID == link.BindingID && own.IssueID == link.IssueID, err
 }
 
-func remainderFollowUp(q *Request, t db.Task, parts []string) (db.Task, error) {
-	name := firstString(deref(t.Code), t.ID)
-	outcome := "Background: agreed in " + name + ", which closed without these parts.\n\n- " + strings.Join(parts, "\n- ") + "\n"
-	requirements := rawObject{}
-	if impact := designImpactOf(t.CompletionRequirements); impact != "" {
-		requirements["visualImpact"] = jsonBytes(impact)
+func remainderFollowUp(q *Request, t db.Task, policy remainderPolicy, source remainderSource, parts []namedPart) (db.Task, error) {
+	var outcome strings.Builder
+	fmt.Fprintf(&outcome, "Background: agreed in %s, which closed without these parts.\n\n", source.Task)
+	for _, p := range parts {
+		fmt.Fprintf(&outcome, "- %s\n", p.missing)
 	}
-	id, err := insertTask(q, newTask{ProjectID: t.ProjectID, Title: truncateRunes("Remainder of "+name+": "+t.Title, 500), ExpectedOutcome: &outcome,
-		CompletionRequirements: jsonBytes(requirements), Priority: &t.Priority, RepositoryID: t.RepositoryID, Placement: taskPlacementOf(t.Placement),
-		CreatedBy: "fleet", DirectedBy: deref(t.DirectedBy), Carries: true})
+	for _, a := range source.Agreement {
+		fmt.Fprintf(&outcome, "\nSource agreement item %s, version %d (revision %d, %s). Read the agreement for its criterion and evidence.\n",
+			a.ItemID, a.ItemVersion, a.Revision, a.Disposition)
+	}
+	id, err := insertTask(q, newTask{ProjectID: t.ProjectID, Title: truncateRunes("Remainder of "+source.Task+": "+t.Title, 500), ExpectedOutcome: ptr(outcome.String()),
+		CompletionRequirements: jsonBytes(policy.requirements), Priority: &t.Priority, RepositoryID: t.RepositoryID, Placement: taskPlacementOf(t.Placement),
+		CreatedBy: "fleet", DirectedBy: deref(t.DirectedBy), Carries: true, Held: policy.hold != "", HoldReason: policy.hold})
 	if err != nil {
 		return db.Task{}, err
 	}
-	// The YouTrack issue of the closed task stays open until the follow-up closes too.
 	if _, err := holdYoutrackIssue(q, t.ID, id); err != nil {
 		return db.Task{}, err
 	}
 	return taskLoad(q, id)
+}
+
+// Only task requirements travel here. Deliveries, receipts, and access grants stay on their original task.
+type remainderPolicy struct {
+	requirements rawObject
+	conditions   []remainderCondition
+	hold         string
+}
+
+func (p *remainderPolicy) carry(key string, value any, detail string) {
+	p.requirements[key] = jsonBytes(value)
+	p.conditions = append(p.conditions, remainderCondition{Condition: key, Disposition: "carried", Detail: detail})
+}
+
+func remainderRequirements(t db.Task, checkedLive string) remainderPolicy {
+	p := remainderPolicy{requirements: rawObject{}}
+	if impact := designImpactOf(t.CompletionRequirements); impact != "" {
+		p.carry("visualImpact", impact, impact)
+	}
+	if t.RepositoryID != nil {
+		p.conditions = append(p.conditions, remainderCondition{Condition: "repository", Disposition: "carried", Detail: *t.RepositoryID})
+	}
+	if placement := taskPlacementOf(t.Placement); placement != nil {
+		p.conditions = append(p.conditions, remainderCondition{Condition: "placement", Disposition: "carried", Detail: taskPlacementLabel(placement)})
+	}
+	if taskRequiresHuman(t) {
+		p.carry("acceptance", "human", "A person must accept the remaining result.")
+	}
+	req, policyErr := taskAcceptancePolicy(t)
+	if policyErr == nil && req.AutoAccept != nil && !*req.AutoAccept {
+		p.carry("autoAccept", false, "Automatic acceptance is disabled on the source task.")
+	}
+	if req.Experiment {
+		p.carry("experiment", true, "The remaining experiment requires a verdict.")
+	}
+	if site := taskSiteTargetOf(t.CompletionRequirements); site != "" {
+		p.carry("siteTargetId", site, site)
+	}
+	check, err := taskLiveCheck(t)
+	caps := taskRequiredCapabilities(t)
+	if err == nil && check != "" && check == checkedLive {
+		caps = slices.DeleteFunc(caps, func(name string) bool {
+			if !slices.Contains(deliveryReads, name) {
+				return false
+			}
+			p.conditions = append(p.conditions, remainderCondition{Condition: name, Disposition: "excluded",
+				Detail: "This verifier read was for the accepted live check."})
+			return true
+		})
+	}
+	if len(caps) != 0 {
+		p.carry("requiredCapabilities", caps, strings.Join(caps, ", "))
+	}
+	switch {
+	case err != nil:
+		p.hold = "The source live check needs correction before this remainder runs."
+		p.conditions = append(p.conditions, remainderCondition{Condition: "liveCheck", Disposition: "held", Detail: err.Error()})
+	case check != "" && check == checkedLive:
+		proof := taskAcceptanceEvidenceFor(t)
+		c := remainderCondition{Condition: "liveCheck", Disposition: "accepted_evidence", Detail: check}
+		if proof != nil {
+			c.Evidence = proof.Checked
+		}
+		p.conditions = append(p.conditions, c)
+	case check != "":
+		p.carry("liveCheck", check, check)
+	}
+	var source rawObject
+	if normalized, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(normalized, &source)
+	}
+	for _, key := range slices.Sorted(maps.Keys(source)) {
+		if _, carried := p.requirements[key]; carried ||
+			key == "liveCheck" && (check != "" || p.hold != "") ||
+			key == "requiredCapabilities" && len(taskRequiredCapabilities(t)) != 0 {
+			continue
+		}
+		reason := "This setting belongs to the source task. The carrier uses its own result and delivery settings."
+		p.conditions = append(p.conditions, remainderCondition{Condition: key, Disposition: "excluded", Detail: reason})
+	}
+	return p
+}
+
+func (p remainderPolicy) accepts(source, carrier db.Task) bool {
+	if p.hold != "" {
+		return false
+	}
+	var have rawObject
+	if cr, err := normalizeCompletionRequirements(carrier.CompletionRequirements); err == nil {
+		_ = json.Unmarshal(cr, &have)
+	}
+	for key, want := range p.requirements {
+		switch key {
+		case "liveCheck":
+			check, err := taskLiveCheck(carrier)
+			expected, _ := jsonString(want)
+			if err != nil || check != expected {
+				return false
+			}
+		case "siteTargetId":
+			expected, _ := jsonString(want)
+			if !sameText(source.DirectedBy, carrier.DirectedBy) || taskSiteTargetOf(carrier.CompletionRequirements) != expected {
+				return false
+			}
+		case "requiredCapabilities":
+			caps := taskRequiredCapabilities(carrier)
+			for _, capability := range jsonStrings(want) {
+				if !slices.Contains(caps, capability) {
+					return false
+				}
+			}
+		case "acceptance":
+			if !taskRequiresHuman(carrier) {
+				return false
+			}
+		case "experiment":
+			req, _ := taskAcceptancePolicy(carrier)
+			if !req.Experiment {
+				return false
+			}
+		case "autoAccept":
+			req, err := taskAcceptancePolicy(carrier)
+			if err != nil || !taskRequiresHuman(carrier) && (req.AutoAccept == nil || *req.AutoAccept) {
+				return false
+			}
+		default:
+			if string(have[key]) != string(want) {
+				return false
+			}
+		}
+	}
+	return true
 }

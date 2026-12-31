@@ -2577,6 +2577,38 @@ func (q *Queries) TaskRecoveryOfferRetired(ctx context.Context, offerID string) 
 	return retired, err
 }
 
+const taskRemainderSources = `-- name: TaskRemainderSources :many
+SELECT value FROM audit_log
+WHERE target = $1::text AND project_id IS NOT DISTINCT FROM $2::text
+  AND field = 'task_remainder_source'
+ORDER BY seq
+`
+
+type TaskRemainderSourcesParams struct {
+	Target    string
+	ProjectID *string
+}
+
+func (q *Queries) TaskRemainderSources(ctx context.Context, arg TaskRemainderSourcesParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, taskRemainderSources, arg.Target, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var value []byte
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		items = append(items, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskRemainderTold = `-- name: TaskRemainderTold :one
 SELECT value FROM audit_log WHERE target = $1::text AND field = 'task_remainder' ORDER BY seq DESC LIMIT 1
 `

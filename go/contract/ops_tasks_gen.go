@@ -4563,6 +4563,7 @@ type TaskDetail struct {
 	ProjectId               *string                    `json:"projectId"`
 	Questions               []QuestionRow              `json:"questions"`
 	Remainder               []TaskRemainderPart        `json:"remainder,omitempty"`
+	RemainderSources        []json.RawMessage          `json:"remainderSources,omitempty"`
 	Repository              *TaskRepository            `json:"repository,omitempty"`
 	RequestedBy             *string                    `json:"requestedBy"`
 	Resources               *ScopedResourceRollup      `json:"resources,omitempty"`
