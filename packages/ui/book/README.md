@@ -34,6 +34,8 @@ A manifest under `scenes/<area>/<surface>/<scenario>/` owns its stable scene key
 
 Compose with the public UI exports. Reuse the shared preview clock and shell. Keep option work in a private copy of the pinned source tree, with its eventual canonical scene paths. Each scene has its own source and fixture. The whole-book link keeps its existing hash routes. Shared controls and styles can affect many scene recipes.
 
+An optional `scene.css` is bundled into that scene and the scene catalog. Scope its rules to the scene so they leave neighbouring previews intact. The scene recipe records the stylesheet as an input.
+
 ## Capture
 
 For originals from the real Conversation and Task Details routes, use the [normal app designer capture](../../../deploy/design-verifier/README.md#capture-app-originals-in-a-designer-execution).

@@ -70,7 +70,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
     return signal ? Promise.resolve(signal) : new Promise<Signal>(resolve => listeners.set(name, resolve));
   };
   let context: BrowserContext | undefined;
-  let styleDiagnostic: (() => Promise<void>) | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let step = 'fixture';
@@ -118,67 +117,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
       await fresh.route(url => url.origin !== origin, route => route.abort());
       const page = await fresh.newPage();
       page.setDefaultTimeout(deadlineMs);
-      styleDiagnostic = async () => {
-        const cdp = await fresh.newCDPSession(page);
-        await cdp.send('Performance.enable');
-        async function metrics() {
-          const reply = await cdp.send('Performance.getMetrics');
-          return Object.fromEntries(reply.metrics.map(metric => [metric.name, metric.value]));
-        }
-        for (const variant of ['without book relational selectors', 'Atlas rules with tokens', 'shared rules with minimal Atlas', 'without relational selectors']) {
-          const before = await metrics();
-          const result = await page.evaluate(variant => {
-            const svg = (window as Window & { __atlasStyleSample?: SVGSVGElement }).__atlasStyleSample;
-            const world = document.querySelector('.atlas-map');
-            if (!svg || !world) throw Error('Original unfiltered SVG unavailable');
-            const w = performance.now();
-            const probe = document.createElement('div');
-            probe.className = 'atlas-map-graphics';
-            probe.innerHTML = svg.outerHTML;
-            const node = probe.querySelector('svg')!;
-            const styles = [...document.styleSheets].filter(sheet => !sheet.disabled);
-            const rules = styles.flatMap(sheet => [...sheet.cssRules]);
-            const boundary = rules.findIndex(rule => rule instanceof CSSStyleRule &&
-              rule.selectorText === '.work-route:has(> .atlas)');
-            if (boundary < 0) throw Error('Atlas stylesheet boundary unavailable');
-            const tokens = rules.filter(rule => rule.cssText.startsWith('@layer tokens {'));
-            const minimum = '.atlas-map-graphics svg{display:block;width:940px;height:670px}.atlas-map-graphics :is(path,circle){vector-effect:non-scaling-stroke}';
-            const working = new CSSStyleSheet();
-            const excludeBook = (rule: CSSRule) => rule instanceof CSSStyleRule &&
-              (rule.selectorText.includes('body:has(.question-image-scene)') ||
-                rule.selectorText.includes('body > div:has(> .question-image-scene)'));
-            const included = variant === 'Atlas rules with tokens' ? [...tokens, ...rules.slice(boundary)] :
-              variant === 'shared rules with minimal Atlas' ? rules.slice(0, boundary) :
-              variant === 'without book relational selectors' ? rules.filter(rule => !excludeBook(rule)) : rules;
-            working.replaceSync(included.map(rule => rule.cssText).join('\n') +
-              (variant === 'shared rules with minimal Atlas' ? minimum : ''));
-            function stripHas(sheet: CSSStyleSheet | CSSGroupingRule) {
-              for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
-                const rule = sheet.cssRules[index];
-                if (rule instanceof CSSStyleRule && rule.selectorText.includes(':has(')) sheet.deleteRule(index);
-                else if (rule instanceof CSSGroupingRule) stripHas(rule);
-              }
-            }
-            if (variant === 'without relational selectors') stripHas(working);
-            styles.forEach(sheet => { sheet.disabled = true; });
-            document.adoptedStyleSheets = [...document.adoptedStyleSheets, working];
-            world.append(probe);
-            const flushStart = performance.now();
-            node.getScreenCTM();
-            const flushMs = performance.now() - flushStart;
-            probe.remove();
-            document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== working);
-            styles.forEach(sheet => { sheet.disabled = false; });
-            return { variant, flushMs, jsAndFlushMs: performance.now() - w, svgNodes: node.querySelectorAll('*').length };
-          }, variant);
-          const after = await metrics();
-          console.log('::notice title=Atlas style isolation::' + JSON.stringify({ ...result,
-            styleMs: (after.RecalcStyleDuration - before.RecalcStyleDuration) * 1000,
-            layoutMs: (after.LayoutDuration - before.LayoutDuration) * 1000 }));
-        }
-        await cdp.detach();
-      };
-
       page.on('pageerror', () => { if (!closed) { pageErrors++; record('page_error_node'); } });
       let validatedRequest: Request | undefined;
       const requestFinished = Promise.withResolvers<void>();
@@ -333,7 +271,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
               scheduleProjection();
             } else {
               baseline = true;
-              Object.defineProperty(window, '__atlasStyleSample', { value: paths[0]?.closest('svg') });
               report('frame', { visibility: document.visibilityState });
             }
           });
@@ -462,13 +399,6 @@ export async function checkAtlasColdDay(browser: Browser, origin: string) {
     if (process.env.GITHUB_ACTIONS === 'true') console.log('::notice title=Atlas cold day observation::' + snapshot);
   }
 
-  if (observation === 'passed' && styleDiagnostic) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([styleDiagnostic(), new Promise<void>(resolve => { timer = setTimeout(resolve, 45_000); })]);
-    } catch (error) { console.log('::notice title=Atlas style isolation error::' + String(error)); }
-    finally { clearTimeout(timer); }
-  }
   if (context) {
     const closeGraceMs = 2_000; // teardown only, outside the unchanged 60 s observation
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
