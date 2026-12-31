@@ -125,7 +125,7 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 |---|---|
 | `previousSpend` | Known pair across the previous window, on the Spend valuation path. |
 | `totals`, `previous` | Runs, runs that never started, sessions, input, output and cache-read tokens, wall hours, cost, failed and cancelled count and share. |
-| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (cost and review rounds per linked pull request, one row per project), and spend by the current state of the run's task (the task's state, with `waiting_question` and `awaiting_result` for a waiting task, `bot_session`, `no_task`). |
+| `unit` | Merged pull requests and completed tasks of both windows, cost per completed task, `prCost` (one row per project with cost and review totals, plus each linked PR's publishing execution IDs and round count), and spend by the current state of the run's task (the task's state, with `waiting_question` and `awaiting_result` for a waiting task, `bot_session`, `no_task`). |
 | `unit`, task flow | `openedTasks`, `closedTasks` (completed, failed or cancelled) of both windows and `openTasks` at the end of the window: more opened than closed means the work diverges. `reviewRounds` over `reviewedTasks` gives `reviewRoundsPerTask`: a round is one head with a recorded review verdict, counted over the whole life of the tasks completed in the window. `completedTasks` counts by delivery, `closedTasks` by the end of the task. |
 | `unit`, reliability | `lostRuns`: agent runs of tasks that Fleet lost in the window. `resumedRuns` of them have a later run of the same task: `unownedP50Ms` and `unownedP95Ms` are the time until it started, `resumedByPerson` counts those a person's message started. `stoppedMinutes`: minutes in which at least one run waited because no host admitted it, with the leading cause in `stoppedReason` (a reader with a project scope gets the short text, without hosts and accounts). Read one day at a time for values per day. |
 | `byProject`, `byProfile`, `byBot`, `byModel`, `byHost` | Runs, sessions, failed runs and cost per key, larger figure first. Accounting links group spend by bot. Bot-run waste signals use the executing bot. |
@@ -133,7 +133,7 @@ which that reply has no place for. It reuses the priced cost, the completed-task
 | `waste` | `failedLaunches` by normalized `problem`, `smallRuns`, `contextWeight`, `duplicateWork`, `questionChurn`, `stuck`, `queueWait`. |
 | `delivery` | Pull requests merged in the window: PR CI, merge-queue and lead time P50/P95, queue runs, removals, flakes. |
 | `repricing` | Runs whose cost row waits to be priced again, with their tokens. |
-| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box, the cost of a question, local sessions Fleet did not run. |
+| `notes` | The count and cost of the window's paid tool calls, of Fleet's own calls and of its child agents, which are both left out, and what is not recorded: the subscription bill, a task's time box and the cost of a question. Local Codex and Claude token totals are unknown while the daily local-agent input is unavailable. |
 
 **Cost.** `{billedUsd, subscriptionUsd, basis, unpriced, repricing}`: the two known USD figures, never added, with the one
 basis of their runs, `mixed` when they differ, or `unavailable`. A run without one ready
@@ -141,7 +141,10 @@ USD figure in `execution_spend` counts in `unpriced` and never as zero; so does 
 with its known part counted. A cost row a price change marked stale keeps its last figure in `spend_summary` until it is priced again. Here
 it counts in `repricing`, apart from `unpriced`, and the reply's `repricing` gives those runs' tokens, so a low total
 is visible. A merged pull request is linked when a Fleet run published it, by its publishing receipt. `unit.prCost` divides the
-agent runs of the linked pull requests' tasks (since `previousFrom`; the publishing session without a task) by `linkedPrs`, per project and never across projects. `unlinkedPrs`, work outside Fleet's runs, are counted apart and are in no ratio. A review round here is a published head with a verdict. If the read of the links fails, `prCost` is empty and a note says so. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
+agent runs of the linked pull requests' tasks (since `previousFrom`; the publishing session without a task) by `linkedPrs`, per project and never across projects. `unlinkedPrs`, work outside Fleet's runs, are counted apart and are in no ratio.
+The `pullRequests` list gives the distinct execution IDs from successful publishing receipts and the number of distinct
+published heads with a verdict for each linked PR. The project totals sum those rounds.
+If the read of the links fails, `prCost` is empty and a note says so. Cost per completed task divides each known figure on the delivered cohort by the number of tasks delivered in the window. Measured child agents are their own executions: they are not runs here, and a note gives their
 count and cost in the window.
 
 **Scope.** Every project the caller can read under row-level security, like `agent_gaps`; there is no project filter.
@@ -162,7 +165,8 @@ with the window.
 | `reviewProfile` | `review` | A profile is a review profile when a part of its id (between `-` or `_`) starts with this text. |
 | `stuckHours` | 2 | An agent run still preparing and never started for longer is stuck. |
 
-**Daily use.** HAL0's Daily agent work report trigger reads it once a day and reports what stands out.
+**Daily use.** The [HAL0 daily trigger](fleet-delivery-pipeline.md#9-work-converges) reads the report once when enabled.
+HAL0 acts on findings and stays silent when there are none.
 The coordinator itself runs the [pricing refresh](#provider-pricing-refresh).
 
 **Query cost** (production, 2026-11-30, 1,628 agent runs in 48 hours among 100,000 gateway calls, read role without

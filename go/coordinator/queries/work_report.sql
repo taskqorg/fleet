@@ -130,13 +130,14 @@ WITH merged AS MATERIALIZED (
   SELECT m.project_id, m.number, a.value->>'sourceExecutionId' AS execution_id, a.value->>'headSha' AS head
   FROM merged m
   JOIN audit_log a ON a.project_id = m.project_id AND a.publishing_target = sqlc.arg(target)::text AND a.publishing_number = m.number_text
-  WHERE a.field IN ('publish_draft', 'republish_draft') AND coalesce(a.value->>'error', '') = ''
+  WHERE a.field IN ('publish_draft', 'republish_draft')
+    AND coalesce(a.value->>'outcome', 'completed') = 'completed' AND coalesce(a.value->>'error', '') = ''
 )
-SELECT DISTINCT r.project_id, r.number, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id, coalesce(e.session_id, '')::text AS session_id,
+SELECT DISTINCT r.project_id, r.number, e.id AS execution_id, coalesce(e.review_task_id, s.task_id, e.task_id, '')::text AS task_id, coalesce(e.session_id, '')::text AS session_id,
   coalesce(CASE WHEN r.head IN (SELECT review_head FROM review_result_work WHERE verdict <> '') THEN r.head END, '')::text AS reviewed_head
 FROM receipts r
-JOIN execution e ON e.id = r.execution_id
-LEFT JOIN session s ON s.id = e.session_id;
+JOIN execution e ON e.id = r.execution_id AND e.project_id = r.project_id AND e.kind = 'agent_run'
+LEFT JOIN session s ON s.id = e.session_id AND s.project_id = r.project_id;
 
 -- name: WorkReportTaskFlow :one
 -- Tasks opened (created) and closed (completed at their acceptance, failed or cancelled) in [win_mid, win_to) and in the

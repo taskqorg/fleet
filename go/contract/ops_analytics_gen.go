@@ -2047,15 +2047,30 @@ func (v *WorkReportGroup) Validate() error {
 	return nil
 }
 
+type WorkReportLinkedPr struct {
+	Number                int64    `json:"number"`
+	PublisherExecutionIds []string `json:"publisherExecutionIds"`
+	ReviewRounds          int64    `json:"reviewRounds"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorkReportLinkedPr) Validate() error {
+	if v.PublisherExecutionIds == nil {
+		return Missing("publisherExecutionIds")
+	}
+	return nil
+}
+
 type WorkReportPrCost struct {
-	Cost                    WorkReportCost `json:"cost"`
-	CostPerLinkedPr         *SpendMoney    `json:"costPerLinkedPr,omitempty"`
-	LinkedPrs               int64          `json:"linkedPrs"`
-	MergedPrs               int64          `json:"mergedPrs"`
-	ProjectId               string         `json:"projectId"`
-	ReviewRounds            int64          `json:"reviewRounds"`
-	ReviewRoundsPerLinkedPr *float64       `json:"reviewRoundsPerLinkedPr,omitempty"`
-	UnlinkedPrs             int64          `json:"unlinkedPrs"`
+	Cost                    WorkReportCost       `json:"cost"`
+	CostPerLinkedPr         *SpendMoney          `json:"costPerLinkedPr,omitempty"`
+	LinkedPrs               int64                `json:"linkedPrs"`
+	MergedPrs               int64                `json:"mergedPrs"`
+	ProjectId               string               `json:"projectId"`
+	PullRequests            []WorkReportLinkedPr `json:"pullRequests"`
+	ReviewRounds            int64                `json:"reviewRounds"`
+	ReviewRoundsPerLinkedPr *float64             `json:"reviewRoundsPerLinkedPr,omitempty"`
+	UnlinkedPrs             int64                `json:"unlinkedPrs"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2065,6 +2080,14 @@ func (v *WorkReportPrCost) Validate() error {
 	}
 	if v.CostPerLinkedPr != nil {
 		if err := Check(v.CostPerLinkedPr, "costPerLinkedPr"); err != nil {
+			return err
+		}
+	}
+	if v.PullRequests == nil {
+		return Missing("pullRequests")
+	}
+	for i := range v.PullRequests {
+		if err := Check(&v.PullRequests[i], "pullRequests"); err != nil {
 			return err
 		}
 	}
