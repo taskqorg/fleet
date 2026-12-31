@@ -274,7 +274,7 @@ func fplanApply(q *Request, r *contract.FplanApplyRequest) (contract.FplanApplyR
 	if strings.TrimSpace(r.RequestId) == "" || q.caller != nil || q.person == nil || isViewer(q.person) {
 		return reply, fail(403, "An authorized caller and requestId are required")
 	}
-	if r.Action == "revise" && idOK(r.TaskId) {
+	if idOK(r.TaskId) {
 		if err := q.db().TaskLifecycleLock(q.ctx(), r.TaskId); err != nil {
 			return reply, err
 		}

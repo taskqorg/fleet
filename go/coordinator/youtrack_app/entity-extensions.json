@@ -1,0 +1,10 @@
+{
+  "entityTypeExtensions": [
+    {
+      "entityType": "Issue",
+      "properties": {
+        "fleetReviewBases": {"type": "string"}
+      }
+    }
+  ]
+}
