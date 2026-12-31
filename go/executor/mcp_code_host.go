@@ -150,19 +150,8 @@ func (s *codeServer) shInvocation(rt *codeRuntime, arguments any, namespace, cal
 				ID:         fmt.Sprintf("%x", sha256.Sum256([]byte(namespace+"\x1f"+callID))),
 				Generation: 1,
 			}
-			output, _ := envLookup(cmd.Env, "FLEET_OUTPUT_DIR")
-			record := heavyInvocationOutputPath(output, invocation)
-			if record == "" {
-				return nil, callError("error", "heavy-admission", "missing Code Mode invocation receipt directory")
-			}
-			if err := recordExclusiveReceipt(record, invocation); err != nil {
-				if !errors.Is(err, os.ErrExist) {
-					return nil, callError("error", "heavy-admission", err.Error())
-				}
-				invocation.Recover = true
-			}
-			reply, socket, err = askHeavyInvocation(launchCtx, tool, invocation)
-			if err == nil && invocation.Recover {
+			reply, socket, err = askHeavyInvocation(launchCtx, tool, invocation, true)
+			if err == nil && reply.Launch != "" {
 				defer socket.Close()
 				return M{"state": reply.State, "launch": reply.Launch}, nil
 			}

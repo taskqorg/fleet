@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -22,13 +23,14 @@ import (
 	"fleet/executor/supervise"
 	"fleet/obs"
 	"fleet/phaseadmission"
+	"golang.org/x/sys/unix"
 )
 
 // Only host paths and estimates enter the worker specification. The owner
 // authenticates to the coordinator. The caller keeps its own launch context.
 type heavyLocalBinding struct {
 	Host, URL, SecretFile, Journal, Slice string
-	OutboxJournal                         string
+	OutboxJournal, ReceiptDir             string
 	GoBytes, PGSuiteBytes, ChromeBytes    int64
 	ScopeProperties                       []string
 }
@@ -184,6 +186,13 @@ func (o *mcpOwner) runHeavyLocalLease(socket *net.UnixConn, request ownerRequest
 	invocation := heavyInvocation{}
 	if request.HeavyInvocation != nil {
 		invocation = *request.HeavyInvocation
+	}
+	if request.RecordInvocation && !invocation.Recover {
+		recover, err := retainHeavyInvocation(binding, o.execution, invocation)
+		if err != nil {
+			return err
+		}
+		invocation.Recover = recover
 	}
 	return o.withHeavyLocalGrant(ctx, binding, request.Tool, invocation, func(reply heavyLocalReply) error {
 		_ = socket.SetWriteDeadline(time.Now().Add(probeWait))
@@ -374,7 +383,7 @@ func runHeavyLocal(args []string) error {
 		invocation.Recover = true
 		ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 		defer cancel()
-		reply, socket, err := askHeavyInvocation(ctx, "recover", invocation)
+		reply, socket, err := askHeavyInvocation(ctx, "recover", invocation, false)
 		if err != nil {
 			return err
 		}
@@ -419,19 +428,19 @@ func runHeavyLocal(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	invocation := newHeavyInvocation()
-	if record == "" {
-		record = heavyInvocationOutputPath(os.Getenv("FLEET_OUTPUT_DIR"), invocation)
-	}
 	if record != "" {
 		if err := recordExclusiveReceipt(record, invocation); err != nil {
 			return err
 		}
 	}
-	reply, socket, err := askHeavyInvocation(ctx, args[0], invocation)
+	reply, socket, err := askHeavyInvocation(ctx, args[0], invocation, record == "")
 	if err != nil {
 		return err
 	}
 	defer socket.Close()
+	if reply.Launch != "" {
+		return errors.New("original heavy command already recorded")
+	}
 	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
 	defer stop()
 	lease, endLease := observeHeavyOwner(ctx, socket, reply.Ticket)
@@ -483,13 +492,6 @@ func runHeavyLocal(args []string) error {
 	return proc.Wait()
 }
 
-func heavyInvocationOutputPath(output string, invocation heavyInvocation) string {
-	if output == "" {
-		return ""
-	}
-	return filepath.Join(output, "heavy-command-"+invocation.ID+".json")
-}
-
 // The caller owns the receipt path and can retain it beyond this process.
 func recordExclusiveReceipt(path string, value any) error {
 	parent, err := os.Open(filepath.Dir(path))
@@ -501,10 +503,65 @@ func recordExclusiveReceipt(path string, value any) error {
 	if err != nil {
 		return err
 	}
+	return syncHeavyReceipt(parent, file, value)
+}
+
+func syncHeavyReceipt(parent, file *os.File, value any) error {
 	if err := errors.Join(json.NewEncoder(file).Encode(value), file.Sync(), file.Close()); err != nil {
 		return err
 	}
 	return parent.Sync()
+}
+
+// The spool copy survives run cleanup. A committed transfer is also a durable
+// fence after the local receipt or the uploaded spool file has been removed.
+func retainHeavyInvocation(binding *heavyLocalBinding, execution string, invocation heavyInvocation) (recover bool, err error) {
+	if execution == "" || invocation.Generation != 1 || !filepath.IsLocal(invocation.ID) || filepath.Base(invocation.ID) != invocation.ID {
+		return false, errors.New("invalid automatic heavy command identity")
+	}
+	name := "heavy-command-" + invocation.ID + ".json"
+	sum := sha256.Sum256([]byte(execution + "\x00" + invocation.ID))
+	id := fmt.Sprintf("heavy-%x", sum)
+	db, err := openJournal(binding.OutboxJournal)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var present int
+	err = db.QueryRow("SELECT 1 FROM transfers WHERE id=?", id).Scan(&present)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err == nil, err
+	}
+	write := func(dir, filename string) error {
+		fd, err := openArtifactInputDir(dir)
+		if err != nil {
+			return err
+		}
+		parent := os.NewFile(uintptr(fd), dir)
+		defer parent.Close()
+		fd, err = unix.Openat(int(parent.Fd()), filename, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
+		if err != nil {
+			return err
+		}
+		return syncHeavyReceipt(parent, os.NewFile(uintptr(fd), filename), invocation)
+	}
+	if err := write(binding.ReceiptDir, name); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return true, nil
+		}
+		return false, fmt.Errorf("retain heavy invocation: %w", err)
+	}
+	spool := filepath.Join(filepath.Dir(binding.OutboxJournal), "spool")
+	if err := write(spool, id); err != nil {
+		return false, fmt.Errorf("spool heavy invocation: %w", err)
+	}
+	job := M{"path": filepath.Join(spool, id), "spool": true, "name": name, "mediaType": "application/json", "executionId": execution, "required": false}
+	result, err := db.Exec("INSERT OR IGNORE INTO transfers(id,kind,body,created_at) VALUES(?,'upload',?,?)", id, enc(job), nowMs())
+	if err != nil {
+		return false, err
+	}
+	inserted, err := result.RowsAffected()
+	return inserted == 0, err
 }
 
 func requireLegacyHeavyLocal() error {
@@ -549,18 +606,15 @@ func (c heavyCommandClient) stopLocalScope(ticket phaseadmission.Ticket) error {
 
 // The caller owns the connection after a reply. Closing it ends the lease.
 func askHeavyLocal(ctx context.Context, tool string) (heavyLocalReply, *net.UnixConn, error) {
-	invocation := newHeavyInvocation()
-	if tool != "mode" {
-		if record := heavyInvocationOutputPath(os.Getenv("FLEET_OUTPUT_DIR"), invocation); record != "" {
-			if err := recordExclusiveReceipt(record, invocation); err != nil {
-				return heavyLocalReply{}, nil, err
-			}
-		}
+	reply, socket, err := askHeavyInvocation(ctx, tool, newHeavyInvocation(), tool != "mode")
+	if err == nil && reply.Launch != "" {
+		_ = socket.Close()
+		return reply, nil, errors.New("original heavy command already recorded")
 	}
-	return askHeavyInvocation(ctx, tool, invocation)
+	return reply, socket, err
 }
 
-func askHeavyInvocation(ctx context.Context, tool string, invocation heavyInvocation) (heavyLocalReply, *net.UnixConn, error) {
+func askHeavyInvocation(ctx context.Context, tool string, invocation heavyInvocation, record bool) (heavyLocalReply, *net.UnixConn, error) {
 	var reply heavyLocalReply
 	socket, err := dialMCPOwner(os.Getenv("FLEET_HEAVY_CONTROL"))
 	if err != nil {
@@ -568,7 +622,7 @@ func askHeavyInvocation(ctx context.Context, tool string, invocation heavyInvoca
 	}
 	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
 	defer stop()
-	err = json.NewEncoder(socket).Encode(ownerRequest{Action: "heavy-local", Tool: tool, HeavyInvocation: &invocation})
+	err = json.NewEncoder(socket).Encode(ownerRequest{Action: "heavy-local", Tool: tool, HeavyInvocation: &invocation, RecordInvocation: record})
 	if err == nil {
 		err = json.NewDecoder(socket).Decode(&reply)
 	}

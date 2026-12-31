@@ -1385,6 +1385,9 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	spec.Scoped = e.workerSlicePath != ""
 	if capture == nil {
 		spec.HeavyLocal = e.heavyLocalBinding()
+		if spec.HeavyLocal != nil {
+			spec.HeavyLocal.ReceiptDir = runTempDir(e.root, spec.Execution)
+		}
 	}
 	spec.Traceparent = str0(c.Traceparent())
 	if spec.Kind == "harness" {

@@ -85,6 +85,7 @@ type ownerRequest struct {
 	HTMLSHA           string            `json:"htmlSha256"`
 	Path              string            `json:"path"` // browser-call: the target page the browser loaded
 	HeavyInvocation   *heavyInvocation  `json:"heavyInvocation,omitempty"`
+	RecordInvocation  bool              `json:"recordInvocation,omitempty"`
 	Tool              string            `json:"tool"` // project-env: the tool and its arguments
 	Arguments         map[string]any    `json:"arguments"`
 	Dependencies      map[string]string `json:"dependencies"`
