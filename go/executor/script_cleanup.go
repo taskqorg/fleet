@@ -16,7 +16,7 @@ import (
 // Only a sessionless host job owns its entire staging directory. Older commands
 // without project data and commands sharing a session keep their previous behavior.
 func personalScriptJob(c contract.Command) bool {
-	return c.Script != nil && str0(c.Script.SessionId) == "" && c.Script.Payload != nil && (isDesignCaptureJob(c) || projectPersonal(c.Script.Payload.Project))
+	return c.Script != nil && str0(c.Script.SessionId) == "" && c.Script.Payload != nil && (isDesignCaptureJob(c) || isPrivatePreviewJob(c) || projectPersonal(c.Script.Payload.Project))
 }
 
 type scriptOutputs struct {

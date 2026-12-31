@@ -627,6 +627,18 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 			stepID = *pStep
 		}
 	}
+	if prev == "" && kind == "host_job" && pipelineID == contract.PrivatePreviewMethod {
+		// The persisted run owns task attribution for every preview output,
+		// including uploads received after the pipeline has been cancelled.
+		parentRun, err := q.db().PipelineCaller(q.ctx(), e.text("pipelineRunId"))
+		if err != nil {
+			return err
+		}
+		if deref(parentRun.ProjectID) != project || deref(parentRun.TaskID) == "" {
+			return fail(409, "Private preview task binding is unavailable")
+		}
+		task = *parentRun.TaskID
+	}
 	data := rawObject{}
 	for k, v := range e {
 		if k != "state" && k != "observation" {

@@ -73,10 +73,11 @@ type pipelineHostJob struct {
 }
 
 type pipelineScriptPayload struct {
-	Command   string          `json:"command"`
-	Inputs    []fileRef       `json:"inputs"`
-	Project   rawObject       `json:"project,omitempty"`
-	TimeoutMs json.RawMessage `json:"timeout_ms,omitempty"`
+	Command       string          `json:"command"`
+	Inputs        []fileRef       `json:"inputs"`
+	Project       rawObject       `json:"project,omitempty"`
+	TimeoutMs     json.RawMessage `json:"timeout_ms,omitempty"`
+	PreviewSHA256 string          `json:"previewSha256,omitempty"`
 }
 
 // scriptHost: the host for a script step that names none, chosen as dispatch chooses for agent work: held by someone
@@ -230,6 +231,20 @@ func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
 // startScript reserves a script command as the run's own host job.
 func (run *runRecord) startScript(q *Request, stepExecutionID, command string, timeout json.RawMessage, hostID string, inputs []fileRef) (string, error) {
 	dir := run.director()
+	var previewSHA string
+	if command == contract.PrivatePreviewScript {
+		if run.PipelineID != contract.PrivatePreviewMethod || run.TaskID == "" || len(inputs) != 1 || inputs[0].Path != contract.PrivatePreviewInput {
+			return "", fail(403, "Private preview requires a task replay package")
+		}
+		a, err := artifactRow(withTx(q), q.app, inputs[0].ArtifactID)
+		if err != nil {
+			return "", err
+		}
+		if deref(a.ProjectID) != run.project() || a.Role != "attachment" || a.State != "stored" {
+			return "", fail(403, "Private preview input is no longer an available project upload")
+		}
+		previewSHA = a.ContentHash
+	}
 	if err := acquireTxLock(q, DISPATCH); err != nil {
 		return "", err
 	}
@@ -276,7 +291,7 @@ func (run *runRecord) startScript(q *Request, stepExecutionID, command string, t
 	if inputs == nil {
 		inputs = []fileRef{}
 	}
-	payload := pipelineScriptPayload{Command: command, Inputs: inputs, Project: project}
+	payload := pipelineScriptPayload{Command: command, Inputs: inputs, Project: project, PreviewSHA256: previewSHA}
 	if !isNull(timeout) {
 		payload.TimeoutMs = timeout
 	}
@@ -469,6 +484,27 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 		return pipelineLater(q, runID) // an unconfirmed running state is not final: the host may still report the real outcome
 	}
 	if eState != "succeeded" {
+		if run.PipelineID == contract.PrivatePreviewMethod {
+			pending, err := q.db().PipelinePendingArtifacts(q.ctx(), &s.ExecutionID)
+			if err != nil {
+				return err
+			}
+			if pending > 0 {
+				return pipelineLater(q, runID)
+			}
+			files, err := artifactsOf(q, s.ExecutionID)
+			if err != nil {
+				return err
+			}
+			for _, file := range files {
+				if err := q.db().ArtMarkResult(q.ctx(), db.ArtMarkResultParams{
+					ID: file.ID, TaskID: strPtr(run.TaskID), ParentExecutionID: strPtr(run.ParentExecutionID),
+					Summary: ptr("Incomplete private preview"),
+				}); err != nil {
+					return err
+				}
+			}
+		}
 		data, err := recordRaw(execRow.Data)
 		if err != nil {
 			return err

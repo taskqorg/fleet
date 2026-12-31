@@ -210,6 +210,24 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 	if err != nil || actor == nil || !mayAccessProjectID(actor, projectID) {
 		return "", nil, fail(403, "Pipeline initiating actor no longer has project access")
 	}
+	if run.PipelineID == contract.PrivatePreviewMethod {
+		if !mayWriteIn(actor, projectID) || run.TaskID == "" {
+			return "", nil, fail(403, "Private preview project access changed")
+		}
+		if session, outside := strings.CutPrefix(run.ActingSession, outsideSessionPrefix); outside {
+			connectionID, _, _ := strings.Cut(session, "/")
+			if err := checkPreviewConnection(q, connectionID, actor.Email, share); err != nil {
+				return "", nil, err
+			}
+			projects, err := agentHubAllowedProjects(q, actor)
+			if err != nil {
+				return "", nil, err
+			}
+			if !slices.ContainsFunc(projects, func(project agentHubProject) bool { return project.ID == projectID }) {
+				return "", nil, fail(403, "Private preview Hub project access changed")
+			}
+		}
+	}
 	var projectHead *int32
 	var projectVersion *int64
 	if projectID != "" {
@@ -507,6 +525,15 @@ func handoffPipelineCommand(q *Request, execution, command any) (bool, error) {
 	}
 	stamp, connections, err := pipelineAuthorityStamp(q, run, index, "", "", cmd.HostID)
 	if err != nil {
+		var refusal *HTTPError
+		if run.PipelineID == contract.PrivatePreviewMethod && d.Phase == contract.PipelineDispatchPhasePrepared &&
+			errors.As(err, &refusal) && refusal.Code == 403 {
+			if err := stopPipelineCommand(q, command, refusal.Msg); err != nil {
+				return false, err
+			}
+			_, _, err := pipelineCancelIn(q, run.ID)
+			return false, err
+		}
 		return false, err
 	}
 	if d.Phase == contract.PipelineDispatchPhaseHandedOff {

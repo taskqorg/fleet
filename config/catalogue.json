@@ -372,6 +372,17 @@
       "useWhen": "The documents of one model, on the subscription."
     },
     {
+      "capability": "design",
+      "description": "Check a stored private preview package on an existing Fleet task.",
+      "id": "private-preview",
+      "name": "Private preview replay",
+      "pipeline": "private-preview.json",
+      "result": "Original PNGs and the ordered browser report.",
+      "scope": "fleet",
+      "status": "experimental",
+      "useWhen": "Explicit Hub replay of three standalone scenes with a declarative recipe."
+    },
+    {
       "agentProfile": "codex-designer",
       "capability": "design",
       "description": "Task-bound designer follows fdesign and the project design workflow.",

@@ -1,0 +1,13 @@
+{
+  "id": "private-preview",
+  "steps": [
+    {
+      "id": "replay",
+      "kind": "script",
+      "command": "@fleet-private-preview/v1",
+      "host": "pds18-native",
+      "timeout_ms": 300000
+    }
+  ],
+  "version": 2
+}

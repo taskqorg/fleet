@@ -1126,6 +1126,7 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	}
 	personal := personalScriptJob(c)
 	capture := isDesignCaptureJob(c)
+	preview := isPrivatePreviewJob(c)
 	staging := false
 	refuse := func(reason string) error {
 		if err := e.event(c, 1, contract.FleetEventTypePreparationFailed, contract.PreparationFailed{Reason: reason}); err != nil {
@@ -1142,7 +1143,18 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	if err != nil {
 		return refuse("invalid script payload: " + err.Error())
 	}
+	if preview && (!personal || sp.Commit != nil || sp.Rest["workingDirectory"] != nil ||
+		len(sp.Inputs) != 1 || sp.Inputs[0].Path != contract.PrivatePreviewInput || zoomReplaySocket() == "") {
+		return refuse("private preview requires one managed package and an installed private replay unit")
+	}
 	var captureJob contract.DesignCaptureCommand
+	var previewSHA string
+	if preview {
+		previewSHA = typedRaw[string](sp.Rest["previewSha256"])
+		if !sceneSHA.MatchString(previewSHA) {
+			return refuse("private preview input pin unavailable")
+		}
+	}
 	var captureStageDir string
 	var captureAdmission *captureAdmissionBinding
 	var permit contract.DesignCapturePermit
@@ -1179,7 +1191,7 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	staging = true
 	output, input := filepath.Join(dir, "output"), filepath.Join(dir, "input")
 	mode := os.FileMode(0o755)
-	if capture {
+	if capture || preview {
 		mode = 0o700
 	}
 	for _, path := range []string{output, input} {
@@ -1191,6 +1203,9 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 		}
 	}
 	var pins map[string]artifactInputPin
+	if preview {
+		pins = map[string]artifactInputPin{contract.PrivatePreviewInput: {contract.PrivatePreviewPackageBytes, previewSHA}}
+	}
 	if capture {
 		r := captureJob.Request
 		pins = map[string]artifactInputPin{
@@ -1217,6 +1232,9 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 	if capture {
 		cmd = cleanCmd(exe(), "design-capture-client", input).Cmd
 		cmd.Dir, cmd.Env = dir, []string{}
+	} else if preview {
+		cmd = cleanCmd(exe(), "private-preview-job", input, output).Cmd
+		cmd.Dir, cmd.Env = dir, []string{"FLEET_OUTPUT_DIR=" + output}
 	} else {
 		project, err := projectContext(sp.Project)
 		if err != nil {
@@ -1273,7 +1291,7 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 		CmdArgs:    cmd.Args,
 		CmdEnv:     cmd.Env,
 		CmdDir:     cmd.Dir,
-		UseMCP:     !capture,
+		UseMCP:     !capture && !preview,
 		TimeoutMs:  sp.TimeoutMs,
 		Trial:      trial,
 		InitialSeq: 2,

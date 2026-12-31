@@ -6,6 +6,7 @@ const path = require('node:path');
 const net = require('node:net');
 const os = require('node:os');
 const {spawn} = require('node:child_process');
+const {createHash} = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const cfg = JSON.parse(process.argv[1]);
 const origin = 'http://localhost';
@@ -96,6 +97,148 @@ async function replay(request) {
   return {...network, builds};
 }
 
+const previewViewports = {desktop:{width:1440,height:900}, mobile:{width:390,height:844}};
+const previewFields = {
+  viewport:['size'], visible:['selector'], text:['selector','value'],
+  attribute:['selector','name','value'], click:['selector'], png:[],
+};
+const previewToken = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
+const previewSHA = value => createHash('sha256').update(value).digest('hex');
+const previewObject = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+  Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj,key));
+
+function previewRequest(input) {
+  if (!previewObject(input,['colorScheme','scenes']) || !['dark','light'].includes(input.colorScheme) ||
+      !Array.isArray(input.scenes) || input.scenes.length !== 3) throw Error('invalid-preview-request');
+  const names = new Set();
+  return input.scenes.map(scene => {
+    if (!previewObject(scene,['name','html','sha256','steps']) || !previewToken(scene.name) || names.has(scene.name) ||
+        typeof scene.html !== 'string' || !Array.isArray(scene.steps) || !scene.steps.length ||
+        scene.steps.at(-1)?.op !== 'png') throw Error('invalid-preview-scene');
+    names.add(scene.name);
+    const html = Buffer.from(scene.html,'base64');
+    if (!html.length || html.length > 4 * 1024 * 1024 || previewSHA(html) !== scene.sha256)
+      throw Error('preview-html-digest-or-size');
+    const steps = scene.steps.map(step => {
+      const fields = step && Object.hasOwn(previewFields,step.op) && previewFields[step.op];
+      if (!fields || !previewObject(step,['op',...fields]) ||
+          ('size' in step && !Object.hasOwn(previewViewports,step.size)) ||
+          ('selector' in step && (typeof step.selector !== 'string' || !step.selector.trim() || step.selector.includes('>>'))) ||
+          ('name' in step && (typeof step.name !== 'string' || !/^(aria-|data-)[a-z0-9-]+$/.test(step.name))) ||
+          ('value' in step && typeof step.value !== 'string')) throw Error('invalid-preview-step');
+      return step;
+    });
+    return {name:scene.name, sha256:scene.sha256, html, steps};
+  });
+}
+
+async function previewStep(page, step) {
+  const target = step.selector === undefined ? null : page.locator('css='+step.selector);
+  switch(step.op) {
+    case 'viewport':
+      await page.setViewportSize(previewViewports[step.size]);
+      return {viewport:page.viewportSize()};
+    case 'visible':
+      await target.waitFor({state:'visible'});
+      if (!await target.evaluate(el => {
+        if (!el.checkVisibility({opacityProperty:true, visibilityProperty:true, contentVisibilityAuto:true})) return false;
+        const box=el.getBoundingClientRect();
+        const x=(Math.max(0,box.left)+Math.min(innerWidth,box.right))/2;
+        const y=(Math.max(0,box.top)+Math.min(innerHeight,box.bottom))/2;
+        return x>=box.left && x<box.right && y>=box.top && y<box.bottom && el.contains(document.elementFromPoint(x,y));
+      })) throw Error('not-visible');
+      return {visible:true};
+    case 'text':
+    case 'attribute': {
+      const actual=step.op==='text' ? await target.innerText() : await target.getAttribute(step.name);
+      if (actual!==step.value) throw Error('state-mismatch');
+      return {value:actual};
+    }
+    case 'click':
+      await target.click();
+      return {clicked:true};
+    case 'png': {
+      await page.evaluate(() => document.fonts.ready.then(() => null));
+      const png=await page.screenshot({animations:'disabled'});
+      return {sha256:previewSHA(png), png:png.toString('base64'), viewport:page.viewportSize()};
+    }
+  }
+}
+
+async function privatePreview(request) {
+  const cancelled=new AbortController();
+  const cancel=()=>cancelled.abort();
+  process.stdin.once('end',cancel);
+  process.stdin.once('error',cancel);
+  process.stdin.resume();
+  const network=await isolation(request.probePort);
+  const scenes=previewRequest(request.preview);
+  cancelled.signal.throwIfAborted();
+  const browser=await require(cfg.module).chromium.launch({
+    executablePath:cfg.executable, chromiumSandbox:true, args:['--disable-partial-raster'],
+  });
+  const stop=()=>browser.close().catch(()=>{});
+  cancelled.signal.addEventListener('abort',stop,{once:true});
+  let status='complete';
+  try {
+    cancelled.signal.throwIfAborted();
+    await previewReply({...network,browser:browser.version()});
+    for (const scene of scenes) {
+      cancelled.signal.throwIfAborted();
+      const context=await browser.newContext({
+        viewport:previewViewports.desktop, colorScheme:request.preview.colorScheme, timezoneId:'UTC',
+        reducedMotion:'reduce', serviceWorkers:'block', acceptDownloads:false,
+      });
+      let index=-1;
+      const started=performance.now();
+      try {
+        const page=await context.newPage();
+        await context.routeWebSocket('**/*',socket=>socket.close());
+        await context.route('**/*',route=>{
+          const req=route.request();
+          if (req.url()!==origin+'/' || req.method()!=='GET' || !req.isNavigationRequest() ||
+              req.frame()!==page.mainFrame()) return route.abort();
+          return route.fulfill({body:scene.html,headers:{
+            'content-type':'text/html; charset=utf-8',
+            'content-security-policy':"sandbox allow-scripts; default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          }});
+        });
+        if (!(await page.goto(origin+'/',{waitUntil:'load'}))?.ok()) throw Error('preview-not-served');
+        await previewReply({step:{scene:scene.name,sha256:scene.sha256,op:'open',elapsedMs:Math.round(performance.now()-started)}});
+        for (index=0;index<scene.steps.length;index++) {
+          cancelled.signal.throwIfAborted();
+          const step=scene.steps[index], start=performance.now();
+          const result=await previewStep(page,step);
+          if (page.url().split('#',1)[0]!==origin+'/') throw Error('preview-left-document');
+          await previewReply({step:{scene:scene.name,index,op:step.op,result,elapsedMs:Math.round(performance.now()-start)}});
+        }
+      } catch(error) {
+        cancelled.signal.throwIfAborted();
+        const known=['not-visible','state-mismatch','preview-left-document','preview-not-served'];
+        await previewReply({step:{scene:scene.name,index,op:scene.steps[index]?.op ?? 'open',
+          error:known.includes(error.message) ? error.message : error.name==='TimeoutError' ? 'timeout' : 'browser-step-failed'}});
+        status='partial';
+        break;
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    cancelled.signal.removeEventListener('abort',stop);
+    process.stdin.off('end',cancel);
+    process.stdin.off('error',cancel);
+    await browser.close();
+  }
+  cancelled.signal.throwIfAborted();
+  return {status};
+}
+
+function previewReply(message) {
+  return new Promise((resolve,reject) => {
+    process.stdout.write(JSON.stringify(message)+'\n', error=>error ? reject(error) : resolve());
+  });
+}
+
 // Full Chrome for the adapter's page. Its only way out is this proxy, and the adapter dials the one granted
 // origin whatever arrives, so no socket of a page or of the browser reaches anything else.
 async function live(request, rest) {
@@ -166,7 +309,7 @@ async function live(request, rest) {
     const [line, rest] = await unitLine(process.stdin);
     const request = JSON.parse(line);
     if (request.live) return await live(request, rest);
-    reply = await replay(request);
+    reply = request.preview ? await privatePreview(request) : await replay(request);
     // Only the first line of the failure: it can name a selector or a step, never page content.
   } catch (error) { reply = {error:String(error.message).split('\n')[0].slice(0,200)}; }
   process.stdout.write(JSON.stringify(reply) + '\n', () => process.exit(0));

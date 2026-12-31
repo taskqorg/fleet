@@ -181,6 +181,22 @@ func cleanZoomUnit(ctx context.Context, binding string) (bool, error) {
 	}
 }
 
+// Use the same launch handshake for the managed browser adapter and the
+// fixed private preview job. A ticket is recorded before sending page data.
+func dialAdmittedZoomUnit(ctx context.Context, socket string, reply heavyLocalReply) (net.Conn, error) {
+	backend, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	if reply.Ticket != nil {
+		if err := recordZoomUnit(ctx, backend, reply); err != nil {
+			_ = backend.Close()
+			return nil, err
+		}
+	}
+	return backend, nil
+}
+
 func runZoomTransport(args []string) error {
 	if len(args) != 1 || !filepath.IsAbs(args[0]) || os.Getenv("FLEET_HEAVY_CONTROL") == "" {
 		return errors.New("zoom replay: admission binding unavailable")
@@ -205,18 +221,13 @@ func runZoomTransport(args []string) error {
 	if _, err := io.ReadFull(os.Stdin, start[:]); err != nil {
 		return err
 	}
-	backend, err := (&net.Dialer{}).DialContext(lease, "unix", args[0])
+	backend, err := dialAdmittedZoomUnit(lease, args[0], reply)
 	if err != nil {
 		return err
 	}
 	defer backend.Close()
 	stop := context.AfterFunc(lease, func() { _ = backend.Close() })
 	defer stop()
-	if reply.Ticket != nil {
-		if err := recordZoomUnit(lease, backend, reply); err != nil {
-			return err
-		}
-	}
 	if _, err := backend.Write(start[:]); err != nil {
 		return err
 	}

@@ -178,7 +178,7 @@ type hubFleetCall struct {
 	sessionID string
 	started   time.Time
 	recordID  string // the record of this call, when the call needs it before it ends
-	taskID    string // the task a pipeline_run is for: it stands on the call's record, never on the run, which is no work of the task
+	taskID    string // the task a pipeline_run is for, recorded on the call and bound to the run for private preview
 }
 
 const outsideSessionPrefix = "agent-connection:"
