@@ -2837,6 +2837,10 @@ type TelegramUpdate struct {
 	LastError          *string
 	MenuBotID          *int64
 	MenuEvidenceBefore *time.Time
+	AlbumLeader        *string
+	MediaRoute         []byte
+	MediaUpload        *string
+	VoiceTranscript    *string
 }
 
 type TelegramWork struct {

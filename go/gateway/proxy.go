@@ -59,7 +59,8 @@ type answer struct {
 	problem       *string
 	problemStatus int
 	// What a project access call read (the SQL text, the file path): its spool line's detail.
-	detail string
+	detail  string
+	fileKey string // only the in-process keyed download lookup consumes this value
 	// The SQLSTATE of a database driver error: a structured, non-sensitive cause beside the generic error code.
 	sqlState string
 }
@@ -650,6 +651,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			}{strings.ToValidUTF8(string(data), "\ufffd"), !utf8.Valid(data)})
 		}
 		a := &answer{status: status, body: data, retryAfter: retryAfter, outcome: "ok", key: id, attemptedAt: attemptedAt}
+		if t.FileFrom != nil && deref(t.FileFrom.KeyPrefix) != "" {
+			a.fileKey = value
+		}
 		field := "usage." + t.Unit
 		if t.UsageField != nil {
 			field = *t.UsageField
@@ -880,6 +884,14 @@ func (g *gateway) resolve(q *request) {
 		// PilotQ uses a global coordinator token for private delivery.
 		q.offered = q.offered && known && contains(c.Tools, "send_photo") && q.run != nil &&
 			q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
+	} else if isTelegramDownload(q) || isOpenAITranscription(q) {
+		q.offered = q.offered && known && q.run != nil && deref(q.run.SystemActor) == "coordinator" &&
+			q.t.CoordinatorRequires != nil && contains(c.Tools, *q.t.CoordinatorRequires)
+		if q.offered && isTelegramDownload(q) {
+			q.offered = q.run.DirectedBy == "" && q.run.ProjectId == ""
+		} else if q.offered {
+			q.offered = q.run.DirectedBy != ""
+		}
 	} else if contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
 		q.offered = q.offered && known && q.tool == contract.ProjectHTTPSiteTool && q.t.CoordinatorRequires != nil &&
 			deref(q.t.ServiceActor) == "coordinator" &&
@@ -1379,6 +1391,7 @@ type uploadMetadata struct {
 	photo                 *contract.TelegramPhotoCaption
 	photoEdit             bool
 	document              bool
+	transcribe            bool
 	mediaChat, mediaReply int64
 }
 
@@ -1421,6 +1434,14 @@ func telegramPhotoCaption(args map[string]json.RawMessage, edit bool) (contract.
 	}
 	return c, contract.TelegramCaptionLength(c.Caption, c.ParseMode) <= contract.TelegramCaptionLimit &&
 		!strings.ContainsFunc(c.Caption, func(r rune) bool { return r != '\n' && unicode.IsControl(r) })
+}
+
+func isTelegramDownload(q *request) bool {
+	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "download_file" && q.t.Path == "/getFile"
+}
+
+func isOpenAITranscription(q *request) bool {
+	return q.c.Provider == "openai" && q.tool == "transcribe_audio" && q.t.Path == "/v1/audio/transcriptions"
 }
 
 func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) {
@@ -1477,7 +1498,7 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		return uploadMetadata{}, refusal(400, "error", "bad-file-name", "the file name must be 1 to 255 bytes of UTF-8 without control characters, \", \\ or /")
 	}
 
-	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, document: document, mediaChat: mediaChat, mediaReply: mediaReply}, nil
+	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, document: document, transcribe: isOpenAITranscription(q), mediaChat: mediaChat, mediaReply: mediaReply}, nil
 }
 
 func (g *gateway) uploadSecrets(q *request) [][]byte {
@@ -1508,7 +1529,7 @@ func (g *gateway) admitUpload(q *request, meta uploadMetadata, size int64) (stri
 	}
 	args := maps.Clone(meta.pathArgs)
 	path, err := fillPath(q.t, args)
-	if err != nil || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q) || isTelegramDocument(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || meta.document != isTelegramDocument(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
+	if err != nil || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q) || isTelegramDocument(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || meta.document != isTelegramDocument(q) || meta.transcribe != isOpenAITranscription(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
 		return "", refusal(400, "error", "bad-request", "the tool changed while the file arrived")
 	}
 	return path, nil
@@ -1569,6 +1590,9 @@ func (g *gateway) postUpload(w http.ResponseWriter, r *http.Request, q *request,
 	if a == nil {
 		upload.stall, upload.answer = stall, answerWait
 		a = g.call(r.Context(), q.connection, again.c, again.p, again.t, path, upload)
+		if meta.transcribe && a.problem != nil {
+			a.problem = ptr("The transcription provider refused the call")
+		}
 	}
 	g.finish(w, &again, a, transfer)
 	return false
@@ -1615,8 +1639,10 @@ type downloadHeaderMeta struct {
 	WholeBytes *int64 `json:"wholeBytes,omitempty"`
 }
 
+var keyedFilePath = regexp.MustCompile(`^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$`)
+
 // serveDownload: a JSON lookup with the key names the file (fileFrom fields); the file itself is fetched from the
-// provider's relative URL without the key and streamed to the caller unchanged. A started spool line is durable before
+// provider's relative URL, optionally under the lookup credential, and streamed unchanged. A started spool line is durable before
 // the response headers leave, a completed line follows the stream. nil: the call was answered here; else the answer
 // of a call refused or failed before any byte was sent.
 func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *request, path string, sent []byte) *answer {
@@ -1625,6 +1651,12 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 	_, replyBytes, stall, answerWait := limits(q.c)
 	lookup := g.call(r.Context(), q.connection, q.c, q.p, q.t, path, body{data: sent})
 	if lookup.outcome != "ok" || lookup.status < 200 || lookup.status > 299 {
+		if deref(q.t.FileFrom.KeyPrefix) != "" {
+			lookup.body = refusal(lookup.status, lookup.outcome, lookup.err, "The provider refused the keyed file lookup").body
+			if lookup.problem != nil {
+				lookup.problem = ptr("The provider refused the keyed file lookup")
+			}
+		}
 		return lookup
 	}
 	fail := func(status int, outcome, code, reason string) *answer {
@@ -1641,9 +1673,17 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 		return fail(502, "error", "provider-body", "the provider base URL is invalid")
 	}
 	origin := base.Scheme + "://" + base.Host
+	keyed := deref(from.KeyPrefix) != ""
+	if keyed {
+		// The provider supplies only path segments. Escapes, URL syntax and navigation may not change the keyed endpoint.
+		if lookup.fileKey == "" || !keyedFilePath.MatchString(rel) || dotSegment(rel) {
+			return fail(502, "error", "provider-body", "the lookup reply has no valid keyed file path")
+		}
+		rel = *from.KeyPrefix + deref(q.p.KeyPath) + url.PathEscape(lookup.fileKey) + "/" + rel
+	}
 	target, err := url.Parse(origin + rel)
 	// Only a path on the provider's own host: an absolute or protocol-relative URL would send the caller elsewhere.
-	if !sized || !strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "//") || strings.Contains(rel, "\\") || err != nil || target.Host != base.Host {
+	if (!sized && !keyed) || !strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "//") || strings.Contains(rel, "\\") || err != nil || target.Host != base.Host {
 		return fail(502, "error", "provider-body", "the lookup reply has no relative file URL and size")
 	}
 	if replyBytes > 0 && size > replyBytes {
@@ -1657,11 +1697,16 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 	var stalled atomic.Bool
 	timer := time.AfterFunc(answerWait, func() { stalled.Store(true); cancel() })
 	defer timer.Stop()
-	fetch, err := http.NewRequestWithContext(ctx, "GET", target.String(), nil)
+	fetchCtx := ctx
+	if keyed {
+		// The call spool measures this transfer. Keep transport errors containing the credential URL out of tracing.
+		fetchCtx = obs.Unrecorded(ctx)
+	}
+	fetch, err := http.NewRequestWithContext(fetchCtx, "GET", target.String(), nil)
 	if err != nil {
 		return fail(502, "error", "provider-body", "the file URL is invalid")
 	}
-	// Without the key: a signed URL needs none, and identity keeps the bytes and their length as the provider stores them.
+	// No key header is needed. Identity keeps the bytes and their length as the provider stores them.
 	fetch.Header.Set("Accept-Encoding", "identity")
 	response, err := g.client.Do(fetch)
 	switch {
@@ -1682,8 +1727,17 @@ func (g *gateway) serveDownload(w http.ResponseWriter, r *http.Request, q *reque
 		return fail(502, "error", "provider-redirect", fmt.Sprintf("the file request answered HTTP %d; the redirect is not followed", status))
 	case status < 200 || status > 299:
 		return fail(502, "error", fmt.Sprintf("provider-%d", status), fmt.Sprintf("the file request answered HTTP %d", status))
-	case response.ContentLength >= 0 && response.ContentLength != size:
+	case sized && response.ContentLength >= 0 && response.ContentLength != size:
 		return fail(502, "error", "provider-body", "the file's length differs from the lookup size")
+	}
+	if !sized {
+		size = response.ContentLength
+		if size < 0 || size >= math.MaxInt64/2 {
+			return fail(502, "error", "provider-body", "the file request answered without a valid length")
+		}
+		if replyBytes > 0 && size > replyBytes {
+			return fail(413, "error", "reply-too-large", "the file is larger than the connection's limit")
+		}
 	}
 	if size == 0 {
 		// A 0-byte answer is whole at once: an empty file is checked before any header leaves.

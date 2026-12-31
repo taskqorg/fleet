@@ -29,6 +29,8 @@ type uploadPart struct {
 func providerUploadBody(meta uploadMetadata, file *os.File, size int64, secrets [][]byte) (body, *answer) {
 	parts := []uploadPart{{field: "file", name: meta.name, mediaType: meta.mediaType, size: size}}
 	switch {
+	case meta.transcribe:
+		parts = append([]uploadPart{{field: "model", value: "gpt-transcribe"}}, parts...)
 	case meta.mediaChat != 0:
 		var err error
 		parts, err = telegramAlbumParts(meta.mediaChat, meta.mediaReply, file, size, secrets)

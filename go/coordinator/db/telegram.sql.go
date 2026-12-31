@@ -12,6 +12,99 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const telegramAlbumFreeze = `-- name: TelegramAlbumFreeze :exec
+UPDATE telegram_update SET album_leader = $1 WHERE id = ANY($2::text[]) AND album_leader IS NULL
+`
+
+type TelegramAlbumFreezeParams struct {
+	Leader  *string
+	Members []string
+}
+
+func (q *Queries) TelegramAlbumFreeze(ctx context.Context, arg TelegramAlbumFreezeParams) error {
+	_, err := q.db.Exec(ctx, telegramAlbumFreeze, arg.Leader, arg.Members)
+	return err
+}
+
+const telegramAlbumPending = `-- name: TelegramAlbumPending :many
+SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before, album_leader, media_route, media_upload, voice_transcript FROM telegram_update
+WHERE chat_id = $1 AND from_id = $2
+  AND (outcome = '' OR (outcome = 'asked' AND album_leader = id))
+  AND (album_leader IS NULL OR album_leader = id OR album_leader = $3::text)
+  AND payload->'message' ? 'media_group_id'
+  AND payload->'message'->>'media_group_id' = $4::text
+  AND CASE WHEN payload->'message'->>'is_topic_message' = 'true'
+           THEN coalesce(payload->'message'->>'message_thread_id', '0') ELSE '0' END = $5::text
+ORDER BY update_id
+`
+
+type TelegramAlbumPendingParams struct {
+	ChatID     *int64
+	FromID     *int64
+	Leader     string
+	MediaGroup string
+	Topic      string
+}
+
+func (q *Queries) TelegramAlbumPending(ctx context.Context, arg TelegramAlbumPendingParams) ([]TelegramUpdate, error) {
+	rows, err := q.db.Query(ctx, telegramAlbumPending,
+		arg.ChatID,
+		arg.FromID,
+		arg.Leader,
+		arg.MediaGroup,
+		arg.Topic,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TelegramUpdate
+	for rows.Next() {
+		var i TelegramUpdate
+		if err := rows.Scan(
+			&i.ID,
+			&i.UpdateID,
+			&i.ReceivedAt,
+			&i.Payload,
+			&i.ChatID,
+			&i.MessageID,
+			&i.FromID,
+			&i.Outcome,
+			&i.WorkID,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.MenuBotID,
+			&i.MenuEvidenceBefore,
+			&i.AlbumLeader,
+			&i.MediaRoute,
+			&i.MediaUpload,
+			&i.VoiceTranscript,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const telegramAlbumWaiting = `-- name: TelegramAlbumWaiting :one
+SELECT EXISTS (
+  SELECT 1 FROM telegram_update
+  WHERE album_leader IS NULL AND outcome = '' AND payload->'message' ? 'media_group_id'
+)
+`
+
+func (q *Queries) TelegramAlbumWaiting(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, telegramAlbumWaiting)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const telegramAnsweredPrivateCardsToLocalize = `-- name: TelegramAnsweredPrivateCardsToLocalize :many
 WITH ru_cards AS MATERIALIZED (
   SELECT o.id, o.chat_id,
@@ -496,6 +589,34 @@ func (q *Queries) TelegramMediaAccepted(ctx context.Context, arg TelegramMediaAc
 		arg.Accepted,
 		arg.ID,
 	)
+	return err
+}
+
+const telegramMediaRoute = `-- name: TelegramMediaRoute :exec
+UPDATE telegram_update SET media_route = $1 WHERE id = $2 AND media_route IS NULL
+`
+
+type TelegramMediaRouteParams struct {
+	Route []byte
+	ID    string
+}
+
+func (q *Queries) TelegramMediaRoute(ctx context.Context, arg TelegramMediaRouteParams) error {
+	_, err := q.db.Exec(ctx, telegramMediaRoute, arg.Route, arg.ID)
+	return err
+}
+
+const telegramMediaUpload = `-- name: TelegramMediaUpload :exec
+UPDATE telegram_update SET media_upload = $1 WHERE id = $2
+`
+
+type TelegramMediaUploadParams struct {
+	Upload *string
+	ID     string
+}
+
+func (q *Queries) TelegramMediaUpload(ctx context.Context, arg TelegramMediaUploadParams) error {
+	_, err := q.db.Exec(ctx, telegramMediaUpload, arg.Upload, arg.ID)
 	return err
 }
 
@@ -1848,8 +1969,15 @@ SELECT h.at AS at, h.author AS author, h.text AS text, 'import'::text AS source 
 UNION ALL
 SELECT u.received_at, coalesce(nullif(trim(coalesce(u.payload->'message'->'from'->>'first_name', '') || ' ' ||
     coalesce(u.payload->'message'->'from'->>'last_name', '')), ''), 'someone'),
-  coalesce(nullif(u.payload->'message'->>'text', ''), u.payload->'message'->>'caption', ''), 'person'
+  coalesce(album.text, nullif(u.payload->'message'->>'text', ''), u.payload->'message'->>'caption', ''), 'person'
 FROM telegram_update u
+LEFT JOIN LATERAL (
+  SELECT string_agg(nullif(coalesce(nullif(m.payload->'message'->>'text', ''), m.payload->'message'->>'caption'), ''),
+                    E'\n\n' ORDER BY m.update_id) AS text
+  FROM telegram_update m
+  WHERE m.album_leader = u.album_leader AND u.album_leader = u.id
+    AND m.outcome IN ('delivered', 'album-member')
+) album ON true
 WHERE u.chat_id = $3 AND u.outcome = 'delivered' AND u.id <> $4
   AND (CASE WHEN (u.payload->'message'->>'is_topic_message')::boolean THEN (u.payload->'message'->>'message_thread_id')::bigint ELSE 0 END) = $5::bigint
 UNION ALL
@@ -2366,7 +2494,7 @@ func (q *Queries) TelegramUpdateAdd(ctx context.Context, arg TelegramUpdateAddPa
 }
 
 const telegramUpdateByMessage = `-- name: TelegramUpdateByMessage :one
-SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before FROM telegram_update WHERE chat_id = $1 AND message_id = $2 AND work_id IS NOT NULL
+SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before, album_leader, media_route, media_upload, voice_transcript FROM telegram_update WHERE chat_id = $1 AND message_id = $2 AND work_id IS NOT NULL
 ORDER BY update_id DESC LIMIT 1
 `
 
@@ -2394,12 +2522,25 @@ func (q *Queries) TelegramUpdateByMessage(ctx context.Context, arg TelegramUpdat
 		&i.LastError,
 		&i.MenuBotID,
 		&i.MenuEvidenceBefore,
+		&i.AlbumLeader,
+		&i.MediaRoute,
+		&i.MediaUpload,
+		&i.VoiceTranscript,
 	)
 	return i, err
 }
 
 const telegramUpdateDone = `-- name: TelegramUpdateDone :exec
-UPDATE telegram_update SET outcome = $1, work_id = $2 WHERE id = $3 AND outcome IN ('', 'asked')
+WITH leader AS (
+  UPDATE telegram_update AS source SET outcome = $1, work_id = $2
+  WHERE source.id = $3 AND source.outcome IN ('', 'asked')
+  RETURNING source.id, source.outcome, source.work_id
+)
+UPDATE telegram_update AS member
+SET outcome = CASE WHEN leader.outcome = 'delivered' THEN 'album-member' ELSE leader.outcome END,
+    work_id = leader.work_id
+FROM leader
+WHERE member.album_leader = leader.id AND member.id <> leader.id AND member.outcome = '' AND leader.outcome <> 'asked'
 `
 
 type TelegramUpdateDoneParams struct {
@@ -2414,7 +2555,7 @@ func (q *Queries) TelegramUpdateDone(ctx context.Context, arg TelegramUpdateDone
 }
 
 const telegramUpdateDue = `-- name: TelegramUpdateDue :many
-SELECT id, attempts FROM telegram_update WHERE outcome = '' AND next_attempt_at <= $1::pg_catalog.timestamptz
+SELECT id, attempts FROM telegram_update WHERE outcome = '' AND (album_leader IS NULL OR album_leader = id) AND next_attempt_at <= $1::pg_catalog.timestamptz
 ORDER BY update_id LIMIT $2
 `
 
@@ -2449,7 +2590,7 @@ func (q *Queries) TelegramUpdateDue(ctx context.Context, arg TelegramUpdateDuePa
 }
 
 const telegramUpdateGet = `-- name: TelegramUpdateGet :one
-SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before FROM telegram_update WHERE id = $1
+SELECT id, update_id, received_at, payload, chat_id, message_id, from_id, outcome, work_id, attempts, next_attempt_at, last_error, menu_bot_id, menu_evidence_before, album_leader, media_route, media_upload, voice_transcript FROM telegram_update WHERE id = $1
 `
 
 func (q *Queries) TelegramUpdateGet(ctx context.Context, id string) (TelegramUpdate, error) {
@@ -2470,6 +2611,10 @@ func (q *Queries) TelegramUpdateGet(ctx context.Context, id string) (TelegramUpd
 		&i.LastError,
 		&i.MenuBotID,
 		&i.MenuEvidenceBefore,
+		&i.AlbumLeader,
+		&i.MediaRoute,
+		&i.MediaUpload,
+		&i.VoiceTranscript,
 	)
 	return i, err
 }
@@ -2497,6 +2642,32 @@ func (q *Queries) TelegramUpdatePending(ctx context.Context) (int64, error) {
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const telegramVoiceClaim = `-- name: TelegramVoiceClaim :execrows
+UPDATE telegram_update SET voice_transcript = '' WHERE id = $1 AND voice_transcript IS NULL
+`
+
+func (q *Queries) TelegramVoiceClaim(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, telegramVoiceClaim, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const telegramVoiceRecord = `-- name: TelegramVoiceRecord :exec
+UPDATE telegram_update SET voice_transcript = $1 WHERE id = $2 AND voice_transcript = ''
+`
+
+type TelegramVoiceRecordParams struct {
+	Transcript *string
+	ID         string
+}
+
+func (q *Queries) TelegramVoiceRecord(ctx context.Context, arg TelegramVoiceRecordParams) error {
+	_, err := q.db.Exec(ctx, telegramVoiceRecord, arg.Transcript, arg.ID)
+	return err
 }
 
 const telegramWorkActive = `-- name: TelegramWorkActive :many

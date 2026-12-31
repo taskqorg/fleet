@@ -45,6 +45,8 @@ const telegramConn = "telegram"
 
 // telegramLongPoll: how long one getUpdates waits for an update (below the gateway's 30 s request timeout).
 const telegramLongPoll = 20 * time.Second
+const telegramPollEvery = 2 * time.Second
+const telegramPollLimit = 100
 
 // telegramPollStage limits shared preparation timings to the existing poll pass.
 func telegramPollStage(ctx context.Context, stage string) (context.Context, *obs.Span) {
@@ -89,11 +91,11 @@ func init() {
 	kitRegister(&kitQueue{Name: "telegram-send", Period: time.Second, Limit: 16, Workers: 4, Due: telegramSendDue, Step: telegramSendStep,
 		Retry: kitRetry{Table: "telegram_outbox", Key: "id", Guard: `telegram_outbox.attempts=$5::int`, Class: func(error) string { return "telegram_send_failed" }}})
 	onStart(func(ctx context.Context, a *App) {
-		everyWake(ctx, "telegram-poll", 2*time.Second, nil, true, func(ctx context.Context, _ bool) error { return telegramPoll(ctx, a) })
+		everyWake(ctx, "telegram-poll", telegramPollEvery, nil, true, func(ctx context.Context, _ bool) error { return telegramPoll(ctx, a) })
 		// A healthy poll waits up to telegramLongPoll for updates before it completes, so the absence rule (rules.go,
 		// rulePassMisses periods) measures it against the wait plus the long poll, not the 2 s wait alone (a
 		// healthy poller opened Q-ALL-1368).
-		passIntervals.Store("telegram-poll", 2*time.Second+telegramLongPoll)
+		passIntervals.Store("telegram-poll", telegramPollEvery+telegramLongPoll)
 	})
 }
 
@@ -125,8 +127,14 @@ type tgMessage struct {
 	Text            string     `json:"text"`
 	Caption         string     `json:"caption"`
 	ReplyToMessage  *tgMessage `json:"reply_to_message"`
-	Photo           []struct{} `json:"photo"`
-	Document        *struct{}  `json:"document"`
+	Photo           []tgFile   `json:"photo"`
+	Document        *tgFile    `json:"document"`
+	Voice           *tgFile    `json:"voice"`
+	Video           *tgFile    `json:"video"`
+	Audio           *tgFile    `json:"audio"`
+	LivePhoto       *tgFile    `json:"live_photo"`
+	MediaGroup      string     `json:"media_group_id"`
+	media           []tgInboundFile
 	ForumTopicNew   *struct {
 		Name string `json:"name"`
 	} `json:"forum_topic_created"`
@@ -184,17 +192,18 @@ func telegramHome(q *Request, tp db.TelegramPerson) (*string, error) {
 
 var telegramHealth struct {
 	sync.Mutex
-	polledAt     int64
-	pollError    string
-	botID        int64
-	botKey       string
-	menuKeySet   string
-	botUsername  string
-	readsGroups  bool
-	menuSet      bool // the command menu is set (telegramMenu), once per start
-	menuRevision uint64
-	menuRetryAt  time.Time                       // next attempt to set it
-	conductor    *contract.TelegramConductorCall // the last model call
+	polledAt           int64
+	albumPolledThrough time.Time
+	pollError          string
+	botID              int64
+	botKey             string
+	menuKeySet         string
+	botUsername        string
+	readsGroups        bool
+	menuSet            bool // the command menu is set (telegramMenu), once per start
+	menuRevision       uint64
+	menuRetryAt        time.Time                       // next attempt to set it
+	conductor          *contract.TelegramConductorCall // the last model call
 }
 
 func telegramNote(err string) {
@@ -341,16 +350,25 @@ func telegramPoll(ctx context.Context, a *App) error {
 		telegramHealth.Unlock()
 	}
 	var offset int64
+	var albumWaiting bool
 	_, observation := telegramPollStage(ctx, "offset-read")
 	err = a.store.Read(ctx, nil, func(q *Request) (err error) {
 		offset, err = q.db().TelegramUpdateNext(q.ctx())
+		if err != nil {
+			return err
+		}
+		albumWaiting, err = q.db().TelegramAlbumWaiting(q.ctx())
 		return err
 	})
 	observation.End(err)
 	if err != nil {
 		return err
 	}
-	args := tgArgs{Timeout: ptr(int64(telegramLongPoll / time.Second)), AllowedUpdates: []string{"message", "edited_message", "callback_query"}}
+	timeout := telegramLongPoll
+	if albumWaiting {
+		timeout = telegramPollEvery
+	}
+	args := tgArgs{Limit: telegramPollLimit, Timeout: ptr(int64(timeout / time.Second)), AllowedUpdates: []string{"message", "edited_message", "callback_query"}}
 	if offset > 0 {
 		args.Offset = &offset
 	}
@@ -361,6 +379,7 @@ func telegramPoll(ctx context.Context, a *App) error {
 		return nil
 	}
 	defer release()
+	pollStarted := time.Now()
 	line := gatewayCall(ctx, token, telegramConn, "get_updates", args, true)
 	r, err := tgParse(line)
 	receivedAt := time.Now()
@@ -377,7 +396,11 @@ func telegramPoll(ctx context.Context, a *App) error {
 		telegramHealth.Unlock()
 	}
 	var raws []json.RawMessage
-	if err := json.Unmarshal(r.Result, &raws); err != nil || len(raws) == 0 {
+	if err := json.Unmarshal(r.Result, &raws); err != nil {
+		return nil
+	}
+	if len(raws) == 0 {
+		telegramAlbumPollComplete(pollStarted)
 		return nil
 	}
 	if !a.updateDrain.Enter(false) {
@@ -388,9 +411,15 @@ func telegramPoll(ctx context.Context, a *App) error {
 	if menuBot.key != "" && menuBot.key == deref(line.KeyFingerprint) {
 		observedBot = menuBot.id
 	}
-	return telegramRecordUpdates(ctx, a, observedBot, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
+	if err := telegramRecordUpdates(ctx, a, observedBot, receivedAt, raws, func(ctx context.Context, args tgArgs) contract.CallLine {
 		return gatewayCall(ctx, token, telegramConn, "answer_callback_query", args, true)
-	})
+	}); err != nil {
+		return err
+	}
+	if len(raws) < telegramPollLimit {
+		telegramAlbumPollComplete(pollStarted)
+	}
+	return nil
 }
 
 func telegramRecordUpdates(ctx context.Context, a *App, botID int64, receivedAt time.Time, raws []json.RawMessage, acknowledge func(context.Context, tgArgs) contract.CallLine) error {
@@ -504,10 +533,18 @@ type tgDecided struct {
 
 // tgTarget: where one message goes: an existing session (work item or home), or a new work item / home conversation.
 type tgTarget struct {
-	sessionID string
-	workID    string
-	newWork   string // the new work item's title
-	newHome   bool
+	SessionID string
+	WorkID    string
+	NewWork   string // the new work item's title
+	NewHome   bool
+}
+
+// The title of a new work item is derived from the caption, which an album can gain after routing.
+func (t tgTarget) sameDestination(other tgTarget) bool {
+	if t.NewWork != "" && other.NewWork != "" {
+		other.NewWork = t.NewWork
+	}
+	return t == other
 }
 
 func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
@@ -554,8 +591,17 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 	if err != nil {
 		return err
 	}
+	if m.hasMedia() {
+		ready, err := telegramInboundMedia(q, now, &row, m)
+		if err != nil || !ready {
+			return err
+		}
+	}
 	switch res := c.Result.(type) {
 	case tgDelivered:
+		if m.hasMedia() && telegramMediaRetry(res.err, c) {
+			return res.err
+		}
 		if res.err != nil {
 			if err := telegramNotice(q, room, m.MessageID, "fail:"+row.ID, tp.Language, "notDelivered", plainError(res.err)); err != nil {
 				return err
@@ -575,7 +621,7 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 		return telegramApply(q, c, &row, room, m, tp, p, res.decision)
 	}
 	text := messageText(m)
-	if text == "" {
+	if text == "" && !m.hasMedia() {
 		if err := telegramNotice(q, room, m.MessageID, "nofile:"+row.ID, tp.Language, "filesLater", ""); err != nil {
 			return err
 		}
@@ -586,34 +632,43 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 		EditMessageID: &m.MessageID, Payload: jsonBytes([]map[string]string{{"type": "emoji", "emoji": "👀"}})}); err != nil {
 		return err
 	}
-	// Shortcuts without a model, then answers to a question message, before any routing.
-	if handled, err := telegramCommand(q, now, c, &row, room, m, tp, p, text); err != nil {
-		return err
-	} else if handled {
-		if c.Call != nil {
-			return nil // the command acts as the person (/stop); its result comes back to this step
+	if m.hasMedia() && len(row.MediaRoute) != 0 {
+		var route tgMediaRoute
+		if json.Unmarshal(row.MediaRoute, &route) != nil {
+			return fail(500, "Telegram media route is unreadable")
 		}
-		return telegramDone(q, row.ID, "command", "")
+		return telegramDeliver(q, c, &row, room, m, tp, p, route.Target)
 	}
-	if r := m.ReplyToMessage; r != nil {
-		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID, QuotedEditAt: r.EditDate})
-		if err == nil {
-			at := tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID,
-				revision: qm.QuestionVersion, editUnverified: qm.EditUnverified, roomID: room.ID, email: tp.Email}
-			if at.revision == "" {
-				at.sourceAt = qm.CreatedAt
+	// Shortcuts without a model, then answers to a question message, before any routing.
+	if !m.hasMedia() {
+		if handled, err := telegramCommand(q, now, c, &row, room, m, tp, p, text); err != nil {
+			return err
+		} else if handled {
+			if c.Call != nil {
+				return nil // the command acts as the person (/stop); its result comes back to this step
 			}
-			telegramAnswer(q, c, p, qm.QuestionID, text, at)
-			return nil
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return telegramDone(q, row.ID, "command", "")
+		}
+		if r := m.ReplyToMessage; r != nil {
+			qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID, QuotedEditAt: r.EditDate})
+			if err == nil {
+				at := tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID,
+					revision: qm.QuestionVersion, editUnverified: qm.EditUnverified, roomID: room.ID, email: tp.Email}
+				if at.revision == "" {
+					at.sourceAt = qm.CreatedAt
+				}
+				telegramAnswer(q, c, p, qm.QuestionID, text, at)
+				return nil
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if handled, err := telegramApprovalText(q, c, &row, room, m, tp, p); err != nil || handled {
 			return err
 		}
 	}
-	if handled, err := telegramApprovalText(q, c, &row, room, m, tp, p); err != nil || handled {
-		return err
-	}
 	if m.Chat.Type == "private" {
-		if isStatusPing(text) {
+		if !m.hasMedia() && isStatusPing(text) {
 			body, err := telegramGlance(q, now, room, tp)
 			if err != nil {
 				return err
@@ -624,14 +679,14 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 			return telegramDone(q, row.ID, "status", "")
 		}
 		// The private room's current conversation, as a group room's work item; none (or archived): the message starts one.
-		t := tgTarget{newHome: true}
+		t := tgTarget{NewHome: true}
 		if w, err := telegramCurrent(q, room.ID); err != nil {
 			return err
 		} else if w != nil {
 			if s, err := sessionMaybe(q, w.SessionID); err != nil {
 				return err
 			} else if s != nil && s.ArchivedAt == nil {
-				t = tgTarget{sessionID: s.ID, workID: w.ID}
+				t = tgTarget{SessionID: s.ID, WorkID: w.ID}
 			}
 		}
 		return telegramDeliver(q, c, &row, room, m, tp, p, t)
@@ -753,20 +808,66 @@ func languageOf(tag string) string {
 // scope (a Call: it runs in its own transaction after this step). A repeat is the same request (requestId tg:<update>),
 // so a crash between the call and its record delivers once.
 func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.TelegramRoom, m *tgMessage, tp db.TelegramPerson, p *Person, t tgTarget) error {
-	a, text, rid := q.app, messageText(m), row.ID
+	a, rid := q.app, row.ID
+	var route tgMediaRoute
+	if m.hasMedia() {
+		var err error
+		route, err = telegramPinMediaRoute(q, row, room, tp, p, t)
+		if err != nil {
+			if telegramMediaRetry(err, c) {
+				return err
+			}
+			c.Call = func(context.Context) any { return tgDelivered{err: err} }
+			return nil
+		}
+		t = route.Target
+	}
 	c.Call = func(ctx context.Context) any {
 		var out tgDelivered
+		text := messageText(m)
+		var attachments []string
+		if m.hasMedia() {
+			attachments, text, out.err = telegramStageMedia(ctx, a, route, m, text)
+			if out.err != nil {
+				return out
+			}
+		}
 		pq := scopedRequest(ctx, a, p)
+		workID := t.WorkID
 		out.err = a.store.Write(ctx, pq, []string{GLOBAL}, func(pq *Request) error {
 			if err := refreshRequestAccess(pq); err != nil {
 				return err
 			}
-			sid, request := t.sessionID, rid
-			if t.newHome || t.newWork != "" {
+			if m.hasMedia() {
+				valid, err := telegramCheckMediaRoute(pq, room.ID, m.From.ID, route)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					return fail(403, "The Telegram attachment destination is no longer available")
+				}
+			}
+			if m.MediaGroup != "" {
+				members, err := unscoped(pq, func() ([]db.TelegramUpdate, error) {
+					return telegramAlbumRows(pq, rid, m)
+				})
+				if err != nil {
+					return err
+				}
+				if len(members) != len(m.media) {
+					return fail(503, "Telegram album has more members to assemble")
+				}
+			}
+			sid, request := t.SessionID, rid
+			if t.NewHome || t.NewWork != "" {
 				// The first message is sent like every later one, so it too carries source telegram.
 				r := contract.SessionStartRequest{RequestId: &rid, Preset: ptr("discuss")}
-				if room.ProjectHint != "" && !t.newHome {
-					r.ProjectId = &room.ProjectHint
+				project := room.ProjectHint
+				if m.hasMedia() {
+					project = route.Project
+				}
+				if project != "" && !t.NewHome {
+					r.ProjectId = &project
 				}
 				pq.body = jsonBytes(r)
 				started, err := sessionStart(pq, &r)
@@ -775,25 +876,25 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 				}
 				sid = started.SessionId
 				// A new work item of a group room starts knowing what was said in the room before (Room history).
-				if !t.newHome {
+				if !t.NewHome {
 					if err := roomHistoryHandoff(pq, room, sid, rid); err != nil {
 						return err
 					}
 				}
-				if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text}, "telegram", asks(pq, fleetWake)); err != nil {
+				if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text, Attachments: attachments}, "telegram", asks(pq, fleetWake)); err != nil {
 					return err
 				}
-				if t.newHome {
+				if t.NewHome {
 					// The new conversation becomes the private room's current one; an archived one before it is closed.
 					if err := pq.db().TelegramRoomCloseWork(pq.ctx(), room.ID); err != nil {
 						return err
 					}
 				}
-				t.workID = "work:" + rid
-				if err := pq.db().TelegramWorkAdd(pq.ctx(), db.TelegramWorkAddParams{ID: t.workID, RoomID: room.ID, SessionID: sid, Title: t.newWork, CreatedBy: tp.Email}); err != nil {
+				workID = "work:" + rid
+				if err := pq.db().TelegramWorkAdd(pq.ctx(), db.TelegramWorkAddParams{ID: workID, RoomID: room.ID, SessionID: sid, Title: t.NewWork, CreatedBy: tp.Email}); err != nil {
 					return err
 				}
-				if !t.newHome {
+				if !t.NewHome {
 					// The notice is the work item's status message, edited in place afterwards (telegramWorkStatus). A room
 					// whose only work this is gets none: one conversation needs no announcement (owner-tester, 2026-11-25).
 					others, err := pq.db().TelegramWorkOpen(pq.ctx(), room.ID)
@@ -802,22 +903,22 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 					}
 					if len(others) > 1 {
 						if err := telegramOutbox(pq, db.TelegramOutboxAddParams{ID: "notice:newwork:" + rid, ChatID: room.ChatID, ThreadID: room.ThreadID,
-							Kind: "text", Text: say(tp.Language, "newWork", t.newWork), WorkID: &t.workID, SessionID: &sid,
+							Kind: "text", Text: say(tp.Language, "newWork", t.NewWork), WorkID: &workID, SessionID: &sid,
 							Payload: openMarkup(tp.Language, sid)}); err != nil {
 							return err
 						}
 					}
 				}
-			} else if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text}, "telegram", asks(pq, fleetWake)); err != nil {
+			} else if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text, Attachments: attachments}, "telegram", asks(pq, fleetWake)); err != nil {
 				return err
 			}
 			var work *string
-			if t.workID != "" {
-				work = &t.workID
-				if err := pq.db().TelegramWorkTouch(pq.ctx(), t.workID); err != nil {
+			if workID != "" {
+				work = &workID
+				if err := pq.db().TelegramWorkTouch(pq.ctx(), workID); err != nil {
 					return err
 				}
-				if err := telegramWorkStatus(pq, t.workID, rid+":start", tp.Language, say(tp.Language, "statusWorking", whomOf(pq, tp.Email, ""))); err != nil {
+				if err := telegramWorkStatus(pq, workID, rid+":start", tp.Language, say(tp.Language, "statusWorking", whomOf(pq, tp.Email, ""))); err != nil {
 					return err
 				}
 			}
@@ -825,9 +926,23 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 				ChatID: m.Chat.ID, ThreadID: m.thread(), MessageID: m.MessageID, Email: tp.Email}); err != nil {
 				return err
 			}
+			if m.hasMedia() {
+				// The message, its reply work and the intake receipt commit together.
+				if _, err := unscoped(pq, func() (bool, error) {
+					if err := telegramDone(pq, rid, "delivered", workID); err != nil || c.Key == rid {
+						return true, err
+					}
+					return true, telegramDone(pq, c.Key, "tap", workID)
+				}); err != nil {
+					return err
+				}
+			}
 			return kitNotify(pq, "telegram-reply")
 		})
-		out.workID = t.workID
+		out.workID = workID
+		if m.hasMedia() {
+			out.err = telegramSafeMediaError(out.err)
+		}
 		return out
 	}
 	return nil
@@ -862,21 +977,21 @@ func telegramConduct(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 		}
 		if work != "" {
 			if w, err := q.db().TelegramWorkGet(q.ctx(), work); err == nil && w.ClosedAt == nil && w.RoomID == room.ID {
-				if isStatusPing(messageText(m)) {
+				if !m.hasMedia() && isStatusPing(messageText(m)) {
 					if err := telegramStatusAnswer(q, time.Now(), row, room, m, tp, &w); err != nil {
 						return err
 					}
 					return telegramDone(q, row.ID, "status", w.ID)
 				}
-				return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{sessionID: w.SessionID, workID: w.ID})
+				return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{SessionID: w.SessionID, WorkID: w.ID})
 			}
 		}
 	}
-	open, err := q.db().TelegramWorkOpen(q.ctx(), room.ID)
+	open, err := telegramOpenForMessage(q, room.ID, m, p)
 	if err != nil {
 		return err
 	}
-	if isStatusPing(messageText(m)) {
+	if !m.hasMedia() && isStatusPing(messageText(m)) {
 		// "So?" is answered from Fleet state without waking any work item (FLT-34).
 		if err := telegramStatusAnswer(q, time.Now(), row, room, m, tp, nil); err != nil {
 			return err
@@ -888,9 +1003,9 @@ func telegramConduct(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 	if len(open) == 0 || forceNewWork.MatchString(strings.ToLower(messageText(m))) {
 		title := workTitle(forceNewWork.ReplaceAllString(messageText(m), ""))
 		if title == "" {
-			title = workTitle(messageText(m))
+			title = telegramMessageTitle(m, tp.Language)
 		}
-		return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{newWork: title})
+		return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{NewWork: title})
 	}
 	// Owner-tester F19: "А какая из этих трёх самая старая?" 30 s after an answer went to an older work item.
 	// The author's last work item within the follow-up window. A short message that refers back ("этих", "it") goes
@@ -908,11 +1023,17 @@ func telegramConduct(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 				continue
 			}
 			if len([]rune(low)) <= 120 && backReference.MatchString(low) {
-				return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{sessionID: w.SessionID, workID: w.ID})
+				return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{SessionID: w.SessionID, WorkID: w.ID})
 			}
 			hint = fmt.Sprintf("The author's previous message went to %s %s; a follow-up continues it, a question about something else is new work.\n",
 				w.ID, sinceWords("en", time.Since(recent.ReceivedAt)))
 		}
+	}
+	if m.hasMedia() {
+		if len(open) == 1 {
+			return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{SessionID: open[0].SessionID, WorkID: open[0].ID})
+		}
+		return telegramApply(q, c, row, room, m, tp, p, conductorDecision{Choice: "ask"})
 	}
 	a, text, author := q.app, messageText(m), tp.Email
 	if pp := q.app.peopleSnapshot().person(tp.Email); pp != nil && pp.Name != "" {
@@ -934,27 +1055,27 @@ func telegramConduct(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 
 // telegramApply: the conductor's choice for a message: attach, open new work, or ask with one tap.
 func telegramApply(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.TelegramRoom, m *tgMessage, tp db.TelegramPerson, p *Person, d conductorDecision) error {
-	open, err := q.db().TelegramWorkOpen(q.ctx(), room.ID)
+	open, err := telegramOpenForMessage(q, room.ID, m, p)
 	if err != nil {
 		return err
 	}
 	for _, w := range open {
 		if d.Choice == w.ID {
-			if d.Status {
+			if d.Status && !m.hasMedia() {
 				if err := telegramStatusAnswer(q, time.Now(), row, room, m, tp, &w); err != nil {
 					return err
 				}
 				return telegramDone(q, row.ID, "status", w.ID)
 			}
-			return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{sessionID: w.SessionID, workID: w.ID})
+			return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{SessionID: w.SessionID, WorkID: w.ID})
 		}
 	}
 	if d.Choice == "new" {
 		title := strings.TrimSpace(d.Title)
 		if title == "" {
-			title = workTitle(messageText(m))
+			title = telegramMessageTitle(m, tp.Language)
 		}
-		return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{newWork: title})
+		return telegramDeliver(q, c, row, room, m, tp, p, tgTarget{NewWork: title})
 	}
 	// Not sure: "Is this about: [A] [B] [new]". The tap (telegramTap) routes the message.
 	buttons := [][]map[string]string{}
@@ -962,7 +1083,11 @@ func telegramApply(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Tele
 		if i == 4 {
 			break
 		}
-		buttons = append(buttons, []map[string]string{{"text": clip(workLabel(q, w), 40), "callback_data": "w:" + row.ID + ":" + strconv.Itoa(i)}})
+		pick := strconv.Itoa(i)
+		if m.hasMedia() {
+			pick = "t" + strings.TrimPrefix(w.ID, "work:tg:")
+		}
+		buttons = append(buttons, []map[string]string{{"text": clip(workLabel(q, w), 40), "callback_data": "w:" + row.ID + ":" + pick}})
 	}
 	buttons = append(buttons, []map[string]string{{"text": say(tp.Language, "newButton", ""), "callback_data": "w:" + row.ID + ":new"}})
 	if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "ask:" + row.ID, ChatID: m.Chat.ID, ThreadID: m.thread(), Kind: "text",
@@ -1016,7 +1141,30 @@ func telegramTap(q *Request, now time.Time, c *kitClaim, row *db.TelegramUpdate,
 	if p == nil || err != nil {
 		return telegramDone(q, row.ID, "tap-ignored", "")
 	}
+	if m.hasMedia() {
+		if cb.Message == nil || cb.Message.Chat.ID != m.Chat.ID || cb.Message.thread() != m.thread() {
+			return telegramDone(q, row.ID, "tap-ignored", "")
+		}
+		card, err := q.db().TelegramOutboxGet(q.ctx(), "ask:"+asked.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var markup tgMarkup
+		if card.TelegramMessageID == nil || *card.TelegramMessageID != cb.Message.MessageID || card.ChatID != m.Chat.ID || card.ThreadID != m.thread() ||
+			json.Unmarshal(card.Payload, &markup) != nil || !slices.ContainsFunc(markup.InlineKeyboard, func(buttons []map[string]string) bool {
+			return slices.ContainsFunc(buttons, func(button map[string]string) bool { return button["callback_data"] == cb.Data })
+		}) {
+			return telegramDone(q, row.ID, "tap-ignored", "")
+		}
+		ready, err := telegramInboundMedia(q, now, &asked, m)
+		if err != nil || !ready {
+			return err
+		}
+	}
 	if res, ok := c.Result.(tgDelivered); ok {
+		if m.hasMedia() && telegramMediaRetry(res.err, c) {
+			return res.err
+		}
 		if res.err != nil {
 			if err := telegramNotice(q, room, m.MessageID, "fail:"+asked.ID, tp.Language, "notDelivered", plainError(res.err)); err != nil {
 				return err
@@ -1031,18 +1179,35 @@ func telegramTap(q *Request, now time.Time, c *kitClaim, row *db.TelegramUpdate,
 		}
 		return telegramDone(q, row.ID, "tap", res.workID)
 	}
-	open, err := q.db().TelegramWorkOpen(q.ctx(), room.ID)
+	open, err := telegramOpenForMessage(q, room.ID, m, p)
 	if err != nil {
 		return err
 	}
-	t, label := tgTarget{newWork: workTitle(messageText(m))}, ""
-	if n, err := strconv.Atoi(parts[3]); err == nil {
+	t, label := tgTarget{NewWork: telegramMessageTitle(m, tp.Language)}, ""
+	if m.hasMedia() && parts[3] != "new" {
+		id, hasID := strings.CutPrefix(parts[3], "t")
+		i := slices.IndexFunc(open, func(w db.TelegramWork) bool { return w.ID == "work:tg:"+id })
+		if !hasID || i < 0 {
+			return telegramDone(q, row.ID, "tap-stale", "")
+		}
+		t, label = tgTarget{SessionID: open[i].SessionID, WorkID: open[i].ID}, open[i].Title
+	} else if n, err := strconv.Atoi(parts[3]); err == nil {
 		if n < 0 || n >= len(open) {
 			return telegramDone(q, row.ID, "tap-stale", "")
 		}
-		t, label = tgTarget{sessionID: open[n].SessionID, workID: open[n].ID}, open[n].Title
+		t, label = tgTarget{SessionID: open[n].SessionID, WorkID: open[n].ID}, open[n].Title
 	} else {
-		label = t.newWork
+		label = t.NewWork
+	}
+	if m.hasMedia() && len(asked.MediaRoute) != 0 {
+		var routed tgMediaRoute
+		if json.Unmarshal(asked.MediaRoute, &routed) != nil || !routed.Target.sameDestination(t) || routed.Sender != tp.Email {
+			return telegramDone(q, row.ID, "tap-stale", "")
+		}
+		t = routed.Target
+		if t.NewWork != "" {
+			label = t.NewWork
+		}
 	}
 	if cb.Message != nil {
 		if err := telegramOutbox(q, db.TelegramOutboxAddParams{ID: "asked:" + asked.ID, ChatID: cb.Message.Chat.ID, ThreadID: cb.Message.thread(), Kind: "edit",
@@ -1059,6 +1224,16 @@ func chatOf(cb *tgCallback) int64 {
 		return cb.Message.Chat.ID
 	}
 	return cb.From.ID
+}
+
+func telegramMessageTitle(m *tgMessage, lang string) string {
+	if title := workTitle(messageText(m)); title != "" || !m.hasMedia() {
+		return title
+	}
+	if lang == "ru" {
+		return "Вложение"
+	}
+	return "Attachment"
 }
 
 func workTitle(text string) string {
@@ -1800,6 +1975,7 @@ type tgArgs struct {
 	Reaction        json.RawMessage `json:"reaction,omitempty"`
 	Action          string          `json:"action,omitempty"`
 	CallbackQueryID string          `json:"callback_query_id,omitempty"`
+	Limit           int             `json:"limit,omitempty"`
 	Offset          *int64          `json:"offset,omitempty"`
 	Timeout         *int64          `json:"timeout,omitempty"`
 	AllowedUpdates  []string        `json:"allowed_updates,omitempty"`

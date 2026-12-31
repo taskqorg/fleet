@@ -2274,7 +2274,11 @@ CREATE TABLE telegram_update (
   "next_attempt_at" timestamp with time zone NOT NULL,
   "last_error" text,
   "menu_bot_id" bigint,
-  "menu_evidence_before" timestamp with time zone
+  "menu_evidence_before" timestamp with time zone,
+  "album_leader" text,
+  "media_route" jsonb,
+  "media_upload" text,
+  "voice_transcript" text
 );
 CREATE TABLE telegram_work (
   "id" text NOT NULL,

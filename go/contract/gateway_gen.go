@@ -327,12 +327,13 @@ func (v *GatewayConnection) Validate() error {
 	return nil
 }
 
-// GatewayFileFrom: A download tool's dotted fields of the lookup reply: the relative URL of the file, its size in bytes, its name and its media type.
+// GatewayFileFrom: A download tool's dotted fields of the lookup reply: the relative URL of the file, its size in bytes, its name and its media type. keyPrefix places a keyPath provider credential before the returned relative path.
 type GatewayFileFrom struct {
-	Bytes     string `json:"bytes"`
-	MediaType string `json:"mediaType"`
-	Name      string `json:"name"`
-	Url       string `json:"url"`
+	Bytes     string  `json:"bytes"`
+	KeyPrefix *string `json:"keyPrefix,omitempty"`
+	MediaType string  `json:"mediaType"`
+	Name      string  `json:"name"`
+	Url       string  `json:"url"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

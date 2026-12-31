@@ -11,14 +11,55 @@ VALUES (@id, @update_id, @payload, sqlc.narg(chat_id), sqlc.narg(message_id), sq
 ON CONFLICT DO NOTHING;
 
 -- name: TelegramUpdateDue :many
-SELECT id, attempts FROM telegram_update WHERE outcome = '' AND next_attempt_at <= sqlc.arg(now)::pg_catalog.timestamptz
+SELECT id, attempts FROM telegram_update WHERE outcome = '' AND (album_leader IS NULL OR album_leader = id) AND next_attempt_at <= sqlc.arg(now)::pg_catalog.timestamptz
 ORDER BY update_id LIMIT sqlc.arg(lim);
 
 -- name: TelegramUpdateGet :one
 SELECT * FROM telegram_update WHERE id = $1;
 
 -- name: TelegramUpdateDone :exec
-UPDATE telegram_update SET outcome = @outcome, work_id = sqlc.narg(work_id) WHERE id = @id AND outcome IN ('', 'asked');
+WITH leader AS (
+  UPDATE telegram_update AS source SET outcome = @outcome, work_id = sqlc.narg(work_id)
+  WHERE source.id = @id AND source.outcome IN ('', 'asked')
+  RETURNING source.id, source.outcome, source.work_id
+)
+UPDATE telegram_update AS member
+SET outcome = CASE WHEN leader.outcome = 'delivered' THEN 'album-member' ELSE leader.outcome END,
+    work_id = leader.work_id
+FROM leader
+WHERE member.album_leader = leader.id AND member.id <> leader.id AND member.outcome = '' AND leader.outcome <> 'asked';
+
+-- name: TelegramAlbumWaiting :one
+SELECT EXISTS (
+  SELECT 1 FROM telegram_update
+  WHERE album_leader IS NULL AND outcome = '' AND payload->'message' ? 'media_group_id'
+);
+
+-- name: TelegramAlbumPending :many
+SELECT * FROM telegram_update
+WHERE chat_id = @chat_id AND from_id = @from_id
+  AND (outcome = '' OR (outcome = 'asked' AND album_leader = id))
+  AND (album_leader IS NULL OR album_leader = id OR album_leader = @leader::text)
+  AND payload->'message' ? 'media_group_id'
+  AND payload->'message'->>'media_group_id' = @media_group::text
+  AND CASE WHEN payload->'message'->>'is_topic_message' = 'true'
+           THEN coalesce(payload->'message'->>'message_thread_id', '0') ELSE '0' END = @topic::text
+ORDER BY update_id;
+
+-- name: TelegramAlbumFreeze :exec
+UPDATE telegram_update SET album_leader = @leader WHERE id = ANY(@members::text[]) AND album_leader IS NULL;
+
+-- name: TelegramMediaRoute :exec
+UPDATE telegram_update SET media_route = @route WHERE id = @id AND media_route IS NULL;
+
+-- name: TelegramMediaUpload :exec
+UPDATE telegram_update SET media_upload = @upload WHERE id = @id;
+
+-- name: TelegramVoiceClaim :execrows
+UPDATE telegram_update SET voice_transcript = '' WHERE id = @id AND voice_transcript IS NULL;
+
+-- name: TelegramVoiceRecord :exec
+UPDATE telegram_update SET voice_transcript = @transcript WHERE id = @id AND voice_transcript = '';
 
 -- name: TelegramUpdateByMessage :one
 -- The routed human message a Telegram reply points at.
@@ -736,8 +777,15 @@ SELECT h.at AS at, h.author AS author, h.text AS text, 'import'::text AS source 
 UNION ALL
 SELECT u.received_at, coalesce(nullif(trim(coalesce(u.payload->'message'->'from'->>'first_name', '') || ' ' ||
     coalesce(u.payload->'message'->'from'->>'last_name', '')), ''), 'someone'),
-  coalesce(nullif(u.payload->'message'->>'text', ''), u.payload->'message'->>'caption', ''), 'person'
+  coalesce(album.text, nullif(u.payload->'message'->>'text', ''), u.payload->'message'->>'caption', ''), 'person'
 FROM telegram_update u
+LEFT JOIN LATERAL (
+  SELECT string_agg(nullif(coalesce(nullif(m.payload->'message'->>'text', ''), m.payload->'message'->>'caption'), ''),
+                    E'\n\n' ORDER BY m.update_id) AS text
+  FROM telegram_update m
+  WHERE m.album_leader = u.album_leader AND u.album_leader = u.id
+    AND m.outcome IN ('delivered', 'album-member')
+) album ON true
 WHERE u.chat_id = @chat_id AND u.outcome = 'delivered' AND u.id <> @except_id
   AND (CASE WHEN (u.payload->'message'->>'is_topic_message')::boolean THEN (u.payload->'message'->>'message_thread_id')::bigint ELSE 0 END) = @thread_id::bigint
 UNION ALL
