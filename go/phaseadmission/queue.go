@@ -39,8 +39,17 @@ func (e Entry) Parked() bool {
 	return !e.Stop && (e.State == Waiting || e.State == Preparing || e.State == Aborting)
 }
 
-func (e Entry) blocksSweep(maxBypass uint64, now time.Time) bool {
-	if e.Reason != string(Busy) || (!e.BrowserReadiness && e.Bypasses >= maxBypass) {
+func (q *Queue) hasReservation() bool {
+	for _, e := range q.Entries {
+		if e.State == Granted || e.State == Draining {
+			return true
+		}
+	}
+	return false
+}
+
+func (e Entry) blocksSweep(maxBypass uint64, hasReservation bool, now time.Time) bool {
+	if e.Reason != string(Busy) || (!e.BrowserReadiness && hasReservation && e.Bypasses >= maxBypass) {
 		return true
 	}
 	for _, answer := range e.Responses {
@@ -209,13 +218,14 @@ func (q *Queue) Next(now time.Time) *Entry {
 	if q.Sweep == 0 {
 		q.Sweep = 1
 	}
+	hasReservation := q.hasReservation()
 	for i := range q.Entries {
 		e := &q.Entries[i]
 		if e.State != Waiting {
 			continue
 		}
 		if e.TriedIn == q.Sweep {
-			if e.blocksSweep(q.MaxBypass, now) {
+			if e.blocksSweep(q.MaxBypass, hasReservation, now) {
 				return nil
 			}
 			continue
@@ -245,6 +255,7 @@ func (q *Queue) ResampleWaiting(host string, now time.Time) {
 			return
 		}
 	}
+	hasReservation := q.hasReservation()
 	relevant := false
 	for _, e := range q.Entries {
 		if e.State != Waiting {
@@ -254,7 +265,7 @@ func (q *Queue) ResampleWaiting(host string, now time.Time) {
 			return
 		}
 		_, participates := e.Hosts[host]
-		if e.blocksSweep(q.MaxBypass, now) {
+		if e.blocksSweep(q.MaxBypass, hasReservation, now) {
 			if participates {
 				q.ObserveChange()
 			}
@@ -417,12 +428,13 @@ func (q *Queue) Report(t Ticket, host string, answer HostResult, now time.Time) 
 				return nil
 			}
 		}
+		hasReservation := q.hasReservation()
 		for i := range q.Entries {
 			older := &q.Entries[i]
 			if older == e {
 				break
 			}
-			if older.State == Waiting && older.blocksSweep(q.MaxBypass, now) {
+			if older.State == Waiting && older.blocksSweep(q.MaxBypass, hasReservation, now) {
 				e.State, e.Reason = Aborting, string(Unmeasured)
 				return nil
 			}
