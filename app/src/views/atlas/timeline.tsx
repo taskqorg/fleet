@@ -59,7 +59,7 @@ export function through(rows: readonly Mark[], at: number) {
 
 const dateTime = (at: number) => new Date(at).toISOString().replace('T', ' ').replace('Z', ' UTC');
 
-const duration = (ms: number) => {
+export const duration = (ms: number) => {
   const minutes = Math.floor(ms / 60_000);
   return minutes ? (minutes >= 60 ? Math.floor(minutes / 60) + 'h' : '') + minutes % 60 + 'm' : Math.round(ms / 1000) + 's';
 };
@@ -69,7 +69,7 @@ export function Timeline(p: {
   all: readonly Mark[]; activity: readonly Mark[]; selected?: string;
   offset: number; direction: Direction; playing: boolean; speed: Speed; mode: RepeatMode; solo: boolean;
   play: () => void; reverse: () => void; changeSpeed: (speed: Speed) => void; repeat: () => void;
-  seek: (offset: number) => void; soloToggle: () => void; latest: () => void; open: (ids: string[]) => void;
+  seek: (offset: number) => void; soloToggle: () => void; latest: () => void; open: (ids: string[], offset: number) => void;
   adjust: (handle: RangeHandle, delta: number) => void; begin: () => void; finish: () => void;
 }) {
   let overview: HTMLDivElement | undefined;
@@ -158,7 +158,7 @@ export function Timeline(p: {
             '--atlas-dot-stack': dot.ids.slice(1, 5).map((_, i) => '0 ' + (i % 2 ? 1 : -1) * (Math.floor(i / 2) + 1) * 4 + 'px currentColor').join(',') || 'none' }}>
           <Button cls="atlas-activity-dot" label="•" kind="quiet"
             name={utc(dot.lead.at, 3) + ' · ' + action(dot.lead) + (dot.ids.length > 1 ? ' · ' + dot.ids.length + ' events' : '')}
-            pressed={dot.ids.includes(p.selected ?? '')} onClick={() => { p.seek(dot.lead.at - p.start); p.open(dot.ids); }} />
+            pressed={dot.ids.includes(p.selected ?? '')} onClick={() => p.open(dot.ids, dot.lead.at - p.start)} />
         </span>}</For>
       </div>
       <time class="atlas-endpoint" aria-label="Activity end UTC">{utc(p.start + p.span)}</time>

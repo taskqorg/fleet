@@ -3,7 +3,7 @@ import { Button, PickMenu, Presets, SearchBox, VirtualList, glossary } from '../
 import { prefs, prefsRead, savePrefs, scopeIds, useViews } from '../../prefs.ts';
 import { RouteFrameContext, useSearch } from '../../router.ts';
 import type { View as SavedViewShape } from '../../../../packages/view-url/view-url.ts';
-import { access } from '../../access.ts';
+import { access, isAccessCurrent } from '../../access.ts';
 import { feedState } from '../../feed.ts';
 import { personalTabKey } from '../../persist.ts';
 import { useView } from '../../store.ts';
@@ -12,7 +12,7 @@ import {
   accepts, action, activityMs, dayMs, fields, lensLabels, marks, outcomes, sources, value,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
-import { Timeline, advance, adjustWindow, clamp, minSpan, repeatModes, speeds, through, utc, type Direction, type RangeHandle, type RepeatMode, type Speed } from './timeline.tsx';
+import { Timeline, advance, adjustWindow, clamp, duration, minSpan, repeatModes, speeds, through, utc, type Direction, type RangeHandle, type RepeatMode, type Speed } from './timeline.tsx';
 import { createMap, type Extensions } from './map.js';
 import { access as accessKind, colonyPrefix, consequence, context, rowOperation, singletonBuckets, uniqueSuffixes } from './observations.ts';
 
@@ -33,7 +33,7 @@ type View = {
   lens: Lens;
   focus?: Focus;
   event?: string;
-  bundle?: readonly string[];
+  bundle?: { ids: readonly string[]; timeline?: true };
   operation?: string;
   inside: boolean;
   panel: boolean;
@@ -194,16 +194,16 @@ export function Atlas(props: { extensions?: Extensions }) {
   let pendingSave: ReturnType<typeof setTimeout> | undefined;
   let lastResume = '';
   let entered = false;
+  let resumeScope: { generation: number; key: string } | undefined;
   const patch = (data: Partial<View>) => setView(v => ({ ...v, ...data }));
   type Entry = { view: View; offset: number; direction: Direction; scroll: number; routeScroll: number; opener?: Element; returnKey?: string };
   const [back, setBack] = createSignal<Entry[]>([]);
   const [forward, setForward] = createSignal<Entry[]>([]);
   const [wheelActive, setWheelActive] = createSignal(false);
   const [size, setSize] = createSignal({ width: 1, height: 1 });
-  type ScopedSnapshot = { scope: string; reply: AtlasReply };
+  type ScopedSnapshot = { scope: string; until?: number; reply: AtlasReply };
   const [retained, setRetained] = createSignal<ScopedSnapshot | null>(null);
   const [projection, setProjection] = createSignal<ScopedSnapshot | null>(null);
-  let latestPending = false;
   const [showSearch, setSearch] = createSignal(false);
   const [field, setField] = createSignal<ConditionField>();
   const [draft, setDraft] = createSignal('');
@@ -225,21 +225,22 @@ export function Atlas(props: { extensions?: Extensions }) {
     return JSON.stringify([projectIds?.toSorted() ?? [], excludeProjectIds?.toSorted() ?? []]);
   });
   const scope = createMemo(() => JSON.stringify([access.value.generation, preferenceScope()]));
-  const scopedReply = (entry: ScopedSnapshot | null) => entry?.scope === scope() ? entry.reply : null;
-  const tag = (reply: AtlasReply): ScopedSnapshot => ({ scope: scope(), reply });
   const historyEnd = createMemo(() => view().historyEnd);
+  const scopedReply = (entry: ScopedSnapshot | null) =>
+    entry?.scope === scope() && (entry.until === historyEnd() ||
+      (entry.until === undefined && entry.reply.at === historyEnd())) ? entry.reply : null;
   const request = () => access.value.state === 'open' && prefsRead.value && active() && readyScope() === scope()
     ? { ...scopeIds(), day: true, until: historyEnd() } : null;
   const feed = useView('atlas_view', request, { quiet: 6_000, afterCurrent: true, revalidate: true });
   createEffect(() => [scope(), access.value.state === 'open' && prefsRead.value] as const, ([key, ready]) => {
-    clearTimeout(pendingSave);
+    saveResume(true);
+    resumeScope = ready ? { generation: access.value.generation, key: preferenceScope() } : undefined;
     entered = false;
     lastResume = '';
     setReadyScope('');
     setHeld(null);
     setRetained(null);
     setProjection(null);
-    latestPending = false;
     rangeEntry = undefined;
     rangeAnchor = undefined;
     rangePreview = undefined;
@@ -271,13 +272,12 @@ export function Atlas(props: { extensions?: Extensions }) {
     if (ready) setReadyScope(key);
   });
   createEffect(() => feed.data, reply => {
-    if (!reply || !request()) return;
-    const next = tag(reply);
+    const current = request();
+    if (!reply || !current) return;
+    const next: ScopedSnapshot = { scope: scope(), until: current.until, reply };
     setRetained(next);
-    if (latestPending || !scopedReply(projection()) || !view().playing) {
+    if (!scopedReply(projection()) || projection()?.until !== next.until || !view().playing)
       setProjection(next);
-      latestPending = false;
-    }
   });
   const snapshot = createMemo(() => access.value.state === 'open'
     ? scopedReply(held()) ?? scopedReply(projection())
@@ -290,8 +290,8 @@ export function Atlas(props: { extensions?: Extensions }) {
 
   function saveResume(keepalive = false) {
     clearTimeout(pendingSave);
-    if (!entered || rangeEntry || readyScope() !== scope() || access.value.state !== 'open') return;
-    const key = preferenceScope();
+    if (!entered || rangeEntry || !resumeScope || !isAccessCurrent(resumeScope.generation)) return;
+    const { key } = resumeScope;
     const state = resumeValue(view(), offset(), direction());
     const comparable = JSON.stringify(state);
     if (lastResume === comparable) return;
@@ -309,6 +309,7 @@ export function Atlas(props: { extensions?: Extensions }) {
     pendingSave = setTimeout(saveResume, 200);
   }
   createEffect(view, () => { if (entered) changed(); });
+  createEffect(active, visible => { if (!visible) saveResume(true); });
   const [shown, setShown] = createSignal(!document.hidden);
   onSettled(() => {
     const leave = () => saveResume(true);
@@ -401,11 +402,13 @@ export function Atlas(props: { extensions?: Extensions }) {
   const suffix = (r: Mark) => suffixes().get(r.run ?? '');
   const colonyByRun = createMemo(() => new Map(colonies().flatMap(([name, rows]) => rows.map(r => [r.run!, name] as const))));
   const chosen = createMemo(() => {
-    const ids = bundle() ? new Set(bundle()) : null;
-    return visible().filter(r => matches(r, focus()) && (!ids || ids.has(r.id)));
+    const selection = bundle();
+    const ids = selection && new Set(selection.ids);
+    return visible().filter(r => ids ? ids.has(r.id) : matches(r, focus()));
   });
   const selectionRows = createMemo(() => {
     const name = operation();
+    if (bundle()?.timeline) return chosen().toReversed();
     const rows = chosen().slice(0, through(chosen(), revealedAt())).toReversed();
     if (!name) return rows;
     const runCounts = Object.groupBy(visible(), r => r.run ?? '');
@@ -602,8 +605,7 @@ export function Atlas(props: { extensions?: Extensions }) {
   };
   const openSearch = () => {
     if (showSearch()) return;
-    const current = snapshot();
-    setHeld(current ? tag(current) : null);
+    setHeld(projection());
     setSearch(true);
   };
   const setQuery = () => {
@@ -712,7 +714,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       const rows = colonies().find(([id]) => id === name)?.[1];
       if (!rows) return;
       push(opener);
-      patch({ focus: undefined, event: undefined, inside: false, panel: true, operation: colonyName(name), bundle: rows.map(r => r.id) });
+      patch({ focus: undefined, event: undefined, inside: false, panel: true, operation: colonyName(name), bundle: { ids: rows.map(r => r.id) } });
       requestAnimationFrame(() => {
         panel()?.scrollTo(0, 0);
         panel()?.querySelector<HTMLElement>('button.atlas-item')?.focus({ preventScroll: true });
@@ -729,13 +731,18 @@ export function Atlas(props: { extensions?: Extensions }) {
     const r = visible().find(m => m.id === id);
     if (!r || (view().event === id && (view().panel || !showPanel))) return;
     push(opener);
-    patch({ event: id, operation: undefined, bundle: undefined, panel: showPanel || view().panel, focus: { lens: view().lens,
-      key: key(r, view().lens) }, inside: true });
+    selectMark(r, showPanel);
   };
-  const openBundle = (ids: readonly string[]) => {
-    if (ids.length === 1) { pick(ids[0]); return; }
+  const selectMark = (mark: Mark, showPanel: boolean) =>
+    patch({ event: mark.id, operation: undefined, bundle: undefined, panel: showPanel || view().panel, focus: { lens: view().lens,
+      key: key(mark, view().lens) }, inside: true });
+  const openBundle = (ids: readonly string[], position?: number) => {
+    const mark = ids.length === 1 ? visible().find(row => row.id === ids[0]) : undefined;
     push();
-    patch({ bundle: ids, operation: undefined, event: undefined, panel: true, inside: false });
+    if (position !== undefined) seek(position);
+    if (mark) { selectMark(mark, true); return; }
+    patch({ bundle: { ids, timeline: position === undefined ? undefined : true }, operation: undefined,
+      event: undefined, panel: true, inside: false });
     panel()?.scrollTo(0, 0);
   };
   const command = (target: Element, pointer?: MouseEvent) => {
@@ -865,8 +872,7 @@ export function Atlas(props: { extensions?: Extensions }) {
   const latest = () => {
     push();
     const next = scopedReply(retained());
-    if (historyEnd()) latestPending = true;
-    else if (next) setProjection(retained());
+    if (!historyEnd() && next) setProjection(retained());
     patch({ historyStart: undefined, historyEnd: undefined, fixedStart: undefined, span: activityMs });
     setOffset(activityMs);
     setDirection(-1);
@@ -910,6 +916,20 @@ export function Atlas(props: { extensions?: Extensions }) {
     if (!current) return 'Views';
     if (!cleanView()) return current + ' · Modified';
     return Object.hasOwn(presets, current) ? 'Views' : current;
+  };
+  const viewSummary = (state: View, name?: string) => {
+    const group = lensLabels[state.lens];
+    const last = state.historyEnd ?? end();
+    const fragment = state.fixedStart ?? last - state.span;
+    const trail = state.solo ? 'Solo' : duration(Math.max(0, fragment - (state.historyStart ?? last - dayMs)));
+    return [
+      name === group ? '' : group,
+      ...state.filters.map(c => (c.exclude ? 'Exclude ' : '') + c.value),
+      state.query,
+      trail + ' + ' + duration(state.span),
+      name || state.historyEnd !== undefined ? utc(fragment) : '',
+      Math.round(state.z * 100) + '%',
+    ].filter(Boolean).join(' · ');
   };
   const freshness = () => {
     const reply = snapshot();
@@ -1005,8 +1025,14 @@ export function Atlas(props: { extensions?: Extensions }) {
           <span class="atlas-views-label">{viewsLabel()}</span>
         </Button>
         <Show when={showViews()}>
-          <div class="atlas-view-menu" aria-label="Atlas views">
+          <div class="atlas-view-menu" role="group" aria-label="Atlas views">
+            <div class="atlas-view-current">
+              <small>{view().preset && !cleanView() ? 'Modified view' : 'Current view'}</small>
+              <span>{viewSummary(view())}</span>
+            </div>
             <Presets system={Object.keys(presets)} presets={viewList.list.filter(item => !item.system).map(item => item.name)}
+              detail={name => viewSummary(restoreResume(viewList.list.find(item => item.name === name)?.view.extra?.settings, reduced).view, name)}
+              saveLabel="Save current view"
               active={cleanView()} onPick={selectView} onSave={saveNamed} onUnpin={name => {
                 viewList.remove(name);
                 if (view().preset === name) { patch({ preset: null }); changed(); }
@@ -1088,13 +1114,15 @@ export function Atlas(props: { extensions?: Extensions }) {
               requestAnimationFrame(() => panel()?.querySelector<HTMLElement>('button')?.focus());
             }} />
           <span class="atlas-map-counts">
-            <span>Trail <b>{formatCount(solo() ? 0 : trail().length)}</b></span>
-            <span>Activity <b>{formatCount(reached())}/{formatCount(activity().length)}</b></span>
-            <Button label={'Failed ' + formatCount(shownFailures())} cls="atlas-failure" kind="quiet"
-              pressed={filters().some(f => f.field === 'outcome' && f.value === 'Failed')} onClick={() => {
-                const current = filters().find(f => f.field === 'outcome' && f.value === 'Failed');
-                if (current) removeCondition(current); else selectCondition('outcome', 'Failed');
-              }} />
+            <Show when={snapshot()} fallback={<span role="status">{freshness()}</span>}>
+              <span>Trail <b>{formatCount(solo() ? 0 : trail().length)}</b></span>
+              <span>Activity <b>{formatCount(reached())}/{formatCount(activity().length)}</b></span>
+              <Button label={'Failed ' + formatCount(shownFailures())} cls="atlas-failure" kind="quiet"
+                pressed={filters().some(f => f.field === 'outcome' && f.value === 'Failed')} onClick={() => {
+                  const current = filters().find(f => f.field === 'outcome' && f.value === 'Failed');
+                  if (current) removeCondition(current); else selectCondition('outcome', 'Failed');
+                }} />
+            </Show>
             <Show when={feed.error || snapshot()?.sources.some(source => source.state !== 'complete')}>
               <span class="atlas-source-warning" role="status">{feed.error || snapshot()?.sources.every(source => source.state === 'unavailable') ? 'Sources unavailable' : 'Partial source data'}</span>
             </Show>

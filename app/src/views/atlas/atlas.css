@@ -90,12 +90,33 @@
 .atlas-view-menu {
   position: absolute;
   inset: 100% auto auto 10px;
-  max-width: min(32rem, 94%);
+  width: min(325px, 94%);
+  max-height: min(70dvh, 490px);
+  overflow: auto;
+  overscroll-behavior: contain;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 8px;
   box-shadow: var(--elevation-popover);
+}
+.atlas-view-current {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 4px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.atlas-view-current small { flex: none; font-size: inherit; color: var(--fg-muted); }
+.atlas-view-current span { text-align: end; overflow-wrap: anywhere; }
+.atlas-view-menu .presets { flex-direction: column; align-items: stretch; padding-block: 5px; }
+.atlas-view-menu .preset button:first-child { flex: 1; height: auto; min-height: 34px; text-align: start; }
+.atlas-view-menu .preset button small { margin-inline-start: auto; color: var(--fg-muted); text-align: end; overflow-wrap: anywhere; }
+.atlas-view-menu .presets > .btn { justify-content: flex-start; border-top: 1px solid var(--line); }
+.atlas-view-menu .naming input { min-width: 0; width: 100%; }
+@media (pointer: coarse) {
+  .atlas-view-menu .preset button:first-child, .atlas-view-menu .preset .x { min-height: 44px; }
 }
 .atlas-map-counts, .atlas-source-status {
   display: flex;
