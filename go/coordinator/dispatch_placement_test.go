@@ -144,6 +144,12 @@ func TestContinuationPlace(t *testing.T) {
 				change: func(e *dispatchExecution) { e.BotContext = &botExecutionContext{} }},
 			{name: "a reviewer", causes: []string{limit}, resets: 2 * continuationHostWait,
 				change: func(e *dispatchExecution) { e.Dispatch.Reviewer = reviewCodex }},
+			{name: "task placement names another harness", causes: []string{taskPlacementCause},
+				change: func(e *dispatchExecution) { e.taskPlacement = &contract.TaskPlacement{HostId: ptr(host), Harness: ptr("claude")} }, leaves: true},
+			{name: "task placement names another model", causes: []string{taskPlacementCause},
+				change: func(e *dispatchExecution) { e.taskPlacement = &contract.TaskPlacement{Model: ptr("claude-opus-4-7")} }, leaves: true},
+			{name: "task placement pins only a host", causes: []string{taskPlacementCause},
+				change: func(e *dispatchExecution) { e.taskPlacement = &contract.TaskPlacement{HostId: ptr(host)} }},
 		} {
 			run := &dispatchExecution{SessionID: "s", Dispatch: &dispatchSpec{}}
 			if c.waited > 0 {
