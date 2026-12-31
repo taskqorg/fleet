@@ -269,13 +269,61 @@ func boundPostgresReply(cfg *pgx.ConnConfig) {
 // accessArgs: the arguments of a project access tool.
 type accessArgs struct {
 	SQL     string `json:"sql"`
+	Query   string `json:"query"`
 	MaxRows int64  `json:"maxRows"`
 	Path    string `json:"path"`
 	// files_get: only the last bytes of the file.
 	TailBytes *int64 `json:"tailBytes"`
 }
 
-var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
+var (
+	readStatement          = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
+	bracketedReadStatement = regexp.MustCompile(`(?i)^(select|with)\b`)
+)
+
+func isReadStatement(s string, pgTokens []*pg.ScanToken, postgres bool) bool {
+	if readStatement.MatchString(s) {
+		return true
+	}
+	if !strings.HasPrefix(s, "(") {
+		return false
+	}
+	if postgres {
+		for _, t := range pgTokens {
+			if t.Token == pg.Token_ASCII_40 || t.Token == pg.Token_SQL_COMMENT || t.Token == pg.Token_C_COMMENT {
+				continue
+			}
+			return t.Token == pg.Token_SELECT || t.Token == pg.Token_WITH
+		}
+		return false
+	}
+	rest := s
+	for {
+		rest = strings.TrimSpace(rest)
+		if strings.HasPrefix(rest, "(") {
+			rest = rest[1:]
+			continue
+		}
+		if strings.HasPrefix(rest, "/*") {
+			end := strings.Index(rest, "*/")
+			if end < 0 {
+				return false
+			}
+			rest = rest[end+2:]
+			continue
+		}
+		if strings.HasPrefix(rest, "--") || strings.HasPrefix(rest, "#") {
+			nl := strings.IndexByte(rest, '\n')
+			if nl < 0 {
+				return false
+			}
+			rest = rest[nl+1:]
+			continue
+		}
+		break
+	}
+	return bracketedReadStatement.MatchString(rest)
+}
 
 func (q *request) isSQLRead() bool {
 	return q.p.Transport != nil &&
@@ -304,15 +352,17 @@ func parsePostgres(text string) (*pg.ParseResult, error) {
 // since runQuery's QueryContext uses the extended protocol. MySQL refuses every ; that is left.
 func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (string, error) {
 	s := strings.TrimSpace(text)
+	var pgTokens []*pg.ScanToken
 	if postgres { // leading comments as PostgreSQL reads them: block comments nest
 		scan, err := scanPostgres(s)
 		if err != nil {
 			return "", err
 		}
 		start := len(s)
-		for _, t := range scan.Tokens {
+		for i, t := range scan.Tokens {
 			if t.Token != pg.Token_SQL_COMMENT && t.Token != pg.Token_C_COMMENT {
 				start = int(t.Start)
+				pgTokens = scan.Tokens[i:]
 				break
 			}
 		}
@@ -349,7 +399,7 @@ func sqlText(text string, level contract.GatewayAccessLevel, postgres bool) (str
 			return "", errors.New("one statement per call")
 		}
 	}
-	if level == contract.GatewayAccessLevelRead && !readStatement.MatchString(s) {
+	if level == contract.GatewayAccessLevelRead && !isReadStatement(s, pgTokens, postgres) {
 		return "", errors.New("a read grant runs SELECT, SHOW, DESCRIBE, EXPLAIN or WITH only")
 	}
 	return s, nil
@@ -634,8 +684,12 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		text := ""
 		switch q.tool {
 		case "sql_query":
-			if text, err = sqlText(in.SQL, contract.GatewayAccessLevelRead, pg); err != nil {
-				return failed(400, "bad-query", err, "sql: "+in.SQL)
+			sqlArg := in.SQL
+			if strings.TrimSpace(sqlArg) == "" {
+				sqlArg = in.Query
+			}
+			if text, err = sqlText(sqlArg, contract.GatewayAccessLevelRead, pg); err != nil {
+				return failed(400, "bad-query", err, "sql: "+sqlArg)
 			}
 		case "sql_execute":
 			if !pg || a.Level != contract.GatewayAccessLevelWrite {
