@@ -197,7 +197,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     proves these comparison values through DOM and embedded image bytes, with the retained source checked
     separately. The candidate additionally proves consumption of exact offline replies. Its `replay.json`
     entries identify an allowed method, exact path and normalized JSON request body (null for GET), successful
-    status, content type and body. These records are memory-only with no upstream. The reference retains its
+    status, content type and body. Frame metadata can use typed result references. A stream reply with a cursor
+    matches the complete recorded request target, including its cursor. These records are memory-only with
+    no upstream. The reference retains its
     restrictive CSP and its in-page fixture audit. The candidate uses the fixed same-origin fixture policy.
   - The fixed actions expand the comparison, fill an unsent draft, zoom the image, select a side by trusted touch
     when the control is visible, and check image identity, focus, scroll, crop and draft through original-image
@@ -206,6 +208,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     The reset checks the initial and final 100% frames. The profile records allowlisted operation names, counts
     and hashes, with no raw request or response bodies. Unexpected traffic, navigation, downloads, popups,
     ambiguous controls, unproven data or state, and any CSP violation leave the overall result negative.
+    Comparison evidence hashes exact normalized field readbacks. The CSP observer is installed before navigation
+    and must be readable in the main document's isolated world on every sample.
     Retained frames and successful interaction steps remain usable as partial observations. Synthetic checks do
     not qualify the selected product pair or the separate Atlas transfer.
 - `tap` takes a unique CSS selector in the main document. It dispatches one Chromium touch gesture and

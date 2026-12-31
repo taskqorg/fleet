@@ -26,6 +26,7 @@ func browserQuestionsReplayFixture(t *testing.T, root string, negative bool) M {
 		"eventCount": 12, "errorCount": 3}
 	pictureDigests, pictureSources := M{}, M{}
 	replies := []M{}
+	entities, refs, items := []M{}, []M{}, []M{}
 	for idx, side := range []string{"reference", "candidate"} {
 		frameID := fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012d", idx)
 		img := image.NewRGBA(image.Rect(0, 0, 144, 90))
@@ -40,16 +41,25 @@ func browserQuestionsReplayFixture(t *testing.T, root string, negative bool) M {
 		pictureDigests[side] = fmt.Sprintf("%x", sha256.Sum256(buffer.Bytes()))
 		pictureSources[side] = "data:image/png;base64," + body
 		comparison[side] = M{"label": []string{"Frame A", "Frame C"}[idx], "artifactId": frameID}
+		entity := M{"kind": "result", "id": frameID, "state": "stored", "mediaType": "image/png"}
+		entities = append(entities, entity)
+		refs = append(refs, M{"kind": "result", "id": frameID})
+		items = append(items, M{"ref": idx, "kind": "result", "id": frameID, "state": "stored", "mediaType": "image/png"})
 		replies = append(replies, M{"method": "GET", "path": "/api/results/" + frameID, "request": nil,
 			"status": 200, "contentType": "image/png", "body": body})
 	}
 	request := M{"questionId": id}
 	reply := M{"questions": []M{{"id": id, "code": "Q-TST-148", "text": decision,
 		"choiceCard": M{"decision": decision, "options": []M{{"comparison": comparison}}}}}}
-	fixture := M{"route": route, "clock": clock, "entities": []M{},
+	fixture := M{"route": route, "clock": clock, "entities": entities,
 		"responses": []M{{"op": "questions_list", "request": request, "reply": reply}}}
 	replies = append(replies, M{"method": "POST", "path": "/api/ops/questions_list", "request": request,
 		"status": 200, "contentType": "application/json", "body": reply})
+	replies = append(replies,
+		M{"method": "POST", "path": "/api/ops/entity_refs", "request": M{"refs": refs},
+			"status": 200, "contentType": "application/json", "body": M{"items": items}},
+		M{"method": "GET", "path": "/api/stream?cursor=23", "request": nil,
+			"status": 200, "contentType": "text/event-stream", "body": "event: ready\ndata: {\"cursor\":23}\n\n"})
 
 	var builds []string
 	for idx, side := range []string{"reference", "candidate"} {
@@ -88,13 +98,28 @@ func browserCheckQuestionsReplay(t *testing.T, root string, report M, negative b
 		if len(reference) != 4 || len(candidate) != 4 || report["status"] != "failed" ||
 			jAt(reference[0], "transport", "csp", "connect-src /api/errors") == nil ||
 			jStr(reference[1], "error") != "ambiguous-control" ||
-			jAt(candidate[0], "transport", "counts", "unknown-request") == nil {
+			jAt(candidate[0], "transport", "counts", "unknown-request") == nil ||
+			jStr(candidate[1], "error") != "comparison-values-differ" {
 			t.Fatalf("Questions negative controls missing: %s", enc(report))
 		}
 		return
 	}
 	if report["status"] != "replayed" {
-		t.Fatalf("clean Questions replay failed: %s", enc(report))
+		for _, build := range builds {
+			for _, sample := range jArr(build, "samples") {
+				t.Logf("clean Questions %s %v: step=%v error=%v interaction=%v transport=%s",
+					jStr(build, "role"), jAt(sample, "percent"), jAt(sample, "step"), jAt(sample, "error"),
+					jAt(sample, "interaction"), enc(jAt(sample, "transport")))
+			}
+		}
+		t.Fatal("clean Questions replay failed")
+	}
+	for _, index := range []int{1, 2} {
+		reference := jStr(jArr(builds[0], "samples")[index], "input", "valuesSha256")
+		candidate := jStr(jArr(builds[1], "samples")[index], "input", "valuesSha256")
+		if reference == "" || reference != candidate {
+			t.Fatal("Questions observed values differ across the pair")
+		}
 	}
 	for _, build := range builds {
 		samples := jArr(build, "samples")
@@ -168,12 +193,31 @@ const questionsSmokeScript = `;
   const rpc = op => fetch('/api/ops/' + op,{method:'POST',body:JSON.stringify(data.request)});
   if (data.negative) {
     if (ref) void fetch('/api/errors',{method:'POST',body:'{}'}).catch(()=>{});
-    else void rpc('questions_answer').catch(()=>{});
+    else if (innerWidth === 1440) void rpc('questions_answer').catch(()=>{});
   }
   const reply = (await (await rpc('questions_list')).json()).questions[0];
   const comparison = ref ? data.embedded : reply.choiceCard.options[0].comparison;
   const label = ref ? 'Замечание к варианту' : 'Request rework: ' + reply.choiceCard.decision;
   const {scene,version,interval,eventCount,errorCount} = comparison;
+  const displayedVersion = !ref && data.negative && innerWidth === 1152 ? version + '0' : version;
+  const frames = {};
+  if (!ref) {
+    // Follow the candidate's cursor URL and require its replayed ready event.
+    await new Promise((resolve,reject) => {
+      const stream = new EventSource('/api/stream?cursor=23');
+      let cursor;
+      stream.addEventListener('ready',event => { cursor = JSON.parse(event.data).cursor; });
+      stream.onerror = () => { stream.close(); cursor === 23 ? resolve() : reject(Error('stream not replayed')); };
+    });
+    // Like the app, derive the image URL from a stored result returned by entity_refs.
+    const refs = ['reference','candidate'].map(side => ({kind:'result',id:comparison[side].artifactId}));
+    const {items} = await (await fetch('/api/ops/entity_refs',{method:'POST',body:JSON.stringify({refs})})).json();
+    ['reference','candidate'].forEach((side,index) => {
+      const item = items.find(item => item.ref === index);
+      if (item?.kind === 'result' && item.id === refs[index].id && item.state === 'stored' && item.mediaType === 'image/png')
+        frames[side] = '/api/results/' + item.id;
+    });
+  }
   const control = (text,action) => {
     const button = document.createElement('button');
     button.textContent = text;
@@ -188,9 +232,29 @@ const questionsSmokeScript = `;
   const openLabel = word('Открыть сравнение','Open comparison');
   const opener = control(openLabel,() => setOpen(true));
   opener.setAttribute('aria-expanded','false');
-  const expanded = document.createElement('div');
-  expanded.textContent = scene + ' · ' + version + ' · ' + interval + ' · ' +
-    eventCount + word(' событий',' events') + ' · ' + errorCount + word(' ошибки',' errors');
+  const title = document.createElement('p');
+  const heading = document.createElement('strong');
+  heading.textContent = (ref ? scene.split('/').at(-1).trim() : scene) + ' · ' + displayedVersion;
+  title.append(heading);
+  panel.append(title);
+  const expanded = document.createElement('section');
+  expanded.dataset.ui = 'detail-section';
+  if (ref) {
+    const counts = document.createElement('h3');
+    counts.textContent = 'Synthetic group · ' + eventCount + ' событий · ' + errorCount + ' ошибки';
+    const period = document.createElement('p');
+    period.textContent = interval + ' · Runs';
+    expanded.append(counts,period);
+  } else {
+    const context = document.createElement('p');
+    context.className = 'qcard-comparison-context';
+    for (const field of [interval,eventCount + ' events',errorCount + ' errors']) {
+      const span = document.createElement('span');
+      span.textContent = field;
+      context.append(span);
+    }
+    panel.append(context);
+  }
   const back = control(word('К вопросу','Back to question'),() => setOpen(false));
   const output = document.createElement('output');
   output.textContent = '100%';
@@ -217,7 +281,7 @@ const questionsSmokeScript = `;
         if (sibling !== pane && sibling.clientWidth) sibling.scrollTo(pane.scrollLeft,pane.scrollTop);
     };
     const img = images[side] = document.createElement('img');
-    img.dataset.src = ref ? data.pictures[side] : '/api/results/' + record.artifactId;
+    img.dataset.src = ref ? data.pictures[side] : frames[side];
     pane.append(img);
     const original = control(word('Открыть оригинал','Open original'),() => {
       const stage = make('div','qiv-stage');

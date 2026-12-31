@@ -125,6 +125,7 @@ function questionsJSON(value) {
 }
 const questionsKey = (method, route, body) => questionsJSON([method,route,body]);
 const questionsArtifact = /^\/api\/results\/([0-9a-f-]{36})(?:\/preview)?$/;
+const questionsStream = /^\/api\/stream(?:\?cursor=(0|[1-9][0-9]*))?$/;
 
 function questionsRPC(fixture, op, request) {
   if (!questionsObject(request) || !questionsOps.has(op)) return;
@@ -139,8 +140,13 @@ function questionsRPC(fixture, op, request) {
   if (op === 'entity_refs') {
     if (!questionsShape(request,['refs']) || !Array.isArray(request.refs) || !request.refs.length) return;
     const items = request.refs.map((ref,index) => {
-      if (!questionsShape(ref,['id']) && !questionsShape(ref,['code'])) return;
-      const matches = fixture.entities.filter(item => ref.id ? item.id === ref.id : item.code === ref.code);
+      const typed = questionsShape(ref,['kind','id']) && ref.kind === 'result' &&
+        typeof ref.id === 'string' && /^[0-9a-f-]{36}$/.test(ref.id);
+      const byID = questionsShape(ref,['id']) && typeof ref.id === 'string' && ref.id.length > 0;
+      const byCode = questionsShape(ref,['code']) && typeof ref.code === 'string' && ref.code.length > 0;
+      if (!typed && !byID && !byCode) return;
+      const matches = fixture.entities.filter(item => (!typed || item.kind === 'result') &&
+        (byCode ? item.code === ref.code : item.id === ref.id));
       if (matches.length === 1) return {...matches[0],ref:index};
     });
     return items.every(Boolean) ? {items} : undefined;
@@ -202,7 +208,9 @@ function questionsReplayInputs(builds) {
         op = 'artifact-' + side;
         resultRecords.set(reply.path,op);
       } else {
-        op = {'/api/stream':'event-stream','/ui-release.json':'ui-release'}[reply.path];
+        const stream = questionsStream.exec(reply.path);
+        if (stream && (stream[1] === undefined || Number.isSafeInteger(Number(stream[1])))) op = 'event-stream';
+        if (reply.path === '/ui-release.json') op = 'ui-release';
         requireInput(reply.method === 'GET' && reply.request === null && op &&
           (op === 'event-stream' ? reply.contentType === 'text/event-stream' && typeof reply.body === 'string' :
             reply.contentType === 'application/json' && questionsObject(reply.body)));

@@ -31,10 +31,9 @@ async function questionsTransport(context,page,cdp,build,index,percent) {
   const doc = origin + questionsPath;
   const counts = Object.create(null), records = new Map(), inFlight = new Map(), cspIssues = new Set();
   const bump = code => { counts[code] = (counts[code] ?? 0) + 1; };
-  let initial = true, world;
+  let initial = true;
   const realm = 'fleet-questions-audit';
-  await cdp.send('Runtime.enable');
-  cdp.on('Runtime.executionContextCreated', ({context}) => { if (context.name === realm) world = context.id; });
+  await cdp.send('Page.enable');
   await cdp.send('Page.addScriptToEvaluateOnNewDocument',{worldName:realm,source:`{
     const csp = new Map();
     globalThis.readQuestionsCSP = () => [...csp];
@@ -54,10 +53,10 @@ async function questionsTransport(context,page,cdp,build,index,percent) {
   await context.route('**/*',async route => {
     const req = route.request(), method = req.method(), incoming = new URL(req.url());
     if (incoming.origin !== origin) return deny(route,'external-origin');
-    const name = incoming.pathname;
+    const name = incoming.pathname, target = incoming.href.slice(origin.length);
     let frame;
     try { frame = req.frame(); } catch { return deny(route,'unknown-request'); }
-    if (incoming.search || frame !== page.mainFrame()) return deny(route,'unknown-request');
+    if (frame !== page.mainFrame() || (target !== name && name !== '/api/stream')) return deny(route,'unknown-request');
     let response, key;
     if (req.isNavigationRequest()) {
       if (!initial || req.url() !== doc || method !== 'GET') return deny(route,'navigation');
@@ -68,7 +67,7 @@ async function questionsTransport(context,page,cdp,build,index,percent) {
       let data = null;
       try { if (raw !== null) data = JSON.parse(raw); }
       catch { return deny(route,name === '/api/errors' ? 'error-tunnel' : 'unknown-request'); }
-      key = questionsKey(method,name,data);
+      key = questionsKey(method,target,data);
       response = build.replies.get(key);
       if (!response && method === 'GET' && raw === null) {
         const asset = name.slice(1);
@@ -108,9 +107,11 @@ async function questionsTransport(context,page,cdp,build,index,percent) {
       questionsAssert(!Object.keys(counts).length && page.url() === doc,'transport-refused');
     },
     async report() {
-      const result = world === undefined ? undefined : await cdp.send('Runtime.evaluate',{
-        expression:'readQuestionsCSP()',contextId:world,returnByValue:true,
-      }).catch(()=>undefined);
+      const result = await (async () => {
+        const {frameTree} = await cdp.send('Page.getFrameTree');
+        const {executionContextId} = await cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:realm});
+        return cdp.send('Runtime.evaluate',{expression:'readQuestionsCSP()',contextId:executionContextId,returnByValue:true});
+      })().catch(()=>undefined);
       const violations = result?.result?.value;
       const csp = Object.create(null);
       if (!Array.isArray(violations)) bump('csp-audit-unavailable');
@@ -231,19 +232,6 @@ async function questionsReadImage(image,build,index) {
   return {sha256:questionsImageSHA(read.src,build,index),width:read.width,height:read.height};
 }
 
-function questionsComparisonText(text,values,index) {
-  const tidy = value => value.replace(/\s+/g,' ').trim();
-  text = tidy(text);
-  const scene = index === 0 ? values.scene.split('/').at(-1).trim() : values.scene;
-  const locale = index === 0 ?
-    [/(?:^|\s)(\d+) СОБЫТ(?:ИЙ|ИЕ|ИЯ)(?=\s|$)/iu,/(?:^|\s)(\d+) ОШИБ(?:ОК|КА|КИ)(?=\s|$)/iu] :
-    [/(?:^|\s)(\d+) events(?=\s|$)/u,/(?:^|\s)(\d+) errors(?=\s|$)/u];
-  questionsAssert([scene,values.version,values.interval,values.reference.label,values.candidate.label]
-    .every(value => text.toLowerCase().includes(tidy(value).toLowerCase())) &&
-    Number(text.match(locale[0])?.[1]) === values.eventCount && Number(text.match(locale[1])?.[1]) === values.errorCount,
-    'comparison-values-differ');
-}
-
 async function questionsActions(page,cdp,build,index,sample,transport,capture) {
   const names = questionsNames[index], root = await questionsUnique(page.locator(names.root));
   const comparison = index === 0 ? root : await questionsUnique(root.locator(names.comparison));
@@ -290,19 +278,43 @@ async function questionsActions(page,cdp,build,index,sample,transport,capture) {
   const open = async () => { await (await questionsUnique(opener)).click(); await questionsFocus(page,back); };
   await step('expand',open);
   await step('match-input',async () => {
-    const text = await comparison.evaluate(el => {
-      const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
-      const parts = [];
-      while (walker.nextNode()) parts.push(walker.currentNode.textContent);
-      return parts.join(' ');
-    });
-    questionsComparisonText(text,build.values,index);
+    const tidy = value => value.replace(/\s+/g,' ').trim();
+    const exactText = async locator => {
+      questionsAssert(await locator.count() === 1,'comparison-fields-ambiguous');
+      return tidy(await locator.textContent());
+    };
+    const title = await exactText(comparison.locator('p > strong'));
+    const split = title.lastIndexOf(' · ');
+    const scene = split < 0 ? '' : title.slice(0,split);
+    const version = split < 0 ? '' : title.slice(split + 3);
+    let interval, events, errors;
+    if (index === 0) {
+      const detail = comparison.locator('[data-ui="detail-section"]').filter({has:page.getByRole('button',{name:names.back,exact:true})});
+      const heading = (await exactText(detail.locator(':scope > h3'))).split(' · ');
+      questionsAssert(heading.length === 3,'comparison-fields-ambiguous');
+      [,events,errors] = heading;
+      interval = (await exactText(detail.locator(':scope > p').filter({hasText:/^\d{2}:\d{2}.* UTC(?: · |$)/}))).split(' · ')[0];
+    } else {
+      const fields = comparison.locator('.qcard-comparison-context > span');
+      questionsAssert(await fields.count() === 3,'comparison-fields-ambiguous');
+      [interval,events,errors] = (await fields.allTextContents()).map(tidy);
+    }
+    const eventCount = Number(events.match(index === 0 ? /^(\d+) событи[йея]$/u : /^(\d+) events$/u)?.[1]);
+    const errorCount = Number(errors.match(index === 0 ? /^(\d+) ошиб(?:ок|ка|ки)$/u : /^(\d+) errors$/u)?.[1]);
+    const expected = build.values;
+    const expectedScene = index === 0 ? tidy(expected.scene.split('/').at(-1)) : tidy(expected.scene);
+    questionsAssert(scene === expectedScene && version === tidy(expected.version) && interval === tidy(expected.interval) &&
+      eventCount === expected.eventCount && errorCount === expected.errorCount,'comparison-values-differ');
     const images = {};
+    const labels = {};
     for (const side of ['reference','candidate']) {
+      labels[side] = await exactText(selected(side).locator('h3'));
+      questionsAssert(labels[side] === tidy(expected[side].label),'comparison-values-differ');
       images[side] = await questionsReadImage(image(side),build,index);
       questionsAssert(images[side].sha256 === build.pictures[side],'input-image-differs');
     }
-    sample.input = {source:index === 0 ? 'embedded' : 'recorded-replies',valuesSha256:questionsProof(build.values),images};
+    sample.input = {source:index === 0 ? 'embedded' : 'recorded-replies',
+      valuesSha256:questionsProof({scene:tidy(scene.split('/').at(-1)),version,interval,eventCount,errorCount,labels}),images};
   });
   await step('draft',async () => {
     const input = await questionsUnique(field);
