@@ -29,6 +29,16 @@ func TestRunAccess(t *testing.T) {
 	t.Run("read-only", readOnlyRunCannotWrite)
 	t.Run("ACP permission", acpPermissions)
 	t.Run("start arguments", startArgumentsFit)
+	t.Run("work-report tools", func(t *testing.T) {
+		ctx := &delegationContext{Workdir: new("fixture"), ProjectId: new("fixture"), Operations: []fleetOperation{{Name: contract.WorkReportOperation}}}
+		want := []any{"worker_done", contract.WorkReportOperation}
+		if got := mcpToolNames(mcpTools(ctx)); !slices.Equal(got, want) {
+			t.Fatalf("restricted Fleet tools = %v, want %v", got, want)
+		}
+		if _, err := delegationCall("artifact_list", M{}, ctx, nil); err == nil || !strings.Contains(err.Error(), "only its named read and completion") {
+			t.Fatalf("direct artifact_list did not reach the tool restriction: %v", err)
+		}
+	})
 	t.Run("code mode start", codeModeFollowsProfile)
 	t.Run("code mode process", codeProcessIsConfined)
 	t.Run("server filter", serverFilterHidesOtherTools)

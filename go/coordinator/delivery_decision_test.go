@@ -183,6 +183,14 @@ func TestDeliveryRecovery(t *testing.T) {
 		if got := deliveryWorkReportGap(task, report); got != "" {
 			t.Errorf("visual gap was treated as nonvisual: %q", got)
 		}
+		for _, impact := range []string{"visual", "minor-ui"} {
+			task.CompletionRequirements = jsonBytes(map[string]string{"visualImpact": impact})
+			for _, summary := range []string{report + "\n" + browser, browser + "\n" + report} {
+				if got := deliveryWorkReportGap(task, summary); got != "analytics_work_report, project-browser" {
+					t.Errorf("%s mixed gap lost prerequisites: %q", impact, got)
+				}
+			}
+		}
 	})
 	t.Run("work report scope is the authorized check task project", func(t *testing.T) {
 		allowed := &Person{Owner: true}

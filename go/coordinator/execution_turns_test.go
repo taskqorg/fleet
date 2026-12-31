@@ -98,6 +98,11 @@ func TestSQLRules(t *testing.T) {
 			VALUES($1,'completed',$2,'pass',now())`, run, otherHead)
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id) VALUES($1,$2,'publish_draft',
 			jsonb_build_object('number',982401,'sourceExecutionId',$3::text,'headSha',$4::text),$5,$6)`, newID(), target, run, otherHead, testOwnerEmail, other)
+		for _, unavailable := range []string{newID(), foreignReview} {
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id) VALUES($1,$2,'publish_draft',
+				jsonb_build_object('number',982401,'sourceExecutionId',$3::text,'headSha',$4::text),$5,$6)`,
+				newID(), target, unavailable, otherHead, testOwnerEmail, project)
+		}
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			// Use a broad database actor so ordinary RLS does not mask a missing scoped join.
 			args := db.WorkReportRunsParams{WinFrom: now.Add(-time.Minute), WinTo: now.Add(time.Minute)}
@@ -133,8 +138,10 @@ func TestSQLRules(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if len(scopedPrs) != 1 || scopedPrs[0].ExecutionID != run || scopedPrs[0].Number != 982401 ||
-				scopedPrs[0].TaskID != "" || scopedPrs[0].SessionID != "" || scopedPrs[0].ReviewedHead != "" {
+			if len(scopedPrs) != 2 || slices.ContainsFunc(scopedPrs, func(row db.WorkReportPrRunsRow) bool {
+				return row.Number != 982401 || row.ExecutionID != "" && row.ExecutionID != run ||
+					row.TaskID != "" || row.SessionID != "" || row.ReviewedHead != ""
+			}) || scopedPrs[0].ExecutionID == scopedPrs[1].ExecutionID {
 				t.Errorf("scoped publishing leaked a task, session, pull request or review from another project: %+v", scopedPrs)
 			}
 			return nil
@@ -228,6 +235,10 @@ func TestSQLRules(t *testing.T) {
 		if !slices.Equal(names, []string{workReportOperation, "worker_done"}) {
 			t.Fatalf("native work report tool list exposes unexpected operations: %v", names)
 		}
+		status, reply = fixture.callJSON(t, http.MethodPost, contract.RouteArtifactsList.Path, doc{"hostId": host, "executionId": execution}, bearer)
+		if status != http.StatusForbidden || !strings.Contains(js(reply), "The work-report check cannot list artifacts") {
+			t.Fatalf("direct artifact route did not enforce read isolation: HTTP %d: %v", status, reply)
+		}
 
 		for _, name := range []string{"analytics_query", "problem_get", "site_call"} {
 			status, reply := hostTool(execution, command, "tools/call", doc{"name": name, "arguments": doc{}})
@@ -262,6 +273,10 @@ func TestSQLRules(t *testing.T) {
 			return report
 		}
 		_, ordinary, ordinaryCommand := seedRun(ciProject, false)
+		status, reply = fixture.callJSON(t, http.MethodPost, contract.RouteArtifactsList.Path, doc{"hostId": host, "executionId": ordinary}, bearer)
+		if status != http.StatusOK {
+			t.Fatalf("ordinary artifact list: HTTP %d: %v", status, reply)
+		}
 		ordinaryReport := readReport(ordinary, ordinaryCommand)
 		if ordinaryReport.CheckReceiptId != nil {
 			t.Fatalf("ordinary work report unexpectedly has an observation: %q", *ordinaryReport.CheckReceiptId)

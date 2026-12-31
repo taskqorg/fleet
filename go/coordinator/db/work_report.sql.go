@@ -208,10 +208,10 @@ WITH merged AS MATERIALIZED (
   WHERE a.field IN ('publish_draft', 'republish_draft')
     AND coalesce(a.value->>'outcome', 'completed') = 'completed' AND coalesce(a.value->>'error', '') = ''
 )
-SELECT DISTINCT r.project_id, r.number, e.id AS execution_id,
+SELECT DISTINCT r.project_id, r.number, coalesce(e.id, '')::text AS execution_id,
   coalesce(CASE WHEN $1::text IS NULL THEN coalesce(e.review_task_id, s.task_id, e.task_id) ELSE t.id END, '')::text AS task_id,
   coalesce(CASE WHEN $1::text IS NULL THEN e.session_id ELSE s.id END, '')::text AS session_id,
-  coalesce(CASE WHEN EXISTS (
+  coalesce(CASE WHEN e.id IS NOT NULL AND EXISTS (
     SELECT 1 FROM review_result_work rw
     WHERE rw.review_head = r.head AND rw.verdict <> ''
       AND ($1::text IS NULL OR EXISTS (
@@ -219,12 +219,13 @@ SELECT DISTINCT r.project_id, r.number, e.id AS execution_id,
       ))
   ) THEN r.head END, '')::text AS reviewed_head
 FROM receipts r
-JOIN execution e ON e.id = r.execution_id AND e.project_id = r.project_id AND e.kind = 'agent_run'
+LEFT JOIN execution e ON e.id = r.execution_id AND e.project_id = r.project_id AND e.kind = 'agent_run'
 LEFT JOIN session s ON s.id = e.session_id AND s.project_id = r.project_id
   AND ($1::text IS NULL OR s.tombstoned_at IS NULL)
 LEFT JOIN task t ON $1::text IS NOT NULL
   AND t.id = coalesce(e.review_task_id, s.task_id, e.task_id)
   AND t.project_id = r.project_id AND t.tombstoned_at IS NULL
+WHERE $1::text IS NOT NULL OR e.id IS NOT NULL
 `
 
 type WorkReportPrRunsParams struct {

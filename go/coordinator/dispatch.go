@@ -4490,7 +4490,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + sandboxInstruction + "\n\n" + readerInstruction))
 	}
 	if workReportOnly {
-		restrictWorkReportStart(p)
+		if err := restrictWorkReportStart(p); err != nil {
+			return none, err
+		}
 	} else {
 		p.Instructions = ptr(fdesignInstructions(deref(p.ProjectId)) + "\n\n" + deref(p.Instructions))
 	}

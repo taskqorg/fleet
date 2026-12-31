@@ -461,6 +461,19 @@ const hostArtifactListPage = 50
 // newest first, one page per call, so no listing returns an unbounded reply.
 func hostArtifactList(q *Request, b *contract.HostArtifactListRequest) (any, error) {
 	a, ctx := q.app, q.ctx()
+	if err := a.store.Read(ctx, q, func(read *Request) error {
+		link, err := read.db().TaskExecutionLink(read.ctx(), b.ExecutionId)
+		if err != nil || link.SessionID == nil {
+			return err
+		}
+		s, err := sessionMaybe(read, *link.SessionID)
+		if err == nil && s != nil && isWorkReportCheck(deliveryCheckOf(s.rest)) {
+			return fail(403, "The work-report check cannot list artifacts")
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	e, err := execGet(ctx, a, truncate(b.ExecutionId, 200))
 	if err != nil {
 		return nil, err

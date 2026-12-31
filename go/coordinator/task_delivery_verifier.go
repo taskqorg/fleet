@@ -75,9 +75,6 @@ const deliveryWorkReportUnavailable = "Fleet has no saved work-report read for t
 
 // deliveryWorkReportGap identifies a named work-report read without discarding the report's other capabilities.
 func deliveryWorkReportGap(t db.Task, summary string) string {
-	if designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t) {
-		return ""
-	}
 	var names []string
 	for _, line := range strings.Split(strings.ToLower(summary), "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
@@ -93,7 +90,11 @@ func deliveryWorkReportGap(t db.Task, summary string) string {
 		return ""
 	}
 	slices.Sort(names)
-	return strings.Join(slices.Compact(names), ", ")
+	names = slices.Compact(names)
+	if len(names) == 1 && (designImpactOf(t.CompletionRequirements) != "nonvisual" || minorUITask(t)) {
+		return ""
+	}
+	return strings.Join(names, ", ")
 }
 
 // deliveryRepairedReads: the Problem reads a gap report names in any wording, for a report written before its run could

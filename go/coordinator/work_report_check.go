@@ -31,11 +31,11 @@ func isWorkReportCheck(check *deliveryCheckSession) bool {
 
 // workReportCheckOp allows only the named report and the run's own completion on this host route.
 func workReportCheckOp(check *deliveryCheckSession, name string) bool {
-	return !isWorkReportCheck(check) || name == workReportOperation || name == "worker_done"
+	return !isWorkReportCheck(check) || contract.WorkReportCheckTool(name)
 }
 
 // restrictWorkReportStart removes inherited runtime tools from the payload without changing task placement or stored grants.
-func restrictWorkReportStart(p *contract.StartPayload) {
+func restrictWorkReportStart(p *contract.StartPayload) error {
 	for _, key := range []string{"connections", "mcpServers", "skills"} {
 		delete(p.AgentConfig, key)
 	}
@@ -52,10 +52,14 @@ func restrictWorkReportStart(p *contract.StartPayload) {
 	p.FleetOperations = slices.DeleteFunc(p.FleetOperations, func(raw json.RawMessage) bool {
 		return agentView[agentOperation](raw).Name != workReportOperation
 	})
+	if len(p.FleetOperations) != 1 {
+		return fail(403, "The work-report check needs its authorized report operation")
+	}
 	p.Skills, p.GitNetwork = nil, nil
 	// An omitted route leaves native Codex web search to its defaults. With no connections, this route disables web.
 	p.WebRoute = ptr("connections")
 	p.Setup = ptr("skip")
+	return nil
 }
 
 func authorizedWorkReportCheck(q *Request, executionID string) (telemetryCheck, error) {

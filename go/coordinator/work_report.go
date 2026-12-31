@@ -33,7 +33,7 @@ var workReportDefaults = workThresholds{repeatedFailures: 5, smallRunOutputToken
 	sessionsPerTask: 2, reviewSessionsPerTask: 2, stuckHours: 2, reviewProfile: "review"}
 
 const (
-	workReportOperation = "analytics_work_report"
+	workReportOperation = contract.WorkReportOperation
 	workReportHours     = 24
 	workReportTop       = 10
 	workProblemMax      = 120 // runes of a normalized problem
@@ -937,6 +937,9 @@ type workLinkedPr struct {
 func workLinkedPrs(in workReportIn) map[string]workLinked {
 	out := map[string]workLinked{}
 	for _, r := range in.prRuns {
+		if r.ExecutionID == "" {
+			continue // an unresolved receipt affects coverage only
+		}
 		l, ok := out[r.ProjectID]
 		if !ok {
 			l = workLinked{prs: map[int64]*workLinkedPr{}, sources: map[string]bool{}}
