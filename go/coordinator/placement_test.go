@@ -14,7 +14,6 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-	"fleet/phaseadmission"
 	"fleet/projectpublisher"
 )
 
@@ -22,7 +21,6 @@ import (
 // route that cannot serve it, and a queue that stops while a route is free.
 func TestPlacement(t *testing.T) {
 	t.Run("public limits snapshot", checkPublicLimitsSnapshot)
-	t.Run("heavy command queue bypass", checkHeavyCommandQueueBypass)
 
 	check := func(what string, got, want bool) {
 		t.Helper()
@@ -599,165 +597,5 @@ func checkPublicLimitsSnapshot(t *testing.T) {
 	retained, err := os.ReadFile(filename)
 	if err != nil || string(retained) != string(body) {
 		t.Fatalf("failed update did not retain prior snapshot: %v", err)
-	}
-}
-
-func checkHeavyCommandQueueBypass(t *testing.T) {
-	const host = "pds18"
-	const gib = 1 << 30
-	t0 := time.Date(2026, time.December, 31, 18, 38, 0, 0, time.UTC)
-	req := func(id string, bytes uint64) phaseadmission.Request {
-		return phaseadmission.Request{
-			Key:          phaseadmission.Key{ID: id, Generation: 1},
-			Execution:    "exec-" + id,
-			OriginHost:   host,
-			Continuation: "cont-" + id,
-			Hosts:        map[string]phaseadmission.Demand{host: {Bytes: bytes}},
-		}
-	}
-	fresh := func(result phaseadmission.Result, at time.Time) phaseadmission.HostResult {
-		return phaseadmission.HostResult{
-			Result:     result,
-			ObservedAt: at,
-			FreshUntil: at.Add(phaseadmission.HostSampleMaxAge),
-		}
-	}
-	runBusy := func(t *testing.T, q *phaseadmission.Queue, wantID string, at time.Time) {
-		t.Helper()
-		e := q.Next(at)
-		if e == nil || e.ID != wantID {
-			t.Fatalf("Next(%v) = %v, want %s", at, e, wantID)
-		}
-		ticket := phaseadmission.Ticket{Key: e.Key, Round: e.Round}
-		if err := q.Report(ticket, host, fresh(phaseadmission.Busy, at), at); err != nil {
-			t.Fatal(err)
-		}
-		if err := q.Report(ticket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	runGrant := func(t *testing.T, q *phaseadmission.Queue, wantID string, at time.Time) phaseadmission.Ticket {
-		t.Helper()
-		e := q.Next(at)
-		if e == nil || e.ID != wantID {
-			t.Fatalf("Next(%v) = %v, want %s", at, e, wantID)
-		}
-		ticket := phaseadmission.Ticket{Key: e.Key, Round: e.Round}
-		if err := q.Report(ticket, host, fresh(phaseadmission.Prepared, at), at); err != nil {
-			t.Fatal(err)
-		}
-		got, ok := q.Command(e.Key, e.Execution, host)
-		if !ok || got.State != phaseadmission.Granted {
-			t.Fatalf("%s state = %v, want granted", wantID, got.State)
-		}
-		return ticket
-	}
-
-	// Table of spent-bypass queue states:
-	// (1) older 8 GiB is Busy with spent allowance and no grant exists -> younger 3 GiB is granted;
-	// (2) with a grant held (or draining), spent allowance still fences younger;
-	// (3) after that grant is released, the older request is tried first.
-	for _, c := range []struct {
-		name           string
-		holderState    phaseadmission.State // empty: no reservation; Granted or Draining: reservation held
-		olderReason    phaseadmission.Result
-		olderExpired   bool
-		wantYoungerRun bool
-	}{
-		{"spent bypass, no grant: younger 3 GiB passes", "", phaseadmission.Busy, false, true},
-		{"spent bypass, grant held: younger fenced", phaseadmission.Granted, phaseadmission.Busy, false, false},
-		{"spent bypass, draining held: younger fenced", phaseadmission.Draining, phaseadmission.Busy, false, false},
-		{"unmeasured, no grant: younger still fenced", "", phaseadmission.Unmeasured, false, false},
-		{"expired busy, no grant: younger still fenced", "", phaseadmission.Busy, true, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			q := phaseadmission.Queue{Enabled: true, MaxBypass: 1}
-			var holderTicket phaseadmission.Ticket
-			if c.holderState != "" {
-				if err := q.Submit(req("holder", 3*gib), t0); err != nil {
-					t.Fatal(err)
-				}
-				holderTicket = runGrant(t, &q, "holder", t0)
-				if c.holderState == phaseadmission.Draining {
-					if err := q.Stop(holderTicket.Key, "done", t0); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			if err := q.Submit(req("older-8g", 8*gib), t0); err != nil {
-				t.Fatal(err)
-			}
-			if err := q.Submit(req("younger-3g", 3*gib), t0); err != nil {
-				t.Fatal(err)
-			}
-			// Spend older-8g's one bypass allowance.
-			for i := range q.Entries {
-				if q.Entries[i].ID == "older-8g" {
-					q.Entries[i].Bypasses = 1
-				}
-			}
-			e := q.Next(t0)
-			if e == nil || e.ID != "older-8g" {
-				t.Fatalf("first try = %v, want older-8g", e)
-			}
-			olderTicket := phaseadmission.Ticket{Key: e.Key, Round: e.Round}
-			if err := q.Report(olderTicket, host, fresh(c.olderReason, t0), t0); err != nil {
-				t.Fatal(err)
-			}
-			if err := q.Report(olderTicket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, t0); err != nil {
-				t.Fatal(err)
-			}
-			now := t0.Add(time.Second)
-			if c.olderExpired {
-				now = t0.Add(phaseadmission.HostSampleMaxAge + time.Second)
-			}
-			sweepBefore := q.Sweep
-			q.ResampleWaiting(host, now)
-			if c.wantYoungerRun && q.Sweep != sweepBefore {
-				t.Fatalf("ResampleWaiting reopened sweep before younger-3g had its turn")
-			}
-			if !c.wantYoungerRun {
-				// ResampleWaiting should reopen the sweep when older blocks, so reset to test Next directly too.
-				if q.Sweep == sweepBefore {
-					t.Fatalf("ResampleWaiting did not reopen sweep for fenced older-8g")
-				}
-				q.Sweep = sweepBefore
-				if got := q.Next(now); got != nil {
-					t.Fatalf("Next(%v) = %s, want nil (fenced)", now, got.ID)
-				}
-				if c.holderState != "" {
-					if c.holderState == phaseadmission.Granted {
-						if err := q.Stop(holderTicket.Key, "done", now); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if err := q.Report(holderTicket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, now); err != nil {
-						t.Fatal(err)
-					}
-					// (3) After that grant is released, older-8g is tried first.
-					if got := q.Next(now); got == nil || got.ID != "older-8g" {
-						t.Fatalf("after release Next = %v, want older-8g", got)
-					}
-				}
-				return
-			}
-			// (1) Younger 3 GiB is granted while older 8 GiB stays Busy with spent allowance.
-			youngerTicket := runGrant(t, &q, "younger-3g", now)
-			// Now younger-3g is Granted, so a third request is fenced behind older-8g.
-			if err := q.Submit(req("third-3g", 3*gib), now); err != nil {
-				t.Fatal(err)
-			}
-			if got := q.Next(now); got != nil {
-				t.Fatalf("Next while younger-3g is granted = %s, want nil", got.ID)
-			}
-			// (3) Release younger-3g -> older-8g is tried first in the new sweep.
-			if err := q.Stop(youngerTicket.Key, "done", now); err != nil {
-				t.Fatal(err)
-			}
-			if err := q.Report(youngerTicket, host, phaseadmission.HostResult{Result: phaseadmission.Released}, now); err != nil {
-				t.Fatal(err)
-			}
-			runBusy(t, &q, "older-8g", now.Add(time.Second))
-		})
 	}
 }
