@@ -46,8 +46,8 @@ func (e *executor) heavyCacheReclaim(journal string) func(context.Context, heavy
 			if result.requested > 0 {
 				minimumClean = result.minimumClean
 			}
-			fmt.Fprintf(os.Stderr, "heavy command cache reclaim: request=%s generation=%d round=%d boundary=%q outcome=%s requestedBytes=%d leafCurrentBefore=%v leafCurrentAfter=%v\n",
-				refusal.ticket.ID, refusal.ticket.Generation, refusal.ticket.Round, refusal.boundary, result.outcome, result.requested,
+			fmt.Fprintf(os.Stderr, "heavy command cache reclaim: request=%q generation=%d round=%d outcome=%s errno=%d requestedBytes=%d leafCurrentBefore=%s leafCurrentAfter=%s\n",
+				refusal.ticket.ID, refusal.ticket.Generation, refusal.ticket.Round, result.outcome, result.errno, result.requested,
 				reclaimReading(result.before), reclaimReading(result.after))
 		})
 	}
@@ -55,6 +55,7 @@ func (e *executor) heavyCacheReclaim(journal string) func(context.Context, heavy
 
 type cacheReclaimResult struct {
 	outcome       string
+	errno         syscall.Errno
 	requested     uint64
 	before, after *uint64
 	minimumClean  uint64
@@ -219,7 +220,9 @@ func writeExecutorReclaim(ctx context.Context, group *os.Root, lock *os.File, un
 	}
 	control, err := group.OpenFile("memory.reclaim", os.O_WRONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return cacheReclaimResult{outcome: reclaimControlError(err), stop: true}
+		result := cacheReclaimResult{outcome: reclaimControlError(err), stop: true}
+		errors.As(err, &result.errno)
+		return result
 	}
 	defer control.Close()
 	if ctx.Err() != nil || !time.Now().Before(until) || !verifiedReclaimLeaf(group) {
@@ -231,9 +234,10 @@ func writeExecutorReclaim(ctx context.Context, group *os.Root, lock *os.File, un
 	}
 	payload := fmt.Sprintf("%d swappiness=0", amount)
 	// A pollable kernfs descriptor can make os.File.Write retry EAGAIN.
-	// For memory.reclaim it means the kernel already completed a partial attempt.
+	// Both EAGAIN and EINTR can arrive after reclaim has already made progress.
 	n, err := unix.Write(int(control.Fd()), []byte(payload))
 	result := cacheReclaimResult{outcome: "reclaimed", requested: amount, before: before}
+	errors.As(err, &result.errno)
 	after, readErr := current()
 	if readErr == nil {
 		result.after = after
@@ -241,8 +245,13 @@ func writeExecutorReclaim(ctx context.Context, group *os.Root, lock *os.File, un
 	switch {
 	case errors.Is(err, unix.EAGAIN):
 		result.outcome = "partial"
-	case err != nil || n != len(payload):
+	case errors.Is(err, unix.EINTR):
+		result.outcome = "interrupted"
+	case err != nil:
 		result.outcome, result.stop = reclaimControlError(err), true
+		return result
+	case n != len(payload):
+		result.outcome, result.stop = "control-short-write", true
 		return result
 	}
 	if readErr != nil {
