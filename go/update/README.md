@@ -15,6 +15,7 @@
 - `fleet-update replay-executor` verifies a signed release by tag and commit and can replay it on an authorized disposable executor environment. See [exact-release replay](../../docs/designs/fleet-executor-delivery.md#exact-release-replay).
 - The files it shares with the executor are declared in [`contracts/host-files.schema.json`](../../contracts/host-files.schema.json) and generated into `contract`: `update.json` (`contract.UpdateSignal`, written by the executor), `update-state.json` (`contract.UpdateStateFile`, whose `last` the executor sends in its poll), and on PDS18 `pds18-state.json` (`contract.Pds18StateFile`, read by the coordinator). Hosts run mixed versions during an update, so these shapes change only compatibly.
 - The same state file holds the first decisive executor probe for the latest probed release. A matching signal can identify its writer's process start. Missing signals and signals from another release leave that join unknown. The result is read through the existing host diagnosis.
+- The PDS18 Linux unit can report [installed updater evidence](../../docs/designs/fleet-self-update.md#32-one-run) through its existing root span batch.
 
 ## Invariants
 

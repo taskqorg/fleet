@@ -37,7 +37,7 @@ func drainSpanFiles() error {
 		if present[name] = updateSpanFiles[name]; present[name] {
 			continue
 		}
-		if err := storeSpanFile(f, "fleet-update:"+name, "fleet-update"); err != nil {
+		if err := storeUpdateSpanFile(f, name); err != nil {
 			errs = append(errs, err)
 		} else {
 			present[name] = true
@@ -81,12 +81,43 @@ func storeSpanFile(file, key, service string) error {
 	if err != nil {
 		return err
 	}
+	return storeSpanLines(data, key, service, "", "")
+}
+
+func storeUpdateSpanFile(path, name string) error {
+	key := "fleet-update:" + name
+	data := readProtectedUpdaterBatch(name)
+	if data == nil {
+		// Older or unprotected batches still carry the ordinary diagnostic spans.
+		return storeSpanFile(path, key, "fleet-update")
+	}
+	return storeProtectedUpdaterBatch(data, name)
+}
+
+func storeProtectedUpdaterBatch(data []byte, name string) error {
+	var trace, source string
+	if batch := decodeUpdaterBatch(data); batch != nil {
+		trace = batch.trace
+		source = updaterBatchSource(name, data)
+	}
+	return storeSpanLines(data, "fleet-update:"+name, "fleet-update", trace, source)
+}
+
+func storeSpanLines(data []byte, key, service, protectedTrace, source string) error {
 	var buf bytes.Buffer
 	n := 0
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		var s obs.Span
 		if json.Unmarshal(line, &s) != nil || s.Service != service || !obs.Valid(&s) {
 			continue
+		}
+		clearUpdaterEvidence(s.Attrs)
+		if protectedTrace != "" && s.TraceID == protectedTrace {
+			// Use the verified intake, never the producer's attributes, to link these rows to their original file.
+			if s.Attrs == nil {
+				s.Attrs = make(map[string]string)
+			}
+			s.Attrs[updaterSource] = source
 		}
 		s.HostID = obs.HostID
 		s.ProjectID, s.TaskID, s.ExecutionID, s.ExperimentID, s.AccountID = nil, nil, nil, nil, nil

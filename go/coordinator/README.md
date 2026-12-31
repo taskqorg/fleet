@@ -16,6 +16,8 @@ The optional public limits pass writes only the [public limits snapshot](../../d
 
 With a configured span store, the coordinator records [Go profile function readings](../../docs/designs/fleet-telemetry.md#go-profiles) alongside the executor's readings. Full-access callers use `telemetry_query` to read them.
 
+`span_update_evidence.go` joins [installed updater evidence](../../docs/designs/fleet-self-update.md#32-one-run) from the protected spool in the direct `telemetry_trace` read.
+
 [`delivery_proof_reconcile`](../../docs/contracts/task-lifecycle.md#recovery-and-reconciliation) audits delivery-proof stalls from local records. An explicit operator settlement records the fresh forge read, verdict and visible Problem in the same transaction as the task transition.
 
 For a delivery completion gap, call `telemetry_trace` with `deliveryWindow: {fromMs, beforeMs}` in Unix milliseconds. A caller with full access gets the longest retained, completed `pass.delivery` trace whose start falls in that half-open window. The periodic pass records preflight, repository collection, samples, change notification, snapshot and task reconciliation as applicable. Forge read spans distinguish the cache lock, token preparation and outbound request. `delivery.db-begin` covers connection acquisition through PostgreSQL BEGIN. `delivery.db` includes transaction work and settlement, and its `db.ms` and slowest statement cover every statement of the transaction, with the existing GLOBAL and DISPATCH lock waits nested inside it.

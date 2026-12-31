@@ -331,6 +331,8 @@ Every Go program of Fleet enters through `obs.Main(service, version)` and names 
 | nightly backup | one receipt file per stage beside the backup receipts; the coordinator turns it into a span |
 | fleet-watch | a bounded span file in the user's cache folder; it has no host credential, so nothing reads it yet (known gap) |
 
+The protected PDS18 updater batch supports [installed updater evidence](fleet-self-update.md#32-one-run) through a direct full-system trace read. Updater evidence attributes are reserved and do not appear in ordinary span reads or attribute filters.
+
 | Door | Span |
 |---|---|
 | HTTP request | `server`, by route (`obs.Handler`) |
