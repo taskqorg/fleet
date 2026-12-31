@@ -97,7 +97,15 @@ func agentReceiptReplay(q *Request, key, execution, operation, digest string) (a
 		if err := json.Unmarshal(prior.Result, &priorTask); err != nil {
 			return nil, true, err
 		}
-		out, err := readTaskCreateReply(q, priorTask.ID, false)
+		requirements, err := normalizeCompletionRequirements(recOf(q.body)["completionRequirements"])
+		if err != nil {
+			return nil, true, fail(400, "Expected completionRequirements as a JSON object")
+		}
+		experiment, err := taskCreateExperiment(requirements)
+		if err != nil {
+			return nil, true, err
+		}
+		out, err := readTaskCreateReply(q, priorTask.ID, false, experiment)
 		return out, true, err
 	}
 	return json.RawMessage(prior.Result), true, nil

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"unicode/utf8"
@@ -102,11 +103,20 @@ func lookupTaskCreate(q *Request, requestID *string) (string, error) {
 func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, error) {
 	var none taskCreateReply
 
+	cr, crErr := normalizeCompletionRequirements(r.CompletionRequirements)
+	if crErr != nil {
+		return none, fail(400, "Expected completionRequirements as a JSON object")
+	}
+	requestedExperiment, err := taskCreateExperiment(cr)
+	if err != nil {
+		return none, err
+	}
+
 	if id, err := lookupTaskCreate(q, r.RequestId); err != nil || id != "" {
 		if err != nil {
 			return none, err
 		}
-		return readTaskCreateReply(q, id, false)
+		return readTaskCreateReply(q, id, false, requestedExperiment)
 	}
 	if r.Title == "" || utf8.RuneCountInString(r.Title) > 500 {
 		return none, fail(400, "Expected title")
@@ -117,10 +127,6 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
-	cr, crErr := normalizeCompletionRequirements(r.CompletionRequirements)
-	if crErr != nil {
-		return none, fail(400, "Expected completionRequirements as a JSON object")
-	}
 	if err := checkRequiredCapabilities(db.Task{CompletionRequirements: cr}); err != nil {
 		return none, err
 	}
@@ -139,7 +145,6 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		return none, fail(400, "youtrackFollowUp needs youtrackIssue")
 	}
 	var id string
-	var err error
 	if r.YoutrackIssue != nil {
 		if q.taskYoutrack == nil {
 			return none, fail(409, "YouTrack issue verification is missing. Retry task creation with the same requestId")
@@ -211,13 +216,32 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			return none, err
 		}
 	}
-	return readTaskCreateReply(q, id, created)
+	return readTaskCreateReply(q, id, created, requestedExperiment)
 }
 
-func readTaskCreateReply(q *Request, id string, created bool) (taskCreateReply, error) {
+func taskCreateExperiment(requirements json.RawMessage) (*bool, error) {
+	raw, present := recOf(requirements)["experiment"]
+	if !present {
+		return nil, nil
+	}
+	experiment, valid := jsonBool(raw)
+	if !valid {
+		return nil, fail(400, "Expected completionRequirements.experiment to be a boolean")
+	}
+	return &experiment, nil
+}
+
+func readTaskCreateReply(q *Request, id string, created bool, requestedExperiment *bool) (taskCreateReply, error) {
 	detail, err := taskDetail(q, id)
 	if err != nil {
 		return taskCreateReply{}, err
+	}
+	if requestedExperiment != nil {
+		saved, present := recOf(detail.CompletionRequirements)["experiment"]
+		actual, valid := jsonBool(saved)
+		if actual != *requestedExperiment || present && !valid {
+			return taskCreateReply{}, fail(409, fmt.Sprintf("Task %s has a different completionRequirements.experiment. Check the task before release", taskReference(id, detail.Code)))
+		}
 	}
 	detail.Created = &created
 	out := taskCreateReply{TaskCreateReply: detail, SimilarOpenTasks: []contract.SimilarOpenTask{}}
