@@ -1,0 +1,62 @@
+[data-ui=personal-menu] { inline-size: 100%; }
+.personal-page { max-inline-size: 84rem; margin-inline: auto; }
+.personal-layout { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-6); min-inline-size: 0; }
+.personal-layout { grid-template-columns: minmax(17rem, 22rem) minmax(0, 1fr); }
+.personal-catalogue, .personal-order { min-inline-size: 0; }
+.personal-catalogue { container-type: inline-size; }
+.personal-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding-block: 0 var(--space-3); }
+.personal-search { flex: 1 1 14rem; max-inline-size: 26rem; }
+.personal-search .search { display: flex; width: 100%; }
+.personal-search input { min-inline-size: 0; width: 100%; }
+.personal-groups { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; gap: var(--space-4) var(--space-5); }
+.personal-column { min-inline-size: 0; }
+.personal-column > section + section { margin-block-start: var(--space-4); }
+@container (max-width: 38rem) {
+  .personal-groups { display: block; }
+  .personal-group { margin-block-end: var(--space-3); }
+}
+.personal-group h2, .personal-order h2 { margin: 0; font-size: 1rem; font-weight: var(--font-weight-medium); }
+.personal-group h2 { padding: var(--space-2) 0; }
+.personal-group ul, .personal-edit-list { margin: 0; padding: 0; list-style: none; }
+.personal-row, .personal-edit-list > li { display: flex; align-items: center; min-block-size: 2.45rem; border-block-end: 1px solid var(--line); }
+.personal-row:hover, .personal-edit-list > li:hover { background: var(--hover); }
+.personal-row > a, .personal-edit-list > li > a { display: flex; flex: 1; align-items: center; gap: var(--space-2); align-self: stretch; padding-inline: var(--space-2); min-inline-size: 0; text-decoration: none; color: var(--fg); }
+.personal-row > a > span:not(.icon), .personal-edit-list > li > a > span:not(.icon) { min-inline-size: 0; overflow-wrap: anywhere; }
+.personal-row small { margin-inline-start: auto; padding-inline-start: var(--space-2); color: var(--fg-muted); text-align: end; }
+.personal-row .icon, .personal-edit-list .icon { flex: none; color: var(--fg-muted); }
+.personal-row .personal-pin[aria-pressed=true] .icon { color: var(--accent); }
+.personal-pin { flex: none; }
+.personal-order { align-self: start; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.personal-order-head { display: flex; align-items: center; justify-content: space-between; min-height: 1.75rem; }
+.personal-order-toggle, .personal-phone-brand, .personal-reset-mobile { display: none; }
+.personal-edit-list { margin-block: var(--space-2); }
+.personal-detail { margin-block: var(--space-1) var(--space-2); color: var(--fg-muted); }
+.personal-grip { display: grid; place-items: center; inline-size: 1.25rem; cursor: grab; }
+.personal-phone-boundary { border-block-start: 2px solid var(--line); margin-block-start: var(--space-2); }
+.personal-reset { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.shell .personal-shortcut, .shell .personal-more-link { display: flex; align-items: center; gap: var(--space-2); min-block-size: 2rem; padding: var(--space-2); border-radius: var(--radius-sm); text-decoration: none; color: var(--fg); }
+.shell .personal-shortcut { margin-block-start: var(--space-2); }
+.personal-shortcut:hover, .personal-more-link:hover { background: var(--hover); }
+.personal-shortcut[aria-current=page] { background: var(--selected); }
+.rail.mini .personal-shortcut { justify-content: center; }
+.rail.mini .personal-shortcut > span:not(.icon) { position: absolute; clip-path: inset(50%); }
+@media (max-width: 1040px) {
+  .personal-layout { grid-template-columns: minmax(15rem, .85fr) minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .shell[data-personal-menu] .bottom-bar .tab-i { flex: 1 1 0; min-inline-size: 44px; min-block-size: 44px; padding-inline: 2px; }
+  .shell[data-personal-menu] .tab-menu [role=menuitem] { min-block-size: 44px; }
+  .personal-layout { display: flex; flex-direction: column; gap: var(--space-3); padding: 0; }
+  .personal-groups { display: block; }
+  .personal-order { align-self: stretch; }
+  .personal-order-toggle, .shell-h .personal-phone-brand, .personal-reset-mobile { display: inline-flex; }
+  .shell-h .personal-phone-brand { align-items: center; justify-content: center; inline-size: 44px; min-block-size: 44px; margin-inline-start: -8px; }
+  .personal-order-closed { display: none; }
+  .personal-row, .personal-edit-list > li, .shell .personal-more-link, .personal-pin { min-block-size: 44px; }
+  .personal-row > a { flex-wrap: wrap; column-gap: var(--space-2); row-gap: 0; }
+  .personal-row small { max-inline-size: 45%; }
+  .personal-group { margin-block-end: var(--space-3); }
+}
+.personal-more-link.cur { background: var(--selected); }
+.personal-more-link .nm { min-inline-size: 0; overflow-wrap: anywhere; }
+.personal-more-link .nav-count { margin-inline-start: auto; }

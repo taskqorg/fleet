@@ -10,7 +10,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { online, OpError, writeOnce, useAlive, type Ops } from '../api.ts';
 import {
-  BOT_TABS, botAvatarState, botPicture, botColor, botStatusBadge, classifyBotTaskBucket, filterBotRuns, filterBotTasks, reasonLabel, serverRunFilter, sourceLabel, wakeLabel,
+  BOT_TABS, botAvatarState, botPicture, botColor, botPath, botStatusBadge, classifyBotTaskBucket, filterBotRuns, filterBotTasks, reasonLabel, serverRunFilter, sourceLabel, wakeLabel,
   type BotRunFilter, type BotTab, type BotTaskBucket,
   pausedLine,
 } from '../bot-view.ts';
@@ -46,11 +46,6 @@ type BotTask = Ops['bot_tasks']['reply']['tasks'][number];
 const botAvatarWords = { asleep: 'Asleep', working: 'Working now', waiting: 'Waiting for you', failed: 'Last run failed', paused: 'Paused' } as const;
 
 const blank: Settings = { name: '', purpose: '', profileId: '', instructions: '', soul: '' };
-/** A bot's Library route: its D17 code (B-FLT-1), else its id. */
-export const botPath = (b: { id: string; code?: string | null }) => '/library/bots/' + encodeURIComponent(b.code || b.id);
-const path = (b: { id: string; code?: string | null }) => botPath(b);
-
-
 export function BotCreateForm(props: {
   projects: { id: string; label: string; icon: 'folder-open' }[]; onClose: () => void; onSaved: (bot: Bot) => void;
 }) {
@@ -99,8 +94,8 @@ export function BotDetail(props: {
     if (main) main.scrollTop = originView.work;
   };
   const tab = () => BOT_TABS.find(t => t.id === params().get('tab'))?.id ?? 'activity';
-  const tabPath = (tab: BotTab, extra: Record<string, string> = {}) => tab === 'activity' ? path(props.bot)
-    : path(props.bot) + '?' + new URLSearchParams({ tab, ...extra });
+  const tabPath = (tab: BotTab, extra: Record<string, string> = {}) => tab === 'activity' ? botPath(props.bot)
+    : botPath(props.bot) + '?' + new URLSearchParams({ tab, ...extra });
   const openFrom = (url: string, opener: HTMLElement) => go(url, { retainSource: true, opener });
   const showTab = (tab: BotTab) => go(tabPath(tab));
   const setTab = (tab: BotTab) => showTab(tab);
@@ -269,7 +264,7 @@ export function BotDetail(props: {
                 runs={runsOp.data?.runs ?? []}
                 runsRead={runsOp}
                 onSelectTab={setTab}
-                tabHref={t => path(props.bot) + '?' + new URLSearchParams({ tab: t })}
+                tabHref={t => botPath(props.bot) + '?' + new URLSearchParams({ tab: t })}
               />
             </Match>
             <Match when={tab() === 'automations'}>
@@ -286,7 +281,7 @@ export function BotDetail(props: {
                 onFilter={(key, value) => {
                   const next = new URLSearchParams(params());
                   if (value) next.set(key, value); else next.delete(key);
-                  go(path(props.bot) + '?' + next, { replace: true });
+                  go(botPath(props.bot) + '?' + next, { replace: true });
                 }} />
             </Match>
             <Match when={tab() === 'runs'}>
@@ -623,7 +618,7 @@ function BotConfiguration(props: {
   const [, go] = useLocation();
   const memory = () => props.params.get('section') === 'memory';
   const source = () => props.params.get('source') === (memory() ? 'memory' : 'settings');
-  const settingsPath = () => path(props.bot) + '?tab=settings';
+  const settingsPath = () => botPath(props.bot) + '?tab=settings';
   const memoryPath = () => settingsPath() + '&section=memory';
   const sectionPath = () => memory() ? memoryPath() : settingsPath();
   const sourceLabel = () => memory() ? 'Bot project memory' : 'Bot definition';

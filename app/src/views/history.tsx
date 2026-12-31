@@ -15,7 +15,9 @@ import { access } from '../access.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { useSearchBox } from '../url.ts';
-import { scopeIds } from '../prefs.ts';
+import { scopeIds, viewScope } from '../prefs.ts';
+import { MenuViewPresets } from '../personal-menu.tsx';
+import { historyCondition, parseView } from '../../../packages/view-url/view-url.ts';
 import { useHostName } from '../host-names.ts';
 import { REFUSALS } from '../live-stall.ts';
 import { HistorySearch, type SearchChoice } from './history-search.tsx';
@@ -542,12 +544,12 @@ function typedField(text: string): { field?: Field; prefix: string } {
 }
 
 function readCondition(token: string): (Condition & { label: string }) | undefined {
-  try {
-    const [field, value, label, exclude] = JSON.parse(token);
-    if (Object.hasOwn(FIELDS, field) && typeof value === 'string' && value && typeof label === 'string' && label) {
-      return { field, value, label: field === 'kind' ? eventKindLabel(value) ?? label : label, exclude: exclude === true };
-    }
-  } catch { /* A malformed URL condition has no effect. */ }
+  const value = historyCondition(token);
+  if (!value) return;
+  const [name, id, label, exclude] = value;
+  if (!Object.hasOwn(FIELDS, name)) return;
+  const field = name as Field;
+  return { field, value: id, label: field === 'kind' ? eventKindLabel(id) ?? label : label, exclude };
 }
 
 const tokenFor = (item: EventFilter, exclude = false) => JSON.stringify([item.field, item.value, item.label, exclude]);
@@ -682,7 +684,8 @@ export function History() {
     const object = OBJECT_KEYS.some(key => key !== 'hostId' && params.get(key));
     const conditions = readConditions(params);
     const explicitProject = conditions.some(c => c.field === 'project' && !c.exclude);
-    const r: Req = { ...(object || explicitProject ? {} : scopeIds()), timezone };
+    const scope = viewScope(parseView('/history?' + params.toString()) ?? { view: 'history' });
+    const r: Req = { ...(object || explicitProject ? {} : scope), timezone };
     for (const key of OBJECT_KEYS) { const v = params.get(key); if (v) r[key] = v; }
     const section = params.get('section');
     if (section === 'work' || section === 'lab' || section === 'system') r.section = section;
@@ -1093,6 +1096,7 @@ export function History() {
           groups={choices()} error={suggestions.error} retry={suggestions.reload}
           conditions={terms().map(t => ({ timeRange: t.key === 'buckets', label: t.exclude ? `− ${t.label}` : t.label,
             edit: t.editField ? () => editTerm(t) : undefined, remove: () => remove(t) }))} />
+        <MenuViewPresets name="history" />
         <HistoryScale range={chartRange()} intervals={intervals().bins} pending={!validSummary()} selection={calendarDraft() ? undefined : selection()} reset={timeReset()}
           onPeriod={setPeriod} onSelection={setSelection} onPreview={setPreviewing} onCalendarDraft={previewCalendar} />
         <div class="history-results">

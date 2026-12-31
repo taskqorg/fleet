@@ -59,6 +59,7 @@ const LIBRARY: readonly (readonly [earlier: string, target: string])[] = [
 const codeById = new Map<string, string>();
 const idByCode = new Map<string, string>();
 const codesRead = cell(false);
+const codeRevision = cell(0);
 /** Records each project's code (a failed read records none); answers whether anything changed. */
 export function setProjectCodes(ps: readonly { id: string; code?: string | null }[]): boolean {
   codesRead.value = true;
@@ -69,12 +70,17 @@ export function setProjectCodes(ps: readonly { id: string; code?: string | null 
     idByCode.set(p.code.toUpperCase(), p.id);
     changed = true;
   }
+  if (changed) codeRevision.value = codeRevision.peek() + 1;
   return changed;
 }
 /** The project id an address-bar segment names (a code, case-insensitive, or the id itself). */
 export const projectIdOf = (seg: string) => idByCode.get(seg.toUpperCase()) ?? seg;
 /** The segment that names a project in the address bar: its code, else its id. */
-export const projectSegment = (id: string) => codeById.get(id) ?? id;
+export const projectSegment = (id: string) => {
+  // Menu links stay current when project_list resolves or renames the code.
+  codeRevision.value;
+  return codeById.get(id) ?? id;
+};
 /** Whether the address-bar path names one project by a segment that cannot be resolved yet (codes not read); tracked. */
 export function projectCodesPending(path: string): boolean {
   const seg = path.split('?')[0].split('/');

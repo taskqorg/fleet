@@ -24,7 +24,7 @@ export type Row = { id: string; code: string; sortKey: (string | number)[]; it: 
 /** The norms are the fleet repository's history: other repositories' pull requests have none. */
 export type Norms = { stage: (it: Pick<Item, 'stage' | 'repo' | 'release'>) => [number, number] | null; total: [number, number] | null };
 /** The link's own keys: the pace range, the picked bucket, a release, and the project of a project's Delivery facet (routes.ts). */
-export type DeliveryExtra = { range?: string; at?: string; release?: string; project?: string };
+export type DeliveryExtra = { range?: string; at?: string; release?: string; project?: string; scope?: 'all' };
 export type Bucket = DayCol & { start: number; end: number; today: boolean };
 
 export const MIN = 6e4, DAY = 864e5;
@@ -63,6 +63,7 @@ export const sec = (v: number | null | undefined) => ({ value: v == null ? null 
 /** The pace keys of a link: valid values other than the defaults. A link may carry anything (an old one has the text "undefined"). */
 export function deliveryExtra(x: Record<string, string | undefined> | undefined): DeliveryExtra {
   const out: DeliveryExtra = {};
+  if (x?.scope === 'all') out.scope = 'all';
   if (x?.range && x.range !== '7d' && RANGES.some(r => r.id === x.range)) out.range = x.range;
   if (x?.at && /^\d{4}-\d{2}-\d{2}(T\d{2})?$/.test(x.at)) out.at = x.at;
   if (x?.release && (UI_TAG.test(x.release) || /^v[0-9]+(?:\.[0-9]+)*$/.test(x.release))) out.release = x.release;

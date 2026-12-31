@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/patterns/app-shell.md",
+  "route": "/all-sections",
+  "states": {
+    "default": "/all-sections/editor",
+    "empty": "/all-sections/empty",
+    "standard": "/all-sections/standard"
+  },
+  "landmark": "[data-ui=personal-menu]"
+}

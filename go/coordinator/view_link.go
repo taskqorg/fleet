@@ -56,21 +56,23 @@ func bothWays(sorts map[string]string) []string {
 
 // view: one operator-app view state; Project holds nil for "no project".
 type view struct {
-	Bot      string            `json:"bot,omitempty"`
-	View     string            `json:"view"`
-	Focus    string            `json:"focus,omitempty"`
-	Group    string            `json:"group,omitempty"`
-	Preset   string            `json:"preset,omitempty"`
-	Project  []*string         `json:"project,omitempty"`
-	Q        string            `json:"q,omitempty"`
-	Sel      []string          `json:"sel,omitempty"`
-	Sort     string            `json:"sort,omitempty"`
-	State    []string          `json:"state,omitempty"`
-	Triage   string            `json:"triage,omitempty"`
-	Archived bool              `json:"archived,omitempty"`
-	Steps    bool              `json:"steps,omitempty"`  // conversations: the hidden pipeline and Lab steps (filter.listed false)
-	Origin   []string          `json:"origin,omitempty"` // conversations: how they began (filter.origin)
-	Extra    map[string]string `json:"extra,omitempty"`
+	Bot       string            `json:"bot,omitempty"`
+	View      string            `json:"view"`
+	Focus     string            `json:"focus,omitempty"`
+	Group     string            `json:"group,omitempty"`
+	Preset    string            `json:"preset,omitempty"`
+	Project   []*string         `json:"project,omitempty"`
+	Q         string            `json:"q,omitempty"`
+	Sel       []string          `json:"sel,omitempty"`
+	Sort      string            `json:"sort,omitempty"`
+	State     []string          `json:"state,omitempty"`
+	Triage    string            `json:"triage,omitempty"`
+	Archived  bool              `json:"archived,omitempty"`
+	Steps     bool              `json:"steps,omitempty"`     // conversations: the hidden pipeline and Lab steps (filter.listed false)
+	Origin    []string          `json:"origin,omitempty"`    // conversations: how they began (filter.origin)
+	Condition []string          `json:"condition,omitempty"` // History: ordered repeatable filter clauses
+	Text      []string          `json:"text,omitempty"`      // History: ordered repeatable search terms
+	Extra     map[string]string `json:"extra,omitempty"`
 }
 
 func viewStates(name string) []string {
@@ -233,6 +235,10 @@ func viewProblem(v any) string {
 			if _, ok := strs(x); !ok {
 				return "sel must be a list of ids"
 			}
+		case k == "condition" || k == "text":
+			if _, ok := strs(x); !ok {
+				return k + " must be a list of strings"
+			}
 		case k == "q" || k == "preset" || k == "bot":
 			if _, ok := jsonString(x); !ok {
 				return k + " must be a string"
@@ -320,6 +326,14 @@ func parseView(input, origin string) (view, bool) {
 			continue
 		}
 		switch k {
+		case "condition":
+			if x := viewDec(raw, true); x != "" {
+				v.Condition = append(v.Condition, x)
+			}
+		case "text":
+			if x := viewDec(raw, true); x != "" {
+				v.Text = append(v.Text, x)
+			}
 		case "group":
 			if g := viewDec(raw, true); slices.Contains(viewOrder[v.View].groups, g) {
 				v.Group = g
@@ -414,6 +428,17 @@ func must(u *url.URL, err error) *url.URL {
 
 // formatView: the canonical path and query, keys sorted, defaults omitted.
 func formatView(v view) string {
+	if v.View == "delivery" && len(v.Project) == 0 {
+		for _, project := range strings.Split(v.Extra["project"], ",") {
+			switch project {
+			case "":
+			case "-":
+				v.Project = append(v.Project, nil)
+			default:
+				v.Project = append(v.Project, &project)
+			}
+		}
+	}
 	ps := map[string]string{}
 	keys := viewKeys[v.View]
 	has := func(k string) bool { return slices.Contains(keys, k) }
@@ -474,6 +499,22 @@ func formatView(v view) string {
 	for k, x := range v.Extra {
 		if !has(k) {
 			ps[viewEnc(k)] = viewEnc(x)
+		}
+	}
+	if v.View == "history" {
+		for _, field := range []struct {
+			key    string
+			values []string
+		}{{"condition", v.Condition}, {"text", v.Text}} {
+			encoded := []string{}
+			for _, value := range field.values {
+				encoded = append(encoded, viewEnc(value))
+			}
+			if len(encoded) != 0 {
+				ps[field.key] = strings.Join(encoded, "&"+field.key+"=")
+			} else if value := v.Extra[field.key]; value != "" {
+				ps[field.key] = viewEnc(value)
+			}
 		}
 	}
 	q := []string{}

@@ -209,24 +209,41 @@ try {
     await mine.reload();
     await checks(mine, true).waitFor();
     await checks(await liveOf(OWNER), true).waitFor();
-    // Live is pinned like any section, from a menu the rail never clips: the pin survives a reload and focus stays in the rail.
-    const live = (group: string) => mine.locator(`nav.rail .rail-g${group} [data-id="live"] a`);
-    const onLive = () => mine.waitForFunction(() => document.activeElement?.closest('nav.rail .rail-g:not(.pinned) [data-id="live"]'));
-    await live(':not(.pinned)').press('Shift+F10');
-    await mine.keyboard.press('Escape');
-    await onLive();
-    await live(':not(.pinned)').press('Shift+F10');
-    const pinSaved = mine.waitForResponse(r => r.url().endsWith('/person_settings_set') && r.ok());
-    await mine.getByRole('menuitem', { name: 'Pin', exact: true }).click();
-    await onLive();
-    await pinSaved;
+    // Pin a catalogue-only screen. The shortcut persists and its keyboard menu works on a collapsed rail.
+    const menu = mine.getByRole('navigation', { name: 'Personal menu', exact: true });
+    const deliveryLink = menu.locator('[data-id="screen:delivery"] a');
+    const deliveryMenu = mine.getByRole('menu', { name: 'Delivery', exact: true });
+    const menuSaved = (pinned: boolean) => mine.waitForResponse(r =>
+      r.url().endsWith('/person_settings_set') && r.ok() &&
+      r.request().postDataJSON()?.menu?.items?.includes('screen:delivery') === pinned);
+    await menu.getByRole('link', { name: 'All sections', exact: true }).press('Enter');
+    const sections = mine.getByRole('list', { name: 'Sections', exact: true });
+    const pinDelivery = sections.getByRole('button', { name: 'Pin Delivery', exact: true });
+    await pinDelivery.waitFor();
+    assert.equal(await deliveryLink.count(), 0);
+    const pinSaved = menuSaved(true);
+    await pinDelivery.press('Enter');
+    assert.ok((await (await pinSaved).json()).menu.items.includes('screen:delivery'));
+    await sections.getByRole('button', { name: 'Remove Delivery', exact: true }).and(mine.locator(':focus')).waitFor();
+
     await mine.reload();
-    await live('.pinned').waitFor();
-    await mine.getByRole('button', { name: 'Collapse navigation' }).click();
-    await live('.pinned').press('Shift+F10');
-    await mine.getByRole('menuitem', { name: 'Unpin', exact: true }).click();
-    await onLive();
-    assert.equal(await live('.pinned').count(), 0);
+    await deliveryLink.waitFor();
+    await mine.getByRole('button', { name: 'Collapse navigation', exact: true }).press('Enter');
+    await menu.and(mine.locator('nav.rail.mini')).waitFor();
+    await deliveryLink.press('Shift+F10');
+    await deliveryMenu.waitFor();
+    await mine.keyboard.press('Escape');
+    await deliveryMenu.waitFor({ state: 'hidden' });
+    await deliveryLink.and(mine.locator(':focus')).waitFor();
+
+    await deliveryLink.press('Shift+F10');
+    const unpinSaved = menuSaved(false);
+    await deliveryMenu.getByRole('menuitem', { name: 'Unpin', exact: true }).press('Enter');
+    assert.ok(!(await (await unpinSaved).json()).menu.items.includes('screen:delivery'));
+    await deliveryLink.waitFor({ state: 'detached' });
+    await menu.locator('.personal-links a:focus').waitFor();
+    await menu.getByRole('link', { name: 'Fleet Live', exact: true }).press('Enter');
+    await mine.waitForURL(`${origin}/live`);
     const viewer = { email: 'viewer@trial.test', name: 'Viewer', roles: ['viewer'], grants: [{ kind: 'project', id: 'desiign' }] };
     const added = await mine.evaluate(async list => (await fetch('/api/ops/people_set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ people: list }),
@@ -295,7 +312,7 @@ try {
     seed.sql(`UPDATE problem SET held_by=NULL,held_at=NULL WHERE id='fixture-stuck'`);
     await stuck.getByText('No action confirmed', { exact: true }).waitFor();
     assert.equal(await stuck.getByText('Ends on return to').count(), 0, 'an ended hold leaves the open stuck card');
-    console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text, saved choices and the Live pin passed');
+    console.log('app smoke: opened, live update, shell worker, update reload, failed figure, waiting tasks, enlarged text, saved choices and the Delivery pin passed');
     await checkAtlasColdDay(browser, origin);
   } finally {
     await browser.close();

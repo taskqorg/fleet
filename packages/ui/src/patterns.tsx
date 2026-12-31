@@ -322,6 +322,7 @@ export function WorkRoute(p: { active: boolean; children: JSX.Element; ref?: (el
 
 export function AppShell(p: {
   nav: NavItem[]; current: string; onGo: (id: string) => void; children: JSX.Element;
+  personal?: { catalogue: NavItem; action: JSX.Element; toggle: (id: string) => void };
   /** Spotlight providers after the built-in sections one (OR-32): codes, tasks, projects, hosts in the app. */ search?: SpotlightProvider[];
   /** What the palette shows while its query is empty, above the recent items (the app's focus presets). */ searchIdle?: JSX.Element;
   /** The project focus chip (OR-34), on the right of the shell header (OR-43). */ focus?: JSX.Element;
@@ -405,10 +406,11 @@ export function AppShell(p: {
 
   return (
     <SidePanels value={panels}>
-      <div class={['shell', { pending: !ready() }]} data-ui="app-shell" data-wall={p.wall ? '' : undefined} onClick={openRow} style={vars()}>
+      <div class={['shell', { pending: !ready() }]} data-ui="app-shell" data-personal-menu={p.personal ? "" : undefined} data-wall={p.wall ? '' : undefined} onClick={openRow} style={vars()}>
         <a class="skip" href="#main" onClick={e => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
         <NavRail
           items={p.nav}
+          personal={p.personal}
           pinned={pinned()}
           current={p.current}
           onGo={p.onGo}
@@ -432,12 +434,17 @@ export function AppShell(p: {
           pinnedZone={zoneSwitch()}
         />
         {/* OR-60: below 760 px the bottom bar of five replaces the rail (CSS shows one of them). */}
-        <BottomBar items={p.nav} tabs={barTabs} current={p.current} onGo={p.onGo} extra={p.pinnedZone?.on ? done => <RailPinnedStrip {...p.pinnedZone!.zone} onDone={done} /> : undefined} foot={<Show when={p.user}>{u => <UserBlock name={u().name} onLogout={u().onLogout} version={u().version} pinned={zoneSwitch()} />}</Show>} />
+        <BottomBar items={p.nav} tabs={p.personal ? undefined : barTabs} utility={p.personal?.catalogue} current={p.current} onGo={p.onGo} extra={p.pinnedZone?.on ? done => <RailPinnedStrip {...p.pinnedZone!.zone} onDone={done} /> : undefined} foot={<Show when={p.user}>{u => <UserBlock name={u().name} onLogout={u().onLogout} version={u().version} pinned={zoneSwitch()} />}</Show>} />
         <div class="shell-col">
           <Show when={!mini()}><Divider name="rail" /></Show>
           {/* OR-43: one header over the control column and the work area, whatever page is below: the collapse toggle (OR-42),
               the section title and the section's actions (ShellActions) on the left; the focus chip and search on the right. */}
           <header class="shell-h" data-ui="shell-header">
+            <Show when={p.personal}>
+              <a class="brand-link personal-phone-brand" href="/live" aria-label="Fleet Live" onClick={e => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); p.onGo('live'); }}>
+                <span class="brand-mark" aria-hidden="true" />
+              </a>
+            </Show>
             <PanelToggle side="left" class="nav-toggle" open={!mini()} label={mini() ? 'Expand navigation' : 'Collapse navigation'} onToggle={toggle} />
             <h1 class="shell-title">{p.title ?? p.nav.find(n => n.id === p.current)?.label ?? ''}</h1>
             <span class="shell-actions" ref={el => setActs(el)} />
@@ -470,7 +477,7 @@ export function AppShell(p: {
         <Show when={openSpot()} keyed>
           {s => (
             <Spotlight
-              providers={[sectionProvider(p.nav, p.onGo), ...(p.search ?? [])]}
+              providers={[...(p.personal ? [] : [sectionProvider(p.nav, p.onGo)]), ...(p.search ?? [])]}
               memory={memoryFor(s.gen)}
               idle={p.searchIdle}
               onClose={() => setSpot(cur => cur?.seq === s.seq ? null : cur)}

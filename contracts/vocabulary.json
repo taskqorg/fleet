@@ -82,12 +82,13 @@
     {"id": "antigravity", "model": "gemini-4-hydrogen-low", "label": "Antigravity", "balanceOrder": 2, "balanceToken": "Ag", "icon": "antigravity", "login": "agy acp --login (may replace the shared native principal; explicit review required)", "loginArgv": ["acp", "--login"], "assets": true, "steer": true},
     {"id": "acp", "label": "ACP agent", "icon": "bot", "login": "the bound agent's own login command", "loginArgv": null, "assets": false}
   ],
-  "views": ["atlas", "tasks", "conversations", "hosts", "overview", "results", "projects", "delivery"],
+  "views": ["atlas", "tasks", "conversations", "hosts", "overview", "results", "projects", "delivery", "history", "problems"],
   "lists": {
     "tasks": {"keys": ["group", "preset", "project", "q", "sel", "sort", "state", "triage"], "states": ["queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"], "groups": ["priority", "state", "project", "agent", "host", "none"], "sorts": ["-changed", "-created", "changed", "created"], "group": "project", "sort": "-changed"},
     "conversations": {"keys": ["archived", "bot", "group", "origin", "preset", "project", "q", "sel", "sort", "state", "steps"], "states": ["idle", "preparing", "running", "waiting", "succeeded", "failed", "cancelled"], "groups": ["project", "state", "agent", "attention", "none"], "sorts": ["-activity", "-created", "activity", "created"], "group": "project", "sort": "-activity", "origins": ["person", "trigger", "task", "telegram", "fork", "pipeline", "lab", "bot", "direct"]},
     "results": {"keys": ["project", "q", "state"], "states": ["stored", "pending", "failed", "deleted"]},
-    "delivery": {"keys": ["group", "preset", "q", "sel", "sort", "state"], "states": ["pr_open", "pr_ci", "pr_failed", "mq_wait", "mq_ci", "mq_failed", "releasing", "installing", "installed", "merged"], "groups": ["stage", "project", "none"], "sorts": ["-opened", "-since", "opened", "since"], "group": "stage", "sort": "since"}
+    "delivery": {"keys": ["group", "preset", "project", "q", "sel", "sort", "state"], "states": ["pr_open", "pr_ci", "pr_failed", "mq_wait", "mq_ci", "mq_failed", "releasing", "installing", "installed", "merged"], "groups": ["stage", "project", "none"], "sorts": ["-opened", "-since", "opened", "since"], "group": "stage", "sort": "since"},
+    "history": {"keys": ["condition", "project", "text"]}
   },
   "systemViews": {
     "tasks": [{"name": "Needs me", "label": "need me", "state": ["failed", "waiting"]}, {"name": "Running", "label": "running", "state": ["queued", "in_progress", "waiting", "held", "paused"]}],

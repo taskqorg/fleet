@@ -10,6 +10,7 @@ import { online, op } from '../api.ts';
 import { feedState } from '../feed.ts';
 import { closeWork, hasWorkOrigin, useLocation, useSearch } from '../router.ts';
 import { outsideFocus } from '../prefs.ts';
+import { MenuViewPresets } from '../personal-menu.tsx';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
 import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
@@ -81,10 +82,16 @@ function groupIdsOf(rows: readonly ProblemRow[]): Record<ProblemGroupKey, string
 }
 
 export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: string) => void }) {
-  const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 }, { liveObservation: true });
   const search = useSearch();
   const [, go] = useLocation();
-  const outside = () => new URLSearchParams(search()).get('scope') === 'outside';
+  const query = createMemo(() => new URLSearchParams(search()));
+  const outside = () => query().get('scope') === 'outside';
+  const listHref = () => '/problems' + (search() ? '?' + search() : '');
+  const rowHref = (code: string) => path(code) + (search() ? '?' + search() : '');
+  const read = useOp('problems_list', () => ({
+    state: 'open', includeSnoozed: true, limit: 200,
+    minSeverity: query().get('severity') === 'critical' ? 'critical' : undefined,
+  }), { liveObservation: true });
   const tick = useTick(60_000);
   const now = () => tick();
   const listConfirmed = () => isLiveConfirmed(read);
@@ -108,8 +115,8 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
   const unsnooze = useProblemPhaseUpdate(read.refresh, () => panel);
   // Close removes the focused button with the detail: hand focus back to the row, or to the panel once the row is gone.
   const close = () => {
-    const href = path(open()?.code ?? p.id!);
-    p.onOpen('/problems');
+    const href = rowHref(open()?.code ?? p.id!);
+    p.onOpen(listHref());
     requestAnimationFrame(() => (panel?.querySelector<HTMLElement>(`a[href="${CSS.escape(href)}"]`) ?? panel)?.focus());
   };
 
@@ -119,7 +126,17 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
       <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
       <Show when={read.data} fallback={<Show when={!read.error}><Skeleton rows={8} /></Show>}>
         <section class="panel stack" aria-label="Problems" tabindex={-1} ref={el => { panel = el; }}>
-          <Button label={outside() ? 'All problems' : 'Outside focus'} kind="quiet" onClick={() => go(outside() ? '/problems' : '/problems?scope=outside')} />
+          <Button label={outside() ? 'All scope' : 'Outside focus'} kind="quiet" onClick={() => {
+            const next = new URLSearchParams(query());
+            if (outside()) next.delete('scope'); else next.set('scope', 'outside');
+            go('/problems' + (next.size ? '?' + next : ''));
+          }} />
+          <Button label="Critical" kind="quiet" pressed={query().get('severity') === 'critical'} onClick={() => {
+            const next = new URLSearchParams(query());
+            if (next.get('severity') === 'critical') next.delete('severity'); else next.set('severity', 'critical');
+            go('/problems' + (next.size ? '?' + next : ''));
+          }} />
+          <MenuViewPresets name="problems" />
           <p><b>{rows().length.toLocaleString('en')} {rows().length === 1 ? 'problem' : 'problems'}</b></p>
           <Show when={unsnooze.error()}>{error => <ErrorBanner text={error()} />}</Show>
           <Show when={rows().length} fallback={<Empty text="No open problem: nothing is failing that a bot does not already handle." />}>
@@ -142,7 +159,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
                                 ? (x().snoozedUntil ? `Until ${when(x().snoozedUntil!)}` : 'Until cleared')
                                 : when(x().phaseAt)}
                               factTip={x().phase === 'snoozed' && x().snoozedUntil ? moment(t(x().snoozedUntil), now()) : `changed ${moment(t(x().phaseAt), now())}`}
-                              href={path(x().code)} current={x().id === open()?.id} onOpen={() => p.onOpen(path(x().code))}
+                              href={rowHref(x().code)} current={x().id === open()?.id} onOpen={() => p.onOpen(rowHref(x().code))}
                               action={<Show when={x().phase === 'snoozed' && p.canSnooze}>
                                 <Button label="Unsnooze" name={`Unsnooze ${problemTitle(x().text)}`} kind="quiet" disabledReason={unsnooze.busy() ? 'Updating problem' : undefined}
                                   onClick={() => void unsnooze.update({ id: x().id, phase: 'new' })} />

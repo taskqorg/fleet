@@ -64,7 +64,7 @@ export function restorePane(pane: HTMLElement, snapshot: PaneSnapshot, opener?: 
           ?? [...document.querySelectorAll<HTMLElement>('.rail ' + focus + ', .bottom-bar ' + focus)].find(el => el.getClientRects().length > 0)
           ?? undefined;
         if (!target && snapshot.menu && !more?.getClientRects().length)
-          target = document.querySelector<HTMLElement>(`.rail a[href="#/${CSS.escape(snapshot.menu)}"]`) ?? undefined;
+          target = document.querySelector<HTMLElement>(`.rail [data-id="${CSS.escape(snapshot.menu)}"] a, .rail a[href="#/${CSS.escape(snapshot.menu)}"]`) ?? undefined;
         if (!target && focusFallback) {
           for (const sel of focusFallback) {
             const el = pane.querySelector<HTMLElement>(sel);
