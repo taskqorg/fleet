@@ -977,7 +977,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	if gitLabSettingsWrite && !gitLabProjectSettingsBodyAllowed(args) {
 		return refusal(400, "error", "bad-request", "Supply project_id and one or more supported GitLab project merge settings as JSON booleans")
 	}
-	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
+	singleWrite := hygieneWrite || gitLabSettingsWrite || projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && (q.tool == "handoff_post_comment" || q.tool == "handoff_review_apply")
 	if singleWrite && c.KeyPolicy != nil {
 		// These writes require readback before deciding whether to retry.
 		policy := *c.KeyPolicy

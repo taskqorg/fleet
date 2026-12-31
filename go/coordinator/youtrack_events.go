@@ -522,7 +522,9 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 	if failed != nil {
 		cursor = b.CursorMs // Commit verified metadata without consuming failed activity.
 	}
+	var reviews []youtrackReviewWork
 	err = a.store.Write(ctx, nil, locks, func(q *Request) error {
+		reviews = reviews[:0]
 		if err := youtrackGrant(q, b.ProjectID, wholeProject); err != nil {
 			return err
 		}
@@ -546,9 +548,11 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			return err
 		}
 		for _, issue := range observed {
-			if _, err := youtrackReconcileAgreement(q, b, issue); err != nil {
+			observations, err := youtrackReconcileAgreement(q, b, issue)
+			if err != nil {
 				return err
 			}
+			reviews = append(reviews, youtrackReviewWork{issue, observations})
 		}
 		for _, id := range missing {
 			if err := queueYoutrackOutcome(q, id, ""); err != nil {
@@ -557,7 +561,13 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 		}
 		return nil
 	})
-	return errors.Join(err, failed, resolutionErr)
+	var reviewErr error
+	if err == nil {
+		for _, review := range reviews {
+			reviewErr = errors.Join(reviewErr, review.apply(ctx, a, call, b))
+		}
+	}
+	return errors.Join(err, failed, resolutionErr, reviewErr)
 }
 
 // youtrackEarly: the Problems of issues closed before their tasks ended, as one read found them.
@@ -648,7 +658,8 @@ func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.
 	if issue.Updated > through {
 		return fail(409, "YouTrack issue changed during verification")
 	}
-	return a.store.Write(ctx, nil, []string{GLOBAL, "bot:" + b.BotID}, func(q *Request) error {
+	var observations []youtrackAgreementObservationV1
+	err = a.store.Write(ctx, nil, []string{GLOBAL, "bot:" + b.BotID}, func(q *Request) error {
 		saved, err := q.db().YoutrackBindingGet(q.ctx(), b.ID)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && (saved.Disconnected || saved.Revision != b.Revision) {
 			return errNotFound
@@ -666,9 +677,13 @@ func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.
 		if err := early.write(q); err != nil {
 			return err
 		}
-		_, err = youtrackReconcileAgreement(q, b, issue)
+		observations, err = youtrackReconcileAgreement(q, b, issue)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	return (youtrackReviewWork{issue, observations}).apply(ctx, a, call, b)
 }
 
 func youtrackApply(q *Request, b db.YoutrackBinding, issue youtrackIssue, events []youtrackActivity, hint *youtrackSignal) error {

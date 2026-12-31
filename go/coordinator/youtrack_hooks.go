@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-//go:embed youtrack_app/manifest.json youtrack_app/settings.json youtrack_app/handoff.js
+//go:embed youtrack_app/manifest.json youtrack_app/settings.json youtrack_app/handoff.js youtrack_app/entity-extensions.json youtrack_app/review.js youtrack_app/review-tag-removed.js
 var youtrackAppFiles embed.FS
 
 // youtrackAppVersion: the version of the embedded package; a different installed version is replaced.
@@ -41,7 +41,7 @@ func init() { op("youtrack_hooks_connect", youtrackHooksConnect) }
 
 // youtrackAppPackage: the app as the ZIP YouTrack imports, manifest.json at its root; the same bytes on every build.
 func youtrackAppPackage() ([]byte, error) {
-	return zipYoutrackApp(youtrackAppFiles, "youtrack_app", "manifest.json", "settings.json", "handoff.js")
+	return zipYoutrackApp(youtrackAppFiles, "youtrack_app", "manifest.json", "settings.json", "handoff.js", "entity-extensions.json", "review.js", "review-tag-removed.js")
 }
 
 func zipYoutrackApp(files embed.FS, dir string, names ...string) ([]byte, error) {

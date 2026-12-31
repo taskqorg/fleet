@@ -538,6 +538,14 @@ The reconciler supplies the result without changing YouTrack. Any label consumer
 
 For [FLT-135](https://youtrack.ufobe.com/issue/FLT-135#focus=Comments-7-5612.0-0), Alex approved closure on 29 December with the version-one LIFECYCLE and QUALIFY observations and the corresponding end-to-end proof outstanding. The exception applies only to that closure, those criteria and an unverified goal. A failed check or a different gap remains reportable.
 
+### FLT acceptance review queue
+
+The Fleet binding for YouTrack project FLT routes a confirmed discrepancy to the existing `FLT-review` tag. It uses the v1 result from both periodic and event reconciliation. Applying the tag leaves issue status, assignment and history intact. The existing acceptance handoff remains responsible for closure.
+
+The routing action records the basis it handles and verifies the tag through provider readback. It preserves any tag present before the action or whose provenance is uncertain. Fleet removes a tag only when it can still prove ownership of that application and every basis associated with it has an explicit resolution. Unknown observations preserve the tag and its recorded bases. Retrying or restarting reconciles the recorded action with the current provider state before issuing another write.
+
+Routing is opt-in through the coordinator setting `FLEET_YOUTRACK_FLT_REVIEW=1` and requires the matching Fleet handoff app on FLT. Unsetting it stops automatic tag writes. Keep the app’s tag-removal rule active while paused so manual removal invalidates ownership. The app retains the bases on the issue when the tag is manually removed, suppressing a repeat application for those bases until they are resolved. Rollback preserves manual tags and uses verified ownership for any tag cleanup. The existing `FLT-deferred` tag and saved searches classify cards without authorizing intake, closure or deletion. The age search uses YouTrack's relative-date query.
+
 ## YouTrack project handoff
 
 The Connect YouTrack project preset binds a granted YouTrack project, or an explicit set of its immutable issue IDs, to one project PM bot.
