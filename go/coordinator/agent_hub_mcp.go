@@ -1873,6 +1873,7 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		ProjectID  string `json:"projectId"`
 		Connection string `json:"connection"`
 		SQL        string `json:"sql"`
+		Query      string `json:"query"`
 		MaxRows    *int   `json:"maxRows"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -1917,7 +1918,11 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 	}
 	var gwArgs any = struct{}{}
 	if tool == "sql_query" || tool == "sql_execute" {
-		if strings.TrimSpace(args.SQL) == "" {
+		sqlArg := args.SQL
+		if tool == "sql_query" && strings.TrimSpace(sqlArg) == "" {
+			sqlArg = args.Query
+		}
+		if strings.TrimSpace(sqlArg) == "" {
 			return hubToolOutcome{projectID: &pid, connection: connName}, fail(400, "sql is required")
 		}
 		maxRows := 100
@@ -1927,7 +1932,7 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		gwArgs = struct {
 			SQL     string `json:"sql"`
 			MaxRows int    `json:"maxRows"`
-		}{SQL: args.SQL, MaxRows: maxRows}
+		}{SQL: sqlArg, MaxRows: maxRows}
 	}
 	callCtx := ctx
 	target := gatewayTarget(tok, tool != "sql_execute")

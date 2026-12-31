@@ -34,16 +34,29 @@ func readStatements(t *testing.T) {
 		{"  -- note\n/* x */ select 1", "select 1", true},
 		{"WITH a AS (SELECT 1) SELECT * FROM a", "WITH a AS (SELECT 1) SELECT * FROM a", true},
 		{"SHOW TABLES", "SHOW TABLES", true},
+		{"(SELECT k, count(*) FROM t GROUP BY k ORDER BY k);", "(SELECT k, count(*) FROM t GROUP BY k ORDER BY k)", true},
+		{"((/* note */ SELECT 1) UNION ALL (SELECT 2)) ORDER BY 1", "((/* note */ SELECT 1) UNION ALL (SELECT 2)) ORDER BY 1", true},
+		{"(WITH a AS (SELECT 1) SELECT * FROM a) UNION (SELECT 2)", "(WITH a AS (SELECT 1) SELECT * FROM a) UNION (SELECT 2)", true},
 		{"SELECT 1; DROP TABLE project", "", false},
+		{"(SELECT 1); DROP TABLE project", "", false},
+		{"(DELETE FROM project)", "", false},
+		{"(INSERT INTO project VALUES (1))", "", false},
+		{"(UPDATE project SET a=1)", "", false},
+		{"()", "", false},
 		{"DELETE FROM project", "", false},
 		{"INSERT INTO project SELECT * FROM project", "", false},
 		{"selectx 1", "", false},
 		{"", "", false},
 		{"/* open", "", false},
+		{"(/* open", "", false},
 	} {
 		got, err := sqlText(c.in, read, false)
 		if (err == nil) != c.ok || got != c.want {
-			t.Errorf("%q: %q %v, want %q ok %v", c.in, got, err, c.want, c.ok)
+			t.Errorf("mysql %q: %q %v, want %q ok %v", c.in, got, err, c.want, c.ok)
+		}
+		got, err = sqlText(c.in, read, true)
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("postgres %q: %q %v, want %q ok %v", c.in, got, err, c.want, c.ok)
 		}
 	}
 	if _, err := sqlText("UPDATE project SET a=1", contract.GatewayAccessLevelWrite, true); err != nil {
@@ -62,12 +75,16 @@ func readStatements(t *testing.T) {
 		t.Errorf("leading nested comment: %q %v", got, err)
 	}
 	for _, s := range []string{"select ';'; commit", "select 1 -- ;\n; delete from t", "select $$;$$; drop table t",
-		`select 'a\'; rollback; --'`, "select /* ; */ 1; set transaction read write"} {
+		`select 'a\'; rollback; --'`, "select /* ; */ 1; set transaction read write",
+		"(select 1); drop table t", "(select 1) -- ;\n; delete from t"} {
 		_, readErr := sqlText(s, read, true)
 		_, writeErr := writeStatement(s, nil)
 		if readErr == nil || writeErr == nil {
 			t.Errorf("%q passed: sql_query %v, sql_execute %v", s, readErr, writeErr)
 		}
+	}
+	if got, err := sqlText("(/* outer /* inner */ */ SELECT ';') UNION ALL (SELECT 'a')", read, true); err != nil || got != "(/* outer /* inner */ */ SELECT ';') UNION ALL (SELECT 'a')" {
+		t.Errorf("bracketed postgres select with nested comment and quoted semicolon: %q %v", got, err)
 	}
 }
 
@@ -144,6 +161,32 @@ func readOnlyTransaction(t *testing.T) {
 		got := call("sql_query", "WITH x AS (INSERT INTO t VALUES (1) RETURNING id) SELECT * FROM x", "person@example.test")
 		if got.status != 200 || !probe.ran || !probe.readOnly || !probe.rolledBack || probe.committed {
 			t.Errorf("%s grant: sql_query answered %d %s with transaction %+v", level, got.status, got.body, *probe)
+		}
+	}
+
+	// sql_query accepts query as an alias when sql is absent, while keeping read-only and single-statement enforcement.
+	transport := contract.GatewayTransportPostgres
+	a := &contract.GatewayAccess{Level: contract.GatewayAccessLevelRead}
+	callRaw := func(args map[string]json.RawMessage) (*answer, *readOnlyProbe) {
+		probe := &readOnlyProbe{}
+		g := &gateway{config: &config{requestTimeout: time.Second}}
+		g.access.links = map[string]*accessLink{"db": {ident: accessIdent(a), db: sql.OpenDB(probe)}}
+		q := &request{connection: "db", tool: "sql_query", p: provider{Transport: &transport}, c: connection{Access: a}}
+		return g.serveAccess(nil, t.Context(), q, args, "application/json"), probe
+	}
+	if got, probe := callRaw(map[string]json.RawMessage{"query": json.RawMessage(`"(SELECT 1)"`)}); got.status != 200 || !probe.ran || !probe.readOnly || !probe.rolledBack || probe.committed {
+		t.Errorf("query alias bracketed SELECT: status %d %s tx %+v", got.status, got.body, *probe)
+	}
+	if got, probe := callRaw(map[string]json.RawMessage{"sql": json.RawMessage(`"SELECT 1"`), "query": json.RawMessage(`"DELETE FROM t"`)}); got.status != 200 || !probe.ran {
+		t.Errorf("sql takes precedence over query: status %d %s", got.status, got.body)
+	}
+	for _, bad := range []map[string]json.RawMessage{
+		{"query": json.RawMessage(`"DELETE FROM t"`)},
+		{"query": json.RawMessage(`"SELECT 1; DROP TABLE t"`)},
+		{},
+	} {
+		if got, probe := callRaw(bad); got.status != 400 || got.err != "bad-query" || probe.begun {
+			t.Errorf("query alias refusal %v: status %d err %q begun %v", bad, got.status, got.err, probe.begun)
 		}
 	}
 }
