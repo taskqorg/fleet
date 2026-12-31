@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -56,32 +55,26 @@ var (
 )
 
 // spawnWindowsExe starts a Windows .exe on WSL. When binfmt_misc has lost its WSLInterop
-// registration (ENOEXEC), it retries once through /init with the kernel's P-flag argv
-// layout: [/init, <full-path>, <original argv[0]>, <original argv[1:]...>].
+// registration (ENOEXEC), it retries once through /init inside the same supervise span using
+// the kernel's P-flag argv layout: [/init, <full-path>, <original argv[0]>, <original argv[1:]...>].
 func spawnWindowsExe(spec supervise.Spec) (*supervise.Proc, error) {
-	proc, err := supervise.Spawn(spec)
-	if !errors.Is(err, syscall.ENOEXEC) {
-		return proc, err
-	}
 	orig := spec.Cmd
-	exe, absErr := filepath.Abs(orig.Path)
-	if absErr != nil {
-		exe = orig.Path
+	spec.Fallback = func() *exec.Cmd {
+		exe, err := filepath.Abs(orig.Path)
+		if err != nil {
+			exe = orig.Path
+		}
+		args := orig.Args
+		if len(args) == 0 {
+			args = []string{exe}
+		}
+		c := newCmd(wslInit, orig.Dir)
+		c.Args = append([]string{wslInit, exe}, args...)
+		c.Env = orig.Env
+		c.Stdout, c.Stderr, c.Stdin = orig.Stdout, orig.Stderr, orig.Stdin
+		return c
 	}
-	args := orig.Args
-	if len(args) == 0 {
-		args = []string{exe}
-	}
-	fallback := newCmd(wslInit, orig.Dir)
-	fallback.Args = append([]string{wslInit, exe}, args...)
-	fallback.Env = orig.Env
-	fallback.Stdout, fallback.Stderr, fallback.Stdin = orig.Stdout, orig.Stderr, orig.Stdin
-	spec.Cmd = fallback
-	proc, err2 := supervise.Spawn(spec)
-	if err2 != nil {
-		return nil, fmt.Errorf("%w; %s fallback: %w", err, wslInit, err2)
-	}
-	return proc, nil
+	return supervise.Spawn(spec)
 }
 
 func noteHostDiskState(err error) {

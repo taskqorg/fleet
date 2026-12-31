@@ -19,6 +19,7 @@ import (
 
 	"fleet/contract"
 	"fleet/executor/supervise"
+	"fleet/obs"
 )
 
 // Own test O3: cleanup, teardown and a new start delete no work that is in use, not stored elsewhere, or the only copy.
@@ -107,6 +108,10 @@ func wslExeFallbackThroughInit(t *testing.T) {
 	t.Cleanup(func() { wslInit = prevInit })
 	wslInit = fakeInit
 
+	var spans []*obs.Span
+	obs.SetSink(func(s *obs.Span) { spans = append(spans, s) })
+	t.Cleanup(func() { obs.SetSink(nil) })
+
 	cmd := newCmd(exe, "")
 	cmd.Args = append(cmd.Args, "-NoProfile", "-Command", "ok")
 	var out bytes.Buffer
@@ -117,6 +122,9 @@ func wslExeFallbackThroughInit(t *testing.T) {
 	want := strings.Join([]string{exe, exe, "-NoProfile", "-Command", "ok"}, "\n") + "\n"
 	if out.String() != want {
 		t.Errorf("fallback args:\ngot:  %q\nwant: %q", out.String(), want)
+	}
+	if len(spans) != 1 || spans[0].Name != "exec.powershell.exe" || spans[0].Outcome != "ok" {
+		t.Errorf("fallback spans = %+v, want single ok exec.powershell.exe span", spans)
 	}
 
 	wslInit = filepath.Join(dir, "missing-init")

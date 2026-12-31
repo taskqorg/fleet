@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -18,6 +19,8 @@ import (
 // Spec: one child. Cmd is configured by the caller (path, args, env, files, pipes) and started by Spawn.
 type Spec struct {
 	Cmd *exec.Cmd
+	// Fallback, when set, builds a replacement command to run inside the same span if Cmd.Start fails with ENOEXEC.
+	Fallback func() *exec.Cmd
 	// Context places the child's span; nil is its own trace.
 	Context context.Context
 	// SameGroup keeps the child in the caller's process group (a guardian whose own group is the unit); kills then
@@ -50,14 +53,27 @@ type Proc struct {
 // Spawn starts s.Cmd and reaps it in the background.
 func Spawn(s Spec) (*Proc, error) {
 	c := s.Cmd
-	if !s.SameGroup {
-		if c.SysProcAttr == nil {
-			c.SysProcAttr = &syscall.SysProcAttr{}
+	prep := func(cmd *exec.Cmd) {
+		if !s.SameGroup {
+			if cmd.SysProcAttr == nil {
+				cmd.SysProcAttr = &syscall.SysProcAttr{}
+			}
+			cmd.SysProcAttr.Setpgid = true
 		}
-		c.SysProcAttr.Setpgid = true
 	}
+	prep(c)
 	ran := obs.Child(cmp.Or(s.Context, context.Background()), c.Path)
-	if err := c.Start(); err != nil {
+	err := c.Start()
+	if errors.Is(err, syscall.ENOEXEC) && s.Fallback != nil {
+		c = s.Fallback()
+		prep(c)
+		if err2 := c.Start(); err2 != nil {
+			err = fmt.Errorf("%w; %s fallback: %w", err, c.Path, err2)
+		} else {
+			err = nil
+		}
+	}
+	if err != nil {
 		ran(err)
 		return nil, err
 	}
