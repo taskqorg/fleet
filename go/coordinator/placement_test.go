@@ -182,6 +182,38 @@ func TestPlacement(t *testing.T) {
 				t.Errorf("%s: eligible models %q, want %q", tc.name, got, tc.want)
 			}
 		}
+		for _, tc := range []struct {
+			name          string
+			project       string
+			requirements  string
+			designPending bool
+			want          string
+		}{
+			{"visual before selection", "fleet", `{"visualImpact":"visual"}`, true, "worker,designer"},
+			{"visual after selection", "fleet", `{"visualImpact":"visual"}`, false, "worker"},
+			{"unknown before selection", "fleet", `{"visualImpact":"unknown"}`, true, "worker,designer"},
+			{"unknown after selection", "fleet", `{"visualImpact":"unknown"}`, false, "worker"},
+			{"nonvisual", "fleet", `{"visualImpact":"nonvisual"}`, true, "worker"},
+			{"other project", "other", `{"visualImpact":"visual"}`, true, "worker"},
+		} {
+			if got := strings.Join(taskPlacementRoles(tc.project, []byte(tc.requirements), tc.designPending), ","); got != tc.want {
+				t.Errorf("%s: roles %q, want %q", tc.name, got, tc.want)
+			}
+		}
+		for _, tc := range []struct {
+			profileClass, boundClass string
+			want                     bool
+		}{
+			{codingClass, codingClass, true},
+			{codingClass, codingRecoveryClass, true},
+			{codingRecoveryClass, codingClass, false},
+			{"strong", codingRecoveryClass, false},
+			{codingClass, "strong", false},
+		} {
+			if got := profileAllowsModelClass(tc.profileClass, tc.boundClass); got != tc.want {
+				t.Errorf("profileAllowsModelClass(%q, %q) = %v, want %v", tc.profileClass, tc.boundClass, got, tc.want)
+			}
+		}
 	})
 
 	// Models.

@@ -74,8 +74,15 @@ func taskPlacementLabel(p *contract.TaskPlacement) string {
 	return strings.Join(fields, ", ")
 }
 
+func taskPlacementRoles(project string, requirements []byte, designPending bool) []string {
+	if impact := designImpactOf(requirements); designPending && project == "fleet" && (impact == "visual" || impact == "unknown") {
+		return []string{"worker", "designer"}
+	}
+	return []string{"worker"}
+}
+
 // A configured role defines the model choices a task can select. Live availability is checked by dispatch.
-func validateTaskPlacement(q *Request, project string, requirements []byte, p *contract.TaskPlacement) error {
+func validateTaskPlacement(q *Request, project string, requirements []byte, p *contract.TaskPlacement, designPending bool) error {
 	if p == nil {
 		return nil
 	}
@@ -117,17 +124,14 @@ func validateTaskPlacement(q *Request, project string, requirements []byte, p *c
 	if p.Harness != nil && !hostAllows(*p.Harness) {
 		return fail(400, fmt.Sprintf("Host %q disallows harness %q", host.ID, *p.Harness))
 	}
-	roles := []string{"worker"}
-	if impact := designImpactOf(requirements); project == "fleet" && (impact == "visual" || impact == "unknown") {
-		roles = append(roles, "designer")
-		if host != nil {
-			platform, err := taskPlacementHostPlatform(q, host)
-			if err != nil {
-				return err
-			}
-			if contract.Platform(platform).Valid() && !fleetDesignPlatformAllowed(platform) {
-				return fail(400, fmt.Sprintf("The designer role requires Linux, but host %q is %s", host.ID, platform))
-			}
+	roles := taskPlacementRoles(project, requirements, designPending)
+	if slices.Contains(roles, "designer") && host != nil {
+		platform, err := taskPlacementHostPlatform(q, host)
+		if err != nil {
+			return err
+		}
+		if contract.Platform(platform).Valid() && !fleetDesignPlatformAllowed(platform) {
+			return fail(400, fmt.Sprintf("The designer role requires Linux, but host %q is %s", host.ID, platform))
 		}
 	}
 	mappings := presetSettingsOf(settings).Roles
@@ -217,7 +221,11 @@ func editTaskPlacement(q *Request, t db.Task, edit *contract.TaskPlacement, set 
 	if assigned {
 		return fail(409, "Let the task's assigned work settle or stop its run before changing placement")
 	}
-	if err := validateTaskPlacement(q, deref(t.ProjectID), t.CompletionRequirements, p); err != nil {
+	choice, err := designSelection(q, t)
+	if err != nil {
+		return err
+	}
+	if err := validateTaskPlacement(q, deref(t.ProjectID), t.CompletionRequirements, p, !hasDesignSelection(choice)); err != nil {
 		return err
 	}
 	set.SetPlacement, set.Placement = true, taskPlacementBytes(p)
