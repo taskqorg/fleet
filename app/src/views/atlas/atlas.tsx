@@ -1021,6 +1021,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       <div class="atlas-explore" role="group" aria-label="Exploration history">
         <Button label={viewsLabel()} icon="layers-2" cls="atlas-views-trigger" kind="quiet"
           name={viewsLabel() === 'Views' ? 'Atlas views' : viewsLabel()}
+          tip={viewsLabel()}
           expanded={showViews()} onClick={() => { closeSearch(); setShowViews(!showViews()); }}>
           <span class="atlas-views-label">{viewsLabel()}</span>
         </Button>
