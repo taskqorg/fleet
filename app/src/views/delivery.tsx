@@ -15,7 +15,7 @@ import { useListPage, ListPagePanel, type LocalList, type Frame } from '../list-
 import { SYSTEM_VIEWS } from '../system-views.ts';
 import { useUrlView } from '../url.ts';
 import { DEFAULT_DELIVERY_GROUP, DEFAULT_DELIVERY_SORT, type View } from '../../../packages/view-url/view-url.ts';
-import { scopeIds, prefs, prefsRead } from '../prefs.ts';
+import { viewScope, prefs, prefsRead } from '../prefs.ts';
 import {
   FLEET, ORDER, releaseLabel, idOf, providerLabel, deliveryExtra, bucketsOf, doneOnly, normKey, ms,
   kept, missing, failed, alertOf, fromHistory,
@@ -34,7 +34,7 @@ export function Delivery(props: { id?: string; project?: string; frame?: Frame }
   const urlView = useUrlView('delivery');
   const scope = createMemo(() => {
     if (props.project) return { projectIds: [props.project] };
-    return urlView.view.project?.length ? { projectIds: urlView.view.project.map(id => id ?? '-') } : scopeIds();
+    return viewScope(urlView.view);
   });
   const focus = createMemo(() => scope().projectIds ?? []);
   const now = useTick(60_000);

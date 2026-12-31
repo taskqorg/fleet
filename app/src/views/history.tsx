@@ -15,7 +15,7 @@ import { access } from '../access.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp } from '../store.ts';
 import { useSearchBox } from '../url.ts';
-import { scopeIds } from '../prefs.ts';
+import { scopeIds, viewScope } from '../prefs.ts';
 import { MenuViewPresets } from '../personal-menu.tsx';
 import { historyCondition, parseView } from '../../../packages/view-url/view-url.ts';
 import { useHostName } from '../host-names.ts';
@@ -684,8 +684,7 @@ export function History() {
     const object = OBJECT_KEYS.some(key => key !== 'hostId' && params.get(key));
     const conditions = readConditions(params);
     const explicitProject = conditions.some(c => c.field === 'project' && !c.exclude);
-    const savedProjects = parseView('/history?' + params.toString())?.project;
-    const scope = savedProjects?.length ? { projectIds: savedProjects.map(id => id ?? '-') } : scopeIds();
+    const scope = viewScope(parseView('/history?' + params.toString()) ?? { view: 'history' });
     const r: Req = { ...(object || explicitProject ? {} : scope), timezone };
     for (const key of OBJECT_KEYS) { const v = params.get(key); if (v) r[key] = v; }
     const section = params.get('section');

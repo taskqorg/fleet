@@ -10,7 +10,7 @@
 
 **Accessibility.** Named "Unpin <title>" with the tooltip Unpin.
 
-**Used in.** Tasks.
+**Used in.** Tasks and the Projects catalogue.
 
 ## Rules kept here
 

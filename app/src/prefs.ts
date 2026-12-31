@@ -207,6 +207,11 @@ export function scopeIds(withFocus = true): { projectIds?: string[]; excludeProj
 }
 /** A scope id as a list filter value: '-' (no project) is null. */
 export const noProject = (p: string) => p === '-' ? null : p;
+/** A saved all-projects view keeps ignoring the current focus, while still excluding ignored projects. */
+export function viewScope(v: View, withCurrentFocus = true): ReturnType<typeof scopeIds> {
+  return v.project?.length ? { projectIds: v.project.map(id => id ?? '-') }
+    : scopeIds(withCurrentFocus && v.extra?.scope !== 'all');
+}
 /**
  * The project of an item that needs the person lies outside the focus (the "N need you outside focus" count): a focus is
  * set and does not hold it, and it is not ignored. Ignore is full silence; with no focus (All projects) nothing is outside.
@@ -223,7 +228,7 @@ const FOCUSED = ['tasks', 'results', 'conversations'];
  */
 export function withFocus(v: View): View {
   if (v.project?.length || !FOCUSED.includes(v.view)) return v;
-  const { projectIds, excludeProjectIds } = scopeIds(!(v.view === 'tasks' && v.triage && v.extra?.all === '1'));
+  const { projectIds, excludeProjectIds } = viewScope(v, !(v.view === 'tasks' && v.triage && v.extra?.all === '1'));
   return projectIds ? { ...v, project: projectIds.map(noProject) } : excludeProjectIds ? { ...v, exclude: excludeProjectIds.map(noProject) } : v;
 }
 export function saveFocusPreset(name: string, projects = prefs.value.focus) {

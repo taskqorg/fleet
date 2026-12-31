@@ -370,9 +370,9 @@ function App() {
     sectionPath: w => {
       if (w.id === 'live') return '/live';
       if (!w.nav) return w.path ?? '/' + w.id;
-      const last = w.nav ? lastScreen.get(w.id) : undefined;
-      const target = last && workspaces.find(screen => screen.id === last);
-      return (target && 'path' in target ? target.path : undefined) ?? w.path ?? sectionPath(last ?? w.root ?? w.id);
+      const last = lastScreen.get(w.id);
+      const target: Workspace | undefined = workspaces.find(screen => screen.id === last && showPage(screen));
+      return target?.path ?? w.path ?? sectionPath(target?.id ?? w.root ?? w.id);
     },
   });
   const openMenu = (id: string) => {
@@ -436,7 +436,7 @@ function App() {
     go('/conversations/new' + (params.size ? '?' + params : ''));
   };
   const menuURL = () => loc() + (query() ? '?' + query() : '');
-  return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={menuURL()}
+  return <EntityCards value={cards}><AppShell privateReady={menuEnabled()} privateGeneration={access.value.generation} privateRoute={menuURL()}
     nav={menuEnabled() ? nav() : [{ id: 'live', label: 'Live', icon: 'activity', href: '/live' }]} current={menuEnabled() ? menu.current(menuURL()) : 'live'} title={shellTitle()} onGo={openMenu}
     personal={menuEnabled() ? {
       catalogue, toggle: menu.toggle,
@@ -448,7 +448,7 @@ function App() {
     } : undefined}
     search={menuEnabled() ? [...menu.providers, ...entitySearch] : []} ready={shown()} wall={wall()}
     onTalk={isOpen() && !viewer() && !wall() ? talk : undefined}
-    searchIdle={<FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} />}
+    searchIdle={menuEnabled() ? <FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} /> : undefined}
     focus={isOpen() && !viewer() && current() !== 'schedule' && !(current() === 'projects' && new URLSearchParams(query()).get('facet') === 'schedule')
       ? <Focus go={go} outside={outside()} /> : undefined}
     widths={geometry().widths} onWidth={setWidth} panels={geometry().panels} onPanel={setPanel}

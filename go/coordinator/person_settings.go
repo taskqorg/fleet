@@ -118,6 +118,7 @@ type personSettingPayload struct {
 	ModelPreferences   map[string]contract.BalancePreferenceSetting `json:"modelPreferences,omitempty"`
 	Order              contract.DispatchOrder                       `json:"order"`
 	Pins               []string                                     `json:"pins"`
+	Menu               *contract.PersonalMenu                       `json:"menu,omitempty"`
 	Views              []contract.SavedView                         `json:"views"`
 	Focus              []string                                     `json:"focus"`
 	FocusPresets       []contract.FocusPreset                       `json:"focusPresets"`
@@ -140,7 +141,7 @@ type personSettingPayload struct {
 
 // putPersonSettings writes under the caller's person lock and unscoped transaction.
 func putPersonSettings(q *Request, ps contract.PersonSettings) error {
-	payload := personSettingPayload{TranscriptDepth: ps.TranscriptDepth, Order: ps.Order, Pins: ps.Pins, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
+	payload := personSettingPayload{TranscriptDepth: ps.TranscriptDepth, Order: ps.Order, Pins: ps.Pins, Menu: ps.Menu, Views: ps.Views, Focus: ps.Focus, FocusPresets: ps.FocusPresets,
 		Ignored: ps.Ignored, Widths: ps.Widths, RowPins: ps.RowPins, NavCollapsed: ps.NavCollapsed, RailPinned: ps.RailPinned,
 		NavCounters: ps.NavCounters, AtlasResume: ps.AtlasResume, LastViews: ps.LastViews, ListGroups: ps.ListGroups, Panels: ps.Panels, LiveHost: ps.LiveHost, Timezone: ps.Timezone, GithubLogin: ps.GithubLogin,
 		TelegramNotify: ps.TelegramNotify, HarnessPreferences: ps.HarnessPreferences, ModelPreferences: ps.ModelPreferences}

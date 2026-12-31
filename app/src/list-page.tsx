@@ -224,7 +224,7 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   // A personal view matches the whole view and wins over a system preset with the same states; a system preset matches the
   // states alone.
   const savedView = o.savedView ?? ((v: View) => v);
-  const presetKey = (v: View) => listKey({ ...v, view: o.view });
+  const presetKey = (v: View) => listKey({ ...v, view: o.view }) + (!v.project?.length && v.extra?.scope === 'all' ? '#all-projects' : '');
   const stateKey = (st?: string[]) => listKey({ view: o.view, state: st ?? [] });
   const activePreset = createMemo(() => {
     const v = url.view;
@@ -232,7 +232,7 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
     return views.list.find(x => {
       if (x.system) return false;
       const saved = savedView(x.view);
-      return presetKey(scope && !saved.project?.length ? { ...saved, project: [scope] } : saved) === listKey(v);
+      return presetKey(scope && !saved.project?.length ? { ...saved, project: [scope] } : saved) === presetKey(v);
     })?.name
       ?? (v.state?.length ? views.list.find(x => x.system && stateKey(x.view.state) === stateKey(v.state))?.name : undefined) ?? null;
   });
@@ -240,17 +240,22 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   const pick = (n: string) => {
     const v = untrack(() => url.view);
     const p = views.list.find(x => x.name === n)!, sv = savedView(p.view), scope = o.scope?.();
-    url.set(p.system ? { state: p.view.state ?? [], triage: undefined, changedSince: undefined, preset: n } : { state: sv.state ?? [], group: sv.group, sort: sv.sort, project: scope ? [scope] : sv.project ?? [], q: sv.q, ...o.pickExtra?.(sv), preset: n, ...(o.listId && o.listId(sv) !== o.listId(v) ? { sel: undefined } : {}) });
+    const extra = o.pickExtra?.(sv);
+    url.set(p.system ? { state: p.view.state ?? [], triage: undefined, changedSince: undefined, preset: n } : { state: sv.state ?? [], group: sv.group, sort: sv.sort, project: scope ? [scope] : sv.project ?? [], q: sv.q, ...extra,
+      extra: { ...(extra?.extra ?? v.extra), scope: sv.extra?.scope }, preset: n, ...(o.listId && o.listId(sv) !== o.listId(v) ? { sel: undefined } : {}) });
   };
   const save = (n: string) => {
     const v = untrack(() => url.view);
     const scope = o.scope?.();
-    views.save({ name: n, view: { view: o.view, state: v.state, group: v.group ?? o.saveGroup, sort: v.sort, project: scope ? [scope] : withFocus(v).project, q: v.q, ...o.saveExtra?.(v) } });
+    const saved = o.saveExtra?.(v);
+    const project = saved?.project ?? (scope ? [scope] : withFocus(v).project);
+    views.save({ name: n, view: { view: o.view, state: v.state, group: v.group ?? o.saveGroup, sort: v.sort, q: v.q, ...saved, project,
+      extra: project?.length ? saved?.extra : { ...saved?.extra, scope: 'all' } } });
   };
   // The empty state's Clear filters: states, search, projects and the active preset.
   // setQuery('') also drops a typed query not yet committed, which the URL sync alone would leave in the box.
   const filtered = createMemo(() => !!(states().length || url.view.q || url.view.triage || url.view.changedSince || (!o.scope?.() && url.view.project?.length)));
-  const clearFilters = () => { const scope = o.scope?.(); setQuery(''); url.set({ state: [], q: undefined, triage: undefined, changedSince: undefined, project: scope ? [scope] : [], preset: undefined }); };
+  const clearFilters = () => { const scope = o.scope?.(); setQuery(''); url.set({ state: [], q: undefined, triage: undefined, changedSince: undefined, project: scope ? [scope] : [], extra: { ...url.view.extra, scope: undefined }, preset: undefined }); };
   const shown = createMemo(() => {
     if (localMemo) return localMemo().rows.length;
     // The counts belong to the shown view, which lags the chosen one while a new view loads.

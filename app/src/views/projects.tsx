@@ -10,11 +10,11 @@ import {
   Button, ConfigurationFacts, ConfigurationSource, DetailHead, DetailSection, DiffRow, Empty, ErrorBanner, FilterBar, InheritedRows, KvRow, Preview, ListDetail, ListFrame,
   Disclosure, PolicyObservation, ShellActions, Skeleton, StateBadge, TabBar, Totals, VirtualList,
   ROW2, matchSearch, statesOf, type IconName,
-  EntityCode, FactCounts, ProjectTile, ProjectRoleSummary, stamp,
+  ContextMenu, EntityCode, FactCounts, ProjectTile, ProjectRoleSummary, RowPin, railPinOrder, stamp,
 } from '../../../packages/ui/src/index.ts';
 import { useOp, useView } from '../store.ts';
 import { formatView } from '../../../packages/view-url/view-url.ts';
-import { prefs, prefsRead, scopeIds } from '../prefs.ts';
+import { PIN_LISTS, prefs, prefsRead, scopeIds, usePins } from '../prefs.ts';
 import { projectIdOf, projectSegment, type ListFacet } from '../routes.ts';
 import type { Frame } from '../list-page.tsx';
 import { isCode } from '../codes.ts';
@@ -190,8 +190,18 @@ function Catalogue(props: {
   selected?: string; creating: boolean; onOpen: (id: string) => void; onCreate: () => void;
 }) {
   const [query, setQuery] = createSignal('');
+  const [menu, setMenu] = createSignal<{ project: CatalogueEntry; at: { x: number; y: number } } | null>(null);
+  const pins = usePins(PIN_LISTS.projects);
   // Ignored projects are hidden everywhere for this person (OR-34); a project the URL names still opens.
-  const shown = createMemo(() => props.rows.filter(p => !prefs.value.ignored.includes(p.id) && matchSearch(query(), `${p.name} ${p.id} ${p.code}`, { project: p.id })));
+  const shown = createMemo(() => {
+    const matches = new Map(props.rows.filter(p => !prefs.value.ignored.includes(p.id) && matchSearch(query(), `${p.name} ${p.id} ${p.code}`, { project: p.id })).map(p => [p.id, p]));
+    return railPinOrder(pins.ids, [...matches.keys()]).map(id => matches.get(id)!);
+  });
+  let catalogue: HTMLElement | undefined;
+  const togglePin = (id: string) => {
+    catalogue?.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"] .row-link`)?.focus({ preventScroll: true });
+    pins.toggle(id);
+  };
   const view = useProjectsView();
   const counts = createMemo(() => new Map((view.data?.catalogue ?? []).filter(c => c.projectId).map(c => [c.projectId!, c])));
   const working = createMemo(() => new Map([...counts()].map(([p, c]) => [p, c.working])));
@@ -203,28 +213,33 @@ function Catalogue(props: {
         <Button label="New project" icon="plus" iconOnly kind="primary" pressed={props.creating} onClick={props.onCreate} />
       </ShellActions>
       <Show when={props.error}>{err => <ErrorBanner text={`Projects did not load: ${err()}`} onRetry={props.reload} />}</Show>
-      <section class="panel" data-ui="project-catalogue">
+      <section class="panel" data-ui="project-catalogue" ref={el => { catalogue = el; }}>
         <ListFrame pending={props.pending} bar={<FilterBar query={query()} onQuery={setQuery} placeholder="Find project" shown={shown().length} total={props.rows.length} />}>
           <Switch
             fallback={
               <VirtualList
                 fill
+                keepRowFocus
                 items={shown()}
                 getKey={p => p.id}
                 rowHeight={ROW2}
                 follow="top"
                 label="Projects"
                 columns="var(--size-row) minmax(0,1fr) auto"
-                rowClass={p => (p.id === props.selected ? 'sel pcat' : 'pcat')}
+                rowClass={p => `pcat${p.id === props.selected ? ' sel' : ''}${pins.has(p.id) ? ' pin-row' : ''}`}
+                onRowMenu={(project, at) => setMenu({ project, at })}
                 render={p => {
                   const answer = () => view.data?.setup?.[p.id];
                   const headline = () => readinessHeadline(answer()?.state, answer()?.missing ?? []);
                   const desc = [str(p.raw.description).trim(), str(p.raw.domain).trim()].filter(Boolean).join(' · ');
                   return (
                     <>
+                      <Show when={pins.has(p.id)}><span class="lead"><RowPin label={p.name} onToggle={() => togglePin(p.id)} /></span></Show>
                       <span class="lead"><ProjectTile code={p.code} color={tint(p.raw)} pattern={str(p.raw.pattern)} label={p.code || undefined} /></span>
                       <span class="tt pcat-tt">
-                        <a class="title row-link" href={'/projects/' + encodeURIComponent(projectSegment(p.id))} onClick={e => { e.preventDefault(); props.onOpen(p.id); }}>{p.name}</a>
+                        <a class="title row-link" href={'/projects/' + encodeURIComponent(projectSegment(p.id))} aria-keyshortcuts="P"
+                          onClick={e => { e.preventDefault(); props.onOpen(p.id); }}
+                          onKeyDown={e => { if (e.key === 'p' && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); togglePin(p.id); } }}>{p.name}</a>
                         <Show when={desc}><span class="pcat-desc">{desc}</span></Show>
                       </span>
                       <span class="rz">
@@ -246,6 +261,9 @@ function Catalogue(props: {
           </Switch>
         </ListFrame>
       </section>
+      <Show when={menu()} keyed>{m => <ContextMenu label={m.project.name} at={m.at} onClose={() => setMenu(null)} items={[pins.has(m.project.id)
+        ? { label: 'Unpin', icon: 'pin-off', onClick: () => togglePin(m.project.id) }
+        : { label: 'Pin', icon: 'pin', onClick: () => togglePin(m.project.id) }]} />}</Show>
     </>
   );
 }

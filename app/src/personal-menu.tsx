@@ -1,7 +1,7 @@
 import { createMemo } from 'solid-js';
 import { Presets, type MenuDestination, type MenuGroup, type SpotlightProvider, type Workspace, workspaces, matchSearch } from '../../packages/ui/src/index.ts';
 import { formatView, historyCondition, parseView, viewProblem, type View } from '../../packages/view-url/view-url.ts';
-import { menuOrder, PIN_LISTS, prefs, scopeIds, toggleMenuEntry, useViews, viewID } from './prefs.ts';
+import { menuOrder, noProject, PIN_LISTS, prefs, toggleMenuEntry, useViews, viewID, viewScope } from './prefs.ts';
 import { internalUrl, targetUrl } from './routes.ts';
 import { useOp } from './store.ts';
 import { useWorkPins } from './rail-pinned.ts';
@@ -45,8 +45,8 @@ export function MenuViewPresets(p: { name: 'history' | 'problems' }) {
   const v = () => {
     const view = menuView(parseView(loc() + '?' + search()) ?? { view: p.name });
     if (view.view === 'history' && !view.project?.length && !historyProjects(view).length) {
-      const project = scopeIds().projectIds;
-      if (project?.length) return { ...view, project: project.map(id => id === '-' ? null : id) };
+      const project = viewScope(view).projectIds;
+      return project?.length ? { ...view, project: project.map(noProject) } : { ...view, extra: { ...view.extra, scope: 'all' } };
     }
     return view;
   };

@@ -104,6 +104,7 @@ The earlier TypeScript/PGlite measurements explained this design choice; they do
   | `projects`, `hosts`, `overview` | None |
 
 * **Common fields.** Every selector accepts `focus`, a nonempty string placed in the second path segment, and `extra`, a map of string-valued query parameters. The codec passes a focus ID or code through without resolving the record.
+* **Saved project scope.** Tasks, Conversations, Delivery and History saved under All projects use `scope=all`. This keeps the saved scope when the current focus changes, while still excluding ignored projects. An explicitly named project takes precedence. Older links without the marker continue to use the current focus unless they name projects.
 * **Keys, tasks view:**
 
   | Key | Value | Default (omitted) | `task_page` input |
