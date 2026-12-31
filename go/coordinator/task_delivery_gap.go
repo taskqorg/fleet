@@ -456,6 +456,11 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 			if err := installedDispositionReady(q, t); err != nil {
 				return deliveredGap{}, err
 			}
+			if check == "" && designImpactOf(t.CompletionRequirements) == "nonvisual" {
+				if err := guardRetainedOriginalGap(q, t); err != nil {
+					return deliveredGap{}, err
+				}
+			}
 			return deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap}, nil
 		}
 		if selectionErr != nil && (!errors.As(selectionErr, &refusal) || refusal.Code >= 500) {
@@ -477,6 +482,29 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 		return deliveredGap{}, err
 	}
 	return planDeliveredGap(q, t, pr, check, key, deliveryPolicyForProject(q, deref(t.ProjectID)), attempts, true)
+}
+
+// Retained files are a reason to reconcile, even when their relation to this
+// installed head is unknown. In that case only an independent operator can choose the gap.
+func guardRetainedOriginalGap(q *Request, t db.Task) error {
+	bot, _ := problemCaller(q)
+	if bot == "" && mayDecideTask(q, t.ID) {
+		return nil
+	}
+	latest, err := acceptanceExecution(q, t.ID, false, nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	retained, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+		TaskID: &t.ID, ExecutionID: latest.ID,
+	})
+	if err == nil && retained {
+		return &HTTPError{Code: 409, kind: errRetainedResultReconciliation, Msg: "Earlier required originals remain stored on this task. Reconcile them against the installed head or ask an independent project operator to decide the recorded gap."}
+	}
+	return err
 }
 
 // planStoredOriginalGap completes a waiting task that has no delivery proof from
