@@ -29,9 +29,6 @@ func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewRepl
 	if r.Until != nil {
 		at = time.UnixMilli(*r.Until).UTC()
 	}
-	if r.Since != nil && (!valueOr(r.Day) || *r.Since >= at.UnixMilli()) {
-		return contract.AtlasViewReply{}, fail(400, "Since requires a day window starting before its end")
-	}
 	out := contract.AtlasViewReply{At: float64(at.UnixMilli()), Facts: []contract.AtlasFact{}, Sources: []contract.AtlasSourceRead{}}
 	if isViewer(q.person) {
 		return out, fail(403, "Atlas requires operator access")
@@ -52,13 +49,7 @@ func atlasView(q *Request, r *contract.AtlasViewRequest) (contract.AtlasViewRepl
 
 func atlasStart(r *contract.AtlasViewRequest, at time.Time) time.Time {
 	if valueOr(r.Day) {
-		start := at.Add(-atlasDay)
-		if r.Since != nil {
-			if since := time.UnixMilli(*r.Since).UTC(); since.After(start) {
-				return since
-			}
-		}
-		return start
+		return at.Add(-atlasDay)
 	}
 	return at.Add(-atlasWindow)
 }

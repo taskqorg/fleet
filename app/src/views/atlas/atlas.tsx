@@ -4,13 +4,12 @@ import { prefs, prefsRead, savePrefs, scopeIds, useViews } from '../../prefs.ts'
 import { RouteFrameContext, useSearch } from '../../router.ts';
 import type { View as SavedViewShape } from '../../../../packages/view-url/view-url.ts';
 import { access, isAccessCurrent } from '../../access.ts';
-import { op, OpError, type Ops } from '../../api.ts';
 import { feedState } from '../../feed.ts';
 import { personalTabKey } from '../../persist.ts';
-import { useView, type DocFetchState } from '../../store.ts';
+import { useView } from '../../store.ts';
 import { Go } from '../project-overview.tsx';
 import {
-  accepts, action, activityMs, dayMs, fields, lensLabels, marks, mergeAtlasReply, outcomes, sources, value,
+  accepts, action, activityMs, dayMs, fields, lensLabels, marks, outcomes, sources, value,
   type AtlasReply, type Condition, type ConditionField, type Focus, type Lens, type Mark, type Source,
 } from './model.ts';
 import { Timeline, advance, adjustWindow, clamp, duration, minSpan, repeatModes, speeds, through, utc, type Direction, type RangeHandle, type RepeatMode, type Speed } from './timeline.tsx';
@@ -171,28 +170,6 @@ function tabStorage() {
   try { return window.sessionStorage; } catch { return undefined; }
 }
 
-const atlasOverlapMs = 2 * 60_000;
-const atlasMaxDeltaAgeMs = 10 * 60_000;
-
-async function fetchAtlasView(rawReq: unknown, signal?: AbortSignal, state?: DocFetchState): Promise<AtlasReply> {
-  const req = rawReq as Ops['atlas_view']['request'];
-  const prev = state?.previous as AtlasReply | null | undefined;
-  const elapsed = state ? Date.now() - state.fetchedAt : -1;
-  const canDelta = !!state?.incremental && !!prev && req.day === true && req.until === undefined
-    && prev.sources.length > 0 && prev.sources.every(s => s.state === 'complete')
-    && elapsed >= 0 && elapsed <= atlasMaxDeltaAgeMs;
-  if (!canDelta) return op('atlas_view', req, { signal });
-  const since = Math.max(0, Math.floor(prev.at) - atlasOverlapMs);
-  try {
-    const delta = await op('atlas_view', { ...req, since }, { signal });
-    if (delta.at < prev.at) return op('atlas_view', req, { signal });
-    return mergeAtlasReply(prev, delta);
-  } catch (err) {
-    if (err instanceof OpError && err.status === 400) return op('atlas_view', req, { signal });
-    throw err;
-  }
-}
-
 export function Atlas(props: { extensions?: Extensions }) {
   const search = useSearch();
   const relation = createMemo(() => {
@@ -254,7 +231,7 @@ export function Atlas(props: { extensions?: Extensions }) {
       (entry.until === undefined && entry.reply.at === historyEnd())) ? entry.reply : null;
   const request = () => access.value.state === 'open' && prefsRead.value && active() && readyScope() === scope()
     ? { ...scopeIds(), day: true, until: historyEnd() } : null;
-  const feed = useView('atlas_view', request, { quiet: 6_000, afterCurrent: true, revalidate: true, fetch: fetchAtlasView });
+  const feed = useView('atlas_view', request, { quiet: 6_000, afterCurrent: true, revalidate: true });
   createEffect(() => [scope(), access.value.state === 'open' && prefsRead.value] as const, ([key, ready]) => {
     saveResume(true);
     resumeScope = ready ? { generation: access.value.generation, key: preferenceScope() } : undefined;

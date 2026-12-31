@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"fleet/contract"
 	"fleet/mcpserve"
@@ -75,15 +74,6 @@ func TestOperationsMatchContract(t *testing.T) {
 		plain := "pds18"
 		if a, b := labels.label(plain), labels.label(plain); a == nil || b == nil || *a != plain || *b != plain {
 			t.Fatalf("repeated plain label = (%v, %v), want %q", a, b, plain)
-		}
-		at := time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC)
-		since := at.Add(-2 * time.Minute).UnixMilli()
-		if got := atlasStart(&contract.AtlasViewRequest{Day: ptr(true), Since: &since}, at); !got.Equal(at.Add(-2 * time.Minute)) {
-			t.Fatalf("atlasStart with since = %v, want %v", got, at.Add(-2*time.Minute))
-		}
-		older := at.Add(-48 * time.Hour).UnixMilli()
-		if got := atlasStart(&contract.AtlasViewRequest{Day: ptr(true), Since: &older}, at); !got.Equal(at.Add(-atlasDay)) {
-			t.Fatalf("atlasStart with older since = %v, want %v", got, at.Add(-atlasDay))
 		}
 	})
 }

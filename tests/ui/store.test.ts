@@ -7,7 +7,6 @@ registerAccessValidator(async () => ({ identityKey: 'unit@fixture.test', grantsV
 registerAccessBaseline(async () => ({ cursor: 0, activate() {}, dispose() {} }));
 await ensureAccessGeneration();
 import { loadList, nextPage, applyChanges, peek, holdDoc, opKey, readDoc, sharedThrottle } from '../../app/src/store.ts';
-import { dayMs, mergeAtlasReply } from '../../app/src/views/atlas/model.ts';
 import { clearAll } from '../../app/src/offline.ts';
 
 type Call = { name: string; body: any };
@@ -207,41 +206,4 @@ test('mounts of one read share its quiet window: a change burst rereads it once 
   for (let i = 0; i < 8; i++) readDoc('slow-poll', false, true);
   await turn(); assert.equal(slow.length, 1, 'polls wait for the running read');
   slow[0]({}); await turn(); release();
-
-  // Incremental Atlas refresh merges overlapping facts without duplicates or gaps and drops expired facts.
-  const baseAt = 2 * dayMs;
-  const expired = { id: 'history:1', source: 'history' as const, kind: 'task', verb: 'created', outcome: 'ok' as const, at: baseAt - dayMs + 1000 };
-  const kept = { id: 'history:2', source: 'history' as const, kind: 'task', verb: 'created', outcome: 'ok' as const, at: baseAt - 60_000 };
-  const overlapOld = { id: 'span:t1:s1', source: 'tools' as const, kind: 'check', verb: 'finished', outcome: 'ok' as const, at: baseAt - 10_000 };
-  const overlapNew = { ...overlapOld, host: 'pds18' };
-  const late = { id: 'span:t2:s2', source: 'tools' as const, kind: 'check', verb: 'finished', outcome: 'ok' as const, at: baseAt - 30_000 };
-  const fresh = { id: 'history:3', source: 'history' as const, kind: 'task', verb: 'updated', outcome: 'ok' as const, at: baseAt + 5_000 };
-  const merged = mergeAtlasReply(
-    {
-      at: baseAt,
-      facts: [expired, kept, overlapOld],
-      sources: [
-        { source: 'history', state: 'complete', count: 2, latestAt: kept.at },
-        { source: 'tools', state: 'complete', count: 1, latestAt: overlapOld.at },
-        { source: 'coordinator', state: 'complete', count: 0 },
-      ],
-    },
-    {
-      at: baseAt + 10_000,
-      facts: [overlapNew, late, fresh],
-      sources: [
-        { source: 'history', state: 'complete', count: 1, latestAt: fresh.at },
-        { source: 'tools', state: 'complete', count: 2, latestAt: overlapNew.at },
-        { source: 'coordinator', state: 'unavailable' },
-      ],
-    },
-  );
-  assert.equal(merged.at, baseAt + 10_000);
-  assert.deepEqual(merged.facts.map(f => f.id), ['history:2', 'span:t1:s1', 'span:t2:s2', 'history:3']);
-  assert.equal(merged.facts.find(f => f.id === 'span:t1:s1')?.host, 'pds18');
-  assert.deepEqual(merged.sources, [
-    { source: 'history', state: 'complete', count: 2, latestAt: fresh.at },
-    { source: 'tools', state: 'complete', count: 2, latestAt: overlapNew.at },
-    { source: 'coordinator', state: 'unavailable' },
-  ]);
 });
