@@ -12,6 +12,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const agentConnectionActiveShare = `-- name: AgentConnectionActiveShare :one
+SELECT (revoked_at IS NULL)::boolean AS active FROM agent_connection
+WHERE id = $1 AND person_email = $2 FOR SHARE
+`
+
+type AgentConnectionActiveShareParams struct {
+	ID          string
+	PersonEmail string
+}
+
+func (q *Queries) AgentConnectionActiveShare(ctx context.Context, arg AgentConnectionActiveShareParams) (bool, error) {
+	row := q.db.QueryRow(ctx, agentConnectionActiveShare, arg.ID, arg.PersonEmail)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
 const agentConnectionGet = `-- name: AgentConnectionGet :one
 SELECT id, person_email, label, client_id, client_claim, run_token_id, created_at, last_used_at, revoked_at
 FROM agent_connection

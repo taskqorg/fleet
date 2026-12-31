@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/mcpserve"
 
 	"github.com/jackc/pgx/v5"
@@ -22,12 +23,15 @@ type hubPreviewUploadPin struct {
 
 // A write holds the same connection row that revocation updates until commit.
 func checkPreviewConnection(q *Request, connection, email string, lock bool) error {
-	query := `SELECT revoked_at IS NULL FROM agent_connection WHERE id = $1 AND person_email = $2`
-	if lock {
-		query += " FOR SHARE"
-	}
 	var active bool
-	err := q.tx.QueryRow(q.ctx(), query, connection, email).Scan(&active)
+	var err error
+	if lock {
+		active, err = q.db().AgentConnectionActiveShare(q.ctx(), db.AgentConnectionActiveShareParams{ID: connection, PersonEmail: email})
+	} else {
+		var row db.AgentConnection
+		row, err = q.db().AgentConnectionGet(q.ctx(), connection)
+		active = row.RevokedAt == nil && row.PersonEmail == email
+	}
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
 		return fail(403, "The outside agent connection was revoked")
 	}
