@@ -56,23 +56,21 @@ jobs:
           ' <<< "$jobs" > /dev/null; then
             echo "evidence=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$source (tree $tree)" >> "$GITHUB_OUTPUT"
           fi
-  # The required go check: it passes only when go-build, go-test and ui-stability all succeeded (skipped or cancelled is a
-  # failure). The three run in parallel on their own runners: one runner ran them one after another, CPU bound, in 281 to
-  # 364 s (docs/designs/fleet-delivery-pipeline.md#checks-per-change). The release gate, the merge queue reuse and
-  # dispatched read this job.
+  # The required go check waits for go-build, go-test and both smoke jobs. The release gate, merge queue
+  # reuse and dispatched read this job (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
   go:
-    needs: [reuse, go-build, go-test, ui-stability]
+    needs: [reuse, go-build, go-test, ui-stability, browser-stability]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
     steps:
-      - name: Require go-build, go-test and ui-stability
+      - name: Require all Go checks and both smoke jobs
         env:
-          RESULTS: ${{ needs.go-build.result }} ${{ needs.go-test.result }} ${{ needs.ui-stability.result }}
+          RESULTS: ${{ needs.go-build.result }} ${{ needs.go-test.result }} ${{ needs.ui-stability.result }} ${{ needs.browser-stability.result }}
         run: |
-          echo "go-build go-test ui-stability: $RESULTS"
-          [ "$RESULTS" = "success success success" ]
+          echo "go-build go-test ui-stability browser-stability: $RESULTS"
+          [ "$RESULTS" = "success success success success" ]
       - name: Tested Git tree ${{ needs.go-build.outputs.tree }}
         if: github.event_name == 'pull_request'
         env:
@@ -211,9 +209,8 @@ jobs:
         continue-on-error: true
         with:
           key: ${{ steps.go.outputs.build-key }}
-  # The smoke (tests/trial/run.ts) and the app's live updates in Chromium (tests/ui/app.check.ts), on the built programs
-  # and the runner's PostgreSQL: scripts/check.sh smoke. It builds the coordinator, the executor and the gateway from the
-  # go-build cache: building here starts at once, where an artifact from go-build would wait for that job.
+  # Run the trial and browser stability smoke on separate runners. Keep the ui-stability reuse receipt that delivery
+  # history reads.
   ui-stability:
     needs: reuse
     if: ${{ !cancelled() }}
@@ -221,7 +218,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    steps:
+    env:
+      SMOKE_SUITE: trial
+    steps: &smoke-steps
       - name: Reuse pull request CI
         if: needs.reuse.outputs.evidence != ''
         env:
@@ -249,11 +248,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ui-stability-chromium-${{ hashFiles('pnpm-lock.yaml') }}
-      - name: Run scripts/check.sh smoke
+      - name: Run scripts/check.sh smoke ${{ env.SMOKE_SUITE }}
         if: needs.reuse.outputs.evidence == ''
-        run: timeout --verbose --kill-after=10s 10m scripts/check.sh smoke
+        run: timeout --verbose --kill-after=10s 10m scripts/check.sh smoke "$SMOKE_SUITE"
       - name: Witness passive Chrome readiness on base and candidate
-        if: github.event_name == 'pull_request' && needs.reuse.outputs.evidence == ''
+        if: github.event_name == 'pull_request' && env.SMOKE_SUITE == 'trial' && needs.reuse.outputs.evidence == ''
         env:
           TMPDIR: ${{ runner.temp }}
         run: |
@@ -272,12 +271,22 @@ jobs:
             node tests/trial/browser-readiness-wait.ts
           ' bash "$base"
       - uses: actions/cache/save@v4
-        if: needs.reuse.outputs.evidence == '' && steps.chromium.outputs.cache-hit != 'true'
+        if: env.SMOKE_SUITE == 'trial' && needs.reuse.outputs.evidence == '' && steps.chromium.outputs.cache-hit != 'true'
         timeout-minutes: 2
         continue-on-error: true
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.chromium.outputs.cache-primary-key }}
+  browser-stability:
+    needs: reuse
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SMOKE_SUITE: browser
+    steps: *smoke-steps
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.
