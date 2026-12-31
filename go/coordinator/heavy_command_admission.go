@@ -315,6 +315,9 @@ func applyHeavyCommandGroup(q *Request, group string, queue *phaseadmission.Queu
 		if err := q.db().HeavyCommandGroupEventAdd(q.ctx(), db.HeavyCommandGroupEventAddParams{GroupID: group, Entry: current}); err != nil {
 			return err
 		}
+		if entry.BrowserReadiness {
+			continue
+		}
 		if entry.Parked() {
 			n, err := q.db().HeavyCommandWaitPut(q.ctx(), db.HeavyCommandWaitPutParams{
 				GroupID: group, RequestID: entry.ID, Generation: int64(entry.Generation),
