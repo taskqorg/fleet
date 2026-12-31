@@ -3659,7 +3659,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if json.Unmarshal(told, &remainder) == nil {
 		d.Remainder = remainder.Parts
 	}
-	sources, err := taskRemainderSources(q, t)
+	sources, err := taskRemainderSources(q, t.ID, t.ProjectID)
 	if err != nil {
 		return none, err
 	}

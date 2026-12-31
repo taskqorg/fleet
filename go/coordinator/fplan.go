@@ -178,7 +178,7 @@ func fplanGet(q *Request, r *contract.FplanGetRequest) (contract.FplanGetReply, 
 		return reply, err
 	}
 	inherited := map[string][]fplanRemainderView{}
-	sources, err := taskRemainderSources(q, task)
+	sources, err := taskRemainderSources(q, task.ID, task.ProjectID)
 	if err != nil {
 		return reply, err
 	}
@@ -877,7 +877,7 @@ func fplanRemainderAgreement(q *Request, source db.Task) ([]remainderAgreement, 
 			entries = append(entries, entry)
 		}
 	}
-	prior, err := taskRemainderSources(q, source)
+	prior, err := taskRemainderSources(q, source.ID, source.ProjectID)
 	if err != nil {
 		return nil, err
 	}

@@ -110,9 +110,9 @@ type remainderSource struct {
 
 const remainderSourceField = "task_remainder_source"
 
-func taskRemainderSources(q *Request, t db.Task) ([]remainderSource, error) {
+func taskRemainderSources(q *Request, id string, projectID *string) ([]remainderSource, error) {
 	rows, err := q.db().TaskRemainderSources(q.ctx(), db.TaskRemainderSourcesParams{
-		Target: "task:" + t.ID, ProjectID: t.ProjectID,
+		Target: "task:" + id, ProjectID: projectID,
 	})
 	if err != nil {
 		return nil, err
@@ -265,10 +265,7 @@ func remainderFollowUp(q *Request, t db.Task, policy remainderPolicy, source rem
 		fmt.Fprintf(&outcome, "- %s\n", p.missing)
 	}
 	if len(policy.conditions) != 0 {
-		outcome.WriteString("\nConditions from the source task\n")
-		for _, c := range policy.conditions {
-			fmt.Fprintf(&outcome, "- %s (%s): %s\n", c.Condition, c.Disposition, strings.Join(strings.Fields(c.Detail), " "))
-		}
+		outcome.WriteString("\nUse task_get on this task for the source requirements and their disposition.\n")
 	}
 	for _, a := range source.Agreement {
 		fmt.Fprintf(&outcome, "\nSource agreement item %s, version %d (revision %d, %s). Read the agreement for its criterion and evidence.\n",
@@ -312,8 +309,15 @@ func remainderRequirements(t db.Task, checkedLive string) remainderPolicy {
 	if taskRequiresHuman(t) {
 		p.carry("acceptance", "human", "A person must accept the remaining result.")
 	}
-	if req, err := taskAcceptancePolicy(t); err == nil && req.AutoAccept != nil && !*req.AutoAccept {
+	req, policyErr := taskAcceptancePolicy(t)
+	if policyErr == nil && req.AutoAccept != nil && !*req.AutoAccept {
 		p.carry("autoAccept", false, "Automatic acceptance is disabled on the source task.")
+	}
+	if req.Experiment {
+		p.carry("experiment", true, "The remaining experiment requires a verdict.")
+	}
+	if site := taskSiteTargetOf(t.CompletionRequirements); site != "" {
+		p.carry("siteTargetId", site, site)
 	}
 	check, err := taskLiveCheck(t)
 	caps := taskRequiredCapabilities(t)
@@ -343,9 +347,6 @@ func remainderRequirements(t db.Task, checkedLive string) remainderPolicy {
 		p.conditions = append(p.conditions, c)
 	case check != "":
 		p.carry("liveCheck", check, check)
-		if site := taskSiteTargetOf(t.CompletionRequirements); site != "" {
-			p.carry("siteTargetId", site, site)
-		}
 	}
 	var source rawObject
 	if normalized, err := normalizeCompletionRequirements(t.CompletionRequirements); err == nil {
@@ -358,12 +359,6 @@ func remainderRequirements(t db.Task, checkedLive string) remainderPolicy {
 			continue
 		}
 		reason := "This setting belongs to the source task. The carrier uses its own result and delivery settings."
-		if key == "siteTargetId" {
-			reason = "The carrier has no outstanding typed live check bound to this site."
-			if p.hold != "" {
-				reason = "Site applicability awaits correction of the source live check."
-			}
-		}
 		p.conditions = append(p.conditions, remainderCondition{Condition: key, Disposition: "excluded", Detail: reason})
 	}
 	return p
@@ -399,6 +394,11 @@ func (p remainderPolicy) accepts(source, carrier db.Task) bool {
 			}
 		case "acceptance":
 			if !taskRequiresHuman(carrier) {
+				return false
+			}
+		case "experiment":
+			req, _ := taskAcceptancePolicy(carrier)
+			if !req.Experiment {
 				return false
 			}
 		case "autoAccept":
