@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, lstatSync } from 'node:fs';
+import { readFileSync, lstatSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -13,16 +13,6 @@ const book = 'packages/ui/book';
 const scripts = 'packages/ui/scripts';
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const sceneCss = 'html,body,#app{height:100%}';
-function sceneStyles(scene) {
-  const path = scene.dir + '/scene.css';
-  if (!existsSync(resolve(repository, path))) return [];
-  assertPreviewInputs(scene, [path]);
-  return [path];
-}
-
-function previewCss(styles) {
-  return uiCss([sceneCss, ...styles.map(path => readFileSync(resolve(repository, path), 'utf8'))].join('\n'));
-}
 const bundleOptions = {
   bundle: true, minify: true, write: false, format: 'iife', target: 'es2022',
   conditions: ['solid'], plugins: [solidEsbuildPlugin()], legalComments: 'none',
@@ -70,7 +60,7 @@ export async function buildCatalog(scenes) {
   const bundle = await buildPage({
     stdin: { contents: entrySources(scenes, '/overview'), resolveDir: repository },
   });
-  return previewDocument(clock + bundle.outputFiles[0].text, 'Fleet page mockups', previewCss(scenes.flatMap(sceneStyles)));
+  return previewDocument(clock + bundle.outputFiles[0].text, 'Fleet page mockups', uiCss(sceneCss));
 }
 
 const portable = path => path.split(sep).join('/');
@@ -128,10 +118,9 @@ export async function buildScene(scene, state) {
   });
   const builtInputs = Object.keys(bundle.metafile.inputs).filter(path => path !== '<stdin>');
   assertPreviewInputs(scene, builtInputs);
-  const styles = sceneStyles(scene);
-  const inputs = [...new Set([...localInputs, ...linkedSpecs(scene.spec), ...builtInputs, ...styles,
+  const inputs = [...new Set([...localInputs, ...linkedSpecs(scene.spec), ...builtInputs,
     ...['fixture.ts', 'scene.json'].map(name => scene.dir + '/' + name)].map(localPath))].sort();
-  const css = previewCss(styles);
+  const css = uiCss(sceneCss);
   const recipe = {
     version: 1, scene: scene.key, state, path, landmark: scene.stateLandmarks[state] ?? scene.landmark,
     clock: NOW, timeZone: 'UTC', locale: 'en-US', dpr: 1, reducedMotion: true, matrix: captureMatrix,
