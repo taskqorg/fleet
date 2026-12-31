@@ -71,8 +71,8 @@ A coordinator that hangs but still accepts its drain socket holds the install; s
 
 1. `systemctl stop fleet-update.timer`. A running timer reinstalls the latest release over a manual rollback.
 2. Wait for any active updater to exit. Confirm that `systemctl show fleet-update.service -p ActiveState -p MainPID` reports `ActiveState=inactive` and `MainPID=0` before changing the link.
-3. `ln -sfn "$(readlink /home/fleet/releases/previous)" /home/fleet/releases/current`
-4. `systemctl --user -M fleet@ restart fleet fleet-access-guard`, then check `/api/health` on port 9470.
+3. Run the current `install-release.sh --rollback` as the coordinator user `fleet`. For a direct emergency relink, first verify that the target release manifest does not mark the guarded trigger DROP. Only then run `ln -sfn "$(readlink /home/fleet/releases/previous)" /home/fleet/releases/current`. The direct link command cannot check the migration ledger. A guarded target must use the current rollback script and have the exact DROP ID in the restored database.
+4. If you changed the link directly, run `systemctl --user -M fleet@ restart fleet fleet-access-guard`. Check `/api/health` on port 9470 before resuming updates.
 5. Publish the fix or revert as a newer release, then `systemctl start fleet-update.timer`.
 
 This procedure is documented from the updater and service definitions. PDS18 execution is unverified. A database restore is separate, from the [pre-deploy backup](../designs/fleet-self-update.md#32-one-run).

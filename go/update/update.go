@@ -143,6 +143,7 @@ type updater struct {
 	backupReport     func(job, status, detail string) error
 	migrates         func(staged string) (databasePlan, error)
 	triggerDropProof func() (triggerDropProof, error)
+	restartLedger    func() ([]byte, error)
 	cacheDir         string               // conditional GET cache (ETag and body per URL); "" caches nothing
 	bugsinkDir       string               // Bugsink upload settings (ci-token, ingest-url, sentry-org); none: no upload
 	captureDir       string               // the design capture's installation, whose tools stay (captureTools)
@@ -154,7 +155,8 @@ func newUpdater(key ed25519.PublicKey) *updater {
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
 		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink", captureDir: "/opt/fleet-design-verifier",
-		dumpCmd: pgDump, migrates: stagedMigrates, triggerDropProof: readTriggerDropProof, backupDir: backupRoot, backupReport: reportBackup}
+		dumpCmd: pgDump, migrates: stagedMigrates, triggerDropProof: readTriggerDropProof, restartLedger: readRestartTriggerDrop,
+		backupDir: backupRoot, backupReport: reportBackup}
 }
 
 func (u *updater) result(ver string, state contract.UpdateState, msg string) *Result {
@@ -254,7 +256,9 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 		}
 		return switchCurrent(p.r, cand)
 	}); err != nil {
-		release()
+		if release != nil {
+			release()
+		}
 		return u.result(cand, "error", err.Error())
 	}
 	result := u.settleWithDrain(p, cand, true, release)
@@ -572,6 +576,21 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 
 func (u *updater) settleWithDrain(p *part, ver string, restart bool, release func()) *Result {
 	startsFile, healthyFile := ver+"/starts", ver+"/healthy"
+	var restartGuard *triggerDropGuard
+	if p.dump {
+		manifest, err := readTriggerDropManifest(filepath.Join(p.root, ver))
+		if err != nil {
+			if release != nil {
+				release()
+			}
+			return u.result(ver, "error", err.Error())
+		}
+		if manifest.GuardedTriggerDrop {
+			restartGuard = &triggerDropGuard{manifest: manifest}
+		}
+	}
+	// cycle already checked the first restart when it switched the release links.
+	checkedRestart := restart
 	// A resumed release (restart false) whose first probe fails gets the same in-place attempt: the poller may have
 	// missed the earlier lease, and a busy host can only activate in place.
 	allowSelfExec := p.selfExec
@@ -610,6 +629,14 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 				return u.drainResult(ver, err)
 			}
 		}
+		if restart && restartGuard != nil && !checkedRestart {
+			if err := restartGuard.checkRestart(u, p, ver); err != nil {
+				if release != nil {
+					release()
+				}
+				return u.result(ver, "error", err.Error())
+			}
+		}
 		attemptAt := u.now()
 		if restart {
 			if err := stepSpan("restart", ver, p.restart); err != nil {
@@ -625,7 +652,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 			release()
 			release = nil
 		}
+		attemptedRestart := restart
 		restart = true
+		checkedRestart = false
 		var result probe
 		var evidence *contract.ExecutorProbeEvidence
 		var failure *contract.CoordinatorFailure
@@ -660,7 +689,9 @@ func (u *updater) settleWithDrain(p *part, ver string, restart bool, release fun
 		}
 		b, _ := p.r.ReadFile(startsFile)
 		n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-		if !resumeExecutor {
+		// A probe of a guarded release after an interruption is not an attempt to start it. In particular,
+		// repeated refusal to restart while evidence is missing must never exhaust the retry budget.
+		if !resumeExecutor && (restartGuard == nil || attemptedRestart) {
 			n++
 			p.r.WriteFile(startsFile, []byte(strconv.Itoa(n)+"\n"), 0o644)
 			log.Printf("%s %s: unhealthy start %d", p.name, ver, n)

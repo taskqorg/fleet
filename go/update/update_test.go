@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -59,6 +61,10 @@ func newFixture(t *testing.T) *fixture {
 	}))
 	t.Cleanup(srv.Close)
 	f.u = newUpdater(pub)
+	f.u.restartLedger = func() ([]byte, error) {
+		t.Fatal("unexpected restart ledger read in fixture")
+		return nil, nil
+	}
 	f.u.bugsinkDir = ""
 	f.u.base, f.u.target, f.u.window, f.u.tick = srv.URL, "linux-amd64", 50*time.Millisecond, 5*time.Millisecond
 	f.root = t.TempDir()
@@ -378,6 +384,7 @@ func migrationNeedsUsableDump(t *testing.T) {
 			}
 			f.release(version, 0)
 			if c.unhealthy {
+				f.u.restartLedger = func() ([]byte, error) { return []byte("f\n"), nil }
 				f.p.health = func(ver string) probe {
 					if ver != version {
 						return up
@@ -434,6 +441,170 @@ func TestInstall(t *testing.T) {
 	t.Run("design capture", designCaptureKeepsItsTools)
 	t.Run("stopped coordinator", stoppedCoordinatorTakesAReleaseAndRollsBack)
 	t.Run("manual rollback locks the release directory", manualRollbackLocksReleases)
+	t.Run("resumed guarded coordinator", resumedGuardedCoordinator)
+}
+
+// A crash after switching the links leaves the installed release but may leave
+// neither a staged tree nor any real start of the new coordinator.
+func resumedGuardedCoordinator(t *testing.T) {
+	const candidate = "1.261111.0"
+	const previous = "1.261110.9"
+	commit := strings.Repeat("a", 40)
+	t.Run("restart uses the local peer client", func(t *testing.T) {
+		cmd := restartTriggerDropCommand(t.Context())
+		want := []string{"/usr/sbin/runuser", "-u", "fleet", "--", "/usr/bin/env", "-i",
+			"PATH=/usr/bin:/bin", "LC_ALL=C", "PGPASSFILE=/dev/null", "PGCONNECT_TIMEOUT=3",
+			"PGOPTIONS=-c statement_timeout=4000 -c default_transaction_read_only=on",
+			"/usr/bin/psql", "-XwAt", "-v", "ON_ERROR_STOP=1", "-h", "/var/run/postgresql", "-p", "5432", "-U", "fleet", "-d", "fleet",
+			"-c", "SELECT EXISTS (SELECT FROM public.schema_migration WHERE id = '" + guardedTriggerDrop + "')"}
+		if cmd.Path != want[0] || !slices.Equal(cmd.Args, want) {
+			t.Fatalf("unexpected restart ledger command: %s %v", cmd.Path, cmd.Args)
+		}
+	})
+	for _, c := range []struct {
+		name, wantError                                                          string
+		expired, revoked, unknown, malformed, applied, broken, healthy, ordinary bool
+	}{
+		{name: "expired backup", expired: true, wantError: "restore-tested"},
+		{name: "revoked pair", revoked: true, wantError: "proof withdrawn"},
+		{name: "unavailable ledger", unknown: true, wantError: "ledger unavailable"},
+		{name: "ambiguous ledger", malformed: true, wantError: "cannot establish"},
+		{name: "fresh exact pair"},
+		{name: "already applied without proof", applied: true, revoked: true, expired: true},
+		{name: "unhealthy candidate rolls back to checked release", broken: true},
+		{name: "healthy coordinator is observed without restarting", healthy: true},
+		{name: "ordinary coordinator resumes without the restart ledger", ordinary: true, revoked: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.p.name, f.p.dump = "coordinator", true
+			f.p.stage = t.TempDir()
+			r := f.p.r
+			write := func(root *os.Root, path string, data []byte) {
+				t.Helper()
+				if err := root.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			identity := func(ver string, guarded bool) triggerDropIdentity {
+				t.Helper()
+				if err := r.Mkdir(ver, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(triggerDropManifest{
+					Version: ver, Commit: commit, CheckedWith: []string{previous}, GuardedTriggerDrop: guarded,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(r, ver+"/release.json", data)
+				binary := []byte("synthetic coordinator " + ver)
+				write(r, ver+"/fleet-coordinator", binary)
+				digest := sha256.Sum256(binary)
+				return triggerDropIdentity{ver, commit, hex.EncodeToString(digest[:])}
+			}
+			proof := triggerDropProof{
+				Candidate: identity(candidate, !c.ordinary), Rollback: identity(previous, false),
+				Evidence: "synthetic rollback report", EvidenceSHA256: strings.Repeat("b", 64),
+			}
+			write(r, previous+"/healthy", []byte("healthy"))
+			if err := errors.Join(relink(r, "current", candidate), relink(r, "previous", previous)); err != nil {
+				t.Fatal(err)
+			}
+			f.u.migrates = func(string) (databasePlan, error) {
+				t.Fatal("resume must not run the installed coordinator to read migrations")
+				return databasePlan{}, nil
+			}
+			f.u.restartLedger = func() ([]byte, error) {
+				if c.healthy || c.ordinary {
+					t.Fatal("a healthy or ordinary coordinator was checked for restart")
+				}
+				if c.unknown {
+					return nil, errors.New("ledger unavailable")
+				}
+				if c.malformed {
+					return []byte("t\nf"), nil
+				}
+				if c.applied {
+					return []byte("t\n"), nil
+				}
+				return []byte("f\n"), nil
+			}
+			f.u.triggerDropProof = func() (triggerDropProof, error) {
+				if c.revoked {
+					return triggerDropProof{}, errors.New("proof withdrawn")
+				}
+				return proof, nil
+			}
+			now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+			f.u.now = func() time.Time { return now }
+			f.u.backupDir = t.TempDir()
+			daily := filepath.Join(f.u.backupDir, "daily")
+			if err := os.Mkdir(daily, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(daily, "fleet-20261230.dump")
+			snapshotAt := now.Add(-time.Hour)
+			if c.expired {
+				snapshotAt = now.Add(-25 * time.Hour)
+			}
+			if err := os.WriteFile(archive, []byte("synthetic archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(archive, snapshotAt, snapshotAt); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark := archive + ".verified"
+			if err := os.WriteFile(mark, []byte(archiveIdentity(info)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(mark, snapshotAt, snapshotAt); err != nil {
+				t.Fatal(err)
+			}
+			f.p.health = func(ver string) probe {
+				if ver != candidate || c.healthy || f.restarts > 0 && !c.broken {
+					return up
+				}
+				now = now.Add(f.u.window)
+				return down
+			}
+
+			if c.wantError != "" {
+				for range 3 {
+					result := f.run(candidate)
+					if result == nil || result.State != "error" || !strings.Contains(str(result.Error), c.wantError) || f.restarts != 0 {
+						t.Fatalf("resume did not stop before restart: %+v; restarts=%d", result, f.restarts)
+					}
+				}
+				if _, err := r.Stat(candidate + "/starts"); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("a blocked resume changed the start count: %v", err)
+				}
+			} else {
+				result := f.run(candidate)
+				if c.broken {
+					if result == nil || result.State != "refused" || str(result.Error) != "unhealthy" ||
+						f.current() != previous || f.restarts != 4 {
+						t.Fatalf("resume did not roll back to %s: %+v; current=%s restarts=%d", previous, result, f.current(), f.restarts)
+					}
+					return
+				}
+				wantStarts := 1
+				if c.healthy {
+					wantStarts = 0
+				}
+				if result == nil || result.State != "ok" || f.restarts != wantStarts {
+					t.Fatalf("resume did not start qualified coordinator: %+v; restarts=%d", result, f.restarts)
+				}
+			}
+			if saved, err := r.Readlink("previous"); err != nil || saved != previous || f.current() != candidate {
+				t.Fatalf("resume changed release links: current=%s previous=%q (%v)", f.current(), saved, err)
+			}
+		})
+	}
 }
 
 // Requirement (FLT-137): with the coordinator stopped, the updater alone installs a published release, goes back from

@@ -75,19 +75,48 @@ func manualTriggerDropCommand(ctx context.Context) *obs.Cmd {
 	return cmd
 }
 
-func requireAppliedTriggerDrop(read func() ([]byte, error)) error {
+// The root updater reads through the same peer login as the manual installer.
+// Do not execute a binary from the already-linked release before verifying it.
+func readRestartTriggerDrop() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return restartTriggerDropCommand(ctx).Output()
+}
+
+func restartTriggerDropCommand(ctx context.Context) *obs.Cmd {
+	peer := manualTriggerDropCommand(ctx)
+	env := append(slices.Clone(peer.Env), "PGCONNECT_TIMEOUT=3", "PGOPTIONS=-c statement_timeout=4000 -c default_transaction_read_only=on")
+	args := append([]string{"-u", "fleet", "--", "/usr/bin/env", "-i"}, env...)
+	args = append(args, peer.Args...)
+	cmd := obs.CommandContext(ctx, "/usr/sbin/runuser", args...)
+	cmd.Env = peer.Env
+	return cmd
+}
+
+func triggerDropApplied(read func() ([]byte, error)) (bool, error) {
 	result, err := read()
 	if err != nil {
-		return fmt.Errorf("cannot establish whether the guarded trigger migration is applied: %w", err)
+		return false, fmt.Errorf("cannot establish whether the guarded trigger migration is applied: %w", err)
 	}
 	switch strings.TrimSpace(string(result)) {
 	case "t":
-		return nil
+		return true, nil
 	case "f":
-		return errors.New("guarded trigger migration requires the PDS18 updater")
+		return false, nil
 	default:
-		return errors.New("cannot establish whether the guarded trigger migration is applied")
+		return false, errors.New("cannot establish whether the guarded trigger migration is applied")
 	}
+}
+
+func requireAppliedTriggerDrop(read func() ([]byte, error)) error {
+	applied, err := triggerDropApplied(read)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return errors.New("guarded trigger migration requires the PDS18 updater")
+	}
+	return nil
 }
 
 type triggerDropIdentity struct {
@@ -179,40 +208,47 @@ func (guard triggerDropGuard) check(u *updater, p *part, candidate string, prepa
 	if err != nil || !verRe.MatchString(target) {
 		return "", errors.New("trigger drop requires a known coordinator rollback release")
 	}
+	if err := guard.checkPair(u, p, candidate, target, prepared); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (guard triggerDropGuard) checkPair(u *updater, p *part, candidate, target string, prepared bool) error {
 	if !slices.Contains(guard.manifest.CheckedWith, target) {
-		return "", fmt.Errorf("trigger drop rollback release %s is outside checkedWith for %s", target, candidate)
+		return fmt.Errorf("trigger drop rollback release %s is outside checkedWith for %s", target, candidate)
 	}
 	proof, err := u.triggerDropProof()
 	if err != nil {
-		return "", fmt.Errorf("trigger drop exact-pair proof: %w", err)
+		return fmt.Errorf("trigger drop exact-pair proof: %w", err)
 	}
 	if proof.Evidence == "" || !fullHex(proof.EvidenceSHA256, 64) {
-		return "", errors.New("trigger drop exact-pair proof requires a retained evidence reference and SHA-256")
+		return errors.New("trigger drop exact-pair proof requires a retained evidence reference and SHA-256")
 	}
 	data, err := p.r.ReadFile(target + "/release.json")
 	if err != nil {
-		return "", err
+		return err
 	}
 	var rollback triggerDropManifest
 	if err := json.Unmarshal(data, &rollback); err != nil {
-		return "", err
+		return err
 	}
 	if rollback.Version != target || proof.Rollback.Version != target || !fullHex(rollback.Commit, 40) ||
 		proof.Rollback.Commit != rollback.Commit || guard.manifest.Version != candidate ||
 		proof.Candidate.Version != candidate || !fullHex(guard.manifest.Commit, 40) ||
 		proof.Candidate.Commit != guard.manifest.Commit {
-		return "", errors.New("trigger drop exact-pair proof does not match release identities")
+		return errors.New("trigger drop exact-pair proof does not match release identities")
 	}
 	old, err := p.r.Open(target + "/fleet-coordinator")
 	if err != nil {
-		return "", err
+		return err
 	}
 	oldDigest, err := hashCoordinator(old)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if oldDigest != proof.Rollback.CoordinatorSHA256 {
-		return "", errors.New("trigger drop exact-pair proof does not match rollback coordinator SHA-256")
+		return errors.New("trigger drop exact-pair proof does not match rollback coordinator SHA-256")
 	}
 	var next *os.File
 	if prepared {
@@ -221,17 +257,43 @@ func (guard triggerDropGuard) check(u *updater, p *part, candidate string, prepa
 		next, err = os.Open(filepath.Join(guard.staged, "fleet-coordinator"))
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	nextDigest, err := hashCoordinator(next)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if nextDigest != proof.Candidate.CoordinatorSHA256 {
-		return "", errors.New("trigger drop exact-pair proof does not match candidate coordinator SHA-256")
+		return errors.New("trigger drop exact-pair proof does not match candidate coordinator SHA-256")
 	}
 	if recentVerifiedDump(u.backupDir, candidate, u.now()) == "" {
-		return "", errors.New("trigger drop requires a full restore-tested PostgreSQL archive no older than 24 hours")
+		return errors.New("trigger drop requires a full restore-tested PostgreSQL archive no older than 24 hours")
 	}
-	return target, nil
+	return nil
+}
+
+// checkRestart revalidates a guarded release already linked as current. The
+// installed tree may be all that remains after interruption. Run under the
+// releases lock, after drain, before restarting the guarded coordinator.
+func (guard triggerDropGuard) checkRestart(u *updater, p *part, candidate string) error {
+	applied, err := triggerDropApplied(u.restartLedger)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		rollback, err := p.r.Readlink("previous")
+		if err != nil || !verRe.MatchString(rollback) || rollback == candidate {
+			return errors.New("trigger drop requires a known coordinator rollback release")
+		}
+		if err := guard.checkPair(u, p, candidate, rollback, true); err != nil {
+			return err
+		}
+		if previous, err := p.r.Readlink("previous"); err != nil || previous != rollback {
+			return errors.New("trigger drop rollback release changed after verification")
+		}
+	}
+	if current, err := p.r.Readlink("current"); err != nil || current != candidate {
+		return errors.New("guarded coordinator release is no longer current")
+	}
+	return nil
 }
