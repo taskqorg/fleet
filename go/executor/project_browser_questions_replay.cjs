@@ -287,23 +287,26 @@ async function questionsActions(page,cdp,build,index,sample,transport,capture) {
     const split = title.lastIndexOf(' · ');
     const scene = split < 0 ? '' : title.slice(0,split);
     const version = split < 0 ? '' : title.slice(split + 3);
-    let interval, events, errors;
+    const expected = build.values;
+    const expectedGroup = tidy(expected.scene.split('/').at(-1));
+    let group, interval, events, errors;
     if (index === 0) {
+      questionsAssert(scene === tidy(build.pictures.referenceTitle),'comparison-values-differ');
       const detail = comparison.locator('[data-ui="detail-section"]').filter({has:page.getByRole('button',{name:names.back,exact:true})});
       const heading = (await exactText(detail.locator(':scope > h3'))).split(' · ');
       questionsAssert(heading.length === 3,'comparison-fields-ambiguous');
-      [,events,errors] = heading;
+      [group,events,errors] = heading;
       interval = (await exactText(detail.locator(':scope > p').filter({hasText:/^\d{2}:\d{2}.* UTC(?: · |$)/}))).split(' · ')[0];
     } else {
+      questionsAssert(scene === tidy(expected.scene),'comparison-values-differ');
+      group = tidy(scene.split('/').at(-1));
       const fields = comparison.locator('.qcard-comparison-context > span');
       questionsAssert(await fields.count() === 3,'comparison-fields-ambiguous');
       [interval,events,errors] = (await fields.allTextContents()).map(tidy);
     }
     const eventCount = Number(events.match(index === 0 ? /^(\d+) событи[йея]$/u : /^(\d+) events$/u)?.[1]);
     const errorCount = Number(errors.match(index === 0 ? /^(\d+) ошиб(?:ок|ка|ки)$/u : /^(\d+) errors$/u)?.[1]);
-    const expected = build.values;
-    const expectedScene = index === 0 ? tidy(expected.scene.split('/').at(-1)) : tidy(expected.scene);
-    questionsAssert(scene === expectedScene && version === tidy(expected.version) && interval === tidy(expected.interval) &&
+    questionsAssert(group === expectedGroup && version === tidy(expected.version) && interval === tidy(expected.interval) &&
       eventCount === expected.eventCount && errorCount === expected.errorCount,'comparison-values-differ');
     const images = {};
     const labels = {};
@@ -314,7 +317,7 @@ async function questionsActions(page,cdp,build,index,sample,transport,capture) {
       questionsAssert(images[side].sha256 === build.pictures[side],'input-image-differs');
     }
     sample.input = {source:index === 0 ? 'embedded' : 'recorded-replies',
-      valuesSha256:questionsProof({scene:tidy(scene.split('/').at(-1)),version,interval,eventCount,errorCount,labels}),images};
+      valuesSha256:questionsProof({group,version,interval,eventCount,errorCount,labels}),images};
   });
   await step('draft',async () => {
     const input = await questionsUnique(field);

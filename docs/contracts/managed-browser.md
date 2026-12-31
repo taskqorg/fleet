@@ -191,7 +191,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     same inputs and the unit handshake before it launches Chrome. Disconnect and cancellation use that ticket's
     existing unit and private directory cleanup.
   - Both folders carry a byte-identical `questions-fixture.json` with the fixed route, clock and recorded
-    `responses`, and a `questions-pictures.json` with the reference and candidate PNG SHA-256 values. Their
+    `responses`, and a `questions-pictures.json` with the reference and candidate PNG SHA-256 values and
+    `referenceTitle` (the selected source's heading before the version separator). Their
     hashes and the build hashes are in the result. The fixed Questions audit uses the fixture's detail
     `questions_list` reply for comparison labels, version, interval, counts and artifact identity. The reference
     proves these comparison values through DOM and embedded image bytes, with the retained source checked
@@ -208,7 +209,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
     The reset checks the initial and final 100% frames. The profile records allowlisted operation names, counts
     and hashes, with no raw request or response bodies. Unexpected traffic, navigation, downloads, popups,
     ambiguous controls, unproven data or state, and any CSP violation leave the overall result negative.
-    Comparison evidence hashes exact normalized field readbacks. The CSP observer is installed before navigation
+    The reference heading and group are checked separately. The candidate's complete scene is checked before
+    both arms hash the matching group and other normalized field readbacks. The CSP observer is installed before navigation
     and must be readable in the main document's isolated world on every sample.
     Retained frames and successful interaction steps remain usable as partial observations. Synthetic checks do
     not qualify the selected product pair or the separate Atlas transfer.

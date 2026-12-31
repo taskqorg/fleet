@@ -24,7 +24,8 @@ func browserQuestionsReplayFixture(t *testing.T, root string, negative bool) M {
 	const clock = 1893456000000
 	comparison := M{"scene": "Runs / Synthetic group", "version": "v1", "interval": interval,
 		"eventCount": 12, "errorCount": 3}
-	pictureDigests, pictureSources := M{}, M{}
+	const referenceTitle = "Synthetic comparison"
+	pictureDigests, pictureSources := M{"referenceTitle": referenceTitle}, M{}
 	replies := []M{}
 	entities, refs, items := []M{}, []M{}, []M{}
 	for idx, side := range []string{"reference", "candidate"} {
@@ -70,6 +71,7 @@ func browserQuestionsReplayFixture(t *testing.T, root string, negative bool) M {
 		if idx == 0 {
 			source["embedded"], source["pictures"] = comparison, pictureSources
 			source["recorded"] = reply
+			source["referenceTitle"] = referenceTitle
 		}
 		write := func(name, value string) { noErr(t, os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600)) }
 		write("index.html", questionsSmokeHTML+enc(source)+questionsSmokeScript)
@@ -98,6 +100,7 @@ func browserCheckQuestionsReplay(t *testing.T, root string, report M, negative b
 		if len(reference) != 4 || len(candidate) != 4 || report["status"] != "failed" ||
 			jAt(reference[0], "transport", "csp", "connect-src /api/errors") == nil ||
 			jStr(reference[1], "error") != "ambiguous-control" ||
+			jStr(reference[2], "error") != "comparison-values-differ" ||
 			jAt(candidate[0], "transport", "counts", "unknown-request") == nil ||
 			jStr(candidate[1], "error") != "comparison-values-differ" {
 			t.Fatalf("Questions negative controls missing: %s", enc(report))
@@ -234,14 +237,15 @@ const questionsSmokeScript = `;
   opener.setAttribute('aria-expanded','false');
   const title = document.createElement('p');
   const heading = document.createElement('strong');
-  heading.textContent = (ref ? scene.split('/').at(-1).trim() : scene) + ' · ' + displayedVersion;
+  heading.textContent = (ref ? data.referenceTitle : scene) + ' · ' + displayedVersion;
   title.append(heading);
   panel.append(title);
   const expanded = document.createElement('section');
   expanded.dataset.ui = 'detail-section';
   if (ref) {
     const counts = document.createElement('h3');
-    counts.textContent = 'Synthetic group · ' + eventCount + ' событий · ' + errorCount + ' ошибки';
+    const group = data.negative && innerWidth === 720 ? 'Different group' : 'Synthetic group';
+    counts.textContent = group + ' · ' + eventCount + ' событий · ' + errorCount + ' ошибки';
     const period = document.createElement('p');
     period.textContent = interval + ' · Runs';
     expanded.append(counts,period);

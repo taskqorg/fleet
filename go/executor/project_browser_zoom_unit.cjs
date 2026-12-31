@@ -174,7 +174,9 @@ function questionsReplayInputs(builds) {
       Array.isArray(fixture.responses) && fixture.responses.every(row =>
         questionsShape(row,['op','request','reply']) && questionsOps.has(row.op) &&
         questionsObject(row.request) && questionsObject(row.reply)) &&
-      questionsShape(pictures,['reference','candidate']) && Object.values(pictures).every(questionsDigest));
+      questionsShape(pictures,['reference','candidate','referenceTitle']) &&
+      [pictures.reference,pictures.candidate].every(questionsDigest) &&
+      typeof pictures.referenceTitle === 'string' && pictures.referenceTitle.trim());
     if (index === 0) shared = [fixtureSha256,picturesSha256];
     else requireInput(shared[0] === fixtureSha256 && shared[1] === picturesSha256);
     const detail = fixture.responses.filter(row => row.op === 'questions_list' && Object.hasOwn(row.request,'questionId'));

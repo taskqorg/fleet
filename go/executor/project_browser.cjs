@@ -2179,6 +2179,7 @@ async function questionsZoomReplay(args, signal) {
     }));
   } catch { return refused('invalid-questions-replay-input'); }
   let reached = false, isolated = false, socket, input, complete = false;
+  let closing = false;
   let reason = 'questions-replay-unit-ended', step = 0;
   const probe = net.createServer(peer => { reached = true; peer.destroy(); });
   try {
@@ -2187,6 +2188,14 @@ async function questionsZoomReplay(args, signal) {
       probe.listen(0,'127.0.0.1',resolve);
     });
     socket = await connectZoomUnit(replaySocket,signal,false,profile);
+    // Keep an error listener through explicit teardown of the transport's Duplex.
+    socket.on('error', () => {
+      if (!closing) {
+        complete = false;
+        reason = 'questions-replay-transport-failed';
+        input?.close();
+      }
+    });
     input = readline.createInterface({input:socket,crlfDelay:Infinity});
     socket.write(JSON.stringify({profile,questions:prepared,probePort:probe.address().port})+'\n');
     for await (const line of input) {
@@ -2219,6 +2228,7 @@ async function questionsZoomReplay(args, signal) {
   } catch {
     reason = signal.aborted ? 'questions-replay-cancelled' : 'questions-replay-transport-failed';
   } finally {
+    closing = true;
     input?.close();
     socket?.destroy();
     probe.close();
