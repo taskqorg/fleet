@@ -44,8 +44,9 @@ func diskGrowthFinding(host string, evidence contract.DiskGrowthEvidence) (contr
 	var before, current float64
 	_, hadBefore := evidence.Baseline.Values["other"]
 	_, hasNow := evidence.Current.Values["other"]
+	includeOther := hadBefore && hasNow
 	for _, k := range diskGrowthKeys {
-		if k == "other" && !(hadBefore && hasNow) {
+		if k == "other" && !includeOther {
 			continue // an unreadable or older sample is unknown, not zero
 		}
 		before += evidence.Baseline.Values[k]
@@ -62,7 +63,11 @@ func diskGrowthFinding(host string, evidence contract.DiskGrowthEvidence) (contr
 		Cause: "problem:host:" + host + ":disk-growth", HostId: ptr(host),
 		Exemplars: []string{evidence.Current.TraceId, evidence.Baseline.TraceId}, DiskGrowth: &evidence,
 	}
-	text(&f, fmt.Sprintf("Disk use on %s grew from %s to %s GB in a day, counting Fleet's categories and other files on the volume.", host, gb(before), gb(current)))
+	scope := "Fleet's measured categories"
+	if includeOther {
+		scope += " and other files on the volume"
+	}
+	text(&f, fmt.Sprintf("Disk use on %s grew from %s to %s GB in a day, counting %s.", host, gb(before), gb(current), scope))
 	return f, true
 }
 

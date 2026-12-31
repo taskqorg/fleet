@@ -333,7 +333,7 @@ Only the available bytes set a level. The projected time to placement refusal on
 
 A Problem opens only when self-healing failed. The executor runs its urgent sweep when free space falls below twice the cleanup floor, and its heartbeat carries `fleet.disk.urgent_sweep_at` once that sweep has finished in the current episode. A reading without it opens nothing, and a volume the sweep restored above twice the cleanup floor opens nothing. The marker is read before the heartbeat reads the volume, so a marked reading was taken after the sweep, and a sweep credits only the episode it started in. Critical applies at the floor for new work or below it.
 
-`disk-growth` counts `fleet.disk.other` only when both compared readings have it; an absent reading is not zero.
+`disk-growth` counts and names `fleet.disk.other` only when both compared readings have it. If either reading lacks it, the alert describes growth in Fleet's categories only.
 
 One rule finding opens a bot-owned `problem:host:<id>:disk-capacity` problem. Its text and evidence reflect the observations behind the finding. The text also names, from the host's latest inventory, Fleet's three largest folders and the used bytes outside the folders that Fleet measures. Missing telemetry preserves an open problem until the rule confirms recovery. Recovery uses the normal consecutive clean passes, and inactive hosts leave the rule’s scope.
 
