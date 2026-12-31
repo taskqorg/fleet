@@ -505,7 +505,10 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 
 	var reply atomic.Value
 	reply.Store([]spanRow(nil))
+	var lossReply atomic.Value
+	lossReply.Store([]spanRow(nil))
 	var unavailable atomic.Bool
+	var lossUnavailable atomic.Bool
 	ready := make(chan struct{}, 1)
 	inserted := make(chan []obs.Span, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -530,11 +533,20 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 				w.WriteHeader(503)
 				return
 			}
-			if r.URL.Query().Get("param_t") != child.TraceID {
+			rows := reply.Load().([]spanRow)
+			switch r.URL.Query().Get("param_t") {
+			case child.TraceID:
+			case loss.TraceID:
+				if lossUnavailable.Load() {
+					w.WriteHeader(503)
+					return
+				}
+				rows = lossReply.Load().([]spanRow)
+			default:
 				t.Error("the trace read selected the wrong trace")
 			}
 			enc := json.NewEncoder(w)
-			for _, row := range reply.Load().([]spanRow) {
+			for _, row := range rows {
 				_ = enc.Encode(row)
 			}
 			return
@@ -569,21 +581,20 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 	if err := storeProtectedUpdaterBatch(data, name); err != nil {
 		t.Fatal(err)
 	}
-	var rows []spanRow
+	var rows, lossRows []spanRow
 	for _, span := range receive() {
+		row := spanRow{Visible: 1, TraceID: span.TraceID, SpanID: span.SpanID, Parent: span.ParentSpanID,
+			Service: span.Service, HostID: span.HostID, Version: span.Version, Name: span.Name, Kind: span.Kind,
+			Start: span.Start, DurationNs: span.DurationNs, Outcome: span.Outcome, ErrorClass: span.ErrorClass, Attrs: span.Attrs}
 		if span.TraceID == loss.TraceID {
-			if span.Attrs["fleet.span_dropped"] != "0" || span.Attrs[updaterSource] != "" {
-				t.Fatal("ordinary loss reading changed")
-			}
+			lossRows = append(lossRows, row)
 			continue
 		}
-		rows = append(rows, spanRow{Visible: 1, TraceID: span.TraceID, SpanID: span.SpanID, Parent: span.ParentSpanID,
-			Service: span.Service, HostID: span.HostID, Version: span.Version, Name: span.Name, Kind: span.Kind,
-			Start: span.Start, DurationNs: span.DurationNs, Outcome: span.Outcome, ErrorClass: span.ErrorClass, Attrs: span.Attrs})
+		rows = append(rows, row)
 	}
 	req := &contract.TelemetryTraceRequest{TraceId: &child.TraceID}
 	q := &Request{r: httptest.NewRequest("POST", "/", nil), person: &Person{Owner: true}}
-	check := func(want string, person *Request, readBatch func(string) []byte) {
+	check := func(want string, person *Request, readBatch func(string) []byte) int {
 		t.Helper()
 		out, err := telemetryTraceFrom(person, req, readBatch)
 		if err != nil {
@@ -604,12 +615,34 @@ func checkProtectedUpdaterTrace(t *testing.T) {
 		if found != want {
 			t.Fatalf("digest = %q, want %q", found, want)
 		}
+		return len(out.Spans)
 	}
-	if len(rows) != 3 {
-		t.Fatalf("writer returned %d trace rows, want 3", len(rows))
+	if len(rows) != 3 || len(lossRows) != 1 {
+		t.Fatalf("writer returned %d updater and %d loss rows, want 3 and 1", len(rows), len(lossRows))
 	}
 	reply.Store(rows)
+	lossReply.Store(lossRows)
 	check(digest, q, readFixture)
+	changedLoss := lossRows[0]
+	changedLoss.Attrs = maps.Clone(changedLoss.Attrs)
+	changedLoss.Attrs["fleet.span_dropped"] = "1"
+	for _, badLoss := range [][]spanRow{nil, {lossRows[0], lossRows[0]}, {changedLoss}} {
+		lossReply.Store(badLoss)
+		if check("", q, readFixture) != len(rows) {
+			t.Fatal("an invalid persisted loss reading hid ordinary updater spans")
+		}
+	}
+	lossReply.Store(lossRows)
+	lossUnavailable.Store(true)
+	if check("", q, readFixture) != len(rows) {
+		t.Fatal("an unavailable loss trace hid ordinary updater spans")
+	}
+	lossUnavailable.Store(false)
+	lossTrace, err := telemetryTraceFrom(q, &contract.TelemetryTraceRequest{TraceId: &loss.TraceID}, readFixture)
+	if err != nil || len(lossTrace.Spans) != 1 || lossTrace.Spans[0].Attrs["fleet.span_dropped"] != "0" ||
+		lossTrace.Spans[0].Attrs[updaterSource] != "" {
+		t.Fatalf("ordinary loss reading: %+v, %v", lossTrace, err)
+	}
 	check("", q, func(string) []byte { return nil })
 	path := filepath.Join(spool, name)
 	if err := os.WriteFile(path, bytes.Replace(data, []byte(digest), []byte(strings.Repeat("a", 64)), 1), 0o644); err != nil {

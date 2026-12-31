@@ -1076,18 +1076,24 @@ func (x *spanRow) span() contract.Span {
 	return s
 }
 
-// readTraceSpans accepts only fixed predicates and binds caller inputs separately.
-func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int, updaterBatch func(string) []byte) error {
+// queryTraceRows accepts only fixed predicates and binds caller inputs separately.
+func queryTraceRows(q *Request, filter string, params map[string]string, limit int) ([]spanRow, error) {
 	where := q.spanFilter(params)
 	params["limit"] = strconv.Itoa(limit)
 	var rows []spanRow
-	if err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
-	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
+	err := spanStore.Query(q.ctx(), `SELECT `+fmt.Sprintf(spanColumns, "attrs")+`, (`+where+`) AS Visible
+	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows)
+	return rows, err
+}
+
+func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int, updaterBatch func(string) []byte) error {
+	rows, err := queryTraceRows(q, filter, params, limit)
+	if err != nil {
 		return err
 	}
 	var evidence *obs.Span
 	if updaterBatch != nil && len(rows) < limit {
-		evidence = verifiedUpdaterEvidence(params["t"], rows, updaterBatch)
+		evidence = verifiedUpdaterEvidence(q, params["t"], rows, updaterBatch)
 	}
 	for _, x := range rows {
 		if x.Visible == 0 {

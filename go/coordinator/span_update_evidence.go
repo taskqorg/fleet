@@ -37,6 +37,7 @@ type updaterTraceBatch struct {
 	trace string
 	spans map[string]*obs.Span
 	child *obs.Span
+	loss  *obs.Span
 }
 
 func decodeUpdaterBatch(data []byte) *updaterTraceBatch {
@@ -54,7 +55,7 @@ func decodeUpdaterBatch(data []byte) *updaterTraceBatch {
 		!obs.ValidTraceID(loss.TraceID) || loss.Attrs["fleet.span_dropped"] != "0" {
 		return nil
 	}
-	batch := &updaterTraceBatch{spans: make(map[string]*obs.Span)}
+	batch := &updaterTraceBatch{spans: make(map[string]*obs.Span), loss: &loss}
 	var root *obs.Span
 	for _, line := range lines[:len(lines)-1] {
 		var s obs.Span
@@ -115,7 +116,7 @@ func updaterBatchSource(name string, data []byte) string {
 	return fmt.Sprintf("%s:%x", name, sha256.Sum256(data))
 }
 
-func verifiedUpdaterEvidence(trace string, rows []spanRow, readBatch func(string) []byte) *obs.Span {
+func verifiedUpdaterEvidence(q *Request, trace string, rows []spanRow, readBatch func(string) []byte) *obs.Span {
 	if len(rows) == 0 || obs.HostID == "" {
 		return nil
 	}
@@ -133,26 +134,33 @@ func verifiedUpdaterEvidence(trace string, rows []spanRow, readBatch func(string
 		return nil
 	}
 	for _, row := range rows {
-		s := batch.spans[row.SpanID]
-		if s == nil || row.Visible != 1 || row.Attrs[updaterSource] != source ||
-			row.TraceID != trace || row.Service != s.Service || row.HostID != obs.HostID || row.Version != s.Version ||
-			row.ProjectID != "" || row.TaskID != "" || row.ExecutionID != "" ||
-			row.Parent != s.ParentSpanID || row.Name != s.Name || row.Kind != s.Kind || row.Outcome != s.Outcome ||
-			row.DurationNs != s.DurationNs || row.ErrorClass != s.ErrorClass {
-			return nil
-		}
-		start, err := time.Parse(obs.TimeFormat, row.Start)
-		if err != nil || start.Format(obs.TimeFormat) != s.Start {
-			return nil
-		}
-		expected := maps.Clone(s.Attrs)
-		clearUpdaterEvidence(expected)
-		actual := maps.Clone(row.Attrs)
-		delete(actual, updaterSource)
-		if !maps.Equal(expected, actual) {
+		if !matchesUpdaterRow(row, batch.spans[row.SpanID], source) {
 			return nil
 		}
 		delete(batch.spans, row.SpanID) // a repeated row cannot stand in for a missing one
 	}
+	loss, err := queryTraceRows(q, "trace_id = {t:String}", map[string]string{"t": batch.loss.TraceID}, 2)
+	if err != nil || len(loss) != 1 || !matchesUpdaterRow(loss[0], batch.loss, source) {
+		return nil
+	}
 	return batch.child
+}
+
+func matchesUpdaterRow(row spanRow, s *obs.Span, source string) bool {
+	if s == nil || row.Visible != 1 || row.Attrs[updaterSource] != source ||
+		row.TraceID != s.TraceID || row.SpanID != s.SpanID || row.Service != s.Service ||
+		row.HostID != obs.HostID || row.Version != s.Version || row.ProjectID != "" || row.TaskID != "" ||
+		row.ExecutionID != "" || row.Parent != s.ParentSpanID || row.Name != s.Name || row.Kind != s.Kind ||
+		row.Outcome != s.Outcome || row.DurationNs != s.DurationNs || row.ErrorClass != s.ErrorClass {
+		return false
+	}
+	start, err := time.Parse(obs.TimeFormat, row.Start)
+	if err != nil || start.Format(obs.TimeFormat) != s.Start {
+		return false
+	}
+	expected := maps.Clone(s.Attrs)
+	clearUpdaterEvidence(expected)
+	actual := maps.Clone(row.Attrs)
+	delete(actual, updaterSource)
+	return maps.Equal(expected, actual)
 }

@@ -81,7 +81,7 @@ func storeSpanFile(file, key, service string) error {
 	if err != nil {
 		return err
 	}
-	return storeSpanLines(data, key, service, "", "")
+	return storeSpanLines(data, key, service, "")
 }
 
 func storeUpdateSpanFile(path, name string) error {
@@ -95,15 +95,14 @@ func storeUpdateSpanFile(path, name string) error {
 }
 
 func storeProtectedUpdaterBatch(data []byte, name string) error {
-	var trace, source string
-	if batch := decodeUpdaterBatch(data); batch != nil {
-		trace = batch.trace
+	var source string
+	if decodeUpdaterBatch(data) != nil {
 		source = updaterBatchSource(name, data)
 	}
-	return storeSpanLines(data, "fleet-update:"+name, "fleet-update", trace, source)
+	return storeSpanLines(data, "fleet-update:"+name, "fleet-update", source)
 }
 
-func storeSpanLines(data []byte, key, service, protectedTrace, source string) error {
+func storeSpanLines(data []byte, key, service, source string) error {
 	var buf bytes.Buffer
 	n := 0
 	for _, line := range bytes.Split(data, []byte("\n")) {
@@ -112,7 +111,7 @@ func storeSpanLines(data []byte, key, service, protectedTrace, source string) er
 			continue
 		}
 		clearUpdaterEvidence(s.Attrs)
-		if protectedTrace != "" && s.TraceID == protectedTrace {
+		if source != "" {
 			// Use the verified intake, never the producer's attributes, to link these rows to their original file.
 			if s.Attrs == nil {
 				s.Attrs = make(map[string]string)
