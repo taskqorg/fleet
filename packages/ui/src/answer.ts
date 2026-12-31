@@ -1,7 +1,7 @@
 // Answering open questions, the same way on every screen (controls/decision-block.md#open-question, OR-53): the labels a
 // question is answered with and the write state of a view's answers. `controls/open-question.tsx` shows them.
 import { createSignal } from 'solid-js';
-import type { MachineEnrollmentCard, ProductChoiceCard, QuestionOwnerAction, SessionViewMachineAnswer } from '../../../contracts/generated/ops.ts';
+import type { MachineEnrollmentCard, ProductChoiceCard, QuestionAnswerReceipt, QuestionOwnerAction, SessionViewMachineAnswer } from '../../../contracts/generated/ops.ts';
 import type { AcceptanceEvidenceRow } from './controls/acceptance-evidence.tsx';
 
 /** The connection a key request (a secret question) asks a key for: its options are {connection}. */
@@ -13,7 +13,7 @@ export const keyConnection = (options: unknown): string | undefined => {
 export type QuestionChoice = { label: string; value?: string; primary?: boolean };
 
 /** A question as the reads carry it: `questions_list` and `session_get` rows (text) and thread blocks (question). */
-export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; answerEligibility?: string; blockedAnswers?: string[]; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; ownerAction?: QuestionOwnerAction; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
+export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; questionVersion?: string; answerEligibility?: string; blockedAnswers?: string[]; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; ownerAction?: QuestionOwnerAction; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
 
 /** Delivery decisions keep the same options on the task, the conversation and Telegram. */
 export function deliveryAuthorityChoices(options: unknown): string[] | undefined {
@@ -89,10 +89,10 @@ export const reworkAnswer = (kind?: string | null) => kind === 'acceptance' ? 'r
 /** How the app sends answers: `questions_answer` (retried while its outcome is unknown) and `connections_key_add`. */
 export type AnswerIO<R = unknown> = {
   online: () => boolean;
-  answer: (questionId: string, answer: string, onUnknown: () => void, reworkNote?: string) => Promise<R>;
+  answer: (questionId: string, answer: string, onUnknown: () => void, reworkNote?: string, questionVersion?: string) => Promise<R>;
   addKey: (questionId: string, connection: string, value: string) => Promise<unknown>;
 };
-export type AnswerReceipt = { reworkNote?: string; answerDelivery?: string };
+export type AnswerReceipt = { reworkNote?: string; answerDelivery?: string; answerReceipt?: QuestionAnswerReceipt };
 
 export function answerReceiptText(receipt: AnswerReceipt) {
   return ` · ${receipt.reworkNote ? `“${receipt.reworkNote}”` : 'no note'} · ${receipt.answerDelivery ?? 'delivery state unavailable'}`;
@@ -142,6 +142,7 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
         ...(record?.answeredBy ? { by: record.answeredBy } : {}),
         ...(record?.reworkNote ? { reworkNote: record.reworkNote } : {}),
         ...(record?.answerDelivery ? { answerDelivery: record.answerDelivery } : {}),
+        ...(record?.answerReceipt ? { answerReceipt: record.answerReceipt } : {}),
         reply,
       } });
     } catch (e) {
@@ -163,7 +164,7 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
       const o = state()[id];
       return o?.error ?? (o?.unknown ? 'Answer outcome unknown, retrying.' : undefined);
     },
-    send: (q, a, note) => write(q, a, onUnknown => io.answer(q.id, a, onUnknown, note)),
+    send: (q, a, note) => write(q, a, onUnknown => io.answer(q.id, a, onUnknown, note, q.questionVersion)),
     addKey: (q, value) => {
       const conn = keyConnection(q.options);
       return conn ? write(q, 'key added', async () => { await io.addKey(q.id, conn, value); return undefined; }, false) : Promise.resolve();

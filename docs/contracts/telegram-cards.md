@@ -28,6 +28,8 @@ Terminal task failure triage is visible on Home and the task. Existing sent card
 
 Edit the original message in place. Keep its context, option numbering and available navigation. Remove the choice and frame buttons. On photo cards, edit the caption and keyboard in place. After a blank line, show `✓ Выбрано: <num> · <label> · <actor>, <time>`. `<actor>` is the [signature](signature.md). Use the recipient's configured time zone when available. Free-text and Fleet-only answers omit the option number. A withdrawal shows its status in place of the answer.
 
+The receipt distinguishes recording the answer, transferring it to the asking session and updating the card. Render up to 300 characters of a rework note. Mark shortened notes and keep the link to the exact question for the full text. A linked personal Telegram account proves who submitted the reply. It supplies no agent identity.
+
 ## Daily summary
 
 Send one daily summary to the Fleet owner’s private linked inbox at 09:00 in the owner’s configured time zone (2026-12-09 owner decision; visual choice Q-FLT-1397). The coordinator uses the existing daily summary fields and ordering. The compatibility operation is `daily_summary_view`. Read as the recipient, following current access, and use the existing Telegram scheduler, quiet hours, delivery accounting and duplicate-prevention policy. Derive the delivery window from the last acknowledged summary’s read boundary. Include failed tasks only when they failed within that window. Read the current source immediately before sending. Store the delivery evidence in the existing notification outbox (`daily-summary:<YYYY-MM-DD>`).

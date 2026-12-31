@@ -166,7 +166,7 @@ function Session(props: SessionProps & { routeItem: string }) {
       const a = b.kind === 'question' ? answers.answered(b.questionId)?.reply : undefined;
       return a && b.kind === 'question' && b.state !== 'answered'
         ? { ...b, state: a.state, answer: a.answer, answeredBy: a.answeredBy ?? undefined,
-            answeredAt: a.answeredAt ? Date.parse(a.answeredAt) : null, reworkNote: a.reworkNote, answerDelivery: a.answerDelivery }
+            answeredAt: a.answeredAt ? Date.parse(a.answeredAt) : null, reworkNote: a.reworkNote, answerDelivery: a.answerDelivery, answerReceipt: a.answerReceipt }
         : b;
     });
   });
@@ -622,7 +622,7 @@ function Session(props: SessionProps & { routeItem: string }) {
             {/* Keyed by question: a live reread updates the card in place (its typed answer and focus stay). */}
             <div class="sv-questions" tabindex={0} aria-label="Questions">
               <For each={questionCards()} keyed={q => q.id}>
-                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()), answerEligibility: decisionEligibility(sDoc, oq().answerEligibility) }} answers={answers} showImages />}
+                {oq => <OpenQuestion q={{ ...oq(), options: optionsOf(oq()), answerEligibility: decisionEligibility(sDoc, oq().answerEligibility) }} answers={answers} showImages receiptTimeZone={prefs.value.timezone} />}
               </For>
               <Show when={life() === 'failed' && !hasOpenQuestion()}>
                 <QuestionCard tone="danger" question={`The last run failed${runError() ? `: ${runError()}` : ''}`} choices={[{ label: 'Retry', primary: true }]} onAnswer={retryLast} />
@@ -661,6 +661,7 @@ function Session(props: SessionProps & { routeItem: string }) {
                       executions={execStates()}
                       blocks={blocks()}
                       label="Transcript"
+                      receiptTimeZone={prefs.value.timezone}
                       now={now()}
                       marked={marked()} focusMarked={!thread.targetMissing && !!messageKey() && marked() === messageKey()}
                       selected={k => inside(sel(), k) && !textBounds(sel(), k)}

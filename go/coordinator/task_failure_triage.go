@@ -64,7 +64,7 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 
 // answerTaskFailure runs with the decision row locked. The follow-up and answer
 // have one transaction, so a rejected or interrupted creation cannot hide the failure.
-func answerTaskFailure(q *Request, row db.Question, data questionData, answer, by string) (json.RawMessage, error) {
+func answerTaskFailure(q *Request, row db.Question, data questionData, answer, by string, answerData []byte) (json.RawMessage, error) {
 	task, err := taskLoad(q, deref(row.TaskID))
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	default:
 		return nil, fail(400, "Choose Retry or Acknowledge")
 	}
-	moved, err := recordQuestionAnswer(q, row, answer, by)
+	moved, err := recordQuestionAnswerWithData(q, row, answer, by, answerData)
 	if err != nil {
 		return nil, err
 	}

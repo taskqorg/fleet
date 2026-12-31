@@ -48,14 +48,23 @@ export function utcClock(t: number, withSeconds = false): string {
 const secondsFormatter = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 export const measuredSeconds = (value: number) => `${secondsFormatter.format(value)} s`;
 
-export function zonedTime(t: number, zone: string): string {
+export function zonedClock(t: number, zone: string, locale: string): string {
+  const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone };
+  try {
+    return new Intl.DateTimeFormat(locale, options).format(t);
+  } catch {
+    return utcClock(t);
+  }
+}
+
+export function zonedTime(t: number, zone: string, locale = 'en-GB'): string {
   const options: Intl.DateTimeFormatOptions = {
     day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   };
   try {
-    return new Intl.DateTimeFormat('en-GB', { ...options, timeZone: zone }).format(t) + ' · ' + zone;
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone: zone }).format(t) + ' · ' + zone;
   } catch {
-    return new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(t) + ' · UTC';
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }).format(t) + ' · UTC';
   }
 }
 

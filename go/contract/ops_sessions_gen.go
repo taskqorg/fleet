@@ -666,24 +666,30 @@ func (*MessageSendRequest) Closed() bool { return true }
 
 // QuestionBlock: options: the stored options as they are (a list of labels for agent questions).
 type QuestionBlock struct {
-	Answer         json.RawMessage `json:"answer,omitempty"`
-	AnswerDelivery *string         `json:"answerDelivery,omitempty"`
-	AnsweredAt     *int64          `json:"answeredAt,omitempty"`
-	AnsweredBy     *string         `json:"answeredBy,omitempty"`
-	AskedAt        *int64          `json:"askedAt,omitempty"`
-	AskedBy        *string         `json:"askedBy,omitempty"`
-	ExecutionId    *string         `json:"executionId,omitempty"`
-	Key            string          `json:"key"`
-	Kind           string          `json:"kind"`
-	Options        json.RawMessage `json:"options"`
-	QuestionId     string          `json:"questionId"`
-	ReworkNote     *string         `json:"reworkNote,omitempty"`
-	State          string          `json:"state"`
-	Text           string          `json:"text"`
+	Answer         json.RawMessage        `json:"answer,omitempty"`
+	AnswerDelivery *string                `json:"answerDelivery,omitempty"`
+	AnswerReceipt  *QuestionAnswerReceipt `json:"answerReceipt,omitempty"`
+	AnsweredAt     *int64                 `json:"answeredAt,omitempty"`
+	AnsweredBy     *string                `json:"answeredBy,omitempty"`
+	AskedAt        *int64                 `json:"askedAt,omitempty"`
+	AskedBy        *string                `json:"askedBy,omitempty"`
+	ExecutionId    *string                `json:"executionId,omitempty"`
+	Key            string                 `json:"key"`
+	Kind           string                 `json:"kind"`
+	Options        json.RawMessage        `json:"options"`
+	QuestionId     string                 `json:"questionId"`
+	ReworkNote     *string                `json:"reworkNote,omitempty"`
+	State          string                 `json:"state"`
+	Text           string                 `json:"text"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *QuestionBlock) Validate() error {
+	if v.AnswerReceipt != nil {
+		if err := Check(v.AnswerReceipt, "answerReceipt"); err != nil {
+			return err
+		}
+	}
 	if v.Options == nil {
 		return Missing("options")
 	}

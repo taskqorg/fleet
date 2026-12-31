@@ -16,7 +16,7 @@ import { EntityCode, linkCodes, openResultImage, QuestionImages, useReferencedCo
 import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
 import { ToolLine, ViewportToolIO, type LoadToolCall } from './tool-line.tsx';
-import { QuestionAnswerField, QuestionCard } from './question-card.tsx';
+import { QuestionAnswerField, QuestionCard, QuestionReceipt } from './question-card.tsx';
 import { answerReceiptText, keyConnection, type AnswerReceipt } from '../answer.ts';
 import { displayToolText, isNotice, toolName, foldBlocks, type FoldedRow } from './tool-fold.ts';
 import { jsonRecords, parseDiff, type KvNode, type DiffFile } from '../result-formats.ts';
@@ -27,7 +27,7 @@ const ROW = parseInt(tokens.size.row);
 
 type DecisionProps = {
   question: string; askedBy: string; addressedTo: string; since: number; now: number; waits?: JSX.Element;
-  questionId?: string; artifactIds?: unknown; draftKey?: string;
+  questionId?: string; artifactIds?: unknown; draftKey?: string; receiptTimeZone?: string;
   context?: JSX.Element; feedback?: JSX.Element; timeInRow?: boolean; technicalAnswer?: boolean; options: { label: string; kbd?: string; primary?: boolean }[];
   answered?: { by: string; answer: string; at: number; delivered: boolean } & AnswerReceipt;
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
@@ -73,7 +73,6 @@ export function DecisionBlock(p: DecisionProps) {
   return (
     <Show
       when={p.answered}
-      keyed
       fallback={
         <div
           ref={block}
@@ -131,12 +130,18 @@ export function DecisionBlock(p: DecisionProps) {
       }
     >
       {a => (
+        <Show when={!a().answerReceipt || p.technicalAnswer} fallback={
+          <div ref={receipt} class="decision answered thread-answer" data-ui="decision-block" tabindex={-1}>
+            <div class="dq">{linkCodes(p.question, 0)}</div>
+            <QuestionReceipt answer={a()} timeZone={p.receiptTimeZone} />
+          </div>
+        }>
         <Show
           when={p.timeInRow}
           fallback={
             <div ref={receipt} class="decision answered" data-ui="decision-block" role="status" tabindex={-1}>
-              <Icon name={a.delivered ? 'check-check' : 'history'} />
-              <span>{linkCodes(p.question, 0)} · <strong>Answered</strong> · <span class="decision-answer-text">{a.answer}</span> · {a.by}<Show when={Number.isFinite(a.at)}> · <time class="when" datetime={new Date(a.at).toISOString()} data-tip={exact(a.at)}>{utcClock(a.at)}</time></Show>{a.answerDelivery ? answerReceiptText(a) : a.delivered ? '' : ' · delivery pending'}</span>
+              <Icon name={a().delivered ? 'check-check' : 'history'} />
+              <span>{linkCodes(p.question, 0)} · <strong>Answered</strong> · <span class="decision-answer-text">{a().answer}</span> · {a().by}<Show when={Number.isFinite(a().at)}> · <time class="when" datetime={new Date(a().at).toISOString()} data-tip={exact(a().at)}>{utcClock(a().at)}</time></Show>{a().answerDelivery ? answerReceiptText(a()) : a().delivered ? '' : ' · delivery pending'}</span>
             </div>
           }
         >
@@ -144,10 +149,11 @@ export function DecisionBlock(p: DecisionProps) {
             <div class="dq"><Icon name="message-circle-question" label="Question" /><span>{linkCodes(p.question, 0)}</span></div>
             <div class="decision-reply">
               <span class="muted">Answer</span>{' '}
-              {p.technicalAnswer ? <CodeBlock text={a.answer} /> : <b>{a.answer}</b>}
-              {a.answerDelivery ? answerReceiptText(a) : !a.delivered && ' · delivery pending'}
+              {p.technicalAnswer ? <CodeBlock text={a().answer} /> : <b>{a().answer}</b>}
+              {a().answerDelivery ? answerReceiptText(a()) : !a().delivered && ' · delivery pending'}
             </div>
           </div>
+        </Show>
         </Show>
       )}
     </Show>
@@ -750,8 +756,8 @@ export function ReasoningRow(p: {
 /** A question in the thread (DecisionBlock); answered, it collapses to one line with the answer and who gave it. */
 export function QuestionRow(p: {
   text: string; options: unknown[]; state: string; askedBy?: string; answer?: string; answeredBy?: string; askedAt?: number | null; answeredAt?: number | null; now: number; onAnswer?: (a: string) => void; onSecret?: (value: string) => Promise<unknown>; technicalAnswer?: boolean;
-  reworkNote?: string; answerDelivery?: string;
-}) {
+  receiptTimeZone?: string;
+} & AnswerReceipt) {
   const answered = createMemo(() => p.state === 'answered' && p.answer !== undefined);
   return (
     <div class="th-row th-q" data-ui="thread-row">
@@ -764,13 +770,16 @@ export function QuestionRow(p: {
           now={p.now}
           timeInRow
           technicalAnswer={p.technicalAnswer}
+          receiptTimeZone={p.receiptTimeZone}
           options={p.options.map((o, i) => ({ label: String(o), kbd: String(i + 1), primary: i === 0 }))}
-          answered={answered() ? { by: p.answeredBy || 'operator', answer: p.answer!, at: p.answeredAt ?? p.now, delivered: true, reworkNote: p.reworkNote, answerDelivery: p.answerDelivery } : undefined}
+          answered={answered() ? { by: p.answeredBy || (p.answerReceipt ? '' : 'operator'), answer: p.answer!, at: p.answeredAt ?? NaN, delivered: true, reworkNote: p.reworkNote, answerDelivery: p.answerDelivery, answerReceipt: p.answerReceipt } : undefined}
           onAnswer={p.onAnswer}
           onSecret={p.onSecret}
         />
       </div>
-      <ThreadService at={answered() ? p.answeredAt : p.askedAt} meta={answered() ? (p.answeredBy || 'Operator') : undefined} />
+      <Show when={!p.answerReceipt || p.technicalAnswer}>
+        <ThreadService at={answered() ? p.answeredAt : p.askedAt} meta={answered() ? (p.answeredBy || 'Operator') : undefined} />
+      </Show>
     </div>
   );
 }
@@ -907,7 +916,7 @@ export type { ThreadBlock };
  * newer ones downward (onEnd), and jumps through `handle`. Open tool and reasoning rows are kept by key across the window.
  */
 export function Thread(p: {
-  blocks: ThreadBlock[]; label: string; now: number; marked?: string | null; focusMarked?: boolean;
+  blocks: ThreadBlock[]; label: string; now: number; receiptTimeZone?: string; marked?: string | null; focusMarked?: boolean;
   /** Cross-message selection: rows in it are tinted; a click on a row (Shift extends) selects it, buttons and links excepted. */
   selected?: (key: string) => boolean; textBounds?: (key: string) => TextBounds | undefined;
   onTextRange?: (anchor: ThreadTextPoint, focus: ThreadTextPoint) => void;
@@ -1015,7 +1024,9 @@ export function Thread(p: {
       case 'tools': return <ToolLine words={r.words} calls={r.calls} state={r.state} secs={r.secs} startedAt={r.startedAt} open={open().has(r.key) !== (r.state === 'failed')} onToggle={() => toggle(r.key)} loadCall={p.loadToolCall} />;
       case 'question': {
         const answer = r.answer === undefined || typeof r.answer === 'string' ? r.answer : keyConnection(r.options) ? 'key given' : JSON.stringify(r.answer);
-        return <div class="th-row th-q" data-ui="thread-row"><QuestionCard question={r.text} choices={[]} answered={{ answer: answer ?? r.state, at: r.answeredAt ?? r.askedAt ?? p.now, reworkNote: r.reworkNote, answerDelivery: r.answerDelivery ?? 'delivery state unavailable' }} /></div>;
+        return <div class="th-row th-q" data-ui="thread-row"><QuestionCard question={r.text} questionId={r.questionId} choices={[]} receiptTimeZone={p.receiptTimeZone}
+          answered={{ answer: answer ?? r.state, by: r.answeredBy, at: r.answeredAt ?? NaN, reworkNote: r.reworkNote,
+            answerReceipt: r.answerReceipt, answerDelivery: r.answerDelivery ?? 'delivery state unavailable' }} /></div>;
       }
       case 'text': {
         const selectable = canSelectText() && (!r.plain || r.plain === r.markdown);
@@ -1047,6 +1058,8 @@ export function Thread(p: {
             answeredAt={b.answeredAt}
             reworkNote={b.reworkNote}
             answerDelivery={b.answerDelivery}
+            answerReceipt={b.answerReceipt}
+            receiptTimeZone={p.receiptTimeZone}
             now={p.now}
             technicalAnswer={!!conn || typeof b.answer === 'object'}
             onAnswer={p.onAnswer && (a => p.onAnswer!(b.questionId, a))}

@@ -303,10 +303,23 @@ func signQuestions(q *Request, questions ...*contract.ProjectQuestion) error {
 	if err != nil {
 		return err
 	}
+	var answered []string
+	for _, v := range questions {
+		if v.State == "answered" {
+			answered = append(answered, v.Id)
+		}
+	}
+	receipts, err := answerReceipts(q, answered)
+	if err != nil {
+		return err
+	}
 	for i, v := range questions {
 		v.RightsOf = rightsOf(deref(v.AnsweredBy))
 		v.Actor = deref(personOr(&v.Actor, names, subjects[i]+" asked"))
 		v.AnsweredBy = personOr(v.AnsweredBy, names, subjects[i]+" answered")
+		if receipt, ok := receipts[v.Id]; ok {
+			v.AnswerReceipt = questionReceiptView(receipt)
+		}
 	}
 	return nil
 }

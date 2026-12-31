@@ -2268,6 +2268,10 @@ func webRecoveryOptions(raw []byte, blocked []string, eligibility *string) []byt
 // open question exists for the same cause (or the same Problem for legacy rows without cause),
 // it may redirect to the current open question. A review replan choice and an owner card's action belong to the exact card.
 func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
+	return resolveQuestionAnswerTarget(q, id, false)
+}
+
+func resolveQuestionAnswerTarget(q *Request, id string, followReceipt bool) (db.Question, error) {
 	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Question{}, errNotFound
@@ -2297,10 +2301,11 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if cause == nil && problemID == nil {
 		return cur, nil
 	}
-	current, err := q.db().QuestionOpenForCauseRedirect(q.ctx(), db.QuestionOpenForCauseRedirectParams{
-		ExcludeID: cur.ID,
-		Cause:     cause,
-		ProblemID: problemID,
+	current, err := q.db().QuestionForCauseRedirect(q.ctx(), db.QuestionForCauseRedirectParams{
+		ExcludeID:     cur.ID,
+		FollowReceipt: followReceipt,
+		Cause:         cause,
+		ProblemID:     problemID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cur, nil
@@ -2318,6 +2323,10 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
 // runAnswerChecks and runAnswerAfter apply the Lab and budget rules of the question. The reply is the question's record.
 func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.RawMessage, error) {
+	return applyQuestionAnswer(q, id, answer, by, artifactIDs, nil)
+}
+
+func applyQuestionAnswer(q *Request, id, answer, by string, artifactIDs []any, submission *questionSubmission) (json.RawMessage, error) {
 	if answer == retryFailedTask || answer == ackFailedTask {
 		row, err := q.db().TaskQuestion(q.ctx(), id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -2338,7 +2347,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
-	cur, err := resolveQuestionForAnswer(q, id)
+	sourceID := id
+	cur, err := resolveQuestionAnswerTarget(q, id, submission != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2350,6 +2360,21 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if err := questionAnswerAuthority(q, cur); err != nil {
 		return nil, err
+	}
+	var answerData []byte
+	if submission != nil {
+		answerData, err = submission.check(q, cur, sourceID, answer)
+		if err != nil {
+			return nil, err
+		}
+		if _, recorded := questionReceiptOf(cur.Data); recorded && cur.State == db.QuestionStateAnswered {
+			if jsonGiven(recOf(cur.Data)["designOffer"]) {
+				if err := designDecisionRecipient(q, cur); err != nil {
+					return nil, err
+				}
+			}
+			return questionRecord(q, id)
+		}
 	}
 	if data.DesignRepair != nil && data.DesignRepair.Designer != "" {
 		answer, err = designRepairAnswer(q, cur, *data.DesignRepair, answer, artifactIDs)
@@ -2374,7 +2399,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		return nil, fail(400, "Choose Promote to full design or Decline")
 	}
 	if data.TaskFailureTriage != nil {
-		return answerTaskFailure(q, cur, data, answer, by)
+		return answerTaskFailure(q, cur, data, answer, by, answerData)
 	}
 	if jsonGiven(recOf(cur.Data)["reviewConvergence"]) {
 		return nil, fail(409, "This review decision is retired")
@@ -2511,7 +2536,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if err := answerOwnerMerge(q, cur, answer); err != nil {
 		return nil, err
 	}
-	moved, err := recordQuestionAnswer(q, cur, answer, by)
+	moved, err := recordQuestionAnswerWithData(q, cur, answer, by, answerData)
 	if err != nil {
 		return nil, err
 	}
@@ -2805,6 +2830,10 @@ func enrichQuestionListRows(q *Request, rs []db.TaskQuestionsRow, includeEligibi
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if receipt, ok := receipts[r.ID]; ok {
 			row.AnswerDelivery = ptr(answerDelivery(receipt))
+			row.AnswerReceipt = questionReceiptView(receipt)
+		}
+		if r.State == "open" {
+			row.QuestionVersion = ptr(questionVersion(r.ID, r.UpdatedAt))
 		}
 		if includeEligibility {
 			if r.RetiredRecoveryOffer {
@@ -4552,78 +4581,11 @@ func init() {
 		return out, nil
 	})
 	op("questions_answer", func(q *Request, r *contract.QuestionsAnswerRequest) (contract.QuestionRow, error) {
-		var none contract.QuestionRow
-		id, answer := r.QuestionId, r.Answer
-		if !idOK(id) {
-			return none, fail(400, "Expected questionId")
-		}
-		if answer == "" || len([]rune(answer)) > 4000 {
-			return none, fail(400, "Expected answer")
-		}
-		// An agent's question is answered by delivering the reply to its session (agent tool reply); recording the
-		// answer alone left the asker without it.
-		project, err := q.db().TaskAgentQuestionProject(q.ctx(), id)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return none, err
-		}
-		if err == nil {
-			// The reply reaches another session: the person must have that session's project, as for any project op.
-			if p := q.person; p != nil && !fullAccess(p) && !mayAccessProjectID(p, project) {
-				return none, errNotFound
-			}
-			if _, err := agentReplyTo(q, &contract.ReplyRequest{QuestionId: &id, Answer: jsonBytes(answer)}); err != nil {
-				return none, err
-			}
-			return questionRow(q, "", id)
-		}
-		var ids []any
-		if r.ArtifactIds != nil {
-			ids = []any{} // an explicit empty list accepts nothing; absent takes the question's own
-		}
-		for _, x := range r.ArtifactIds {
-			ids = append(ids, x)
-		}
-		if r.ReworkNote != nil {
-			row, err := resolveQuestionForAnswer(q, id)
-			if err != nil {
-				return none, err
-			}
-			id = row.ID
-			var data telegramDecisionData
-			if err := json.Unmarshal(row.Data, &data); err != nil {
-				return none, err
-			}
-			note := *r.ReworkNote
-			if answer != designRework || strings.TrimSpace(note) == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil && (data.Approval == nil || data.Approval.Action != serviceGrantApproval) {
-				return none, fail(400, "A reworkNote must accompany Rework on a product or design choice and contain up to 4000 characters")
-			}
-			if row.State == db.QuestionStateAnswered && questionAnswerWithReworkNote(row) != designRework+"\n"+note {
-				return none, fail(409, "Question already answered with a different rework note")
-			}
-			var stale string
-			if row.State == db.QuestionStateOpen && jsonGiven(recOf(row.Data)[fplanAmendmentVersion]) {
-				stale, err = staleQuestionAnswerReason(q, row)
-				if err != nil {
-					return none, err
-				}
-			}
-			if stale == "" {
-				if err := q.db().QuestionSetReworkNote(q.ctx(), db.QuestionSetReworkNoteParams{ID: id, Note: note}); err != nil {
-					return none, err
-				}
-			}
-		}
-		rec, err := answerQuestion(q, id, answer, actor(q, "operator"), ids)
+		rec, err := submitQuestionAnswer(q, r.QuestionId, r.Answer, questionSubmission{r.QuestionVersion, r.ReworkNote, r.ArtifactIds})
 		if err != nil {
-			return none, err
+			return contract.QuestionRow{}, err
 		}
-		answeredID := id
-		if got := agentView[struct {
-			ID string `json:"id"`
-		}](rec).ID; got != "" {
-			answeredID = got
-		}
-		return questionRow(q, "", answeredID)
+		return questionRow(q, "", rawText(recOf(rec)["id"]))
 	})
 	op("executions_list", func(q *Request, r *contract.ExecutionsListRequest) (contract.ExecutionsListReply, error) {
 		if span := obs.From(q.ctx()); span != nil {

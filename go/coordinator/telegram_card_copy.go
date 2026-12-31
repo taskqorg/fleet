@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -238,16 +239,50 @@ func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestion
 	if err != nil {
 		return err
 	}
-	if receipt, ok := receipts[x.ID]; ok {
-		note := say(spec.Language, "decisionNoNote", "")
-		if receipt.ReworkNote != "" {
-			note = "“" + clip(receipt.ReworkNote, 300) + "”"
+	if row, ok := receipts[x.ID]; ok {
+		receipt := questionReceiptView(row)
+		lang := spec.Language
+		facts := []string{say(lang, "decisionRecorded", "")}
+		if receipt.OnBehalfOf != nil {
+			facts = append(facts, say(lang, "decisionOnBehalf", *receipt.OnBehalfOf))
 		}
-		delivery := answerDelivery(receipt)
-		if delivery == "decision recorded" {
-			delivery = say(spec.Language, "decisionRecorded", "")
+		switch deref(receipt.Channel) {
+		case "hub":
+			facts = append(facts, "Hub")
+		case "telegram":
+			facts = append(facts, "Telegram")
+		case "web":
+			facts = append(facts, "Web")
+		case "agent":
+			facts = append(facts, "Fleet")
+		default:
+			facts = append(facts, say(lang, "decisionUnknownChannel", ""))
 		}
-		spec.Answer.Receipt = " · " + note + " · " + delivery
+		if isTrue(receipt.AgentParticipationUnknown) {
+			facts = append(facts, say(lang, "decisionAgentUnconfirmed", ""))
+		}
+		switch receipt.DeliveryState {
+		case "delivered":
+			facts = append(facts, say(lang, "decisionTransferred", deref(receipt.Recipient)+" · "+telegramCardTime(*row.DeliveredAt, lang, zone)))
+		case "read":
+			facts = append(facts, say(lang, "decisionRead", ""))
+		case "pending":
+			facts = append(facts, say(lang, "decisionAwaitingDelivery", ""))
+		case "unknown":
+			facts = append(facts, say(lang, "decisionDeliveryUnknown", ""))
+		}
+		if receipt.ReworkNote == nil {
+			facts = append(facts, say(lang, "decisionNoNote", ""))
+		} else {
+			note := *receipt.ReworkNote
+			label := say(lang, "decisionRemark", "")
+			if utf8.RuneCountInString(note) > 300 {
+				label += " · " + say(lang, "decisionRemarkShortened", "")
+				spec.FleetURL = telegramFleetLink("/questions/", firstString(spec.Code, x.ID))
+			}
+			facts = append(facts, label+" · “"+clip(note, 300)+"”")
+		}
+		spec.Answer.Receipt = " · " + strings.Join(facts, " · ")
 	}
 	return nil
 }

@@ -1182,68 +1182,25 @@ func init() {
 		return v, nil
 	}))
 	op("question_answer", func(q *Request, r *contract.QuestionAnswerRequest) (contract.QuestionAnswerReply, error) {
-		if r.Answer == "" || len([]rune(r.Answer)) > 4000 {
-			return contract.QuestionAnswerReply{}, fail(400, "Expected answer")
-		}
-		pq, err := q.db().ProjectsQuestionByID(q.ctx(), r.QuestionId)
+		rec, err := submitQuestionAnswer(q, r.QuestionId, r.Answer, questionSubmission{r.QuestionVersion, r.ReworkNote, r.ArtifactIds})
 		if err != nil {
-			return contract.QuestionAnswerReply{}, err
+			return nil, err
 		}
-		if len(pq) == 0 {
-			var ids []any
-			if r.ArtifactIds != nil {
-				ids = []any{}
-				for _, x := range r.ArtifactIds {
-					ids = append(ids, x)
-				}
-			}
-			a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), ids)
-			if err != nil {
-				return contract.QuestionAnswerReply{}, err
-			}
-			answered := agentView[struct {
-				ID     json.RawMessage `json:"id"`
-				State  json.RawMessage `json:"state"`
-				Answer json.RawMessage `json:"answer"`
-				TaskID string          `json:"task_id"`
-			}](a)
-			answeredID := r.QuestionId
-			var parsedID string
-			if json.Unmarshal(answered.ID, &parsedID) == nil && parsedID != "" {
-				answeredID = parsedID
-			}
-			if x, err := findQuestion(q, answered.TaskID, answeredID); x != nil || err != nil {
-				return replyAs[contract.QuestionAnswerReply](x, err)
-			}
-			return contract.QuestionAnswerReply{"id": orNull(answered.ID), "state": orNull(answered.State), "answer": orNull(answered.Answer)}, nil
+		record := recOf(rec)
+		id := rawText(record["id"])
+		rows, err := q.db().ProjectsQuestionByID(q.ctx(), id)
+		if err != nil {
+			return nil, err
 		}
-		if v := projectQuestionOf(pq[0]); v.State == "answered" {
-			if _, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil); err != nil {
-				return contract.QuestionAnswerReply{}, err
-			}
+		if len(rows) != 0 {
+			v := projectQuestionOf(rows[0])
 			err := signQuestions(q, &v)
 			return recOf(v), err
 		}
-		a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil)
-		if err != nil {
-			return contract.QuestionAnswerReply{}, err
+		if x, err := findQuestion(q, "", id); x != nil || err != nil {
+			return replyAs[contract.QuestionAnswerReply](x, err)
 		}
-		answeredID := r.QuestionId
-		if got := agentView[struct {
-			ID string `json:"id"`
-		}](a).ID; got != "" {
-			answeredID = got
-		}
-		pq, err = q.db().ProjectsQuestionByID(q.ctx(), answeredID)
-		if err != nil {
-			return contract.QuestionAnswerReply{}, err
-		}
-		if len(pq) == 0 {
-			return contract.QuestionAnswerReply{}, fail(404, "Unknown question")
-		}
-		v := projectQuestionOf(pq[0])
-		err = signQuestions(q, &v)
-		return recOf(v), err
+		return contract.QuestionAnswerReply{"id": record["id"], "state": record["state"], "answer": record["answer"]}, nil
 	})
 	op("question_history", func(q *Request, r *contract.QuestionHistoryRequest) (contract.QuestionHistoryReply, error) {
 		if _, err := projectContext(q, r.ProjectId); err != nil {
@@ -1519,6 +1476,7 @@ func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	}
 	if x.State == db.QuestionStateOpen {
 		v.State = "waiting"
+		v.QuestionVersion = ptr(questionVersion(x.ID, x.UpdatedAt))
 	}
 	if x.State == db.QuestionStateAnswered {
 		v.Answer, v.AnsweredBy = x.Answer, x.AnsweredBy

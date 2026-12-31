@@ -7,7 +7,7 @@ import { closeStallTask } from '../stall-recovery.tsx';
 import { stallHead } from '../live-stall.ts';
 import {
   Disclosure, ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, CopyButton, WorkFacts, peerFence,
-  SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
+  SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, QuestionCard, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, TaskRepositoryFact, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
   type TreeNode, type Harness, type StateOf, type Stat, type TaskOutcomeFacts, states as states_, isFinished, openStates,
@@ -541,7 +541,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                     : <TaskQuestionContext question={q()} />}
                   typed={typedAnswer(q())}
                   options={answerChoices(q()).map((c, i) => ({ ...c, kbd: String(i + 1) }))}
-                  answered={answer() ? { by: answer()!.by || 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
+                  answered={answer() ? { by: answer()!.by || (answer()!.answerReceipt ? '' : 'you'), answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery, answerReceipt: answer()!.answerReceipt } : undefined}
+                  receiptTimeZone={prefs.value.timezone}
                   answering={answers.answering(q().id)}
                   readOnly={eligibility() !== 'eligible'}
                   feedback={<AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />}
@@ -550,7 +551,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 />
                 <Show when={eligibility() === 'unknown' && !answer()}><p class="muted">Answer eligibility is unavailable.</p></Show>
               </>}>
-                <OpenQuestion q={{ ...q(), answerEligibility: eligibility() }} answers={answers} showImages />
+                <OpenQuestion q={{ ...q(), answerEligibility: eligibility() }} answers={answers} showImages receiptTimeZone={prefs.value.timezone} />
               </Show>
             );
           }}
@@ -617,12 +618,19 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <DetailSection title="Previous answers">
             <For each={decided()}>
               {q => (
-                <p class="state-line">
-                  <Icon name={q.answer === 'accepted' ? 'circle-check' : q.answer === 'rejected' ? 'circle-x' : 'message-circle-question'} />
-                  <span>{q.kind === 'acceptance' ? '' : q.text + ': '}<span class="decision-answer-text">{q.answer}</span>{answerReceiptText(q)}</span>
-                  <Show when={q.answeredBy}><span class="muted">by {q.answeredBy}</span></Show>
-                  <Show when={ms(q.answeredAt)}>{at => <AgeChip t={at()} />}</Show>
-                </p>
+                <Show when={q.answerReceipt} fallback={
+                  <p class="state-line">
+                    <Icon name={q.answer === 'accepted' ? 'circle-check' : q.answer === 'rejected' ? 'circle-x' : 'message-circle-question'} />
+                    <span>{q.kind === 'acceptance' ? '' : q.text + ': '}<span class="decision-answer-text">{q.answer}</span>{answerReceiptText(q)}</span>
+                    <Show when={q.answeredBy}><span class="muted">by {q.answeredBy}</span></Show>
+                    <Show when={ms(q.answeredAt)}>{at => <AgeChip t={at()} />}</Show>
+                  </p>
+                }>
+                  <QuestionCard code={q.code} questionId={q.id} question={q.text} choices={answerChoices(q)}
+                    choiceCard={q.choiceCard} evidenceAfterAnswer={q.kind !== 'acceptance'} receiptTimeZone={prefs.value.timezone}
+                    answered={{ answer: q.answer ?? '', at: ms(q.answeredAt) ?? NaN, by: q.answeredBy ?? undefined,
+                      answerReceipt: q.answerReceipt, reworkNote: q.reworkNote }} />
+                </Show>
               )}
             </For>
           </DetailSection>

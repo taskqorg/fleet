@@ -441,15 +441,10 @@ UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_id
 -- name: TaskSetDeliveredResult :exec
 UPDATE task SET delivered_result=sqlc.narg(result)::jsonb,updated_at=now() WHERE id = @id;
 
--- name: QuestionSetReworkNote :exec
-UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE question.id = @id AND question.state='open'
- AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id
-  AND (t.state='cancelled' OR t.state='completed' AND NOT (question.data ? 'fplanAmendmentVersion')));
-
 -- name: TaskQuestions :many
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
-SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
+SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,updated_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,coalesce(to_jsonb(nullif(question.cause, '')), data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(CASE WHEN state='withdrawn' THEN data->'withdrawal'->>'reason' END,data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN @include_eligibility::boolean AND state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  (data->'coverageResetAt')::jsonb AS coverage_reset,

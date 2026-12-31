@@ -598,7 +598,7 @@ func telegramIntakeStep(q *Request, now time.Time, c *kitClaim) error {
 	if r := m.ReplyToMessage; r != nil {
 		qm, err := q.db().TelegramQuestionMessage(q.ctx(), db.TelegramQuestionMessageParams{ChatID: m.Chat.ID, TelegramMessageID: &r.MessageID})
 		if err == nil {
-			telegramAnswer(q, c, p, qm.QuestionID, text, tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, roomID: room.ID, email: tp.Email})
+			telegramAnswer(q, c, p, qm.QuestionID, text, tgAnswerAt{private: telegramPrivateCardID(qm.ID), replied: true, chat: m.Chat.ID, thread: m.thread(), message: m.MessageID, sourceAt: max(r.Date, r.EditDate), roomID: room.ID, email: tp.Email})
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1928,12 +1928,20 @@ func telegramSent(q *Request, now time.Time, o db.TelegramOutbox, line contract.
 	r, err := tgParse(line)
 	settle := func(state string, id *int64, cause *string) error {
 		err := q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{ID: o.ID, State: state, TelegramMessageID: id, Error: cause})
-		if err != nil || !legacyPhoto {
+		if err != nil {
 			return err
 		}
-		_, ref, _ := strings.Cut(o.ID, ":")
-		questionID, _, _ := strings.Cut(ref, ":")
-		return telegramDecisionPhotoSettled(q, o, questionID)
+		prefix, ref, _ := strings.Cut(o.ID, ":")
+		if legacyPhoto {
+			questionID, _, _ := strings.Cut(ref, ":")
+			return telegramDecisionPhotoSettled(q, o, questionID)
+		}
+		if prefix == "qlog" || prefix == "qend" {
+			ref = strings.TrimPrefix(ref, "qn:")
+			questionID, _, _ := strings.Cut(ref, ":")
+			return q.db().QuestionReceiptChange(q.ctx(), questionID)
+		}
+		return nil
 	}
 	if err == nil {
 		var sent struct {

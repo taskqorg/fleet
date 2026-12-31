@@ -15,9 +15,9 @@ export function useAnswers(onRefusal?: () => void): Answers<Ops['questions_answe
   const alive = useAlive();
   return useAnswer({
     online: () => online.value,
-    answer: async (questionId, answer, onUnknown, reworkNote) => {
+    answer: async (questionId, answer, onUnknown, reworkNote, questionVersion) => {
       try {
-        return await writeOnce('questions_answer', { questionId, answer, reworkNote }, onUnknown, { signal: alive });
+        return await writeOnce('questions_answer', { questionId, answer, reworkNote, questionVersion }, onUnknown, { signal: alive });
       } catch (error) {
         if (error instanceof OpError && [403, 404, 409].includes(error.status)) onRefusal?.();
         throw error;

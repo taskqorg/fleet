@@ -504,7 +504,13 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		}
 		return kitSchedule(q, taskWakeQueue, w.ID, due)
 	}
-	return q.db().TaskWakeFinish(q.ctx(), db.TaskWakeFinishParams{ID: w.ID, Disposition: &disposition})
+	if err := q.db().TaskWakeFinish(q.ctx(), db.TaskWakeFinishParams{ID: w.ID, Disposition: &disposition}); err != nil {
+		return err
+	}
+	if w.Kind == "reply" && disposition == "read by asking session" {
+		return q.db().QuestionReceiptChange(q.ctx(), w.SourceID)
+	}
+	return nil
 }
 
 // ownAwaitingRecoveryDeadEnd: a task the wake leaves awaiting recovery with no run or pending work, no open question

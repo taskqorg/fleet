@@ -9,7 +9,8 @@ SELECT EXISTS (SELECT 1 FROM question WHERE id=$1 AND state='open' AND tombstone
 
 -- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=sqlc.arg(answer),answered_by=sqlc.narg(answered_by),
- answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN clock_timestamp() ELSE sqlc.narg(answered_at) END WHERE id=sqlc.arg(id);
+ answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN clock_timestamp() ELSE sqlc.narg(answered_at) END,
+ data=CASE WHEN sqlc.narg(answer_data)::jsonb IS NULL THEN data ELSE coalesce(data,'{}'::jsonb)||sqlc.narg(answer_data)::jsonb END WHERE id=sqlc.arg(id);
 
 -- name: QuestionWithdraw :exec
 -- A withdrawal, with its record (reason, actor, at) when one is given.
@@ -28,7 +29,22 @@ SELECT EXISTS (SELECT 1 FROM question WHERE id=$1);
 
 -- name: QuestionRestPut :exec
 -- An agent question record's fields without a column, and its project once known.
-UPDATE question SET data= @data, project_id=coalesce(project_id, sqlc.narg(project_id)) WHERE id= @id;
+UPDATE question SET data = @data::jsonb
+ || CASE WHEN state='answered' AND data ? 'answerReceipt' THEN jsonb_build_object('answerReceipt',data->'answerReceipt') ELSE '{}'::jsonb END
+ || CASE WHEN state='answered' AND data ? 'reworkNote' THEN jsonb_build_object('reworkNote',data->'reworkNote') ELSE '{}'::jsonb END,
+ project_id=coalesce(project_id, sqlc.narg(project_id)) WHERE id = @id;
+
+-- name: QuestionReceiptChange :exec
+-- Refresh receipt consumers without changing the question version or its record.
+WITH published AS (
+ INSERT INTO change (kind,id,project_id,task_id,session_id,holder,op)
+ SELECT 'question',q.id,q.project_id,q.task_id,q.session_id,
+  CASE WHEN NOT (q.data ? 'deliveryAuthority') AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
+   THEN nullif(q.addressed_to,'') END,'U' FROM question q
+ WHERE q.id=$1 AND q.state='answered' AND q.tombstoned_at IS NULL
+ RETURNING id
+)
+SELECT fleet_enqueue_wake('fleet_change','') WHERE EXISTS (SELECT 1 FROM published);
 
 -- name: AgentQuestionByID :one
 SELECT * FROM question WHERE id=$1 AND kind='agent_question';
@@ -43,8 +59,8 @@ SELECT * FROM question WHERE kind='agent_question'
  AND (sqlc.narg(state)::text IS NULL OR state::text=sqlc.narg(state)::text)
  ORDER BY seq;
 
--- name: QuestionOpenForCauseRedirect :one
--- Current open question for the same cause (or same Problem / historical Problem cause for legacy rows without cause).
+-- name: QuestionForCauseRedirect :one
+-- Current compatible replacement, or the receipt for a submission made through the original card.
 WITH target_cause AS (
   SELECT coalesce(
     sqlc.narg(cause)::text,
@@ -52,7 +68,9 @@ WITH target_cause AS (
   ) AS cause
 )
 SELECT q.* FROM question q, target_cause tc
-WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.id <> @exclude_id::text
+WHERE q.tombstoned_at IS NULL AND q.id <> @exclude_id::text
+  AND (q.state = 'open' OR (sqlc.arg(follow_receipt)::boolean AND q.state = 'answered'
+    AND q.data->'answerReceipt'->>'sourceQuestionId' = @exclude_id::text))
   AND (
     (tc.cause IS NOT NULL AND q.cause = tc.cause)
     OR (sqlc.narg(problem_id)::text IS NOT NULL AND (
@@ -60,7 +78,7 @@ WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.id <> @exclude_id::text
       OR q.id = (SELECT p.question_id FROM problem p WHERE p.id = sqlc.narg(problem_id)::text AND p.state = 'open')
     ))
   )
-ORDER BY q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE;
+ORDER BY (q.state = 'answered') DESC, q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE;
 
 -- name: QuestionAnswerReceipts :many
 -- The reply request id and the reply's sessions are columns of a materialized row set: an expression of question.id
@@ -69,14 +87,20 @@ ORDER BY q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE;
 -- 1.9k answered questions).
 WITH answered AS MATERIALIZED (
  SELECT q.id, q.data, q.execution_id, 'reply:'||q.id AS reply_id,
+  ARRAY['qlog:'||q.id,'qlog:'||q.id||':ru','qlog:'||q.id||':delivered',
+   'qlog:'||q.id||':resend','qlog:'||q.id||':resend:ru','qlog:'||q.id||':resend:delivered',
+   'qend:'||q.id,'qend:'||q.id||':delivered']::text[] AS answer_edits,
   (CASE WHEN q.session_id IS NOT NULL THEN ARRAY[q.session_id]
    ELSE ARRAY(SELECT s.id FROM session s WHERE s.task_id=q.task_id) END)::text[] AS reply_sessions
  FROM question q WHERE q.id=ANY(@ids::text[]) AND q.state='answered'
 )
-SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_note,
+SELECT question.id, (question.data->'answerReceipt')::jsonb AS receipt, coalesce(question.data->>'reworkNote','')::text AS rework_note,
  e.started_at AS delivered_at,
+ coalesce(edit.state='failed',false)::boolean AS channel_update_failed,
+ coalesce(s.title,'')::text AS recipient,
  coalesce(nullif(e.profile_id,''),nullif(origin.profile_id,''),nullif(origin.harness,''),'agent')::text AS agent,
  coalesce(CASE
+  WHEN w.disposition='read by asking session' THEN w.disposition
   WHEN e.id IS NOT NULL THEN coalesce(nullif(e.data->>'waitDetail',''),e.wait_reason::text,
    CASE WHEN e.state IN ('failed','cancelled') THEN 'reply run ended before starting' ELSE 'host placement' END)
   WHEN w.disposition IN ('read by asking session','design selection advances implementation','decision recorded') THEN w.disposition
@@ -90,17 +114,22 @@ SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_no
 FROM answered question
 LEFT JOIN task_wake w ON w.id=question.reply_id
 LEFT JOIN LATERAL (
- SELECT m.execution_id FROM message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
+ SELECT m.execution_id,m.session_id FROM message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
  AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) message ON true
 LEFT JOIN execution e ON e.id=message.execution_id AND e.tombstoned_at IS NULL
+LEFT JOIN session s ON s.id=message.session_id AND s.tombstoned_at IS NULL
 LEFT JOIN execution origin ON origin.id=question.execution_id
 LEFT JOIN LATERAL (
  SELECT m.id,m.state,m.payload FROM queued_message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
  AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
-) qm ON true;
+) qm ON true
+LEFT JOIN LATERAL (
+ SELECT o.state FROM telegram_outbox o WHERE o.id=ANY(question.answer_edits)
+ ORDER BY o.created_at DESC, o.id DESC LIMIT 1
+) edit ON true;
 
 -- name: ModelLineQuestions :many
 -- Fleet's cost cards of a profile: only Fleet writes the marker modelLine into a question's data.
