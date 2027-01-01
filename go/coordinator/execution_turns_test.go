@@ -13330,8 +13330,10 @@ func checkHubTaskAcceptance(t *testing.T, e *testCoordEnv, hub *hubFleetCall, pr
 	}
 
 	const criterion = "Read the retained comparison for the second sample"
+	const scenario = "sample-admission"
 	agreement := contract.FplanAgreement{
 		Goal: "Compare two invented samples", GoalCheck: criterion, Responsible: "Worker",
+		GoalEvidenceRequirements: []contract.FplanEvidenceRequirement{{Scenario: scenario, Mode: "enforced"}},
 		Items: []contract.FplanItem{{Id: "SAMPLE", Outcome: "Retain both samples", AcceptedOption: "Compare both",
 			Check: criterion, Responsible: "Worker", Verifier: "Independent reviewer", NextStep: "Collect sample two", TaskIds: []string{experiment}}},
 	}
@@ -13447,6 +13449,26 @@ func checkHubTaskAcceptance(t *testing.T, e *testCoordEnv, hub *hubFleetCall, pr
 	got.Reason = ""
 	if got != want {
 		t.Fatalf("remainder agreement: %+v, want %+v", got, want)
+	}
+
+	// PROOF: observed and disabled scenarios cannot establish the effect of enforcement.
+	const evidenceURL = "https://evidence.example.test/"
+	evidence := contract.FplanCheck{AgreementVersion: 1, Outcome: "passed", Version: "invented-v1",
+		Observation: "Read the result of invented sample admission", Link: evidenceURL + "effect",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Facts: []contract.FplanEvidenceFact{{Scenario: scenario, Version: "invented-v1", Link: evidenceURL + "effect",
+			InstallationLink: ptr(evidenceURL + "install"), ActivationLink: ptr(evidenceURL + "activate")}}}
+	for _, mode := range []contract.FplanEvidenceMode{"observed", "disabled", "enforced"} {
+		evidence.Facts[0].Mode = mode
+		want := http.StatusConflict
+		if mode == "enforced" {
+			want = http.StatusOK
+		}
+		code, reply := e.callJSON(t, "POST", "/api/ops/fplan_apply", doc{"taskId": experiment, "requestId": newID(),
+			"action": "verify", "baseRevision": 1, "evidence": evidence}, e.ownerHeaders())
+		if code != want {
+			t.Fatalf("verify %s evidence: HTTP %d, want %d: %v", mode, code, want, reply)
+		}
 	}
 }
 
