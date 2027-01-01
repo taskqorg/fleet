@@ -1445,9 +1445,7 @@ func installedTaskResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccept
 	if requirements.requiredRefused || len(requirements.Missing)+len(requirements.Failed)+len(requirements.Pending)+len(requirements.storedRequired) > 0 {
 		return result, false, nil
 	}
-	required, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-		TaskID: &t.ID, ExecutionID: run.ID,
-	})
+	required, err := taskHasEarlierRequiredOriginal(q, t.ID, run.ID)
 	if err != nil || required {
 		return result, false, err
 	}
@@ -1890,9 +1888,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 			return none, false, err
 		}
 		if len(result.required) == 0 {
-			earlierRequired, err = q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-				TaskID: &t.ID, ExecutionID: run.ID,
-			})
+			earlierRequired, err = taskHasEarlierRequiredOriginal(q, t.ID, run.ID)
 			if err != nil {
 				return none, false, err
 			}

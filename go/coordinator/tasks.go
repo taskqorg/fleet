@@ -1667,6 +1667,13 @@ func acceptanceResultWithLatest(q *Request, taskID string, earlier, pending, req
 	return result, nil
 }
 
+func taskHasEarlierRequiredOriginal(q *Request, taskID, executionID string) (bool, error) {
+	rows, err := q.db().TaskEarlierRequiredOriginals(q.ctx(), db.TaskEarlierRequiredOriginalsParams{
+		TaskID: &taskID, ExecutionID: executionID,
+	})
+	return slices.ContainsFunc(rows, func(r db.TaskEarlierRequiredOriginalsRow) bool { return !r.Purged }), err
+}
+
 func carryEarlierRequiredOriginals(q *Request, taskID, executionID string, result *taskAcceptanceResult) error {
 	rows, err := q.db().TaskEarlierRequiredOriginals(q.ctx(), db.TaskEarlierRequiredOriginalsParams{
 		TaskID: &taskID, ExecutionID: executionID,
@@ -1675,17 +1682,27 @@ func carryEarlierRequiredOriginals(q *Request, taskID, executionID string, resul
 		return err
 	}
 	for _, row := range rows {
-		if !row.SameSession {
+		if !row.Purged && !row.SameSession {
 			return errRetainedResultReconciliation
 		}
+	}
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
+	if err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	var carried []db.TaskEarlierRequiredOriginalsRow
 	for _, row := range rows {
-		if row.ReplacedByCurrent || seen[row.Name] {
+		if seen[row.Name] {
 			continue
 		}
 		seen[row.Name] = true
+		if row.ReplacedByCurrent {
+			continue
+		}
+		if row.Purged || slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == row.ExecutionID }) {
+			return errRetainedResultReconciliation
+		}
 		carried = append(carried, row)
 		if !slices.Contains(result.artifacts, row.ID) {
 			result.artifacts = append(result.artifacts, row.ID)
@@ -1704,11 +1721,7 @@ func carriedOriginalsNote(carried []db.TaskEarlierRequiredOriginalsRow) string {
 	}
 	parts := make([]string, 0, len(carried))
 	for _, r := range carried {
-		part := r.Name + " from " + r.ExecutionCode
-		if r.BeforeLastPublish {
-			part += " (before the last change of the code)"
-		}
-		parts = append(parts, part)
+		parts = append(parts, r.Name+" from "+r.ExecutionCode)
 	}
 	return "carried earlier required originals: " + strings.Join(parts, ", ")
 }

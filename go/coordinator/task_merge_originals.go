@@ -342,7 +342,7 @@ func mergeOriginalsResult(q *Request, t db.Task, ids []string, pending bool, exp
 	if err := guardOwedResult(q, t.ID); err != nil {
 		return none, err
 	}
-	earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{TaskID: &t.ID, ExecutionID: source})
+	earlierRequired, err := taskHasEarlierRequiredOriginal(q, t.ID, source)
 	if err != nil || earlierRequired {
 		return none, cmp.Or(err, mergeOriginalsRefusal(represent, "Required originals precede the selected source turn. Reconcile those earlier originals before offering a result."))
 	}
