@@ -286,7 +286,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		// A task that Fleet may accept by itself records that here, or the tasks after it never start. A change closed
 		// without a merge delivered nothing.
 		if plan.kind != gapChangeClosed && autoAccept {
-			missing, err := taskSiteProofMissing(q, t, "")
+			missing, err := taskSiteProofMissing(q, t, plan.result.id)
 			if err != nil {
 				return err
 			}
@@ -295,12 +295,12 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 				return err
 			}
 			if !missing && !rejected {
-				basis := acceptanceBasis{delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", reviewed: plan.unseen}
+				basis := acceptanceBasis{executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", reviewed: plan.unseen}
 				evidence, err := basis.record(q, deliveryActor)
 				if err != nil {
 					return err
 				}
-				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor),
+				if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{ID: t.ID, AcceptedBy: ptr(deliveryActor), ArtifactIds: plan.result.artifacts,
 					Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: plan.detail}),
 				}); err != nil {
 					return err
@@ -411,6 +411,28 @@ func planProblemRecoveryGap(q *Request, t db.Task, latest db.TaskAcceptanceExecu
 		return plan, err
 	}
 	if plan.eventNotSeen() {
+		if t.State == db.TaskStateFailed {
+			// A historical failure does not certify the implementation or its originals.
+			plan.result, err = selectGapImplementation(q, t, plan)
+			var refusal *HTTPError
+			if errors.As(err, &refusal) && refusal.Code == 409 {
+				missing := refusal.Msg
+				if patterns := taskArtifactPatterns(t.CompletionRequirements); len(patterns) != 0 {
+					missing += ". Required originals: " + strings.Join(patterns, ", ") + "."
+				}
+				return deliveredGap{}, botGapRefusal(missing)
+			}
+			if err != nil {
+				return deliveredGap{}, err
+			}
+			missing, err := taskSiteProofMissing(q, t, plan.result.id)
+			if err != nil {
+				return deliveredGap{}, err
+			}
+			if missing {
+				return deliveredGap{}, botGapRefusal("The installed result lacks required browser-session proof.")
+			}
+		}
 		return plan, nil
 	}
 	missing := plan.detail
@@ -1013,12 +1035,7 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 		plan.kind = gapCheckNotAdmitted
 	}
 	allowAbandonedPublisher := minorUITask(t) && plan.gap == contract.LiveCheckGapMissingFixture && deliverySuppliesResult(t, pr)
-	if needsDesignSelection(t) || minorUITask(t) {
-		plan.result, err = visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), false, allowAbandonedPublisher)
-		plan.result, err = checkInstalledArtifactRefusals(q, t, &pr, plan.result, err)
-	} else {
-		plan.result, err = deliveredGapResult(q, t, pr)
-	}
+	plan.result, err = selectGapImplementation(q, t, plan)
 	if err != nil {
 		return none, err
 	}
@@ -1051,6 +1068,17 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 		return none, deliveryRefusal("newer_work", "Newer work needs its own result evidence")
 	}
 	return plan, nil
+}
+
+func selectGapImplementation(q *Request, t db.Task, plan deliveredGap) (taskAcceptanceResult, error) {
+	pr := plan.delivery
+	if needsDesignSelection(t) || minorUITask(t) {
+		supplied := deliverySuppliesResult(t, pr)
+		allowAbandoned := minorUITask(t) && plan.gap == contract.LiveCheckGapMissingFixture && supplied
+		result, err := visualPublishedResult(q, t, pr, !supplied, false, allowAbandoned)
+		return checkInstalledArtifactRefusals(q, t, &pr, result, err)
+	}
+	return deliveredGapResult(q, t, pr)
 }
 
 func deliveredGapResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {

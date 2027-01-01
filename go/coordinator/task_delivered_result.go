@@ -817,6 +817,9 @@ func (b acceptanceBasis) recordedGap(q *Request, id string, evidence contract.Ta
 		return "", err
 	}
 	if check, met := b.liveCheckMet(t); !met {
+		if bot, _ := problemCaller(q); bot != "" {
+			return "", botGapRefusal("Required live check is unproven: " + check + ".")
+		}
 		return liveCheckUnproven + check, nil
 	}
 	return "", nil

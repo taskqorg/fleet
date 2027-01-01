@@ -7135,6 +7135,28 @@ func TestSQLRules(t *testing.T) {
 			code, reply := 200, doc{}
 			if c.name == "no evidence" {
 				lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id=$2 WHERE id=$1", problem, project+"-recovery-duty")
+				undo := errors.New("restore waiting fixture")
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					q.agent, q.person = duty.agent, duty.person
+					if err := exec(q, `UPDATE task SET state='failed',wait_reason=NULL,
+						completion_requirements=completion_requirements || '{"artifacts":["required.md"]}' WHERE id=$1`, task); err != nil {
+						return err
+					}
+					_, err := problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
+					var refused *HTTPError
+					left, readErr := taskLoad(q, task)
+					if readErr != nil {
+						return readErr
+					}
+					if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "required.md") || left.State != db.TaskStateFailed {
+						t.Errorf("historical result missing required.md: task %s, recovery %v", left.State, err)
+					} else {
+						t.Log("Historical event exception refused because required.md is missing")
+					}
+					return undo
+				}); !errors.Is(err, undo) {
+					t.Fatal(err)
+				}
 				if _, err := e.app.runOp(duty, "problem_recover", jsonBytes(body), nil); err != nil {
 					t.Errorf("duty closes an event that has not happened: %v", err)
 				}
@@ -8205,6 +8227,34 @@ func TestSQLRules(t *testing.T) {
 			}
 			current := settle()
 			offer, _ := deliveredTaskResultOf(current)
+			if c.name == "report-only with a live check" {
+				undo := errors.New("restore open offer")
+				for _, legacy := range []bool{false, true} {
+					if err := write(duty.person, func(q *Request) error {
+						q.agent = duty.agent
+						var err error
+						if legacy {
+							id, askErr := askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: task, ProjectID: project,
+								ExecutionID: &run, AskedBy: &offer.OfferedBy, Text: offer.Summary, Data: jsonBytes(offer.questionData)})
+							if askErr != nil {
+								return askErr
+							}
+							_, err = submitQuestionAnswer(q, id, "accepted", questionSubmission{})
+						} else {
+							_, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false)
+						}
+						var refused *HTTPError
+						if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "Open the page") {
+							t.Errorf("duty accepted a report with an unproven live check (legacy question %v): %v", legacy, err)
+						} else {
+							t.Logf("Duty acceptance refused for unproven live check (legacy question %v)", legacy)
+						}
+						return undo
+					}); !errors.Is(err, undo) {
+						t.Fatal(err)
+					}
+				}
+			}
 			if c.later == "started" {
 				code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders())
 				if code != 409 || current.State == db.TaskStateCompleted {
