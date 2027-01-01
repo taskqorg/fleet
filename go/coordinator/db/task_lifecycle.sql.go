@@ -1663,15 +1663,20 @@ func (q *Queries) TaskFinishedOutside(ctx context.Context, arg TaskFinishedOutsi
 }
 
 const taskFirstPendingMessage = `-- name: TaskFirstPendingMessage :one
-SELECT m.id FROM queued_message m JOIN session s ON s.id=m.session_id
+SELECT m.id, m.session_id FROM queued_message m JOIN session s ON s.id=m.session_id
 WHERE coalesce(nullif(m.task_id,''),s.task_id)=$1 AND m.state IN ('queued','steering') ORDER BY m.seq LIMIT 1
 `
 
-func (q *Queries) TaskFirstPendingMessage(ctx context.Context, taskID *string) (string, error) {
+type TaskFirstPendingMessageRow struct {
+	ID        string
+	SessionID string
+}
+
+func (q *Queries) TaskFirstPendingMessage(ctx context.Context, taskID *string) (TaskFirstPendingMessageRow, error) {
 	row := q.db.QueryRow(ctx, taskFirstPendingMessage, taskID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+	var i TaskFirstPendingMessageRow
+	err := row.Scan(&i.ID, &i.SessionID)
+	return i, err
 }
 
 const taskGeneratedRecoveryDecisions = `-- name: TaskGeneratedRecoveryDecisions :many

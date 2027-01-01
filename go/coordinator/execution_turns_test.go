@@ -4069,6 +4069,11 @@ func TestSQLRules(t *testing.T) {
 			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES($1,'acceptance',$2,$3,'Invented','fleet','open')", newID(), project, task)
 			send("wake", "beside an offer")
 			send("wake", "verdict") // behind that run, before the question
+			q.person = owner
+			if d, err := taskDetail(q, task); err != nil || d.NextAction == nil || d.NextAction.Owner != "session:"+session {
+				t.Errorf("active run next action: %+v, %v", d.NextAction, err)
+			}
+			q.person = nil
 			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state,asked_at) VALUES($1,'agent_question',$2,$3,'Invented','invented','open','2026-12-29 00:05:26+00')", question, project, task)
 			send("", "a person's message")
 			next("a person's message")
@@ -4128,6 +4133,12 @@ func TestSQLRules(t *testing.T) {
 			}
 			next("")
 			do("UPDATE question SET state='answered',answer='Invented',answered_at=now() WHERE id=$1", "late-"+question)
+			q.person = owner
+			if d, err := taskDetail(q, task); err != nil || d.NextAction == nil || d.NextAction.Owner != "session:"+session ||
+				d.NextAction.ReleaseCondition != "The admitted message is promoted." {
+				t.Errorf("queued message next action: %+v, %v", d.NextAction, err)
+			}
+			q.person = nil
 			next("child's end")
 			// The audit wakes a dependent when every required task is ready, or one of them cannot become ready any more.
 			other := newID()
@@ -6266,7 +6277,7 @@ func TestSQLRules(t *testing.T) {
 				code, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders())
 				var got string
 				if next, _ := reply["nextAction"].(map[string]any); next != nil {
-					got = fmt.Sprintf("%v: %v", next["kind"], next["error"])
+					got = fmt.Sprintf("%v: %v: %v", next["kind"], next["owner"], next["error"])
 				}
 				if code != 200 || got != want {
 					t.Errorf("%s: task_get %d %v, next action %q, want %q", trigger, code, reply["error"], got, want)
@@ -6314,6 +6325,13 @@ func TestSQLRules(t *testing.T) {
 				wake("cancelled after the hold", 1, false)
 				continue
 			}
+			// A replacement draft never requested merge; the wake still acts on the earlier PR.
+			newSession, newRun := newID(), newID()
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", newSession, task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,task_id,session_id,project_id) VALUES($1,'agent_run','succeeded',$2,$3,$4)", newRun, task, newSession, project)
+			lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES($1,'invented',$2,'publish_draft',$3,$4)", newID(), "publishing:"+repo, project,
+				jsonBytes(doc{"provider": "github", "host": "github.com", "repo": repo, "number": number + 100, "branch": "fleet/" + newSession,
+					"headSha": head, "state": "open", "sourceExecutionId": newRun}))
 			change(trigger)
 			// The ended task's own run is refused when it asks for a merge. A request without a run and a completed task are not.
 			refused := func(action, source string, want error) {
@@ -6378,7 +6396,7 @@ func TestSQLRules(t *testing.T) {
 			wake("the command is on its way", 1, true)
 			ends("failed")
 			wake("the command failed", 2, true)
-			shown("reconcile: switching off the merge of a closed task")
+			shown("reconcile: session:" + sid + ": switching off the merge of a closed task")
 			ends("completed")
 			wake("the forge confirmed", 2, false)
 			shown("")
@@ -7995,6 +8013,40 @@ func TestSQLRules(t *testing.T) {
 				// patch: what Fleet records while the forge is read, a publishing receipt or a review of a branch without a change.
 				undo := errors.New("undo")
 				hash, hub := strings.Repeat("a", 40), "https://github.com/"+repo+"/pull/9"
+				if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+					oldSession, oldRun, question := newID(), newID(), newID()
+					old := deliveryMergedPR{Number: 8, Repo: repo, URL: strings.TrimSuffix(link, "9") + "8", Branch: "fleet/" + oldSession, HeadSHA: strings.Repeat("b", 40), Stage: "pr_ci"}
+					oldReceipt := doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": repo, "number": old.Number, "branch": old.Branch,
+						"headSha": old.HeadSHA, "url": old.URL, "state": "CLOSED", "sourceExecutionId": oldRun}
+					decision := deliveryAuthorityQuestion{ProblemID: problem, Policy: "invented",
+						Decision: contract.DeliveryAuthorityDecision{Authority: "external_authority", Choices: []contract.DeliveryAuthorityChoice{{Label: "Approved"}}},
+						Target:   deliveryBlocker{Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Number: 9, Branch: "fleet/" + sid, Head: hash, Task: task}}
+					if err := exec(q, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", oldSession, task, project, testOwnerEmail); err != nil {
+						return err
+					}
+					if err := exec(q, "INSERT INTO execution(id,kind,state,task_id,session_id,project_id) VALUES($1,'agent_run','succeeded',$2,$3,$4)", oldRun, task, oldSession, project); err != nil {
+						return err
+					}
+					if err := exec(q, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now()-interval '1 hour',$4)",
+						newID(), "publishing:"+repo, project, jsonBytes(oldReceipt)); err != nil {
+						return err
+					}
+					if err := exec(q, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)", task, project,
+						jsonBytes(deliverySnapPR{deliveryMergedPR: old}), deliveryCheckKey(task, "", old)); err != nil {
+						return err
+					}
+					if err := exec(q, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state,answer,answered_by,answered_at,data)
+						VALUES($1,'operator_decision',$2,$3,'Invented','fleet','answered','Approved',$4,now(),$5)`, question, project, task, testOwnerEmail, jsonBytes(decision)); err != nil {
+						return err
+					}
+					detail, err := taskDetail(q, task)
+					if err != nil || detail.NextAction == nil || detail.NextAction.Reference != question || detail.NextAction.Owner != "session:"+sid {
+						return fmt.Errorf("replacement awaiting provider readback: %+v (%v)", detail.NextAction, err)
+					}
+					return undo
+				}); !errors.Is(err, undo) {
+					t.Fatal(err)
+				}
 				for _, step := range []struct {
 					proof, state, field, patch, want string
 				}{
@@ -8063,6 +8115,18 @@ func TestSQLRules(t *testing.T) {
 			}
 			if c.wait != deliveredResult {
 				continue
+			}
+			if c.name == "accepted" || c.person && !visual {
+				code, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders())
+				action, _ := reply["nextAction"].(map[string]any)
+				want := "session:" + sid
+				if c.person {
+					want = testOwnerEmail
+				}
+				release, _ := action["releaseCondition"].(string)
+				if code != 200 || action["owner"] != want || !strings.Contains(release, "An independent authorized") {
+					t.Errorf("%s: offered result next action: %d, %+v", c.name, code, action)
+				}
 			}
 			// What the card says and what the operation does are one answer, here for the coordinator's machine login.
 			may := false
@@ -13846,6 +13910,9 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 
 	finish(first, "failed", "Invented wrong result", nil)
+	if action, _ := call("task_get", doc{"taskId": task}, 200)["nextAction"].(map[string]any); action["owner"] != "session:"+author {
+		t.Errorf("delivery awaiting proof does not name its publishing conversation: %v", action)
+	}
 	// decided reads what one decision after change does, and undoes both.
 	decided := func(name, change string, args []any, query string, want string, then ...func(*Request) error) {
 		t.Helper()
