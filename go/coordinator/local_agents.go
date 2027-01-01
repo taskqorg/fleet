@@ -5,7 +5,6 @@
 package main
 
 import (
-	"fmt"
 	"regexp"
 	"slices"
 	"sort"
@@ -95,10 +94,6 @@ func localAgentConnect(q *Request, r *contract.LocalAgentConnectRequest) (contra
 	if !connName.MatchString(name) {
 		return no, fail(400, "Machine name "+r.Machine+" makes no token name")
 	}
-	wanted, err := localAgentWanted(q, name)
-	if err != nil {
-		return no, err
-	}
 	live, err := localAgentLive(q, name)
 	if err != nil {
 		return no, err
@@ -106,6 +101,10 @@ func localAgentConnect(q *Request, r *contract.LocalAgentConnectRequest) (contra
 	// One person's working connection is never replaced or re-scoped by another: its owner changes only by a disconnect.
 	if live != nil && deref(live.DirectedBy) != directorOf(q) {
 		return no, fail(409, name+" is "+deref(live.DirectedBy)+"'s connection: disconnect it first")
+	}
+	wanted, err := localAgentWanted(q, name)
+	if err != nil {
+		return no, err
 	}
 	if live != nil && r.Reissue != nil && *r.Reissue {
 		if _, err := connectionsTokenRevoke(q, &contract.ConnectionsTokenRevokeRequest{Name: name}); err != nil {
@@ -121,7 +120,7 @@ func localAgentConnect(q *Request, r *contract.LocalAgentConnectRequest) (contra
 		}
 		out.Command = localAgentCommand(r.Harness, name, nil)
 		for _, c := range set.Connections {
-			out.Connections = append(out.Connections, fmt.Sprint(c["name"]))
+			out.Connections = append(out.Connections, rawText(c["name"]))
 		}
 		return out, nil
 	}
@@ -181,8 +180,38 @@ func localAgentNewest(q *Request) (map[string]runToken, error) {
 	return newest, nil
 }
 
-// localAgents: per machine and harness, the newest token of that name: state, connections with their last calls,
-// and drift against what the person may use now.
+// localAgentMissing compares as the holder and discloses only names the viewer could see in their own wanted set.
+func localAgentMissing(q *Request, t runToken, name string) ([]string, error) {
+	holder := deref(t.DirectedBy)
+	asHolder := *q
+	foreign := holder != directorOf(q)
+	if foreign {
+		var err error
+		asHolder.person, err = resolveAccessTx(q.ctx(), q.tx, holder)
+		if err != nil {
+			var denied *HTTPError
+			if asHTTP(err, &denied) && denied.Code == 403 {
+				return []string{}, nil
+			}
+			return nil, err
+		}
+	}
+	wanted, err := localAgentWanted(&asHolder, name)
+	if err != nil {
+		return nil, err
+	}
+	missing := slices.DeleteFunc(wanted, func(w string) bool { return slices.Contains(t.Connections, w) })
+	if foreign && len(missing) > 0 {
+		visible, err := localAgentWanted(q, name)
+		if err != nil {
+			return nil, err
+		}
+		missing = slices.DeleteFunc(missing, func(w string) bool { return !slices.Contains(visible, w) })
+	}
+	return missing, nil
+}
+
+// localAgents reports each machine and harness's newest token with its call history and visible drift.
 func localAgents(q *Request, _ *contract.LocalAgentsRequest) (contract.LocalAgentsReply, error) {
 	out := contract.LocalAgentsReply{Agents: []contract.LocalAgent{}}
 	newest, err := localAgentNewest(q)
@@ -222,15 +251,14 @@ func localAgents(q *Request, _ *contract.LocalAgentsRequest) (contract.LocalAgen
 		case t.revoked():
 			a.State = contract.LocalAgentStateDisconnected
 		default:
-			wanted, err := localAgentWanted(q, name)
+			if holder := deref(t.DirectedBy); holder != directorOf(q) {
+				a.OtherHolder = &holder
+			}
+			missing, err := localAgentMissing(q, t, name)
 			if err != nil {
 				return out, err
 			}
-			for _, w := range wanted {
-				if !slices.Contains(t.Connections, w) {
-					a.Missing = append(a.Missing, w)
-				}
-			}
+			a.Missing = missing
 			switch {
 			case len(a.Missing) > 0:
 				a.State = contract.LocalAgentStateRefresh

@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -11,10 +13,11 @@ import (
 // An ordinary run neither uses nor sees a connection reserved for the coordinator.
 func coordinatorOnlyConnection(t *testing.T) {
 	const site, plain, dual = "invented-site-only", "invented-plain-http", "invented-both-http"
+	const expired, valid, permanent, absent = "invented-expired", "invented-valid", "invented-permanent", "invented-absent"
 	const requestTool = "http_request"
 	siteTool := contract.ProjectHTTPSiteTool
 	project := "invented"
-	names := []string{site, plain, dual}
+	names := []string{site, plain, dual, expired, valid, permanent, absent}
 	makeToken := func(value, execution, actor, director, project string) *token {
 		t := &token{GatewayRunToken: contract.GatewayRunToken{Sha256: sha(value), ExecutionId: execution,
 			SystemActor: new(actor), DirectedBy: director, ProjectId: project, Connections: names}}
@@ -39,13 +42,20 @@ func coordinatorOnlyConnection(t *testing.T) {
 		return connection{Provider: contract.ProjectHTTPProvider, Tools: tools, Intake: "all", Http: &cfg}
 	}
 	g.snapshot.Store(&snapshot{GatewaySnapshot: contract.GatewaySnapshot{
-		Providers: map[string]provider{contract.ProjectHTTPProvider: {Tools: map[string]tool{
+		Providers: map[string]provider{contract.ProjectHTTPProvider: {Transport: new(contract.GatewayTransportHttp), Tools: map[string]tool{
 			requestTool: {Path: "/", Unit: "calls"},
 			siteTool: {Path: "/api/admin/catalog", Unit: "calls",
 				CoordinatorRequires: new(requestTool), ServiceActor: new("coordinator")},
-		}}},
-		Connections: map[string]connection{site: makeConnection(siteTool), plain: makeConnection(requestTool),
-			dual: makeConnection(siteTool, requestTool)},
+		}},
+			"project-server": {Transport: new(contract.GatewayTransportServer)},
+		},
+		Connections: map[string]connection{
+			site: makeConnection(siteTool), plain: makeConnection(requestTool), dual: makeConnection(siteTool, requestTool),
+			expired:   {Provider: "project-server", Intake: "all", Access: &contract.GatewayAccess{ExpiresAt: new(time.Now().Add(-time.Hour).UnixMilli())}},
+			valid:     {Provider: "project-server", Intake: "all", Access: &contract.GatewayAccess{ExpiresAt: new(time.Now().Add(time.Hour).UnixMilli())}},
+			permanent: {Provider: "project-server", Intake: "all", Access: &contract.GatewayAccess{}},
+			absent:    {Provider: "project-server", Intake: "all"},
+		},
 	}, tokens: tokens})
 
 	for _, test := range []struct {
@@ -82,11 +92,15 @@ func coordinatorOnlyConnection(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &discovered); err != nil || recorder.Code != 200 {
 		t.Fatalf("unexpected discovery reply HTTP %d: %v", recorder.Code, err)
 	}
-	if len(discovered.Connections) != 2 || discovered.Connections[0].Name != plain || discovered.Connections[1].Name != dual {
-		t.Fatal("site-only connection must be absent from ordinary gateway discovery")
+	var offered []string
+	for _, conn := range discovered.Connections {
+		offered = append(offered, conn.Name)
+	}
+	if want := []string{plain, dual, valid, permanent}; !slices.Equal(offered, want) {
+		t.Errorf("gateway discovery offers %v, want %v", offered, want)
 	}
 	for _, conn := range discovered.Connections {
-		if len(conn.Tools) != 1 || conn.Tools[0].Name != requestTool {
+		if (conn.Name == plain || conn.Name == dual) && (len(conn.Tools) != 1 || conn.Tools[0].Name != requestTool) {
 			t.Fatal("ordinary HTTP discovery changed")
 		}
 	}

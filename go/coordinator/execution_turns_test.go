@@ -13732,10 +13732,14 @@ func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
 			VALUES ($1,$2,'access',$1,'audience-client',$3,now()+interval '1 hour')`, conn, sha256hex([]byte("invented-oauth-"+conn)), email)
 	}
 	original := []string{testOwnerEmail, "agents@trial.test"}
-	createGrant := func(project, request string, people []string) string {
-		reply := op("access_grant_ask", doc{"projectId": project, "server": server, "kind": "server", "level": "read",
+	createGrant := func(project, request string, people []string, expiresAt *int64) string {
+		body := doc{"projectId": project, "server": server, "kind": "server", "level": "read",
 			"scope": doc{"services": []string{"*"}}, "people": people, "reason": "Invented fixture grant", "requestId": request,
-		}, owner, 200)
+		}
+		if expiresAt != nil {
+			body["expiresAt"] = *expiresAt
+		}
+		reply := op("access_grant_ask", body, owner, 200)
 		op("question_answer", doc{"questionId": reply["questionId"], "answer": approvalYes}, owner, 200)
 		id := reply["id"].(string)
 		// Record a successful provision result using the same writer as the live access queue.
@@ -13751,9 +13755,10 @@ func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
 		}
 		return id
 	}
-	id := createGrant(project, "named", original)
-	wholeProject := createGrant(project, "any-member", nil)
-	foreign := createGrant(closedProject, "other-grant", original)
+	future := time.Now().Add(time.Hour).UnixMilli()
+	id := createGrant(project, "named", original, nil)
+	wholeProject := createGrant(project, "any-member", nil, &future)
+	foreign := createGrant(closedProject, "other-grant", original, &future)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return runTokenPut(q, runToken{ID: "run-token:audience-fixture", Sha256: serviceToken, ProjectID: new(project),
 			DirectedBy: new(service), Connections: []string{connection}, CreatedAt: jsonBytes(nowMs())})
@@ -13903,6 +13908,91 @@ func checkHubServiceAudience(t *testing.T, e *testCoordEnv) {
 	op("agent_connection_disconnect", doc{"id": "owner-audience"}, owner, 200)
 	hub(caller, args, 403)
 	readback(false, original)
+
+	// Age an approved and provisioned fixture grant without changing its ready state.
+	lifecycleSQL(t, e, "UPDATE access_grant SET expires_at=now()-interval '1 hour' WHERE id=$1", foreign)
+	readConnection := func(id string) string {
+		var name string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT payload->>'connection' FROM access_grant WHERE id=$1 AND state='ready'", id).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	valid, expired := readConnection(wholeProject), readConnection(foreign)
+	asked := []string{connection, valid, expired}
+	if err := e.app.store.Read(e.ctx, scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), func(q *Request) error {
+		// The run can use the expired grant's project, so only the grant's expiry should refuse it.
+		specs, err := mintSpecs(q, mintRun{ProjectID: new(closedProject), DirectedBy: new(testOwnerEmail)}, asked)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(specs.names, expired) || !slices.Contains(specs.Refused, expired) {
+			t.Errorf("run offered %v and refused %v, want the expired grant refused", specs.names, specs.Refused)
+		}
+		specs, err = mintSpecs(q, mintRun{ProjectID: new(project), DirectedBy: new(testOwnerEmail)}, asked)
+		if err == nil && !slices.Equal(specs.names, asked[:2]) {
+			t.Errorf("run offered %v, want current grants %v", specs.names, asked[:2])
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const machine, holder = "invented-local-machine", "agents@trial.test"
+	e.registerHost(t, machine)
+	local := doc{"machine": machine, "harness": "codex"}
+	holderHeaders := maps.Clone(owner)
+	holderHeaders["X-Fleet-Person"] = holder
+	var connected contract.LocalAgentConnectReply
+	e.opInto(t, "local_agent_connect", local, holderHeaders, &connected)
+	for _, name := range asked {
+		if got, want := slices.Contains(connected.Connections, name), name != expired; got != want {
+			t.Errorf("personal token offered %s: %t, want %t", name, got, want)
+		}
+	}
+	addConnection := func(name string, people ...string) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return apiConnectionPut(q, apiConnection{ID: "connection:" + name, Name: name, Provider: "youtrack",
+				Holder: testOwnerEmail, Intake: "all", Access: connAccess{People: people}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(headers map[string]string, want ...string) contract.LocalAgent {
+		t.Helper()
+		var result contract.LocalAgentsReply
+		e.opInto(t, "local_agents", doc{}, headers, &result)
+		if len(result.Agents) != 1 || result.Agents[0].Name != machine+"-codex" {
+			t.Fatalf("unexpected local agents: %+v", result.Agents)
+		}
+		agent := result.Agents[0]
+		if !slices.Equal(agent.Missing, want) || (agent.State == contract.LocalAgentStateRefresh) != (len(want) > 0) {
+			t.Errorf("viewer %s sees %s and missing %v, want %v", headers["X-Fleet-Person"], agent.State, agent.Missing, want)
+		}
+		return agent
+	}
+	addConnection("invented-viewer-only", testOwnerEmail)
+	if agent := list(owner); deref(agent.OtherHolder) != holder {
+		t.Errorf("viewer sees holder %q, want %q", deref(agent.OtherHolder), holder)
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/local_agent_connect", local, owner); code != 409 {
+		t.Errorf("foreign refresh answered %d, want 409", code)
+	}
+	const shared = "invented-shared"
+	addConnection(shared, testOwnerEmail, holder)
+	list(owner, shared)
+	if agent := list(holderHeaders, shared); agent.OtherHolder != nil {
+		t.Error("holder cannot refresh their own token")
+	}
+	var refreshed contract.LocalAgentConnectReply
+	e.opInto(t, "local_agent_connect", local, holderHeaders, &refreshed)
+	if !slices.Contains(refreshed.Connections, shared) || slices.Contains(refreshed.Connections, expired) || isTrue(refreshed.NewToken) {
+		t.Errorf("refresh reply contains %v, want readable current names and the same token", refreshed.Connections)
+	}
+	addConnection("invented-holder-only", holder)
+	list(owner)
+	list(holderHeaders, "invented-holder-only")
 }
 
 // countedTx counts the statements, and among them the reads of every subscription.
