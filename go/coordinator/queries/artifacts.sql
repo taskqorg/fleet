@@ -16,18 +16,21 @@ ON CONFLICT(id) DO UPDATE SET zone=excluded.zone,bucket=excluded.bucket,endpoint
  observed_at=now(),registered_at=now(),holder=excluded.holder
 WHERE store.host_id=excluded.host_id;
 
+-- name: ArtLockNegativeStoreReport :one
+SELECT id FROM store WHERE id=sqlc.arg(id) AND host_id=sqlc.arg(host_id) FOR UPDATE;
+
 -- name: ArtStoreObserve :one
 -- The report of a host of one store: full when the capacity left falls below its warning; nothing written when nothing
 -- changed (observed_at only every 30 seconds).
 -- Capture the prior state under the same row lock that serializes this report with a stale sweep.
 WITH prior AS (
- SELECT s.id AS store_id, s.state AS previous_state FROM store s
+ SELECT s.id AS store_id, s.state AS previous_state FROM store s JOIN store_freshness f ON f.store_id=s.id
  WHERE s.id= @id AND s.host_id= @host_id AND (
   state IS DISTINCT FROM CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
   OR capacity_bytes IS DISTINCT FROM coalesce(sqlc.narg(capacity)::bigint,capacity_bytes)
   OR used_bytes IS DISTINCT FROM coalesce(sqlc.narg(used)::bigint,used_bytes)
-  OR (sqlc.arg(reachable)::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')))
- FOR NO KEY UPDATE
+  OR (sqlc.arg(reachable)::boolean AND (f.observed_at IS NULL OR f.observed_at < now() - interval '30 seconds')))
+ FOR NO KEY UPDATE OF s
 )
 UPDATE store SET
  state=CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END,
@@ -35,12 +38,16 @@ UPDATE store SET
  used_bytes=coalesce(sqlc.narg(used)::bigint,used_bytes),
  observed_at=CASE WHEN sqlc.arg(reachable)::boolean THEN now() ELSE observed_at END
 FROM prior WHERE store.id=prior.store_id
-RETURNING prior.previous_state, store.state, store.observed_at;
+RETURNING prior.previous_state, store.state,
+ greatest(store.observed_at, (SELECT o.observed_at FROM store_object_observation o WHERE o.store_id=store.id))::timestamptz AS observed_at;
 
 -- name: ArtStoreObjectObserved :exec
--- Object evidence updates the observation time. Only host reports and sweeps set reachability, and an unreachable
--- store keeps its time: absence-store counts from it.
-UPDATE store SET observed_at=clock_timestamp() WHERE id=$1 AND state<>'unreachable';
+-- The key-share fence permits metadata updates. A transition to unreachable locks the store FOR UPDATE,
+-- so object evidence cannot move its last observed time after that transition.
+INSERT INTO store_object_observation (store_id, observed_at)
+SELECT id, clock_timestamp() FROM store WHERE id=$1 AND state<>'unreachable' FOR KEY SHARE
+ON CONFLICT (store_id) DO UPDATE
+SET observed_at=greatest(store_object_observation.observed_at, excluded.observed_at);
 
 -- name: ArtStoreLockState :one
 SELECT state, capacity_bytes FROM store WHERE id=$1 FOR UPDATE;
@@ -51,15 +58,23 @@ UPDATE store SET
  state= @state
 WHERE id= @id;
 
+-- name: ArtLockStaleStores :many
+-- Lock likely stale stores in a stable order before taking a fresh snapshot of their observations.
+SELECT s.id FROM store s JOIN store_freshness f ON f.store_id=s.id
+WHERE s.state<>'unreachable'
+ AND (f.observed_at IS NULL OR f.observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond')
+ORDER BY s.id FOR UPDATE OF s;
+
 -- name: ArtStoresSweep :many
--- Stores a host has not reported for unseen_ms are unreachable.
+-- Recheck only the stores fenced by ArtLockStaleStores in this transaction.
 WITH prior AS (
- SELECT s.id AS store_id, s.state AS previous_state FROM store s
- WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond')
- FOR NO KEY UPDATE
+ SELECT s.id AS store_id, s.state AS previous_state, f.observed_at
+ FROM store s JOIN store_freshness f ON f.store_id=s.id
+ WHERE s.id=ANY(sqlc.arg(store_ids)::text[]) AND s.state<>'unreachable'
+  AND (f.observed_at IS NULL OR f.observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond')
 )
 UPDATE store SET state='unreachable' FROM prior WHERE store.id=prior.store_id
-RETURNING store.id, store.host_id, prior.previous_state, store.state, store.observed_at;
+RETURNING store.id, store.host_id, prior.previous_state, store.state, prior.observed_at;
 
 -- name: ArtByID :one
 -- A deleted artifact is unknown, whoever asks.
