@@ -69,4 +69,7 @@ SELECT DISTINCT task_id FROM fplan_revision WHERE project_id = $1 ORDER BY task_
 SELECT request FROM fplan_revision WHERE task_id = $1 AND revision = 1;
 
 -- name: FplanRevisionRecordedAt :one
-SELECT recorded_at FROM fplan_revision WHERE task_id = $1 AND revision = $2;
+SELECT recorded_at FROM fplan_revision
+WHERE task_id = @task_id AND revision >= @revision
+  AND (revision = @revision OR (request->>'action' = 'report' AND request->>'itemId' = @item_id::text))
+ORDER BY recorded_at DESC LIMIT 1;

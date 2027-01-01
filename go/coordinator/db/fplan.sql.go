@@ -188,16 +188,20 @@ func (q *Queries) FplanRequest(ctx context.Context, arg FplanRequestParams) (Fpl
 }
 
 const fplanRevisionRecordedAt = `-- name: FplanRevisionRecordedAt :one
-SELECT recorded_at FROM fplan_revision WHERE task_id = $1 AND revision = $2
+SELECT recorded_at FROM fplan_revision
+WHERE task_id = $1 AND revision >= $2
+  AND (revision = $2 OR (request->>'action' = 'report' AND request->>'itemId' = $3::text))
+ORDER BY recorded_at DESC LIMIT 1
 `
 
 type FplanRevisionRecordedAtParams struct {
 	TaskID   string
 	Revision int32
+	ItemID   string
 }
 
 func (q *Queries) FplanRevisionRecordedAt(ctx context.Context, arg FplanRevisionRecordedAtParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, fplanRevisionRecordedAt, arg.TaskID, arg.Revision)
+	row := q.db.QueryRow(ctx, fplanRevisionRecordedAt, arg.TaskID, arg.Revision, arg.ItemID)
 	var recorded_at time.Time
 	err := row.Scan(&recorded_at)
 	return recorded_at, err

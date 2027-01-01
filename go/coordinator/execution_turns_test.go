@@ -9490,6 +9490,7 @@ func TestSQLRules(t *testing.T) {
 					out = doc{"id": id, "idReadable": "CRD-" + strings.TrimPrefix(id, "2-"), "project": doc{"id": "0-1"}, "updated": c.updated, "resolved": nil}
 					if c.resolved > 0 {
 						out.(doc)["resolved"] = c.resolved
+						out.(doc)["customFields"] = []doc{{"name": "State", "value": doc{"name": "Done"}}}
 					}
 				case "handoff_project_events":
 					out = doc{"activities": []doc{}, "hasAfter": false}
@@ -9604,7 +9605,7 @@ func TestSQLRules(t *testing.T) {
 		record := func(revision int, evidence any) {
 			t.Helper()
 			lifecycleSQL(t, e, "INSERT INTO fplan_revision(task_id,project_id,revision,request_id,request,snapshot,recorded_by) VALUES($1,$2,$3::int,$3::text,'{}',$4::text::jsonb,'x')",
-				anchor, project, revision, string(jsonBytes(doc{"taskId": anchor, "goalVersion": 1, "goalEvidence": evidence, "requestSummary": true,
+				anchor, project, revision, string(jsonBytes(doc{"taskId": anchor, "revision": revision, "goalVersion": 1, "goalEvidence": evidence, "requestSummary": true,
 					"items": []doc{{"id": "WORK", "version": 1, "taskIds": []string{work}, "evidence": evidence}}})))
 		}
 		record(1, nil)
@@ -9669,6 +9670,28 @@ func TestSQLRules(t *testing.T) {
 		accept(link(16, doc{"youtrackFollowUp": true}), person, acceptanceBasis{})
 		settle()
 		check("the plan is confirmed", 16, true, 2, clean)
+
+		for _, revision := range []int{3, 4} {
+			call("fplan_apply", doc{"taskId": anchor, "requestId": newID(), "action": "report",
+				"baseRevision": revision, "itemId": "WORK", "version": fmt.Sprint("invented-v", revision)}, 200)
+			reconcile()
+		}
+		var problemID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT min(id) FROM problem WHERE source=$1 HAVING count(*)=1 AND bool_and(state='open' AND data->>'revision'='5')`, youtrackAgreementSource).Scan(&problemID); err != nil {
+			t.Fatalf("expected one agreement Problem refreshed to revision 5: %v", err)
+		}
+		record(6, nil) // WORK now awaits work, so this is a different discrepancy.
+		reconcile()
+		call("problem_update", doc{"id": problemID, "close": "fixed", "note": "Invented decision on revision 5"}, 200)
+		reconcile()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE source=$1 AND state='open' AND data->>'revision'='6'`, youtrackAgreementSource).Scan(&problemID); err != nil {
+			t.Fatalf("the earlier decision suppressed a different discrepancy: %v", err)
+		}
+		call("problem_update", doc{"id": problemID, "close": "fixed", "note": "Invented decision"}, 200)
+		reconcile()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT min(id) FROM problem WHERE source=$1 HAVING count(*)=2 AND bool_and(state='closed')`, youtrackAgreementSource).Scan(&problemID); err != nil {
+			t.Fatalf("agreement Problem reopened for the same observation: %v", err)
+		}
 
 		// Another task appears between the notice and State Done.
 		late, added := link(2, nil), false
@@ -13536,6 +13559,22 @@ func checkHubTaskAcceptance(t *testing.T, e *testCoordEnv, hub *hubFleetCall, pr
 		if code != want {
 			t.Fatalf("verify %s evidence: HTTP %d, want %d: %v", mode, code, want, reply)
 		}
+	}
+	hubOp("fplan_apply", doc{"taskId": experiment, "requestId": newID(), "action": "report",
+		"baseRevision": 2, "itemId": "SAMPLE", "version": "invented-worker-v1"})
+	verify := doc{"taskId": experiment, "requestId": newID(), "action": "verify", "baseRevision": 3, "itemId": "SAMPLE", "evidence": evidence}
+	if code, reply := e.callJSON(t, "POST", "/api/ops/fplan_apply", verify, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply), "latest item report") {
+		t.Fatalf("pre-report observation: HTTP %d: %v", code, reply)
+	}
+	evidence.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	verify["evidence"] = evidence
+	if item := recOf(jsonBytes(call("fplan_apply", verify)["plan"]))["items"]; !strings.Contains(string(item), `"status":"confirmed"`) {
+		t.Fatalf("post-report observation on a different version: %s", item)
+	}
+	report := hubOp("fplan_apply", doc{"taskId": experiment, "requestId": newID(), "action": "report",
+		"baseRevision": 4, "itemId": "SAMPLE", "version": evidence.Version}).(contract.FplanApplyReply)
+	if !strings.Contains(string(recOf(report.Plan)["items"]), `"status":"unverified"`) {
+		t.Fatalf("new report retained verification: %s", report.Plan)
 	}
 }
 
