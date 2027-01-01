@@ -6933,6 +6933,7 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("daily prices", func(t *testing.T) {
 		// The price tables of the providers' pages, read on 24 December 2026 (testdata/prices).
+		readAt := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 		pages := map[string]string{}
 		for _, name := range []string{"openai", "anthropic", "gemini"} {
 			raw, err := os.ReadFile("testdata/prices/" + name + ".md")
@@ -6949,7 +6950,7 @@ func TestSQLRules(t *testing.T) {
 		for _, model := range []string{"gemini-4-neon-low", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.4-nano-2026-03-17", "claude-haiku-4-5-20251001"} {
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,model,started_at) VALUES($1,'agent_run','succeeded',$2,now())", newID(), model)
 		}
-		since := fmt.Sprint(now.Add(2 * time.Minute).UnixMilli()) // when the third run first saw the change
+		since := fmt.Sprint(readAt.Add(2 * time.Minute).UnixMilli()) // when the third run first saw the change
 		for i, c := range []struct {
 			name, page string
 			saved      int64    // entries this run adds
@@ -6986,7 +6987,7 @@ func TestSQLRules(t *testing.T) {
 					return pages["anthropic"], nil
 				}
 				return "", fmt.Errorf("invented")
-			}, func() time.Time { return now.Add(time.Duration(i) * time.Minute) }); err != nil {
+			}, func() time.Time { return readAt.Add(time.Duration(i) * time.Minute) }); err != nil {
 				t.Fatal(c.name, err)
 			}
 			after, quiet, problems := count()
@@ -7059,7 +7060,7 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("a price in tokens leaves the tool's call as it was (%v)", err)
 		}
 		// A row with a missing cell leaves its model without rates. A rate without a date stands beside the dated ones of each day.
-		cut, _ := openAIPrices(strings.Replace(pages["openai"], "| gpt-image-2 | Text | $5.00 | - | $1.25 |", "| gpt-image-2 | Text | $5.00 |", 1), now, nil)
+		cut, _ := openAIPrices(strings.Replace(pages["openai"], "| gpt-image-2 | Text | $5.00 | - | $1.25 |", "| gpt-image-2 | Text | $5.00 |", 1), readAt, nil)
 		if len(cut) != 181-5 {
 			t.Errorf("a row with a missing cell: %d rates", len(cut))
 		}
