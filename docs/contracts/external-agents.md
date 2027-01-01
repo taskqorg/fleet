@@ -61,6 +61,16 @@ The `private-preview` method pilots [private preview replay](managed-browser.md#
 4. Call `pipeline_run` with the same project, the existing task UUID as `taskId`, a stable `requestId`, `methodId: "private-preview"`, a short `query` label, and `inputs: [{"path":"preview.json","artifactId":"<stored artifact ID>"}]`. The input alias is fixed. Retry a submission with its original arguments and request ID. For the next revision, repeat the upload from the same external session with its new file and submit with a new request ID on the same task.
 5. Follow each run with `pipeline_get`. On success, call `artifact_get` for `canonicalResult.artifact.artifactId` (the report) and the PNG originals in `outcome.files`. On failure, read the incomplete report and any completed frames from the task's artifacts. Match each report's input hash to its package and each frame hash to its stored original. Read the first run back again after the second submission to verify its original identity. A partial report only proves its completed stages.
 
+### First frame for a video clip
+
+In a project with outside agents enabled, an external agent with project write access can upload a local JPEG through `video_frame_upload`. Use a fresh Hub session and check `tools/list` for that tool and the three video options on `pipeline_run`. Obtain the method from `catalogue` with capability `video-clip`. All calls use the same exact project ID.
+
+1. Read the local JPEG in the client. Compute its byte count and lowercase SHA-256. Call `video_frame_upload {projectId,size,sha256}` with at most 700,000 bytes.
+2. Keep the returned `uploadId`. Call `video_frame_upload {projectId,uploadId,offset:0,data}` with the JPEG bytes encoded as one base64 string. Check the stored receipt's `id`, `sha256`, `size` and `mediaType` before using it. After an uncertain part reply, call the same tool with just `projectId` and `uploadId`. A complete upload returns its original artifact. If `received` is zero, resend the original part. If the begin reply was lost, begin again. Resume with the same connection while the upload receipt is retained.
+3. Submit `pipeline_run {projectId,requestId,methodId:"video-make",query,image:"first.jpg",inputs:[{path:"first.jpg",artifactId}],seconds:7,aspect_ratio:"9:16",maxPaid}`. Use a stable request ID and set the project's approved cap with `maxPaid`. After a lost submission response, look up the same request ID with `pipeline_get`. See [invocation and history](pipeline-runtime.md#invocation-and-history) for identity, defaults and cost enforcement.
+
+The Hub receives bytes from the client and applies the project's existing artifact and run permissions. Use the JPEG's artifact ID as the input handle.
+
 ## 4. Client, role and capability matrix
 
 ### 4.1 Supported clients
@@ -76,7 +86,7 @@ Shared limits across all clients:
 - Platforms: local connectors on macOS and Linux (WSL included). Windows has no `fleet-executor`, so it uses the Hub only. The Hub route is each client's own: add (`claude mcp add -s user --transport http <name> <url>`, `codex mcp add <name> --url <url>` then `codex mcp login <name>`, `agy mcp add <name> <url>`), remove (`claude mcp remove -s user <name>`, `codex mcp remove <name>`, `agy mcp remove <name>`), revoke (`agent_connection_disconnect`). Fleet never writes these entries. `Not built:` lifecycle qualification on Windows.
 - For a successful `tools/call`, the Hub puts the entire authorized tool result as one JSON value in `content[0].text`, even above 64 KiB. This holds for both JSON and event-stream responses. Each request passes the current connection, project and tool access checks. A repeated read returns the complete result of a new call, which can reflect a newer version. A response cut by a transport failure is incomplete and must be discarded. The Hub creates no continuation position, retained result copy or extra tool calls to transfer an inline result.
 - Operation-specific limits, pagination and projections apply before transport. `connection_call` replies over 64 KiB and `files_get` store a project artifact with a 15-minute `GET /mcp?file=<token>` link. `artifact_get` returns text inline up to 1 MiB and other files as such a link, with a second link to its stored thumbnail. A protected Fleet screenshot up to 1 MiB stays inline as base64 because its link needs the connection's bearer.
-- Hub cannot read files on the caller's local machine (local uploads use the local connector).
+- Hub cannot read files on the caller's local machine. The client reads bytes for the scoped private-preview and video frame uploads. Other local uploads use the local connector.
 - Hub enforces per-connection rate limits and at most 2 concurrent database calls per connection.
 
 ### 4.2 Roles

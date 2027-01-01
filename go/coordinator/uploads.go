@@ -122,10 +122,24 @@ type byteSemaphore struct {
 
 func newByteSemaphore(n int64) *byteSemaphore { return &byteSemaphore{free: n} }
 
+func (b *byteSemaphore) tryAcquire(n int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.take(n)
+}
+
+// take reserves immediately when no queued transfer has priority. The caller holds mu.
+func (b *byteSemaphore) take(n int64) bool {
+	if len(b.queue) != 0 || b.free < n {
+		return false
+	}
+	b.free -= n
+	return true
+}
+
 func (b *byteSemaphore) acquire(ctx context.Context, n int64) error {
 	b.mu.Lock()
-	if len(b.queue) == 0 && b.free >= n {
-		b.free -= n
+	if b.take(n) {
 		b.mu.Unlock()
 		return nil
 	}
@@ -272,14 +286,14 @@ func uploadBegin(q *Request, b *contract.ArtifactUploadBeginRequest) (contract.A
 
 // uploadInsert records a new upload of person's into projectID (and sessionID) on a reachable store of the project:
 // artifact_upload_begin's, and an input by reference's (pipeline_refs.go).
-func uploadInsert(q *Request, person, name, mediaType string, size int64, sessionID, projectID *string, preview *hubPreviewUploadPin) (upload, error) {
+func uploadInsert(q *Request, person, name, mediaType string, size int64, sessionID, projectID *string, pin *hubUploadPin) (upload, error) {
 	part := uploadGrid(size)
 	if part == 0 {
 		return upload{}, fail(400, "A file this large is more than the transfer protocol carries (10,000 parts of 95 MiB)")
 	}
 	name = attachmentName(name)
 	u := upload{ID: newID(), Person: person, SessionID: sessionID, ProjectID: projectID, uploadPayload: uploadPayload{Name: name,
-		MediaType: mediaTypeOf(name, mediaType), Size: size, PartBytes: part, Parts: []S3Part{}, CreatedAt: nowMs(), Preview: preview}}
+		MediaType: mediaTypeOf(name, mediaType), Size: size, PartBytes: part, Parts: []S3Part{}, CreatedAt: nowMs(), Hub: pin}}
 	target, err := selectStore(withTx(q), q.app, artifactLocations(q.app, projectID), "")
 	if err != nil {
 		return upload{}, err
@@ -310,17 +324,17 @@ type upload struct {
 }
 
 type uploadPayload struct {
-	Preview   *hubPreviewUploadPin `json:"preview,omitempty"`
-	Name      string               `json:"name"`
-	MediaType string               `json:"mediaType"`
-	Size      int64                `json:"size"`
-	PartBytes int64                `json:"partBytes"`
-	Parts     []S3Part             `json:"parts"`
-	CreatedAt int64                `json:"createdAt"`
-	StoreID   string               `json:"storeId"`
-	Staging   string               `json:"staging"`
-	Sha       string               `json:"sha,omitempty"`       // the running SHA-256 of the parts received (hashState)
-	Completed bool                 `json:"completed,omitempty"` // the store's upload is complete: the staging object holds the file
+	Hub       *hubUploadPin `json:"preview,omitempty"` // retained key for in-flight private previews
+	Name      string        `json:"name"`
+	MediaType string        `json:"mediaType"`
+	Size      int64         `json:"size"`
+	PartBytes int64         `json:"partBytes"`
+	Parts     []S3Part      `json:"parts"`
+	CreatedAt int64         `json:"createdAt"`
+	StoreID   string        `json:"storeId"`
+	Staging   string        `json:"staging"`
+	Sha       string        `json:"sha,omitempty"`       // the running SHA-256 of the parts received (hashState)
+	Completed bool          `json:"completed,omitempty"` // the store's upload is complete: the staging object holds the file
 }
 
 func uploadOf(r db.UploadGetRow) (upload, error) {
@@ -429,8 +443,8 @@ func (a *App) uploadRecord(ctx context.Context, p *Person, id string) (upload, e
 // The record of a finished upload (artifactId) takes no more writes, so two finishes record one artifact.
 func (a *App) saveUpload(ctx context.Context, p *Person, u upload, received int64, extra func(pgx.Tx) error) error {
 	return a.store.Write(ctx, scopedRequest(ctx, a, p), nil, func(q *Request) error {
-		if u.Preview != nil {
-			if err := checkPreviewConnection(q, u.Preview.Connection, p.Email, true); err != nil {
+		if u.Hub != nil {
+			if err := checkUploadConnection(q, u.Hub.Connection, p.Email, true); err != nil {
 				return err
 			}
 		}
@@ -473,7 +487,7 @@ func (a *App) uploadPart(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		if u.Preview != nil {
+		if u.Hub != nil {
 			return nil, fail(404, "Unknown upload")
 		}
 		if aid := deref(u.ArtifactID); aid != "" {
@@ -695,8 +709,8 @@ func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
 		return nil, err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	if u.Preview != nil && sum != u.Preview.SHA256 {
-		return nil, fail(409, "Private preview bytes differ from the submitted digest")
+	if u.Hub != nil && sum != u.Hub.SHA256 {
+		return nil, fail(409, "Upload bytes differ from the submitted digest")
 	}
 	s, t, err := a.uploadStore(ctx, u)
 	if err != nil {

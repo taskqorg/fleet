@@ -216,7 +216,7 @@ func pipelineAuthorityStampWithin(q *Request, run *runRecord, index int, connect
 		}
 		if session, outside := strings.CutPrefix(run.ActingSession, outsideSessionPrefix); outside {
 			connectionID, _, _ := strings.Cut(session, "/")
-			if err := checkPreviewConnection(q, connectionID, actor.Email, share); err != nil {
+			if err := checkUploadConnection(q, connectionID, actor.Email, share); err != nil {
 				return "", nil, err
 			}
 			projects, err := agentHubAllowedProjects(q, actor)

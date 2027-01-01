@@ -13685,7 +13685,7 @@ func checkPipelineRequestRecovery(t *testing.T, e *testCoordEnv) {
 	var pendingID string
 	actor := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
 	if err := e.app.store.Write(e.ctx, actor, []string{GLOBAL}, func(q *Request) error {
-		out, err := runPipeline(q, "pipeline", project, pending, "Invented", new("coding-task"), nil, "", nil, nil, nil, false)
+		out, err := runPipeline(q, "pipeline", project, pending, "Invented", new("coding-task"), nil, "", nil, nil, nil, nil, false)
 		if err != nil {
 			return err
 		}

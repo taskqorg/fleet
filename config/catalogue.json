@@ -214,14 +214,26 @@
         {
           "description": "What the clip shows.",
           "name": "query"
+        },
+        {
+          "description": "Optional first frame. Name a .jpg or .jpeg inputs.path backed by a stored JPEG artifact, up to 700000 bytes.",
+          "name": "image"
+        },
+        {
+          "description": "Optional whole seconds from 3 through 15. Defaults to 4.",
+          "name": "seconds"
+        },
+        {
+          "description": "Optional 9:16 or 16:9 format. Defaults to 16:9.",
+          "name": "aspect_ratio"
         }
       ],
       "name": "Video clip",
       "pipeline": "video-make.json",
-      "result": "One MP4 clip, 4 seconds, 16:9",
+      "result": "One MP4 clip in the requested duration and aspect ratio",
       "scope": "shared",
       "status": "recommended",
-      "useWhen": "A short clip from a text."
+      "useWhen": "A short clip from a prompt, with an optional JPEG first frame."
     },
     {
       "capability": "language-verification",

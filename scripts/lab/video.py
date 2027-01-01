@@ -44,9 +44,12 @@ def request(args):
         media = IMAGE_TYPES.get(image.suffix.lower())
         if media is None:
             sys.exit('example image must be PNG, JPEG or WebP')
-        data = image.read_bytes()
+        with image.open('rb') as source:
+            data = source.read(700001)
         if len(data) > 700000:  # the gateway takes at most 1 MiB per call, base64 included
             sys.exit('example image is over 700 kB; scale it down first')
+        if 'image_sha256' in example and hashlib.sha256(data).hexdigest() != example['image_sha256']:
+            sys.exit('staged first frame differs from the selected artifact')
         content.append({'type': 'image', 'mime_type': media, 'data': base64.b64encode(data).decode()})
     body = {'model': model, 'input': content if len(content) > 1 else content[0]['text'], 'background': True, 'store': True,
             'response_format': {'type': 'video', 'aspect_ratio': aspect, 'duration': f'{seconds}s'}}

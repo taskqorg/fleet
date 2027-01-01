@@ -916,6 +916,7 @@ type pipelineSignature struct {
 	Query      string                 `json:"query"`
 	Refs       []pipelineRefSignature `json:"refs,omitempty"` // inputs by reference, as asked: a retry is the same request whatever the file holds now
 	TaskID     string                 `json:"taskId,omitempty"`
+	Video      *pipelineVideoOptions  `json:"video,omitempty"`
 }
 
 type pipelineRefSignature struct {
@@ -996,7 +997,7 @@ func pipelineRunInputs(q *Request, projectID string, inputs []contract.PipelineR
 // runPipeline: the selected method's v2 pipeline with the query as the example ({query, prompt}); with wait it waits
 // for the run, else it answers the started run (a person's page follows it with pipeline_get, since a run outlasts a
 // request). inv is pipeline (pipeline_run) or direct (direct_search); methodID nil selects the recommended method.
-func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, mark string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, maxPaid *contract.PipelinePaidCap, wait bool) (recordRest, error) {
+func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, mark string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, maxPaid *contract.PipelinePaidCap, video *pipelineVideoOptions, wait bool) (recordRest, error) {
 	if rid == "" || len(rid) > 200 || strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
 		return nil, fail(400, "Expected projectId, requestId, query and optional methodId")
 	}
@@ -1012,7 +1013,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 	if q.hubFleet != nil {
 		taskID = q.hubFleet.taskID
 	}
-	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, MaxPaid: paidCapSignatureValue(parsedCap), Invocation: inv, TaskID: taskID, Inputs: files, Refs: refs})))
+	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Mark: mark, MaxPaid: paidCapSignatureValue(parsedCap), Invocation: inv, TaskID: taskID, Inputs: files, Refs: refs, Video: video})))
 	// A retried request answers its run (or its conflict) before any limit or input read.
 	fresh, err := pipelineRequestFresh(q, projectID, rid)
 	if err != nil {
@@ -1025,7 +1026,14 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 	// Inputs are checked, not read: a ref is read after the run answers (pipeline_refs.go), so no file read holds it.
 	var staged []fileRef
 	var pending []pipelineInputRef
+	var frameSHA string
 	if fresh {
+		if video != nil && video.Image != nil {
+			frameSHA, err = pipelineVideoFrameSHA(q, projectID, *video.Image, files)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if staged, pending, err = pipelineRunInputs(q, projectID, inputs); err != nil {
 			return nil, err
 		}
@@ -1088,6 +1096,9 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 			return err
 		}
 		method := agentView[labMethod](entry)
+		if video != nil && method.ID != "video-make" {
+			return fail(400, "image, seconds and aspect_ratio require video-make")
+		}
 		var previewTaskID string
 		if method.ID == contract.PrivatePreviewMethod {
 			boundTask := taskID
@@ -1129,15 +1140,17 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 			if err != nil {
 				return err
 			}
-			reservation, err = evaluatePipelinePaidCap(q, method.ID, def, parsedCap, time.Now())
+			reservation, err = evaluatePipelinePaidCap(q, projectID, method.ID, def, parsedCap, time.Now())
 			if err != nil {
 				return err
 			}
 		}
 		example := jsonBytes(struct {
-			Prompt string `json:"prompt"`
-			Query  string `json:"query"`
-		}{query, query})
+			*pipelineVideoOptions
+			ImageSHA256 string `json:"image_sha256,omitempty"`
+			Prompt      string `json:"prompt"`
+			Query       string `json:"query"`
+		}{video, frameSHA, query, query})
 		reqBy := requester(q)
 		// The method runs as adopted: its overrides (a promoted Lab variant's profile, model or arguments) are part of it.
 		run, err = startRun(q, pipelineStartOptions{File: file, ProjectID: &projectID, RequestID: rid, Example: example, RequestedBy: &reqBy,

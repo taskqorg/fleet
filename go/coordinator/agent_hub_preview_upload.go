@@ -14,15 +14,18 @@ import (
 )
 
 const hubPreviewUploadTool = "private_preview_upload"
+const hubVideoFrameUploadTool = "video_frame_upload"
+const hubVideoFrameRequestBytes = (videoFrameMaxBytes+2)/3*4 + agentHubMaxRequestBodySize
 const hubPreviewRequestBytes = (uploadPartBytes+2)/3*4 + agentHubMaxRequestBodySize
 
-type hubPreviewUploadPin struct {
+type hubUploadPin struct {
 	Connection string `json:"connection"`
 	SHA256     string `json:"sha256"`
+	VideoFrame bool   `json:"videoFrame,omitempty"`
 }
 
 // A write holds the same connection row that revocation updates until commit.
-func checkPreviewConnection(q *Request, connection, email string, lock bool) error {
+func checkUploadConnection(q *Request, connection, email string, lock bool) error {
 	var active bool
 	var err error
 	if lock {
@@ -50,7 +53,26 @@ func hubPreviewUploadSpec() mcpserve.Tool {
 	}
 }
 
-func (a *App) dispatchHubPreviewUpload(ctx context.Context, auth *hubAuthContext, raw json.RawMessage) (hubToolOutcome, error) {
+func hubVideoFrameUploadSpec(projects []string) mcpserve.Tool {
+	return mcpserve.Tool{
+		Name:        hubVideoFrameUploadTool,
+		Description: "Store a local JPEG first frame for video-make in a writable project. Begin with size and SHA-256. Send the JPEG as one base64 part at offset 0. Read the stored receipt with uploadId.",
+		InputSchema: jsonBytes(hubToolSchema{Type: "object", Required: []string{"projectId"}, Properties: map[string]hubSchemaProp{
+			"projectId": hubProjectProp(projects),
+			"size":      {Type: "integer", Minimum: new(1), Maximum: new(videoFrameMaxBytes)},
+			"sha256":    {Type: "string", Description: "Lowercase SHA-256 of the JPEG bytes."},
+			"uploadId":  {Type: "string"},
+			"offset":    {Type: "integer", Minimum: new(0), Maximum: new(0)},
+			"data":      {Type: "string", Description: "Base64 of the JPEG bytes."},
+		}}),
+	}
+}
+
+func hubUploadTool(tool string) bool {
+	return tool == hubPreviewUploadTool || tool == hubVideoFrameUploadTool
+}
+
+func (a *App) dispatchHubUpload(ctx context.Context, auth *hubAuthContext, tool string, raw json.RawMessage) (hubToolOutcome, error) {
 	out := hubToolOutcome{}
 	var in struct {
 		Project  string `json:"projectId"`
@@ -63,29 +85,36 @@ func (a *App) dispatchHubPreviewUpload(ctx context.Context, auth *hubAuthContext
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&in) != nil {
-		return out, fail(400, "Invalid private preview upload arguments")
+		return out, fail(400, "Invalid upload arguments")
 	}
-	if in.Project != "fleet" || !mayWriteProject(auth.person) {
-		return out, fail(403, "Private preview upload requires Fleet project write access")
+	videoFrame := tool == hubVideoFrameUploadTool
+	if !mayWriteProject(auth.person) || (!videoFrame && in.Project != "fleet") {
+		return out, fail(403, "Upload requires project write access")
 	}
-	if _, err := a.verifyHubProjectAccess(ctx, auth.person, in.Project); err != nil {
+	if project, err := a.verifyHubProjectAccess(ctx, auth.person, in.Project); err != nil {
 		return out, err
+	} else if project.ID != in.Project {
+		return out, fail(400, "Use the exact projectId from tools/list")
 	}
 	out.projectID = &in.Project
 	q := scopedRequest(ctx, a, auth.person)
 	if in.UploadID == "" {
+		name, media, limit := "preview.json", "application/json", int64(contract.PrivatePreviewPackageBytes)
+		if videoFrame {
+			name, media, limit = "first.jpg", "image/jpeg", videoFrameMaxBytes
+		}
 		if in.Offset != nil || in.Data != nil || in.Size == nil || *in.Size <= 0 ||
-			*in.Size > contract.PrivatePreviewPackageBytes || !labSha.MatchString(in.SHA256) {
-			return out, fail(400, "Begin takes the package size and lowercase SHA-256")
+			*in.Size > limit || !shaPattern.MatchString(in.SHA256) {
+			return out, failf(400, "Begin takes a size from 1 to %d bytes and lowercase SHA-256", limit)
 		}
 		var u upload
 		err := a.store.Write(ctx, q, nil, func(q *Request) error {
-			if err := checkPreviewConnection(q, auth.connID, auth.person.Email, true); err != nil {
+			if err := checkUploadConnection(q, auth.connID, auth.person.Email, true); err != nil {
 				return err
 			}
 			var err error
-			u, err = uploadInsert(q, auth.person.Email, "preview.json", "application/json", *in.Size, nil, &in.Project,
-				&hubPreviewUploadPin{Connection: auth.connID, SHA256: in.SHA256})
+			u, err = uploadInsert(q, auth.person.Email, name, media, *in.Size, nil, &in.Project,
+				&hubUploadPin{Connection: auth.connID, SHA256: in.SHA256, VideoFrame: videoFrame})
 			return err
 		})
 		out.result = map[string]any{"uploadId": u.ID, "partBytes": u.PartBytes}
@@ -101,7 +130,7 @@ func (a *App) dispatchHubPreviewUpload(ctx context.Context, auth *hubAuthContext
 	if err != nil {
 		return out, err
 	}
-	if u.Preview == nil || u.Preview.Connection != auth.connID || deref(u.ProjectID) != in.Project {
+	if u.Hub == nil || u.Hub.VideoFrame != videoFrame || u.Hub.Connection != auth.connID || deref(u.ProjectID) != in.Project {
 		return out, fail(404, "Unknown upload")
 	}
 	if in.Offset != nil {
@@ -110,6 +139,16 @@ func (a *App) dispatchHubPreviewUpload(ctx context.Context, auth *hubAuthContext
 		if offset < 0 || offset >= u.Size || u.PartBytes <= 0 || offset%u.PartBytes != 0 ||
 			size != min(u.Size-offset, u.PartBytes) {
 			return out, fail(400, "Part does not fit the package size and part grid")
+		}
+		if videoFrame {
+			if sha256hex(in.Data) != u.Hub.SHA256 {
+				return out, fail(409, "JPEG bytes differ from the submitted digest")
+			}
+			if offset == u.Received {
+				if err := validateVideoJPEG(in.Data); err != nil {
+					return out, err
+				}
+			}
 		}
 		if offset > u.Received {
 			return out, uploadConflict(409, "Part out of order", u.Received)
@@ -123,6 +162,9 @@ func (a *App) dispatchHubPreviewUpload(ctx context.Context, auth *hubAuthContext
 	}
 	if u.Received == u.Size {
 		out.result, err = a.finishUpload(ctx, auth.person, u.ID)
+		if view, ok := out.result.(contract.ArtifactView); videoFrame && ok {
+			out.result = map[string]any{"id": view.Id, "sha256": view.Sha256, "size": view.Size, "mediaType": view.MediaType}
+		}
 		return out, err
 	}
 	out.result = uploadProgress{Received: u.Received}
