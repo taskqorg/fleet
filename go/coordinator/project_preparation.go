@@ -185,7 +185,7 @@ type dueReadiness struct {
 }
 
 // dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, older
-// than a day, from before the host came back (the status drops it) or of other repositories or checkouts. One per
+// than a day, from before a restart or sustained host absence or of other repositories or checkouts. One per
 // host at a time, the oldest first, so a host never gets all its projects at once.
 func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 	online, err := projectSetupHosts(q, now)
@@ -204,7 +204,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 	}
 	since := map[string]int64{}
 	for _, h := range online {
-		since[h.id] = h.onlineSince
+		since[h.id] = h.readinessSince
 	}
 	ids, err := projectIDs(q)
 	if err != nil {
@@ -421,8 +421,8 @@ func preparationSettled(q *Request, pid string, settings rawObject) (map[string]
 				continue
 			}
 			running := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
-			// A result from before the host came back does not count.
-			if !running && h.onlineSince > 0 && row.ObservedAtMs < h.onlineSince {
+			// A result from before a restart or sustained host absence does not count.
+			if !running && h.readinessSince > 0 && row.ObservedAtMs < h.readinessSince {
 				continue
 			}
 			active = active || running

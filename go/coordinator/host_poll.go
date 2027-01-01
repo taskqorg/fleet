@@ -1719,6 +1719,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	// The registration is the one authenticated before reading the poll body.
 	obs.Registration = &q.host.Registration
 	obs.Version, obs.Drain = b.Version, b.Drain
+	obs.ExecutorStartedAt = valueOr(b.ExecutorStartedAt)
 	obs.AntigravitySandboxProbe = b.AntigravitySandboxProbe
 	if b.Readiness != nil {
 		obs.Readiness = &b.Readiness
@@ -1869,6 +1870,8 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					LastCommandPollAt  int64                               `json:"lastCommandPollAt"`
 					LastActivityListAt int64                               `json:"lastActivityListAt"`
 					OnlineSince        int64                               `json:"onlineSince"`
+					ReadinessSince     int64                               `json:"readinessSince"`
+					ExecutorStartedAt  int64                               `json:"executorStartedAt"`
 
 					AppRouteMissingSince int64 `json:"appRouteMissingSince"`
 
@@ -1922,6 +1925,22 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					row.OnlineSince = now
 				} else {
 					row.OnlineSince = prev.OnlineSince
+				}
+				// A short gap still changes OnlineSince. Only a restart or sustained absence expires full readiness.
+				row.ReadinessSince = now
+				if prev != nil {
+					restarted := prev.ExecutorStartedAt > 0 && row.ExecutorStartedAt > 0 &&
+						prev.ExecutorStartedAt != row.ExecutorStartedAt
+					// During rollout older executors only identify a restart when their version changes.
+					if (prev.ExecutorStartedAt == 0 || row.ExecutorStartedAt == 0) && prev.Version != nil && row.Version != nil {
+						restarted = *prev.Version != *row.Version
+					}
+					if !restarted && prevSeenMs > 0 && now-prevSeenMs < defaultHostOfflineRunLimit.Milliseconds() {
+						row.ReadinessSince = prev.ReadinessSince
+						if row.ReadinessSince == 0 {
+							row.ReadinessSince = prev.OnlineSince
+						}
+					}
 				}
 				if prev != nil {
 					row.VersionSince = prev.VersionSince
@@ -2309,6 +2328,8 @@ type hostPollObservationPayload struct {
 	Stores              any                                    `json:"stores"`
 	Load                *hostLoadObservation                   `json:"load,omitempty"`
 	OnlineSince         int64                                  `json:"onlineSince,omitempty"`
+	ReadinessSince      int64                                  `json:"readinessSince,omitempty"`
+	ExecutorStartedAt   int64                                  `json:"executorStartedAt,omitempty"`
 	// VersionSince: when the host first reported its present version after another one, 0 while no change was seen.
 	VersionSince int64 `json:"versionSince,omitempty"`
 	// AppRouteMissingSince: since when every report of the App publisher has lacked its route (publisher host only).

@@ -13,13 +13,13 @@ import (
 )
 
 type projectSetupHost struct {
-	id, holder   string
-	browser      []contract.BrowserTargetObservation
-	active       []string
-	capabilities []string
-	connections  []string
-	seen         int64
-	onlineSince  int64
+	id, holder     string
+	browser        []contract.BrowserTargetObservation
+	active         []string
+	capabilities   []string
+	connections    []string
+	seen           int64
+	readinessSince int64
 }
 
 func projectSetupHosts(q *Request, now int64) ([]projectSetupHost, error) {
@@ -38,8 +38,11 @@ func projectSetupHosts(q *Request, now int64) ([]projectSetupHost, error) {
 			if err := json.Unmarshal(row.Payload, &p); err != nil {
 				return nil, err
 			}
+			if p.ReadinessSince == 0 {
+				p.ReadinessSince = p.OnlineSince // observation written before the readiness timestamp was introduced
+			}
 			out = append(out, projectSetupHost{id: row.ID, holder: deref(row.Holder), browser: p.BrowserTargets,
-				active: valueOr(p.ActiveExecutions), capabilities: valueOr(p.Capabilities), connections: valueOr(p.GitConnections), seen: seen, onlineSince: p.OnlineSince})
+				active: valueOr(p.ActiveExecutions), capabilities: valueOr(p.Capabilities), connections: valueOr(p.GitConnections), seen: seen, readinessSince: p.ReadinessSince})
 		}
 		return out, nil
 	})

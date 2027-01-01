@@ -948,6 +948,75 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 		return errors.New("rolled back")
 	})
+	// Replay the existing readiness job against observations persisted by the real poll endpoint.
+	pollStart := time.Now().Add(-time.Hour).UnixMicro()
+	pollReadiness := func(start int64) {
+		t.Helper()
+		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path+"?report=1", doc{
+			"hostId": host, "platform": "linux", "version": version,
+			"capabilities": []string{"codex"}, "executorStartedAt": start,
+		}, headers); code != 200 {
+			t.Fatalf("readiness poll: %d %v", code, reply)
+		}
+	}
+	pollReadiness(pollStart)
+	var anchor time.Time
+	var observation json.RawMessage
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT last_seen_at, payload FROM host_observation WHERE id=$1`, host).
+		Scan(&anchor, &observation); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name         string
+		gap          time.Duration
+		start        int64
+		accessChange bool
+		want         bool
+	}{
+		{"40s gap, same executor", 40 * time.Second, pollStart, false, false},
+		{"new executor start", 5 * time.Second, pollStart + 1, false, true},
+		{"long absence", 10 * time.Minute, pollStart, false, true},
+		{"changed access", 5 * time.Second, pollStart, true, true},
+	} {
+		lifecycleSQL(t, e, `UPDATE host_observation SET payload=$2, last_seen_at=$3 WHERE id=$1`, host, observation, time.Now().Add(-c.gap))
+		e.app.clearHostCache(host)
+		pollReadiness(c.start)
+		_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE definition SET retired_at=now() WHERE kind='project' AND id<>$1`, bare); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE execution SET state='failed', ended_at=$2 WHERE id=$1`, open, anchor); err != nil {
+				t.Fatal(err)
+			}
+			mark, err := readinessAccessMarks(q)
+			if err == nil {
+				err = saveReadinessAccessMarks(q, []string{bare}, []json.RawMessage{mark(bare, projectSettingsOf(q, bare))})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.accessChange {
+				_, err := q.tx.Exec(q.ctx(), `WITH server AS (
+					INSERT INTO access_server(id,address,host_key) VALUES('readiness-fixture','127.0.0.1','ssh-ed25519 invented') RETURNING id
+				)
+				INSERT INTO access_grant(id,project_id,server_id,kind,level,state,request_id,asked_by,payload)
+				SELECT 'invented-readiness-grant',$1,id,'server','read','ready','invented-readiness-grant',$2,$3 FROM server`,
+					bare, testOwnerEmail, jsonBytes(doc{"people": []string{testOwnerEmail}, "scope": doc{"services": []string{"invented"}}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			due, err := dueProjectReadiness(q, nowMs())
+			got := slices.Contains(due, dueReadiness{project: bare, host: host})
+			t.Logf("%s: readiness due=%t, want %t", c.name, got, c.want)
+			if err != nil || got != c.want {
+				t.Errorf("%s: due=%v (%v)", c.name, due, err)
+			}
+			return errors.New("rolled back")
+		})
+	}
+	// Restore the preceding poll's capabilities for placement checks below.
+	report(contract.ReadinessProbeStatePassed, "node", "browser")
 	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
 	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
 	var fixed contract.SessionStartReply
