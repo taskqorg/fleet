@@ -139,20 +139,6 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if _, err := q.db().DefPersonRoles(q.ctx(), q.person.Email); err != nil {
 		return nil, fail(403, "Director is unavailable")
 	}
-	bundle, err := projectBundle(id, w.content)
-	if err != nil {
-		return nil, err
-	}
-	var left []string
-	if create {
-		if left, err = agentProjectStart(q, bundle); err != nil {
-			return nil, err
-		}
-	}
-	text, err := canonicalText(bundle)
-	if err != nil {
-		return nil, err
-	}
 	payload := sha256Text(js(body(q))) // the body as sent, keys sorted: a retry matches its stored request
 	prior, err := q.db().DefWriteRequest(q.ctx(), db.DefWriteRequestParams{DirectingEmail: q.person.Email, Operation: op, RequestID: w.requestID})
 	if err == nil {
@@ -167,9 +153,6 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if err := projectHeadText(recOf(bundle["settings"])); err != nil { // new writes only: a retry gets its stored result
-		return nil, err
-	}
 	if !create && !mayAccessProjectID(q.person, id) {
 		return nil, fail(404, "Unknown project")
 	}
@@ -182,6 +165,29 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			return nil, fail(409, "Project id belongs to an archived project")
 		}
 		return nil, fail(404, "Unknown project")
+	}
+	if !create && head != nil {
+		if content := recOf(w.content); content["contextFiles"] == nil {
+			content["contextFiles"] = recOf(head.Content)["contextFiles"]
+			w.content = jsonBytes(content)
+		}
+	}
+	bundle, err := projectBundle(id, w.content)
+	if err != nil {
+		return nil, err
+	}
+	var left []string
+	if create {
+		if left, err = agentProjectStart(q, bundle); err != nil {
+			return nil, err
+		}
+	}
+	text, err := canonicalText(bundle)
+	if err != nil {
+		return nil, err
+	}
+	if err := projectHeadText(recOf(bundle["settings"])); err != nil {
+		return nil, err
 	}
 	var previousSite json.RawMessage
 	if head != nil {

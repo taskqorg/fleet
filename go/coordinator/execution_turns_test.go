@@ -7076,8 +7076,11 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("before the setting: closed %q, open %q", closed, open)
 		}
 		settings["delivery"] = doc{"gitlab": doc{"deployJobs": []string{"deploy"}, "healthUrl": "https://example.test/health"}}
-		if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": content}, e.ownerHeaders()); code != 200 {
-			t.Fatal(code, reply)
+		e.opInto(t, "project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": doc{"settings": settings}}, e.ownerHeaders(), &doc{})
+		var detail doc
+		e.opInto(t, "project_context", doc{"projectId": project}, e.ownerHeaders(), &detail)
+		if !sameJSON(recOf(detail["content"])["contextFiles"], jsonBytes(content["contextFiles"])) {
+			t.Fatal("settings-only update did not preserve the stored context files")
 		}
 		if after, open := shown("no evidence"), shown("failed check"); after != closed || !strings.Contains(open, " merged ") {
 			t.Errorf("after the setting: closed %q, want %q; open %q, want merged", after, closed, open)

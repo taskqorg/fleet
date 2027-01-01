@@ -23,7 +23,7 @@
       ],
       "auth": "project:projectId",
       "agent": "bound:project",
-      "description": "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first. No agent changes integration or approvals; a bot's run also cannot change access or routing."
+      "description": "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first. Omit content.contextFiles to keep the current files, or send an empty array with an empty content.settings.contextFiles to remove them. No agent changes integration or approvals; a bot's run also cannot change access or routing."
     },
     "project_forge_hygiene_apply": {
       "read": false,
@@ -193,7 +193,7 @@
           "type": "integer"
         },
         "content": {
-          "$ref": "#/$defs/ProjectBundle"
+          "$ref": "#/$defs/ProjectUpdateContent"
         },
         "repoSha": {
           "type": [
@@ -260,6 +260,11 @@
       },
       "additionalProperties": false
     },
+    "ProjectUpdateContent": {"type": "object", "unevaluatedProperties": false, "additionalProperties": false, "required": ["settings"], "properties": {
+      "settings": {"$ref": "#/$defs/ProjectBundleSettings"},
+      "contextFiles": {"$ref": "#/$defs/ProjectContextFiles"}
+    }},
+    "ProjectContextFiles": {"type": "array", "items": {"$ref": "#/$defs/ProjectContextFile"}},
     "ProjectBundleSettings": {"type": "object", "additionalProperties": true, "properties": {"agentSiteAccess": {"$ref": "#/$defs/AgentSiteAccess"}, "serviceReleases": {"type": "array", "items": {"$ref": "#/$defs/ProjectServiceRelease"}}}},
     "ProjectServiceRelease": {"type": "object", "additionalProperties": false, "required": ["id", "name", "environment", "server", "unit"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "environment": {"type": "string"}, "server": {"type": "string"}, "unit": {"type": "string"}, "connection": {"type": "string"}}},
     "ProjectServiceReleaseStatus": {"type": "object", "additionalProperties": false, "required": ["id", "name", "environment", "unit", "readiness"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "environment": {"type": "string"}, "unit": {"type": "string"}, "readiness": {"type": "string", "enum": ["endpoint_missing", "unverified", "awaiting_approval", "ready"]}, "installed": {"type": "string"}, "candidate": {"type": "string"}, "rollback": {"type": "string"}, "healthy": {"type": "boolean"}, "checkedAt": {"type": "integer"}, "validUntil": {"type": "integer", "$comment": "Verified observation deadline in Unix milliseconds. Absent when no current observation is available."}, "outcome": {"type": "string", "enum": ["refused", "verifying", "released", "rolled_back", "rollback_failed"]}, "auditTask": {"type": "string"}}},
