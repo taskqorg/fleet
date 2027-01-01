@@ -7058,11 +7058,9 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("before the setting: closed %q, open %q", closed, open)
 		}
 		settings["delivery"] = doc{"gitlab": doc{"deployJobs": []string{"deploy"}, "healthUrl": "https://example.test/health"}}
-		update := doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": doc{"settings": settings}}
-		if code, reply := e.callJSON(t, "POST", "/api/ops/project_update", update, e.ownerHeaders()); code != 200 {
-			t.Fatal(code, reply)
-		}
-		_, detail := e.callJSON(t, "POST", "/api/ops/project_detail", doc{"projectId": project}, e.ownerHeaders())
+		e.opInto(t, "project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": 1, "content": doc{"settings": settings}}, e.ownerHeaders(), &doc{})
+		var detail doc
+		e.opInto(t, "project_context", doc{"projectId": project}, e.ownerHeaders(), &detail)
 		if !sameJSON(recOf(detail["content"])["contextFiles"], jsonBytes(content["contextFiles"])) {
 			t.Fatal("settings-only update did not preserve the stored context files")
 		}

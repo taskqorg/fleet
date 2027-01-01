@@ -135,7 +135,8 @@ export function ProjectEditor(props: {
   let latest = untrack(bundle);
   type EditBase = { content: Bundle; revision: number; contentSha: string; repoSha: string | null };
   type Receipt = { revision: number; contentSha: string };
-  type PendingSave = ({ name: 'project_update'; body: Ops['project_update']['request'] } | { name: 'project_create'; body: Ops['project_create']['request'] }) & { acknowledged?: Receipt };
+  type PendingSave = ({ name: 'project_update'; body: Ops['project_update']['request'] } | { name: 'project_create'; body: Ops['project_create']['request'] })
+    & { body: { content: Bundle }; acknowledged?: Receipt };
   let draft: DraftPersistence | null = null;
   let editBase: EditBase | null = null;
   let pendingSave: PendingSave | null = null;
