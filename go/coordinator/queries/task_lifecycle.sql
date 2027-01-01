@@ -1362,7 +1362,8 @@ LEFT JOIN LATERAL (
  OR x.capability_refused
  OR (t.placement IS NOT NULL AND nullif(x.data->>'waitDetail','') IS NOT NULL)
 )
-WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.created_at>sqlc.arg(since)::timestamptz;
+WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL
+ AND (t.created_at>sqlc.arg(since)::timestamptz OR x.capability_refused);
 
 -- name: TaskOutcomeChecks :many
 -- An admission binds a failed report to the delivery. A confirmed process exit does not decide the report outcome.

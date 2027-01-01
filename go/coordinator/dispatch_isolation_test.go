@@ -537,16 +537,31 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	}
 	step("no host has the declared tool", 0, lacksProbe, "")
 	gapProblem(1)
-	checkCapabilityOutcome("missing capability", "waiting",
-		lacksProbe+" on a host. Fleet starts the task by itself once this is repaired.", "preparing")
+	capabilityReason := lacksProbe + " on a host. Fleet starts the task by itself once this is repaired."
+	checkCapabilityOutcome("missing capability", "waiting", capabilityReason, "preparing")
+	// Use the same real refusal with a task created before the outcome rollout.
+	lifecycleSQL(t, e, "UPDATE task SET created_at=$2 WHERE id=$1", probed, taskOutcomeSince.Add(-time.Hour))
+	checkCapabilityOutcome("missing capability before outcome rollout", "waiting", capabilityReason, "preparing")
+	lifecycleSQL(t, e, "UPDATE task SET created_at=now() WHERE id=$1", probed)
 	freeMemory = 1e9
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("tool installed, eligible host lacks free memory", 0, "free", "")
 	checkCapabilityOutcome("ordinary queueing", "moving", "", "preparing")
+	// Age the enqueue clock before dispatch writes a fresh placement time.
+	lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1",
+		run, time.Now().Add(-2*executionDispatchWaitLimit).UnixMilli())
 	freeMemory = 150e9
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
 	step("a host has the declared tool and memory", 1, "", "")
 	checkCapabilityOutcome("placed", "moving", "", "preparing")
+	var stalls contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{project}}, e.ownerHeaders(), &stalls)
+	for _, stall := range stalls.Stalls {
+		if stall.TaskId == probed {
+			t.Errorf("fresh placement after an aged queue wait is still stalled: %s, %s", stall.Cause, stall.Reason)
+		}
+	}
+	t.Logf("fresh placement after an aged queue wait: stalls %s", jsonBytes(stalls.Stalls))
 	var rights string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'traceActor' FROM execution WHERE id=$1", run).Scan(&rights); err != nil || rights != testOwnerEmail {
 		t.Errorf("the run of an outside session has the rights of %q, %v", rights, err)

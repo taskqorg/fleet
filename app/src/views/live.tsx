@@ -125,8 +125,13 @@ export function Live(props: { wall: boolean }) {
   const deliveryOp = useOp('delivery_status', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => prefsRead.value ? scopeIds() : null, { afterCurrent: true });
-  // A task live_tasks reports completed is never a stall, even in a stall snapshot kept while a refresh fails.
-  const stallByTask = createMemo(() => { const done = new Set((liveTasks.data?.completed ?? []).map(t => t.id)); return new Map((stalls.data?.stalls ?? []).filter(s => !done.has(s.taskId)).map(stall => [stall.taskId, stall])); });
+  // Keep completed tasks and capability waits out of the stall list and its status control.
+  const stallByTask = createMemo(() => {
+    const completed = liveTasks.data?.completed ?? [];
+    const capabilityWaits = (liveTasks.data?.open ?? []).filter(capabilityWaitReason);
+    const excluded = new Set([...completed, ...capabilityWaits].map(task => task.id));
+    return new Map((stalls.data?.stalls ?? []).filter(stall => !excluded.has(stall.taskId)).map(stall => [stall.taskId, stall]));
+  });
   // Stalls grouped by their typed cause, the oldest cause first (pages/live.md, Task and host diagnostics): starts that
   // wait for a host lead In work, the other causes follow. A completed task is never in the read.
   const stallGroups = createMemo(() => groupStalls([...stallByTask().values()]));
@@ -531,9 +536,6 @@ export function Live(props: { wall: boolean }) {
   const taskById = createMemo(() => new Map([...(liveTasks.data?.open ?? []), ...(liveTasks.data?.completed ?? [])].map(t => [t.id, t])));
   // Peers for outliers (work-facts.md): the open tasks' attempts and times in work, so a task far past the rest stands out.
   const openList = createMemo(() => liveTasks.data?.open ?? []);
-  const inWorkStalls = createMemo(() => new Map(
-    [...stallByTask()].filter(([id]) => !capabilityWaitReason(taskById().get(id))),
-  ));
   const attemptsFence = createMemo(() => peerFence(openList().map(x => x.executions)));
   const workFence = createMemo(() => peerFence(openList().map(x => (now() - timeAt(x.startedAt)) / 1000).filter(Number.isFinite)));
   const projectName = createMemo(() => new Map((projectsOp.data?.projects ?? []).map(p => [String(p.id), String(p.name ?? p.id)])));
@@ -870,7 +872,7 @@ export function Live(props: { wall: boolean }) {
       .toSorted((a, b) => Number(isLiveTaskActive(b)) - Number(isLiveTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
         || (timeAt(a.startedAt) || Infinity) - (timeAt(b.startedAt) || Infinity) || a.title.localeCompare(b.title));
-    return ordinary.filter(t => !inWorkStalls().has(t.id)).map(task => ({ id: task.id, code: task.code, title: task.title, task }));
+    return ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({ id: task.id, code: task.code, title: task.title, task }));
   });
   const ci = createMemo(() => {
     const d = ciOp.data;
@@ -1233,16 +1235,16 @@ export function Live(props: { wall: boolean }) {
         <div class="live-main">
           <Show when={canShowChecks() && prefsRead.value && !compactSignals()}>{signals()}</Show>
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
-          <Show when={work().length || inWorkStalls().size || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
+          <Show when={work().length || stalledCount() || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
             <LiveWorkSection
-              heading={head('In work', liveTasks.data ? work().length + inWorkStalls().size : undefined, '/tasks')}
+              heading={head('In work', liveTasks.data ? work().length + stalledCount() : undefined, '/tasks')}
               wall={props.wall}
               now={now()}
               offset={offset()}
               stale={stale() || kept(liveTasks)}
               tasks={work().map(w => w.task)}
               taskById={taskById()}
-              stalls={[...inWorkStalls().values()]}
+              stalls={[...stallByTask().values()]}
               stallsError={stalls.error}
               liveTasksError={liveTasks.error}
               onRetryStalls={stalls.reload}

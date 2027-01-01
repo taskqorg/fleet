@@ -322,10 +322,10 @@ FROM task t JOIN LATERAL (
   SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data,
     execution_offline_reclaimable(ax, @host_offline_secs::float8) AS host_offline,
     coalesce(
-    CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
-      THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
-    WHEN ax.state='preparing' AND ax.data->>'handoffPlacedAt' ~ '^[1-9][0-9]{0,14}$'
+    CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND ax.data->>'handoffPlacedAt' ~ '^[1-9][0-9]{0,14}$'
       THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000)
+    WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
+      THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
     WHEN ax.state='waiting' AND ax.data->>'waitingSince' ~ '^[0-9]{1,15}$'
       THEN to_timestamp((ax.data->>'waitingSince')::float8 / 1000)
     END, CASE WHEN ax.state='preparing' THEN ax.started_at END, ax.updated_at)::timestamptz AS since

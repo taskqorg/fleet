@@ -2428,7 +2428,8 @@ LEFT JOIN LATERAL (
  OR x.capability_refused
  OR (t.placement IS NOT NULL AND nullif(x.data->>'waitDetail','') IS NOT NULL)
 )
-WHERE t.id=ANY($3::text[]) AND t.tombstoned_at IS NULL AND t.created_at>$4::timestamptz
+WHERE t.id=ANY($3::text[]) AND t.tombstoned_at IS NULL
+ AND (t.created_at>$4::timestamptz OR x.capability_refused)
 `
 
 type TaskOutcomeInputsParams struct {
