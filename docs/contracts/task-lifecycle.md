@@ -66,6 +66,8 @@ check run whose required file an already accepted task refuses: the task stays a
 
 ## Result selection and acceptance
 
+For a completed task with a recorded artifact selection, `task_get` presents the first selected stored artifact that the caller can see in the task's own or delegated runs. It matches current and legacy artifact IDs and uses the artifact row ID to break a tie at the same selection position. If no selected artifact qualifies, the accepted result is absent.
+
 Project and task rules govern acceptance. Operators can inspect and intervene. With project auto-acceptance enabled, a confirmed successful primary agent run on a bot-created or bot-managed nonvisual task completes without an acceptance card when it reports success and retains a result artifact. A destination that requires a PR only if code changes or if a defect is reproduced permits a diagnosis-only result without a PR. Observed PRs, required delivery and live checks, explicit human acceptance, task opt-outs and visual work keep their acceptance gates.
 
 Acceptance selects primary work. Directors start primary workers outside the task. Confirmed successful primary pipelines supply their verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result. Only a run with no placed start is skipped: an agent run cancelled with no start time, never placed on a host, or returned to the queue before an agent ran and not placed again (`execution_never_started`). It is not the latest work and does not contradict a result, so the latest run before it decides. A run cancelled while placed on a host, also one refused or stopped before the host took it, and a queued or preparing run, still blocks.
