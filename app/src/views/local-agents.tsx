@@ -14,12 +14,17 @@ type Connected = Ops['local_agent_connect']['reply'];
 // The harnesses a local agent can be: those of the vocabulary with a command-line agent (not a bound ACP agent).
 const HARNESSES = Object.keys(harnesses).filter(id => id !== 'acp');
 const HARNESS = (id: string) => harnesses[id]?.label ?? id;
+const canConnect = (a: Agent) => a.otherHolder === undefined;
 
 /** The row's sentence: what works, what to do. */
 function sentence(a: Agent): string {
   switch (a.state) {
-    case 'refresh': return `${a.missing.join(', ')} ${a.missing.length === 1 ? 'is' : 'are'} new for you: refresh, then run the command`;
-    case 'unused': return 'Connected; no call yet. Run the command on the machine, or start a new session in the agent app';
+    case 'refresh': return canConnect(a)
+      ? `${a.missing.join(', ')} ${a.missing.length === 1 ? 'is' : 'are'} new for you: refresh, then run the command`
+      : `Missing from this token: ${a.missing.join(', ')}`;
+    case 'unused': return canConnect(a)
+      ? 'Connected; no call yet. Run the command on the machine, or start a new session in the agent app'
+      : 'Connected; no call yet';
     case 'disconnected': return 'Disconnected: its token is revoked';
     default: {
       const failed = a.connections.filter(c => c.failAt && (!c.okAt || c.failAt > c.okAt)).length;
@@ -36,7 +41,7 @@ export function useLocalAgents() {
   const [commands, setCommands] = createSignal<Connected[]>([]);
   const [refresh, setRefresh] = createSignal<{ commands: Connected[]; errors: string[] }>();
   const agents = createMemo(() => read.data?.agents ?? []);
-  const drift = createMemo(() => agents().filter(a => a.state === 'refresh'));
+  const drift = createMemo(() => agents().filter(a => a.state === 'refresh' && canConnect(a)));
   const newestDrift = createMemo(() => Math.max(0, ...drift().map(a => a.lastOkAt ?? a.connectedAt ?? 0)) || undefined);
   const connect = (machine: string, harness: string, reissue = false) => {
     if (busy()) return Promise.resolve();
@@ -139,7 +144,7 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
               <td data-label="Granted">{grantedText}</td>
               <td data-label="Local evidence" class={evidence.tone || undefined}>{evidence.text}</td>
               <td data-label="Action">
-                <Show when={evidence.needsAction} fallback={<span class="muted">—</span>}>
+                <Show when={evidence.needsAction && canConnect(a)} fallback={<span class="muted">—</span>}>
                   <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'}
                     name={`${a.state === 'disconnected' ? 'Connect again' : 'Refresh'} ${HARNESS(a.harness)} · ${a.machine}`}
                     busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw" kind="quiet"
@@ -152,7 +157,7 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
               <TableRow><td id={panelId} colspan={4} class="access-open">
                 <div class="stack access-detail">
                   <span class="muted">{sentence(a)}</span>
-                  <span class="muted">Token {a.name}{a.connectedAt ? ' · connected ' : ''}<Show when={a.connectedAt}>{t => <AgeChip t={t()} />}</Show></span>
+                  <span class="muted">Token {a.name}{a.otherHolder ? ` · held by ${a.otherHolder}` : ''}{a.connectedAt ? ' · connected ' : ''}<Show when={a.connectedAt}>{t => <AgeChip t={t()} />}</Show></span>
                   <For each={a.connections}>{c =>
                     <KvRow icon="shield" label={c.name} meta={c.okTool ?? c.failTool ?? 'no call yet'}
                       value={<span class="res-bar">
@@ -164,8 +169,10 @@ export function LocalAgents(props: { model: LocalAgentModel }) {
                   </Show>
                   <Show when={commands().find(c => c.name === a.name)}>{c => <Command c={c()} />}</Show>
                   <div class="res-bar">
-                    <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'} busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw"
-                      disabledReason={busy() ? 'Working' : undefined} onClick={() => void connect(a.machine, a.harness, a.state === 'disconnected')} />
+                    <Show when={canConnect(a)}>
+                      <Button label={a.state === 'disconnected' ? 'Connect again' : 'Refresh'} busyLabel="Refreshing" busy={busy() === a.machine + a.harness} icon="rotate-cw"
+                        disabledReason={busy() ? 'Working' : undefined} onClick={() => void connect(a.machine, a.harness, a.state === 'disconnected')} />
+                    </Show>
                     <Show when={a.state !== 'disconnected'}>
                       <Button label="Disconnect" icon="circle-slash" kind="quiet" disabledReason={busy() ? 'Working' : undefined} onClick={() => disconnect(a)} />
                     </Show>

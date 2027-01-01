@@ -58,6 +58,9 @@ func (g *gateway) serveTokenSpecs(w http.ResponseWriter, r *http.Request) {
 		if !known || !hasProvider || c.Intake == "paused" || contract.ForgeHygieneProvider(c.Provider) || contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
 			continue
 		}
+		if c.Provider != contract.ProjectHTTPProvider && p.Transport != nil && (c.Access == nil || accessEnded(c.Access)) {
+			continue
+		}
 		spec := connectionSpec{Name: name, Instructions: p.Rest["instructions"], Tools: []toolSpec{}}
 		for _, tn := range c.Tools {
 			tl, ok := p.Tools[tn]

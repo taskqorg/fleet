@@ -346,11 +346,11 @@ func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {
 		return true
 	}
 	g, err := accessGrantServing(q, c.Name)
-	if err != nil {
+	if err != nil || g == nil {
 		return false
 	}
-	if g == nil || !grantRestricted(*g) {
-		return true // the gateway separately checks that its snapshot contains ready access
+	if !grantRestricted(*g) {
+		return true
 	}
 	p, err := resolveAccessTx(q.ctx(), q.tx, deref(run.DirectedBy))
 	return err == nil && mayAccessProjectID(p, g.ProjectID) && grantAudienceAllows(*g, p)
