@@ -145,19 +145,15 @@ func mergeStopStep(requested, attempts int64, status string) (queue bool, next t
 	return true, mergeStopSlowRepeat
 }
 
-// stopTaskMerges switches off auto-merge and leaves the merge queue for a stopped task's open changes, once per stop and
-// once per merge request Fleet makes after it, and for an ended task's, once per merge request of a run. A merge a person
-// starts on the forge after the stop stays theirs; so does one a person requests through Fleet for an ended task (for a
-// stopped task that request is refused).
-func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
-	var due time.Time
+// visitPendingTaskMergeStops visits the open changes whose merge still needs to be switched off, newest publication first.
+func visitPendingTaskMergeStops(q *Request, t db.Task, visit func(db.TaskReviewPublishedChangesRow, db.ChangeMergeStopRow, bool, time.Duration) (bool, error)) error {
 	project := deref(t.ProjectID)
 	if project == "" || !taskStopped(t) && !taskEnded(t) {
-		return due, nil
+		return nil
 	}
 	rows, err := q.db().TaskReviewPublishedChanges(q.ctx(), t.ID)
 	if err != nil {
-		return due, err
+		return err
 	}
 	seen := map[string]bool{}
 	for i := len(rows) - 1; i >= 0; i-- { // newest first
@@ -169,19 +165,19 @@ func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 		seen[key] = true
 		if owner, err := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{
 			ProjectID: project, Target: "publishing:" + r.Repo, Number: strconv.FormatInt(r.Number, 10)}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return due, err
+			return err
 		} else if owner != "" && owner != t.ID {
 			continue // another task delivers this change now
 		}
 		stop, err := q.db().ChangeMergeStop(q.ctx(), db.ChangeMergeStopParams{
 			TaskTarget: "task:" + t.ID, ProjectID: project, Target: "publishing:" + r.Repo, Number: strconv.FormatInt(r.Number, 10), ByRuns: taskEnded(t)})
 		if err != nil {
-			return due, err
+			return err
 		}
 		status := ""
 		if stop.CommandID != "" {
 			if status, err = commandStatus(q, stop.CommandID); err != nil {
-				return due, err
+				return err
 			}
 		}
 		queue, next := mergeStopStep(stop.Requested, stop.Attempts, status)
@@ -189,15 +185,29 @@ func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 			continue
 		}
 		if _, closed, err := observedReviewConvergencePR(q, project, db.TaskLatestPublishedPRRow(r)); err != nil {
-			return due, err
+			return err
 		} else if closed {
 			continue
 		}
+		if more, err := visit(r, stop, queue, next); err != nil || !more {
+			return err
+		}
+	}
+	return nil
+}
+
+// stopTaskMerges switches off auto-merge and leaves the merge queue for a stopped task's open changes, once per stop and
+// once per merge request Fleet makes after it, and for an ended task's, once per merge request of a run. A merge a person
+// starts on the forge after the stop stays theirs; so does one a person requests through Fleet for an ended task (for a
+// stopped task that request is refused).
+func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
+	var due time.Time
+	err := visitPendingTaskMergeStops(q, t, func(r db.TaskReviewPublishedChangesRow, stop db.ChangeMergeStopRow, queue bool, next time.Duration) (bool, error) {
 		if queue {
 			if err := withSavepoint(q, func(sub *Request) error { return queueMergeStop(sub, t, r, stop) }); err != nil {
 				var refusal *HTTPError
 				if !errors.As(err, &refusal) || refusal.Code >= 500 {
-					return due, err
+					return false, err
 				}
 				log.Printf("task %s: merge of %s#%d not switched off yet: %s", t.ID, r.Repo, r.Number, refusal.Msg)
 			}
@@ -205,8 +215,9 @@ func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 		if at := now.Add(next); due.IsZero() || at.Before(due) {
 			due = at
 		}
-	}
-	return due, nil
+		return true, nil
+	})
+	return due, err
 }
 
 func queueMergeStop(q *Request, t db.Task, r db.TaskReviewPublishedChangesRow, stop db.ChangeMergeStopRow) error {

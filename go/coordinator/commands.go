@@ -212,9 +212,17 @@ func commandPut(q *Request, c *agentCommand) error {
 	return nil
 }
 
-// commandStatus: the command's status, locked for this transaction; "" when there is none.
+// commandStatus: the command's status, locked in a write transaction; "" when there is none.
 func commandStatus(q *Request, id string) (string, error) {
-	s, err := q.db().CommandStatusOf(q.ctx(), id)
+	var s db.CommandStatus
+	var err error
+	if txWrites(q.tx) {
+		s, err = q.db().CommandStatusOf(q.ctx(), id)
+	} else {
+		var command db.Command
+		command, err = q.db().CommandByID(q.ctx(), id)
+		s = command.Status
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil

@@ -6325,6 +6325,13 @@ func TestSQLRules(t *testing.T) {
 				wake("cancelled after the hold", 1, false)
 				continue
 			}
+			// A replacement draft never requested merge; the wake still acts on the earlier PR.
+			newSession, newRun := newID(), newID()
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", newSession, task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,task_id,session_id,project_id) VALUES($1,'agent_run','succeeded',$2,$3,$4)", newRun, task, newSession, project)
+			lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES($1,'invented',$2,'publish_draft',$3,$4)", newID(), "publishing:"+repo, project,
+				jsonBytes(doc{"provider": "github", "host": "github.com", "repo": repo, "number": number + 100, "branch": "fleet/" + newSession,
+					"headSha": head, "state": "open", "sourceExecutionId": newRun}))
 			change(trigger)
 			// The ended task's own run is refused when it asks for a merge. A request without a run and a completed task are not.
 			refused := func(action, source string, want error) {

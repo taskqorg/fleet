@@ -3029,6 +3029,13 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		}
 		return action, err
 	}
+	deliveryOwner := func(action *contract.TaskNextAction, pr deliveryMergedPR) (*contract.TaskNextAction, error) {
+		session, err := responsibleSession(q, t, pr)
+		if session != nil {
+			action.Owner = sessionOwner(session.ID)
+		}
+		return action, err
+	}
 	latestPublisher := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
 		publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -3073,7 +3080,26 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if err != nil {
 			return nil, err
 		}
-		return latestPublisher(wakeAction(wake))
+		action := wakeAction(wake)
+		var pending *db.TaskReviewPublishedChangesRow
+		err = visitPendingTaskMergeStops(q, t, func(change db.TaskReviewPublishedChangesRow, _ db.ChangeMergeStopRow, _ bool, _ time.Duration) (bool, error) {
+			pending = &change
+			return false, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if pending != nil {
+			return executionOwner(action, pending.SourceExecutionID)
+		}
+		if t.State == db.TaskStateFailed {
+			_, pr, installed, err := retainedTaskInstallation(q, t, &recoveryReadinessCache{})
+			if err != nil || !installed {
+				return action, err
+			}
+			return deliveryOwner(action, pr)
+		}
+		return action, nil
 	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
 	if !openTask[string(t.State)] {
@@ -3167,11 +3193,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if proofErr != nil {
 			return latestPublisher(action)
 		}
-		session, err := responsibleSession(q, t, pr)
-		if session != nil {
-			action.Owner = sessionOwner(session.ID)
-		}
-		return action, err
+		return deliveryOwner(action, pr)
 	}
 	if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && pr.GitLabFailedJob == "" {
 		return responsible(makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL,
