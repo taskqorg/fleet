@@ -531,6 +531,46 @@ func (q *Queries) EntDeliveryRelease(ctx context.Context, tag string) ([]byte, e
 	return payload, err
 }
 
+const entExecutionRefs = `-- name: EntExecutionRefs :many
+SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.experiment_id, t.title AS task_title
+ FROM execution e LEFT JOIN task t ON t.id=e.task_id WHERE e.id=ANY($1::text[])
+`
+
+type EntExecutionRefsRow struct {
+	ID           string
+	Kind         string
+	State        string
+	ExperimentID *string
+	TaskTitle    *string
+}
+
+// The reference uses the same visible execution and task as the full card.
+func (q *Queries) EntExecutionRefs(ctx context.Context, ids []string) ([]EntExecutionRefsRow, error) {
+	rows, err := q.db.Query(ctx, entExecutionRefs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EntExecutionRefsRow
+	for rows.Next() {
+		var i EntExecutionRefsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.State,
+			&i.ExperimentID,
+			&i.TaskTitle,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const entKindOf = `-- name: EntKindOf :many
 SELECT 'execution'::text AS kind, id FROM execution WHERE id = ANY ($1::text[])
 UNION ALL SELECT 'task', id FROM task WHERE id = ANY ($1::text[])

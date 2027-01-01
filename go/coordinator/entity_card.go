@@ -108,7 +108,10 @@ func entityRefs(q *Request, r *contract.EntityRefsRequest) (contract.EntityRefsR
 	out := contract.EntityRefsReply{Items: []contract.EntityRefState{}}
 	seen := map[target]*contract.EntityCardReply{}
 	for kind, read := range map[contract.EntityKind]func(*Request, []string) (map[string]*contract.EntityCardReply, error){
-		contract.EntityKindExecution: executionCards, contract.EntityKindResult: resultCards} {
+		contract.EntityKindExecution: executionRefs,
+		contract.EntityKindHost:      hostRefs,
+		contract.EntityKindResult:    resultCards,
+	} {
 		if len(ids[kind]) == 0 {
 			continue
 		}
@@ -353,18 +356,25 @@ func cardExecution(q *Request, id string) (*contract.EntityCardReply, error) {
 	return c, err
 }
 
-// executionCards: the runs a screen refers to, by one read and without who started them: a reference does not show it.
-func executionCards(q *Request, ids []string) (map[string]*contract.EntityCardReply, error) {
-	rows, err := q.db().EntCardExecution(q.ctx(), ids)
+func executionRefs(q *Request, ids []string) (map[string]*contract.EntityCardReply, error) {
+	rows, err := q.db().EntExecutionRefs(q.ctx(), ids)
 	out := map[string]*contract.EntityCardReply{}
 	for _, r := range rows {
-		out[r.ID] = executionCard(q, r)
+		out[r.ID] = executionCardSummary(q, r.ID, r.Kind, r.State, r.ExperimentID, r.TaskTitle)
 	}
 	return out, err
 }
 
+func executionCardSummary(q *Request, id, kind, state string, experimentID, taskTitle *string) *contract.EntityCardReply {
+	if deref(experimentID) != "" && !architect(q) { // a Lab trial is the architect's, as its experiment
+		return nil
+	}
+	return &contract.EntityCardReply{Id: id, Title: firstString(deref(taskTitle), executionKindLabel[kind], "Run"), State: optStr(state)}
+}
+
 func executionCard(q *Request, r db.EntCardExecutionRow) *contract.EntityCardReply {
-	if deref(r.ExperimentID) != "" && !architect(q) { // a Lab trial is the architect's, as its experiment
+	c := executionCardSummary(q, r.ID, r.Kind, r.State, r.ExperimentID, r.TaskTitle)
+	if c == nil {
 		return nil
 	}
 	path := ptr("/runners")
@@ -386,11 +396,12 @@ func executionCard(q *Request, r db.EntCardExecutionRow) *contract.EntityCardRep
 	} else if r.StartedAt != nil {
 		label = "started"
 	}
-	return &contract.EntityCardReply{Id: r.ID, Uuid: ptr(r.ID), Title: firstString(deref(r.TaskTitle), executionKindLabel[r.Kind], "Run"), State: optStr(r.State),
-		ProjectId: optStr(deref(r.ProjectID)), Harness: optStr(deref(r.Harness)), At: optStr(at), AtLabel: ptr(label), Path: path,
-		Facts: facts(fact("Problem", contract.EntityFactTypeText, deref(r.Problem)), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
-			fact("Duration", contract.EntityFactTypeDuration, secs), fact("Host", contract.EntityFactTypeCode, deref(r.HostID)),
-			fact("Model", contract.EntityFactTypeCode, deref(r.Model)), fact("Conversation", contract.EntityFactTypeCode, deref(r.SessionCode)))}
+	c.Uuid, c.ProjectId, c.Harness = ptr(r.ID), optStr(deref(r.ProjectID)), optStr(deref(r.Harness))
+	c.At, c.AtLabel, c.Path = optStr(at), ptr(label), path
+	c.Facts = facts(fact("Problem", contract.EntityFactTypeText, deref(r.Problem)), fact("Task", contract.EntityFactTypeCode, deref(r.TaskCode)),
+		fact("Duration", contract.EntityFactTypeDuration, secs), fact("Host", contract.EntityFactTypeCode, deref(r.HostID)),
+		fact("Model", contract.EntityFactTypeCode, deref(r.Model)), fact("Conversation", contract.EntityFactTypeCode, deref(r.SessionCode)))
+	return c
 }
 
 // cardResult: a result (artifact) by its id. Results kept as documents (kind artifact) are no longer
@@ -527,36 +538,56 @@ func readProjectCard(q *Request, id string, includeCounts bool) (*contract.Entit
 			fact("Open questions", contract.EntityFactTypeCount, count(r.Questions)))}, nil
 }
 
-// cardHost: one host as hosts_list shows it: online while it polled within hostStaleMs, failing while its polls fail.
 func cardHost(q *Request, id string) (*contract.EntityCardReply, error) {
 	list, err := hostsListReply(q, false)
 	if err != nil {
 		return nil, err
 	}
 	for _, h := range list.Hosts {
-		if h.Id != id {
-			continue
+		if h.Id == id {
+			return hostCard(h), nil
 		}
-		state, at := "offline", (*string)(nil)
-		if h.LastSeenAt != nil {
-			seen := int64(*h.LastSeenAt)
-			if nowMs()-seen < hostStaleMs { // polling, as hostsList and the Hosts page decide it
-				state = "online"
-				if h.PollError != nil {
-					state = "failing"
-				}
-			}
-			at = ptr(time.UnixMilli(seen).UTC().Format(time.RFC3339Nano))
-		}
-		title := id
-		if deref(h.Name) != "" {
-			title = *h.Name
-		}
-		return &contract.EntityCardReply{Id: id, Title: title, State: ptr(state), At: at, AtLabel: ptr("seen"), Path: itemPath("hosts", id),
-			Facts: facts(fact("Version", contract.EntityFactTypeCode, deref(h.Version)), fact("Running", contract.EntityFactTypeCount, count(h.Running)),
-				fact("Queued", contract.EntityFactTypeCount, count(h.Queued)), fact("Platform", contract.EntityFactTypeText, deref(h.Platform)))}, nil
 	}
 	return nil, nil
+}
+
+// hostRefs shares the scoped host-list snapshot across all host references in a batch.
+func hostRefs(q *Request, ids []string) (map[string]*contract.EntityCardReply, error) {
+	list, err := hostsListReply(q, false)
+	if isClientError(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*contract.EntityCardReply, len(ids))
+	for _, id := range ids {
+		out[id] = nil
+	}
+	for _, h := range list.Hosts {
+		if _, requested := out[h.Id]; requested {
+			out[h.Id] = hostCard(h)
+		}
+	}
+	return out, nil
+}
+
+// hostCard shows a polling host as online, or failing while its polls fail.
+func hostCard(h contract.HostRow) *contract.EntityCardReply {
+	state, at := "offline", (*string)(nil)
+	if h.LastSeenAt != nil {
+		seen := int64(*h.LastSeenAt)
+		if nowMs()-seen < hostStaleMs {
+			state = "online"
+			if h.PollError != nil {
+				state = "failing"
+			}
+		}
+		at = ptr(time.UnixMilli(seen).UTC().Format(time.RFC3339Nano))
+	}
+	return &contract.EntityCardReply{Id: h.Id, Title: firstString(deref(h.Name), h.Id), State: ptr(state), At: at, AtLabel: ptr("seen"), Path: itemPath("hosts", h.Id),
+		Facts: facts(fact("Version", contract.EntityFactTypeCode, deref(h.Version)), fact("Running", contract.EntityFactTypeCount, count(h.Running)),
+			fact("Queued", contract.EntityFactTypeCount, count(h.Queued)), fact("Platform", contract.EntityFactTypeText, deref(h.Platform)))}
 }
 
 func cardDefinition(kind string) cardReader {
