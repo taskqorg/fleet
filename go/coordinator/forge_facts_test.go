@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,8 @@ func TestForgeRepliesToFacts(t *testing.T) {
 		oneAccount := strings.ReplaceAll(stops2594, "taskqorg-fleet-publisher", "alexkirs")
 		draft, ready := note(3, "marked this merge request as **draft**", "anna", "06:00:00"), note(4, "marked this merge request as **ready**", "anna", "06:10:00")
 		cancel := note(5, "canceled the automatic merge", "fleet", "06:20:00")
+		converted := db.ChangeStopHistoryRow{Field: contract.ForgeDraftRebaseConverted, DraftEventID: "3"}
+		laterDraft := note(6, "marked this merge request as **draft**", "anna", "06:11:00")
 		for _, c := range []struct {
 			name    string
 			change  forgeChange
@@ -229,9 +232,16 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			{"GitHub, stopped again after the release", github, stops2594, append(receipts, receipt(forgeStopReleased, "05:56:00")), "alexkirs set it to draft at 2026-12-23 05:56:11 UTC"},
 			{"GitHub, no account named", github, strings.ReplaceAll(stops2594, `{"login":"alexkirs"}`, "null"), receipts, "an account the forge does not name set it to draft"},
 			{"one account for both", shared, oneAccount, append(receipts, receipt("mark_ready", "05:57:40.64"), receipt("request_merge", "05:57:47.95")), byPerson},
+			{"one attributed draft leaves a separate stop", shared, oneAccount,
+				append(slices.Clone(receipts), db.ChangeStopHistoryRow{Field: contract.ForgeDraftRebaseConverted, DraftEventID: "CTDE_lADOVnSip88AAAABrZaaCc8AAAAJZuuypA"},
+					receipt("mark_ready", "05:57:40.64"), receipt("request_merge", "05:57:47.95")),
+				"alexkirs took it out of the merge queue"},
 			{"one account, the person started it again", shared, oneAccount, receipts, ""},
 			{"GitLab", gitlab, "[" + draft + "]", nil, "anna set it to draft at 2026-12-23 06:00:00 UTC"},
 			{"GitLab, ready again", gitlab, "[" + ready + "," + draft + "]", nil, ""},
+			{"GitLab, Fleet draft recovery", gitlab, "[" + draft + "]", []db.ChangeStopHistoryRow{converted}, ""},
+			{"GitLab, same actor then stopped it", gitlab, "[" + draft + "," + ready + "," + laterDraft + "]",
+				[]db.ChangeStopHistoryRow{converted}, "anna set it to draft at 2026-12-23 06:11:00 UTC"},
 			{"GitLab, by Fleet", gitlab, "[" + cancel + "]", []db.ChangeStopHistoryRow{receipt("cancel_merge_request", "06:20:01")}, ""},
 			{"GitLab, a run pushed a fixup commit", gitlab, "[" + note(6, "marked this merge request as **draft** from 1a2b3c4d", "fleet", "06:00:00") + "]", nil, ""},
 			{"GitLab, no receipt", gitlab, "[" + cancel + "]", nil, "fleet switched off its auto-merge"},

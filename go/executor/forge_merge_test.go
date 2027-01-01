@@ -116,7 +116,7 @@ esac
 			CredentialHome: dir, Store: dir, GlabStore: filepath.Join(dir, "glab-cli"), Workdir: dir, Branch: "fleet/invented", Base: "main",
 			AutoMerge: true, MergeMethod: "squash", SkipWorktreeHead: true, HostId: "host", CommandId: "command", ProjectId: "invented",
 			Journal: journal, ReportPublishing: true,
-			checkMergePermission: func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+			checkPublishingScope: func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 				return contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)}, nil
 			}}, "request_merge", publishingArgs{RequestId: new("same"), ExpectedHeadSha: new(head)})
 		if (err != nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), c.want) {

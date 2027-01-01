@@ -973,12 +973,14 @@ func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams
 }
 
 const changeStopHistory = `-- name: ChangeStopHistory :many
-SELECT field, at FROM audit_log
+SELECT field, at, COALESCE(value->>'draftEventId', '')::text AS draft_event_id FROM audit_log
 WHERE project_id = $1::text AND publishing_target = lower($2::text) AND publishing_number = $3::text
-  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND (field IN ('mark_ready', 'request_merge', 'cancel_merge_request') OR (
+    field = 'draft_rebase_converted' AND value->>'provider' = $4::text AND value->>'host' = $5::text))
+  AND coalesce(value->>'error', '') = ''
   AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
 UNION ALL
-SELECT field, at FROM audit_log WHERE target = $4::text AND field = 'forge_stop_released'
+SELECT field, at, ''::text AS draft_event_id FROM audit_log WHERE target = $6::text AND field = 'forge_stop_released'
 ORDER BY at
 `
 
@@ -986,12 +988,15 @@ type ChangeStopHistoryParams struct {
 	ProjectID  string
 	Target     string
 	Number     string
+	Provider   string
+	Host       string
 	TaskTarget string
 }
 
 type ChangeStopHistoryRow struct {
-	Field string
-	At    time.Time
+	Field        string
+	At           time.Time
+	DraftEventID string
 }
 
 // Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
@@ -1001,6 +1006,8 @@ func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryPa
 		arg.ProjectID,
 		arg.Target,
 		arg.Number,
+		arg.Provider,
+		arg.Host,
 		arg.TaskTarget,
 	)
 	if err != nil {
@@ -1010,7 +1017,7 @@ func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryPa
 	var items []ChangeStopHistoryRow
 	for rows.Next() {
 		var i ChangeStopHistoryRow
-		if err := rows.Scan(&i.Field, &i.At); err != nil {
+		if err := rows.Scan(&i.Field, &i.At, &i.DraftEventID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1044,6 +1051,75 @@ func (q *Queries) DeliveryProofVerdict(ctx context.Context, arg DeliveryProofVer
 	var i DeliveryProofVerdictRow
 	err := row.Scan(&i.ID, &i.Value)
 	return i, err
+}
+
+const draftRebaseMergeHistory = `-- name: DraftRebaseMergeHistory :many
+SELECT a.target, a.field, a.value, a.seq FROM audit_log a
+WHERE a.project_id = $1::text
+  AND a.target LIKE 'publishing-merge:%' AND a.field = 'merge_admitted'
+  AND (a.value->>'changeScope' = $2::text OR (
+    a.value->>'changeScope' IS NULL AND a.at >= $3::timestamptz AND a.payload->>'taskId' = $4::text
+    AND lower(a.payload->>'change') = lower($5::text)))
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_log r WHERE r.project_id = a.project_id AND r.target = a.target
+      AND r.field = 'merge_refused' AND r.seq > a.seq)
+UNION ALL
+SELECT a.target, a.field, a.value, a.seq FROM audit_log a
+WHERE a.project_id = $1::text
+  AND a.publishing_target = lower($6::text) AND a.publishing_number = $7::text
+  AND a.field IN ('request_merge', 'request_merge_superseded') AND coalesce(a.value->>'error', '') = ''
+`
+
+type DraftRebaseMergeHistoryParams struct {
+	ProjectID        string
+	ChangeScope      string
+	PublishedAt      pgtype.Timestamptz
+	TaskID           string
+	ChangeKey        string
+	PublishingTarget string
+	Number           string
+}
+
+type DraftRebaseMergeHistoryRow struct {
+	Target string
+	Field  string
+	Value  []byte
+	Seq    int64
+}
+
+// A legacy admission may precede any forge-visible merge state. Older admissions
+// carry the task and change in their History payload, without the exact scope hash.
+func (q *Queries) DraftRebaseMergeHistory(ctx context.Context, arg DraftRebaseMergeHistoryParams) ([]DraftRebaseMergeHistoryRow, error) {
+	rows, err := q.db.Query(ctx, draftRebaseMergeHistory,
+		arg.ProjectID,
+		arg.ChangeScope,
+		arg.PublishedAt,
+		arg.TaskID,
+		arg.ChangeKey,
+		arg.PublishingTarget,
+		arg.Number,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DraftRebaseMergeHistoryRow
+	for rows.Next() {
+		var i DraftRebaseMergeHistoryRow
+		if err := rows.Scan(
+			&i.Target,
+			&i.Field,
+			&i.Value,
+			&i.Seq,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const peopleCloudflareAudit = `-- name: PeopleCloudflareAudit :many
@@ -1234,6 +1310,35 @@ func (q *Queries) PublishedChangeTask(ctx context.Context, arg PublishedChangeTa
 	var task_id string
 	err := row.Scan(&task_id)
 	return task_id, err
+}
+
+const recordedDraftRebaseEvent = `-- name: RecordedDraftRebaseEvent :one
+SELECT coalesce((
+  SELECT value->>'draftEventId' FROM audit_log
+  WHERE project_id = $1::text AND publishing_target = lower($2::text)
+    AND publishing_number = $3::text AND field = 'draft_rebase_converted'
+    AND value->>'receiptKey' = $4::text
+  ORDER BY seq DESC LIMIT 1
+), '')::text
+`
+
+type RecordedDraftRebaseEventParams struct {
+	ProjectID  string
+	Target     string
+	Number     string
+	ReceiptKey string
+}
+
+func (q *Queries) RecordedDraftRebaseEvent(ctx context.Context, arg RecordedDraftRebaseEventParams) (string, error) {
+	row := q.db.QueryRow(ctx, recordedDraftRebaseEvent,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.ReceiptKey,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const retainedPublishingDisplayHistory = `-- name: RetainedPublishingDisplayHistory :many

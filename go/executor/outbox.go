@@ -65,7 +65,8 @@ func durableReceipt(route, body string) bool {
 		Action    string `json:"action"`
 		CommandID string `json:"commandId"`
 	}]([]byte(body))
-	return r.CommandID != "" && (r.Action == "publish_draft" || r.Action == projectpublisher.RepublishDraft || r.Action == "request_merge")
+	return r.CommandID != "" && (r.Action == "publish_draft" || r.Action == projectpublisher.RepublishDraft ||
+		r.Action == "request_merge" || r.Action == contract.ForgeDraftRebaseConverted)
 }
 
 // Answer kinds: one classification of a coordinator answer, shared by the outbox and the transfer client. Edge is a

@@ -256,13 +256,24 @@ GROUP BY reason.seq;
 -- name: ChangeStopHistory :many
 -- Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
 -- (human_stop.go).
-SELECT field, at FROM audit_log
+SELECT field, at, COALESCE(value->>'draftEventId', '')::text AS draft_event_id FROM audit_log
 WHERE project_id = @project_id::text AND publishing_target = lower(@target::text) AND publishing_number = @number::text
-  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND (field IN ('mark_ready', 'request_merge', 'cancel_merge_request') OR (
+    field = 'draft_rebase_converted' AND value->>'provider' = @provider::text AND value->>'host' = @host::text))
+  AND coalesce(value->>'error', '') = ''
   AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
 UNION ALL
-SELECT field, at FROM audit_log WHERE target = @task_target::text AND field = 'forge_stop_released'
+SELECT field, at, ''::text AS draft_event_id FROM audit_log WHERE target = @task_target::text AND field = 'forge_stop_released'
 ORDER BY at;
+
+-- name: RecordedDraftRebaseEvent :one
+SELECT coalesce((
+  SELECT value->>'draftEventId' FROM audit_log
+  WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
+    AND publishing_number = @number::text AND field = 'draft_rebase_converted'
+    AND value->>'receiptKey' = @receipt_key::text
+  ORDER BY seq DESC LIMIT 1
+), '')::text;
 
 -- name: AuditMergeAdmission :one
 SELECT field, at, value FROM audit_log
@@ -276,6 +287,24 @@ SELECT EXISTS(
     AND NOT EXISTS (SELECT 1 FROM audit_log r WHERE r.target = a.target AND r.project_id = a.project_id
       AND r.field = 'merge_refused' AND r.seq > a.seq)
 )::boolean;
+
+-- name: DraftRebaseMergeHistory :many
+-- A legacy admission may precede any forge-visible merge state. Older admissions
+-- carry the task and change in their History payload, without the exact scope hash.
+SELECT a.target, a.field, a.value, a.seq FROM audit_log a
+WHERE a.project_id = @project_id::text
+  AND a.target LIKE 'publishing-merge:%' AND a.field = 'merge_admitted'
+  AND (a.value->>'changeScope' = @change_scope::text OR (
+    a.value->>'changeScope' IS NULL AND a.at >= @published_at::timestamptz AND a.payload->>'taskId' = @task_id::text
+    AND lower(a.payload->>'change') = lower(@change_key::text)))
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_log r WHERE r.project_id = a.project_id AND r.target = a.target
+      AND r.field = 'merge_refused' AND r.seq > a.seq)
+UNION ALL
+SELECT a.target, a.field, a.value, a.seq FROM audit_log a
+WHERE a.project_id = @project_id::text
+  AND a.publishing_target = lower(@publishing_target::text) AND a.publishing_number = @number::text
+  AND a.field IN ('request_merge', 'request_merge_superseded') AND coalesce(a.value->>'error', '') = '';
 
 -- name: AuditTriggerAuthor :one
 -- Read the author of this trigger revision from its retained settings record.
