@@ -90,7 +90,7 @@ var memoStatements = []string{
 	"-- name: TaskOpenAcceptances ", "-- name: TaskDeliveryRejections ", "-- name: ArtTaskArtifactRules ",
 	// Offer and gap recovery check the same installed result, including its later turns and owed originals.
 	"-- name: TaskDeliveryPublisher ", "-- name: TaskDeliveryVerificationOwnsExecution ", "-- name: TaskDeliveryVerificationAttempts ",
-	"-- name: TaskTurnsAfter ", "-- name: TaskExecutionHasDeletedRequiredOriginal ", "-- name: TaskHasEarlierRequiredOriginal ",
+	"-- name: TaskTurnsAfter ", "-- name: TaskExecutionHasDeletedRequiredOriginal ", "-- name: TaskHasEarlierRequiredOriginal ", "-- name: TaskEarlierRequiredOriginals ",
 	"-- name: TaskAcceptanceArtifacts ", "-- name: ArtExecution ", "-- name: ArtOfExecution ",
 	// The paused-owner retry control rechecks the same readiness and replay facts.
 	"-- name: TaskRecoveryProblems ", "-- name: TaskHasActiveLinkedExecutions ", "-- name: TaskWakePendingReply ",

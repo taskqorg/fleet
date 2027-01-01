@@ -60,6 +60,124 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
+	t.Run("earlier required originals carried from same conversation", func(t *testing.T) {
+		const project = "invented-carry-orig"
+		lifecycleSQL(t, e, `INSERT INTO definition(kind,id,path,head,ever_shipped,access_version) VALUES('project',$1,'config/projects/'||$1||'/project.json',1,false,1)`, project)
+		lifecycleSQL(t, e, `INSERT INTO definition_revision(kind,id,revision,content,content_sha,source,actor_kind,message,at) VALUES('project',$1,1,$2,'invented','repo','system','Invented',now())`,
+			project, `{"settings":{"id":"invented-carry-orig","name":"Invented","contextFiles":[],"repos":[{"id":"main","remote":"https://github.com/fixture/repo.git"}],"integration":{"autoAccept":true}},"contextFiles":[]}`)
+		addRun := func(taskID, sid, runID string, reportOutcome string) {
+			data := `{}`
+			if reportOutcome != "" {
+				data = fmt.Sprintf(`{"report":{"outcome":%q,"summary":"Done"}}`, reportOutcome)
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '2 minutes',now(),$6::jsonb)`,
+				runID, project, taskID, sid, testOwnerEmail, data)
+		}
+		addRequired := func(taskID, runID, artID, name string) {
+			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,role,required,state)
+				VALUES($1,$2,'prod','h',5,'text/markdown',$3,$4,$5,'original',true,'stored')`, artID, project, name, runID, taskID)
+		}
+
+		// 1. Same-conversation follow-up: carries newest file per name, keeps producing run, notes origin in acceptance record.
+		taskID, sid := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,result_destination) VALUES($1,$2,'Follow-up','in_progress',$3,'Internal Fleet diagnostic report')`,
+			taskID, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES($1,$2,$3,$4)`, sid, project, taskID, testOwnerEmail)
+		r1, r2, r3 := newID(), newID(), newID()
+		aOld, aNotes, aNew := newID(), newID(), newID()
+		addRun(taskID, sid, r1, "succeeded")
+		addRequired(taskID, r1, aOld, "report.md")
+		addRequired(taskID, r1, aNotes, "notes.md")
+		addRun(taskID, sid, r2, "succeeded")
+		addRequired(taskID, r2, aNew, "report.md")
+		addRun(taskID, sid, r3, "succeeded")
+		// Record a different published head after r1 (on r2) so notes.md is marked before the last change of the code, while report.md (from r2) is not.
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id) VALUES($1,'publishing:fixture/repo','publish_draft',
+			jsonb_build_object('number',1,'sourceExecutionId',$2::text,'headSha',$3::text,'outcome','completed'),$4,$5)`,
+			newID(), r2, strings.Repeat("a", 40), testOwnerEmail, project)
+
+		var selected taskAcceptanceResult
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			var err error
+			selected, err = eligibleTaskResult(q, taskID, false, false, true, nil)
+			if err != nil {
+				return err
+			}
+			_, err = requestAcceptance(q, acceptTask{ID: taskID, Title: "Follow-up", ProjectID: ptr(project), AutoAccept: true}, nil, nil, "fleet")
+			return err
+		}); err != nil {
+			t.Fatalf("same-conversation follow-up failed: %v", err)
+		}
+		if selected.id != r3 || !slices.Contains(selected.artifacts, aNew) || !slices.Contains(selected.artifacts, aNotes) || slices.Contains(selected.artifacts, aOld) {
+			t.Fatalf("selected = %+v; want id=%s with %s and %s, without older %s", selected, r3, aNew, aNotes, aOld)
+		}
+		var producer string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM artifact WHERE id=$1`, aNew).Scan(&producer); err != nil || producer != r2 {
+			t.Fatalf("carried artifact producer = %q, want %q (%v)", producer, r2, err)
+		}
+		var rawEv []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT acceptance_evidence FROM task WHERE id=$1`, taskID).Scan(&rawEv); err != nil {
+			t.Fatal(err)
+		}
+		ev := taskAcceptanceEvidenceFor(db.Task{AcceptanceEvidence: rawEv})
+		joined := strings.Join(ev.Checked, " | ")
+		if !strings.Contains(joined, "report.md from "+r2) || !strings.Contains(joined, "notes.md from "+r1+" (before the last change of the code)") ||
+			strings.Contains(joined, "report.md from "+r2+" (before the last change of the code)") {
+			t.Fatalf("acceptance evidence checked = %v; want carried note distinguishing before/after last publish", ev.Checked)
+		}
+
+		// 2. Different conversation: still refused with errRetainedResultReconciliation.
+		otherTask, sA, sB := newID(), newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Other conv','in_progress',$3)`, otherTask, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES($1,$2,$3,$4),($5,$2,$3,$4)`, sA, project, otherTask, testOwnerEmail, sB)
+		o1, o2 := newID(), newID()
+		addRun(otherTask, sA, o1, "succeeded")
+		addRequired(otherTask, o1, newID(), "report.md")
+		addRun(otherTask, sB, o2, "succeeded")
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			_, err := eligibleTaskResult(q, otherTask, false, false, true, nil)
+			return err
+		}); !errors.Is(err, errRetainedResultReconciliation) {
+			t.Fatalf("different-conversation follow-up err = %v, want errRetainedResultReconciliation", err)
+		}
+
+		// 3. Verification check turn in same conversation: carries earlier original and keeps its own check log.
+		chkTask, chkSid := newID(), newID()
+		pr := deliveryMergedPR{Repo: "fixture/repo", Number: 99, URL: "https://github.com/fixture/repo/pull/99", Stage: "installed", Delivered: true,
+			HeadSHA: strings.Repeat("b", 40), MergeSHA: strings.Repeat("c", 40), Branch: "fleet/x", Release: "1.0.0",
+			DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339), MergedAt: now.Add(-2 * time.Minute).Format(time.RFC3339)}
+		chkKey := deliveryCheckKey(chkTask, "Verify", pr)
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,result_destination,completion_requirements)
+			VALUES($1,$2,'Check turn','in_progress',$3,$4,'{"visualImpact":"nonvisual"}')`,
+			chkTask, project, testOwnerEmail, pr.URL)
+		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES($1,$2,$3,$4)`, chkSid, project, chkTask, testOwnerEmail)
+		c1, c2 := newID(), newID()
+		cImpl, cLog := newID(), newID()
+		addRun(chkTask, chkSid, c1, "succeeded")
+		addRequired(chkTask, c1, cImpl, "impl.md")
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at,data)
+			VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '30 seconds',now(),$6::jsonb)`,
+			c2, project, chkTask, chkSid, testOwnerEmail, fmt.Sprintf(`{"report":{"outcome":"succeeded","summary":"Verified","liveCheck":%q}}`, chkKey))
+		addRequired(chkTask, c2, cLog, "check.log")
+		lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,jsonb_set($3::jsonb,'{delivered}','true'::jsonb),$4)`,
+			chkTask, project, jsonBytes(pr), chkKey)
+		lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt) VALUES($1,$2,$3,$4,now()+interval '1 hour',1)`,
+			chkKey, chkTask, project, c2)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			res, err := eligibleTaskResult(q, chkTask, false, false, false, nil)
+			if err != nil {
+				return err
+			}
+			if res.id != c2 || !slices.Contains(res.artifacts, cLog) || !slices.Contains(res.artifacts, cImpl) {
+				t.Fatalf("check turn selected = %+v; want id=%s with %s and %s", res, c2, cLog, cImpl)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("check turn carrying earlier original failed: %v", err)
+		}
+	})
+
 	// A moved conversation keeps its ID while its earlier executions retain their own project.
 	t.Run("work report does not expose a moved conversation in its former project", func(t *testing.T) {
 		const project, other = "invented-work-report-a", "invented-work-report-b"
@@ -9626,7 +9744,10 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,state)
 				VALUES($1,$2,'prod','h',1,'text/plain','original.txt',$3,$4,true,'stored')`, file, project, publisher, task)
-			if name == "closed with a gap" { // the required file is of a turn that no publication names
+			if name == "closed with a gap" { // the required file is in another conversation, so it cannot be carried along
+				otherSid := newID()
+				lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", otherSid, task, project, testOwnerEmail)
+				lifecycleSQL(t, e, "UPDATE execution SET session_id=$2 WHERE id=$1", first, otherSid)
 				lifecycleSQL(t, e, "UPDATE artifact SET execution_id=$2 WHERE id=$1", file, first)
 			}
 			for _, a := range []struct{ target, field string }{{"publishing:" + repo, "publish_draft"}, {"forge:" + repo, "code-review"}} {

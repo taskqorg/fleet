@@ -990,6 +990,101 @@ func (q *Queries) TaskEarlierArtifactRefusals(ctx context.Context, arg TaskEarli
 	return items, nil
 }
 
+const taskEarlierRequiredOriginals = `-- name: TaskEarlierRequiredOriginals :many
+WITH task_execs AS MATERIALIZED (
+ SELECT id, seq FROM execution
+ WHERE (task_id = $2 OR session_id = (SELECT session_id FROM execution WHERE id = $1))
+  AND tombstoned_at IS NULL
+),
+pubs AS MATERIALIZED (
+ SELECT e.id AS exec_id, e.seq, a.value->>'headSha' AS head_sha
+ FROM task_execs e
+ CROSS JOIN LATERAL (
+  SELECT p.value FROM audit_log p
+  WHERE p.publishing_receipt_source_key = md5(e.id)
+   AND p.target LIKE 'publishing:%' AND p.field IN ('publish_draft', 'republish_draft')
+  OFFSET 0
+ ) a
+ WHERE a.value->>'sourceExecutionId' = e.id
+  AND coalesce(a.value->>'outcome', 'completed') = 'completed'
+  AND coalesce(a.value->>'error', '') = ''
+  AND coalesce(a.value->>'headSha', '') <> ''
+)
+SELECT coalesce(a.legacy_id, a.id)::text AS id, a.name, prior.id AS execution_id,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = prior.id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), prior.id)::text AS execution_code,
+ (current_run.session_id IS NOT NULL AND prior.session_id = current_run.session_id)::boolean AS same_session,
+ EXISTS (
+  SELECT 1 FROM artifact cur WHERE cur.execution_id = current_run.id
+   AND (cur.task_id IS NULL OR cur.task_id = current_run.task_id)
+   AND cur.name = a.name AND cur.role = 'original' AND cur.state = 'stored'
+   AND cur.deleted_at IS NULL AND cur.tombstoned_at IS NULL
+ )::boolean AS replaced_by_current,
+ EXISTS (
+  SELECT 1 FROM pubs lp
+  WHERE lp.seq > prior.seq
+   AND NOT EXISTS (SELECT 1 FROM pubs pp WHERE pp.exec_id = prior.id AND pp.head_sha = lp.head_sha)
+ )::boolean AS before_last_publish
+FROM execution current_run
+JOIN execution prior ON prior.task_id = current_run.task_id AND prior.seq < current_run.seq
+ AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
+JOIN artifact a ON a.execution_id = prior.id AND (a.task_id IS NULL OR a.task_id = prior.task_id)
+ AND a.project_id IS NOT DISTINCT FROM prior.project_id
+WHERE current_run.id = $1 AND current_run.task_id = $2
+ AND prior.kind = 'agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
+ AND prior.state = 'succeeded' AND prior.observation = 'confirmed'
+ AND prior.data->'report'->>'outcome' IS DISTINCT FROM 'failed'
+ AND (prior.parent_execution_id IS NULL OR EXISTS (
+  SELECT 1 FROM execution up WHERE up.id = prior.parent_execution_id
+   AND up.kind = 'agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
+ AND a.required AND a.role = 'original' AND a.state = 'stored' AND a.name NOT LIKE 'mcp-lifecycle-%'
+ AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
+ORDER BY prior.seq DESC, a.seq DESC
+`
+
+type TaskEarlierRequiredOriginalsParams struct {
+	ExecutionID string
+	TaskID      *string
+}
+
+type TaskEarlierRequiredOriginalsRow struct {
+	ID                string
+	Name              string
+	ExecutionID       string
+	ExecutionCode     string
+	SameSession       bool
+	ReplacedByCurrent bool
+	BeforeLastPublish bool
+}
+
+// Earlier confirmed primary runs' stored required originals for this task, newest first.
+func (q *Queries) TaskEarlierRequiredOriginals(ctx context.Context, arg TaskEarlierRequiredOriginalsParams) ([]TaskEarlierRequiredOriginalsRow, error) {
+	rows, err := q.db.Query(ctx, taskEarlierRequiredOriginals, arg.ExecutionID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskEarlierRequiredOriginalsRow
+	for rows.Next() {
+		var i TaskEarlierRequiredOriginalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.ExecutionID,
+			&i.ExecutionCode,
+			&i.SameSession,
+			&i.ReplacedByCurrent,
+			&i.BeforeLastPublish,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskExecutionLink = `-- name: TaskExecutionLink :one
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1
 `
