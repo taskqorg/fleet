@@ -4062,6 +4062,28 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("next action beside %s: %+v, %v", request, d.NextAction, err)
 				}
 			}
+			q.person = owner
+			held, err := ensureProblemHeldTask(q, "Reader watch: no eligible action for invented rule", "Investigate the invented rule")
+			if err != nil {
+				return err
+			}
+			var heldID string
+			if err := q.tx.QueryRow(q.ctx(), "SELECT id FROM task WHERE code=$1", held).Scan(&heldID); err != nil {
+				return err
+			}
+			for _, legacy := range []bool{false, true} {
+				if legacy {
+					do("UPDATE task SET hold_reason=NULL WHERE id=$1", heldID)
+				}
+				d, err := taskDetail(q, heldID)
+				if err != nil || (!legacy && !strings.Contains(deref(d.HoldReason), "Review the linked Problems")) ||
+					d.NextAction == nil || d.NextAction.Kind != contract.TaskNextActionKindPause || d.NextAction.Owner != testOwnerEmail ||
+					!strings.Contains(d.NextAction.ReleaseCondition, "no eligible recovery action") ||
+					!strings.Contains(d.NextAction.ReleaseCondition, "release the task to start the investigation") {
+					t.Errorf("Fleet hold (legacy %t): reason %q, action %+v (%v)", legacy, deref(d.HoldReason), d.NextAction, err)
+				}
+			}
+			q.person = nil
 			for _, id := range []string{task, blocker} {
 				do("INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", id, project, testOwnerEmail)
 			}
@@ -7886,6 +7908,34 @@ func TestSQLRules(t *testing.T) {
 					q.person = person
 					return f(q)
 				})
+			}
+			if c.name == "accepted" {
+				undo := errors.New("undo")
+				if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+					if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: task, Role: "worker", Access: "read",
+						Branch: ptr(false), DirectedBy: testOwnerEmail}); err != nil {
+						return err
+					}
+					reviewer := newID()
+					if err := sessionPut(q, &agentSession{ID: reviewer, ProjectID: project, TaskID: task, Role: "reviewer", Access: "read",
+						Branch: ptr(false), DirectedBy: testOwnerEmail}); err != nil {
+						return err
+					}
+					if err := exec(q, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,started_at,ended_at)
+						VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now(),now())`, newID(), task, reviewer, project); err != nil {
+						return err
+					}
+					if err := wakeTask(q, task); err != nil {
+						return err
+					}
+					d, err := taskDetail(q, task)
+					if err != nil || d.NextAction == nil || d.NextAction.Kind != contract.TaskNextActionKindReconcile || d.NextAction.Owner != "session:"+sid {
+						t.Errorf("unpublished task awaiting reconciliation: %+v (%v)", d.NextAction, err)
+					}
+					return undo
+				}); !errors.Is(err, undo) {
+					t.Fatal(err)
+				}
 			}
 			// The run of T-FLT-1772 (29 December 2026) said FAIL in its summary alone, and its task closed over the finding.
 			failedCheck := c.name == "report-only, a failed check"
@@ -13954,6 +14004,21 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	finish(first, "failed", "Invented wrong result", nil)
 	if action, _ := call("task_get", doc{"taskId": task}, 200)["nextAction"].(map[string]any); action["owner"] != "session:"+author {
 		t.Errorf("delivery awaiting proof does not name its publishing conversation: %v", action)
+	}
+	offerUndo := errors.New("undo offer")
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		q.person = &Person{Email: testOwnerEmail, Owner: true}
+		if err := retainDeliveredResult(q, task, first, "Invented result confirmed in a separate conversation.", "fleet", jsonBytes(questionData{Delivery: &target}), nil); err != nil {
+			return err
+		}
+		d, err := taskDetail(q, task)
+		if err != nil || d.NextAction == nil || d.NextAction.Kind != contract.TaskNextActionKindAcceptance ||
+			d.NextAction.Owner != "session:"+author || d.DeliveredResult == nil || deref(d.DeliveredResult.ExecutionId) != first {
+			t.Errorf("merged result offered by a separate conversation: action %+v, result %+v (%v)", d.NextAction, d.DeliveredResult, err)
+		}
+		return offerUndo
+	}); !errors.Is(err, offerUndo) {
+		t.Fatal(err)
 	}
 	// decided reads what one decision after change does, and undoes both.
 	decided := func(name, change string, args []any, query string, want string, then ...func(*Request) error) {

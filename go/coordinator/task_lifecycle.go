@@ -3046,6 +3046,24 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		}
 		return executionOwner(action, publication.SourceExecutionID)
 	}
+	latestWorker := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
+		for _, run := range slices.Backward(detail.Executions) {
+			if run.Kind != "agent_run" || deref(run.SessionId) == "" {
+				continue
+			}
+			worker, err := q.db().RunHealthTaskWorker(q.ctx(), db.RunHealthTaskWorkerParams{
+				ID: run.Id, IncludeUnmarkedReadOnly: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if worker {
+				action.Owner = sessionOwner(deref(run.SessionId))
+				break
+			}
+		}
+		return action, nil
+	}
 	problemAction := func(seq int64, bot *string, reason string, data []byte) *contract.TaskNextAction {
 		owner := "coordinator"
 		if bot != nil {
@@ -3109,6 +3127,9 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if heldFromForge(t) { // the account that stopped the change is no Fleet person
 			return makeAction(contract.TaskNextActionKindPause, director, t.ID, "A person releases the task. "+deref(t.HoldReason)), nil
 		}
+		if deref(t.HeldBy) == "fleet" {
+			return makeAction(contract.TaskNextActionKindPause, director, t.ID, "An authorized operator releases the task. Paused because: "+pauseWhy(t)), nil
+		}
 		return makeAction(contract.TaskNextActionKindPause, firstString(deref(t.HeldBy), director), t.ID, "An authorized operator resumes the task. Paused because: "+pauseWhy(t)), nil
 	}
 	for _, e := range detail.Executions {
@@ -3164,7 +3185,24 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	// An offered result blocks its dependents until somebody decides it: name that decision.
 	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == deliveredResult {
 		action := deliveredDecision(q, t, detail.Outcome)
-		if action != nil && action.Owner == "coordinator" && detail.DeliveredResult != nil {
+		if action == nil || action.Owner != "coordinator" {
+			return action, nil
+		}
+		proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+		if err == nil {
+			stage, pr, _, err := taskOutcomeInstallation(q, t, proof)
+			if err != nil {
+				return nil, err
+			}
+			if stage == "merged" || stage == "installed" {
+				if _, err = deliveryOwner(action, pr); err != nil || action.Owner != "coordinator" {
+					return action, err
+				}
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if detail.DeliveredResult != nil {
 			return executionOwner(action, deref(detail.DeliveredResult.ExecutionId))
 		}
 		return action, nil
@@ -3191,7 +3229,10 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			return action, nil
 		}
 		if proofErr != nil {
-			return latestPublisher(action)
+			if _, err := latestPublisher(action); err != nil || action.Owner != "coordinator" {
+				return action, err
+			}
+			return latestWorker(action)
 		}
 		return deliveryOwner(action, pr)
 	}
@@ -3252,9 +3293,9 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return responsible(wakeAction(wake))
 	}
 	if t.State == db.TaskStateQueued {
-		return makeAction(contract.TaskNextActionKindDispatch, "coordinator", t.ID, "A suitable worker and its prerequisites become available."), nil
+		return responsible(makeAction(contract.TaskNextActionKindDispatch, "coordinator", t.ID, "A suitable worker and its prerequisites become available."))
 	}
-	return makeAction(contract.TaskNextActionKindUnknown, "coordinator", t.ID, "The lifecycle auditor confirms or repairs the next action."), nil
+	return responsible(makeAction(contract.TaskNextActionKindUnknown, "coordinator", t.ID, "The lifecycle auditor confirms or repairs the next action."))
 }
 
 func init() {

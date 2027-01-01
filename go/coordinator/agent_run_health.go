@@ -445,7 +445,7 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		return nil
 	}
 	id := e.text("id")
-	worker, err := q.db().RunHealthTaskWorker(q.ctx(), id)
+	worker, err := q.db().RunHealthTaskWorker(q.ctx(), db.RunHealthTaskWorkerParams{ID: id})
 	if err != nil || !worker {
 		return err
 	}
