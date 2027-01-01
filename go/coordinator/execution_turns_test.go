@@ -7912,6 +7912,10 @@ func TestSQLRules(t *testing.T) {
 			if c.name == "accepted" {
 				undo := errors.New("undo")
 				if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+					if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: task, Role: "worker", Access: "read",
+						Branch: ptr(false), DirectedBy: testOwnerEmail}); err != nil {
+						return err
+					}
 					reviewer := newID()
 					if err := sessionPut(q, &agentSession{ID: reviewer, ProjectID: project, TaskID: task, Role: "reviewer", Access: "read",
 						Branch: ptr(false), DirectedBy: testOwnerEmail}); err != nil {

@@ -142,11 +142,13 @@ UPDATE execution SET data=jsonb_set(data,'{runHealth}',@health::jsonb)
 WHERE id= @id::text;
 
 -- name: RunHealthTaskWorker :one
+-- Ownership includes read-only workers without optional reviewer markers. Run health keeps its existing qualification.
 SELECT EXISTS (
  SELECT 1 FROM execution e JOIN session s ON s.id=e.session_id
- WHERE e.id=$1 AND e.task_id IS NOT NULL AND task_primary_attempt(e)
- AND NOT (s.payload @> '{"access":"read","branch":false}'
-    AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR coalesce(s.payload->>'reviewChoice','')<>''))
+ WHERE e.id = @id AND e.task_id IS NOT NULL AND task_primary_attempt(e)
+ AND coalesce(NOT (s.payload @> '{"access":"read","branch":false}'
+    AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR coalesce(s.payload->>'reviewChoice','')<>'')),
+    @include_unmarked_read_only::boolean)
 );
 
 -- name: RunHealthResultNames :many

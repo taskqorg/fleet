@@ -3051,7 +3051,9 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			if run.Kind != "agent_run" || deref(run.SessionId) == "" {
 				continue
 			}
-			worker, err := q.db().RunHealthTaskWorker(q.ctx(), run.Id)
+			worker, err := q.db().RunHealthTaskWorker(q.ctx(), db.RunHealthTaskWorkerParams{
+				ID: run.Id, IncludeUnmarkedReadOnly: true,
+			})
 			if err != nil {
 				return nil, err
 			}

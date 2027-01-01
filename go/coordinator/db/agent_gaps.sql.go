@@ -784,14 +784,21 @@ func (q *Queries) RunHealthResultNames(ctx context.Context, executionID *string)
 const runHealthTaskWorker = `-- name: RunHealthTaskWorker :one
 SELECT EXISTS (
  SELECT 1 FROM execution e JOIN session s ON s.id=e.session_id
- WHERE e.id=$1 AND e.task_id IS NOT NULL AND task_primary_attempt(e)
- AND NOT (s.payload @> '{"access":"read","branch":false}'
-    AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR coalesce(s.payload->>'reviewChoice','')<>''))
+ WHERE e.id = $1 AND e.task_id IS NOT NULL AND task_primary_attempt(e)
+ AND coalesce(NOT (s.payload @> '{"access":"read","branch":false}'
+    AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR coalesce(s.payload->>'reviewChoice','')<>'')),
+    $2::boolean)
 )
 `
 
-func (q *Queries) RunHealthTaskWorker(ctx context.Context, id string) (bool, error) {
-	row := q.db.QueryRow(ctx, runHealthTaskWorker, id)
+type RunHealthTaskWorkerParams struct {
+	ID                      string
+	IncludeUnmarkedReadOnly bool
+}
+
+// Ownership includes read-only workers without optional reviewer markers. Run health keeps its existing qualification.
+func (q *Queries) RunHealthTaskWorker(ctx context.Context, arg RunHealthTaskWorkerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, runHealthTaskWorker, arg.ID, arg.IncludeUnmarkedReadOnly)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
