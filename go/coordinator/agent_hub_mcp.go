@@ -266,23 +266,21 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 			bodySpan.End(nil)
 			return
 		}
-		if _, err := a.verifyHubProjectAccess(r.Context(), auth.person, "fleet"); err != nil {
-			http.Error(w, "MCP request too large", http.StatusRequestEntityTooLarge)
-			bodySpan.End(nil)
-			return
+		limit := hubVideoFrameRequestBytes
+		if _, err := a.verifyHubProjectAccess(r.Context(), auth.person, "fleet"); err == nil {
+			limit = hubPreviewRequestBytes
 		}
-		// Charge the authenticated upload for its request, JSON copies and
-		// decoded bytes through dispatch, using the existing upload budget.
-		const reserved = int64(4 * hubPreviewRequestBytes)
+		// Charge the authenticated upload for its request, JSON copies and decoded bytes.
+		reserved := int64(4 * limit)
 		if err := uploadMemory.acquire(r.Context(), reserved); err != nil {
 			bodySpan.End(err)
 			http.Error(w, "Upload memory busy", http.StatusServiceUnavailable)
 			return
 		}
 		defer uploadMemory.release(reserved)
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(partTime(hubPreviewRequestBytes)))
-		body, err = io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(body), r.Body), hubPreviewRequestBytes+1))
-		if len(body) > hubPreviewRequestBytes {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(partTime(int64(limit))))
+		body, err = io.ReadAll(io.LimitReader(io.MultiReader(bytes.NewReader(body), r.Body), int64(limit+1)))
+		if len(body) > limit {
 			bodySpan.End(nil)
 			http.Error(w, "MCP upload part too large", http.StatusRequestEntityTooLarge)
 			return
@@ -304,9 +302,13 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if large && (rpc.Method != "tools/call" || jsonPathString(rpc.Params, "name") != hubPreviewUploadTool) {
-		http.Error(w, "MCP request too large", http.StatusRequestEntityTooLarge)
-		return
+	if large {
+		tool := jsonPathString(rpc.Params, "name")
+		if rpc.Method != "tools/call" || !hubUploadTool(tool) ||
+			(tool == hubVideoFrameUploadTool && len(body) > hubVideoFrameRequestBytes) {
+			http.Error(w, "MCP request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 	}
 	r, rpcSpan := hubPhase(r, "mcp.rpc")
 	rpcSpan.Set("fleet.mcp.method", hubMethodLabel(rpc.Method))
@@ -826,8 +828,13 @@ func hubToolCatalog(projects []agentHubProject, p *Person) []mcpserve.Tool {
 	tools = append(tools, listHubSiteTool(projects)...)
 	tools = append(tools, listHubConnectionTools(projects)...)
 	tools = append(tools, listHubServerTools(projects)...)
-	if mayWriteProject(p) && slices.Contains(allIDs, "fleet") {
-		tools = append(tools, hubPreviewUploadSpec())
+	if mayWriteProject(p) {
+		if slices.Contains(allIDs, "fleet") {
+			tools = append(tools, hubPreviewUploadSpec())
+		}
+		if len(allIDs) > 0 {
+			tools = append(tools, hubVideoFrameUploadSpec(allIDs))
+		}
 	}
 	return append(tools, hubFleetTools(p, allIDs)...)
 }
@@ -962,9 +969,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		rawArgs = json.RawMessage(`{}`)
 	}
 	asked := rawArgs
-	if tool == hubPreviewUploadTool {
+	if hubUploadTool(tool) {
 		// Upload bytes are payload, not audit arguments.
-		asked = json.RawMessage(`{"projectId":"fleet"}`)
+		asked = nil
 	}
 	// connection_call has no taskId and needs the original member names to detect an ambiguous v2 request.
 	if tool != hubConnectionCall && taskCodeRef.MatchString(jsonPathString(asked, "taskId")) {
@@ -1001,7 +1008,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	} else {
 		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
-	if tool != hubPreviewUploadTool {
+	if !hubUploadTool(tool) {
 		callErr = a.hubElsewhere(dispatchCtx, auth.person, tool, rawArgs, callErr)
 	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
@@ -1074,7 +1081,7 @@ func hubToolClass(tool string, fleet bool) string {
 	switch tool {
 	case "my_access", hubDoctorTool, hubRepairTool, "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "history_summary", "history_suggestions", "access_grants":
 		return "read"
-	case "artifact_get", hubPreviewUploadTool:
+	case "artifact_get", hubPreviewUploadTool, hubVideoFrameUploadTool:
 		return "artifact"
 	case "sql_schema", "sql_query", "sql_execute":
 		return "database"
@@ -1284,8 +1291,8 @@ func scopedPerson(p *Person, projectID string) *Person {
 
 func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	switch tool {
-	case hubPreviewUploadTool:
-		return a.dispatchHubPreviewUpload(ctx, auth, rawArgs)
+	case hubPreviewUploadTool, hubVideoFrameUploadTool:
+		return a.dispatchHubUpload(ctx, auth, tool, rawArgs)
 	case "my_access":
 		var projects []agentHubProject
 		var access contract.MyAccessReply

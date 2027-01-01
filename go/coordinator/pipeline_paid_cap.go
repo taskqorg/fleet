@@ -128,7 +128,7 @@ func formatMicros(micros int64) string {
 
 // evaluatePipelinePaidCap computes the conservative enforceable upper bound for a capped video-make request.
 // It refuses before submission whenever a hard maximum cannot be guaranteed.
-func evaluatePipelinePaidCap(q *Request, methodID string, def *pipelineDef, cap *parsedPaidCap, now time.Time) (*paidCapReservation, error) {
+func evaluatePipelinePaidCap(q *Request, projectID, methodID string, def *pipelineDef, cap *parsedPaidCap, now time.Time) (*paidCapReservation, error) {
 	if cap == nil {
 		return nil, nil
 	}
@@ -137,6 +137,7 @@ func evaluatePipelinePaidCap(q *Request, methodID string, def *pipelineDef, cap 
 	}
 	var reserved int64
 	priceIDs := []string{}
+	grant := mintRun{ProjectID: &projectID, DirectedBy: optStr(directorOf(q)), Step: true}
 	for _, step := range def.Steps {
 		switch step.Kind {
 		case "script":
@@ -144,9 +145,17 @@ func evaluatePipelinePaidCap(q *Request, methodID string, def *pipelineDef, cap 
 		case "agent":
 			return nil, failCode(409, "Cannot guarantee maximum paid amount for agent step "+step.ID, "cap:unsupported-step")
 		case "api":
-			conn, err := connNamed(q, step.Connection)
+			// A shared connection can be granted to this project by its holder
+			// without exposing the connection row to the initiating person.
+			conn, err := unscoped(q, func() (apiConnection, error) {
+				conn, err := connNamed(q, step.Connection)
+				if err != nil || !runConnectionAllowed(q, conn, grant) {
+					return apiConnection{}, failCode(409, "Cannot guarantee maximum paid amount: connection "+step.Connection+" is unavailable", "cap:missing-price")
+				}
+				return conn, nil
+			})
 			if err != nil {
-				return nil, failCode(409, "Cannot guarantee maximum paid amount: connection "+step.Connection+" is unavailable", "cap:missing-price")
+				return nil, err
 			}
 			tools := gatewayProviders[conn.Provider].Tools
 			tool, ok := tools[step.Tool]

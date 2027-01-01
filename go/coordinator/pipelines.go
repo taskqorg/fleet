@@ -1187,7 +1187,11 @@ func pipelineOutcome(q *Request, id, state, source string, result *contract.Pipe
 
 func init() {
 	op("pipeline_run", func(q *Request, r *contract.PipelineRunRequest) (contract.PipelineRunReply, error) {
-		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, string(valueOr(r.Mark)), r.Inputs, r.Notify, r.MaxPaid, r.Wait == nil || *r.Wait))
+		video, err := videoRunOptions(q, r)
+		if err != nil {
+			return contract.PipelineRunReply{}, err
+		}
+		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, string(valueOr(r.Mark)), r.Inputs, r.Notify, r.MaxPaid, video, r.Wait == nil || *r.Wait))
 		if err != nil {
 			return contract.PipelineRunReply{}, err
 		}
@@ -1198,7 +1202,7 @@ func init() {
 		return run, err
 	})
 	op("direct_search", func(q *Request, r *contract.DirectSearchRequest) (contract.DirectSearchReply, error) {
-		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, "", nil, nil, nil, true))
+		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, "", nil, nil, nil, nil, true))
 	})
 }
 
