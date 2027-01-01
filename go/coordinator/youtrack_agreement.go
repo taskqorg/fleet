@@ -109,20 +109,16 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 		}
 		observation := youtrackAgreementObservation(base, prefix, plan, issue.Resolved)
 		observations = append(observations, observation)
-		fingerprint := observation
-		fingerprint.IssueUpdated = 0
-		cause := observation.BasisKey + ":" + sha256hex(jsonBytes([]any{issue.Resolved, fingerprint}))
-		var open db.YoutrackEarlyProblemsRow
+		var openCause string
 		for _, previous := range held {
 			if strings.HasPrefix(previous.Cause, observation.BasisKey+":") {
-				if observation.Verdict == youtrackAgreementDiscrepancy {
-					open = previous
-				} else {
+				openCause = previous.Cause
+				if observation.Verdict != youtrackAgreementDiscrepancy {
 					gone = append(gone, previous.ID)
 				}
 			}
 		}
-		if observation.Verdict != youtrackAgreementDiscrepancy || open.Cause == cause {
+		if observation.Verdict != youtrackAgreementDiscrepancy {
 			continue
 		}
 		text := fmt.Sprintf("YouTrack %s is Done. Fleet agreement %s version %d (revision %d) has open items %s. Goal %s. Responsible: %s. MASTER: review the missing evidence or record the applicable decision in the agreement.",
@@ -131,18 +127,22 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 		data := map[string]any{"issue": issue.Key, "taskId": row.ID,
 			"agreementVersion": plan.AgreementVersion, "revision": plan.Revision, "responsible": plan.Responsible,
 			"agreementReconciliation": observation}
-		if open.ID != "" {
-			updated, err := q.db().YoutrackAgreementProblemRefresh(q.ctx(), db.YoutrackAgreementProblemRefreshParams{
-				ID: open.ID, Cause: cause, Text: text, Data: jsonBytes(data),
-			})
-			if err != nil {
+		if openCause != "" {
+			if err := q.db().DeliveryProblemRefresh(q.ctx(), db.DeliveryProblemRefreshParams{Cause: openCause, Text: text, Data: jsonBytes(data)}); err != nil {
 				return nil, err
 			}
-			if updated != 0 {
-				continue
-			}
+			continue
 		}
-		if _, err := q.db().ProblemLatestSeqForCause(q.ctx(), cause); err == nil {
+		fingerprint := observation
+		fingerprint.IssueUpdated = 0
+		legacyCause := observation.BasisKey + ":" + sha256hex(jsonBytes([]any{issue.Resolved, fingerprint}))
+		fingerprint.PlanRevision = 0
+		cause := observation.BasisKey + ":" + sha256hex(jsonBytes([]any{issue.Resolved, fingerprint}))
+		_, err := q.db().ProblemLatestSeqForCause(q.ctx(), cause)
+		if errors.Is(err, pgx.ErrNoRows) {
+			_, err = q.db().ProblemLatestSeqForCause(q.ctx(), legacyCause)
+		}
+		if err == nil {
 			continue // the same observation already reached MASTER
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err

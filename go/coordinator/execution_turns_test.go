@@ -9423,9 +9423,7 @@ func TestSQLRules(t *testing.T) {
 					out = doc{"id": id, "idReadable": "CRD-" + strings.TrimPrefix(id, "2-"), "project": doc{"id": "0-1"}, "updated": c.updated, "resolved": nil}
 					if c.resolved > 0 {
 						out.(doc)["resolved"] = c.resolved
-						if id == "2-16" {
-							out.(doc)["customFields"] = []doc{{"name": "State", "value": doc{"name": "Done"}}}
-						}
+						out.(doc)["customFields"] = []doc{{"name": "State", "value": doc{"name": "Done"}}}
 					}
 				case "handoff_project_events":
 					out = doc{"activities": []doc{}, "hasAfter": false}
@@ -9615,9 +9613,16 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT min(id) FROM problem WHERE source=$1 HAVING count(*)=1 AND bool_and(state='open' AND data->>'revision'='5')`, youtrackAgreementSource).Scan(&problemID); err != nil {
 			t.Fatalf("expected one agreement Problem refreshed to revision 5: %v", err)
 		}
+		record(6, nil) // WORK now awaits work, so this is a different discrepancy.
+		reconcile()
+		call("problem_update", doc{"id": problemID, "close": "fixed", "note": "Invented decision on revision 5"}, 200)
+		reconcile()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE source=$1 AND state='open' AND data->>'revision'='6'`, youtrackAgreementSource).Scan(&problemID); err != nil {
+			t.Fatalf("the earlier decision suppressed a different discrepancy: %v", err)
+		}
 		call("problem_update", doc{"id": problemID, "close": "fixed", "note": "Invented decision"}, 200)
 		reconcile()
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT min(id) FROM problem WHERE source=$1 HAVING count(*)=1 AND bool_and(state='closed')`, youtrackAgreementSource).Scan(&problemID); err != nil {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT min(id) FROM problem WHERE source=$1 HAVING count(*)=2 AND bool_and(state='closed')`, youtrackAgreementSource).Scan(&problemID); err != nil {
 			t.Fatalf("agreement Problem reopened for the same observation: %v", err)
 		}
 
@@ -13500,7 +13505,7 @@ func checkHubTaskAcceptance(t *testing.T, e *testCoordEnv, hub *hubFleetCall, pr
 		t.Fatalf("post-report observation on a different version: %s", item)
 	}
 	report := hubOp("fplan_apply", doc{"taskId": experiment, "requestId": newID(), "action": "report",
-		"baseRevision": 4, "itemId": "SAMPLE", "version": "invented-worker-v2"}).(contract.FplanApplyReply)
+		"baseRevision": 4, "itemId": "SAMPLE", "version": evidence.Version}).(contract.FplanApplyReply)
 	if !strings.Contains(string(recOf(report.Plan)["items"]), `"status":"unverified"`) {
 		t.Fatalf("new report retained verification: %s", report.Plan)
 	}

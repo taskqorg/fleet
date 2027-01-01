@@ -653,9 +653,7 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 			return nil
 		}
 		item.ReportedBy, item.ReportedVersion = who, deref(r.Version)
-		if item.Evidence == nil || item.Evidence.Version != item.ReportedVersion {
-			item.Evidence, plan.GoalEvidence = nil, nil
-		}
+		item.Evidence, plan.GoalEvidence = nil, nil
 		return nil
 	}
 	independent := q.agent == "" && q.host == nil && mayDecideTask(q, task.ID)

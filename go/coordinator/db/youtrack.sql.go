@@ -40,31 +40,6 @@ func (q *Queries) YoutrackAgreementIssueIDs(ctx context.Context, bindingID *stri
 	return items, nil
 }
 
-const youtrackAgreementProblemRefresh = `-- name: YoutrackAgreementProblemRefresh :execrows
-UPDATE problem SET cause = $1, text = $2, data = data || $3::jsonb
-WHERE id = $4 AND state = 'open' AND tombstoned_at IS NULL
-`
-
-type YoutrackAgreementProblemRefreshParams struct {
-	Cause string
-	Text  string
-	Data  []byte
-	ID    string
-}
-
-func (q *Queries) YoutrackAgreementProblemRefresh(ctx context.Context, arg YoutrackAgreementProblemRefreshParams) (int64, error) {
-	result, err := q.db.Exec(ctx, youtrackAgreementProblemRefresh,
-		arg.Cause,
-		arg.Text,
-		arg.Data,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const youtrackBindingAdvance = `-- name: YoutrackBindingAdvance :execrows
 UPDATE youtrack_binding SET cursor_ms = greatest(cursor_ms, $1)
 WHERE id = $2 AND cursor_ms = $3 AND revision = $4 AND NOT disconnected
