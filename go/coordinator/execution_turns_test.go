@@ -7153,6 +7153,41 @@ func TestSQLRules(t *testing.T) {
 					} else {
 						t.Log("Historical event exception refused because required.md is missing")
 					}
+					run, err := getExecution(q, writer)
+					if err != nil {
+						return err
+					}
+					run.Report = &contract.WorkerReport{Outcome: "succeeded", Summary: ptr("Invented implementation")}
+					if err := executionPut(q, &run); err != nil {
+						return err
+					}
+					file := newID()
+					content := []byte("Invented required original")
+					if err := q.db().ArtInsertStored(q.ctx(), db.ArtInsertStoredParams{ID: file, ProjectID: ptr(project),
+						Scope: "prod", ContentHash: sha256hex(content), Size: int64(len(content)), MediaType: "text/plain",
+						Name: "required.md", ExecutionID: &writer, TaskID: &task}); err != nil {
+						return err
+					}
+					target := "task:" + task
+					if err := audit(q, target, "result_reopened", nil, deliveredTaskResult{ExecutionID: writer},
+						auditExtra{ProjectID: ptr(project), Transition: "reopened_in_person"}); err != nil {
+						return err
+					}
+					if err := exec(q, "UPDATE audit_log SET at=$2 WHERE target=$1 AND field='result_reopened'", target, at(50)); err != nil {
+						return err
+					}
+					_, err = problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
+					left, readErr = taskLoad(q, task)
+					if readErr != nil {
+						return readErr
+					}
+					if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "previously rejected") ||
+						left.State != db.TaskStateFailed || slices.Contains(left.AcceptedArtifactIds, file) {
+						t.Errorf("historical result with a rejected original: task %s, artifact accepted %t, recovery %v",
+							left.State, slices.Contains(left.AcceptedArtifactIds, file), err)
+					} else {
+						t.Log("Historical event exception refused the rejected implementation and original")
+					}
 					return undo
 				}); !errors.Is(err, undo) {
 					t.Fatal(err)

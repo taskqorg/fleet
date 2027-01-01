@@ -290,7 +290,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			if err != nil {
 				return err
 			}
-			rejected, err := deliveryRejectedEarlier(q, t.ID, "", plan.delivery) // a rejected result stays rejected
+			rejected, err := deliveryRejectedEarlier(q, t.ID, plan.result.id, plan.delivery) // a rejected result stays rejected
 			if err != nil {
 				return err
 			}
@@ -1046,13 +1046,6 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	if slices.Contains(ids, plan.result.id) {
 		return none, fail(409, "The verification turn does not supply the implementation result")
 	}
-	rejected, err := deliveryRejectedEarlier(q, t.ID, plan.result.id, pr)
-	if err != nil {
-		return none, err
-	}
-	if rejected {
-		return none, deliveryRefusal("result_rejected", "The delivered result was previously rejected")
-	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: plan.result.id, AttemptIds: ids,
 		AllowDiagnostics: deliverySuppliesResult(t, pr) && !minorUITask(t) && !needsDesignSelection(t) &&
@@ -1072,13 +1065,24 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 
 func selectGapImplementation(q *Request, t db.Task, plan deliveredGap) (taskAcceptanceResult, error) {
 	pr := plan.delivery
+	var result taskAcceptanceResult
+	var err error
 	if needsDesignSelection(t) || minorUITask(t) {
 		supplied := deliverySuppliesResult(t, pr)
 		allowAbandoned := minorUITask(t) && plan.gap == contract.LiveCheckGapMissingFixture && supplied
-		result, err := visualPublishedResult(q, t, pr, !supplied, false, allowAbandoned)
-		return checkInstalledArtifactRefusals(q, t, &pr, result, err)
+		result, err = visualPublishedResult(q, t, pr, !supplied, false, allowAbandoned)
+		result, err = checkInstalledArtifactRefusals(q, t, &pr, result, err)
+	} else {
+		result, err = deliveredGapResult(q, t, pr)
 	}
-	return deliveredGapResult(q, t, pr)
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	rejected, err := deliveryRejectedEarlier(q, t.ID, result.id, pr)
+	if rejected {
+		return taskAcceptanceResult{}, deliveryRefusal("result_rejected", "The delivered result was previously rejected")
+	}
+	return result, err
 }
 
 func deliveredGapResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
