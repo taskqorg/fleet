@@ -717,7 +717,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	load, _ := fresh(s, &s.load)
 	update, _ := fresh(s, &s.update)
 	loginPoll := e.accountLoginPoll.Add(1)
-	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores.reports, StoreProbeTrace: stores.trace,
+	body := contract.PollRequest{ExecutorStartedAt: &e.startedAt, AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores.reports, StoreProbeTrace: stores.trace,
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: hostPaths, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: tools, AntigravitySandboxProbe: antigravityProof, Readiness: readiness,
 		GitConnections: gitConns, ActiveExecutions: active, AttemptObservations: attemptObservations, ActiveAccountLogins: e.activeAccountLogins(), Load: load}
 	if db := e.pollDB(); db != nil {

@@ -3227,6 +3227,7 @@ type PollRequest struct {
 	Capabilities            []string                   `json:"capabilities"`
 	Diagnosis               *HostDiagnosis             `json:"diagnosis,omitempty"`
 	Drain                   *DrainReport               `json:"drain,omitempty"`
+	ExecutorStartedAt       *int64                     `json:"executorStartedAt,omitempty"`
 	ForgeLogins             []ForgeLogin               `json:"forgeLogins,omitempty"`
 	GitConnections          []string                   `json:"gitConnections"`
 	HarnessVersions         []HarnessVersion           `json:"harnessVersions,omitempty"`

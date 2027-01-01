@@ -26,13 +26,18 @@ export function liveBuckets<T>(
   return totals.map((sum, index) => sum === 0 && partial[index] ? null : sum);
 }
 
-/** Live counts a run as failed work unless it is a readiness check that finished and reported a gap: the executor ends
- * that host job `failed`, and the Problem "Host is not ready" owns the gap. A check that could not run (`project`,
- * `project-readiness`: an unreadable project, a deadline) still counts, as does a run that failed for any other cause. */
-export function failedWork(run: { kind: string; state: string; problem?: string | null }): boolean {
-  if (run.state !== 'failed') return false;
+type WorkOutcome = { kind: string; state: string; problem?: string | null };
+
+/** A finished readiness check can report a gap. Project and deadline errors mean the check could not run. */
+export function reportedReadinessGap(run: WorkOutcome): string | undefined {
   const report = 'preparation failed: readiness-check-failed: ';
-  return !(run.kind === 'host_job' && run.problem?.startsWith(report) && !/^project(-readiness)? /.test(run.problem.slice(report.length)));
+  if (run.state !== 'failed' || run.kind !== 'host_job' || !run.problem?.startsWith(report)) return;
+  const reason = run.problem.slice(report.length);
+  if (!/^project(-readiness)? /.test(reason)) return reason;
+}
+
+export function failedWork(run: WorkOutcome): boolean {
+  return run.state === 'failed' && reportedReadinessGap(run) === undefined;
 }
 
 type DiskSample = { at: number; free?: number | null; total?: number | null };

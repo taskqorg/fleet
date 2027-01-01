@@ -1635,8 +1635,10 @@ func executionFailure(problem, detail string) *contract.Failure {
 
 const retirementHostOfflineSecs = 300
 
+const defaultHostOfflineRunLimit = 10 * time.Minute
+
 // hostOfflineRunLimit: an agent run whose host has not been seen this long is lost (FLEET_HOST_OFFLINE_RUN_MS overrides it).
-var hostOfflineRunLimit = envMs("FLEET_HOST_OFFLINE_RUN_MS", int(10*time.Minute/time.Millisecond))
+var hostOfflineRunLimit = envMs("FLEET_HOST_OFFLINE_RUN_MS", int(defaultHostOfflineRunLimit/time.Millisecond))
 
 // hostOfflineSince reports how long the host has been unseen and whether that reaches limit; a never-observed host is offline.
 func hostOfflineSince(a *App, host string, persisted *time.Time, limit time.Duration) (age time.Duration, offline bool) {

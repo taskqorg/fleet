@@ -640,6 +640,7 @@
         "attemptObservations": {"type": "array", "items": {"$ref": "#/$defs/AttemptObservation"}},
         "antigravitySandboxProbe": {"$ref": "#/$defs/AntigravitySandboxProbe"},
         "readiness": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessEntry"}},
+        "executorStartedAt": {"type": "integer", "$comment": "Executor process start, in Unix microseconds. Stable across polls from the same process."},
         "accountLoginPoll": {"type": "integer", "$comment": "Executor-local ordering for login delivery. A later poll still waiting for the same attempt confirms that its previous reply was not applied."},
         "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
