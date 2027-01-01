@@ -11368,8 +11368,39 @@ func TestSQLRules(t *testing.T) {
 					}
 				}
 			}
-			if _, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"machine":"invented-mac (stated by the agent)"`) {
-				t.Errorf("the machine a session states, on its connection: %s", jsonBytes(reply))
+			const silent, active, recent, closed = "ms_access_silent", "ms_access_active", "ms_access_recent", "ms_access_closed"
+			oldCall, recentCall := now.Add(-26*time.Hour).UnixMilli(), now.Add(-time.Hour).UnixMilli()
+			for _, c := range []struct {
+				chat, tool string
+				at         int64
+				outcome    contract.CallOutcome
+			}{
+				{silent, "task_get", oldCall, contract.CallOutcomeError},
+				{active, "task_get", oldCall, contract.CallOutcomeError},
+				{active, hubDoctorTool, recentCall, contract.CallOutcomeOk},
+				{recent, "task_get", recentCall, contract.CallOutcomeError},
+				{closed, "task_get", oldCall, contract.CallOutcomeError},
+				{closed, "task_get", recentCall, contract.CallOutcomeOk},
+			} {
+				if err := e.app.recordHubToolRun(e.ctx, &as, c.chat, c.tool, hubToolOutcome{connection: "agent-hub", outcome: c.outcome}, c.at, 5); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var access contract.AgentConnectionsListReply
+			if code, reply := e.callJSON(t, "POST", "/api/ops/agent_connections_list", doc{"includeTools": true}, e.ownerHeaders()); code != 200 || json.Unmarshal(jsonBytes(reply), &access) != nil {
+				t.Fatalf("external agents: HTTP %d %s", code, jsonBytes(reply))
+			}
+			i := slices.IndexFunc(access.ExternalAgents, func(a contract.ExternalAgent) bool { return a.Id == as.connID })
+			if i < 0 || deref(access.ExternalAgents[i].Machine) != "invented-mac (stated by the agent)" {
+				t.Fatalf("the machine a session states, on its connection: %s", jsonBytes(access.ExternalAgents))
+			}
+			for chat, want := range map[string]bool{silent: false, active: true, recent: true, closed: false} {
+				failed := slices.ContainsFunc(access.ExternalAgents[i].Tools, func(tool contract.ExternalTool) bool {
+					return tool.Tool == "task_get" && deref(tool.ChatId) == chat && tool.State == contract.ExternalToolStateFailed
+				})
+				if failed != want {
+					t.Errorf("Access shows an open failure for %s: %t, want %t", chat, failed, want)
+				}
 			}
 			// Two runs of one task that end one after the other are two entries, and one with ×2 only when the reader folds.
 			for _, run := range []string{"signed-1", "signed-3"} {
