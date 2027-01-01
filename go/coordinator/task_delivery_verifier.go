@@ -365,6 +365,7 @@ func taskRequiredCapabilities(t db.Task) []string {
 }
 
 const taskCapabilityCause = ":capability" // ends the wait cause placement:task:<task>:capability
+const taskCapabilityResume = "Fleet starts the task by itself once this is repaired."
 
 // taskHostTools: the declared tools that placement looks for on a host.
 func taskHostTools(t db.Task) []string {

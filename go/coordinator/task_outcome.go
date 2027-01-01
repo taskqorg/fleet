@@ -72,11 +72,15 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, startWa
 	return &out
 }
 
-// taskStartWait: the text of the stall list (preparingStallReason) for a run that no host has taken for
-// executionDispatchWaitLimit, so the task and Live name one reason.
+// taskStartWait gives the task page and Live the same reason for a run with no host.
 func taskStartWait(row db.TaskOutcomeInputsRow, showDetail bool) string {
 	if !row.StartWaits {
 		return ""
+	}
+	if row.StartWaitKind == string(RefusalPlacementTaskCapability) {
+		reason, _, _ := strings.Cut(row.StartWaitDetail, hostRefusalSeparator)
+		reason = strings.TrimPrefix(reason, deref(row.Task.Code)+": ")
+		return strings.TrimSuffix(reason, ".") + ". " + taskCapabilityResume
 	}
 	if !showDetail && jsonGiven(row.Task.Placement) && row.StartWaitKind == string(RefusalHostDiskBudget) {
 		return "No host assigned · Waiting for free disk space on an eligible host"

@@ -16,7 +16,7 @@ import {
   timeOf, money, spendOf, bytes, utcClock, utcDayLabel, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
-import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
+import { capabilityWaitReason, liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, savePrefs, scopeIds, setPanel, outsideFocus } from '../prefs.ts';
@@ -125,8 +125,13 @@ export function Live(props: { wall: boolean }) {
   const deliveryOp = useOp('delivery_status', () => prefsRead.value ? scopeIds() : null, { every: 60_000, revalidate: true });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => prefsRead.value ? scopeIds() : null, { afterCurrent: true });
-  // A task live_tasks reports completed is never a stall, even in a stall snapshot kept while a refresh fails.
-  const stallByTask = createMemo(() => { const done = new Set((liveTasks.data?.completed ?? []).map(t => t.id)); return new Map((stalls.data?.stalls ?? []).filter(s => !done.has(s.taskId)).map(stall => [stall.taskId, stall])); });
+  // Keep completed tasks and capability waits out of the stall list and its status control.
+  const stallByTask = createMemo(() => {
+    const completed = liveTasks.data?.completed ?? [];
+    const capabilityWaits = (liveTasks.data?.open ?? []).filter(capabilityWaitReason);
+    const excluded = new Set([...completed, ...capabilityWaits].map(task => task.id));
+    return new Map((stalls.data?.stalls ?? []).filter(stall => !excluded.has(stall.taskId)).map(stall => [stall.taskId, stall]));
+  });
   // Stalls grouped by their typed cause, the oldest cause first (pages/live.md, Task and host diagnostics): starts that
   // wait for a host lead In work, the other causes follow. A completed task is never in the read.
   const stallGroups = createMemo(() => groupStalls([...stallByTask().values()]));

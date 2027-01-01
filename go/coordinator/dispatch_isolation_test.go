@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,6 +302,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id=$1`, host) // no owner: gets no binding
 	headers := map[string]string{"Authorization": "Bearer " + secrets[host]}
 	version := "99.0.0"
+	freeMemory := float64(150e9)
 	report := func(state contract.ReadinessProbeState, tools ...string) {
 		t.Helper()
 		var readiness []contract.HostReadinessEntry
@@ -312,7 +314,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			caps = append(caps, contract.ToolCapability(tool))
 		}
 		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
-			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: ptr(150e9)}, Readiness: readiness, Capabilities: caps, Version: &version}, headers); code != 200 {
+			Load: &contract.HostLoad{MemTotal: ptr(300e9), MemFree: &freeMemory}, Readiness: readiness, Capabilities: caps, Version: &version}, headers); code != 200 {
 			t.Fatalf("poll: %d %v", code, reply)
 		}
 	}
@@ -516,10 +518,50 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("%d open Problems name the missing tool, want %d; err %v", open, want, err)
 		}
 	}
+	checkCapabilityOutcome := func(label, state, reason, active string) {
+		t.Helper()
+		var detail contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": probed}, e.ownerHeaders(), &detail)
+		var live contract.LiveTasksReply
+		e.opInto(t, "live_tasks", doc{"projectIds": []string{project}}, e.ownerHeaders(), &live)
+		index := slices.IndexFunc(live.Open, func(row contract.TaskRow) bool { return row.Id == probed })
+		if index < 0 {
+			t.Fatalf("%s: the task is absent from Live", label)
+		}
+		row := live.Open[index]
+		t.Logf("%s: task_get outcome %s, Live outcome %s, Live activeState %s", label, jsonBytes(detail.Outcome), jsonBytes(row.Outcome), deref(row.ActiveState))
+		if detail.Outcome == nil || row.Outcome == nil || !bytes.Equal(jsonBytes(detail.Outcome), jsonBytes(row.Outcome)) ||
+			detail.Outcome.State != state || deref(detail.Outcome.Reason) != reason || deref(row.ActiveState) != active {
+			t.Errorf("%s: want %s with reason %q and activeState %s in the shared projection", label, state, reason, active)
+		}
+	}
 	step("no host has the declared tool", 0, lacksProbe, "")
 	gapProblem(1)
+	capabilityReason := lacksProbe + " on a host. Fleet starts the task by itself once this is repaired."
+	checkCapabilityOutcome("missing capability", "waiting", capabilityReason, "preparing")
+	// Use the same real refusal with a task created before the outcome rollout.
+	lifecycleSQL(t, e, "UPDATE task SET created_at=$2 WHERE id=$1", probed, taskOutcomeSince.Add(-time.Hour))
+	checkCapabilityOutcome("missing capability before outcome rollout", "waiting", capabilityReason, "preparing")
+	lifecycleSQL(t, e, "UPDATE task SET created_at=now() WHERE id=$1", probed)
+	freeMemory = 1e9
 	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
-	step("a host has the declared tool", 1, "", "")
+	step("tool installed, eligible host lacks free memory", 0, "free", "")
+	checkCapabilityOutcome("ordinary queueing", "moving", "", "preparing")
+	// Age the enqueue clock before dispatch writes a fresh placement time.
+	lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1",
+		run, time.Now().Add(-2*executionDispatchWaitLimit).UnixMilli())
+	freeMemory = 150e9
+	report(contract.ReadinessProbeStatePassed, "node", "browser", "podman")
+	step("a host has the declared tool and memory", 1, "", "")
+	checkCapabilityOutcome("placed", "moving", "", "preparing")
+	var stalls contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{project}}, e.ownerHeaders(), &stalls)
+	for _, stall := range stalls.Stalls {
+		if stall.TaskId == probed {
+			t.Errorf("fresh placement after an aged queue wait is still stalled: %s, %s", stall.Cause, stall.Reason)
+		}
+	}
+	t.Logf("fresh placement after an aged queue wait: stalls %s", jsonBytes(stalls.Stalls))
 	var rights string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'traceActor' FROM execution WHERE id=$1", run).Scan(&rights); err != nil || rights != testOwnerEmail {
 		t.Errorf("the run of an outside session has the rights of %q, %v", rights, err)
