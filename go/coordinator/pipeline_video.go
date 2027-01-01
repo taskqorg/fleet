@@ -44,24 +44,13 @@ func videoRunOptions(q *Request, r *contract.PipelineRunRequest) (*pipelineVideo
 	return &pipelineVideoOptions{Image: r.Image, Seconds: r.Seconds, AspectRatio: r.AspectRatio}, nil
 }
 
-// Validate the whole JPEG before any paid step. Hold memory admission for the
-// decoded image as well as the compressed request. The nonblocking reservation
-// also works when the caller already holds the Hub transport's reservation.
-func validateVideoJPEG(data []byte) error {
+// Check the header without allocating the decoded image on the coordinator.
+func validateVideoJPEGHeader(data []byte) error {
 	if len(data) == 0 || len(data) > videoFrameMaxBytes {
 		return fail(400, "A first-frame JPEG must contain 1 to 700000 bytes")
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
-		return fail(400, "Invalid first-frame JPEG")
-	}
-	// Progressive JPEG can keep coefficients in addition to four image planes.
-	memory := int64((cfg.Width+31)&^31) * int64((cfg.Height+31)&^31) * 16
-	if !uploadMemory.tryAcquire(memory) {
-		return fail(503, "First-frame JPEG exceeds the available decode memory")
-	}
-	defer uploadMemory.release(memory)
-	if _, err := jpeg.Decode(bytes.NewReader(data)); err != nil {
 		return fail(400, "Invalid first-frame JPEG")
 	}
 	return nil
@@ -114,7 +103,7 @@ func pipelineVideoFrameSHA(q *Request, projectID, image string, files []fileRef)
 	if err != nil {
 		return "", err
 	}
-	if err := validateVideoJPEG(data); err != nil {
+	if err := validateVideoJPEGHeader(data); err != nil {
 		return "", err
 	}
 	return digest, nil

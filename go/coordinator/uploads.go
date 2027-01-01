@@ -122,24 +122,10 @@ type byteSemaphore struct {
 
 func newByteSemaphore(n int64) *byteSemaphore { return &byteSemaphore{free: n} }
 
-func (b *byteSemaphore) tryAcquire(n int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.take(n)
-}
-
-// take reserves immediately when no queued transfer has priority. The caller holds mu.
-func (b *byteSemaphore) take(n int64) bool {
-	if len(b.queue) != 0 || b.free < n {
-		return false
-	}
-	b.free -= n
-	return true
-}
-
 func (b *byteSemaphore) acquire(ctx context.Context, n int64) error {
 	b.mu.Lock()
-	if b.take(n) {
+	if len(b.queue) == 0 && b.free >= n {
+		b.free -= n
 		b.mu.Unlock()
 		return nil
 	}

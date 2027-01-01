@@ -145,7 +145,7 @@ func (a *App) dispatchHubUpload(ctx context.Context, auth *hubAuthContext, tool 
 				return out, fail(409, "JPEG bytes differ from the submitted digest")
 			}
 			if offset == u.Received {
-				if err := validateVideoJPEG(in.Data); err != nil {
+				if err := validateVideoJPEGHeader(in.Data); err != nil {
 					return out, err
 				}
 			}
