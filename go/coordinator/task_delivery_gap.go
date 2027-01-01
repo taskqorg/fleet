@@ -68,9 +68,13 @@ const notSeenLive = "not seen live: "
 // sayUnseen: the check could not see an event that has not happened yet. A plain sentence is enough to close the task
 // (docs/contracts/task-lifecycle.md, Not seen live).
 func (p *deliveredGap) sayUnseen(sentence string) {
-	if p.gap == contract.LiveCheckGapMissingFixture || p.gap == contract.LiveCheckGapExpiredObservationWindow {
+	if p.eventNotSeen() {
 		p.unseen = []string{notSeenLive + sentence}
 	}
+}
+
+func (p deliveredGap) eventNotSeen() bool {
+	return p.gap == contract.LiveCheckGapMissingFixture || p.gap == contract.LiveCheckGapExpiredObservationWindow
 }
 
 const (
@@ -385,6 +389,51 @@ func retainDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key s
 	}
 	deliveryWakeSpan(q).Set("fleet.delivery_verify.decision", "gap_recorded")
 	return true, "", nil
+}
+
+const requiredCheckUnproven = "required_check_unproven"
+
+func botGapRefusal(missing string) error {
+	return deliveryRefusal(requiredCheckUnproven, missing+" Retry the check, use a host that can run it, or link a repair. If you cannot supply the proof, hand this Problem up once with problem_escalate (kind coordinator). Only a project operator or the coordinator can decide the gap.")
+}
+
+func planProblemRecoveryGap(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, cache *recoveryReadinessCache) (deliveredGap, error) {
+	plan, err := planRecoveryDeliveredGapFor(q, t, cache)
+	bot, _ := problemCaller(q)
+	if bot == "" {
+		return plan, err
+	}
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.deliveryReason == "unavailable_evidence" {
+			return deliveredGap{}, botGapRefusal(refusal.Msg + ".")
+		}
+		return plan, err
+	}
+	if plan.eventNotSeen() {
+		return plan, nil
+	}
+	missing := plan.detail
+	switch plan.kind {
+	case gapStoredOriginal:
+		missing = "The stored original does not prove that the required checks were completed."
+		if check, err := taskLiveCheck(t); err == nil && check != "" {
+			missing += " Required live check: " + check + "."
+		}
+		if latest.ID != "" {
+			summary, err := failedTurnSummary(q, latest)
+			if err != nil {
+				return deliveredGap{}, err
+			}
+			missing += " Latest turn: " + summary
+		}
+	case gapCheckNotAdmitted, gapHistoricalFailure:
+		missing = "The installed result has no eligible proof of the required outcome."
+		if plan.check != "" {
+			missing = "The required live check was not admitted: " + plan.check + "."
+		}
+	}
+	return deliveredGap{}, botGapRefusal(missing)
 }
 
 func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadinessCache) (deliveredGap, error) {

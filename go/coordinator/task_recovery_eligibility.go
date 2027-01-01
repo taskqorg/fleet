@@ -119,7 +119,7 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 			decides := (operator || bot != "" && !assignedRecoveryBot(q, p, bot)) && checkHumanAcceptance(q, t, "", true) == nil
 			err = previewTaskRecoveryOffer(q, t, latest, decides)
 		case "complete_with_gap":
-			_, err = planRecoveryDeliveredGapFor(q, t, cache)
+			_, err = planProblemRecoveryGap(q, t, latest, cache)
 		case "supersede":
 			if sourceID == "" || prURL == "" {
 				item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
@@ -158,7 +158,8 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 	switch {
 	case action == "retry" && deliveryRefusalCode(refusal) == "unavailable_evidence":
 		item.Status = "needs_repair"
-	case errors.Is(err, errRecoveryDeliveryPending),
+	case deliveryRefusalCode(refusal) == requiredCheckUnproven,
+		errors.Is(err, errRecoveryDeliveryPending),
 		errors.Is(err, errAcceptanceDeliveryProof),
 		errors.Is(err, errAcceptanceLiveCheckProof),
 		errors.Is(err, errRequiredRecoveryLiveCheck),

@@ -1787,6 +1787,16 @@ func handUpProblem(q *Request, p db.Problem, r *contract.ProblemEscalateRequest,
 	by := actor(q, "fleet")
 	if bot != "" {
 		by = "bot:" + bot
+		if p.Source == "task-recovery" && p.HeldAt == nil {
+			if t, latest, _, err := recoveryTarget(q, p, false); err == nil {
+				_, err := planProblemRecoveryGap(q, t, latest, nil)
+				var refusal *HTTPError
+				if errors.As(err, &refusal) && refusal.deliveryReason == requiredCheckUnproven {
+					// This is for the coordinator to decide. A duty reminder cannot supply the missing proof.
+					by = "fleet"
+				}
+			}
+		}
 	}
 	n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: by, Need: need})
 	if err != nil {

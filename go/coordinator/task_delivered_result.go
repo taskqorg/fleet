@@ -300,12 +300,29 @@ func visualReviewOf(q *Request, t db.Task, offer deliveredTaskResult) (none visu
 		checked: check.verdict == "proven", attachedBy: check.by, checkID: check.id}, nil
 }
 
+// A required check that is missing also needs a decision when the result was offered.
+func checkBotOfferedGap(q *Request, offer questionData, visualGap bool) error {
+	if !visualGap && !offer.HumanOnly && offer.FailedCheckExecutionID == "" {
+		return nil
+	}
+	if bot, _ := problemCaller(q); bot != "" {
+		return botGapRefusal(firstString(offer.InstalledGap, offer.FailedCheckSummary, "The offered result lacks required check evidence."))
+	}
+	return nil
+}
+
 // checkVisualReview answers what an agent's acceptance of a visual result records: the design, the conditions it was made
 // under, what the agent checked and what nobody did (task-lifecycle.md, visual acceptance).
 func checkVisualReview(q *Request, t db.Task, offer deliveredTaskResult, r *contract.TaskVisualReview) (s visualReviewSubject, out []string, err error) {
 	gap, err := visualResultGap(q, t, offer.ExecutionID, offer.questionData)
 	if err != nil {
 		return s, nil, err
+	}
+	// Reporting a departure leaves the result open for a decision.
+	if r == nil || strings.TrimSpace(deref(r.Departure)) == "" {
+		if err := checkBotOfferedGap(q, offer.questionData, gap); err != nil {
+			return s, nil, err
+		}
 	}
 	if s, err = visualReviewOf(q, t, offer); err != nil || s.design.ID == "" && r == nil && !gap {
 		return s, nil, err

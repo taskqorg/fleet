@@ -2104,6 +2104,9 @@ func checkHumanAcceptance(q *Request, t db.Task, by string, requireIndependent b
 
 // answerableOffer checks the current result and authority for both decision display and submission.
 func answerableOffer(q *Request, row db.Question, data questionData) (taskAcceptanceResult, error) {
+	if err := checkBotOfferedGap(q, data, false); err != nil {
+		return taskAcceptanceResult{}, err
+	}
 	if data.HumanOnly {
 		t, err := taskLoad(q, deref(row.TaskID))
 		if err != nil {

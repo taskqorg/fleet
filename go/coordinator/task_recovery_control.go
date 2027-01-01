@@ -214,7 +214,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, decides)
 	case "complete_with_gap":
 		var plan deliveredGap
-		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
+		plan, err = planProblemRecoveryGap(q, t, latest, nil)
 		plan.sayUnseen(reason)
 		for _, read := range reads {
 			if err == nil && read.pr.URL == plan.delivery.URL {
