@@ -63,6 +63,11 @@ SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.project_id, e.task_
  FROM execution e LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
  LEFT JOIN experiment l ON l.id=e.experiment_id WHERE e.id=ANY(@ids::text[]);
 
+-- name: EntExecutionRefs :many
+-- The reference uses the same visible execution and task as the full card.
+SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.experiment_id, t.title AS task_title
+ FROM execution e LEFT JOIN task t ON t.id=e.task_id WHERE e.id=ANY(@ids::text[]);
+
 -- name: EntCardResult :many
 -- Results by their ids; preview_id is its newest stored preview (its thumbnail,
 -- else a video's poster), the picture its card shows, as ThreadStoredArtifacts picks it.
