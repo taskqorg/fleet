@@ -304,37 +304,43 @@ WITH RECURSIVE
  ),
  direct_sessions AS (
   SELECT ss.id AS session_id FROM session ss
-  WHERE (ss.task_id = $1 OR (coalesce(nullif(ss.task_id, ''), '') = '' AND ss.id IN (SELECT ft.session_id FROM first_task ft WHERE ft.task_id = $1)))
+  WHERE (ss.task_id = $1 OR (nullif(ss.task_id, '') IS NULL AND ss.id = ANY(ARRAY(SELECT ft.session_id FROM first_task ft WHERE ft.task_id = $1))))
     AND ss.parent_execution_id IS NULL
  ),
- own_execs AS (
+ -- Resolve the task and session roots once and use their keys for children. IN with a
+ -- subquery inside these OR predicates leaves PostgreSQL filtering broad execution scans under RLS.
+ own_roots AS MATERIALIZED (
   SELECT e.id, e.session_id
   FROM execution e
   WHERE e.kind <> 'child_agent'
     AND e.delegation IS NULL
-    AND (
-      e.task_id = $1
-      OR (e.task_id IS NULL AND e.session_id IN (SELECT session_id FROM direct_sessions))
-      OR (e.kind = 'tool_run' AND e.parent_execution_id IN (
-         SELECT p.id FROM execution p
-         WHERE p.kind <> 'child_agent'
-           AND p.delegation IS NULL
-           AND (p.task_id = $1 OR (p.task_id IS NULL AND p.session_id IN (SELECT session_id FROM direct_sessions)))
-      ))
-    )
+    AND (e.task_id = $1 OR (e.task_id IS NULL AND e.session_id = ANY(ARRAY(SELECT session_id FROM direct_sessions))))
+ ),
+ own_execs AS (
+  SELECT id, session_id FROM own_roots
+  UNION
+  SELECT e.id, e.session_id FROM execution e
+  WHERE e.parent_execution_id = ANY(ARRAY(SELECT id FROM own_roots))
+    AND e.kind = 'tool_run' AND e.delegation IS NULL
  ),
  del_seed AS (
   SELECT e.id, e.session_id, (e.delegation IS NOT NULL) AS follow_session
   FROM execution e
-  WHERE (e.parent_execution_id IN (SELECT id FROM own_execs) AND (e.kind = 'child_agent' OR e.delegation IS NOT NULL))
-     OR (e.delegation IS NOT NULL AND (e.delegation->>'parentExecutionId' IN (SELECT id FROM own_execs) OR e.delegation->>'parentSessionId' IN (SELECT session_id FROM direct_sessions)))
+  WHERE e.parent_execution_id = ANY(ARRAY(SELECT id FROM own_execs))
+    AND (e.kind = 'child_agent' OR e.delegation IS NOT NULL)
+  UNION
+  SELECT e.id, e.session_id, true AS follow_session FROM execution e
+  WHERE e.delegation IS NOT NULL
+    AND (e.delegation->>'parentExecutionId' IN (SELECT id FROM own_execs) OR e.delegation->>'parentSessionId' IN (SELECT session_id FROM direct_sessions))
   UNION
   SELECT e.id, e.session_id, true AS follow_session
   FROM execution e
   JOIN session s ON s.id = e.session_id
-  WHERE s.parent_execution_id IN (SELECT id FROM own_execs)
-     OR (s.created_by_execution_id IN (SELECT id FROM own_execs) AND coalesce(nullif(s.task_id, ''), '') = '')
-     OR (s.created_by_session_id IN (SELECT session_id FROM direct_sessions) AND coalesce(nullif(s.task_id, ''), '') = '')
+  WHERE s.parent_execution_id = ANY(ARRAY(SELECT id FROM own_execs))
+     OR (nullif(s.task_id, '') IS NULL AND (
+          s.created_by_execution_id = ANY(ARRAY(SELECT id FROM own_execs))
+       OR s.created_by_session_id = ANY(ARRAY(SELECT session_id FROM direct_sessions))
+     ))
  ),
  del_tree AS (
   SELECT id, session_id, follow_session FROM del_seed
@@ -360,7 +366,7 @@ type TaskAcceptedResultParams struct {
 }
 
 // A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of
-// its own and delegated runs (the lineage of AnalyticsTaskLineage).
+// its own and delegated runs.
 func (q *Queries) TaskAcceptedResult(ctx context.Context, arg TaskAcceptedResultParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, taskAcceptedResult, arg.TaskID, arg.Column2)
 	var result []byte
