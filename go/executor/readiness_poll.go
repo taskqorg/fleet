@@ -268,9 +268,8 @@ func projectCacheDirPath(root, project string) string {
 }
 
 // sandboxPnpmPath returns the first executable pnpm on pathEnv reachable inside harness's sandbox.
-// On Linux/WSL, Antigravity's terminal sandbox replaces $HOME with a minimal tmpfs and does not
-// mount ~/releases/tools or ~/.local/share/fleet/tools, so pnpm under $HOME (outside ~/.local/go)
-// is invisible to the agent.
+// On Linux/WSL, Antigravity's terminal sandbox hides most of $HOME. Launch exposes the guarded
+// Fleet release tools explicitly.
 func sandboxPnpmPath(harness, goos, pathEnv, home string) string {
 	var canonHome, canonGoDir string
 	if goos == "linux" && harness == "antigravity" && home != "" {
@@ -288,7 +287,7 @@ func sandboxPnpmPath(harness, goos, pathEnv, home string) string {
 		}
 		if canonHome != "" {
 			cp := canonPath(p)
-			if under(cp, canonHome) && !under(cp, canonGoDir) {
+			if under(cp, canonHome) && !under(cp, canonGoDir) && !antigravityReleaseTool(p) {
 				continue
 			}
 		}

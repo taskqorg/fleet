@@ -13,6 +13,8 @@ import (
 	"unicode"
 
 	"golang.org/x/sys/unix"
+
+	"fleet/harnessrelease"
 )
 
 const (
@@ -288,18 +290,46 @@ func trustedGoToolBindPaths(wrapper, lock string) (string, string, bool) {
 	return wrapper, lock, true
 }
 
-// addAntigravityGoTool names the helper's folder to Antigravity, whose terminal sandbox shows of the data folder only
-// what `--add-dir` names: without the helper of GOFLAGS no go command builds. The folder holds the helper and its lock,
-// nothing else. The capability probe names it too, so a CLI that refused the folder fails there and not in a task.
-// `--add-dir` also asks for writing, so only a folder that the guard around the CLI binds read-only (an
-// install path, bwrapGuardArgs) is named.
+// addAntigravityGoTool exposes the Go helper and the managed Node and pnpm directories to the terminal sandbox.
+// The capability probe uses the same arguments. --add-dir can grant writes, so require the Linux outer guard.
 func addAntigravityGoTool(cmd *exec.Cmd) {
+	if runtime.GOOS != "linux" {
+		return
+	}
 	flags, _ := envLookup(cmd.Env, "GOFLAGS")
 	lock, _ := envLookup(cmd.Env, goToolLockEnv)
 	wrapper, _, ok := trustedGoToolBindPaths(goFlagsToolexec(flags), lock)
 	if dir := filepath.Dir(wrapper); ok && slices.ContainsFunc(installPaths(), func(p string) bool { return under(dir, p) }) {
 		cmd.Args = append(cmd.Args, "--add-dir", dir)
 	}
+	path, _ := envLookup(cmd.Env, "PATH")
+	for _, name := range []string{"node", "pnpm"} {
+		for _, dir := range filepath.SplitList(path) {
+			executable := filepath.Join(dir, name)
+			if antigravityReleaseTool(executable) {
+				cmd.Args = append(cmd.Args, "--add-dir", filepath.Dir(executable))
+				break
+			}
+		}
+	}
+}
+
+// antigravityReleaseTool is shared by launch and Linux web-build readiness. Require a canonical tool path
+// below its own release tree so PATH aliases cannot expose a different folder.
+func antigravityReleaseTool(executable string) bool {
+	if !filepath.IsAbs(executable) {
+		return false
+	}
+	dir := filepath.Dir(executable)
+	guarded := slices.ContainsFunc(installPaths(), func(root string) bool {
+		toolRoot := filepath.Join(root, harnessrelease.Tools.Dir, filepath.Base(executable))
+		return filepath.Base(root) == "releases" && dir != toolRoot && under(dir, toolRoot)
+	})
+	if !guarded || canonPath(executable) != executable {
+		return false
+	}
+	_, err := exec.LookPath(executable)
+	return err == nil
 }
 
 func shouldLockGoTool(args []string) bool {

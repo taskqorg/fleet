@@ -901,6 +901,13 @@ func antigravitySeesGoHelper(t *testing.T) {
 	if st, err := os.Lstat(wrapper); err != nil || !st.Mode().IsRegular() || st.Size() != 4 {
 		t.Fatalf("the helper must be a file of its own, a link leads out of the sandbox: %v %v", st, err)
 	}
+	releases := filepath.Join(root, "releases")
+	node := filepath.Join(releases, "tools", "node", "pin", "node-v26-linux-x64", "bin")
+	pnpm := filepath.Join(releases, "tools", "pnpm", "pin")
+	for name, dir := range map[string]string{"node": node, "pnpm": pnpm} {
+		noErr(t, os.MkdirAll(dir, 0o700))
+		noErr(t, os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o700))
+	}
 	for _, tc := range []struct {
 		name, harness, guarded string
 		readOnly, want         bool
@@ -911,12 +918,18 @@ func antigravitySeesGoHelper(t *testing.T) {
 		{"Claude sees the host", "claude", "shell-guard", false, false},
 	} {
 		installGuard = &installSet{Paths: []string{filepath.Join(root, tc.guarded)}}
+		if tc.guarded == "shell-guard" {
+			installGuard.Paths = append(installGuard.Paths, releases)
+		}
 		cmd := newCmd("/bin/echo", root)
+		setEnv(cmd, "PATH", strings.Join([]string{node, pnpm}, string(os.PathListSeparator)))
 		applyWorkerGoToolEnv(cmd, wrapper, lock)
 		_, err := harnessCacheProfile(cmd, &workerSpec{DataDir: root, ProjectID: "p", Harness: tc.harness, Profile: M{"readOnly": tc.readOnly}})
 		noErr(t, err)
-		if got := slices.Contains(cmd.Args, filepath.Dir(wrapper)); got != tc.want {
-			t.Errorf("%s: helper folder named %v: %v", tc.name, got, cmd.Args)
+		for _, dir := range []string{filepath.Dir(wrapper), node, pnpm} {
+			if got, want := slices.Contains(cmd.Args, dir), tc.want && runtime.GOOS == "linux"; got != want {
+				t.Errorf("%s: directory %s named %v: %v", tc.name, dir, got, cmd.Args)
+			}
 		}
 	}
 	noErr(t, os.Remove(wrapper))
