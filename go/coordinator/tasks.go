@@ -2747,15 +2747,15 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := experimentRefusal(q, id, nil); err != nil {
 		return err
 	}
-	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
-		return err
-	}
 	evidence, err := basis.record(q, by)
 	if err != nil {
 		return err
 	}
 	gap, err := basis.recordedGap(q, id, evidence)
 	if err != nil {
+		return err
+	}
+	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{

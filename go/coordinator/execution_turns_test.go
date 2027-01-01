@@ -8813,10 +8813,16 @@ func TestSQLRules(t *testing.T) {
 							SELECT o||m||id,id,project_id,o,true,'Seen.','v1.2.3',now()-m*interval '1 minute',by,'` + externalCheckBinding(key, pr) + `','capture','` + pr.ReleaseTarget + `'
 							FROM task, (VALUES ('failed',9,'` + by + `'),('affirmative',5,'` + by + `'),('affirmative',2,'` + later + `')) c(o,m,by) WHERE id=$1`
 					}
+					cleanVisual := c.name == "previously supported later report"
+					var botAgent string
+					if cleanVisual {
+						botAgent = recoveryBot(t, project).agent
+					}
 					for _, r := range []struct {
 						name, agent, departure, unsaid, prepare, conditions, passed string
 						person                                                      *Person
 						want                                                        int
+						cleanOffer, complete                                        bool
 					}{
 						{name: "outside agent", person: owner, want: ok},
 						{name: "machine login", person: machine, want: ok},
@@ -8839,9 +8845,14 @@ func TestSQLRules(t *testing.T) {
 						{name: "failure lifted by a pass of another login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, machine.Email), want: ok},
 						{name: "the same, then a pass of the accepting login", person: owner, passed: machine.Email, prepare: passedBy(machine.Email, testOwnerEmail), want: ok},
 						{name: "departure", person: owner, departure: "The total row is missing.", want: ok},
+						{name: "bot with unchecked items", person: owner, agent: botAgent, want: 409, cleanOffer: true},
+						{name: "bot with complete comparison", person: owner, agent: botAgent, want: 200, cleanOffer: true, complete: true},
+						{name: "person's agent with unchecked items", person: owner, want: 200, cleanOffer: true},
+						{name: "bot reports a departure", person: owner, agent: botAgent, departure: "The total row is missing.", want: 200, cleanOffer: true},
 					} {
 						const byPerson = "a project that wants a person"
-						if !offer.HumanOnly && !human && r.name != byPerson || r.passed != "" && check == "" { // complete evidence; no check
+						if r.cleanOffer && !cleanVisual || !r.cleanOffer && !offer.HumanOnly && !human && r.name != byPerson ||
+							r.passed != "" && check == "" {
 							continue
 						}
 						undo, ctx, call := errors.New("rollback visual review"), e.ctx, &hubFleetCall{auth: &hubAuthContext{connID: "invented"}}
@@ -8875,7 +8886,9 @@ func TestSQLRules(t *testing.T) {
 							var accepted contract.TaskDetail
 							accept := func(departure string) (err error) {
 								review := &contract.TaskVisualReview{Checked: "The card matches.", NotChecked: "The phone layout.", Departure: strPtr(departure)}
-								if r.unsaid != "" {
+								if r.complete {
+									review.NotChecked = ""
+								} else if r.unsaid != "" {
 									review.NotChecked = " "
 								} else if r.passed != "" && r.want != 200 {
 									review = nil // complete evidence needs none
@@ -8888,6 +8901,12 @@ func TestSQLRules(t *testing.T) {
 								return err
 							}
 							next := deliveredDecision(q, before, nil)
+							if r.cleanOffer {
+								gap, err := visualResultGap(q, before, offer.ExecutionID, offer.questionData)
+								if err != nil || gap || next == nil {
+									return fmt.Errorf("expected an offer with no verification gap, got gap=%t, next=%+v: %v", gap, next, err)
+								}
+							}
 							if view := deliveredTaskResultFor(q, before); r.name == byPerson && (view.CanSettle || next.Owner == "coordinator") {
 								return fmt.Errorf("an agent may decide: %+v, %+v", view, next)
 							}
@@ -8906,6 +8925,15 @@ func TestSQLRules(t *testing.T) {
 								return fmt.Errorf("HTTP %d, want %d, task %s: %v", code, r.want, row.State, err)
 							}
 							if code != 200 {
+								if r.cleanOffer {
+									again, offered := deliveredTaskResultOf(row)
+									after := deliveredDecision(q, row, nil)
+									if denied.deliveryReason != requiredCheckUnproven || row.State != db.TaskStateWaiting ||
+										row.AcceptedAt != nil || !offered || again.ResultID != offer.ResultID || after == nil || *after != *next {
+										return fmt.Errorf("the bot refusal changed the offer or next action: %v, %s, %+v", err, row.State, after)
+									}
+									t.Logf("%s: HTTP %d, task %s, same offer and next action for %s", r.name, code, row.State, after.Owner)
+								}
 								return undo
 							}
 							conditions := firstString(r.conditions, "Matches the approved design. Deviations go to the owner.")
@@ -8918,6 +8946,9 @@ func TestSQLRules(t *testing.T) {
 							if r.departure != "" {
 								if view := deliveredTaskResultFor(q, row); !strings.Contains(view.Summary, r.departure) || strings.Contains(view.Summary, "reported by execution:") || view.CanSettle || deliveredDecision(q, row, nil).Owner == "coordinator" {
 									return fmt.Errorf("the departure is not with the owner: %+v", view)
+								}
+								if r.cleanOffer {
+									t.Logf("%s: task %s, decision with %s", r.name, row.State, deliveredDecision(q, row, nil).Owner)
 								}
 								if err := accept(""); !errors.As(err, &denied) || denied.Code != 403 {
 									return fmt.Errorf("an agent overrode a departure: %v", err)
@@ -8945,18 +8976,28 @@ func TestSQLRules(t *testing.T) {
 								}
 								live = "live check: passed, attached by " + by + " (record "
 							}
-							for _, said := range []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", "not checked: The phone layout.", live, "not seen live: A host runs low on disk."} {
+							statements := []string{"approved design ", ", chosen by Owner", "conditions: " + conditions, "checked: The card matches.", live, "not seen live: A host runs low on disk."}
+							if !r.complete {
+								statements = append(statements, "not checked: The phone layout.")
+							}
+							for _, said := range statements {
 								if !strings.Contains(checked, said) {
 									return fmt.Errorf("the acceptance does not say %q: %+v", said, stored)
 								}
 							}
-							if stored.AutomaticBy != nil || !strings.Contains(stored.Gap, "The phone layout.") {
+							if stored.AutomaticBy != nil || r.complete && stored.Gap != "" || !r.complete && !strings.Contains(stored.Gap, "The phone layout.") {
 								return fmt.Errorf("the acceptance lost its evidence: %+v", stored)
+							}
+							if r.cleanOffer {
+								t.Logf("%s: task %s, recorded gap %q", r.name, row.State, stored.Gap)
+								if !hub {
+									return undo
+								}
 							}
 							if shown := accepted.AcceptanceEvidence.Actor; hub != (shown == "Session for unnamed") || shown == testOwnerEmail || deref(accepted.AcceptedBy) != shown || stored.Actor != shown {
 								return fmt.Errorf("an outside agent's acceptance is shown as %q by %q", shown, deref(accepted.AcceptedBy))
 							}
-							if r.passed != "" {
+							if r.passed != "" || r.cleanOffer {
 								return undo
 							}
 							var gap string
