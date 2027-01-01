@@ -29,7 +29,7 @@ type Flow =
   | { kind: 'limit'; item: Item; returnTo: ReturnTarget };
 
 export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => void }) {
-  const status = useOp('access_status', {});
+  const status = useOp('access_status', {}, { quiet: 5000 });
   const hosts = useOp('hosts_list', {}, { every: 15_000, quiet: 5000 });
   const me = useOp('me', {});
   const local = useLocalAgents();
@@ -287,7 +287,7 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
   // check after that is this key's result. late: none came within 30 s; the item shows as it is, with its Check button.
   const [added, setAdded] = createSignal<number | null>(null);
   const [late, setLate] = createSignal(false);
-  const live = useOp('access_status', {});
+  const live = useOp('access_status', {}, { quiet: 5000 });
   const item = () => live.data?.items.find(i => i.id === `connection:${guide()?.connection}`) ?? null;
   const healthAt = () => item()?.lastCheck?.healthAt ?? item()?.lastCheck?.at ?? 0;
   const result = createMemo(() => {
