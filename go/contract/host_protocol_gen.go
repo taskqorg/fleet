@@ -4240,10 +4240,12 @@ func (v *PublishingHostRecord) Validate() error {
 func (*PublishingHostRecord) Closed() bool { return true }
 
 type PublishingHostRecordReply struct {
-	MergeQueuePolicy  *string `json:"mergeQueuePolicy,omitempty"`
-	MergeScopeChecked *bool   `json:"mergeScopeChecked,omitempty"`
-	Ok                bool    `json:"ok"`
-	ProblemCode       *string `json:"problemCode,omitempty"`
+	DraftRebaseChecked  *bool    `json:"draftRebaseChecked,omitempty"`
+	DraftRebaseEventIds []string `json:"draftRebaseEventIds,omitempty"`
+	MergeQueuePolicy    *string  `json:"mergeQueuePolicy,omitempty"`
+	MergeScopeChecked   *bool    `json:"mergeScopeChecked,omitempty"`
+	Ok                  bool     `json:"ok"`
+	ProblemCode         *string  `json:"problemCode,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

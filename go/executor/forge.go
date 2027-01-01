@@ -79,7 +79,8 @@ type forgeContext struct {
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
 	checkpointRetirement func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error)
 	openPublishingPack   func() (io.ReadCloser, error)
-	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
+	checkPublishingScope func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
+	draftRebaseRead      bool
 	// pushSource: the exact commit publish_draft read and records; the push sends this object, not HEAD resolved again.
 	pushSource         string
 	dryRun             bool // the readiness check: the push asks the forge and changes nothing
@@ -379,7 +380,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId to rebase your own open draft and request review after push. Only the Fleet repository rebases a ready PR, with the stored passing review artifactId. To correct the description of your open request, supply replaces: nothing is pushed.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. In other repositories omit artifactId: Fleet can rebase your open draft or first convert your ready PR/MR with a confirmed conflict to draft, then you request review. For a ready PR in Fleet's own repository supply the stored passing review artifactId. To correct the description of your open request, supply replaces: nothing is pushed.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -583,7 +584,8 @@ type forgeBranchRule struct {
 }
 
 type forgeGraphQLQueueReply struct {
-	Data struct {
+	Errors []jsonValue `json:"errors"`
+	Data   struct {
 		Repository struct {
 			PullRequest struct {
 				ID                  string `json:"id"`
@@ -907,6 +909,7 @@ type publishingAdapter interface {
 	postCodeReview(ctx forgeContext, sha, desc, targetURL string) error
 	readbackCodeReview(ctx forgeContext, sha, desc, targetURL string) (string, string, bool, error)
 	markReady(ctx forgeContext, pr pubView) error
+	markDraft(ctx forgeContext, pr pubView) error
 	requestMerge(ctx forgeContext, pr *pubView, method string) error
 	cancelMergeRequest(ctx forgeContext, pr pubView) (bool, bool, error)
 	// bodyCall: the command that reads a request, the field of its description and the method that writes it.
@@ -1077,7 +1080,7 @@ func (a githubAdapter) createDraft(ctx forgeContext, title, body string) (pubVie
 }
 
 func (a githubAdapter) viewSelector(ctx forgeContext) string {
-	if ctx.Branch != "" {
+	if ctx.Branch != "" && !ctx.draftRebaseRead {
 		return ctx.Branch
 	}
 	return strconv.FormatInt(ctx.Number, 10)
@@ -1085,7 +1088,7 @@ func (a githubAdapter) viewSelector(ctx forgeContext) string {
 
 func (a githubAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubView, M, error) {
 	fields := "id,number,url,isDraft,state,baseRefName,headRefOid,headRefName,mergeable,statusCheckRollup,mergeStateStatus,autoMergeRequest"
-	if a.declaresNoMergeQueue(ctx, ctx.Base) {
+	if ctx.draftRebaseRead || a.declaresNoMergeQueue(ctx, ctx.Base) {
 		fields += ",isCrossRepository"
 	}
 	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "pr", "view", a.viewSelector(ctx), "--repo", a.repoArg(ctx), "--json", fields))
@@ -1125,9 +1128,21 @@ func (a githubAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 	if m == nil {
 		m = M{}
 	}
-	if pr.State == "OPEN" && pr.Number > 0 && !pr.IsDraft {
-		if info, err := a.mergeQueueInfo(ctx, pr.Number); err == nil {
-			observed := info.Data.Repository.PullRequest
+	if _, ok := m["isDraft"].(bool); ctx.draftRebaseRead && !ok {
+		return pubView{}, nil, errors.New("draft rebase could not confirm the PR's draft state")
+	}
+	if pr.State == "OPEN" && pr.Number > 0 && (!pr.IsDraft || ctx.draftRebaseRead) {
+		info, err := a.mergeQueueInfo(ctx, pr.Number)
+		observed := info.Data.Repository.PullRequest
+		if ctx.draftRebaseRead && (err != nil || len(info.Errors) != 0 || pr.ID == "" || observed.ID != pr.ID ||
+			observed.HeadRefOid != pr.HeadRefOid || observed.BaseRefName != pr.BaseRefName ||
+			pr.IsCrossRepository == nil || *pr.IsCrossRepository) {
+			return pubView{}, nil, errors.New("draft rebase could not confirm the same-repository PR and its merge queue state")
+		}
+		if err == nil {
+			if ctx.draftRebaseRead && observed.AutoMergeRequest != nil {
+				view.AutoMergeEnabled = true
+			}
 			if mq := observed.MergeQueueEntry; mq != nil {
 				entry := M{"state": mq.State}
 				if mq.Position != nil {
@@ -1156,8 +1171,11 @@ func (a githubAdapter) mergeQueueInfo(ctx forgeContext, number int64) (forgeGrap
 		return r, errors.New("invalid pull request number")
 	}
 	fields := "id autoMergeRequest{enabledAt} mergeQueueEntry{id state position}"
+	if ctx.draftRebaseRead || a.declaresNoMergeQueue(ctx, ctx.Base) {
+		fields += " headRefOid baseRefName"
+	}
 	if a.declaresNoMergeQueue(ctx, ctx.Base) {
-		fields += " headRefOid baseRefName isMergeQueueEnabled"
+		fields += " isMergeQueueEnabled"
 	}
 	q := `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){` + fields + `}}}`
 	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "graphql", "-f", "query="+q, "-f", "owner="+parts[0], "-f", "name="+parts[1], "-F", "n="+strconv.FormatInt(number, 10)))
@@ -1278,6 +1296,11 @@ func (a githubAdapter) markReady(ctx forgeContext, pr pubView) error {
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
 	return nil
+}
+
+func (a githubAdapter) markDraft(ctx forgeContext, pr pubView) error {
+	const query = `mutation($id:ID!){change:convertPullRequestToDraft(input:{pullRequestId:$id}){request:pullRequest{draft:isDraft}}}`
+	return sendDraftConversion(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "graphql", "-f", "query="+query, "-f", "id="+pr.NodeID))
 }
 
 func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string) error {
@@ -1606,6 +1629,19 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 			return pubView{}, nil, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 		}
 		mr = typedRaw[gitlabMRView](b)
+		if ctx.draftRebaseRead {
+			merge := typedRaw[struct {
+				Enabled *bool `json:"merge_when_pipeline_succeeds"`
+				Draft   *bool `json:"draft"`
+				WIP     *bool `json:"work_in_progress"`
+			}](b)
+			if mr.SourceProjectID == 0 || mr.SourceProjectID != mr.TargetProjectID || mr.Labels == nil || merge.Enabled == nil {
+				return pubView{}, nil, errors.New("draft rebase could not confirm the same-project MR and its merge queue state")
+			}
+			if merge.Draft == nil && merge.WIP == nil {
+				return pubView{}, nil, errors.New("draft rebase could not confirm the MR's draft state")
+			}
+		}
 	} else {
 		endpoint := "projects/" + a.projPath(ctx) + "/merge_requests?state="
 		source := "&source_branch=" + url.QueryEscape(ctx.Branch)
@@ -1738,6 +1774,34 @@ func (a gitlabAdapter) markReady(ctx forgeContext, pr pubView) error {
 	}
 	if _, stderr, err := forgeRun(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--method", "PUT", "projects/"+a.projPath(ctx)+"/merge_requests/"+strconv.FormatInt(pr.Number, 10), "-f", "title="+readyTitle)); err != nil {
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
+	}
+	return nil
+}
+
+func (a gitlabAdapter) markDraft(ctx forgeContext, pr pubView) error {
+	const query = `mutation($path:ID!,$iid:String!){change:mergeRequestSetDraft(input:{projectPath:$path,iid:$iid,draft:true}){request:mergeRequest{draft} errors}}`
+	return sendDraftConversion(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "graphql", "-f", "query="+query,
+		"-f", "path="+ctx.Repo, "-f", "iid="+strconv.FormatInt(pr.Number, 10)))
+}
+
+func sendDraftConversion(cmd *exec.Cmd) error {
+	body, stderr, err := forgeRun(cmd)
+	if err != nil {
+		return forgeSanitizeErr("project-draft-conversion-unconfirmed", stderr, err)
+	}
+	reply := typedRaw[struct {
+		Errors []jsonValue `json:"errors"`
+		Data   struct {
+			Change struct {
+				Errors  []string `json:"errors"`
+				Request struct {
+					Draft bool `json:"draft"`
+				} `json:"request"`
+			} `json:"change"`
+		} `json:"data"`
+	}](body)
+	if len(reply.Errors) != 0 || len(reply.Data.Change.Errors) != 0 || !reply.Data.Change.Request.Draft {
+		return errors.New("project-draft-conversion-unconfirmed: forge did not confirm draft state")
 	}
 	return nil
 }
@@ -2116,7 +2180,8 @@ func mergeScopeAckKey(ctx forgeContext, reqID string, pr pubView, base string) s
 
 // journalPublishingAck is journalPublishingRecord that also names why no acknowledgment came back.
 func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, reqID string, rawResult M, failure *string) (contract.PublishingHostRecordReply, string) {
-	if (!ctx.ReportPublishing && action != contract.ForgeMergeScopeCheck) || ctx.HostId == "" || ctx.Journal == "" || (pr.Number <= 0 && action != "record_code_review") {
+	draftRebase := action == contract.ForgeDraftRebaseCheck || action == contract.ForgeDraftRebaseConverted
+	if (!ctx.ReportPublishing && action != contract.ForgeMergeScopeCheck && !draftRebase) || ctx.HostId == "" || ctx.Journal == "" || (pr.Number <= 0 && action != "record_code_review") {
 		return contract.PublishingHostRecordReply{}, ""
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
@@ -2159,8 +2224,10 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 	}
 	if action == contract.ForgeMergeScopeCheck {
 		rec.SourceExecutionId = nil // The coordinator binds the source from the owning command.
-		if ctx.checkMergePermission != nil {
-			reply, err := ctx.checkMergePermission(rec)
+	}
+	if action == contract.ForgeMergeScopeCheck || draftRebase {
+		if ctx.checkPublishingScope != nil {
+			reply, err := ctx.checkPublishingScope(rec)
 			if err != nil {
 				return contract.PublishingHostRecordReply{}, "coordinator request failed: " + err.Error()
 			}
@@ -2183,7 +2250,7 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 		}
 		key = prefix + ":" + newID()
 	}
-	awaitReply := action == contract.ForgeMergeScopeCheck || action == "record_code_review" || failure != nil ||
+	awaitReply := action == contract.ForgeMergeScopeCheck || draftRebase || action == "record_code_review" || failure != nil ||
 		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil) ||
 		rawResult["draftRebase"] == true
 	if awaitReply {
@@ -2361,11 +2428,12 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Only the writer's own open draft is replaced; its review follows the push. A ready request is refused: no
-	// reviewer can check out an unpushed head here, so an artifactId could not prove a review of it.
 	if !validForgeHex40(expectedSha) || !validForgeHex40(args.leaseSHA) || expectedSha == args.leaseSHA ||
 		args.Number == nil || *args.Number <= 0 || reqID == "" {
 		return nil, errors.New("rebase recovery requires the existing PR/MR number, distinct exact local and remote heads and requestId; read status and use the owning branch")
+	}
+	if args.ArtifactId != nil {
+		return nil, errors.New("omit artifactId for this rebase recovery route; request independent review after publication")
 	}
 	if ctx.SkipWorktreeHead || ctx.Branch == "main" || ctx.Branch == strings.TrimPrefix(ctx.Base, "refs/heads/") {
 		return nil, errors.New("publication authority unavailable")
@@ -2376,32 +2444,70 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	if err := forgeVerifyBranchHead(ctx, expectedSha); err != nil {
 		return nil, err
 	}
-	existing, ok, err := adapter.findOpen(ctx)
+	ctx.Number, ctx.draftRebaseRead = *args.Number, true
+	existing, facts, err := readDraftRebaseRequest(ctx, adapter, args.leaseSHA)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, errors.New("rebase recovery needs an open PR/MR; contact the orchestrator about the closed PR/MR")
+	converted := !existing.IsDraft
+	var actor string
+	if converted {
+		if err := requireDraftRebaseConflict(ref, existing, facts); err != nil {
+			return nil, err
+		}
+		actor, err = adapter.verifyActorAndPush(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if existing.Number != *args.Number {
-		return nil, errors.New("rebase recovery could not bind the existing PR/MR; read status or contact the orchestrator")
+	admission, err := checkDraftRebase(ctx, ref, adapter, contract.ForgeDraftRebaseCheck, existing, reqID, nil)
+	if err != nil {
+		return nil, err
 	}
-	if existing.HeadRefOid != args.leaseSHA {
-		return nil, fmt.Errorf("stale remote lease: PR/MR #%d is on %s; read status and reconcile the branch before retrying", existing.Number, existing.HeadRefOid)
+	existing, facts, err = readDraftRebaseRequest(ctx, adapter, args.leaseSHA)
+	if err != nil {
+		return nil, err
 	}
-	if existing.AutoMergeEnabled || existing.MergeQueued {
-		return nil, errors.New("rebase recovery requires an open PR/MR with no active merge request; contact the orchestrator")
+	if existing.IsDraft != !converted {
+		return nil, errors.New("draft state changed during rebase recovery; read PR/MR status before retrying")
 	}
-	if !existing.IsDraft {
-		return nil, fmt.Errorf("PR/MR #%d is ready for review; only a draft can be rebased here", existing.Number)
+	if converted {
+		if err := requireDraftRebaseConflict(ref, existing, facts); err != nil {
+			return nil, err
+		}
+		if err := adapter.markDraft(ctx, existing); err != nil {
+			return nil, fmt.Errorf("draft conversion unconfirmed; read PR/MR status before retrying: %w", err)
+		}
+		existing.IsDraft = true
+		_, err := checkDraftRebase(ctx, ref, adapter, contract.ForgeDraftRebaseConverted, existing, reqID, M{
+			"actor": actor, "eventIds": append([]string{}, admission.DraftRebaseEventIds...),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("Fleet converted PR/MR #%d to draft; publication stopped. Read PR/MR and task status before retrying: %w", existing.Number, err)
+		}
+		existing, _, err = readDraftRebaseRequest(ctx, adapter, args.leaseSHA)
+		if err != nil {
+			return nil, fmt.Errorf("Fleet converted PR/MR #%d to draft; publication stopped. Read status before retrying: %w", ctx.Number, err)
+		}
+		if !existing.IsDraft {
+			return nil, fmt.Errorf("Fleet converted PR/MR #%d to draft, but the request is ready again. Read status before retrying", ctx.Number)
+		}
 	}
 	ctx.pushSource = expectedSha
 	if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
+		if converted {
+			return nil, fmt.Errorf("Fleet left PR/MR #%d in draft after the push failed. Read the live branch and PR/MR status before retrying: %w", existing.Number, err)
+		}
 		return nil, err
 	}
-	updated, ok, err := adapter.findOpen(ctx)
+	updated, _, err := adapter.liveStatus(ctx, false)
 	// The accepted lease push moved the branch; the request may still name the leased head for a while.
-	if err != nil || !ok || updated.Number != existing.Number || updated.HeadRefOid != expectedSha && updated.HeadRefOid != args.leaseSHA {
+	if err != nil || updated.State != "OPEN" || !updated.IsDraft || updated.AutoMergeEnabled || updated.MergeQueued ||
+		updated.Number != existing.Number || updated.HeadRefName != ctx.Branch || updated.BaseRefName != ctx.Base ||
+		updated.HeadRefOid != expectedSha && updated.HeadRefOid != args.leaseSHA {
+		if converted {
+			return nil, fmt.Errorf("Fleet converted PR/MR #%d to draft and pushed, but readback is unconfirmed. Read the PR/MR and branch status before retrying", ctx.Number)
+		}
 		return nil, errors.New("rebase recovery readback unconfirmed; read the existing PR/MR status before retrying")
 	}
 	updated = withPushedHead(updated, expectedSha)
@@ -2415,6 +2521,43 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	}
 	recordPublishingToJournal(ctx, ref, adapter, projectpublisher.RepublishDraft, updated, reqID, out)
 	return out, nil
+}
+
+func readDraftRebaseRequest(ctx forgeContext, adapter publishingAdapter, lease string) (pubView, M, error) {
+	pr, facts, err := adapter.liveStatus(ctx, false)
+	if err != nil {
+		return pubView{}, nil, err
+	}
+	if pr.Number != ctx.Number || pr.HeadRefName != ctx.Branch || pr.BaseRefName != ctx.Base {
+		return pubView{}, nil, errors.New("rebase recovery needs the open PR/MR for the granted branch and target; read status")
+	}
+	if pr.State != "OPEN" {
+		return pubView{}, nil, fmt.Errorf("PR/MR #%d is not open (forge state %q); read status before retrying", pr.Number, pr.State)
+	}
+	if pr.HeadRefOid != lease {
+		return pubView{}, nil, fmt.Errorf("stale remote lease: PR/MR #%d is on %s; read status and reconcile the branch before retrying", pr.Number, pr.HeadRefOid)
+	}
+	if pr.AutoMergeEnabled || pr.MergeQueued {
+		return pubView{}, nil, errors.New("rebase recovery requires an open PR/MR with no active merge request; contact the orchestrator")
+	}
+	return pr, facts, nil
+}
+
+func requireDraftRebaseConflict(ref contract.RepoRef, pr pubView, facts M) error {
+	hasConflicts, _ := facts["has_conflicts"].(bool)
+	if contract.ForgeBaseState(ref.Provider, pr.Mergeable, pr.MergeStateStatus, hasConflicts, pr.HeadRefOid, time.Now()).Class != contract.BaseStateConflict {
+		return fmt.Errorf("PR/MR #%d is ready for review; rebase here requires a confirmed target-branch conflict. Read status", pr.Number)
+	}
+	return nil
+}
+
+func checkDraftRebase(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, request string, facts M) (contract.PublishingHostRecordReply, error) {
+	reply, cause := journalPublishingAck(ctx, ref, adapter, action, pr, request, facts, nil)
+	if !reply.Ok || reply.DraftRebaseChecked == nil || !*reply.DraftRebaseChecked || cause != "" {
+		return reply, fmt.Errorf("Fleet could not confirm draft rebase ownership and stops (%s); read task and PR/MR status before retrying",
+			firstStr(cause, "coordinator acknowledgment missing"))
+	}
+	return reply, nil
 }
 
 func applyStaleBaseMetadata(out M, u staleBaseUpdate) M {
@@ -3127,7 +3270,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		KeepBranch:         p.KeepBranch != nil && *p.KeepBranch,
 		HygieneStep:        str0(p.HygieneStep), HygieneRequestState: str0(p.HygieneRequestState),
 		HygieneRepositoryID: hygieneRepoID,
-		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+		checkPublishingScope: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)
 			if failure != nil {

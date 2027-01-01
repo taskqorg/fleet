@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("publishing route", publishingRouteSurvivesShortFault)
 	t.Run("lease", gitlabRebaseKeepsNewerHead)
 	t.Run("draft rebase", gitlabDraftRebaseNeedsNoReview)
-	t.Run("ready rebase", gitlabReadyRebaseIsRefused)
+	t.Run("ready rebase", readyRebaseRequiresAConflictAndAdmission)
 	t.Run("review commit", reviewReadsThePushedCommit)
 	t.Run("review commands", reviewerRunsOnlyTheHead)
 	t.Run("start origin", startNeedsItsRepository)
@@ -440,7 +441,7 @@ func publishingRouteSurvivesShortFault(t *testing.T) {
 }
 
 func gitlabRebaseKeepsNewerHead(t *testing.T) {
-	_, pushed, err := gitlabRebase(t, strings.Repeat("c", 40), false)
+	_, pushed, _, err := draftRebase(t, draftRebaseFixture{head: strings.Repeat("c", 40)})
 	if err == nil || !strings.Contains(err.Error(), "stale remote lease") || pushed != "" {
 		t.Fatalf("a rebase over a newer remote commit: %v, pushed %q", err, pushed)
 	}
@@ -449,54 +450,165 @@ func gitlabRebaseKeepsNewerHead(t *testing.T) {
 // The request still names the leased head after the push, as GitLab does for a while.
 func gitlabDraftRebaseNeedsNoReview(t *testing.T) {
 	leased, rebased := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	out, pushed, err := gitlabRebase(t, leased, true)
-	if err != nil || !strings.Contains(pushed, "--force-with-lease=refs/heads/fleet/fixture:"+leased) ||
-		!strings.Contains(pushed, rebased+"^{commit}") || !strings.Contains(enc(out), rebased) {
+	out, pushed, converted, err := draftRebase(t, draftRebaseFixture{draft: true})
+	if err != nil || converted || !strings.Contains(pushed, "--force-with-lease=refs/heads/fleet/fixture:"+leased) ||
+		!strings.Contains(pushed, rebased+"^{commit}") || out["headSha"] != rebased {
 		t.Fatalf("a draft rebase without a review: %v, pushed %q, answered %s", err, pushed, enc(out))
 	}
 }
 
-func gitlabReadyRebaseIsRefused(t *testing.T) {
-	_, pushed, err := gitlabRebase(t, strings.Repeat("a", 40), false)
-	if err == nil || !strings.Contains(err.Error(), "is ready for review") || pushed != "" {
-		t.Fatalf("a ready merge request rebased: %v, pushed %q", err, pushed)
+func readyRebaseRequiresAConflictAndAdmission(t *testing.T) {
+	for _, provider := range []string{"github", "gitlab"} {
+		for _, c := range []struct {
+			name      string
+			fixture   draftRebaseFixture
+			want      string
+			converted bool
+		}{
+			{"confirmed conflict", draftRebaseFixture{conflict: true}, "", true},
+			{"only behind", draftRebaseFixture{}, "requires a confirmed", false},
+			{"unknown", draftRebaseFixture{unknown: true}, "requires a confirmed", false},
+			{"fork", draftRebaseFixture{conflict: true, fork: true}, "could not confirm", false},
+			{"auto-merge", draftRebaseFixture{conflict: true, autoMerge: true}, "no active merge request", false},
+			{"queued", draftRebaseFixture{conflict: true, queued: true}, "no active merge request", false},
+			{"human stop", draftRebaseFixture{conflict: true, stop: "draft_rebase_check"}, "human stop", false},
+			{"human stop during conversion", draftRebaseFixture{conflict: true, stop: "draft_rebase_converted"}, "publication stopped", true},
+			{"head moved during conversion", draftRebaseFixture{conflict: true, changed: true}, "stale remote lease", true},
+			{"merge requested during conversion", draftRebaseFixture{conflict: true, lateMerge: true}, "no active merge request", true},
+			{"push failed", draftRebaseFixture{conflict: true, pushFailed: true}, "left PR/MR #131 in draft", true},
+		} {
+			c.fixture.provider = provider
+			out, pushed, converted, err := draftRebase(t, c.fixture)
+			if c.want == "" {
+				if err != nil || !converted || !strings.Contains(pushed, "--force-with-lease=") || out["isDraft"] != true {
+					t.Errorf("%s %s: %v, converted %v, pushed %q, result %v", provider, c.name, err, converted, pushed, out)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), c.want) || pushed != "" || converted != c.converted {
+				t.Errorf("%s %s: %v, converted %v, pushed %q", provider, c.name, err, converted, pushed)
+			}
+		}
 	}
 }
 
-// gitlabRebase republishes the rebased head b over leased head a while GitLab shows head; it returns the push arguments.
-func gitlabRebase(t *testing.T, head string, draft bool) (any, string, error) {
+type draftRebaseFixture struct {
+	provider, head, stop                  string
+	draft, conflict, unknown, fork        bool
+	autoMerge, queued, lateMerge, changed bool
+	pushFailed                            bool
+}
+
+func draftRebase(t *testing.T, f draftRebaseFixture) (M, string, bool, error) {
+	t.Helper()
 	leased, rebased := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	bin, work, credentials := t.TempDir(), t.TempDir(), t.TempDir()
-	pushed := filepath.Join(work, "pushed")
-	for name, script := range map[string]string{
-		"git": `case "$1 $2" in
+	pushed, converted, recorded := filepath.Join(work, "pushed"), filepath.Join(work, "converted"), filepath.Join(work, "recorded")
+	head := firstStr(f.head, leased)
+	git := `case "$1 $2" in
 "config "*) exit 1 ;;
 "symbolic-ref "*|"rev-parse --abbrev-ref") echo fleet/fixture; exit 0 ;;
 "rev-parse "*) echo ` + rebased + `; exit 0 ;;
 esac
-for arg; do [ "$arg" != push ] || echo "$*" > '` + pushed + `'; done
-`,
-		"glab": `[ "$1 $2" != "auth status" ] || exit 0
-echo '[{"iid":131,"web_url":"https://gitlab.example.com/group/app/-/merge_requests/131","state":"opened","source_branch":"fleet/fixture","target_branch":"main","sha":"` + head + `","draft":` + strconv.FormatBool(draft) + `,"labels":[],"merge_when_pipeline_succeeds":false}]'
-`,
-	} {
+for arg; do
+  if [ "$arg" = push ]; then
+    if [ -f '` + converted + `' ] && [ ! -f '` + recorded + `' ]; then exit 1; fi
+    if [ ` + strconv.FormatBool(f.pushFailed) + ` = true ]; then exit 1; fi
+    echo "$*" > '` + pushed + `'
+  fi
+done
+`
+	forge := `
+draft=` + strconv.FormatBool(f.draft) + `
+head=` + head + `
+active=` + strconv.FormatBool(f.autoMerge) + `
+if [ -f '` + converted + `' ]; then
+  draft=true
+  if [ ` + strconv.FormatBool(f.changed) + ` = true ]; then head=` + rebased + `; fi
+  if [ ` + strconv.FormatBool(f.lateMerge) + ` = true ]; then active=true; fi
+fi
+case "$*" in
+  *"query=mutation"*)
+    [ "$draft" = false ] || exit 1
+    touch '` + converted + `'
+    echo '{"data":{"change":{"request":{"draft":true},"errors":[]}}}' ;;
+`
+	host, cli := "gitlab.example.test", "glab"
+	switch f.provider {
+	case "github":
+		host, cli = "github.com", "gh"
+		state, mergeable := "BEHIND", "MERGEABLE"
+		switch {
+		case f.conflict:
+			state, mergeable = "DIRTY", "CONFLICTING"
+		case f.unknown:
+			state, mergeable = "UNKNOWN", "UNKNOWN"
+		}
+		forge += `
+  *" user") echo '{"login":"invented"}' ;;
+  *" repos/group/app") echo '{"full_name":"group/app","permissions":{"push":true}}' ;;
+  "pr view 131 "*)
+    echo '{"id":"node","number":131,"state":"OPEN","baseRefName":"main","headRefName":"fleet/fixture","headRefOid":"'"$head"'","isDraft":'"$draft"',"isCrossRepository":` + strconv.FormatBool(f.fork) + `,"mergeable":"` + mergeable + `","mergeStateStatus":"` + state + `","autoMergeRequest":null}' ;;
+  *" graphql "*)
+    auto=null
+    if [ "$active" = true ]; then auto='{"enabledAt":"2026-01-01T00:00:00Z"}'; fi
+    queue=null
+    if [ ` + strconv.FormatBool(f.queued) + ` = true ]; then queue='{"id":"invented","state":"QUEUED"}'; fi
+    echo '{"data":{"repository":{"pullRequest":{"id":"node","headRefOid":"'"$head"'","baseRefName":"main","autoMergeRequest":'"$auto"',"mergeQueueEntry":'"$queue"'}}}}' ;;
+`
+		noErr(t, os.WriteFile(filepath.Join(credentials, "hosts.yml"), []byte("{}\n"), 0o600))
+	default:
+		f.provider = "gitlab"
+		status, sourceProject := "need_rebase", "7"
+		switch {
+		case f.conflict:
+			status = "conflict"
+		case f.unknown:
+			status = "checking"
+		}
+		if f.fork {
+			sourceProject = "8"
+		}
+		labels := "[]"
+		if f.queued {
+			labels = `["merge-queue"]`
+		}
+		forge += `
+  *" user") echo '{"username":"invented"}' ;;
+  *" projects/group%2Fapp") echo '{"path_with_namespace":"group/app","permissions":{"project_access":{"access_level":30}}}' ;;
+  *"/merge_requests/131")
+    echo '{"iid":131,"state":"opened","source_branch":"fleet/fixture","target_branch":"main","source_project_id":` + sourceProject + `,"target_project_id":7,"sha":"'"$head"'","draft":'"$draft"',"detailed_merge_status":"` + status + `","labels":` + labels + `,"merge_when_pipeline_succeeds":'"$active"'}' ;;
+`
+		mustWriteCleanup(t, filepath.Join(credentials, "glab-cli", "config.yml"), "hosts: {}\n")
+	}
+	for name, script := range map[string]string{"git": git, cli: forge + "*) exit 1 ;;\nesac\n"} {
 		noErr(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script), 0o700))
 	}
-	mustWriteCleanup(t, filepath.Join(credentials, "glab-cli", "config.yml"), "hosts: {}\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("FLEET_FORGE_REPOSITORIES", "gitlab.example.com/group/app")
-	t.Chdir(work)
-	args := M{"requestId": "r1", "title": "rebased", "body": "rebased", "expectedHeadSha": rebased,
-		"expectedRemoteHeadSha": leased, "number": 131}
-	if !draft {
-		args["artifactId"] = "art_1"
-	}
-	out, err := publishingCall("publish_draft", args, forgeContext{
-		Repositories: "gitlab.example.com/group/app", CredentialHome: credentials, Store: credentials, GlabStore: filepath.Join(credentials, "glab-cli"),
-		Workdir: work, Repo: "group/app", Provider: "gitlab", Host: "gitlab.example.com", Remote: "https://gitlab.example.com/group/app.git",
-		Branch: "fleet/fixture", SessionBranch: "fleet/fixture", Prefix: "fleet", Base: "main", MergeMethod: "merge"})
+	t.Setenv("FLEET_FORGE_REPOSITORIES", host+"/group/app")
+	out, err := executePublishingAction(forgeContext{
+		Repositories: host + "/group/app", CredentialHome: credentials, Store: credentials, GlabStore: filepath.Join(credentials, "glab-cli"),
+		Workdir: work, Repo: "group/app", Provider: f.provider, Host: host, Remote: "https://" + host + "/group/app.git",
+		Branch: "fleet/fixture", SessionBranch: "fleet/fixture", Prefix: "fleet", Base: "main", MergeMethod: "merge",
+		HostId: "invented", Journal: filepath.Join(work, "journal.sqlite"),
+		checkPublishingScope: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+			if str0(r.Action) == f.stop {
+				return contract.PublishingHostRecordReply{}, errors.New("human stop")
+			}
+			if str0(r.Action) == contract.ForgeDraftRebaseConverted {
+				facts := typedRaw[struct {
+					Actor    string   `json:"actor"`
+					EventIDs []string `json:"eventIds"`
+				}](r.Result)
+				if !exists(converted) || !r.IsDraft || r.HeadSha != leased || facts.Actor != "invented" || !slices.Equal(facts.EventIDs, []string{"earlier"}) {
+					t.Fatalf("bad conversion receipt: %s", enc(r))
+				}
+				noErr(t, os.WriteFile(recorded, nil, 0o600))
+			}
+			return contract.PublishingHostRecordReply{Ok: true, DraftRebaseChecked: new(true), DraftRebaseEventIds: []string{"earlier"}}, nil
+		}}, projectpublisher.RepublishDraft, publishingArgs{
+		RequestId: new("r1"), ExpectedHeadSha: &rebased, Number: new(int64(131)), leaseSHA: leased,
+	})
 	sent, _ := os.ReadFile(pushed)
-	return out, string(sent), err
+	return out, string(sent), exists(converted), err
 }
 
 func reviewReadsThePushedCommit(t *testing.T) {

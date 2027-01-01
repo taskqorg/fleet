@@ -973,12 +973,14 @@ func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams
 }
 
 const changeStopHistory = `-- name: ChangeStopHistory :many
-SELECT field, at FROM audit_log
+SELECT field, at, COALESCE(value->>'draftEventId', '')::text AS draft_event_id FROM audit_log
 WHERE project_id = $1::text AND publishing_target = lower($2::text) AND publishing_number = $3::text
-  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND (field IN ('mark_ready', 'request_merge', 'cancel_merge_request') OR (
+    field = 'draft_rebase_converted' AND value->>'provider' = $4::text AND value->>'host' = $5::text))
+  AND coalesce(value->>'error', '') = ''
   AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
 UNION ALL
-SELECT field, at FROM audit_log WHERE target = $4::text AND field = 'forge_stop_released'
+SELECT field, at, ''::text AS draft_event_id FROM audit_log WHERE target = $6::text AND field = 'forge_stop_released'
 ORDER BY at
 `
 
@@ -986,12 +988,15 @@ type ChangeStopHistoryParams struct {
 	ProjectID  string
 	Target     string
 	Number     string
+	Provider   string
+	Host       string
 	TaskTarget string
 }
 
 type ChangeStopHistoryRow struct {
-	Field string
-	At    time.Time
+	Field        string
+	At           time.Time
+	DraftEventID string
 }
 
 // Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
@@ -1001,6 +1006,8 @@ func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryPa
 		arg.ProjectID,
 		arg.Target,
 		arg.Number,
+		arg.Provider,
+		arg.Host,
 		arg.TaskTarget,
 	)
 	if err != nil {
@@ -1010,7 +1017,7 @@ func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryPa
 	var items []ChangeStopHistoryRow
 	for rows.Next() {
 		var i ChangeStopHistoryRow
-		if err := rows.Scan(&i.Field, &i.At); err != nil {
+		if err := rows.Scan(&i.Field, &i.At, &i.DraftEventID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -256,12 +256,14 @@ GROUP BY reason.seq;
 -- name: ChangeStopHistory :many
 -- Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
 -- (human_stop.go).
-SELECT field, at FROM audit_log
+SELECT field, at, COALESCE(value->>'draftEventId', '')::text AS draft_event_id FROM audit_log
 WHERE project_id = @project_id::text AND publishing_target = lower(@target::text) AND publishing_number = @number::text
-  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND (field IN ('mark_ready', 'request_merge', 'cancel_merge_request') OR (
+    field = 'draft_rebase_converted' AND value->>'provider' = @provider::text AND value->>'host' = @host::text))
+  AND coalesce(value->>'error', '') = ''
   AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
 UNION ALL
-SELECT field, at FROM audit_log WHERE target = @task_target::text AND field = 'forge_stop_released'
+SELECT field, at, ''::text AS draft_event_id FROM audit_log WHERE target = @task_target::text AND field = 'forge_stop_released'
 ORDER BY at;
 
 -- name: AuditMergeAdmission :one

@@ -170,7 +170,8 @@ func forgeStopsBlind(ctx context.Context, a *App, connection string, c forgeChan
 
 func forgeStopEvents(ctx context.Context, c forgeChange, read gitLabDeliveryRead) ([]forgeStopEvent, error) {
 	number := strconv.FormatInt(c.number, 10)
-	var out []forgeStopEvent
+	// A complete timeline without events is different from a refused read.
+	out := []forgeStopEvent{}
 	if c.ref.Provider != "github" {
 		raw, err := read(ctx, forgeStopTool, map[string]string{"mr_iid": number})
 		if err != nil {
@@ -289,6 +290,9 @@ func humanStops(c forgeChange, events []forgeStopEvent, history []db.ChangeStopH
 	fleet := map[string]bool{}
 	var released time.Time
 	for _, h := range history {
+		if h.Field == contract.ForgeDraftRebaseConverted && h.DraftEventID != "" {
+			fleet[h.DraftEventID] = true
+		}
 		if h.Field == forgeStopReleased && h.At.After(released) {
 			released = h.At
 		}
@@ -331,7 +335,8 @@ func knownHumanStops(q *Request, task string, c forgeChange) (stops []forgeStopE
 		return nil, read, nil
 	}
 	history, err := q.db().ChangeStopHistory(q.ctx(), db.ChangeStopHistoryParams{ProjectID: c.project,
-		Target: "publishing:" + c.ref.Slug, TaskTarget: "task:" + task, Number: strconv.FormatInt(c.number, 10)})
+		Target: "publishing:" + c.ref.Slug, TaskTarget: "task:" + task, Number: strconv.FormatInt(c.number, 10),
+		Provider: c.ref.Provider, Host: c.ref.Host})
 	if err != nil {
 		return nil, read, err
 	}

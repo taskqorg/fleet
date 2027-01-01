@@ -1267,6 +1267,9 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	if b.HostId != q.hostID() {
 		return none, fail(403, "Host rejected")
 	}
+	if action := deref(b.Action); action == contract.ForgeDraftRebaseCheck || action == contract.ForgeDraftRebaseConverted {
+		return publishingDraftRebaseRecord(q, b)
+	}
 	cmdID := deref(b.CommandId)
 	execID := deref(b.ExecutionId)
 	action := deref(b.Action)
