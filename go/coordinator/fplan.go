@@ -676,9 +676,6 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 		!nonemptyFplanFields(check.Version, check.Observation) || check.Outcome != "passed" && check.Outcome != "failed" {
 		return fail(400, "Supply a pass or failure, version, observation and HTTPS evidence link")
 	}
-	if item != nil && item.ReportedVersion != "" && item.ReportedVersion != check.Version {
-		return fail(409, "Evidence version differs from the current work report")
-	}
 	version, itemID, requirements := plan.GoalVersion, "", plan.GoalEvidenceRequirements
 	if item != nil {
 		version, itemID, requirements = item.Version, item.Id, item.EvidenceRequirements
@@ -687,12 +684,12 @@ func recordFplanProgress(q *Request, task db.Task, plan *fplanSnapshot, r *contr
 	if err != nil || observed.After(time.Now()) || check.AgreementVersion != int64(version) {
 		return fail(409, "Use the observed time and current agreement version for this check")
 	}
-	since, err := q.db().FplanRevisionRecordedAt(q.ctx(), db.FplanRevisionRecordedAtParams{TaskID: task.ID, Revision: version})
+	since, err := q.db().FplanRevisionRecordedAt(q.ctx(), db.FplanRevisionRecordedAtParams{TaskID: task.ID, Revision: version, ItemID: itemID})
 	if err != nil {
 		return err
 	}
 	if observed.Before(since) {
-		return fail(409, "The observation predates the applicable agreement version")
+		return fail(409, "The observation predates the applicable agreement version or latest item report")
 	}
 	if check.Outcome == "passed" {
 		if gap := fplanEvidenceGap(fplanRequirements(task.ID, itemID, requirements), check); gap != "" {

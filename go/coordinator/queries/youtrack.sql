@@ -66,6 +66,10 @@ ORDER BY t.created_at, t.id;
 SELECT id, cause FROM problem
 WHERE source = @source AND state = 'open' AND tombstoned_at IS NULL AND starts_with(cause, @prefix::text);
 
+-- name: YoutrackAgreementProblemRefresh :execrows
+UPDATE problem SET cause = @cause, text = @text, data = data || @data::jsonb
+WHERE id = @id AND state = 'open' AND tombstoned_at IS NULL;
+
 -- name: YoutrackTasksWithoutNotice :many
 -- A linked task that completed without its closing notice, for example by a direct database change.
 SELECT t.id FROM youtrack_binding b

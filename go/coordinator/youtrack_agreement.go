@@ -112,17 +112,36 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 		fingerprint := observation
 		fingerprint.IssueUpdated = 0
 		cause := observation.BasisKey + ":" + sha256hex(jsonBytes([]any{issue.Resolved, fingerprint}))
+		var open db.YoutrackEarlyProblemsRow
 		for _, previous := range held {
-			if strings.HasPrefix(previous.Cause, observation.BasisKey+":") && previous.Cause != cause {
-				gone = append(gone, previous.ID)
+			if strings.HasPrefix(previous.Cause, observation.BasisKey+":") {
+				if observation.Verdict == youtrackAgreementDiscrepancy {
+					open = previous
+				} else {
+					gone = append(gone, previous.ID)
+				}
 			}
 		}
-		if observation.Verdict != youtrackAgreementDiscrepancy {
+		if observation.Verdict != youtrackAgreementDiscrepancy || open.Cause == cause {
 			continue
 		}
 		text := fmt.Sprintf("YouTrack %s is Done. Fleet agreement %s version %d (revision %d) has open items %s. Goal %s. Responsible: %s. MASTER: review the missing evidence or record the applicable decision in the agreement.",
 			issue.Key, firstString(deref(row.Code), row.ID), plan.AgreementVersion, plan.Revision,
 			firstString(strings.Join(observation.OpenItems, ", "), "none"), observation.Goal, plan.Responsible)
+		data := map[string]any{"issue": issue.Key, "taskId": row.ID,
+			"agreementVersion": plan.AgreementVersion, "revision": plan.Revision, "responsible": plan.Responsible,
+			"agreementReconciliation": observation}
+		if open.ID != "" {
+			updated, err := q.db().YoutrackAgreementProblemRefresh(q.ctx(), db.YoutrackAgreementProblemRefreshParams{
+				ID: open.ID, Cause: cause, Text: text, Data: jsonBytes(data),
+			})
+			if err != nil {
+				return nil, err
+			}
+			if updated != 0 {
+				continue
+			}
+		}
 		if _, err := q.db().ProblemLatestSeqForCause(q.ctx(), cause); err == nil {
 			continue // the same observation already reached MASTER
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -131,9 +150,7 @@ func youtrackReconcileAgreement(q *Request, b db.YoutrackBinding, issue youtrack
 		id, err := problemRaiseID(q, youtrackAgreementSource, Problem{
 			Cause: cause, Rule: youtrackAgreementSource, ProjectID: b.ProjectID,
 			Lifecycle: problemIncident, Severity: contract.ProblemSeverityInfo, Unowned: true,
-			Text: text, Data: map[string]any{"issue": issue.Key, "taskId": row.ID,
-				"agreementVersion": plan.AgreementVersion, "revision": plan.Revision, "responsible": plan.Responsible,
-				"agreementReconciliation": observation},
+			Text: text, Data: data,
 		})
 		if err != nil {
 			return nil, err
