@@ -2402,14 +2402,17 @@ SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_
   WHERE q.task_id=t.id AND q.state='open' AND $1::text<>''
    AND question_asks_person(q) AND NOT (q.data ? 'taskFailureTriage') AND question_subject_live(q.id, q.task_id, q.data)
  ) AS waits_for_viewer,
- (x.id IS NOT NULL)::boolean AS start_waits, coalesce(nullif(x.wait_reason,''),x.data->>'waitReason','')::text AS start_wait_kind,
+ (x.id IS NOT NULL)::boolean AS start_waits,
+ CASE WHEN x.capability_refused THEN 'placement_task_capability'
+      ELSE coalesce(nullif(x.wait_reason,''),x.data->>'waitReason','') END::text AS start_wait_kind,
  coalesce(x.data->>'waitDetail','')::text AS start_wait_detail, (x.data->'dispatchQuotaWait')::jsonb AS start_quota_wait,
  coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
    THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS start_placement_code
 FROM task t LEFT JOIN task_delivery_result p
  ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
 LEFT JOIN LATERAL (
- SELECT r.id, r.state, r.host_id, r.wait_reason, r.data, coalesce(
+ SELECT r.id, r.state, r.host_id, r.wait_reason, r.data,
+   starts_with(r.data->>'waitDetail', t.code || ': Missing capability ') AS capability_refused, coalesce(
    CASE WHEN r.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$' THEN to_timestamp((r.data->>'createdAt')::float8 / 1000) END,
    r.started_at, r.updated_at) AS since
  FROM (
@@ -2422,6 +2425,7 @@ LEFT JOIN LATERAL (
  ORDER BY (r.state='preparing' AND r.host_id IS NULL), r.seq DESC LIMIT 1
 ) x ON x.state='preparing' AND x.host_id IS NULL AND (
  x.since < now() - make_interval(secs => $2::float8)
+ OR x.capability_refused
  OR (t.placement IS NOT NULL AND nullif(x.data->>'waitDetail','') IS NOT NULL)
 )
 WHERE t.id=ANY($3::text[]) AND t.tombstoned_at IS NULL AND t.created_at>$4::timestamptz
@@ -2447,7 +2451,8 @@ type TaskOutcomeInputsRow struct {
 }
 
 // The run that no host has taken for the dispatch wait limit, when no other run of the task or its review is open: a run
-// with a host sorts first and does not match. The age is the one of WorkStallsView.
+// with a host sorts first and does not match. The age is the one of WorkStallsView, except for the
+// task capability refusal recorded by dispatch (the task code followed by taskCapabilityGap's text).
 func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsParams) ([]TaskOutcomeInputsRow, error) {
 	rows, err := q.db.Query(ctx, taskOutcomeInputs,
 		arg.Viewer,

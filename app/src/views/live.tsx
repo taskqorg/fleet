@@ -16,7 +16,7 @@ import {
   timeOf, money, spendOf, bytes, utcClock, utcDayLabel, type SpendPair,
 } from '../../../packages/ui/src/index.ts';
 import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
-import { liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
+import { capabilityWaitReason, liveWorkStatus, runBudgetText, runWorkText, taskWait } from '../task-facts.ts';
 import { useOpPages } from '../op-pages.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, savePrefs, scopeIds, setPanel, outsideFocus } from '../prefs.ts';
@@ -531,6 +531,9 @@ export function Live(props: { wall: boolean }) {
   const taskById = createMemo(() => new Map([...(liveTasks.data?.open ?? []), ...(liveTasks.data?.completed ?? [])].map(t => [t.id, t])));
   // Peers for outliers (work-facts.md): the open tasks' attempts and times in work, so a task far past the rest stands out.
   const openList = createMemo(() => liveTasks.data?.open ?? []);
+  const inWorkStalls = createMemo(() => new Map(
+    [...stallByTask()].filter(([id]) => !capabilityWaitReason(taskById().get(id))),
+  ));
   const attemptsFence = createMemo(() => peerFence(openList().map(x => x.executions)));
   const workFence = createMemo(() => peerFence(openList().map(x => (now() - timeAt(x.startedAt)) / 1000).filter(Number.isFinite)));
   const projectName = createMemo(() => new Map((projectsOp.data?.projects ?? []).map(p => [String(p.id), String(p.name ?? p.id)])));
@@ -867,7 +870,7 @@ export function Live(props: { wall: boolean }) {
       .toSorted((a, b) => Number(isLiveTaskActive(b)) - Number(isLiveTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
         || (timeAt(a.startedAt) || Infinity) - (timeAt(b.startedAt) || Infinity) || a.title.localeCompare(b.title));
-    return ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({ id: task.id, code: task.code, title: task.title, task }));
+    return ordinary.filter(t => !inWorkStalls().has(t.id)).map(task => ({ id: task.id, code: task.code, title: task.title, task }));
   });
   const ci = createMemo(() => {
     const d = ciOp.data;
@@ -1230,16 +1233,16 @@ export function Live(props: { wall: boolean }) {
         <div class="live-main">
           <Show when={canShowChecks() && prefsRead.value && !compactSignals()}>{signals()}</Show>
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
-          <Show when={work().length || stalledCount() || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
+          <Show when={work().length || inWorkStalls().size || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
             <LiveWorkSection
-              heading={head('In work', liveTasks.data ? work().length + stalledCount() : undefined, '/tasks')}
+              heading={head('In work', liveTasks.data ? work().length + inWorkStalls().size : undefined, '/tasks')}
               wall={props.wall}
               now={now()}
               offset={offset()}
               stale={stale() || kept(liveTasks)}
               tasks={work().map(w => w.task)}
               taskById={taskById()}
-              stalls={[...stallByTask().values()]}
+              stalls={[...inWorkStalls().values()]}
               stallsError={stalls.error}
               liveTasksError={liveTasks.error}
               onRetryStalls={stalls.reload}

@@ -3387,7 +3387,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				s.ask, s.fix = "", browserGrantFix // the owner acts, not the host's holder
 			}
 			if strings.HasSuffix(cause, taskCapabilityCause) {
-				s.fix = "Fleet starts the task by itself once this is repaired."
+				s.fix = taskCapabilityResume
 			}
 			if eligibility {
 				s.reason, s.fix = eligibilityCause, eligibilityFix

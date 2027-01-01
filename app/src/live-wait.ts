@@ -1,10 +1,11 @@
 import type { QuestionRow, TaskRow } from '../../contracts/generated/ops.ts';
+import { capabilityWaitReason } from './task-facts.ts';
 
 /** One Waiting row of Live (pages/live.md): what is waited for, who does what next and by when. Every value is a stored
  * field of the task, its current question or its dependency; nothing is read out of free text, and a missing one stays absent. */
 export type WaitLine = { condition: string; rest: string[]; time?: { at: number; late: boolean } };
 
-type Task = Pick<TaskRow, 'state'> & Partial<Pick<TaskRow, 'id' | 'asksYou' | 'pauseReason' | 'wait'>>;
+type Task = Pick<TaskRow, 'state'> & Partial<Pick<TaskRow, 'id' | 'asksYou' | 'pauseReason' | 'wait' | 'outcome'>>;
 
 /** The question this viewer can answer now: the task asks a person, and this row of the viewer's own question list is
  * an open owner-class question of the same task whose answer is allowed and that names no other person. A viewer
@@ -17,6 +18,8 @@ export function personalQuestion(task: Task, questions: readonly QuestionRow[] |
 
 /** `fallback`: the neutral words for a task whose wait has no stated facts. */
 export function waitLine(task: Task, fallback: string, now: number): WaitLine {
+  const capability = capabilityWaitReason(task);
+  if (capability) return { condition: capability, rest: [] };
   const { facts, dependencyCode, answeredBy } = task.wait ?? {};
   // A live dependency link is current; the facts of an earlier question may describe a wait that is over.
   const condition = dependencyCode ? `Waits for ${dependencyCode}` : facts?.condition ?? fallback;

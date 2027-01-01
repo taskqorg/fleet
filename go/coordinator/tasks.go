@@ -3736,10 +3736,13 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 			d.WaitReason = outcome.Reason
 		}
 	}
-	if gap, err := taskCapabilityGap(q, t); err != nil {
-		return none, err
-	} else if gap != "" {
-		d.WaitReason = &gap
+	if d.Outcome == nil || deref(d.Outcome.WaitKind) != string(RefusalPlacementTaskCapability) {
+		// Before a start is attempted, task creation already names an unmet capability.
+		if gap, err := taskCapabilityGap(q, t); err != nil {
+			return none, err
+		} else if gap != "" {
+			d.WaitReason = &gap
+		}
 	}
 	if d.LiveCheckAttestations, err = taskLiveCheckAttestationFacts(q, t); err != nil {
 		return none, err

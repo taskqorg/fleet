@@ -116,8 +116,12 @@ export function runWorkText(work: RunWork | null | undefined, now: number): stri
   return work.nothingDelivered ? `Nothing delivered after ${elapsed}` : `Nothing landed since start, ${elapsed}`;
 }
 
+/** The task's own capability refusal can be shown verbatim to the project reader. */
+export const capabilityWaitReason = (task?: { outcome?: ContractTaskRow['outcome'] }) =>
+  task?.outcome?.waitKind === 'placement_task_capability' ? task.outcome.reason ?? undefined : undefined;
+
 /** The recorded kinds of a start's wait (preparingStallReason) that a host cannot end. */
-const START_WAITS: Record<string, string> = { permission: 'Waiting for permission', auth: 'Waiting for an eligible login' };
+const START_WAITS: Record<string, string> = { placement_task_capability: 'Waiting', permission: 'Waiting for permission', auth: 'Waiting for an eligible login' };
 /** What a task without an active run waits for, and its dot (pages/live.md, In work). Only a question that Home
  *  counts as this person's (asksYou) reads "Waiting for you"; any other wait has the neutral dot, except a start that no host takes. Undefined: it does not wait, its state says enough. */
 export function taskWait(t: Pick<ContractTaskRow, 'state'> & Partial<Pick<ContractTaskRow, 'waitReason' | 'openQuestions' | 'asksYou' | 'outcome'>>): { life: Life; label: string } | undefined {
