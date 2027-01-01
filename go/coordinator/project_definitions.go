@@ -166,16 +166,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		return nil, fail(404, "Unknown project")
 	}
-	if !create {
-		if head == nil {
-			return nil, fail(404, "Unknown project")
-		}
-		if head.state() == contract.DefinitionStateRepositoryChanged && (head.RepoSha == nil || deref(w.repoSha) != *head.RepoSha) {
-			return nil, fail(409, "Project source changed; reload and review before saving")
-		}
-		if w.baseRevision != head.Head {
-			return nil, fail(409, "Project revision changed")
-		}
+	if !create && head != nil {
 		if content := recOf(w.content); content["contextFiles"] == nil {
 			content["contextFiles"] = recOf(head.Content)["contextFiles"]
 			w.content = jsonBytes(content)
@@ -254,6 +245,16 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		if err := q.db().DefProjectCreate(q.ctx(), db.DefProjectCreateParams{ID: id, Path: "config/projects/" + id + "/project.json", CreatedBy: &q.person.Email}); err != nil {
 			return nil, err
+		}
+	} else {
+		if head == nil {
+			return nil, fail(404, "Unknown project")
+		}
+		if head.state() == contract.DefinitionStateRepositoryChanged && (head.RepoSha == nil || deref(w.repoSha) != *head.RepoSha) {
+			return nil, fail(409, "Project source changed; reload and review before saving")
+		}
+		if w.baseRevision != head.Head {
+			return nil, fail(409, "Project revision changed")
 		}
 	}
 	var settings projectSettingRefs
