@@ -164,8 +164,8 @@ func supplementGitHubPulls(ctx context.Context, a *App, g *ghRepo, changes []for
 }
 
 // A recent release list may omit the commit that a host runs or the PR whose
-// merge produced that release. Compare the merge to the exact target of every
-// required version, including the coordinator, before synthesizing a receipt.
+// merge produced that release. Verify the coordinator's exact target first,
+// then verify each executor by its release ancestry or the rollout floor.
 func fleetInstallationFromVersions(ctx context.Context, a *App, project string, pr *deliveryMergedPR, rollout taskDeliveryRollout, releases []ghRelease) error {
 	merged, err := time.Parse(time.RFC3339, pr.MergedAt)
 	if err != nil || !validCommitSHA(pr.MergeSHA) || rollout.unknown || !rollout.hasHostObservation ||
@@ -173,9 +173,17 @@ func fleetInstallationFromVersions(ctx context.Context, a *App, project string, 
 		return nil
 	}
 	hosts := append([]taskDeliveryHostProof{{Target: "coordinator", Version: rollout.coordinator}}, rollout.hosts...)
+	executorRequired := executorRolloutFloor(rollout.coordinator, rollout.coordinator, rollout.coordinatorHealthy, rollout.release)
 	byVersion := map[string]ghRelease{}
 	var first ghRelease
 	for i, host := range hosts {
+		if i > 0 && executorRequired != rollout.coordinator &&
+			!olderVersion(host.Version, executorRequired) && !olderVersion(rollout.coordinator, host.Version) {
+			hosts[i].RequiredVersion = executorRequired
+			if host.Version != rollout.coordinator {
+				continue // The coordinator's proven release already covers this executor.
+			}
+		}
 		r, checked := byVersion[host.Version]
 		if !checked {
 			i := slices.IndexFunc(releases, func(r ghRelease) bool {
