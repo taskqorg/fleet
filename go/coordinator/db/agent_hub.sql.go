@@ -305,8 +305,15 @@ SELECT started_at, data FROM (
     PARTITION BY data->>'agentConnectionId', data->>'mcpSessionId', data->>'connection', data->>'tool'
     ORDER BY started_at DESC NULLS LAST, seq DESC) AS newest
   FROM execution
-  WHERE kind = 'tool_run' AND data ? 'agentConnectionId'
+  WHERE kind = 'tool_run' AND parent_execution_id IS NULL AND data ? 'agentConnectionId'
     AND ($2::text IS NULL OR directed_by = $2::text)
+    AND (started_at >= $1::timestamptz OR (data->>'agentConnectionId', data->>'mcpSessionId') IN (
+      SELECT active.data->>'agentConnectionId', active.data->>'mcpSessionId'
+      FROM execution AS active
+      WHERE active.started_at >= $1::timestamptz AND active.kind = 'tool_run'
+        AND active.parent_execution_id IS NULL AND active.data ? 'agentConnectionId'
+        AND ($2::text IS NULL OR active.directed_by = $2::text)
+    ))
 ) AS calls
 WHERE recent OR (newest = 1 AND data->>'outcome' <> 'ok')
 ORDER BY started_at DESC NULLS LAST, seq DESC
@@ -322,9 +329,9 @@ type AgentHubCallsRow struct {
 	Data      []byte
 }
 
-// The external agents of System › Access: every Hub call since @since and, however old, each chat's newest call of a tool
-// that did not succeed (an unresolved failure does not age out). Newest first. One pass over the Hub calls (2.4 s on
-// production): under RLS a jsonb containment is not leakproof, so execution_data cannot find the old failures.
+// System › Access: every Hub call since @since and each active chat's newest call of a tool that did not succeed.
+// Any recorded Hub call since @since keeps that chat active. Filter silent chats before ranking tools. Newest first.
+// Only calls without a parent execution carry the external agent connection ID (insertHubToolRun).
 func (q *Queries) AgentHubCalls(ctx context.Context, arg AgentHubCallsParams) ([]AgentHubCallsRow, error) {
 	rows, err := q.db.Query(ctx, agentHubCalls, arg.Since, arg.PersonEmail)
 	if err != nil {
