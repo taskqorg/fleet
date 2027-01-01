@@ -172,8 +172,14 @@ func TestDeliveredProof(t *testing.T) {
 
 	// Fleet's own release: the coordinator runs it and every required executor has its host part.
 	t.Run("release rollout", func(t *testing.T) {
-		const before, target = "1.261127.61", "1.261127.62"
+		const older, before, target = "1.261127.60", "1.261127.61", "1.261127.62"
 		now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+		releases := []ghRelease{
+			{Tag: "v" + target, Target: merge, Published: "2026-11-28T00:00:00Z"},
+			{Tag: "v" + before, Target: other, Published: "2026-11-27T22:00:00Z"},
+			{Tag: "v" + older, Target: merge, Published: "2026-11-27T23:30:00Z"},
+		}
+		var installed deliveryMergedPR
 		for _, c := range []struct {
 			name, coordinator, changedIn string // changedIn: the last release that changed the executor
 			unhealthy                    bool
@@ -183,6 +189,7 @@ func TestDeliveredProof(t *testing.T) {
 			want                         bool
 		}{
 			{name: "executor unchanged", coordinator: target, changedIn: before, version: before, want: true},
+			{name: "executor below the floor on a release containing the merge", coordinator: target, changedIn: before, version: older},
 			{name: "executor installed", coordinator: target, changedIn: target, version: target, want: true},
 			{name: "executor still to install", coordinator: target, changedIn: target, version: before},
 			{name: "coordinator behind", coordinator: before, changedIn: before, version: target},
@@ -203,8 +210,19 @@ func TestDeliveredProof(t *testing.T) {
 			if (len(proof) != 0) != c.want {
 				t.Errorf("%s: proof %+v, want %v", c.name, proof, c.want)
 			}
+			pr := deliveryMergedPR{HeadSHA: head, MergeSHA: merge, MergedAt: "2026-11-27T23:00:00Z", Stage: "installing"}
+			err := fleetInstallationFromVersions(t.Context(), nil, "fleet", &pr, rollout, releases)
+			if err != nil || pr.Delivered != c.want || taskDeliveryInstalled(pr) != c.want {
+				t.Errorf("%s: exact delivery %+v, err %v, want installed %v", c.name, pr, err, c.want)
+			}
+			if c.name == "executor unchanged" {
+				if pr.Release != "v"+target || pr.ReleaseTarget != merge || len(pr.InstalledOn) != 2 ||
+					pr.InstalledOn[1] != (taskDeliveryHostProof{Target: "host", Version: before, RequiredVersion: before}) {
+					t.Errorf("exact receipt must record the running release and executor floor: %+v", pr)
+				}
+				installed = pr
+			}
 		}
-		installed := deliveryMergedPR{Release: "v" + target, InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: target}, {Target: "host", Version: before, RequiredVersion: before}}}
 		for observed, want := range map[taskDeliveryHostProof]bool{{Target: "host", Version: before}: false, {Target: "host", Version: "dev"}: false,
 			{Target: "host", Version: "1.261127.60"}: true, {Target: "coordinator", Version: before}: true} {
 			if got := confirmedRolloutRollback(installed, []taskDeliveryHostProof{observed}); got != want {
