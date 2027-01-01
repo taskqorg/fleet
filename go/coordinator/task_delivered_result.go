@@ -60,6 +60,7 @@ type acceptanceBasis struct {
 	resultID         string
 	gap              bool // the close records a verification gap
 	gapDetail        string
+	unseenEvent      bool     // recovery qualified the gap as a live event that has yet to occur
 	reviewed         []string // the design, conditions and findings of an agent's acceptance, and what was not seen live
 	ownerDecision    *contract.TaskVisualOwnerDecision
 }
@@ -305,8 +306,12 @@ func checkBotOfferedGap(q *Request, offer questionData, visualGap bool) error {
 	if !visualGap && !offer.HumanOnly && offer.FailedCheckExecutionID == "" {
 		return nil
 	}
+	return checkBotAcceptanceGap(q, firstString(offer.InstalledGap, offer.FailedCheckSummary, "The offered result lacks required check evidence."))
+}
+
+func checkBotAcceptanceGap(q *Request, detail string) error {
 	if bot, _ := problemCaller(q); bot != "" {
-		return botGapRefusal(firstString(offer.InstalledGap, offer.FailedCheckSummary, "The offered result lacks required check evidence."))
+		return botGapRefusal(detail)
 	}
 	return nil
 }
@@ -807,7 +812,11 @@ func (b acceptanceBasis) liveCheckMet(t db.Task) (string, bool) {
 // for an agent and an automatic acceptance the evidence counts, so an unproven live check stays a gap there.
 func (b acceptanceBasis) recordedGap(q *Request, id string, evidence contract.TaskAcceptanceEvidence) (string, error) {
 	if b.gap {
-		return firstString(b.gapDetail, b.policy, "a check was not completed"), nil
+		detail := firstString(b.gapDetail, b.policy, "a check was not completed")
+		if b.unseenEvent {
+			return detail, nil
+		}
+		return detail, checkBotAcceptanceGap(q, detail)
 	}
 	if evidence.AutomaticBy == nil && answersInPerson(q) {
 		return "", nil
@@ -817,10 +826,7 @@ func (b acceptanceBasis) recordedGap(q *Request, id string, evidence contract.Ta
 		return "", err
 	}
 	if check, met := b.liveCheckMet(t); !met {
-		if bot, _ := problemCaller(q); bot != "" {
-			return "", botGapRefusal("Required live check is unproven: " + check + ".")
-		}
-		return liveCheckUnproven + check, nil
+		return liveCheckUnproven + check, checkBotAcceptanceGap(q, "Required live check is unproven: "+check+".")
 	}
 	return "", nil
 }

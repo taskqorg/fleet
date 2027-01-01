@@ -270,7 +270,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: plan.detail, reviewed: plan.unseen,
+			gapDetail: plan.detail, unseenEvent: plan.eventNotSeen(), reviewed: plan.unseen,
 		}); err != nil {
 			return err
 		}
