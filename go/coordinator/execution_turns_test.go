@@ -176,6 +176,50 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("check turn carrying earlier original failed: %v", err)
 		}
+
+		// 4. Delivered change with publishing receipt on run 2, required file on earlier run 1, and latest run 3 reporting succeeded (T-FLT-1867..1916).
+		pubTask, pubSid := newID(), newID()
+		pubHead := strings.Repeat("d", 40)
+		pubPR := deliveryMergedPR{Repo: "fixture/repo", Number: 100, URL: "https://github.com/fixture/repo/pull/100", Stage: "merged", Delivered: true,
+			HeadSHA: pubHead, MergeSHA: strings.Repeat("e", 40), Branch: "fleet/pub",
+			DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339), MergedAt: now.Add(-time.Minute).Format(time.RFC3339)}
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,result_destination,completion_requirements)
+			VALUES($1,$2,'Pre-publish file','in_progress',$3,$4,'{"visualImpact":"nonvisual"}')`,
+			pubTask, project, testOwnerEmail, pubPR.URL)
+		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES($1,$2,$3,$4)`, pubSid, project, pubTask, testOwnerEmail)
+		p1, p2, p3, pFile := newID(), newID(), newID(), newID()
+		addPubRun := func(id string, fromMin, toMin int, outcome string) {
+			data := `{}`
+			if outcome != "" {
+				data = fmt.Sprintf(`{"report":{"outcome":%q,"summary":"Done"}}`, outcome)
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+				id, project, pubTask, pubSid, testOwnerEmail, now.Add(time.Duration(fromMin)*time.Minute), now.Add(time.Duration(toMin)*time.Minute), data)
+		}
+		addPubRun(p1, -20, -19, "succeeded")
+		addRequired(pubTask, p1, pFile, "checkpoint.md")
+		addPubRun(p2, -18, -10, "")
+		addPubRun(p3, -9, -8, "succeeded")
+		for _, a := range []struct{ target, field string }{{"publishing:fixture/repo", "publish_draft"}, {"forge:fixture/repo", "code-review"}} {
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,$3,$4,$5,$6::text::jsonb)`,
+				newID(), a.target, a.field, project, now.Add(-11*time.Minute), string(jsonBytes(doc{"sourceExecutionId": p2, "host": "github.com", "repo": "fixture/repo",
+					"number": 100, "branch": pubPR.Branch, "headSha": pubHead, "taskId": pubTask, "sessionId": pubSid, "independent": true, "outcome": "completed"})))
+		}
+		lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,jsonb_set($3::jsonb,'{delivered}','true'::jsonb),'')`,
+			pubTask, project, jsonBytes(pubPR))
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			res, err := eligibleTaskResult(q, pubTask, false, false, false, &pubPR)
+			if err != nil {
+				return err
+			}
+			if res.id != p2 || !slices.Contains(res.artifacts, pFile) || !strings.Contains(res.carriedNote, "checkpoint.md from "+p1+" (before the last change of the code)") {
+				t.Fatalf("pre-publish file selected = %+v; want id=%s with %s and before-last-change note", res, p2, pFile)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("pre-publish file on installed delivery failed: %v", err)
+		}
 	})
 
 	// A moved conversation keeps its ID while its earlier executions retain their own project.

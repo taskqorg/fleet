@@ -1479,14 +1479,8 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 		return none, err
 	}
 	if len(result.required) == 0 {
-		required, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-			TaskID: &t.ID, ExecutionID: run.ID,
-		})
-		if err != nil {
+		if err := carryEarlierRequiredOriginals(q, t.ID, run.ID, &result); err != nil {
 			return none, err
-		}
-		if required {
-			return none, errRetainedResultReconciliation
 		}
 	}
 	result.delivery = &pr
