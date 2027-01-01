@@ -3016,6 +3016,19 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	makeAction := func(kind contract.TaskNextActionKind, owner, ref, release string) *contract.TaskNextAction {
 		return &contract.TaskNextAction{Kind: kind, Owner: owner, Reference: ref, ReleaseCondition: release}
 	}
+	sessionOwner := func(id string) string {
+		if id == "" {
+			return "coordinator"
+		}
+		return "session:" + id
+	}
+	executionOwner := func(action *contract.TaskNextAction, id string) (*contract.TaskNextAction, error) {
+		run, err := executionMaybe(q, id)
+		if run != nil {
+			action.Owner = sessionOwner(run.SessionID)
+		}
+		return action, err
+	}
 	problemAction := func(seq int64, bot *string, reason string, data []byte) *contract.TaskNextAction {
 		owner := "coordinator"
 		if bot != nil {
@@ -3064,15 +3077,15 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	for _, e := range detail.Executions {
 		if e.Kind != "child_agent" && !executionEnds(string(e.State)) {
-			return makeAction(contract.TaskNextActionKindRun, "coordinator", e.Id, "The active execution is placed or its result is observed."), nil
+			return makeAction(contract.TaskNextActionKindRun, sessionOwner(deref(e.SessionId)), e.Id, "The active execution is placed or its result is observed."), nil
 		}
 	}
 	// A waiting task names its question or dependency below, not a message that this wait may hold back.
 	if blocked, err := waitReason(q, t.ID); err != nil {
 		return nil, err
 	} else if blocked == "" {
-		if id, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {
-			return makeAction(contract.TaskNextActionKindRun, "coordinator", id, "The admitted message is promoted."), nil
+		if message, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {
+			return makeAction(contract.TaskNextActionKindRun, sessionOwner(message.SessionID), message.ID, "The admitted message is promoted."), nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
@@ -3114,7 +3127,11 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	// An offered result blocks its dependents until somebody decides it: name that decision.
 	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == deliveredResult {
-		return deliveredDecision(q, t, detail.Outcome), nil
+		action := deliveredDecision(q, t, detail.Outcome)
+		if action != nil && action.Owner == "coordinator" && detail.DeliveredResult != nil {
+			return executionOwner(action, deref(detail.DeliveredResult.ExecutionId))
+		}
+		return action, nil
 	}
 	if id, err := q.db().TaskDependencyPending(q.ctx(), t.ID); err == nil {
 		return makeAction(contract.TaskNextActionKindDependency, director, id, dependencyRelease(detail.Outcome)), nil
@@ -3125,15 +3142,37 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if proofErr != nil && !errors.Is(proofErr, pgx.ErrNoRows) {
 		return nil, proofErr
 	}
+	var pr deliveryMergedPR
 	if proofErr == nil {
-		pr, err := scopedRetainedDelivery(q, proof)
+		var err error
+		pr, err = scopedRetainedDelivery(q, proof)
 		if err != nil {
 			return nil, err
 		}
-		if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && pr.GitLabFailedJob == "" {
-			return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL,
-				"The GitLab deploy pipeline confirms installation of the linked merge request."), nil
+	}
+	responsible := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
+		if action.Owner != "coordinator" {
+			return action, nil
 		}
+		if proofErr != nil {
+			publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return action, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return executionOwner(action, publication.SourceExecutionID)
+		}
+		session, err := responsibleSession(q, t, pr)
+		if session != nil {
+			action.Owner = sessionOwner(session.ID)
+		}
+		return action, err
+	}
+	if gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && pr.GitLabFailedJob == "" {
+		return responsible(makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL,
+			"The GitLab deploy pipeline confirms installation of the linked merge request."))
 	}
 	if offer != nil {
 		return offer, nil
@@ -3141,7 +3180,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 		return nil, err
 	} else if wait.Reason != "" {
-		return makeAction(contract.TaskNextActionKindReconcile, "coordinator", wait.Ref, wait.Reason), nil
+		return responsible(makeAction(contract.TaskNextActionKindReconcile, "coordinator", wait.Ref, wait.Reason))
 	}
 	if problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, recoveryRetryRefused)); err == nil {
 		duty, err := taskRecoveryDutyStatus(q, deref(t.ProjectID))
@@ -3167,21 +3206,6 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if problemErr != nil && !errors.Is(problemErr, pgx.ErrNoRows) {
 		return nil, problemErr
 	}
-	// After installation the conversation that published the change keeps the task until the result is proven.
-	responsible := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
-		if proofErr != nil {
-			return action, nil
-		}
-		pr, err := scopedRetainedDelivery(q, proof)
-		if err != nil || !taskDeliveryInstalled(pr) {
-			return action, err
-		}
-		s, err := responsibleSession(q, t, pr)
-		if err == nil && s != nil {
-			action.Owner = "session:" + s.ID
-		}
-		return action, err
-	}
 	if stallErr == nil && (problemErr != nil || stall.Seq > problem.Seq) {
 		return responsible(problemAction(stall.Seq, stall.OwnerBotID, stall.Text, stall.Data))
 	}
@@ -3193,14 +3217,10 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return nil, wakeErr
 	}
 	if proofErr == nil {
-		pr, err := retainedDelivery(proof)
-		if err != nil {
-			return nil, err
-		}
-		return makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL, "The required delivery and live verification are confirmed."), nil
+		return responsible(makeAction(contract.TaskNextActionKindDelivery, "coordinator", pr.URL, "The required delivery and live verification are confirmed."))
 	}
 	if wake.ID != "" {
-		return wakeAction(wake), nil
+		return responsible(wakeAction(wake))
 	}
 	if t.State == db.TaskStateQueued {
 		return makeAction(contract.TaskNextActionKindDispatch, "coordinator", t.ID, "A suitable worker and its prerequisites become available."), nil

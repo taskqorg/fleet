@@ -4069,6 +4069,11 @@ func TestSQLRules(t *testing.T) {
 			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES($1,'acceptance',$2,$3,'Invented','fleet','open')", newID(), project, task)
 			send("wake", "beside an offer")
 			send("wake", "verdict") // behind that run, before the question
+			q.person = owner
+			if d, err := taskDetail(q, task); err != nil || d.NextAction == nil || d.NextAction.Owner != "session:"+session {
+				t.Errorf("active run next action: %+v, %v", d.NextAction, err)
+			}
+			q.person = nil
 			do("INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state,asked_at) VALUES($1,'agent_question',$2,$3,'Invented','invented','open','2026-12-29 00:05:26+00')", question, project, task)
 			send("", "a person's message")
 			next("a person's message")
@@ -4128,6 +4133,12 @@ func TestSQLRules(t *testing.T) {
 			}
 			next("")
 			do("UPDATE question SET state='answered',answer='Invented',answered_at=now() WHERE id=$1", "late-"+question)
+			q.person = owner
+			if d, err := taskDetail(q, task); err != nil || d.NextAction == nil || d.NextAction.Owner != "session:"+session ||
+				d.NextAction.ReleaseCondition != "The admitted message is promoted." {
+				t.Errorf("queued message next action: %+v, %v", d.NextAction, err)
+			}
+			q.person = nil
 			next("child's end")
 			// The audit wakes a dependent when every required task is ready, or one of them cannot become ready any more.
 			other := newID()
@@ -8063,6 +8074,18 @@ func TestSQLRules(t *testing.T) {
 			}
 			if c.wait != deliveredResult {
 				continue
+			}
+			if c.name == "accepted" || c.person && !visual {
+				code, reply := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": task}, e.ownerHeaders())
+				action, _ := reply["nextAction"].(map[string]any)
+				want := "session:" + sid
+				if c.person {
+					want = testOwnerEmail
+				}
+				release, _ := action["releaseCondition"].(string)
+				if code != 200 || action["owner"] != want || !strings.Contains(release, "An independent authorized") {
+					t.Errorf("%s: offered result next action: %d, %+v", c.name, code, action)
+				}
 			}
 			// What the card says and what the operation does are one answer, here for the coordinator's machine login.
 			may := false
@@ -13846,6 +13869,9 @@ func checkDeliveryRepairWake(t *testing.T, e *testCoordEnv) {
 	}
 
 	finish(first, "failed", "Invented wrong result", nil)
+	if action, _ := call("task_get", doc{"taskId": task}, 200)["nextAction"].(map[string]any); action["owner"] != "session:"+author {
+		t.Errorf("delivery awaiting proof does not name its publishing conversation: %v", action)
+	}
 	// decided reads what one decision after change does, and undoes both.
 	decided := func(name, change string, args []any, query string, want string, then ...func(*Request) error) {
 		t.Helper()

@@ -897,7 +897,7 @@ WHERE d.depends_on_task_id=$1 AND d.kind='blocks'
 ORDER BY d.task_id;
 
 -- name: TaskFirstPendingMessage :one
-SELECT m.id FROM queued_message m JOIN session s ON s.id=m.session_id
+SELECT m.id, m.session_id FROM queued_message m JOIN session s ON s.id=m.session_id
 WHERE coalesce(nullif(m.task_id,''),s.task_id)=$1 AND m.state IN ('queued','steering') ORDER BY m.seq LIMIT 1;
 
 -- name: TaskWakeHealth :one
