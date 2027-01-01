@@ -88,7 +88,10 @@ UPDATE artifact a SET state='failed', last_error='host-removed' WHERE a.state='s
 UPDATE artifact_copy c SET state='deleted', last_error='host-removed' FROM store s WHERE s.id=c.store_id AND s.host_id=$1 AND c.state<>'deleted';
 
 -- name: StoresOfHostUnreachable :exec
-UPDATE store SET state='unreachable' WHERE host_id=$1;
+WITH locked AS (
+ SELECT s.id FROM store s WHERE s.host_id=$1 ORDER BY s.id FOR UPDATE
+)
+UPDATE store SET state='unreachable' FROM locked WHERE store.id=locked.id;
 
 -- name: AddressQuestion :exec
 UPDATE question SET addressed_to= @holder::text WHERE id= @id::text;

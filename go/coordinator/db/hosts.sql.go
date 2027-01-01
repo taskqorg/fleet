@@ -1173,7 +1173,10 @@ func (q *Queries) RunningByHostHarness(ctx context.Context) ([]RunningByHostHarn
 }
 
 const storesOfHostUnreachable = `-- name: StoresOfHostUnreachable :exec
-UPDATE store SET state='unreachable' WHERE host_id=$1
+WITH locked AS (
+ SELECT s.id FROM store s WHERE s.host_id=$1 ORDER BY s.id FOR UPDATE
+)
+UPDATE store SET state='unreachable' FROM locked WHERE store.id=locked.id
 `
 
 func (q *Queries) StoresOfHostUnreachable(ctx context.Context, hostID string) error {

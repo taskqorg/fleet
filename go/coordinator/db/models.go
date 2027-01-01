@@ -2601,6 +2601,16 @@ type Store struct {
 	Holder                *string
 }
 
+type StoreFreshness struct {
+	StoreID    *string
+	ObservedAt *time.Time
+}
+
+type StoreObjectObservation struct {
+	StoreID    string
+	ObservedAt time.Time
+}
+
 type SystemSetting struct {
 	Key       string
 	Value     []byte

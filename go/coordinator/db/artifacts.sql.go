@@ -886,6 +886,50 @@ func (q *Queries) ArtLockDiagnosticExecution(ctx context.Context, arg ArtLockDia
 	return live, err
 }
 
+const artLockNegativeStoreReport = `-- name: ArtLockNegativeStoreReport :one
+SELECT id FROM store WHERE id=$1 AND host_id=$2 FOR UPDATE
+`
+
+type ArtLockNegativeStoreReportParams struct {
+	ID     string
+	HostID string
+}
+
+func (q *Queries) ArtLockNegativeStoreReport(ctx context.Context, arg ArtLockNegativeStoreReportParams) (string, error) {
+	row := q.db.QueryRow(ctx, artLockNegativeStoreReport, arg.ID, arg.HostID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const artLockStaleStores = `-- name: ArtLockStaleStores :many
+SELECT s.id FROM store s JOIN store_freshness f ON f.store_id=s.id
+WHERE s.state<>'unreachable'
+ AND (f.observed_at IS NULL OR f.observed_at < now() - $1::bigint * interval '1 millisecond')
+ORDER BY s.id FOR UPDATE OF s
+`
+
+// Lock likely stale stores in a stable order before taking a fresh snapshot of their observations.
+func (q *Queries) ArtLockStaleStores(ctx context.Context, unseenMs int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, artLockStaleStores, unseenMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const artMarkDeleted = `-- name: ArtMarkDeleted :exec
 UPDATE artifact SET state='deleted',deleted_at=now(),deleted_by= $1 WHERE id= $2
 `
@@ -1403,11 +1447,14 @@ func (q *Queries) ArtStoreMove(ctx context.Context, arg ArtStoreMoveParams) erro
 }
 
 const artStoreObjectObserved = `-- name: ArtStoreObjectObserved :exec
-UPDATE store SET observed_at=clock_timestamp() WHERE id=$1 AND state<>'unreachable'
+INSERT INTO store_object_observation (store_id, observed_at)
+SELECT id, clock_timestamp() FROM store WHERE id=$1 AND state<>'unreachable' FOR KEY SHARE
+ON CONFLICT (store_id) DO UPDATE
+SET observed_at=greatest(store_object_observation.observed_at, excluded.observed_at)
 `
 
-// Object evidence updates the observation time. Only host reports and sweeps set reachability, and an unreachable
-// store keeps its time: absence-store counts from it.
+// The key-share fence permits metadata updates. A transition to unreachable locks the store FOR UPDATE,
+// so object evidence cannot move its last observed time after that transition.
 func (q *Queries) ArtStoreObjectObserved(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, artStoreObjectObserved, id)
 	return err
@@ -1420,7 +1467,7 @@ WITH prior AS (
   state IS DISTINCT FROM CASE WHEN NOT $1::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce($2::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
   OR capacity_bytes IS DISTINCT FROM coalesce($2::bigint,capacity_bytes)
   OR used_bytes IS DISTINCT FROM coalesce($3::bigint,used_bytes)
-  OR ($1::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')))
+  OR ($1::boolean AND (s.observed_at IS NULL OR s.observed_at < now() - interval '30 seconds')))
  FOR NO KEY UPDATE
 )
 UPDATE store SET
@@ -1429,7 +1476,8 @@ UPDATE store SET
  used_bytes=coalesce($3::bigint,used_bytes),
  observed_at=CASE WHEN $1::boolean THEN now() ELSE observed_at END
 FROM prior WHERE store.id=prior.store_id
-RETURNING prior.previous_state, store.state, store.observed_at
+RETURNING prior.previous_state, store.state,
+ greatest(store.observed_at, (SELECT o.observed_at FROM store_object_observation o WHERE o.store_id=store.id))::timestamptz AS observed_at
 `
 
 type ArtStoreObserveParams struct {
@@ -1443,11 +1491,11 @@ type ArtStoreObserveParams struct {
 type ArtStoreObserveRow struct {
 	PreviousState string
 	State         string
-	ObservedAt    *time.Time
+	ObservedAt    pgtype.Timestamptz
 }
 
 // The report of a host of one store: full when the capacity left falls below its warning; nothing written when nothing
-// changed (observed_at only every 30 seconds).
+// changed (the host timestamp only every 30 seconds). Keep it current independently for coordinator rollback.
 // Capture the prior state under the same row lock that serializes this report with a stale sweep.
 func (q *Queries) ArtStoreObserve(ctx context.Context, arg ArtStoreObserveParams) (ArtStoreObserveRow, error) {
 	row := q.db.QueryRow(ctx, artStoreObserve,
@@ -1609,13 +1657,19 @@ func (q *Queries) ArtStores(ctx context.Context) ([]Store, error) {
 
 const artStoresSweep = `-- name: ArtStoresSweep :many
 WITH prior AS (
- SELECT s.id AS store_id, s.state AS previous_state FROM store s
- WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - $1::bigint * interval '1 millisecond')
- FOR NO KEY UPDATE
+ SELECT s.id AS store_id, s.state AS previous_state, f.observed_at
+ FROM store s JOIN store_freshness f ON f.store_id=s.id
+ WHERE s.id=ANY($1::text[]) AND s.state<>'unreachable'
+  AND (f.observed_at IS NULL OR f.observed_at < now() - $2::bigint * interval '1 millisecond')
 )
 UPDATE store SET state='unreachable' FROM prior WHERE store.id=prior.store_id
-RETURNING store.id, store.host_id, prior.previous_state, store.state, store.observed_at
+RETURNING store.id, store.host_id, prior.previous_state, store.state, prior.observed_at
 `
+
+type ArtStoresSweepParams struct {
+	StoreIds []string
+	UnseenMs int64
+}
 
 type ArtStoresSweepRow struct {
 	ID            string
@@ -1625,9 +1679,9 @@ type ArtStoresSweepRow struct {
 	ObservedAt    *time.Time
 }
 
-// Stores a host has not reported for unseen_ms are unreachable.
-func (q *Queries) ArtStoresSweep(ctx context.Context, unseenMs int64) ([]ArtStoresSweepRow, error) {
-	rows, err := q.db.Query(ctx, artStoresSweep, unseenMs)
+// Recheck only the stores fenced by ArtLockStaleStores in this transaction.
+func (q *Queries) ArtStoresSweep(ctx context.Context, arg ArtStoresSweepParams) ([]ArtStoresSweepRow, error) {
+	rows, err := q.db.Query(ctx, artStoresSweep, arg.StoreIds, arg.UnseenMs)
 	if err != nil {
 		return nil, err
 	}

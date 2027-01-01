@@ -104,6 +104,14 @@ func storeUpsert(ctx context.Context, d *db.Queries, p db.ArtStoreUpsertParams) 
 }
 
 func storeObserve(q *Request, p db.ArtStoreObserveParams, probeTrace string) (bool, error) {
+	if !p.Reachable {
+		// An unreachable store keeps its last observation. Fence concurrent object evidence before the state change.
+		if _, err := q.db().ArtLockNegativeStoreReport(q.ctx(), db.ArtLockNegativeStoreReportParams{ID: p.ID, HostID: p.HostID}); errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
 	row, err := q.db().ArtStoreObserve(q.ctx(), p)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -116,7 +124,11 @@ func storeObserve(q *Request, p db.ArtStoreObserveParams, probeTrace string) (bo
 		reason = "positive_report"
 	}
 	afterCommit(q, func() {
-		recordStoreCommit(q.baseCtx(), p.ID, p.HostID, row.PreviousState, row.State, reason, probeTrace, row.ObservedAt)
+		var observedAt *time.Time
+		if row.ObservedAt.Valid {
+			observedAt = &row.ObservedAt.Time
+		}
+		recordStoreCommit(q.baseCtx(), p.ID, p.HostID, row.PreviousState, row.State, reason, probeTrace, observedAt)
 	})
 	return true, nil
 }
@@ -148,7 +160,11 @@ func storeTransition(q *Request, id string, ev storeEvent) (string, error) {
 }
 
 func storesSweepUnreachable(q *Request, unseenMS int64) error {
-	rows, err := q.db().ArtStoresSweep(q.ctx(), unseenMS)
+	storeIDs, err := q.db().ArtLockStaleStores(q.ctx(), unseenMS)
+	if err != nil || len(storeIDs) == 0 {
+		return err
+	}
+	rows, err := q.db().ArtStoresSweep(q.ctx(), db.ArtStoresSweepParams{StoreIds: storeIDs, UnseenMs: unseenMS})
 	if err != nil {
 		return err
 	}

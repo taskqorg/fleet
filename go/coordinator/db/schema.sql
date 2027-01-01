@@ -2056,6 +2056,15 @@ CREATE TABLE store (
   "updated_at" timestamp with time zone NOT NULL,
   "holder" text
 );
+-- view
+CREATE TABLE store_freshness (
+  "store_id" text,
+  "observed_at" timestamp with time zone
+);
+CREATE TABLE store_object_observation (
+  "store_id" text NOT NULL,
+  "observed_at" timestamp with time zone NOT NULL
+);
 CREATE TABLE system_setting (
   "key" text NOT NULL,
   "value" jsonb NOT NULL,

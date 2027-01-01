@@ -606,9 +606,9 @@ SELECT s.id, s.host_id, s.state, s.capacity_bytes, s.free_space_warning_bytes,
     WHERE c2.artifact_id = c.artifact_id AND c2.store_id <> c.store_id AND c2.state = 'verified'
    )
  ) ELSE 0::bigint END AS sole_copies,
- (s.observed_at < now() - make_interval(secs => $1::float8))::bool AS lasting
-FROM store s
-WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable')
+ (f.observed_at < now() - make_interval(secs => $1::float8))::bool AS lasting
+FROM store s JOIN store_freshness f ON f.store_id=s.id
+WHERE f.observed_at IS NOT NULL AND s.state IN ('full','unreachable')
 `
 
 type RulesStoresDownRow struct {

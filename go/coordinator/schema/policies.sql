@@ -835,6 +835,13 @@ ALTER TABLE store ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS operator_scope ON store;
 CREATE POLICY operator_scope ON store FOR ALL TO public USING (((current_setting('fleet.project_ids'::text, true) = '*'::text) OR (holder = current_setting('fleet.person'::text, true))));
 
+-- store_object_observation
+ALTER TABLE store_object_observation ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON store_object_observation;
+CREATE POLICY operator_scope ON store_object_observation FOR ALL TO public USING ((EXISTS ( SELECT 1
+   FROM store s
+  WHERE (s.id = store_object_observation.store_id))));
+
 -- task
 ALTER TABLE task ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON task;
