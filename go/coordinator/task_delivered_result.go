@@ -64,6 +64,12 @@ type acceptanceBasis struct {
 	ownerDecision    *contract.TaskVisualOwnerDecision
 }
 
+func (b *acceptanceBasis) addNote(note string) {
+	if note != "" {
+		b.reviewed = append(b.reviewed, note)
+	}
+}
+
 // record is what the task keeps of its acceptance: who acted, as the signature of now, and what was checked. The row's
 // accepted_by and the audit keep the login by; an older record has the login as its actor.
 func (b acceptanceBasis) record(q *Request, by string) (contract.TaskAcceptanceEvidence, error) {
@@ -674,6 +680,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if unseen := strings.TrimSpace(deref(r.NotOccurred)); unseen != "" {
 		basis.reviewed = append(basis.reviewed, notSeenLive+unseen)
 	}
+	basis.addNote(selected.carriedNote)
 	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
 	}

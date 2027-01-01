@@ -329,24 +329,34 @@ SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
     AND a.role='original' AND a.state='stored' AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
     AND a.created_at>(refused->>'at')::timestamptz);
 
--- name: TaskHasEarlierRequiredOriginal :one
--- A required deliverable on earlier primary work cannot be silently dropped by a follow-up.
-SELECT EXISTS (
- SELECT 1 FROM execution current_run
- JOIN execution prior ON prior.task_id=current_run.task_id AND prior.seq<current_run.seq
-  AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
- JOIN artifact a ON a.execution_id=prior.id AND (a.task_id IS NULL OR a.task_id=prior.task_id)
-  AND a.project_id IS NOT DISTINCT FROM prior.project_id
- WHERE current_run.id= @execution_id AND current_run.task_id= @task_id
-  AND prior.kind='agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
-  AND prior.state='succeeded' AND prior.observation='confirmed'
-  AND prior.data->'report'->>'outcome' IS DISTINCT FROM 'failed'
-  AND (prior.parent_execution_id IS NULL OR EXISTS (
-   SELECT 1 FROM execution up WHERE up.id=prior.parent_execution_id
-    AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
-  AND a.required AND a.role='original' AND a.state='stored' AND a.name NOT LIKE 'mcp-lifecycle-%'
-  AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
-)::boolean;
+-- name: TaskEarlierRequiredOriginals :many
+-- Earlier confirmed primary runs' required originals for this task (stored or purged), newest first.
+SELECT coalesce(a.legacy_id, a.id)::text AS id, a.name, prior.id AS execution_id,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = prior.id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), prior.id)::text AS execution_code,
+ (current_run.session_id IS NOT NULL AND prior.session_id = current_run.session_id)::boolean AS same_session,
+ (a.state = 'deleted' OR a.deleted_at IS NOT NULL)::boolean AS purged,
+ EXISTS (
+  SELECT 1 FROM artifact cur WHERE cur.execution_id = current_run.id
+   AND (cur.task_id IS NULL OR cur.task_id = current_run.task_id)
+   AND cur.name = a.name AND cur.role = 'original' AND cur.state = 'stored'
+   AND cur.deleted_at IS NULL AND cur.tombstoned_at IS NULL
+ )::boolean AS replaced_by_current
+FROM execution current_run
+JOIN execution prior ON prior.task_id = current_run.task_id AND prior.seq < current_run.seq
+ AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
+JOIN artifact a ON a.execution_id = prior.id AND (a.task_id IS NULL OR a.task_id = prior.task_id)
+ AND a.project_id IS NOT DISTINCT FROM prior.project_id
+WHERE current_run.id = @execution_id AND current_run.task_id = @task_id
+ AND prior.kind = 'agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
+ AND prior.state = 'succeeded' AND prior.observation = 'confirmed'
+ AND prior.data->'report'->>'outcome' IS DISTINCT FROM 'failed'
+ AND (prior.parent_execution_id IS NULL OR EXISTS (
+  SELECT 1 FROM execution up WHERE up.id = prior.parent_execution_id
+   AND up.kind = 'agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
+ AND a.required AND a.role = 'original' AND a.name NOT LIKE 'mcp-lifecycle-%'
+ AND a.tombstoned_at IS NULL
+ AND (a.state = 'stored' AND a.deleted_at IS NULL OR a.state = 'deleted' OR a.deleted_at IS NOT NULL)
+ORDER BY prior.seq DESC, a.seq DESC;
 
 -- name: TaskOwedResult :one
 -- A declared required file that an ended primary run never stored. A later primary run supplies it only under the same

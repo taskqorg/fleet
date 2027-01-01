@@ -1548,6 +1548,7 @@ type taskAcceptanceResult struct {
 	delivery         *deliveryMergedPR
 	requireHuman     bool
 	remainderThrough string
+	carriedNote      string
 }
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
@@ -1660,13 +1661,69 @@ func acceptanceResultWithLatest(q *Request, taskID string, earlier, pending, req
 	if err != nil || e.Kind != db.ExecutionKindAgentRun || visual || len(result.required) != 0 {
 		return result, err
 	}
-	earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-		TaskID: &taskID, ExecutionID: e.ID,
-	})
-	if err == nil && earlierRequired {
-		return result, errRetainedResultReconciliation
+	if err := carryEarlierRequiredOriginals(q, taskID, e.ID, &result); err != nil {
+		return result, err
 	}
-	return result, err
+	return result, nil
+}
+
+func taskHasEarlierRequiredOriginal(q *Request, taskID, executionID string) (bool, error) {
+	rows, err := q.db().TaskEarlierRequiredOriginals(q.ctx(), db.TaskEarlierRequiredOriginalsParams{
+		TaskID: &taskID, ExecutionID: executionID,
+	})
+	return slices.ContainsFunc(rows, func(r db.TaskEarlierRequiredOriginalsRow) bool { return !r.Purged }), err
+}
+
+func carryEarlierRequiredOriginals(q *Request, taskID, executionID string, result *taskAcceptanceResult) error {
+	rows, err := q.db().TaskEarlierRequiredOriginals(q.ctx(), db.TaskEarlierRequiredOriginalsParams{
+		TaskID: &taskID, ExecutionID: executionID,
+	})
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	for _, row := range rows {
+		if !row.Purged && !row.SameSession {
+			return errRetainedResultReconciliation
+		}
+	}
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	var carried []db.TaskEarlierRequiredOriginalsRow
+	for _, row := range rows {
+		if seen[row.Name] {
+			continue
+		}
+		seen[row.Name] = true
+		if row.ReplacedByCurrent {
+			continue
+		}
+		if row.Purged || slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == row.ExecutionID }) {
+			return errRetainedResultReconciliation
+		}
+		carried = append(carried, row)
+		if !slices.Contains(result.artifacts, row.ID) {
+			result.artifacts = append(result.artifacts, row.ID)
+		}
+		if !slices.Contains(result.required, row.ID) {
+			result.required = append(result.required, row.ID)
+		}
+	}
+	result.carriedNote = carriedOriginalsNote(carried)
+	return nil
+}
+
+func carriedOriginalsNote(carried []db.TaskEarlierRequiredOriginalsRow) string {
+	if len(carried) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(carried))
+	for _, r := range carried {
+		parts = append(parts, r.Name+" from "+r.ExecutionCode)
+	}
+	return "carried earlier required originals: " + strings.Join(parts, ", ")
 }
 
 // sessionDeliveredResult: the run whose result stands after acknowledge-only
@@ -1933,11 +1990,11 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 	}
 	if t.AutoAccept && !selected.requireHuman && !proofMissing && !judge {
-		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
+		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance", selected.carriedNote)
 	}
 	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing && !judge {
 		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID)), noChange) {
-			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
+			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion", selected.carriedNote)
 		}
 	}
 	if err := retainDeliveredResult(q, t.ID, selected.id, body, askedBy, ask.Data, open); err != nil {
@@ -1954,7 +2011,7 @@ func automaticOfferMaySupersede(raw json.RawMessage) error {
 	return nil
 }
 
-func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow, policy string) (string, error) {
+func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow, policy, carriedNote string) (string, error) {
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), t.ID)
 	if err != nil {
 		return "", err
@@ -1990,6 +2047,7 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 		return "", err
 	}
 	basis.executionID = deref(ask.ExecutionID)
+	basis.addNote(carriedNote)
 	if err := acceptTaskResult(q, t.ID, "fleet", ids, basis); err != nil {
 		return "", err
 	}
@@ -2482,6 +2540,7 @@ func applyQuestionAnswer(q *Request, id, answer, by string, artifactIDs []any, s
 	if cur.Kind == db.QuestionKindAcceptance && answer != "accepted" && answer != "rejected" {
 		return nil, fail(400, "Acceptance answer is accepted or rejected")
 	}
+	var acceptedCarriedNote string
 	if cur.Kind == db.QuestionKindAcceptance && answer == "accepted" {
 		if decodeErr != nil {
 			return nil, fail(409, "The offer has invalid result data")
@@ -2490,6 +2549,7 @@ func applyQuestionAnswer(q *Request, id, answer, by string, artifactIDs []any, s
 		if err != nil {
 			return nil, err
 		}
+		acceptedCarriedNote = selected.carriedNote
 		if artifactIDs != nil {
 			ids := make([]string, 0, len(artifactIDs))
 			for _, artifact := range artifactIDs {
@@ -2610,6 +2670,7 @@ func applyQuestionAnswer(q *Request, id, answer, by string, artifactIDs []any, s
 				}
 				basis.executionID = deref(cur.ExecutionID)
 				basis.failedCheck(data.FailedCheckExecutionID, cur.Text)
+				basis.addNote(acceptedCarriedNote)
 				if err := acceptTaskResult(q, t, by, data.ArtifactIds, basis); err != nil {
 					return nil, err
 				}

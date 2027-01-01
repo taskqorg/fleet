@@ -780,7 +780,9 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err := questionsWithdraw(q, legacy); err != nil {
 		return false, err
 	}
-	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts, acceptanceBasis{executionID: selected.id, policy: "project automatic acceptance"}); err != nil {
+	basis := acceptanceBasis{executionID: selected.id, policy: "project automatic acceptance"}
+	basis.addNote(selected.carriedNote)
+	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts, basis); err != nil {
 		return false, err
 	}
 	return true, audit(q, t.ID, "result_auto_accepted", nil, selected.id, auditExtra{ProjectID: t.ProjectID})
@@ -1352,14 +1354,8 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 			return taskAcceptanceResult{}, err
 		}
 		if checkTurn {
-			earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-				TaskID: &taskID, ExecutionID: result.id,
-			})
-			if err != nil {
+			if err := carryEarlierRequiredOriginals(q, taskID, result.id, &result); err != nil {
 				return taskAcceptanceResult{}, err
-			}
-			if earlierRequired {
-				return taskAcceptanceResult{}, errRetainedResultReconciliation
 			}
 		}
 	}
@@ -1449,9 +1445,7 @@ func installedTaskResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccept
 	if requirements.requiredRefused || len(requirements.Missing)+len(requirements.Failed)+len(requirements.Pending)+len(requirements.storedRequired) > 0 {
 		return result, false, nil
 	}
-	required, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-		TaskID: &t.ID, ExecutionID: run.ID,
-	})
+	required, err := taskHasEarlierRequiredOriginal(q, t.ID, run.ID)
 	if err != nil || required {
 		return result, false, err
 	}
@@ -1483,14 +1477,8 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 		return none, err
 	}
 	if len(result.required) == 0 {
-		required, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-			TaskID: &t.ID, ExecutionID: run.ID,
-		})
-		if err != nil {
+		if err := carryEarlierRequiredOriginals(q, t.ID, run.ID, &result); err != nil {
 			return none, err
-		}
-		if required {
-			return none, errRetainedResultReconciliation
 		}
 	}
 	result.delivery = &pr
@@ -1900,9 +1888,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 			return none, false, err
 		}
 		if len(result.required) == 0 {
-			earlierRequired, err = q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-				TaskID: &t.ID, ExecutionID: run.ID,
-			})
+			earlierRequired, err = taskHasEarlierRequiredOriginal(q, t.ID, run.ID)
 			if err != nil {
 				return none, false, err
 			}
@@ -3151,6 +3137,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 			return false, err
 		}
 		basis.executionID = selected.id
+		basis.addNote(selected.carriedNote)
 		if err := acceptTaskResult(q, taskID, deliveryActor, selected.artifacts, basis); err != nil {
 			return false, err
 		}
@@ -3188,8 +3175,9 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return result, false, resultErr
 	}
 	var conflict *HTTPError
-	if !errors.As(resultErr, &conflict) || conflict.Code != 409 ||
-		selectionBlocked(resultErr) {
+	carried := resultErr == nil && result.carriedNote != ""
+	if !carried && (!errors.As(resultErr, &conflict) || conflict.Code != 409 ||
+		selectionBlocked(resultErr)) {
 		return result, false, resultErr
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
@@ -3222,7 +3210,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	}
 	// Keep the ordinary earlier-result offer when it qualifies. A pre-merge
 	// publisher can supply its originals through exact installed-head proof.
-	missingResult := errors.Is(resultErr, errRetainedResultReconciliation) || errors.Is(resultErr, errMissingSuccessfulWorkReport)
+	missingResult := carried || errors.Is(resultErr, errRetainedResultReconciliation) || errors.Is(resultErr, errMissingSuccessfulWorkReport)
 	if missingResult && deliveryRequirementsKnown(t) {
 		publisher, err := installedCheckedPublisherResult(q, t, pr, true)
 		if err == nil && publisher.id != "" {

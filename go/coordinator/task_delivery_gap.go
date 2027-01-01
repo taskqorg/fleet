@@ -498,9 +498,7 @@ func guardRetainedOriginalGap(q *Request, t db.Task) error {
 	if err != nil {
 		return err
 	}
-	retained, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
-		TaskID: &t.ID, ExecutionID: latest.ID,
-	})
+	retained, err := taskHasEarlierRequiredOriginal(q, t.ID, latest.ID)
 	if err == nil && retained {
 		return &HTTPError{Code: 409, kind: errRetainedResultReconciliation, Msg: "Earlier required originals remain stored on this task. Reconcile them against the installed head or ask an independent project operator to decide the recorded gap."}
 	}
