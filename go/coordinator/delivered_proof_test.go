@@ -177,7 +177,7 @@ func TestDeliveredProof(t *testing.T) {
 		releases := []ghRelease{
 			{Tag: "v" + target, Target: merge, Published: "2026-11-28T00:00:00Z"},
 			{Tag: "v" + before, Target: other, Published: "2026-11-27T22:00:00Z"},
-			{Tag: "v" + older, Target: head, Published: "2026-11-27T21:00:00Z"},
+			{Tag: "v" + older, Target: merge, Published: "2026-11-27T23:30:00Z"},
 		}
 		var installed deliveryMergedPR
 		for _, c := range []struct {
@@ -189,7 +189,7 @@ func TestDeliveredProof(t *testing.T) {
 			want                         bool
 		}{
 			{name: "executor unchanged", coordinator: target, changedIn: before, version: before, want: true},
-			{name: "executor below the floor", coordinator: target, changedIn: before, version: older},
+			{name: "executor below the floor on a release containing the merge", coordinator: target, changedIn: before, version: older},
 			{name: "executor installed", coordinator: target, changedIn: target, version: target, want: true},
 			{name: "executor still to install", coordinator: target, changedIn: target, version: before},
 			{name: "coordinator behind", coordinator: before, changedIn: before, version: target},

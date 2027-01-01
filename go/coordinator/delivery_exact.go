@@ -175,12 +175,15 @@ func fleetInstallationFromVersions(ctx context.Context, a *App, project string, 
 	hosts := append([]taskDeliveryHostProof{{Target: "coordinator", Version: rollout.coordinator}}, rollout.hosts...)
 	executorRequired := executorRolloutFloor(rollout.coordinator, rollout.coordinator, rollout.coordinatorHealthy, rollout.release)
 	byVersion := map[string]ghRelease{}
-	var first ghRelease
 	for i, host := range hosts {
-		if i > 0 && executorRequired != rollout.coordinator &&
-			!olderVersion(host.Version, executorRequired) && !olderVersion(rollout.coordinator, host.Version) {
-			hosts[i].RequiredVersion = executorRequired
-			if host.Version != rollout.coordinator {
+		if i > 0 {
+			if olderVersion(host.Version, executorRequired) {
+				return nil
+			}
+			if executorRequired != rollout.coordinator && !olderVersion(rollout.coordinator, host.Version) {
+				hosts[i].RequiredVersion = executorRequired
+			}
+			if olderVersion(host.Version, rollout.coordinator) {
 				continue // The coordinator's proven release already covers this executor.
 			}
 		}
@@ -204,11 +207,9 @@ func fleetInstallationFromVersions(ctx context.Context, a *App, project string, 
 			byVersion[host.Version] = r
 		}
 		hosts[i].SHA = r.Target
-		if first.Tag == "" || versionLess(host.Version, releaseVersionOf(first.Tag)) {
-			first = r
-		}
 	}
-	pr.Release, pr.ReleaseTarget, pr.DeliveredAt = first.Tag, first.Target, deliveryTimestamp(first.Published)
+	r := byVersion[rollout.coordinator]
+	pr.Release, pr.ReleaseTarget, pr.DeliveredAt = r.Tag, r.Target, deliveryTimestamp(r.Published)
 	pr.Stage = string(contract.DeliveryStageInstalled)
 	pr.Delivered, pr.ReleaseCovered, pr.InstalledOn = true, true, hosts
 	return nil
