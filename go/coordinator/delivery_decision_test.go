@@ -14,6 +14,33 @@ import (
 // L4 Delivery recovery: from the facts of a change, wait, wake the author with the true reason, or open a Problem for CI
 // that hangs. The failures are a change that nobody wakes, a wake while CI still works, and a wake for an old head.
 func TestDeliveryRecovery(t *testing.T) {
+	// Replay the routing fields of T-SMN-132's stored execution rows through the coordinator's decoder.
+	failed := db.Execution{State: db.ExecutionStateFailed, Observation: db.ObservationConfirmed, HostID: ptr("windows"),
+		Data: []byte(`{"error":"out of memory","dispatch":{},"oomFree":18382036992,"oomRetryStarted":true}`)}
+	run, err := executionAs[agentExecution](failed)
+	if err != nil || run.Dispatch == nil || run.Error != contract.RunOutOfMemory || !run.OOMRetryStarted {
+		t.Fatalf("stored OOM execution did not decode: %v", err)
+	}
+	t.Log("stored execution with oomFree loaded")
+	if _, err := automaticOOMRetry(&run, true); err == nil {
+		t.Error("an already used OOM retry can start again")
+	}
+	refused := db.Execution{State: db.ExecutionStateFailed, Observation: db.ObservationConfirmed,
+		Data: []byte(`{"dispatch":{"oomRetry":{"free":18382036992,"host":"windows"}}}`)}
+	retry, err := executionAs[dispatchExecution](refused)
+	if err != nil || retry.Dispatch == nil || retry.Dispatch.OOMRetry == nil || !retry.Dispatch.OOMRetry.excludes("windows") {
+		t.Fatalf("stored retry with the old free field did not decode or exclude windows: %v", err)
+	}
+	t.Log("stored dispatch with oomRetry.free loaded and excludes windows")
+	failed.Data = []byte(`{"error":"out of memory","dispatch":{}}`)
+	run, err = executionAs[agentExecution](failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route, err := automaticOOMRetry(&run, true); err != nil || route == nil || !route.excludes("windows") {
+		t.Errorf("OOM without a saved memory figure must allow recovery away from windows: %v", err)
+	}
+
 	t.Run("a scoped work report hides raw placement details from its broad director", func(t *testing.T) {
 		q := &Request{person: &Person{Owner: true}}
 		const raw = "invented private host at /invented/account"

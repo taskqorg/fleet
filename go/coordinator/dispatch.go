@@ -2220,8 +2220,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				continue
 			}
 			c.Refusals = k.hostRoom(id, limitNow, 0, diskExempt, e.TaskID)
-			if x.OOMRetry != nil && !x.OOMRetry.allows(id, k.loads[id], limitNow) {
-				c.Refusals = slices.Insert(c.Refusals, 0, x.OOMRetry.refusal(id, k.loads[id]))
+			if r := x.OOMRetry.refusal(id, k.loads[id], limitNow); r != nil {
+				c.Refusals = slices.Insert(c.Refusals, 0, *r)
 			}
 			if len(c.Refusals) > 0 {
 				first := c.Refusals[0]

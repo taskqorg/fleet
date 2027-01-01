@@ -412,23 +412,22 @@ type agentExecution struct {
 	AutomaticStart       bool            `json:"automaticStart,omitempty"`     // automaticTaskStart, fixed at admission
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
-	ReadinessExecutionID  string                 `json:"readinessExecutionId,omitempty"`
-	CheckoutPreparation   bool                   `json:"checkoutPreparation,omitempty"`
-	ReadinessOfSessionID  string                 `json:"readinessOfSessionId,omitempty"`
-	ForkOfNativeSessionID string                 `json:"forkOfNativeSessionId,omitempty"`
-	HandoffID             string                 `json:"handoffId,omitempty"`
-	Report                *contract.WorkerReport `json:"report,omitempty"`
-	StopRequested         *bool                  `json:"stopRequested,omitempty"`
-	TaskStopRequested     *bool                  `json:"taskStopRequested,omitempty"`
-	AutomaticStop         string                 `json:"automaticStop,omitempty"`
-	StopDetail            string                 `json:"stopDetail,omitempty"`
-	WaitDetail            string                 `json:"waitDetail,omitempty"`
-	OOMFree               *float64                    `json:"oomFree,omitempty"`
+	ReadinessExecutionID  string                      `json:"readinessExecutionId,omitempty"`
+	CheckoutPreparation   bool                        `json:"checkoutPreparation,omitempty"`
+	ReadinessOfSessionID  string                      `json:"readinessOfSessionId,omitempty"`
+	ForkOfNativeSessionID string                      `json:"forkOfNativeSessionId,omitempty"`
+	HandoffID             string                      `json:"handoffId,omitempty"`
+	Report                *contract.WorkerReport      `json:"report,omitempty"`
+	StopRequested         *bool                       `json:"stopRequested,omitempty"`
+	TaskStopRequested     *bool                       `json:"taskStopRequested,omitempty"`
+	AutomaticStop         string                      `json:"automaticStop,omitempty"`
+	StopDetail            string                      `json:"stopDetail,omitempty"`
+	WaitDetail            string                      `json:"waitDetail,omitempty"`
 	OOMRetryStarted       bool                        `json:"oomRetryStarted,omitempty"`
 	ScopeMemory           *contract.WorkerScopeMemory `json:"scopeMemory,omitempty"`
-	Error                 string                 `json:"error,omitempty"`
-	Problem               string                 `json:"problem,omitempty"`
-	BotContext            *botExecutionContext   `json:"botContext,omitempty"`
+	Error                 string                      `json:"error,omitempty"`
+	Problem               string                      `json:"problem,omitempty"`
+	BotContext            *botExecutionContext        `json:"botContext,omitempty"`
 
 	NativeSpawn *nativeSpawnObservation `json:"nativeSpawnObservation,omitempty"`
 	rest        recordRest
