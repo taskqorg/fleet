@@ -16,11 +16,12 @@ import (
 )
 
 type taskStallWait struct {
-	Reason      string    `json:"reason"`
-	Ref         string    `json:"ref"`
-	Head        string    `json:"head,omitempty"`
-	Duty        bool      `json:"duty,omitempty"`
-	ScheduledAt time.Time `json:"scheduledAt,omitzero"`
+	publisherExecutionID string    // Used by task_get; recovery waits persist only the fields below.
+	Reason               string    `json:"reason"`
+	Ref                  string    `json:"ref"`
+	Head                 string    `json:"head,omitempty"`
+	Duty                 bool      `json:"duty,omitempty"`
+	ScheduledAt          time.Time `json:"scheduledAt,omitzero"`
 }
 
 const stallPrerequisiteWithdrawal = "recovery_prerequisite"
@@ -322,7 +323,7 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 				if granted {
 					reason = "Its admission refusal is a technical blocker: Problems duty diagnoses it and keeps the approval, run limit and review fences unchanged."
 				}
-				return taskStallWait{Ref: row.ID, Head: target.Head, Duty: granted, Reason: fmt.Sprintf("%s recorded %q for %s, branch %s. %s %s",
+				return taskStallWait{Ref: row.ID, Head: target.Head, Duty: granted, publisherExecutionID: change.SourceExecutionID, Reason: fmt.Sprintf("%s recorded %q for %s, branch %s. %s %s",
 					firstString(deref(row.Code), "The delivery decision"), choice.Label, change.Url, target.Branch, choice.Consequence, reason)}, nil
 			}
 		}
@@ -373,6 +374,7 @@ func retainTaskStallWait(q *Request, p db.Problem, evidence workStallEvidence, t
 	if evidence.RecoveryWait != nil {
 		previous = *evidence.RecoveryWait
 	}
+	wait.publisherExecutionID = "" // Compare the persisted wait independently of its display owner.
 	held := wait != (taskStallWait{})
 	owner := p.OwnerBotID
 	if held {

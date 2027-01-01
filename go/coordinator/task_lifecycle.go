@@ -3029,6 +3029,16 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		}
 		return action, err
 	}
+	latestPublisher := func(action *contract.TaskNextAction) (*contract.TaskNextAction, error) {
+		publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return action, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return executionOwner(action, publication.SourceExecutionID)
+	}
 	problemAction := func(seq int64, bot *string, reason string, data []byte) *contract.TaskNextAction {
 		owner := "coordinator"
 		if bot != nil {
@@ -3063,7 +3073,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		if err != nil {
 			return nil, err
 		}
-		return wakeAction(wake), nil
+		return latestPublisher(wakeAction(wake))
 	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
 	if !openTask[string(t.State)] {
@@ -3155,14 +3165,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			return action, nil
 		}
 		if proofErr != nil {
-			publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return action, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return executionOwner(action, publication.SourceExecutionID)
+			return latestPublisher(action)
 		}
 		session, err := responsibleSession(q, t, pr)
 		if session != nil {
@@ -3180,7 +3183,11 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 		return nil, err
 	} else if wait.Reason != "" {
-		return responsible(makeAction(contract.TaskNextActionKindReconcile, "coordinator", wait.Ref, wait.Reason))
+		action := makeAction(contract.TaskNextActionKindReconcile, "coordinator", wait.Ref, wait.Reason)
+		if wait.publisherExecutionID != "" {
+			return executionOwner(action, wait.publisherExecutionID)
+		}
+		return responsible(action)
 	}
 	if problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, recoveryRetryRefused)); err == nil {
 		duty, err := taskRecoveryDutyStatus(q, deref(t.ProjectID))
