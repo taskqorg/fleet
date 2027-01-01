@@ -620,6 +620,9 @@ func pauseWhy(t db.Task) string {
 	if deref(t.HoldReason) == holdReasonFplan {
 		return "waits for the owner's agreement round (fplan)"
 	}
+	if deref(t.HeldBy) == "fleet" {
+		return firstString(deref(t.HoldReason), problemTaskHoldReason(t.Title))
+	}
 	return firstString(deref(t.HoldReason), "no reason given")
 }
 
@@ -3196,6 +3199,7 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 		Held:                   true,
 		HeldBy:                 ptr("fleet"),
 		HeldByName:             ptr("Fleet"),
+		HoldReason:             ptr(problemTaskHoldReason(title)),
 		DirectedBy:             optStr(ownerEmail(q)),
 		Priority:               "normal",
 	}); err != nil {
@@ -3210,6 +3214,13 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 
 // problemTaskTitle: the tasks Fleet itself holds for a reader-watch rule (problems_readers.go, ensureProblemHeldTask).
 func problemTaskTitle(title string) bool { return strings.HasPrefix(title, "Reader watch:") }
+
+func problemTaskHoldReason(title string) string {
+	if problemTaskTitle(title) {
+		return "Reader watch found no eligible recovery action. Review the linked Problems and release the task to start the investigation."
+	}
+	return "Fleet held this task for Problem triage. Review the linked Problems and release the task to start the investigation."
+}
 
 // refreshProblemTaskBrief rewrites the brief of a Fleet problem task so it names the problems linked to it now, not
 // the first one it was created for. With none open the brief says so. Only Fleet-project text is copied into it.
