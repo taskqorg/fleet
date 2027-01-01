@@ -1462,13 +1462,13 @@ func (q *Queries) ArtStoreObjectObserved(ctx context.Context, id string) error {
 
 const artStoreObserve = `-- name: ArtStoreObserve :one
 WITH prior AS (
- SELECT s.id AS store_id, s.state AS previous_state FROM store s JOIN store_freshness f ON f.store_id=s.id
+ SELECT s.id AS store_id, s.state AS previous_state FROM store s
  WHERE s.id= $4 AND s.host_id= $5 AND (
   state IS DISTINCT FROM CASE WHEN NOT $1::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce($2::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
   OR capacity_bytes IS DISTINCT FROM coalesce($2::bigint,capacity_bytes)
   OR used_bytes IS DISTINCT FROM coalesce($3::bigint,used_bytes)
-  OR ($1::boolean AND (f.observed_at IS NULL OR f.observed_at < now() - interval '30 seconds')))
- FOR NO KEY UPDATE OF s
+  OR ($1::boolean AND (s.observed_at IS NULL OR s.observed_at < now() - interval '30 seconds')))
+ FOR NO KEY UPDATE
 )
 UPDATE store SET
  state=CASE WHEN NOT $1::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce($2::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END,
@@ -1495,7 +1495,7 @@ type ArtStoreObserveRow struct {
 }
 
 // The report of a host of one store: full when the capacity left falls below its warning; nothing written when nothing
-// changed (observed_at only every 30 seconds).
+// changed (the host timestamp only every 30 seconds). Keep it current independently for coordinator rollback.
 // Capture the prior state under the same row lock that serializes this report with a stale sweep.
 func (q *Queries) ArtStoreObserve(ctx context.Context, arg ArtStoreObserveParams) (ArtStoreObserveRow, error) {
 	row := q.db.QueryRow(ctx, artStoreObserve,

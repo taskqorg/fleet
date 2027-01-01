@@ -21,16 +21,16 @@ SELECT id FROM store WHERE id=sqlc.arg(id) AND host_id=sqlc.arg(host_id) FOR UPD
 
 -- name: ArtStoreObserve :one
 -- The report of a host of one store: full when the capacity left falls below its warning; nothing written when nothing
--- changed (observed_at only every 30 seconds).
+-- changed (the host timestamp only every 30 seconds). Keep it current independently for coordinator rollback.
 -- Capture the prior state under the same row lock that serializes this report with a stale sweep.
 WITH prior AS (
- SELECT s.id AS store_id, s.state AS previous_state FROM store s JOIN store_freshness f ON f.store_id=s.id
+ SELECT s.id AS store_id, s.state AS previous_state FROM store s
  WHERE s.id= @id AND s.host_id= @host_id AND (
   state IS DISTINCT FROM CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
   OR capacity_bytes IS DISTINCT FROM coalesce(sqlc.narg(capacity)::bigint,capacity_bytes)
   OR used_bytes IS DISTINCT FROM coalesce(sqlc.narg(used)::bigint,used_bytes)
-  OR (sqlc.arg(reachable)::boolean AND (f.observed_at IS NULL OR f.observed_at < now() - interval '30 seconds')))
- FOR NO KEY UPDATE OF s
+  OR (sqlc.arg(reachable)::boolean AND (s.observed_at IS NULL OR s.observed_at < now() - interval '30 seconds')))
+ FOR NO KEY UPDATE
 )
 UPDATE store SET
  state=CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END,
