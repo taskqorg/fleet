@@ -476,6 +476,8 @@ func readyRebaseRequiresAConflictAndAdmission(t *testing.T) {
 			{"head moved during conversion", draftRebaseFixture{conflict: true, changed: true}, "stale remote lease", true},
 			{"merge requested during conversion", draftRebaseFixture{conflict: true, lateMerge: true}, "no active merge request", true},
 			{"lost conversion reply", draftRebaseFixture{conflict: true, lostReply: true}, "left PR/MR #131 in draft after the conversion response was lost", true},
+			{"HTTP refusal after manual draft", draftRebaseFixture{conflict: true, refusal: "HTTP"}, "forge refused draft conversion (HTTP 403)", true},
+			{"GraphQL refusal after manual draft", draftRebaseFixture{conflict: true, refusal: "GraphQL"}, "forge refused draft conversion (GraphQL errors)", true},
 			{"push failed", draftRebaseFixture{conflict: true, pushFailed: true}, "left PR/MR #131 in draft", true},
 		} {
 			c.fixture.provider = provider
@@ -492,7 +494,7 @@ func readyRebaseRequiresAConflictAndAdmission(t *testing.T) {
 }
 
 type draftRebaseFixture struct {
-	provider, head, stop                  string
+	provider, head, stop, refusal         string
 	draft, conflict, unknown, fork        bool
 	autoMerge, queued, lateMerge, changed bool
 	pushFailed, lostReply                 bool
@@ -531,6 +533,15 @@ case "$*" in
     [ "$draft" = false ] || exit 1
     touch '` + converted + `'
     if [ ` + strconv.FormatBool(f.lostReply) + ` = true ]; then exit 1; fi
+    if [ '` + f.refusal + `' = HTTP ]; then
+      printf 'HTTP/1.1 403 Forbidden\r\n\r\n{}'
+      exit 1
+    fi
+    printf 'HTTP/1.1 200 OK\r\n\r\n'
+    if [ '` + f.refusal + `' = GraphQL ]; then
+      echo '{"errors":[{"type":"FORBIDDEN"}],"data":{"change":null}}'
+      exit 1
+    fi
     echo '{"data":{"change":{"request":{"draft":true},"errors":[]}}}' ;;
 `
 	host, cli := "gitlab.example.test", "glab"
@@ -596,6 +607,9 @@ case "$*" in
 				return contract.PublishingHostRecordReply{}, errors.New("human stop")
 			}
 			if str0(r.Action) == contract.ForgeDraftRebaseConverted {
+				if f.refusal != "" {
+					t.Fatal("a refused conversion cannot send an attribution receipt")
+				}
 				facts := typedRaw[struct {
 					Actor    string   `json:"actor"`
 					EventIDs []string `json:"eventIds"`

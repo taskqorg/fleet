@@ -1300,7 +1300,7 @@ func (a githubAdapter) markReady(ctx forgeContext, pr pubView) error {
 
 func (a githubAdapter) markDraft(ctx forgeContext, pr pubView) error {
 	const query = `mutation($id:ID!){change:convertPullRequestToDraft(input:{pullRequestId:$id}){request:pullRequest{draft:isDraft}}}`
-	return sendDraftConversion(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "graphql", "-f", "query="+query, "-f", "id="+pr.NodeID))
+	return sendDraftConversion(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "--include", "graphql", "-f", "query="+query, "-f", "id="+pr.NodeID))
 }
 
 func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string) error {
@@ -1780,17 +1780,36 @@ func (a gitlabAdapter) markReady(ctx forgeContext, pr pubView) error {
 
 func (a gitlabAdapter) markDraft(ctx forgeContext, pr pubView) error {
 	const query = `mutation($path:ID!,$iid:String!){change:mergeRequestSetDraft(input:{projectPath:$path,iid:$iid,draft:true}){request:mergeRequest{draft} errors}}`
-	return sendDraftConversion(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "graphql", "-f", "query="+query,
+	return sendDraftConversion(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--include", "graphql", "-f", "query="+query,
 		"-f", "path="+ctx.Repo, "-f", "iid="+strconv.FormatInt(pr.Number, 10)))
 }
 
+var errDraftConversionRefused = errors.New("forge refused draft conversion")
+
 func sendDraftConversion(cmd *exec.Cmd) error {
-	body, stderr, err := forgeRun(cmd)
-	if err != nil {
-		return forgeSanitizeErr("project-draft-conversion-unconfirmed", stderr, err)
+	raw, stderr, err := forgeRun(cmd)
+	_, body := forgeResponse(raw)
+	status := forgeStatus(stderr)
+	if bytes.HasPrefix(raw, []byte("HTTP/")) {
+		line, _, _ := bytes.Cut(raw, []byte("\n"))
+		status = forgeStatus(string(line))
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusMethodNotAllowed, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		return fmt.Errorf("%w (HTTP %d)", errDraftConversionRefused, status)
+	case 0, http.StatusOK:
+	default:
+		return fmt.Errorf("project-draft-conversion-unconfirmed: HTTP %d", status)
+	}
+	type graphError struct {
+		Type       string `json:"type"`
+		Extensions struct {
+			Code string `json:"code"`
+		} `json:"extensions"`
 	}
 	reply := typedRaw[struct {
-		Errors []jsonValue `json:"errors"`
+		Errors []graphError `json:"errors"`
 		Data   struct {
 			Change struct {
 				Errors  []string `json:"errors"`
@@ -1800,6 +1819,19 @@ func sendDraftConversion(cmd *exec.Cmd) error {
 			} `json:"change"`
 		} `json:"data"`
 	}](body)
+	refused := len(reply.Data.Change.Errors) != 0 || slices.ContainsFunc(reply.Errors, func(e graphError) bool {
+		switch firstStr(e.Type, e.Extensions.Code) {
+		case "FORBIDDEN", "UNAUTHORIZED", "INSUFFICIENT_SCOPES", "NOT_FOUND", "UNPROCESSABLE", "GRAPHQL_VALIDATION_FAILED", "undefinedField":
+			return true
+		}
+		return false
+	})
+	if !reply.Data.Change.Request.Draft && refused {
+		return fmt.Errorf("%w (GraphQL errors)", errDraftConversionRefused)
+	}
+	if err != nil {
+		return forgeSanitizeErr("project-draft-conversion-unconfirmed", stderr, err)
+	}
 	if len(reply.Errors) != 0 || len(reply.Data.Change.Errors) != 0 || !reply.Data.Change.Request.Draft {
 		return errors.New("project-draft-conversion-unconfirmed: forge did not confirm draft state")
 	}
@@ -2476,6 +2508,9 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 			return nil, err
 		}
 		conversionErr := adapter.markDraft(ctx, existing)
+		if errors.Is(conversionErr, errDraftConversionRefused) {
+			return nil, fmt.Errorf("draft conversion refused; read PR/MR status before retrying: %w", conversionErr)
+		}
 		existing.IsDraft = conversionErr == nil
 		// A lost response can still leave a draft event. Give the coordinator the
 		// same receipt so it can attribute that event before a retry sees it.
