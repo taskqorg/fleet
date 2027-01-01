@@ -164,10 +164,9 @@ func (load *hostLoadObservation) busy(now int64) bool {
 	return usableHostLoad(load, now) && load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > float64(*load.Cpus)
 }
 
-// oomRetry carries the failed host and its last fresh free-memory reading at receipt time.
+// oomRetry carries the failed host and the retry options.
 type oomRetry struct {
-	Host string  `json:"host"`
-	Free float64 `json:"free"`
+	Host string `json:"host"`
 	// SameHost: a person asked for the replacement while only the failed host could take it.
 	SameHost bool `json:"sameHost,omitempty"`
 	// Replacement: this turn replaces a retry that was refused before any host got it. It gets no replacement itself.
@@ -177,25 +176,28 @@ type oomRetry struct {
 // excludes: the failed host takes the retry only when SameHost says so.
 func (r oomRetry) excludes(host string) bool { return host == r.Host && !r.SameHost }
 
-func (r oomRetry) allows(host string, load *hostLoadObservation, now int64) bool {
-	return !r.excludes(host) && !load.placementObservationStale(now) && load.MemFree != nil && *load.MemFree > r.Free
-}
-
-func (r oomRetry) refusal(host string, load *hostLoadObservation) hostRefusal {
-	out := hostRefusal{code: RefusalHostOverloaded, cause: "host:" + host + ":overloaded", Check: "memory after out of memory",
-		Text: host + " cannot provide a larger free-memory budget after the OOM"}
-	if !r.excludes(host) && load != nil && load.MemFree != nil && *load.MemFree <= r.Free { // an old reading refuses by its age, not by its figure
-		out.Value, out.Limit = load.MemFree, &r.Free
+func (r *oomRetry) refusal(host string, load *hostLoadObservation, now int64) *hostRefusal {
+	if r == nil {
+		return nil
 	}
-	return out
+	out := hostRefusal{code: RefusalHostOverloaded, cause: "host:" + host + ":overloaded"}
+	switch {
+	case r.excludes(host):
+		out.Check, out.Text = "failed host", host+" is excluded from this retry after running out of memory"
+	case load.hasPlacementObservation() && load.placementObservationStale(now):
+		out.Check, out.Text = "reading", host+" has a stale memory observation"
+	default:
+		return nil
+	}
+	return &out
 }
 
 func (r oomRetry) noRouteReason() string {
-	where := "an eligible alternate"
-	if r.SameHost {
-		where = "an eligible host"
+	reason := "The run ran out of memory on " + r.Host
+	if !r.SameHost {
+		reason += ". This retry excludes " + r.Host
 	}
-	return fmt.Sprintf("The run ran out of memory on %s. Recovery needs %s with a fresh free-memory reading above %.2f GiB", r.Host, where, r.Free/gib)
+	return reason
 }
 
 func automaticOOMRetry(run *agentExecution, started bool) (*oomRetry, error) {
@@ -213,10 +215,10 @@ func automaticOOMRetry(run *agentExecution, started bool) (*oomRetry, error) {
 	if !oom {
 		return nil, nil
 	}
-	if run.OOMFree == nil || deref(run.HostID) == "" {
-		return nil, fail(409, "The run ran out of memory and its host's free memory at failure is unknown")
+	if deref(run.HostID) == "" {
+		return nil, fail(409, "The run ran out of memory and its host is unknown")
 	}
-	return &oomRetry{Host: *run.HostID, Free: *run.OOMFree}, nil
+	return &oomRetry{Host: *run.HostID}, nil
 }
 
 func recordOOMRetry(q *Request, run *agentExecution) error {

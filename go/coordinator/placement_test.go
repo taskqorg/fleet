@@ -329,8 +329,7 @@ func TestPlacement(t *testing.T) {
 	}
 	refused := (&placementMemory{numbers: &changed}).wait("h", hostLoadFromContract(paging(15*gb, 50, 0, 0, 0), now), now, 0, 24)
 	check("a refusal names the number in force", len(refused) == 1 && refused[0].Text == "h is overloaded (one-minute load 50.00 exceeds 2 × 24 CPUs)", true)
-	// After running out of memory the run needs a fresh reading above the one at the failure; the failed host only when a
-	// person asked for it.
+	// The alternate's free memory and the old comparison come from T-SMN-132's route decision.
 	for _, c := range []struct {
 		name  string
 		retry oomRetry
@@ -338,15 +337,18 @@ func TestPlacement(t *testing.T) {
 		age   int64
 		want  bool
 	}{
-		{"more free memory elsewhere", oomRetry{Host: "failed", Free: 9 * gb}, 9*gb + 1, 0, true},
-		{"the same free memory elsewhere", oomRetry{Host: "failed", Free: 9 * gb}, 9 * gb, 0, false},
-		{"more free memory in an old reading", oomRetry{Host: "failed", Free: 9 * gb}, 15 * gb, hostLoadStaleMs, false},
-		{"more free memory on the failed host", oomRetry{Host: "h", Free: 9 * gb}, 15 * gb, 0, false},
-		{"more free memory on the failed host, asked by a person", oomRetry{Host: "h", Free: 9 * gb, SameHost: true}, 15 * gb, 0, true},
+		{"more free memory elsewhere", oomRetry{Host: "failed"}, 20 * gb, 0, true},
+		{"less free memory elsewhere, above the floor", oomRetry{Host: "failed"}, 10625335296, 0, true},
+		{"enough free memory in an old reading", oomRetry{Host: "failed"}, 20 * gb, hostLoadStaleMs, false},
+		{"enough free memory on the failed host", oomRetry{Host: "h"}, 20 * gb, 0, false},
+		{"enough free memory on the failed host, asked by a person", oomRetry{Host: "h", SameHost: true}, 20 * gb, 0, true},
 	} {
-		figures := c.retry.refusal("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age)).Value != nil
-		check("figures after out of memory, "+c.name, figures, c.free <= c.retry.Free)
-		check("after out of memory, "+c.name, c.retry.allows("h", hostLoadFromContract(load(c.free, 500*gb), now-c.age), now), c.want)
+		observation := hostLoadFromContract(load(c.free, 500*gb), now-c.age)
+		admitted := c.retry.refusal("h", observation, now) == nil && refusal("h", observation, 1) == ""
+		check("after out of memory, "+c.name, admitted, c.want)
+		if admitted == c.want {
+			t.Logf("after out of memory, %s: admitted=%t", c.name, admitted)
+		}
 	}
 	// Free disk below which new work is refused: 30 GB, and on the database host what its nightly jobs took. As long as
 	// that is not known, the floor of the cleanup (here 50 GB). The cleanup itself starts below 100 GB everywhere.

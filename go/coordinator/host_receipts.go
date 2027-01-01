@@ -702,12 +702,6 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if reason != "" {
 		e.Error = reason
 	}
-	if confirmed && oom {
-		load := a.effectiveHostLoad(c.HostID, nil)
-		if !load.placementObservationStale(e.UpdatedAt) {
-			e.OOMFree = load.MemFree
-		}
-	}
 	if (!wasFinal || restore) && b.ProcessClosed != nil {
 		var closed contract.ProcessClosed
 		if json.Unmarshal(b.ProcessClosed.Data, &closed) == nil && closed.ScopeMemory != nil && closed.ScopeMemory.Validate() == nil {
