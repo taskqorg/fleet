@@ -58,6 +58,18 @@ func TestSQLRules(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	now := time.Now().UTC()
 
+	// An independent Problems-duty run under the project operator's grants.
+	recoveryBot := func(t *testing.T, project string) *Request {
+		t.Helper()
+		bot, run := project+"-recovery-duty", newID()
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES($1,$2,$3,1)", bot, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES($1,1,'Invented recovery duty','','pm','','','','',false,jsonb_build_object('problems',jsonb_build_object('projects',ARRAY[$2::text])))`, bot, project)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,bot_id,started_at)
+			VALUES($1,'agent_run','running','confirmed',$2,$3,$4,now())`, run, project, testOwnerEmail, bot)
+		return &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + run}
+	}
+
 	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
 	t.Run("earlier required originals carried from same conversation", func(t *testing.T) {
@@ -6974,6 +6986,7 @@ func TestSQLRules(t *testing.T) {
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": content}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
+		duty := recoveryBot(t, project)
 		tasks := map[string]string{}
 		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
 		const retry, complete = "problem_recover retry", "problem_recover complete_with_gap"
@@ -7031,6 +7044,23 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
 				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline) VALUES($1,$2,$3,$4,$5)", key, task, project, verifier, at(95))
+			if c.name == "no evidence" {
+				lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL,data=data-'report' WHERE id=$1", verifier)
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					q.agent = "execution:" + verifier
+					gap := contract.LiveCheckGapMissingFixture
+					got, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: verifier, Outcome: jsonBytes("failed"),
+						Summary: jsonBytes("The event has not occurred."), LiveCheck: &key, LiveCheckGap: &gap})
+					if err == nil && got.Action != "accepted" {
+						return fmt.Errorf("worker_done refused: %s", deref(got.Reason))
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET state='failed',ended_at=$2 WHERE id=$1", verifier, at(90))
+			}
+
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state,answer,answered_by,answered_at,data)
 				VALUES($1,'operator_decision',$2,$3,'Invented','fleet',$5,'answered',$6,$4,$5,'{"reviewConvergence":{}}')`, newID(), project, task, testOwnerEmail, at(40), "Keep the full outcome; finish outside Fleet")
 			if c.change != "" {
@@ -7101,11 +7131,79 @@ func TestSQLRules(t *testing.T) {
 			if c.answer == "" {
 				continue
 			}
-			code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}, e.ownerHeaders())
+			body := doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}
+			code, reply := 200, doc{}
+			if c.name == "no evidence" {
+				lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id=$2 WHERE id=$1", problem, project+"-recovery-duty")
+				undo := errors.New("restore waiting fixture")
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					q.agent, q.person = duty.agent, duty.person
+					if err := exec(q, `UPDATE task SET state='failed',wait_reason=NULL,
+						completion_requirements=completion_requirements || '{"artifacts":["required.md"]}' WHERE id=$1`, task); err != nil {
+						return err
+					}
+					_, err := problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
+					var refused *HTTPError
+					left, readErr := taskLoad(q, task)
+					if readErr != nil {
+						return readErr
+					}
+					if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "required.md") || left.State != db.TaskStateFailed {
+						t.Errorf("historical result missing required.md: task %s, recovery %v", left.State, err)
+					} else {
+						t.Log("Historical event exception refused because required.md is missing")
+					}
+					run, err := getExecution(q, writer)
+					if err != nil {
+						return err
+					}
+					run.Report = &contract.WorkerReport{Outcome: "succeeded", Summary: ptr("Invented implementation")}
+					if err := executionPut(q, &run); err != nil {
+						return err
+					}
+					file := newID()
+					content := []byte("Invented required original")
+					if err := q.db().ArtInsertStored(q.ctx(), db.ArtInsertStoredParams{ID: file, ProjectID: ptr(project),
+						Scope: "prod", ContentHash: sha256hex(content), Size: int64(len(content)), MediaType: "text/plain",
+						Name: "required.md", ExecutionID: &writer, TaskID: &task}); err != nil {
+						return err
+					}
+					target := "task:" + task
+					if err := audit(q, target, "result_reopened", nil, deliveredTaskResult{ExecutionID: writer},
+						auditExtra{ProjectID: ptr(project), Transition: "reopened_in_person"}); err != nil {
+						return err
+					}
+					if err := exec(q, "UPDATE audit_log SET at=$2 WHERE target=$1 AND field='result_reopened'", target, at(50)); err != nil {
+						return err
+					}
+					_, err = problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
+					left, readErr = taskLoad(q, task)
+					if readErr != nil {
+						return readErr
+					}
+					if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "previously rejected") ||
+						left.State != db.TaskStateFailed || slices.Contains(left.AcceptedArtifactIds, file) {
+						t.Errorf("historical result with a rejected original: task %s, artifact accepted %t, recovery %v",
+							left.State, slices.Contains(left.AcceptedArtifactIds, file), err)
+					} else {
+						t.Log("Historical event exception refused the rejected implementation and original")
+					}
+					return undo
+				}); !errors.Is(err, undo) {
+					t.Fatal(err)
+				}
+				if _, err := e.app.runOp(duty, "problem_recover", jsonBytes(body), nil); err != nil {
+					t.Errorf("duty closes an event that has not happened: %v", err)
+				}
+			} else {
+				code, reply = e.callJSON(t, "POST", "/api/ops/problem_recover", body, e.ownerHeaders())
+			}
 			if c.answer == complete { // the check saw no event: the reason is enough, and the closed task shows it
 				var shown bool
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(acceptance_evidence->'checked' ? 'not seen live: Invented',false) FROM task WHERE id=$1", task).Scan(&shown); err != nil || !shown {
 					t.Errorf("%s: the closed task does not say what was not seen live: %v", c.name, err)
+				} else if c.name == "no evidence" {
+					t.Log("Duty closure recorded acceptanceEvidence.checked = not seen live: Invented")
 				}
 			}
 			var state, problemState string
@@ -7794,6 +7892,7 @@ func TestSQLRules(t *testing.T) {
 			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
 		}
+		duty := recoveryBot(t, project)
 		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
 		repos, cached := deliveryLast.repos, pubRecords
 		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
@@ -8053,8 +8152,144 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("%s: %d %v", c.name, code, reply["message"])
 				}
 			}
+			personGap := c.name == "result only with a live check"
+			if c.name == "live check" || c.name == "result only" || personGap {
+				const missing = "The page check did not run because the browser was unavailable."
+				wantProof := c.name == "result only"
+				if !wantProof {
+					lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL,data=data-'report' WHERE id=$1", run)
+					if err := write(nil, func(q *Request) error {
+						q.agent = "execution:" + run
+						reply, err := workerDone(q, &contract.WorkerDoneRequest{ExecutionId: run, Outcome: jsonBytes("failed"), Summary: jsonBytes(missing)})
+						if err == nil && reply.Action != "accepted" {
+							err = fmt.Errorf("worker_done refused: %s", deref(reply.Reason))
+						}
+						if err != nil {
+							return err
+						}
+						report := []byte("Invented implementation report")
+						return q.db().ArtInsertStored(q.ctx(), db.ArtInsertStoredParams{ID: newID(), ProjectID: ptr(project),
+							Scope: "prod", ContentHash: sha256hex(report), Size: int64(len(report)), MediaType: "text/plain",
+							Name: "answer.md", ExecutionID: &run, TaskID: &task})
+					}); err != nil {
+						t.Fatal(err)
+					}
+					lifecycleSQL(t, e, "UPDATE execution SET state='failed',ended_at=now() WHERE id=$1", run)
+				}
+				cause := taskRecoveryCause(task, "delivery")
+				if err := write(nil, func(q *Request) error {
+					if _, err := taskTransition(q, task, "blocked", awaitingRecovery); err != nil {
+						return err
+					}
+					current, err := taskLoad(q, task)
+					if err != nil {
+						return err
+					}
+					return taskRecoveryProblem(q, current, run, sid, "Review the required outcome", "delivery")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				problem, err := db.New(e.ownerStore.pool).ProblemOpenGet(e.ctx, cause)
+				if err != nil || deref(problem.OwnerBotID) != project+"-recovery-duty" {
+					t.Fatalf("recovery Problem owner %q: %v", deref(problem.OwnerBotID), err)
+				}
+				action := "complete_with_gap"
+				if wantProof {
+					action = "offer"
+				}
+				body := doc{"id": problem.ID, "action": action, "reason": "Invented"}
+				if personGap {
+					if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", body, e.ownerHeaders()); code != 200 {
+						t.Fatalf("person closes with the recorded gap: %d %v", code, reply)
+					}
+				} else if _, err = e.app.runOp(duty, "problem_recover", jsonBytes(body), nil); !wantProof {
+					var refusal *HTTPError
+					if !errors.As(err, &refusal) || refusal.Code != 409 || !strings.Contains(refusal.Msg, missing) ||
+						!strings.Contains(refusal.Msg, "problem_escalate") {
+						var state, problemState string
+						if readErr := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem.ID).Scan(&state, &problemState); readErr != nil {
+							t.Fatal(readErr)
+						}
+						t.Errorf("missing required check: want duty refusal and open task and Problem, got error %v, task %s, Problem %s", err, state, problemState)
+						continue
+					}
+					handoff := doc{"id": problem.ID, "kind": "coordinator", "text": missing + " Arrange a browser check on an eligible host."}
+					if _, err := e.app.runOp(duty, "problem_escalate", jsonBytes(handoff), nil); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := e.app.runOp(duty, "problem_escalate", jsonBytes(handoff), nil); !errors.As(err, &refusal) || refusal.Code != 409 {
+						t.Errorf("duplicate hand-up: %v", err)
+					}
+					lifecycleSQL(t, e, "UPDATE problem SET held_at=now()-interval '31 minutes' WHERE id=$1", problem.ID)
+					if err := write(nil, func(q *Request) error {
+						_, err := wakeUntakenHandUps(q)
+						if err != nil {
+							return err
+						}
+						got, err := q.db().ProblemGet(q.ctx(), problem.ID)
+						if err != nil {
+							return err
+						}
+						current, err := taskLoad(q, task)
+						if err != nil {
+							return err
+						}
+						if got.State != "open" || deref(got.HeldBy) != "fleet" || got.WakeReason != nil ||
+							!strings.Contains(deref(got.HeldNeed), missing) || current.State != db.TaskStateWaiting {
+							return fmt.Errorf("hand-up changed the task or woke duty: task %s, Problem %s, holder %q, wake %q", current.State, got.State, deref(got.HeldBy), deref(got.WakeReason))
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					t.Log("Required browser check: duty refused with 409, task and Problem open, one coordinator hand-up, no watchdog wake")
+					if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", body, e.ownerHeaders()); code != 200 {
+						t.Fatalf("person closes a handed-up Problem with the recorded gap: %d %v", code, reply)
+					}
+				} else if err != nil {
+					t.Fatalf("duty offers a proven result: %v", err)
+				}
+				var state, problemState string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem.ID).Scan(&state, &problemState); err != nil ||
+					state != "completed" || problemState != "closed" {
+					t.Errorf("%s: task %s, Problem %s: %v", c.name, state, problemState, err)
+				} else if wantProof {
+					t.Log("Duty offered a proven result: task completed, Problem closed")
+				} else {
+					t.Log("Person accepted with a gap: task completed, Problem closed")
+				}
+				continue
+			}
 			current := settle()
 			offer, _ := deliveredTaskResultOf(current)
+			if c.name == "report-only with a live check" {
+				undo := errors.New("restore open offer")
+				for _, legacy := range []bool{false, true} {
+					if err := write(duty.person, func(q *Request) error {
+						q.agent = duty.agent
+						var err error
+						if legacy {
+							id, askErr := askQuestionAs(q, questionAsk{Kind: "acceptance", TaskID: task, ProjectID: project,
+								ExecutionID: &run, AskedBy: &offer.OfferedBy, Text: offer.Summary, Data: jsonBytes(offer.questionData)})
+							if askErr != nil {
+								return askErr
+							}
+							_, err = submitQuestionAnswer(q, id, "accepted", questionSubmission{})
+						} else {
+							_, err = settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, false)
+						}
+						var refused *HTTPError
+						if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "Open the page") {
+							t.Errorf("duty accepted a report with an unproven live check (legacy question %v): %v", legacy, err)
+						} else {
+							t.Logf("Duty acceptance refused for unproven live check (legacy question %v)", legacy)
+						}
+						return undo
+					}); !errors.Is(err, undo) {
+						t.Fatal(err)
+					}
+				}
+			}
 			if c.later == "started" {
 				code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders())
 				if code != 409 || current.State == db.TaskStateCompleted {
