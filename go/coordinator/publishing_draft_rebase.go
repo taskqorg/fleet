@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,7 +97,7 @@ func publishingDraftRebaseRecord(q *Request, b *contract.PublishingHostRecord) (
 		}
 		if events == nil {
 			if converted {
-				return fail(503, "Forge stop history is unavailable for the draft conversion receipt")
+				return fail(http.StatusBadGateway, "Forge stop history is unavailable for the draft conversion receipt")
 			}
 			return fail(409, "Forge stop history is unavailable for draft rebase")
 		}
@@ -127,7 +128,7 @@ func publishingDraftRebaseRecord(q *Request, b *contract.PublishingHostRecord) (
 				draftID = event.ID
 			}
 			if draftID == "" {
-				return fail(503, "Fleet's draft conversion is not visible in the forge timeline yet")
+				return fail(http.StatusBadGateway, "Fleet's draft conversion is not visible in the forge timeline yet")
 			}
 			// Record this even if a later action prevents the push.
 			if recorded == "" {
@@ -190,8 +191,8 @@ func publishingDraftRebaseRecord(q *Request, b *contract.PublishingHostRecord) (
 	var unread *forgeStopsUnread
 	if converted && errors.As(err, &unread) {
 		// The mutation may already have happened. Keep its receipt in the host outbox
-		// until the timeline can settle attribution.
-		return reply, fail(503, "Forge stop history could not be read for the draft conversion receipt")
+		// until the timeline can settle attribution, with retry scoped to this receipt.
+		return reply, fail(http.StatusBadGateway, "Forge stop history could not be read for the draft conversion receipt")
 	}
 	return reply, err
 }

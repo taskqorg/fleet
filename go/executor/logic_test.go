@@ -104,6 +104,33 @@ func TestOutbox(t *testing.T) {
 	if a, b := (outboxRow{route: "/r", execution: "a"}), (outboxRow{route: "/r", execution: "b"}); a.lane() == b.lane() {
 		t.Error("two executions wait for each other")
 	}
+
+	t.Run("draft conversion retry leaves other completions flowing", func(t *testing.T) {
+		db := journal(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == contract.RoutePublishingRecord.Path {
+				w.WriteHeader(http.StatusBadGateway)
+			}
+			io.WriteString(w, "{}")
+		}))
+		defer srv.Close()
+		noErr(t, queue(db, contract.RoutePublishingRecord.Path, M{
+			"action": contract.ForgeDraftRebaseConverted, "commandId": "conversion", "executionId": "draft-writer",
+		}))
+		if err := flush(db, srv.URL, "invented", "fixture"); err == nil {
+			t.Fatal("the unavailable forge timeline was not reported")
+		}
+		noErr(t, queue(db, contract.RouteReceipts.Path, M{"executionId": "other-writer", "status": "completed"}))
+		_ = flush(db, srv.URL, "invented", "fixture")
+		if queued, failed := count(db, "outbox"), count(db, "outbox_failed"); queued != 1 || failed != 0 {
+			t.Fatalf("want only the draft conversion queued and nothing set aside, got queued %d, failed %d", queued, failed)
+		}
+		var route string
+		noErr(t, db.QueryRow("SELECT route FROM outbox").Scan(&route))
+		if route != contract.RoutePublishingRecord.Path {
+			t.Fatalf("pending route %s, want the draft conversion receipt", route)
+		}
+	})
 }
 
 // Half of all executor errors were ends that Fleet itself had made (2026-12-29): only what nobody here ended is one.
