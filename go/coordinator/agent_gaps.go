@@ -160,6 +160,9 @@ type gapFailure struct {
 	SQLState                       string // a gateway SQL call's database error state; set when the database itself answered
 }
 
+var gapTeeReadError = regexp.MustCompile("(?m)^tee: read error: [^\\r\\n]*\\r?$")
+var gapOutputFence = regexp.MustCompile("(?ms)^ {0,3}(?:`{3,}[^`\\r\\n]*\\r?\\n.*?^ {0,3}`{3,}|~{3,}[^\\r\\n]*\\r?\\n.*?^ {0,3}~{3,})[ \\t]*\\r?$")
+
 // classify answers the failure's class and decisive line; ok is false when it is no gap (a skip rule, or a shell
 // command no rule names: its exit status is the program's answer, not something the agent lacks).
 func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
@@ -195,11 +198,23 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 		}
 	}
 	shell := f.Source == "agent" && r.shell.MatchString(f.Tool)
+	// Ignore known non-write output without discarding other diagnostics from the command.
+	writeText := f.Text
+	if f.Source == "agent" && strings.Contains(writeText, "tee: read error:") {
+		writeText = gapTeeReadError.ReplaceAllString(writeText, "\n\n")
+	}
+	if shell && (strings.Contains(writeText, "```") || strings.Contains(writeText, "~~~")) {
+		writeText = gapOutputFence.ReplaceAllString(writeText, "\n\n")
+	}
 	for _, x := range r.Rules {
 		if x.Source != f.Source || (x.Shell != nil && *x.Shell != shell) || (len(x.Tools) > 0 && !slices.Contains(x.Tools, f.Tool)) {
 			continue
 		}
-		m := x.re.FindStringSubmatchIndex(f.Text)
+		matchText := f.Text
+		if x.Class == "sandbox-write" {
+			matchText = writeText
+		}
+		m := x.re.FindStringSubmatchIndex(matchText)
 		if m == nil {
 			continue
 		}
@@ -215,12 +230,12 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 			default:
 				n, _ := strconv.Atoi(k)
 				if 2*n+1 < len(m) && m[2*n] >= 0 {
-					return gapKey(f.Text[m[2*n]:m[2*n+1]])
+					return gapKey(matchText[m[2*n]:m[2*n+1]])
 				}
 				return "-"
 			}
 		})
-		return cutRunes(class, 120), lineAt(f.Text, m[0]), true
+		return cutRunes(class, 120), lineAt(matchText, m[0]), true
 	}
 	if shell || harnessFailure(f.Tool) {
 		return "", "", false

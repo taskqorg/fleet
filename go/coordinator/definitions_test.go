@@ -182,7 +182,7 @@ func TestShippedDefinitionsLoad(t *testing.T) {
 		"run_test.go:1: exit status 71 sandbox-exec: sandbox_apply: Operation not permitted":        "",
 		"_socket.socket.__init__(self)\n ~~^\nPermissionError: [Errno 1] Operation not permitted":   "sandbox-network",
 		"sandbox-exec: sandbox_apply: Operation not permitted":                                      "sandbox-write",
-		"open('/x')\nPermissionError: [Errno 1] Operation not permitted: '/x'":                      "sandbox-write",
+		"open('/x', 'w')\nPermissionError: [Errno 1] Operation not permitted: '/x'":                 "sandbox-write",
 		"newuidmap: write to uid_map failed: Operation not permitted":                               "",
 		"Cannot find package 'esbuild' imported from /w/a.mjs":                                      "missing-module:esbuild",
 
