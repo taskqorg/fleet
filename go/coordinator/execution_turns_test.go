@@ -6088,6 +6088,7 @@ func TestSQLRules(t *testing.T) {
 				b := &contract.PublishingHostRecord{ProjectId: ptr(project), RequestId: ptr(newID()), Provider: "gitlab", Host: "gitlab.example.test",
 					Repo: repo, BaseBranch: ptr("main"), Branch: "fleet/" + run, Number: 7, HeadSha: head}
 				command := agentCommand{ID: newID()}
+				b.CommandId = ptr(command.ID)
 				stable, binding := mergeRequestBinding(project, b), mergeReceiptBinding(project, command.ID, b)
 				for i, want := range []bool{false, true, false, true} {
 					admitted, err := legacyMergeAlreadyAdmitted(q, project, command.ID, b, stable, binding)
@@ -6097,17 +6098,47 @@ func TestSQLRules(t *testing.T) {
 					if admitted != want {
 						t.Errorf("merge request, step %d: admitted %v, want %v", i, admitted, want)
 					}
+					if pending, err := draftRebaseMergePending(q, b, task, at); err != nil || pending != want {
+						t.Errorf("draft rebase, step %d: merge pending %v, want %v, error %v", i, pending, want, err)
+					}
 					if admitted {
 						err = releaseMergeAdmission(q, b, command)
 					} else {
-						err = errors.Join(audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}),
-							audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: ptr(project)}))
+						err = recordMergeAdmission(q, b, command.ID, task, "", 0)
 					}
 					if err != nil {
 						return err
 					}
 				}
-				return nil
+				if err := recordMergeAdmission(q, b, command.ID, task, "", 0); err != nil {
+					return err
+				}
+				other := *b
+				other.RequestId = ptr(newID())
+				if err := audit(q, "publishing:"+repo, "request_merge", nil, &other, auditExtra{ProjectID: ptr(project)}); err != nil {
+					return err
+				}
+				if pending, err := draftRebaseMergePending(q, b, task, at); err != nil || !pending {
+					t.Errorf("another request's receipt settled a pending merge: %v, %v", pending, err)
+				}
+				if err := audit(q, "publishing:"+repo, "request_merge", nil, b, auditExtra{ProjectID: ptr(project)}); err != nil {
+					return err
+				}
+				if pending, err := draftRebaseMergePending(q, b, task, at); err != nil || pending {
+					t.Errorf("the matching receipt did not settle a pending merge: %v, %v", pending, err)
+				}
+				entry, err := mergeEntry(q, project, task, &other)
+				if err != nil {
+					return err
+				}
+				historical := mergeReceiptBinding(project, command.ID, &other)
+				if err := audit(q, historical, "merge_admitted", nil, nil, entry); err != nil {
+					return err
+				}
+				if pending, err := draftRebaseMergePending(q, b, task, at); err != nil || !pending {
+					t.Errorf("the receipt from before a historical admission settled it: %v, %v", pending, err)
+				}
+				return releaseMergeAdmission(q, &other, command)
 			}); err != nil {
 				t.Fatal(err)
 			}

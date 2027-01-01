@@ -475,6 +475,7 @@ func readyRebaseRequiresAConflictAndAdmission(t *testing.T) {
 			{"human stop during conversion", draftRebaseFixture{conflict: true, stop: "draft_rebase_converted"}, "publication stopped", true},
 			{"head moved during conversion", draftRebaseFixture{conflict: true, changed: true}, "stale remote lease", true},
 			{"merge requested during conversion", draftRebaseFixture{conflict: true, lateMerge: true}, "no active merge request", true},
+			{"lost conversion reply", draftRebaseFixture{conflict: true, lostReply: true}, "left PR/MR #131 in draft after the conversion response was lost", true},
 			{"push failed", draftRebaseFixture{conflict: true, pushFailed: true}, "left PR/MR #131 in draft", true},
 		} {
 			c.fixture.provider = provider
@@ -494,7 +495,7 @@ type draftRebaseFixture struct {
 	provider, head, stop                  string
 	draft, conflict, unknown, fork        bool
 	autoMerge, queued, lateMerge, changed bool
-	pushFailed                            bool
+	pushFailed, lostReply                 bool
 }
 
 func draftRebase(t *testing.T, f draftRebaseFixture) (M, string, bool, error) {
@@ -529,6 +530,7 @@ case "$*" in
   *"query=mutation"*)
     [ "$draft" = false ] || exit 1
     touch '` + converted + `'
+    if [ ` + strconv.FormatBool(f.lostReply) + ` = true ]; then exit 1; fi
     echo '{"data":{"change":{"request":{"draft":true},"errors":[]}}}' ;;
 `
 	host, cli := "gitlab.example.test", "glab"
@@ -598,7 +600,7 @@ case "$*" in
 					Actor    string   `json:"actor"`
 					EventIDs []string `json:"eventIds"`
 				}](r.Result)
-				if !exists(converted) || !r.IsDraft || r.HeadSha != leased || facts.Actor != "invented" || !slices.Equal(facts.EventIDs, []string{"earlier"}) {
+				if !exists(converted) || r.IsDraft == f.lostReply || r.HeadSha != leased || facts.Actor != "invented" || !slices.Equal(facts.EventIDs, []string{"earlier"}) {
 					t.Fatalf("bad conversion receipt: %s", enc(r))
 				}
 				noErr(t, os.WriteFile(recorded, nil, 0o600))

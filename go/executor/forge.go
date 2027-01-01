@@ -2475,13 +2475,19 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 		if err := requireDraftRebaseConflict(ref, existing, facts); err != nil {
 			return nil, err
 		}
-		if err := adapter.markDraft(ctx, existing); err != nil {
-			return nil, fmt.Errorf("draft conversion unconfirmed; read PR/MR status before retrying: %w", err)
-		}
-		existing.IsDraft = true
+		conversionErr := adapter.markDraft(ctx, existing)
+		existing.IsDraft = conversionErr == nil
+		// A lost response can still leave a draft event. Give the coordinator the
+		// same receipt so it can attribute that event before a retry sees it.
 		_, err := checkDraftRebase(ctx, ref, adapter, contract.ForgeDraftRebaseConverted, existing, reqID, M{
 			"actor": actor, "eventIds": append([]string{}, admission.DraftRebaseEventIds...),
 		})
+		if conversionErr != nil {
+			if err == nil {
+				return nil, fmt.Errorf("Fleet left PR/MR #%d in draft after the conversion response was lost. Read status before retrying publication", existing.Number)
+			}
+			return nil, fmt.Errorf("draft conversion unconfirmed; read PR/MR and task status before retrying: %w", errors.Join(conversionErr, err))
+		}
 		if err != nil {
 			return nil, fmt.Errorf("Fleet converted PR/MR #%d to draft; publication stopped. Read PR/MR and task status before retrying: %w", existing.Number, err)
 		}

@@ -212,7 +212,8 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		if code != "" {
 			return code, associateMergePermission(q, source, code)
 		}
-		var admission any
+		var queuePolicy string
+		var vetoSeq int64
 		if contract.DeclaresNoMergeQueue(project, ref, deref(b.BaseBranch)) {
 			var facts struct {
 				MergeQueuePolicy string `json:"mergeQueuePolicy"`
@@ -228,15 +229,14 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 			if !reviewed {
 				return "", fail(409, "Declared no-queue delivery requires a recorded independent review of the exact head")
 			}
-			vetoSeq, err := publishingVetoSequence(q, project, ref.Slug, strconv.FormatInt(b.Number, 10), b.Branch)
+			vetoSeq, err = publishingVetoSequence(q, project, ref.Slug, strconv.FormatInt(b.Number, 10), b.Branch)
 			if err != nil {
 				return "", err
 			}
 			if vetoSeq != 0 && vetoSeq != operatorVetoSeq {
 				return "", fail(409, "Delivery is on hold after a merge veto; ask the orchestrator to resume delivery")
 			}
-			facts.OperatorVetoSeq = vetoSeq
-			admission = facts
+			queuePolicy = facts.MergeQueuePolicy
 		}
 		stable := mergeRequestBinding(project, b)
 		admitted, err := legacyMergeAlreadyAdmitted(q, project, c.ID, b, stable, binding)
@@ -246,16 +246,7 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		if admitted {
 			return "", fail(409, "Merge request was already admitted. Inspect exact-head status before retry")
 		}
-		// The host route holds GLOBAL until both records commit. Keep the command-bound
-		// record for old and new completion and permission-refusal receipts.
-		if err := audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}); err != nil {
-			return "", err
-		}
-		entry, err := mergeEntry(q, project, sourceTask, b)
-		if err != nil {
-			return "", err
-		}
-		return "", audit(q, binding, "merge_admitted", nil, admission, entry)
+		return "", recordMergeAdmission(q, b, c.ID, sourceTask, queuePolicy, vetoSeq)
 	}
 	admitted, err := q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -304,6 +295,28 @@ func mergeEntry(q *Request, project, sourceTask string, b *contract.PublishingHo
 func mergeReceiptBinding(project, command string, b *contract.PublishingHostRecord) string {
 	return "publishing-merge:" + frameHash([]any{project, command, deref(b.RequestId), b.Provider, b.Host,
 		strings.ToLower(b.Repo), deref(b.BaseBranch), b.Branch, b.Number, b.HeadSha})
+}
+
+func mergeChangeScope(b *contract.PublishingHostRecord) string {
+	return frameHash([]any{b.Provider, b.Host, strings.ToLower(b.Repo), deref(b.BaseBranch), b.Branch, b.Number, b.HeadSha})
+}
+
+func recordMergeAdmission(q *Request, b *contract.PublishingHostRecord, command, task, queuePolicy string, vetoSeq int64) error {
+	project := deref(b.ProjectId)
+	// The host route holds GLOBAL until both records commit.
+	if err := audit(q, mergeRequestBinding(project, b), "merge_admitted", nil, nil, auditExtra{ProjectID: &project}); err != nil {
+		return err
+	}
+	entry, err := mergeEntry(q, project, task, b)
+	if err != nil {
+		return err
+	}
+	admission := struct {
+		ChangeScope      string `json:"changeScope"`
+		MergeQueuePolicy string `json:"mergeQueuePolicy,omitempty"`
+		OperatorVetoSeq  int64  `json:"operatorVetoSeq,omitempty"`
+	}{mergeChangeScope(b), queuePolicy, vetoSeq}
+	return audit(q, mergeReceiptBinding(project, command, b), "merge_admitted", nil, admission, entry)
 }
 
 func mergeRequestBinding(project string, b *contract.PublishingHostRecord) string {
