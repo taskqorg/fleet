@@ -82,16 +82,16 @@ var reviewedTriggers = map[string]string{
 	"execution_spend_on_conn":          "3e20c5147d3e82b2", // marks execution_spend rows stale; derived from executions, totals and prices
 	"execution_spend_on_exec_del":      "ee52c0ec5e7391dd", // removes the execution_spend rows of deleted runs; derived
 	"execution_spend_on_exec_ins":      "3af32cc6d41c2b05", // recomputes execution_spend; derived
-	"execution_spend_on_exec_upd":      "f1bcaaabd36aee53", // recomputes execution_spend; derived
+	"execution_spend_on_exec_upd":      "3948ed21f86ff301", // recomputes execution_spend; derived
 	"execution_spend_on_price":         "457233e0fbf10a3a", // marks execution_spend rows stale; derived
 	"execution_spend_on_totals_del":    "7af6844789260f59", // recomputes execution_spend; derived
 	"execution_spend_on_totals_ins":    "5a521e389414cce1", // recomputes execution_spend; derived
-	"execution_spend_on_totals_upd":    "616ade9904e1211c", // recomputes execution_spend; derived
+	"execution_spend_on_totals_upd":    "a7fddbb1af7f17f8", // recomputes execution_spend; derived
 	"execution_workspace_write":        "f6f63e49bdb962fd", // keeps execution_workspace; derived from the execution's dispatch key
 	"fleet_activity":                   "8b0f8ef70efffb53", // appends to activity
 	"fleet_append_only":                "ccfc6466358cd12d", // only refuses
 	"fleet_artifact_change":            "dcbb59fb9d741681", // appends to change and wake_outbox
-	"fleet_change":                     "a1b7c175ff69fd2a", // appends state, cause, owner and spend impact to change and signals wake_outbox
+	"fleet_change":                     "4cea69158787767d", // appends state, cause, owner and spend impact to change and signals wake_outbox
 	"fleet_execution_created":          "71b9c8b3e956a8ac", // keeps the run's execution_created row; derived from data
 	"fleet_execution_wait":             "615a521b731ea254", // own row: wait_since; appends to wake_outbox
 	"fleet_experiment_record":          "0fd6ff82e781e021", // own row: fills an empty decision or launched_at

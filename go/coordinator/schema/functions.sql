@@ -234,9 +234,7 @@ BEGIN
  SELECT array_agg(n.id) INTO eids
  FROM new_rows n
  JOIN old_rows o ON o.id = n.id
- WHERE (o.kind, o.state, o.project_id, o.task_id, o.session_id, o.bot_id, o.experiment_id, o.system_actor, o.profile_id, o.model, o.host_id, o.account_id, o.harness, o.started_at, o.tombstoned_at, o.data->>'connection', o.data->>'tool')
-    IS DISTINCT FROM
-    (n.kind, n.state, n.project_id, n.task_id, n.session_id, n.bot_id, n.experiment_id, n.system_actor, n.profile_id, n.model, n.host_id, n.account_id, n.harness, n.started_at, n.tombstoned_at, n.data->>'connection', n.data->>'tool');
+ WHERE fleet_spend_execution_changed(o, n);
  IF eids IS NOT NULL THEN
   PERFORM fleet_refresh_execution_spend_ids(eids);
  END IF;
@@ -326,9 +324,7 @@ BEGIN
  SELECT array_agg(n.execution_id) INTO eids
  FROM new_rows n
  JOIN old_rows o ON o.execution_id = n.execution_id
- WHERE (to_jsonb(o) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis'])
-    IS DISTINCT FROM
-    (to_jsonb(n) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis']);
+ WHERE fleet_spend_totals_changed(o, n);
  IF eids IS NOT NULL THEN
   PERFORM fleet_refresh_execution_spend_ids(eids);
  END IF;
@@ -705,9 +701,8 @@ END IF;
       (NEW.id, NEW.seq, NEW.kind, NEW.project_id, NEW.tombstoned_at, NEW.directed_by, NEW.data ? 'directorAccessRevokedAt',
        NEW.task_id, NEW.session_id, NEW.parent_execution_id, NEW.delegation, NEW.review_task_id, NEW.system_actor) THEN
     -- Legacy leaves without a start can still price at their last observation.
-    IF (OLD.started_at, OLD.ended_at, OLD.model, OLD.account_id, OLD.data->>'connection', OLD.data->>'tool', OLD.data->>'startedAt')
-       IS NOT DISTINCT FROM
-       (NEW.started_at, NEW.ended_at, NEW.model, NEW.account_id, NEW.data->>'connection', NEW.data->>'tool', NEW.data->>'startedAt')
+    IF NOT fleet_spend_execution_changed(OLD, NEW)
+       AND (OLD.ended_at, OLD.data->>'startedAt') IS NOT DISTINCT FROM (NEW.ended_at, NEW.data->>'startedAt')
        AND (NEW.started_at IS NOT NULL OR NEW.ended_at IS NOT NULL OR OLD.last_seen_at IS NOT DISTINCT FROM NEW.last_seen_at) THEN
      spend := 'none';
     ELSE
@@ -748,11 +743,7 @@ END IF;
  k := 'execution'; i := r.execution_id; signal := '';
  IF TG_OP = 'UPDATE' AND ek IS NOT NULL AND ep IS NOT DISTINCT FROM NEW.project_id
     AND (OLD.execution_id, OLD.project_id, OLD.directed_by) IS NOT DISTINCT FROM (NEW.execution_id, NEW.project_id, NEW.directed_by) THEN
-  IF (OLD.model, OLD.billing_basis, OLD.connection_cost, OLD.connection_cost_basis, OLD.tokens_input, OLD.tokens_output,
-      OLD.tokens_cache_read, OLD.tokens_cache_write, OLD.tokens_long, OLD.history_incomplete > 0)
-     IS NOT DISTINCT FROM
-     (NEW.model, NEW.billing_basis, NEW.connection_cost, NEW.connection_cost_basis, NEW.tokens_input, NEW.tokens_output,
-      NEW.tokens_cache_read, NEW.tokens_cache_write, NEW.tokens_long, NEW.history_incomplete > 0) THEN
+  IF NOT fleet_spend_totals_changed(OLD, NEW) THEN
    spend := 'none';
   ELSE
    spend := 'leaf';
@@ -1935,6 +1926,16 @@ CREATE OR REPLACE FUNCTION public.fleet_show_deleted()
  STABLE
 AS $function$ SELECT coalesce(current_setting('fleet.deleted', true), '') = 'on' $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_spend_execution_changed(o execution, n execution)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT (o.kind, o.state, o.project_id, o.task_id, o.session_id, o.bot_id, o.experiment_id, o.system_actor, o.profile_id, o.model, o.host_id, o.account_id, o.harness, o.started_at, o.tombstoned_at, o.data->>'connection', o.data->>'tool')
+    IS DISTINCT FROM
+    (n.kind, n.state, n.project_id, n.task_id, n.session_id, n.bot_id, n.experiment_id, n.system_actor, n.profile_id, n.model, n.host_id, n.account_id, n.harness, n.started_at, n.tombstoned_at, n.data->>'connection', n.data->>'tool')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_spend_items(p_kind text, by_tokens boolean, free_call boolean, is_sub boolean, direct_currency text, direct_amount numeric, conn_subject text, conn_unit text, conn_amount numeric, has_conn_cost boolean, p_model text, p_at timestamp with time zone, tin bigint, tout bigint, cache_read bigint, cache_write bigint, tokens_long jsonb)
  RETURNS TABLE(subject text, unit text, rate numeric, currency text, cost_basis text, amount numeric, price_id text, obs_ms bigint, unpriced bigint)
  LANGUAGE sql
@@ -1983,6 +1984,16 @@ AS $function$
  UNION ALL
  SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_spend_totals_changed(o execution_totals, n execution_totals)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT (to_jsonb(o) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis'])
+    IS DISTINCT FROM
+    (to_jsonb(n) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis'])
 $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_task_derived(p_task text)
