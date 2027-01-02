@@ -29,7 +29,7 @@ import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
 import { runBudgetText, runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
-import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
+import { RowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
 import { CHIP_STAGE, DAY } from './delivery-model.tsx';
@@ -78,7 +78,6 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   const stoppedOpen = () => !!me.data?.owner && page.view.extra?.stopped === '1';
   const stopped = useOp('daily_summary_view', () => stoppedOpen() ? {} : null);
   const showStopped = (open: boolean) => set({ extra: { ...page.view.extra, stopped: open ? '1' : undefined } });
-  const spend = useRowSpend('tasks', () => page.displayed);
   const canPause = (t: TaskRow) => !TERMINAL.includes(t.state as (typeof TERMINAL)[number]) && t.state !== 'paused';
   const canResume = (t: TaskRow) => t.state === 'paused';
   const bulk = (action: 'pause' | 'resume' | 'cancel', ts: TaskRow[]) => page.bulk(ts, t => op('task_update', { taskId: t.id, action }), `did not ${action}`);
@@ -173,8 +172,8 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
             fences={fences()}
             spend={
               <RowSpend
-                cost={spend.cost.get(t().id)}
-                stale={!!spend.error}
+                cost={t().spend}
+                stale={!!page.list.error}
                 name={t().code ?? t().title}
                 href={page.href({ focus: t().code ?? t().id })}
                 open={(extend, opener) => page.selecting || extend ? page.select(t())

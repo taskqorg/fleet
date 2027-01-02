@@ -1339,6 +1339,9 @@ func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.Lis
 			}
 			end := membershipPhase(q, "rows", l.Name)
 			rs, err := taskMembership(q, f, l.Group, l.Sort, b.Ids)
+			if err == nil && l.IncludeSpend != nil && *l.IncludeSpend {
+				err = taskRowSpend(q, rs)
+			}
 			end(err, len(rs))
 			if err != nil {
 				return out, err

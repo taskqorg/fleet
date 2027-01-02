@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"maps"
 	"slices"
 
 	"fleet/contract"
@@ -19,12 +18,65 @@ func init() {
 	op("list_spend", listSpend)
 }
 
+// taskRowSpend prices only the selected list rows. The lineage query must run as
+// the caller: even a visible leaf can depend on an invisible path to the task.
+func taskRowSpend(q *Request, tasks []contract.TaskRow) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	ids := make([]string, len(tasks))
+	for i := range tasks {
+		ids[i] = tasks[i].Id
+	}
+	return taskSpendRead(q, ids, func(costs map[string][]contract.CostFigure, leaves []db.AnalyticsTaskLineageRow) {
+		byID := make(map[string][]string, len(leaves))
+		for _, row := range leaves {
+			byID[row.ID] = row.LeafIds
+		}
+		for i := range tasks {
+			row := &tasks[i]
+			row.Spend, row.SpendExecutionIds = costs[row.Id], byID[row.Id]
+		}
+	})
+}
+
+func taskSpendRead(q *Request, ids []string, apply func(map[string][]contract.CostFigure, []db.AnalyticsTaskLineageRow)) error {
+	_, err := resourceLineageQuery(q, func() (struct{}, error) {
+		rows, err := q.db().AnalyticsTaskLineage(q.ctx(), db.AnalyticsTaskLineageParams{RowIds: ids, TotalOnly: true})
+		if err != nil {
+			return struct{}{}, err
+		}
+		costs := make(map[string][]contract.CostFigure, len(rows))
+		var p db.ListSpendCachedParams
+		for _, row := range rows {
+			costs[row.ID] = []contract.CostFigure{}
+			for _, id := range row.LeafIds {
+				p.RowIds, p.LeafIds = append(p.RowIds, row.ID), append(p.LeafIds, id)
+			}
+		}
+		if len(p.LeafIds) != 0 {
+			if err := cachedCosts(q, p, costs); err != nil {
+				return struct{}{}, err
+			}
+		}
+		apply(costs, rows)
+		return struct{}{}, nil
+	})
+	return err
+}
+
 func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendReply, error) {
 	out := contract.ListSpendReply{Rows: map[string][]contract.CostFigure{}}
 	if len(r.RowIds) == 0 {
 		return out, nil
 	}
 	if err := q.db().LiveStatementTimeout(q.ctx(), listSpendStatementTimeout); err != nil {
+		return out, err
+	}
+	if r.Kind == "tasks" {
+		err := taskSpendRead(q, r.RowIds, func(costs map[string][]contract.CostFigure, _ []db.AnalyticsTaskLineageRow) {
+			out.Rows = costs
+		})
 		return out, err
 	}
 	return resourceLineageQuery(q, func() (contract.ListSpendReply, error) {
@@ -37,14 +89,6 @@ func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendRepl
 			}
 		}
 		switch r.Kind {
-		case "tasks":
-			rows, err := q.db().AnalyticsTaskLineage(q.ctx(), db.AnalyticsTaskLineageParams{RowIds: r.RowIds, TotalOnly: true})
-			if err != nil {
-				return out, err
-			}
-			for _, row := range rows {
-				add(row.ID, row.LeafIds)
-			}
 		case "sessions":
 			rows, err := q.db().AnalyticsSessionLineage(q.ctx(), db.AnalyticsSessionLineageParams{RowIds: r.RowIds, TotalOnly: true})
 			if err != nil {
@@ -64,17 +108,6 @@ func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendRepl
 					add(id, nil)
 				}
 			}
-		}
-		if r.Kind != "projects" {
-			seen := make(map[string]struct{})
-			for _, id := range p.LeafIds {
-				seen[id] = struct{}{}
-			}
-			ids := slices.Sorted(maps.Keys(seen))
-			if ids == nil {
-				ids = []string{}
-			}
-			out.Watch = &contract.ListSpendWatch{ExecutionIds: ids}
 		}
 		return out, cachedCosts(q, p, out.Rows)
 	})

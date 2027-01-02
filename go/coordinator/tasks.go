@@ -4165,6 +4165,11 @@ func taskPage(q *Request, r *contract.TaskPageRequest, raw json.RawMessage) (con
 		return out, err
 	}
 	out.Tasks = rs[:min(limit, len(rs))]
+	if r.IncludeSpend != nil && *r.IncludeSpend {
+		if err := taskRowSpend(q, out.Tasks); err != nil {
+			return out, err
+		}
+	}
 	if len(rs) > limit {
 		out.NextAfter = jsonBytes(out.Tasks[len(out.Tasks)-1].SortKey)
 	}
