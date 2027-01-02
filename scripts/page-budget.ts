@@ -2,6 +2,7 @@
 // Run with Playwright Chromium installed. For the local fixture, build Fleet first.
 //   node scripts/page-budget.ts --fixture
 //   node scripts/page-budget.ts --fixture --server-only
+//   scripts/check-scratch.sh --pg -- node scripts/page-budget.ts --serve-fixture /tasks
 // For production, source the Access token as described in AGENTS.md, or use an authorized
 // Playwright storage state (PAGE_BUDGET_STORAGE_STATE). Production probes only read.
 // PAGE_BUDGET_OPS=1 prints every page read's latency, bytes and Server-Timing fields.
@@ -15,12 +16,14 @@ guardOutput();
 const flags = process.argv.slice(2);
 const fixtureMode = flags.includes('--fixture');
 const serverOnly = flags.includes('--server-only');
+const serveFixture = flags.includes('--serve-fixture');
 const includeNavigation = flags.includes('--navigation');
 const paths = flags.filter(arg => !arg.startsWith('--'));
 if (!paths.length) paths.push('/questions', '/home', '/projects');
-if (flags.some(arg => arg.startsWith('--') && !['--fixture', '--server-only', '--navigation'].includes(arg)) ||
+if (serveFixture && (fixtureMode || serverOnly || includeNavigation) ||
+    flags.some(arg => arg.startsWith('--') && !['--fixture', '--server-only', '--navigation', '--serve-fixture'].includes(arg)) ||
     paths.some(path => !path.startsWith('/') || new URL(path, ORIGIN).origin !== ORIGIN)) {
-  throw Error('usage: node scripts/page-budget.ts [--fixture] [--server-only] [--navigation] [/path ...]');
+  throw Error('usage: node scripts/page-budget.ts [--fixture] [--server-only] [--navigation] [/path ...] | --serve-fixture [/path ...]');
 }
 
 const RUNS = 20;
@@ -129,9 +132,9 @@ async function mark(page: Page, pathname: string, since = 0): Promise<Mark | nul
 
 type Fixture = Awaited<ReturnType<typeof localFixture>>;
 async function localFixture() {
-  const { checkServer } = await import('../tests/ui/seed.ts');
+  const { checkServer, OWNER } = await import('../tests/ui/seed.ts');
   const { lit } = await import('../tests/harness.ts');
-  const fixture = await checkServer({env: {FLEET_LOST_AFTER_MS: '600000'}});
+  const fixture = await checkServer({env: {FLEET_LOST_AFTER_MS: '600000'}, managedBrowser: serveFixture});
   const addQuestion = (text: string) => {
     const id = randomUUID();
     fixture.seed.sql(`INSERT INTO question (id, kind, project_id, text, asked_by, data)
@@ -139,6 +142,15 @@ async function localFixture() {
     return id;
   };
   try {
+    if (serveFixture && paths.includes('/tasks')) {
+      const created = await fetch(fixture.c.base + '/api/ops/task_create', {
+        method: 'POST',
+        headers: {'content-type': 'application/json', authorization: 'Bearer ' + fixture.c.secret, 'x-fleet-person': OWNER},
+        body: JSON.stringify({projectId: 'hello-world', title: 'Invented page-budget task', held: true}),
+      });
+      if (!created.ok) throw Error(`Could not create the fixture task (HTTP ${created.status})`);
+      await created.arrayBuffer();
+    }
     let questionId = '';
     fixture.seed.bulk(() => {
       questionId = addQuestion('Invented inbox question 0');
@@ -372,7 +384,19 @@ async function serverRuns(post: Post, fixture: Fixture | undefined) {
   }
 }
 
-if (fixtureMode) process.env.FLEET_TRIAL_NAME = randomUUID();
+if (fixtureMode || serveFixture) process.env.FLEET_TRIAL_NAME = randomUUID();
+if (serveFixture) {
+  const fixture = await localFixture();
+  try {
+    console.log(JSON.stringify({origin: fixture.origin, paths}));
+    await new Promise<void>(resolve => {
+      for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, resolve);
+    });
+  } finally {
+    await fixture.close();
+  }
+  process.exit(0);
+}
 const fixture = fixtureMode ? await localFixture() : undefined;
 const origin = fixture?.origin ?? ORIGIN;
 const browser = serverOnly ? undefined : await chromium.launch().catch(async error => {

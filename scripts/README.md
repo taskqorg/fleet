@@ -33,6 +33,14 @@ Build, CI, documentation, Lab import and delivery tools run from the repository 
 
 Build with `pnpm run build` and use the installed Playwright Chromium and PostgreSQL tools. Run `node scripts/page-budget.ts --fixture` from the repository root. The fixture uses separate test data, an invented owner, and the PostgreSQL app role `fleet_app`. It changes one invented question and restarts only its own coordinator. Base the PR tables on the command's output. Use `--server-only` when only HTTP or SQL evidence is needed. Use `--navigation` to include the simulated Alt-Tab and browser Back samples.
 
+In a Fleet run with managed browser and PostgreSQL fixture capabilities, serve the Tasks fixture from the native shell:
+
+```sh
+scripts/check-scratch.sh --pg -- node scripts/page-budget.ts --serve-fixture /tasks
+```
+
+While the command runs, open the printed origin with `project-browser`. Read `POST /api/ops/me` in that browser and confirm `owner@trial.test` before opening `/tasks`. Start [request outcomes](../docs/contracts/managed-browser.md#browser-runtime) before opening the browser to record the Tasks document and list reads. Close the browser and interrupt the fixture command afterward.
+
 Omit `--fixture` for read-only production probes. Source the Access service token as described in [AGENTS.md](../AGENTS.md) or run with an authorized, private Playwright storage state in `PAGE_BUDGET_STORAGE_STATE`. Daily Summary needs an owner. Production restart and change scenarios need separate observations. A new document in a warm browser profile measures web content startup with a stored copy as a proxy for PWA launch. Record native installed-app launch separately. The network profile adds 300 ms of Chromium latency to the connection’s existing latency. Production browser routing blocks app writes and disables the HTTP cache.
 
 ## Invariants

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -557,15 +558,26 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 		captureDir = dir
 		browserCfg["captureDir"] = captureDir
-		if hasW && fleetDesigner &&
-			sp.Branch != nil && !*sp.Branch && (sp.ReadOnly == nil || !*sp.ReadOnly) {
+		writable := hasW && (sp.ReadOnly == nil || !*sp.ReadOnly)
+		privateScenes := writable && fleetDesigner && sp.Branch != nil && !*sp.Branch
+		fixtureBrowser := writable && browserProject(p) == "fleet" && runtime.GOOS == "linux" && hasPostgreSQLFixtureTools()
+		if privateScenes || fixtureBrowser {
 			if browserAccess == nil {
 				node, err := managedBrowserRuntime(browserCfg)
 				if err != nil {
-					return fail(1, "private scene browser: "+err.Error())
+					return fail(1, "managed preview browser: "+err.Error())
 				}
 				browserAccess = &browserAuthority{Config: browserCfg, Node: node}
 			}
+		}
+		if fixtureBrowser {
+			origin := "https://fixture-" + execution + ".invalid"
+			socket := filepath.Join(runTempDir(e.root, execution), "fixture.sock")
+			browserCfg["fixtureOrigin"], browserCfg["fixtureSocket"] = origin, socket
+			setEnvKV(cmd, "FLEET_BROWSER_FIXTURE_ORIGIN="+origin)
+			setEnvKV(cmd, "FLEET_BROWSER_FIXTURE_SOCKET="+socket)
+		}
+		if privateScenes {
 			browserCfg["privateScenes"] = true
 			scope := browserSceneScope{Checkout: work, Execution: execution}
 			browserAccess.Scene = &scope

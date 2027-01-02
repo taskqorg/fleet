@@ -2,9 +2,10 @@
 // coordinator writes them; plus the browser-origin proxy that adds the credentials, as Cloudflare Access does on PDS18.
 import http from 'node:http';
 import {createHash, randomUUID} from 'node:crypto';
-import {mkdtempSync, writeFileSync} from 'node:fs';
+import {once} from 'node:events';
+import {closeSync, mkdtempSync, openSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {fakeS3} from '../s3-fake.ts';
 import {lit, startCoordinator, type Coordinator} from '../harness.ts';
 
@@ -101,10 +102,22 @@ export function seeder(c: Coordinator, store?: {port: number, objects: Map<strin
 
 // The coordinator and the browser origin in front of it: every request gets the browser secret and the owner, or the
 // person its x-fleet-person header names.
-export async function checkServer(o: {env?: Record<string, string>, store?: boolean, intercept?: http.RequestListener} = {}) {
+export async function checkServer(o: {env?: Record<string, string>, store?: boolean, intercept?: http.RequestListener, managedBrowser?: boolean} = {}) {
+  const socket = o.managedBrowser ? process.env.FLEET_BROWSER_FIXTURE_SOCKET : undefined;
+  const browserOrigin = o.managedBrowser ? process.env.FLEET_BROWSER_FIXTURE_ORIGIN : undefined;
+  if (o.managedBrowser && (!socket || !browserOrigin || !process.env.FLEET_CHECK_SOCKET_DIR)) {
+    throw Error('Managed fixture browsing requires a Fleet browser grant and scripts/check-scratch.sh --pg');
+  }
   const s3 = o.store ? {...await fakeS3(), secrets: mkdtempSync(join(tmpdir(), 'fleet-check-stores-'))} : undefined;
   // One database per check script, so checks of one worktree can run at once.
-  const c = await startCoordinator({name: (process.argv[1] ?? 'ui').split('/').pop()!.split('.')[0], env: {...o.env, ...(s3 ? {FLEET_STORE_SECRETS: s3.secrets, FLEET_STORE_ENDPOINT_HOSTS: '127.0.0.1'} : {})}});
+  const c = await startCoordinator({
+    name: (process.argv[1] ?? 'ui').split('/').pop()!.split('.')[0],
+    env: {
+      ...o.env,
+      ...(browserOrigin ? {FLEET_BROWSER_ORIGIN: browserOrigin} : {}),
+      ...(s3 ? {FLEET_STORE_SECRETS: s3.secrets, FLEET_STORE_ENDPOINT_HOSTS: '127.0.0.1'} : {}),
+    },
+  });
   const target = new URL(c.base);
   const proxy = http.createServer((req, res) => {
     o.intercept?.(req, res);
@@ -112,10 +125,38 @@ export async function checkServer(o: {env?: Record<string, string>, store?: bool
     const up = http.request({host: target.hostname, port: target.port, path: req.url, method: req.method, headers: {...req.headers, authorization: 'Bearer ' + c.secret, 'x-fleet-person': req.headers['x-fleet-person'] ?? OWNER}}, r => { res.writeHead(r.statusCode!, r.headers); r.pipe(res); });
     up.on('error', () => { res.writeHead(502); res.end(); }); req.pipe(up);
   });
-  await new Promise<void>(r => proxy.listen(0, '127.0.0.1', r));
-  const origin = `http://127.0.0.1:${(proxy.address() as any).port}`;
+  let socketDir: number | undefined;
+  const close = async () => {
+    const closed = new Promise<void>(resolve => proxy.close(() => resolve()));
+    proxy.closeAllConnections();
+    s3?.close();
+    try {
+      await c.stop();
+    } finally {
+      await closed;
+      if (socketDir !== undefined) {
+        closeSync(socketDir);
+        socketDir = undefined;
+      }
+    }
+  };
+  try {
+    const listening = once(proxy, 'listening');
+    if (socket) {
+      // Keep the bind path short enough even in a deeply nested run directory.
+      socketDir = openSync(dirname(socket), 'r');
+      proxy.listen(`/proc/self/fd/${socketDir}/${basename(socket)}`);
+    } else {
+      proxy.listen(0, '127.0.0.1');
+    }
+    await listening;
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  const origin = browserOrigin ?? `http://127.0.0.1:${(proxy.address() as any).port}`;
   // A host the checks post events as (its executions use host id pds18).
   const host = async (id: string) => { const r = await fetch(c.base + '/api/ops/hosts_register', {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer ' + c.secret, 'x-fleet-person': OWNER}, body: JSON.stringify({id})});
     const {secret} = await r.json() as any; return (path: string, body: unknown) => fetch(c.base + path, {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer ' + secret}, body: JSON.stringify(body)}); };
-  return {c, origin, host, seed: seeder(c, s3), close: async () => { proxy.close(); s3?.close(); await c.stop(); }};
+  return {c, origin, host, seed: seeder(c, s3), close};
 }
