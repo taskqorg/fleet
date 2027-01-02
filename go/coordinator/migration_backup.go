@@ -91,7 +91,7 @@ var reviewedTriggers = map[string]string{
 	"fleet_activity":                   "8b0f8ef70efffb53", // appends to activity
 	"fleet_append_only":                "ccfc6466358cd12d", // only refuses
 	"fleet_artifact_change":            "dcbb59fb9d741681", // appends to change and wake_outbox
-	"fleet_change":                     "cd349fe4d0ce7ff3", // appends state, cause, owner and spend impact to change and signals wake_outbox
+	"fleet_change":                     "427073de33982175", // appends state, cause, owner and spend impact to change and signals wake_outbox
 	"fleet_execution_created":          "71b9c8b3e956a8ac", // keeps the run's execution_created row; derived from data
 	"fleet_execution_wait":             "615a521b731ea254", // own row: wait_since; appends to wake_outbox
 	"fleet_experiment_record":          "0fd6ff82e781e021", // own row: fills an empty decision or launched_at
@@ -110,6 +110,7 @@ var reviewedTriggers = map[string]string{
 	"fleet_session_summary_message":    "e0a1b5e9e996d291", // recomputes session_summary; derived
 	"fleet_session_summary_question":   "4f1d741a88cdc21d", // recomputes session_summary; derived
 	"fleet_session_summary_session":    "859a870c24f55246", // recomputes session_summary; derived
+	"fleet_task_spend_change":          "e087e4a49e0f5cf6", // appends visible spend changes and wakes readers
 	"fleet_task_derived_touch":         "ec9e021cb1e00e9d", // recomputes task_derived; derived
 	"fleet_task_span":                  "8393b7d72a562b1f", // appends to wake_outbox
 	"fleet_task_state_at":              "a03ee8c17d9327cd", // own row: state_at, only with a new state

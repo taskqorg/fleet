@@ -19,17 +19,17 @@ const errMsg = (e: unknown) => e instanceof Error ? e.message : typeof e === 'ob
 export const freshness = (restored: boolean): Freshness => signedOut.value ? 'signed-out' : !online.value ? 'offline' : restored ? 'updating' : 'current';
 
 export type Kind = 'tasks' | 'sessions';
-type Params = ReturnType<typeof toPageParams>;
+type Params = ReturnType<typeof toPageParams> & { includeSpend?: boolean };
 type Group = ListGroup;
 /** restored: the state came from the read mirror (persist.ts) and no read of this page has replaced it yet. */
 /** Conversations: the first page's Started by counts (origin left out) and its hidden steps (sessions_list origins, hiddenCount). */
 export type ListFacets = { origins: Record<string, number>; hidden: number };
-export type ListState = { rows: Row[]; counts: Record<string, number>; total: number; groups: Group[]; nextAfter: unknown; at: number; error: string | null; restored?: boolean; facets?: ListFacets };
+export type ListState = { rows: Row[]; counts: Record<string, number>; total: number; groups: Group[]; nextAfter: unknown; at: number; error: string | null; restored?: boolean; facets?: ListFacets; withSpend?: boolean };
 type Entry = {
   kind: Kind; view: View; params: Params; state: Cell<ListState | null>; busy: Cell<boolean>;
   started: number; mounted: number; loading: boolean; dirty: boolean; paging: boolean; cursorReset: boolean;
   pageError: boolean; restoring?: Promise<void>; cursor?: number; fetchedAt: number; affected: Set<string>; lastMembershipAt: number;
-  reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
+  spendLeaves?: Set<string>; reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
 };
 type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean; reply?: number; settled?: number };
 type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; cursor?: number; restoring?: Promise<void>; dirty: boolean; dirtySeq: number; staleSeq: number; name?: OpName; request?: unknown; liveObservation?: boolean };
@@ -106,7 +106,7 @@ export function clearMemory() {
   for (const [key, e] of lists) {
     clearTimeout(e.throttleTimer); e.throttleTimer = undefined;
     e.started++; e.loading = false; e.paging = false; e.reconciling = undefined;
-    e.affected.clear(); e.dirty = false; e.cursor = undefined; e.fetchedAt = 0; e.lastMembershipAt = 0;
+    e.affected.clear(); e.spendLeaves?.clear(); e.dirty = false; e.cursor = undefined; e.fetchedAt = 0; e.lastMembershipAt = 0;
     e.state.value = null; e.busy.value = false;
     if (!e.mounted) lists.delete(key);
     else if (isAccessCurrent(accessGeneration())) void loadList(e.kind, key, e.view);
@@ -129,7 +129,7 @@ onClear.add(clearMemory);
 function entry(kind: Kind, key: string, view: View): Entry {
   let e = lists.get(key);
   if (!e) {
-    const made: Entry = e = { kind, view, params: toPageParams(view), state: cell<ListState | null>(null), busy: cell(false), started: 0, mounted: 0, loading: false, dirty: false, paging: false, cursorReset: false, pageError: false, fetchedAt: 0, affected: new Set(), lastMembershipAt: 0 };
+    const made: Entry = e = { kind, view, params: { ...toPageParams(view), ...(kind === 'tasks' ? { includeSpend: true } : {}) }, state: cell<ListState | null>(null), busy: cell(false), started: 0, mounted: 0, loading: false, dirty: false, paging: false, cursorReset: false, pageError: false, fetchedAt: 0, affected: new Set(), lastMembershipAt: 0 };
     lists.set(key, made);
     evictLists();
     restoreList(key, made);
@@ -145,10 +145,11 @@ function restoreList(key: string, made: Entry) {
     if (!v || !current() || made.state.peek()) return;
     const snapshot = v.data as ListState;
     made.state.value = { ...snapshot, error: null, restored: true };
-    if (v.cursor === undefined || !isAccessCurrent(accessGeneration())) return;
+    if (v.cursor === undefined || (made.kind === 'tasks' && !snapshot.withSpend) || !isAccessCurrent(accessGeneration())) return;
     try {
       const r = await readSince(v.cursor);
-      if (!current() || made.dirty || made.affected.size || r.resync || r.changes.some(c => affectedRow(c, made.kind) !== undefined)) return;
+      if (!current() || made.dirty || made.affected.size || made.spendLeaves?.size || r.resync || r.changes.some(c => affectedRow(c, made.kind) !== undefined ||
+        (made.kind === 'tasks' && snapshot.rows.some(row => taskSpendAffected(c, row))))) return;
       made.fetchedAt = v.at;
       made.cursor = r.cursor;
       made.state.value = { ...snapshot, error: null };
@@ -175,7 +176,7 @@ export async function loadList(kind: Kind, key: string, view: View, opts: ListRe
   const extent = opts.quiet || opts.preserveExtent ? e.state.peek()?.rows.length ?? 0 : 0;
   const interrupted = e.dirty || e.affected.size > 0 || !!e.reconciling;
   clearTimeout(e.throttleTimer); e.throttleTimer = undefined;
-  e.affected.clear(); e.dirty = false; e.cursorReset = !!opts.cursorReset;
+  e.affected.clear(); e.spendLeaves?.clear(); e.dirty = false; e.cursorReset = !!opts.cursorReset;
   e.loading = true; e.busy.value = !opts.quiet;
   const current = () => read === e.started && isAccessCurrent(generation) && lists.get(key) === e;
   try {
@@ -199,7 +200,7 @@ export async function loadList(kind: Kind, key: string, view: View, opts: ListRe
     const now = Date.now();
     // A reread keeps the row objects that did not change (share.ts), so rows on screen are not rebuilt.
     const was = e.state.peek();
-    e.state.value = { rows: share(was?.rows ?? rows, rows), counts: share(was?.counts ?? first.counts, first.counts), total: first.total, groups: share(was?.groups ?? first.groups ?? [], first.groups ?? []), nextAfter, at: now, error: null, facets: facetsOf(first) };
+    e.state.value = { rows: share(was?.rows ?? rows, rows), counts: share(was?.counts ?? first.counts, first.counts), total: first.total, groups: share(was?.groups ?? first.groups ?? [], first.groups ?? []), nextAfter, at: now, error: null, facets: facetsOf(first), withSpend: kind === 'tasks' || undefined };
     e.cursor = cursor ?? undefined;
     persist('list:' + key, e.state.peek(), e.cursor);
     e.fetchedAt = now;
@@ -277,6 +278,20 @@ function affectedRow(c: Change, kind: Kind): string | null | undefined {
   return undefined;
 }
 
+// The feed distinguishes unchanged pricing inputs, a known leaf, and an
+// independent task root. Other structural changes can change a visible path.
+function watchesSpendLeaf(row: Row, id: string): boolean {
+  return (row as TaskRow).spendExecutionIds?.includes(id) ?? false;
+}
+
+function taskSpendAffected(c: Change, row: Row): boolean {
+  if (c.kind === 'task-spend') return watchesSpendLeaf(row, c.id);
+  if (!c.touches?.includes('list_spend')) return false;
+  if (c.spendTaskRoot) return row.id === c.spendTaskRoot;
+  if (c.spendLeaf) return watchesSpendLeaf(row, c.id);
+  return true;
+}
+
 function sortKey(value: unknown): value is SortKey {
   return Array.isArray(value) && value.length === 3 && typeof value[0] === 'string'
     && typeof value[1] === 'number' && Number.isFinite(value[1]) && typeof value[2] === 'string';
@@ -302,7 +317,7 @@ function reconcileRows(s: ListState, ids: Set<string>, answer: MembershipAnswer,
     const row = changed.get(previous.id);
     changed.delete(previous.id);
     if (row && compareKeys(previous.sortKey, row.sortKey) === 0) {
-      rows.push(canonical(previous) === canonical(row) ? previous : row);
+      rows.push(share(previous, row));
     } else if (row) {
       insert(row); reorder = true;
     }
@@ -342,8 +357,17 @@ async function reconcileList(key: string, e: Entry, s: ListState, ids: Set<strin
 
 async function settleChanges(key: string, e: Entry) {
   if (!e.mounted || e.loading || e.restoring || e.paging || e.reconciling || !isAccessCurrent(accessGeneration())) return;
-  if ((!e.dirty && !e.affected.size) || hiddenTab() || interactionLock) return;
+  if (hiddenTab() || interactionLock) return;
   const s = e.state.peek();
+  const leaves = e.spendLeaves;
+  if (leaves?.size) {
+    for (const row of s?.rows ?? []) {
+      if ((row as TaskRow).spendExecutionIds?.some(id => leaves.has(id))) e.affected.add(row.id);
+    }
+    leaves.clear();
+    if (e.affected.size > MAX_MEMBERSHIP_IDS) { e.affected.clear(); e.dirty = true; }
+  }
+  if (!e.dirty && !e.affected.size) return;
   if (e.dirty || !s || !s.at || (s.error && !e.pageError)) {
     await loadList(e.kind, key, e.view, { quiet: true, live: true });
     return;
@@ -374,11 +398,24 @@ export async function applyChanges(cs: Change[]) {
     for (const c of cs) {
       if (e.dirty) break;
       const id = affectedRow(c, e.kind);
-      if (id === undefined) continue;
+      if (e.kind === 'tasks') {
+        if (c.kind === 'task-spend' || c.spendLeaf) {
+          // Match after any page or membership read lands, including newly loaded rows.
+          (e.spendLeaves ??= new Set()).add(c.id);
+        } else {
+          for (const row of e.state.peek()?.rows ?? []) {
+            if (taskSpendAffected(c, row)) e.affected.add(row.id);
+          }
+          if ((e.loading || e.paging || e.reconciling) && !c.spendTaskRoot && c.touches?.includes('list_spend')) {
+            e.dirty = true;
+          }
+        }
+      }
+      if (id === undefined && !e.affected.size && !e.spendLeaves?.size) continue;
       // The feed identifies the changed entity, but not the old project or whether it used to
       // contribute to a summary. Let the server decide which IDs count in this scope.
       if (!e.mounted || id === null) { e.dirty = true; break; }
-      e.affected.add(id);
+      if (id !== undefined) e.affected.add(id);
       if (e.affected.size > MAX_MEMBERSHIP_IDS) { e.affected.clear(); e.dirty = true; }
     }
     // A hidden tab settles its lists when it shows again (startStore).
@@ -442,7 +479,7 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
       const mount = () => {
         if (c.signal.aborted) return;
         const cur = e.state.peek();
-        const fresh = !!cur && !cur.error && !e.dirty && !e.affected.size && e.fetchedAt > 0;
+        const fresh = !!cur && !cur.error && !e.dirty && !e.affected.size && !e.spendLeaves?.size && e.fetchedAt > 0;
         const warm = !!cur?.at;
         const quiet = warm && (previousKey === undefined || previousKey === k);
         previousKey = k;
@@ -455,7 +492,9 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
         c.abort();
         if (!e.mounted) {
           clearTimeout(e.throttleTimer); e.throttleTimer = undefined;
-          if (e.affected.size || e.reconciling) { e.affected.clear(); e.dirty = true; }
+          if (e.affected.size || e.spendLeaves?.size || e.reconciling) {
+            e.affected.clear(); e.spendLeaves?.clear(); e.dirty = true;
+          }
           evictLists();
         }
       };
@@ -488,7 +527,7 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
  * a running one unless the view opts into serialized refreshes. An answer is shown only when it started after the one on screen.
  */
 type DocReader = { fetch: (signal?: AbortSignal) => Promise<unknown>; cancelUnused?: boolean; revalidate?: boolean; afterCurrent?: boolean };
-type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; serialActive?: boolean; cleared: number; cancellation?: AbortController };
+type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; spendLeaves?: Map<string, Change>; serialActive?: boolean; cleared: number; cancellation?: AbortController };
 const flights = new Map<string, DocFlight>();
 function releaseDocFlight(name: string, f: DocFlight) {
   if (f.readers.size || f.serialActive || flights.get(name) !== f) return;
@@ -601,7 +640,9 @@ async function startDoc(name: string, f: DocFlight, live: boolean, refresh?: Ref
         f.serialActive = false;
         releaseDocFlight(name, f);
       }
-      if (f.liveQueued && flights.get(name) === f) {
+      const spendChanged = [...(f.spendLeaves?.values() ?? [])].some(c => touchedBy(c, 'list_membership', entry.request, entry));
+      f.spendLeaves?.clear();
+      if ((f.liveQueued || spendChanged) && flights.get(name) === f) {
         f.liveQueued = false;
         for (const reader of mounted) if (reader.key === name) readOrDefer(reader);
       }
@@ -665,6 +706,7 @@ function discardDocReads() {
   for (const [name, f] of flights) {
     f.shown = f.failed = f.started;
     f.liveQueued = false;
+    f.spendLeaves?.clear();
     f.active = 0;
     f.serialActive = false;
     f.cleared++;
@@ -710,6 +752,11 @@ let identityKey: () => string | undefined = () => undefined;
 /** main.tsx: whose personal settings a setting-change must name to touch this tab's reads. */
 export function setIdentity(read: () => string | undefined) { identityKey = read; }
 
+function taskSpendMembership(request: unknown): boolean {
+  const lists = (request as Ops['list_membership']['request'] | null)?.lists;
+  return lists?.length === 1 && lists[0].name === 'tasks' && lists[0].includeSpend === true;
+}
+
 /**
  * Whether a change can alter the reply of name(request): the server names the operation in the change's touches
  * (contracts: each operation's changes), and the change names no other entity than the request does. A setting-change
@@ -718,21 +765,19 @@ export function setIdentity(read: () => string | undefined) { identityKey = read
 export function touchedBy(c: Change, name: OpName, request: unknown, doc?: DocEntry): boolean {
   if (!c.touches?.includes(name)) return false;
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
-  if (name === 'list_spend' && r.kind === 'tasks' && c.spendTaskRoot) {
-    return (r.rowIds as string[]).includes(c.spendTaskRoot);
-  }
-  if (name === 'list_spend' && c.spendLeaf) {
-    const spend = r as Ops['list_spend']['request'];
-    if (spend.kind === 'projects') {
-      return c.spendProjectId === undefined || spend.rowIds.includes(c.spendProjectId);
+  if (name === 'list_membership') {
+    const request = r as Ops['list_membership']['request'];
+    if (taskSpendMembership(request)) {
+      const id = affectedRow(c, 'tasks');
+      const reply = doc?.signal.peek()?.data as Ops['list_membership']['reply'] | undefined;
+      const rows = (reply?.lists[0]?.rows ?? []) as TaskRow[];
+      if (id === null || (id !== undefined && request.ids.includes(id))) return true;
+      // The first read may have taken its snapshot before the event. Until we
+      // have its lineage, let the existing after-current read settle that race.
+      return rows.some(row => taskSpendAffected(c, row)) ||
+        (reply == null && (c.kind === 'task-spend' || !!c.touches?.includes('list_spend')));
     }
-    const cached = doc?.signal.peek();
-    // A structural or unseen change can make the old execution set incomplete. Until it is read back,
-    // keep any value change that the next snapshot might need.
-    if (cached && !cached.restored && !cached.stale) {
-      const watch = (cached.data as Ops['list_spend']['reply'] | null)?.watch;
-      if (watch) return watch.executionIds.includes(c.id);
-    }
+    if (c.kind === 'task-spend') return false;
   }
   // A delivery observation may name only the project, while task_get is keyed by task.
   if (name === 'task_get' && c.kind === 'delivery' && !c.taskId) return true;
@@ -1008,7 +1053,7 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && (x.name === 'list_spend' || configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
+        if (d && (configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -1023,12 +1068,20 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const d = x.key ? docs.get(x.key) : undefined;
         const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
-        const relevant = cs.filter(c => touchedBy(c, x.name, r, d));
+        const f = x.key ? flights.get(x.key) : undefined;
+        const relevant = cs.filter(c => {
+          // Match against the reply that lands, so a first read can catch up
+          // without fetching again for another task's leaf.
+          if (c.kind === 'task-spend' && f?.serialActive && x.name === 'list_membership' && taskSpendMembership(r)) {
+            (f.spendLeaves ??= new Map()).set(c.id, c);
+            return false;
+          }
+          return touchedBy(c, x.name, r, d);
+        });
         if (!relevant.length) continue;
         const staleDecision = decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
-        const spendLineage = x.name === 'list_spend' && relevant.some(c => !c.spendLeaf);
-        if (d && (spendLineage || configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
+        if (d && (configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
         else if (d && x.afterCurrent) invalidateDoc(d, false);
         readOrDefer(x);
       }

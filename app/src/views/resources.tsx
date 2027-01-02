@@ -10,36 +10,11 @@ import {
   timeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, OpError } from '../api.ts';
-import { useOp, usePreparedOp, preparedKey } from '../store.ts';
-import { accessGeneration } from '../access.ts';
+import { usePreparedOp, preparedKey } from '../store.ts';
 import type { ResourceItem, ResourceSortKey, ResourceItemsPage, ProjectResourceItemsRequest, ResourceCategory, ResourceGroup, PreparedHeaderV1, ResourceProgress } from '../../../contracts/generated/ops.ts';
-import type { CostFigure, ExecutionRow, ListSpendRequest, ResourceSummary, ScopedResourceRollup } from '../../../contracts/generated/ops.ts';
+import type { CostFigure, ExecutionRow, ResourceSummary, ScopedResourceRollup } from '../../../contracts/generated/ops.ts';
 
 const ms = (v: string | number | null | undefined) => timeOf(v);
-
-/** A single scoped read for the loaded rows, independent of list membership refresh. */
-export function useRowSpend(kind: ListSpendRequest['kind'], rowsInput: MaybeAccessor<readonly { id: string }[]>) {
-  const rowIds = createMemo(() => Array.from(new Set(readValue(rowsInput).map(row => row.id))).sort());
-  const read = useOp('list_spend', () => (rowIds().length ? { kind, rowIds: rowIds() } : null), { quiet: 1000, afterCurrent: true });
-  let retained: { generation: number; rows: ReadonlyMap<string, CostFigure[]> } = { generation: -1, rows: new Map() };
-  const cost = createMemo(() => {
-    const ids = rowIds();
-    const generation = accessGeneration();
-    const previous = retained.generation === generation ? retained.rows : new Map<string, CostFigure[]>();
-    const data = read.data;
-    const current = new Map<string, CostFigure[]>();
-    for (const id of ids) {
-      const figures = data ? (Object.hasOwn(data.rows, id) ? data.rows[id] : undefined) : previous.get(id);
-      if (figures) current.set(id, figures);
-    }
-    retained = { generation, rows: current };
-    return current;
-  });
-  return {
-    get cost() { return cost(); },
-    get error() { return read.error; },
-  };
-}
 
 export function RowSpend(props: {
   cost?: readonly CostFigure[]; href: string; open: (extend: boolean, opener: HTMLAnchorElement) => void; stale: boolean; name?: string;

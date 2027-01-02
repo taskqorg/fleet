@@ -123,8 +123,8 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   const pinnedDoc = useOp('list_membership', () => {
     if (!pins.ids.length || localMemo) return null;
     const pinRead = o.pinRead?.(url.view) ?? { filter: {} };
-    return { ids: pins.ids.slice(0, 1000), lists: [{ name: o.kind!, filter: pinRead.filter, group: 'none', sort: sort() }] };
-  });
+    return { ids: pins.ids.slice(0, 1000), lists: [{ name: o.kind!, filter: pinRead.filter, group: 'none', sort: sort(), includeSpend: o.kind === 'tasks' || undefined }] };
+  }, { afterCurrent: o.kind === 'tasks' });
   const byId = createMemo(() => {
     const pinRows = pinnedDoc.data?.lists[0]?.rows as R[] | undefined;
     return new Map(((localMemo?.().all as R[] | undefined) ?? pinRows ?? []).map(r => [r.id, r]));

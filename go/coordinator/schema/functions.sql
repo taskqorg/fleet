@@ -680,6 +680,10 @@ END IF;
  -- mistake a later write for what an earlier event changed.
  IF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN
   spend := 'none';
+ ELSIF TG_OP = 'INSERT' AND TG_TABLE_NAME = 'task' THEN
+  IF NEW.created_by_execution_id IS NULL AND NEW.created_by_session_id IS NULL THEN
+   spend := 'task:' || NEW.id;
+  END IF;
  ELSIF TG_OP = 'INSERT' AND TG_TABLE_NAME IN ('session', 'execution') THEN
   -- A direct session or run of an independent task cannot enter another task's
   -- lineage. Leave legacy session attachments, reviews and delegated work broad.
@@ -2274,6 +2278,23 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
  -- Telemetry never stops a task write: the span is lost and the subtransaction puts fleet.project_ids back.
  RAISE WARNING 'fleet_task_span: span lost: %', SQLERRM;
+ RETURN NULL;
+END $function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_task_spend_change()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+ -- The change policy checks the execution's current visibility at read time.
+ INSERT INTO change (kind, id, project_id, op, holder)
+ SELECT 'task-spend', e.id, e.project_id, 'U',
+  CASE WHEN e.project_id IS NULL THEN e.directed_by END
+ FROM execution e
+ WHERE e.id = NEW.execution_id AND e.tombstoned_at IS NULL;
+ IF FOUND THEN
+  PERFORM fleet_enqueue_wake('fleet_change', '');
+ END IF;
  RETURN NULL;
 END $function$;
 

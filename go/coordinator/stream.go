@@ -264,7 +264,6 @@ func (c *change) setTouches(kinds ...string) {
 		c.Touches = slices.DeleteFunc(c.Touches, func(op string) bool { return op == "list_spend" })
 	case "leaf":
 		c.SpendLeaf = new(true)
-		c.SpendProjectId = c.ProjectID
 	default:
 		if taskID, ok := strings.CutPrefix(*c.SpendImpact, "task:"); ok && taskID != "" {
 			c.SpendTaskRoot = &taskID

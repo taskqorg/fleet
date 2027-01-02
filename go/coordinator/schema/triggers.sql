@@ -104,6 +104,9 @@ CREATE OR REPLACE TRIGGER resource_align_totals_owner AFTER UPDATE OF project_id
 CREATE OR REPLACE TRIGGER resource_capture_execution AFTER INSERT OR DELETE OR UPDATE ON execution FOR EACH ROW EXECUTE FUNCTION resource_capture_execution();
 CREATE OR REPLACE TRIGGER session_summary_execution AFTER INSERT OR DELETE OR UPDATE OF state, started_at, ended_at, session_id, kind ON execution FOR EACH ROW EXECUTE FUNCTION fleet_session_summary_execution();
 
+-- execution_spend
+CREATE OR REPLACE TRIGGER execution_spend_task_change AFTER UPDATE ON execution_spend FOR EACH ROW WHEN (old.cost_currency IS DISTINCT FROM new.cost_currency OR old.cost_basis IS DISTINCT FROM new.cost_basis OR old.cost_value IS DISTINCT FROM new.cost_value OR old.cost_unpriced IS DISTINCT FROM new.cost_unpriced OR old.payload IS DISTINCT FROM new.payload) EXECUTE FUNCTION fleet_task_spend_change();
+
 -- execution_totals
 CREATE OR REPLACE TRIGGER execution_spend_totals_del AFTER DELETE ON execution_totals REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION execution_spend_on_totals_del();
 CREATE OR REPLACE TRIGGER execution_spend_totals_ins AFTER INSERT ON execution_totals REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION execution_spend_on_totals_ins();

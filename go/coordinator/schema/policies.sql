@@ -152,6 +152,10 @@ DROP POLICY IF EXISTS access_server_change ON change;
 CREATE POLICY access_server_change ON change FOR SELECT TO public USING (((kind = 'access-server'::text) AND (EXISTS ( SELECT 1
    FROM access_grant g
   WHERE ((g.server_id = change.id) AND fleet_visible(g.project_id))))));
+DROP POLICY IF EXISTS current_task_spend_execution ON change;
+CREATE POLICY current_task_spend_execution ON change AS RESTRICTIVE FOR SELECT TO public USING (((kind <> 'task-spend'::text) OR (EXISTS ( SELECT 1
+   FROM execution e
+  WHERE ((e.id = change.id) AND (NOT (e.project_id IS DISTINCT FROM change.project_id)))))));
 DROP POLICY IF EXISTS directed_change ON change;
 CREATE POLICY directed_change ON change FOR ALL TO public USING (((project_id IS NULL) AND fleet_own_projectless_session(session_id)));
 DROP POLICY IF EXISTS installation_balance_change ON change;

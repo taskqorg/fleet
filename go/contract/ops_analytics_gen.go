@@ -1166,19 +1166,13 @@ func (v ListSpendKind) Valid() bool {
 }
 
 type ListSpendReply struct {
-	Rows  map[string][]CostFigure `json:"rows"`
-	Watch *ListSpendWatch         `json:"watch,omitempty"`
+	Rows map[string][]CostFigure `json:"rows"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ListSpendReply) Validate() error {
 	if v.Rows == nil {
 		return Missing("rows")
-	}
-	if v.Watch != nil {
-		if err := Check(v.Watch, "watch"); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -1195,18 +1189,6 @@ func (v *ListSpendRequest) Validate() error {
 	}
 	if v.RowIds == nil {
 		return Missing("rowIds")
-	}
-	return nil
-}
-
-type ListSpendWatch struct {
-	ExecutionIds []string `json:"executionIds"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *ListSpendWatch) Validate() error {
-	if v.ExecutionIds == nil {
-		return Missing("executionIds")
 	}
 	return nil
 }

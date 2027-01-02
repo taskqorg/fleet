@@ -176,12 +176,13 @@ const (
 	ChangeKindSession               ChangeKind = "session"
 	ChangeKindSettingChange         ChangeKind = "setting-change"
 	ChangeKindTask                  ChangeKind = "task"
+	ChangeKindTaskSpend             ChangeKind = "task-spend"
 	ChangeKindTrigger               ChangeKind = "trigger"
 	ChangeKindWatch                 ChangeKind = "watch"
 )
 
 // ChangeKindValues lists every ChangeKind in schema order.
-var ChangeKindValues = []ChangeKind{ChangeKindAccessGrant, ChangeKindAccessServer, ChangeKindActivity, ChangeKindApiConnection, ChangeKindArtifact, ChangeKindBoard, ChangeKindBot, ChangeKindCommand, ChangeKindConnectionKey, ChangeKindDefinition, ChangeKindDelivery, ChangeKindEvent, ChangeKindExecution, ChangeKindExperiment, ChangeKindHost, ChangeKindManagedAccount, ChangeKindProblem, ChangeKindProjectApp, ChangeKindProjectRecommendation, ChangeKindQuestion, ChangeKindResourceSummary, ChangeKindScore, ChangeKindSession, ChangeKindSettingChange, ChangeKindTask, ChangeKindTrigger, ChangeKindWatch}
+var ChangeKindValues = []ChangeKind{ChangeKindAccessGrant, ChangeKindAccessServer, ChangeKindActivity, ChangeKindApiConnection, ChangeKindArtifact, ChangeKindBoard, ChangeKindBot, ChangeKindCommand, ChangeKindConnectionKey, ChangeKindDefinition, ChangeKindDelivery, ChangeKindEvent, ChangeKindExecution, ChangeKindExperiment, ChangeKindHost, ChangeKindManagedAccount, ChangeKindProblem, ChangeKindProjectApp, ChangeKindProjectRecommendation, ChangeKindQuestion, ChangeKindResourceSummary, ChangeKindScore, ChangeKindSession, ChangeKindSettingChange, ChangeKindTask, ChangeKindTaskSpend, ChangeKindTrigger, ChangeKindWatch}
 
 // Valid: v is one of the schema's values.
 func (v ChangeKind) Valid() bool {
@@ -1079,6 +1080,8 @@ type TaskRow struct {
 	RunBudgetRuns     *int64            `json:"runBudgetRuns,omitempty"`
 	RunWork           *RunWork          `json:"runWork,omitempty"`
 	SortKey           []SortKeyPart     `json:"sortKey"`
+	Spend             []CostFigure      `json:"spend,omitempty"`
+	SpendExecutionIds []string          `json:"spendExecutionIds,omitempty"`
 	Stage             *DeliveryStage    `json:"stage,omitempty"`
 	StartedAt         *string           `json:"startedAt"`
 	State             string            `json:"state"`
@@ -1111,6 +1114,11 @@ func (v *TaskRow) Validate() error {
 	}
 	for i := range v.SortKey {
 		if err := Check(&v.SortKey[i], "sortKey"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Spend {
+		if err := Check(&v.Spend[i], "spend"); err != nil {
 			return err
 		}
 	}
