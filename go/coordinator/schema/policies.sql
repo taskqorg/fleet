@@ -561,6 +561,14 @@ ALTER TABLE pipeline_paid_cap ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURIT
 DROP POLICY IF EXISTS project_scope ON pipeline_paid_cap;
 CREATE POLICY project_scope ON pipeline_paid_cap FOR ALL TO public USING (fleet_visible(project_id));
 
+-- pipeline_request_lookup
+ALTER TABLE pipeline_request_lookup ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pipeline_request_visible ON pipeline_request_lookup;
+CREATE POLICY pipeline_request_visible ON pipeline_request_lookup FOR SELECT TO public USING ((EXISTS ( SELECT 1
+   FROM execution e
+  WHERE (e.id = pipeline_request_lookup.run_id)
+ OFFSET 0)));
+
 -- pipeline_run
 ALTER TABLE pipeline_run ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON pipeline_run;

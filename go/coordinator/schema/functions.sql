@@ -2625,6 +2625,24 @@ $function$;
 REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION migration_saved_row_prune() TO fleet_app;
 
+CREATE OR REPLACE FUNCTION public.pipeline_request_lookup_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
+BEGIN
+  IF NEW.kind = 'pipeline_run' AND NEW.data ? 'pipelineId' AND NEW.data->>'requestId' IS NOT NULL THEN
+    INSERT INTO pipeline_request_lookup (run_id, request_id) VALUES (NEW.id, NEW.data->>'requestId')
+    ON CONFLICT (run_id) DO UPDATE SET request_id = excluded.request_id;
+  ELSE
+    DELETE FROM pipeline_request_lookup WHERE run_id = NEW.id;
+  END IF;
+  RETURN NULL;
+END
+$function$;
+REVOKE ALL ON FUNCTION pipeline_request_lookup_sync() FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.problem_assigned_runs(p problem)
  RETURNS SETOF execution
  LANGUAGE sql

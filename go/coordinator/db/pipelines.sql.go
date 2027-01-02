@@ -1188,8 +1188,10 @@ func (q *Queries) PipelineRunningPrimaryTaskRuns(ctx context.Context, taskID *st
 }
 
 const pipelineRunsByProjectRequest = `-- name: PipelineRunsByProjectRequest :many
-SELECT (data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at))::jsonb AS record
-FROM execution WHERE kind='pipeline_run' AND data ? 'pipelineId' AND data->>'projectId'=$1::text AND data->>'requestId'=$2::text ORDER BY seq
+SELECT (e.data || jsonb_build_object('state',e.state,'observation',e.observation,'lastSeenAt',e.last_seen_at))::jsonb AS record
+FROM pipeline_request_lookup r JOIN execution e ON e.id=r.run_id
+WHERE e.data->>'projectId'=$1::text AND r.request_id=$2::text
+ORDER BY e.seq
 `
 
 type PipelineRunsByProjectRequestParams struct {
