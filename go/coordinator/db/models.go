@@ -862,6 +862,7 @@ type Change struct {
 	WorkState            *string
 	WorkObservation      *Observation
 	WorkSnapshot         []byte
+	SpendImpact          *string
 }
 
 type ClosedDeltaIdentity struct {

@@ -200,16 +200,18 @@ func (v *BoundaryBlock) Validate() error {
 
 // Change: One committed change (the change table), as GET /api/stream and changes_since deliver it.
 type Change struct {
-	HostId        *string    `json:"hostId"`
-	Id            string     `json:"id"`
-	Kind          ChangeKind `json:"kind"`
-	Op            string     `json:"op"`
-	Seq           int64      `json:"seq"`
-	SessionId     *string    `json:"sessionId"`
-	SettingTarget *string    `json:"settingTarget,omitempty"`
-	TaskId        *string    `json:"taskId"`
-	TaskState     *string    `json:"taskState,omitempty"`
-	Touches       []string   `json:"touches"`
+	HostId         *string    `json:"hostId"`
+	Id             string     `json:"id"`
+	Kind           ChangeKind `json:"kind"`
+	Op             string     `json:"op"`
+	Seq            int64      `json:"seq"`
+	SessionId      *string    `json:"sessionId"`
+	SettingTarget  *string    `json:"settingTarget,omitempty"`
+	SpendLeaf      *bool      `json:"spendLeaf,omitempty"`
+	SpendProjectId *string    `json:"spendProjectId,omitempty"`
+	TaskId         *string    `json:"taskId"`
+	TaskState      *string    `json:"taskState,omitempty"`
+	Touches        []string   `json:"touches"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

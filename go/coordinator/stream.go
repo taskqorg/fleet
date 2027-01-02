@@ -146,6 +146,7 @@ type change struct {
 	Actor                *string   `json:"-"`
 	ExecutionWatchSignal *string   `json:"-"`
 	DeliveryWatchStage   *string   `json:"-"`
+	SpendImpact          *string   `json:"-"`
 	Xid                  string    `json:"-"`
 	At                   time.Time `json:"-"`
 }
@@ -234,7 +235,7 @@ func runTouches(ctx context.Context, d *db.Queries, cs []change) error {
 		if r.State {
 			kinds = append(kinds, "execution.state")
 		}
-		runs[r.Seq].Touches = contract.Touches(runs[r.Seq].Id, kinds...)
+		runs[r.Seq].setTouches(kinds...)
 	}
 	return err
 }
@@ -243,12 +244,27 @@ func runTouches(ctx context.Context, d *db.Queries, cs []change) error {
 func changeOf(r db.StreamChangesFirstRow) change {
 	c := change{Change: contract.Change{Seq: r.Seq, Kind: contract.ChangeKind(r.Kind), Id: r.ID, TaskId: r.TaskID,
 		SessionId: r.SessionID, HostId: r.HostID, Op: r.Op, SettingTarget: r.SettingTarget}, ProjectID: r.ProjectID,
-		Actor: r.Actor, ExecutionWatchSignal: r.ExecutionWatchSignal, DeliveryWatchStage: r.DeliveryWatchStage, Xid: r.XidText, At: r.At}
+		Actor: r.Actor, ExecutionWatchSignal: r.ExecutionWatchSignal, DeliveryWatchStage: r.DeliveryWatchStage,
+		SpendImpact: r.SpendImpact, Xid: r.XidText, At: r.At}
 	if r.Kind == "task" && r.TaskWatchState != nil && *r.TaskWatchState != "" {
 		c.TaskState = r.TaskWatchState // a state move: the open Questions list hides or shows its questions (T-FLT-1223)
 	}
-	c.Touches = contract.Touches(c.Id, r.Kind) // the operations the contract says this change can alter
+	c.setTouches(r.Kind)
 	return c
+}
+
+func (c *change) setTouches(kinds ...string) {
+	c.Touches = contract.Touches(c.Id, kinds...)
+	if c.SpendImpact == nil {
+		return // Retained and synthetic rows may have no classification.
+	}
+	switch *c.SpendImpact {
+	case "none":
+		c.Touches = slices.DeleteFunc(c.Touches, func(op string) bool { return op == "list_spend" })
+	case "leaf":
+		c.SpendLeaf = new(true)
+		c.SpendProjectId = c.ProjectID
+	}
 }
 
 func head(ctx context.Context, tx pgx.Tx) (int64, error) { return db.New(tx).StreamHead(ctx) }

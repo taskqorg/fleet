@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"fleet/contract"
@@ -63,6 +64,17 @@ func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendRepl
 					add(id, nil)
 				}
 			}
+		}
+		if r.Kind != "projects" {
+			seen := make(map[string]struct{})
+			for _, id := range p.LeafIds {
+				seen[id] = struct{}{}
+			}
+			ids := slices.Sorted(maps.Keys(seen))
+			if ids == nil {
+				ids = []string{}
+			}
+			out.Watch = &contract.ListSpendWatch{ExecutionIds: ids}
 		}
 		return out, cachedCosts(q, p, out.Rows)
 	})

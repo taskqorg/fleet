@@ -20,7 +20,7 @@ const ms = (v: string | number | null | undefined) => timeOf(v);
 /** A single scoped read for the loaded rows, independent of list membership refresh. */
 export function useRowSpend(kind: ListSpendRequest['kind'], rowsInput: MaybeAccessor<readonly { id: string }[]>) {
   const rowIds = createMemo(() => Array.from(new Set(readValue(rowsInput).map(row => row.id))).sort());
-  const read = useOp('list_spend', () => (rowIds().length ? { kind, rowIds: rowIds() } : null), { quiet: 1000 });
+  const read = useOp('list_spend', () => (rowIds().length ? { kind, rowIds: rowIds() } : null), { quiet: 1000, afterCurrent: true });
   let retained: { generation: number; rows: ReadonlyMap<string, CostFigure[]> } = { generation: -1, rows: new Map() };
   const cost = createMemo(() => {
     const ids = rowIds();

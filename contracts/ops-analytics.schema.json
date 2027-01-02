@@ -282,7 +282,16 @@
       "type": "object",
       "required": ["rows"],
       "properties": {
-        "rows": {"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "ops.schema.json#/$defs/CostFigure"}}}
+        "rows": {"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "ops.schema.json#/$defs/CostFigure"}}},
+        "watch": {"$ref": "#/$defs/ListSpendWatch"}
+      },
+      "additionalProperties": false
+    },
+    "ListSpendWatch": {
+      "type": "object",
+      "required": ["executionIds"],
+      "properties": {
+        "executionIds": {"type": "array", "items": {"type": "string"}, "$comment": "For task and conversation rows, the distinct execution IDs from the authorized lineage in this snapshot, including currently unpriced executions."}
       },
       "additionalProperties": false
     },

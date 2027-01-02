@@ -12,7 +12,7 @@ SELECT xid::text FROM change WHERE seq=$1;
 
 -- name: StreamChangesFirst :many
 -- Visible changes from the start of the log, in (xid, seq) order.
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, spend_impact, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  AND coalesce(setting_target, '') NOT LIKE 'heavy-command-group:%'
@@ -20,7 +20,7 @@ SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setti
 
 -- name: StreamChangesAfter :many
 -- Visible changes after the change at (xid, seq), in (xid, seq) order.
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, spend_impact, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  AND (xid, seq) > (CAST(@xid::text AS xid8), @seq::bigint)
@@ -30,7 +30,7 @@ SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setti
 -- name: StreamChangesWatched :many
 -- The rows of StreamChangesAfter up to (to_xid, to_seq) that a trigger condition of these kinds can match: the others
 -- never wake, and reading them left a trigger hours behind the log. An execution row with an empty signal is not one.
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, spend_impact, xid::text AS xid_text, at FROM change
  WHERE (xid, seq) > (CAST(@xid::text AS xid8), @seq::bigint) AND (xid, seq) <= (CAST(@to_xid::text AS xid8), @to_seq::bigint)
  AND kind = ANY(@kinds::text[]) AND (kind <> 'execution' OR execution_watch_signal IS DISTINCT FROM '')
  AND coalesce(setting_target, '') NOT LIKE 'heavy-command-group:%'

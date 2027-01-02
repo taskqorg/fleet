@@ -450,7 +450,8 @@ CREATE TABLE change (
   "delivery_watch_stage" text,
   "work_state" text,
   "work_observation" observation,
-  "work_snapshot" jsonb
+  "work_snapshot" jsonb,
+  "spend_impact" text
 );
 CREATE TABLE closed_delta_identity (
   "id" text NOT NULL,
