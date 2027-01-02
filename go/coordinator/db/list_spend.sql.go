@@ -98,30 +98,48 @@ func (q *Queries) ListSpendCached(ctx context.Context, arg ListSpendCachedParams
 }
 
 const listSpendWakeGateway = `-- name: ListSpendWakeGateway :exec
-WITH published AS (
- INSERT INTO change (kind, id, project_id, session_id, op)
- SELECT DISTINCT 'execution', coalesce(e.project_id, e.session_id), e.project_id,
-  CASE WHEN e.project_id IS NULL THEN e.session_id END, 'U'
+WITH calls AS MATERIALIZED (
+ SELECT e.id, e.project_id, e.session_id, e.directed_by, e.data,
+  p.id AS parent_id,
+  p.id IS NOT NULL AND p.project_id IS NOT DISTINCT FROM e.project_id
+   AND (e.project_id IS NOT NULL OR
+    (p.directed_by IS NOT DISTINCT FROM e.directed_by AND p.session_id IS NOT DISTINCT FROM e.session_id
+     AND (p.data ? 'directorAccessRevokedAt') = (e.data ? 'directorAccessRevokedAt'))) AS shared_scope
  FROM execution e
+ LEFT JOIN execution p ON p.id = e.parent_execution_id
  WHERE e.id = ANY($1::text[]) AND e.system_actor IS NULL
-   AND (e.project_id IS NOT NULL OR e.session_id IS NOT NULL)
+), published AS (
+ INSERT INTO change (kind, id, project_id, session_id, op, spend_impact)
+ SELECT 'execution', coalesce(c.project_id, c.session_id), c.project_id,
+  CASE WHEN c.project_id IS NULL THEN c.session_id END, 'U',
+  CASE WHEN NOT bool_or(c.parent_id IS NOT NULL AND NOT c.shared_scope) THEN 'none' END
+ FROM calls c
+ WHERE c.project_id IS NOT NULL OR c.session_id IS NOT NULL
+ GROUP BY c.project_id, CASE WHEN c.project_id IS NULL THEN c.session_id END, coalesce(c.project_id, c.session_id)
+ RETURNING id
+), spend AS (
+ INSERT INTO change (kind, id, project_id, op, holder)
+ SELECT DISTINCT 'task-spend', watched.id, c.project_id, 'U',
+  CASE WHEN c.project_id IS NULL THEN c.directed_by END
+ FROM calls c CROSS JOIN LATERAL (VALUES (c.id), (CASE WHEN c.shared_scope THEN c.parent_id END)) watched(id)
+ WHERE watched.id IS NOT NULL
  RETURNING id
 ), connections AS (
- INSERT INTO change (kind, id, op, holder)
- SELECT DISTINCT 'api-connection', c.id, 'U', c.holder
+ INSERT INTO change (kind, id, op, holder, spend_impact)
+ SELECT DISTINCT 'api-connection', c.id, 'U', c.holder, 'none'
  FROM (
   SELECT e.data->>'connection' AS name FROM execution e WHERE e.id=ANY($1::text[])
   UNION
   SELECT r.connection FROM tool_call_receipt r WHERE r.id=ANY($1::text[])
- ) calls JOIN api_connection c ON c.name=calls.name
+ ) observed JOIN api_connection c ON c.name=observed.name
  RETURNING id
 )
-SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published) OR EXISTS (SELECT 1 FROM connections)
+SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published)
+ OR EXISTS (SELECT 1 FROM spend) OR EXISTS (SELECT 1 FROM connections)
 `
 
-// The gateway commits calls independently. Wake spend readers once per project
-// or projectless conversation after the pass, keeping individual tool rows silent;
-// and once per connection the pass saw a call of, so access_status shows its latest call.
+// Keep the coalesced activity and connection wakes for their other readers.
+// Spend readers match the call and its parent against the lineage of loaded rows.
 func (q *Queries) ListSpendWakeGateway(ctx context.Context, callIds []string) error {
 	_, err := q.db.Exec(ctx, listSpendWakeGateway, callIds)
 	return err

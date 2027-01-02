@@ -174,7 +174,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		return 0, nil
 	}
 	timing.spoolScan = "ok"
-	// A spool pass publishes one change per scope. Tool rows themselves remain silent.
+	// A spool pass publishes one activity change per scope and spend changes for the affected executions.
 	var changed []string
 	defer func() {
 		if len(changed) == 0 {

@@ -527,7 +527,7 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
  * a running one unless the view opts into serialized refreshes. An answer is shown only when it started after the one on screen.
  */
 type DocReader = { fetch: (signal?: AbortSignal) => Promise<unknown>; cancelUnused?: boolean; revalidate?: boolean; afterCurrent?: boolean };
-type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; serialActive?: boolean; cleared: number; cancellation?: AbortController };
+type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; spendLeaves?: Map<string, Change>; serialActive?: boolean; cleared: number; cancellation?: AbortController };
 const flights = new Map<string, DocFlight>();
 function releaseDocFlight(name: string, f: DocFlight) {
   if (f.readers.size || f.serialActive || flights.get(name) !== f) return;
@@ -640,7 +640,9 @@ async function startDoc(name: string, f: DocFlight, live: boolean, refresh?: Ref
         f.serialActive = false;
         releaseDocFlight(name, f);
       }
-      if (f.liveQueued && flights.get(name) === f) {
+      const spendChanged = [...(f.spendLeaves?.values() ?? [])].some(c => touchedBy(c, 'list_membership', entry.request, entry));
+      f.spendLeaves?.clear();
+      if ((f.liveQueued || spendChanged) && flights.get(name) === f) {
         f.liveQueued = false;
         for (const reader of mounted) if (reader.key === name) readOrDefer(reader);
       }
@@ -704,6 +706,7 @@ function discardDocReads() {
   for (const [name, f] of flights) {
     f.shown = f.failed = f.started;
     f.liveQueued = false;
+    f.spendLeaves?.clear();
     f.active = 0;
     f.serialActive = false;
     f.cleared++;
@@ -749,6 +752,11 @@ let identityKey: () => string | undefined = () => undefined;
 /** main.tsx: whose personal settings a setting-change must name to touch this tab's reads. */
 export function setIdentity(read: () => string | undefined) { identityKey = read; }
 
+function taskSpendMembership(request: unknown): boolean {
+  const lists = (request as Ops['list_membership']['request'] | null)?.lists;
+  return lists?.length === 1 && lists[0].name === 'tasks' && lists[0].includeSpend === true;
+}
+
 /**
  * Whether a change can alter the reply of name(request): the server names the operation in the change's touches
  * (contracts: each operation's changes), and the change names no other entity than the request does. A setting-change
@@ -759,12 +767,15 @@ export function touchedBy(c: Change, name: OpName, request: unknown, doc?: DocEn
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
   if (name === 'list_membership') {
     const request = r as Ops['list_membership']['request'];
-    if (request.lists.length === 1 && request.lists[0].name === 'tasks' && request.lists[0].includeSpend) {
+    if (taskSpendMembership(request)) {
       const id = affectedRow(c, 'tasks');
       const reply = doc?.signal.peek()?.data as Ops['list_membership']['reply'] | undefined;
       const rows = (reply?.lists[0]?.rows ?? []) as TaskRow[];
       if (id === null || (id !== undefined && request.ids.includes(id))) return true;
-      return rows.some(row => taskSpendAffected(c, row)) || (reply === undefined && !!c.touches?.includes('list_spend'));
+      // The first read may have taken its snapshot before the event. Until we
+      // have its lineage, let the existing after-current read settle that race.
+      return rows.some(row => taskSpendAffected(c, row)) ||
+        (reply == null && (c.kind === 'task-spend' || !!c.touches?.includes('list_spend')));
     }
     if (c.kind === 'task-spend') return false;
   }
@@ -1057,7 +1068,16 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const d = x.key ? docs.get(x.key) : undefined;
         const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
-        const relevant = cs.filter(c => touchedBy(c, x.name, r, d));
+        const f = x.key ? flights.get(x.key) : undefined;
+        const relevant = cs.filter(c => {
+          // Match against the reply that lands, so a first read can catch up
+          // without fetching again for another task's leaf.
+          if (c.kind === 'task-spend' && f?.serialActive && x.name === 'list_membership' && taskSpendMembership(r)) {
+            (f.spendLeaves ??= new Map()).set(c.id, c);
+            return false;
+          }
+          return touchedBy(c, x.name, r, d);
+        });
         if (!relevant.length) continue;
         const staleDecision = decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
