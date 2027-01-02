@@ -9808,7 +9808,7 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	t.Run("youtrack cards", func(t *testing.T) {
-		const project, issues = "cards", 17
+		const project, issues = "cards", 18
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
@@ -9935,9 +9935,23 @@ func TestSQLRules(t *testing.T) {
 		call("task_update", doc{"taskId": other, "youtrackIssue": "CRD-2"}, 409)
 		accept(first, person, acceptanceBasis{})
 
-		// Check before the work kit closes the clean card. The gap and both open follow-ups stay off the list.
+		// Check before the work kit closes the clean card. Unfinished work and recorded gaps stay off the list.
 		long := "The page was not seen by owner@example.com. " + strings.Repeat("More words. ", 60)
 		accept(link(3, nil), deliveryActor, acceptanceBasis{gap: true, gapDetail: long, policy: "Invented"})
+		failed := link(4, nil)
+		lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", failed)
+		unmerged := deliveryMergedPR{Number: 1, Repo: "gradus/invented", Branch: "fleet/invented", HeadSHA: strings.Repeat("a", 40), Stage: "closed"}
+		lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,'')", failed, project,
+			string(jsonBytes(deliverySnapPR{deliveryMergedPR: unmerged})))
+		write(func(q *Request) error {
+			task, err := taskLoad(q, failed)
+			if err != nil {
+				return err
+			}
+			return completeDeliveredWithGap(q, task, deliveredGap{kind: gapChangeClosed, detail: "The check never ran.", delivery: unmerged})
+		})
+		openPrimary := link(18, nil)
+		accept(link(18, doc{"youtrackFollowUp": true}), person, acceptanceBasis{})
 		forgotten := link(17, nil)
 		accept(forgotten, person, acceptanceBasis{})
 		write(func(q *Request) error {
@@ -9963,6 +9977,7 @@ func TestSQLRules(t *testing.T) {
 			return nil
 		})
 
+		accept(openPrimary, person, acceptanceBasis{})
 		settle()
 		check("two tasks still open", 1, false, 1, clean)
 		accept(second, person, acceptanceBasis{})
@@ -10097,18 +10112,6 @@ func TestSQLRules(t *testing.T) {
 		check("the last open task cancelled", 2, false, 1, clean)
 
 		// A gap on every path: one notice that names it, and the issue stays open.
-		failed := link(4, nil)
-		lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", failed)
-		unmerged := deliveryMergedPR{Number: 1, Repo: "gradus/invented", Branch: "fleet/invented", HeadSHA: strings.Repeat("a", 40), Stage: "closed"}
-		lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,'')", failed, project,
-			string(jsonBytes(deliverySnapPR{deliveryMergedPR: unmerged})))
-		write(func(q *Request) error {
-			task, err := taskLoad(q, failed)
-			if err != nil {
-				return err
-			}
-			return completeDeliveredWithGap(q, task, deliveredGap{kind: gapChangeClosed, detail: "The check never ran.", delivery: unmerged})
-		})
 		requires := func(issue int, requirements string) {
 			t.Helper()
 			task := link(issue, nil)

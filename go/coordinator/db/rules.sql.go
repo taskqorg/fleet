@@ -567,6 +567,8 @@ JOIN trigger tr ON tr.id = b.id AND tr.bot_id = b.bot_id AND tr.enabled AND tr.p
 JOIN bot ON bot.id = b.bot_id AND NOT bot.paused AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind = 'project' AND p.id = b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
 JOIN youtrack_task l ON l.binding_id = b.id AND l.tombstoned_at IS NULL
+JOIN task primary_task ON primary_task.id = l.task_id AND primary_task.project_id = b.project_id
+  AND primary_task.tombstoned_at IS NULL AND primary_task.state IN ('completed', 'cancelled')
 LEFT JOIN LATERAL (
   SELECT f.task_id FROM youtrack_follow_up f
   JOIN task more ON more.id = f.task_id AND more.project_id = b.project_id AND more.tombstoned_at IS NULL
@@ -575,12 +577,17 @@ LEFT JOIN LATERAL (
   ORDER BY f.linked_at DESC, f.task_id DESC
   LIMIT 1
 ) latest ON true
-JOIN task t ON t.id = coalesce(latest.task_id, l.task_id) AND t.project_id = b.project_id AND t.tombstoned_at IS NULL
+JOIN task t ON t.id = coalesce(latest.task_id, primary_task.id)
 WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
   AND ($1::text IS NULL OR b.project_id = $1::text)
   AND (cardinality(b.issue_ids) = 0 OR l.issue_id = ANY(b.issue_ids))
-  AND t.state IN ('completed', 'cancelled')
-  AND NOT (t.state = 'completed' AND coalesce(t.acceptance_evidence->>'gap', '') <> '')
+  AND NOT (t.state = 'completed' AND (
+    coalesce(t.acceptance_evidence->>'gap', '') <> '' OR EXISTS (
+      SELECT 1 FROM youtrack_comment_work w
+      WHERE w.binding_id = b.id AND w.issue_id = l.issue_id AND w.kind = 'gap' AND w.tombstoned_at IS NULL
+        AND coalesce(w.task_id, l.task_id) = t.id
+    )
+  ))
   AND (CASE WHEN t.state = 'completed' THEN coalesce(t.accepted_at, t.state_at) ELSE t.state_at END)
       < $2::timestamptz - interval '24 hours'
   AND NOT EXISTS (
@@ -611,7 +618,7 @@ type RulesStaleYoutrackRow struct {
 	Labels    []string
 }
 
-// The primary link predates its follow-ups. Use the latest linked terminal task, while any active follow-up holds the issue.
+// Require a finished primary task. Use the latest linked completion or cancellation when the issue has follow-ups.
 func (q *Queries) RulesStaleYoutrack(ctx context.Context, arg RulesStaleYoutrackParams) ([]RulesStaleYoutrackRow, error) {
 	rows, err := q.db.Query(ctx, rulesStaleYoutrack, arg.ProjectID, arg.ObservedAt)
 	if err != nil {
