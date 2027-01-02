@@ -207,7 +207,9 @@ await step('S5 repeat: the same start, event batch, receipt, answer and finished
   const {id: taskId} = await same('task_create', {projectId: B, requestId, title, held: true}, 'id');
   assert.equal(count(`task WHERE title=${lit(title)}`), 1);
   assert.equal((await op('task_get', {taskId})).placement, undefined);
-  const held = await op('task_create', {projectId: B, title: 'Invented held placement', held: true, placement: {hostId: HOST}});
+  const held = await op('task_create', {projectId: B, title: 'Invented held placement', held: true, placement: {hostId: HOST},
+    expectedOutcome: 'The check after installation is not part of this task.'});
+  assert.equal(held.liveCheckHint, undefined);
   const edited = await op('task_update', {taskId: held.id, placement: {harness: 'codex', model: 'gpt-6.2-sol'}});
   assert.deepEqual(edited.placement, {hostId: HOST, harness: 'codex', model: 'gpt-6.2-sol'});
   assert.equal((await ask('task_update', {taskId: held.id, placement: {harness: 'claude'}})).status, 400);
@@ -217,7 +219,14 @@ await step('S5 repeat: the same start, event batch, receipt, answer and finished
   assert.equal(cancelled.state, 'cancelled');
   assert.deepEqual(cancelled.placement, cleared.placement);
   assert.equal(count(`execution WHERE task_id=${lit(held.id)}`), 0);
-  const waitingPlacement = await op('task_create', {projectId: B, title: 'Invented queued placement', placement: {hostId: 'idle-host'}});
+  const promisedCheck = 'After installation, verify that the Tasks page opens.';
+  const waitingPlacement = await op('task_create', {projectId: B, title: 'Invented queued placement', held: true,
+    placement: {hostId: 'idle-host'}, expectedOutcome: promisedCheck});
+  assert.equal(waitingPlacement.created, true);
+  assert.match(waitingPlacement.liveCheckHint, /completionRequirements\.liveCheck.*at installation.*“After installation, verify that the Tasks page opens\.”/);
+  const released = await op('task_release', {taskId: waitingPlacement.id});
+  assert.equal(released.state, 'queued');
+  assert.equal(released.liveCheckHint, waitingPlacement.liveCheckHint);
   const waitingRun = await until('the required host cannot take the task', 20_000, async () => {
     const detail = await op('task_get', {taskId: waitingPlacement.id});
     return detail.waitReason && detail.executions.find((x: any) => x.state === 'preparing' && !x.hostId);

@@ -832,6 +832,48 @@ func landingCheckLine(outcome string) string {
 	return ""
 }
 
+type taskIntakeReply struct {
+	contract.TaskDetail
+	LiveCheckHint string `json:"liveCheckHint,omitempty"`
+}
+
+func taskIntakeDetail(detail contract.TaskDetail) taskIntakeReply {
+	task := db.Task{ExpectedOutcome: detail.ExpectedOutcome, CompletionRequirements: detail.CompletionRequirements}
+	return taskIntakeReply{TaskDetail: detail, LiveCheckHint: taskLiveCheckHint(task)}
+}
+
+var (
+	briefSentences = regexp.MustCompile(`(?m)[^\r\n]+?(?:[.!?][ \t]+|\r?$)`)
+	briefCheckLead = regexp.MustCompile(`(?i)^(?:(?:[-*]|\d+[.)])[ \t]+)?(?:(?:proof|verification|how to check|acceptance(?: check)?):[ \t]*)?`)
+	postInstall    = regexp.MustCompile(`(?i)\b(?:after (?:the )?(?:install(?:ation)?|deploy(?:ment)?|landing|release lands)|after (?:it|the change) (?:lands|is installed|is deployed)|once (?:installed|deployed|it lands)|on the installed (?:version|release|build)|post[- ](?:install(?:ation)?|deploy(?:ment)?|landing))\b`)
+	preInstall     = regexp.MustCompile(`(?i)\bbefore (?:the )?(?:merg(?:e|ing)|deploy(?:ment|ing)?|install(?:ation|ing)?|landing|release)\b`)
+	checkRequest   = regexp.MustCompile(`(?i)^(?:(?:the worker|we|I) (?:must|will|should) )?(?:(?:check|recheck|verify|validate|confirm|read|test|smoke[- ]test)\b|(?:run|repeat) (?:\S+ ){0,3}(?:browser|checks?|tests?|smoke|verification)\b)`)
+	checkRequired  = regexp.MustCompile(`(?i)\b(?:check|verification)\b.*\b(?:is required|must be (?:run|done|made|performed))\b`)
+	checkExcluded  = regexp.MustCompile(`(?i)^(?:no|skip|omit)\b|\b(?:elsewhere|out of scope|(?:done|handled|made|run|performed|covered) separately|not (?:part of|in scope for|required (?:for|in)) (?:this|the) task|(?:a|another|the) (?:separate|follow-up) task|in another task)\b`)
+)
+
+func taskLiveCheckHint(t db.Task) string {
+	// Use the delivery rule for registered checks, including legacy brief declarations.
+	if check, err := taskLiveCheck(t); check != "" || err != nil {
+		return ""
+	}
+	for _, match := range briefSentences.FindAllString(deref(t.ExpectedOutcome), -1) {
+		sentence := strings.TrimSpace(match)
+		request := briefCheckLead.ReplaceAllString(sentence, "")
+		timing := postInstall.FindStringIndex(request)
+		if timing == nil || preInstall.MatchString(request[:timing[0]]) {
+			continue
+		}
+		if timing[0] == 0 {
+			request = strings.TrimLeft(request[timing[1]:], " ,:\t—–-")
+		}
+		if !checkExcluded.MatchString(request) && (checkRequest.MatchString(request) || checkRequired.MatchString(request)) {
+			return "Set completionRequirements.liveCheck. Without it, Fleet closes automatically accepted tasks at installation. The brief says “" + sentence + "”"
+		}
+	}
+	return ""
+}
+
 func installedCheckTarget(pr deliveryMergedPR) string {
 	return frameHash([]string{pr.URL, pr.Branch, pr.HeadSHA, pr.MergeSHA, pr.Stage, pr.Release, pr.ReleaseTarget, pr.DeliveredAt})
 }
