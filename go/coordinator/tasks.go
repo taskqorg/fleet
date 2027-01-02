@@ -4377,7 +4377,7 @@ func init() {
 		return taskDetail(q, id)
 	})
 	for _, x := range []holdOp{{"task_hold", "hold"}, {"task_release", "release"}, {"task_cancel", "cancel"}} {
-		op(x.name, func(q *Request, r *contract.TaskHoldRequest) (contract.TaskDetail, error) {
+		transition := func(q *Request, r *contract.TaskHoldRequest) (contract.TaskDetail, error) {
 			if !idOK(r.TaskId) {
 				return contract.TaskDetail{}, fail(400, "Expected taskId")
 			}
@@ -4405,6 +4405,17 @@ func init() {
 				}
 			}
 			return taskDetail(q, r.TaskId)
+		}
+		if x.trig != "release" {
+			op(x.name, transition)
+			continue
+		}
+		op(x.name, func(q *Request, r *contract.TaskHoldRequest) (taskIntakeReply, error) {
+			detail, err := transition(q, r)
+			if err != nil {
+				return taskIntakeReply{}, err
+			}
+			return taskIntakeDetail(detail), nil
 		})
 	}
 	op("task_retry", taskRetry)

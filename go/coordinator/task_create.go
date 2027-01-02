@@ -15,7 +15,7 @@ import (
 // The ordinary detail omits absent fields. Create always sends an array,
 // including when there are no matches.
 type taskCreateReply struct {
-	contract.TaskCreateReply
+	taskIntakeReply
 	SimilarOpenTasks []contract.SimilarOpenTask `json:"similarOpenTasks"`
 }
 
@@ -244,7 +244,7 @@ func readTaskCreateReply(q *Request, id string, created bool, requestedExperimen
 		}
 	}
 	detail.Created = &created
-	out := taskCreateReply{TaskCreateReply: detail, SimilarOpenTasks: []contract.SimilarOpenTask{}}
+	out := taskCreateReply{taskIntakeReply: taskIntakeDetail(detail), SimilarOpenTasks: []contract.SimilarOpenTask{}}
 	if detail.ProjectId == nil {
 		return out, nil
 	}
