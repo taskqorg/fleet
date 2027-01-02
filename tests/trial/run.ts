@@ -221,7 +221,7 @@ await step('S5 repeat: the same start, event batch, receipt, answer and finished
   assert.equal(count(`execution WHERE task_id=${lit(held.id)}`), 0);
   const promisedCheck = 'After installation, open the Tasks page in a real browser and verify that it loads.';
   const waitingPlacement = await op('task_create', {projectId: B, title: 'Invented queued placement', held: true,
-    placement: {hostId: 'idle-host'}, expectedOutcome: promisedCheck});
+    placement: {hostId: 'idle-host'}, expectedOutcome: `${promisedCheck} The browser check for the Hosts page is covered separately.`});
   assert.equal(waitingPlacement.created, true);
   assert.match(waitingPlacement.liveCheckHint, /completionRequirements\.liveCheck.*at installation/);
   assert.ok(waitingPlacement.liveCheckHint.includes(`“${promisedCheck}”`));

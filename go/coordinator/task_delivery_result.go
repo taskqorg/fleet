@@ -842,6 +842,8 @@ func taskIntakeDetail(detail contract.TaskDetail) taskIntakeReply {
 	return taskIntakeReply{TaskDetail: detail, LiveCheckHint: taskLiveCheckHint(task)}
 }
 
+const checkScopeExclusion = `(?:out of scope|not (?:part of|in scope for|required (?:for|in)) (?:this|the) task|(?:done|handled|made|run|performed|covered) (?:elsewhere|separately|in (?:another|a separate|a follow-up) task))`
+
 var (
 	briefSentences = regexp.MustCompile(`(?m)[^\r\n]+?(?:[.!?][ \t]+|\r?$)`)
 	briefCheckLead = regexp.MustCompile(`(?i)^(?:(?:[-*]|\d+[.)])[ \t]+)?(?:(?:proof|verification|how to check|acceptance(?: check)?):[ \t]*)?`)
@@ -850,8 +852,8 @@ var (
 	checkRequest   = regexp.MustCompile(`(?i)^(?:(?:the worker|we|I) (?:must|will|should) )?(?:(?:check|recheck|verify|validate|confirm|read|test|smoke[- ]test)\b|(?:run|repeat) (?:\S+ ){0,3}(?:browser|checks?|tests?|smoke|verification)\b)`)
 	checkAfterOpen = regexp.MustCompile(`(?i)^(?:open|visit|navigate to|load)\b.*\b(?:and|then) (?:check|verify|validate|confirm)\b`)
 	checkRequired  = regexp.MustCompile(`(?i)\b(?:check|verification)\b.*\b(?:is required|must be (?:run|done|made|performed))\b`)
-	checkExcluded  = regexp.MustCompile(`(?i)^(?:no|skip|omit)\b|\b(?:elsewhere|out of scope|(?:done|handled|made|run|performed|covered) separately|not (?:part of|in scope for|required (?:for|in)) (?:this|the) task|(?:a|another|the) (?:separate|follow-up) task|in another task)\b`)
-	checkReference = regexp.MustCompile(`(?i)^(?:the|this|that) (?:live |browser |smoke )?(?:check|verification)\b`)
+	checkExcluded  = regexp.MustCompile(`(?i)^(?:no|skip|omit)\b|\b(?:` + checkScopeExclusion + `|in (?:another|a separate|a follow-up) task)\b`)
+	checkHandoff   = regexp.MustCompile(`(?i)^(?:the|this|that) (?:live |browser |smoke )?(?:check|verification) (?:is|will be) ` + checkScopeExclusion + `[.!?]?$`)
 )
 
 func taskLiveCheckHint(t db.Task) string {
@@ -873,11 +875,8 @@ func taskLiveCheckHint(t db.Task) string {
 		if checkExcluded.MatchString(request) || !(checkRequest.MatchString(request) || checkAfterOpen.MatchString(request) || checkRequired.MatchString(request)) {
 			continue
 		}
-		if i+1 < len(sentences) {
-			next := strings.TrimSpace(sentences[i+1])
-			if checkReference.MatchString(next) && checkExcluded.MatchString(next) {
-				continue
-			}
+		if i+1 < len(sentences) && checkHandoff.MatchString(strings.TrimSpace(sentences[i+1])) {
+			continue
 		}
 		return "Set completionRequirements.liveCheck. Without it, Fleet closes automatically accepted tasks at installation. The brief says “" + sentence + "”"
 	}
