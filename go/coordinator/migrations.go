@@ -491,8 +491,9 @@ func migrationSaveFunctions() (string, error) {
 }
 
 const (
-	taskSiteReleaseMigration     = "20261202T1049Z_task_site_releases"
-	inventoryTranscriptMigration = "20261226T0611Z_inventory_transcript_refs"
+	taskSiteReleaseMigration       = "20261202T1049Z_task_site_releases"
+	inventoryTranscriptMigration   = "20261226T0611Z_inventory_transcript_refs"
+	pipelineRequestLookupMigration = "20270102T0315Z_pipeline_request_lookup"
 )
 
 // Install write-through triggers and policies atomically with their tables.
@@ -513,6 +514,13 @@ func installMigrationSchema(ctx context.Context, tx pgx.Tx, id string) error {
 			{"triggers.sql", "CREATE OR REPLACE TRIGGER inventory_execution_transcript ", ";\n"},
 			{"triggers.sql", "CREATE OR REPLACE TRIGGER inventory_session_transcript ", ";\n"},
 			{"policies.sql", "-- inventory_transcript_ref\n", "\n\n"},
+		}
+	case pipelineRequestLookupMigration:
+		parts = []schemaPart{
+			{"functions.sql", "CREATE OR REPLACE FUNCTION public.pipeline_request_lookup_sync()", "REVOKE ALL ON FUNCTION pipeline_request_lookup_sync() FROM PUBLIC;"},
+			{"triggers.sql", "CREATE OR REPLACE TRIGGER pipeline_request_lookup_insert ", ";\n"},
+			{"triggers.sql", "CREATE OR REPLACE TRIGGER pipeline_request_lookup_update ", ";\n"},
+			{"policies.sql", "-- pipeline_request_lookup\n", "\n\n"},
 		}
 	}
 	for _, part := range parts {

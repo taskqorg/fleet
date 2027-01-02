@@ -1843,6 +1843,11 @@ type PipelinePaidCap struct {
 	FinalizedAt     *time.Time
 }
 
+type PipelineRequestLookup struct {
+	RunID     string
+	RequestID string
+}
+
 type PipelineRun struct {
 	RunID            string
 	DefinitionSha256 string

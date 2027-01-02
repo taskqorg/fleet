@@ -1354,6 +1354,10 @@ CREATE TABLE pipeline_paid_cap (
   "updated_at" timestamp with time zone NOT NULL,
   "finalized_at" timestamp with time zone
 );
+CREATE TABLE pipeline_request_lookup (
+  "run_id" text NOT NULL,
+  "request_id" text NOT NULL
+);
 CREATE TABLE pipeline_run (
   "run_id" text NOT NULL,
   "definition_sha256" text NOT NULL,
