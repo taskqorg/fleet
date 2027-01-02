@@ -16,12 +16,14 @@ const (
 	indexCoverageRule     = "indices-coverage-gap"
 	indexCoverageFirstKey = "indexCoverageFirst"
 	indexCoverageKey      = "indexCoverage"
+	staleYoutrackRule     = "youtrack-stale-open"
+	staleYoutrackCause    = digestCausePrefix + staleYoutrackRule
 )
 
 type operationsSignals struct {
 	activity []db.RulesActivityGroupsRow
 	clusters []db.ProblemStuckClustersRow
-	youtrack int64
+	youtrack []db.RulesStaleYoutrackRow
 	indices  digestIndices
 	flow     db.RulesFlowRow
 	// flowKnown is false when the flow read failed: the other digest rules still run.
@@ -308,8 +310,17 @@ func (s operationsSignals) findings() []contract.Finding {
 		add(indexCoverageRule, "Live indices over the last 6h: "+i.summary()+".",
 			float64(i.completed))
 	}
-	if s.youtrack > 0 {
-		add("youtrack-stale-open", fmt.Sprintf("%d YouTrack issues lack confirmed resolution more than 24h after the linked Fleet task completed or was cancelled.", s.youtrack), float64(s.youtrack))
+	for _, row := range s.youtrack {
+		labels := strings.Join(row.Labels, ", ")
+		if remaining := row.Total - int64(len(row.Labels)); remaining > 0 {
+			labels += fmt.Sprintf(" and %d more", remaining)
+		}
+		message := fmt.Sprintf("YouTrack issues without confirmed resolution more than 24h after task completion or cancellation (%d): %s.", row.Total, labels)
+		out = append(out, contract.Finding{
+			Rule: staleYoutrackRule, Subject: row.ProjectID, ProjectId: &row.ProjectID,
+			Value: float64(row.Total), Cause: staleYoutrackCause + ":" + row.ProjectID,
+			Text: &message, Exemplars: []string{},
+		})
 	}
 	if s.flowKnown {
 		for _, f := range flowFindings(s.flow) {
@@ -362,8 +373,12 @@ func (s operationsSignals) digest() string {
 	for _, cluster := range s.clusters {
 		victims += cluster.Victims
 	}
+	var staleYoutrack int64
+	for _, row := range s.youtrack {
+		staleYoutrack += row.Total
+	}
 	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nFlow 24h: %s, %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
-		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.receiptSummary(), s.youtrack, len(s.clusters), victims)
+		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.receiptSummary(), staleYoutrack, len(s.clusters), victims)
 	rw := s.readerWatchSummary()
 	qBudget := max(950-len(digest)-1-(len(rw)+1), 0)
 	digest += "\n" + s.questions.summary(qBudget) + "\n" + rw

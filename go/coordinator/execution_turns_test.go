@@ -9808,7 +9808,7 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	t.Run("youtrack cards", func(t *testing.T) {
-		const project, issues = "cards", 16
+		const project, issues = "cards", 17
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
@@ -9934,6 +9934,35 @@ func TestSQLRules(t *testing.T) {
 		call("task_update", doc{"taskId": other, "youtrackIssue": "CRD-1"}, 200) // the same link again changes nothing
 		call("task_update", doc{"taskId": other, "youtrackIssue": "CRD-2"}, 409)
 		accept(first, person, acceptanceBasis{})
+
+		// Check before the work kit closes the clean card. The gap and both open follow-ups stay off the list.
+		long := "The page was not seen by owner@example.com. " + strings.Repeat("More words. ", 60)
+		accept(link(3, nil), deliveryActor, acceptanceBasis{gap: true, gapDetail: long, policy: "Invented"})
+		forgotten := link(17, nil)
+		accept(forgotten, person, acceptanceBasis{})
+		write(func(q *Request) error {
+			at := time.Now().Add(25 * time.Hour)
+			s, err := readOperationsSignals(q, at, strPtr(project))
+			if err != nil {
+				return err
+			}
+			task, err := taskLoad(q, forgotten)
+			if err != nil {
+				return err
+			}
+			var stale []contract.Finding
+			for _, f := range s.findings() {
+				if f.Rule == "youtrack-stale-open" {
+					stale = append(stale, f)
+				}
+			}
+			if deref(task.Code) == "" || len(stale) != 1 || stale[0].Value != 1 || deref(stale[0].ProjectId) != project ||
+				!strings.Contains(deref(stale[0].Text), deref(task.Code)) {
+				t.Errorf("stale issues = %s, want only %s in %s", jsonBytes(stale), deref(task.Code), project)
+			}
+			return nil
+		})
+
 		settle()
 		check("two tasks still open", 1, false, 1, clean)
 		accept(second, person, acceptanceBasis{})
@@ -10068,8 +10097,6 @@ func TestSQLRules(t *testing.T) {
 		check("the last open task cancelled", 2, false, 1, clean)
 
 		// A gap on every path: one notice that names it, and the issue stays open.
-		long := "The page was not seen by owner@example.com. " + strings.Repeat("More words. ", 60)
-		accept(link(3, nil), deliveryActor, acceptanceBasis{gap: true, gapDetail: long, policy: "Invented"})
 		failed := link(4, nil)
 		lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", failed)
 		unmerged := deliveryMergedPR{Number: 1, Repo: "gradus/invented", Branch: "fleet/invented", HeadSHA: strings.Repeat("a", 40), Stage: "closed"}
