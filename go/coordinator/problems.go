@@ -287,6 +287,10 @@ func linkAutoHeldTask(q *Request, problemID string, p Problem) error {
 	rule := firstString(p.Rule, p.Cause)
 	title := "Digest rule: " + rule
 	outcome := fmt.Sprintf("Investigate and resolve %s (%s): %s", problemCode(fresh.Seq), p.Cause, p.Text)
+	if rule == staleYoutrackRule {
+		// The held task lives in Fleet. Issue references belong to the project-scoped Problem.
+		outcome = "Investigate the unresolved YouTrack issues listed in the linked Problems."
+	}
 	code, err := ensureProblemHeldTask(q, title, outcome)
 	if err != nil {
 		return err
@@ -2444,8 +2448,13 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		if _, by := largestRise(below); by > most || by == most && len(below) > len(database) { // the card with the largest rise, then the waits
 			database, most = below, by
 		}
+		cause, dossier := p.Cause, dossiers[p.ID]
+		if strings.HasPrefix(cause, staleYoutrackCause+":") {
+			// The duty conversation can live in a different project from the Problem.
+			cause, own, dossier = staleYoutrackCause, staleYoutrackProblemBrief, ""
+		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(own, 300)) + family.Reasons + dossiers[p.ID]
+			what, problemCode(p.Seq), p.Count, oneLine(cause), p.Phase, quoted(own, 300)) + family.Reasons + dossier
 		item := batchItem{id: p.ID, line: line, since: p.WaitsSince.Time, problem: &p}
 		if p.First {
 			first = append(first, item)
@@ -2680,7 +2689,11 @@ func problemTalkOp(q *Request, r *contract.ProblemTalkRequest) (contract.Problem
 		dedup = "problem:" + p.ID + ":" + rid
 	}
 	own, database, slow := strings.Cut(p.Text, databaseMark)
-	head := fmt.Sprintf("About %s ×%d (cause %s, phase %s): %s\n\n", problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(own, 400))
+	cause := p.Cause
+	if p.Rule == staleYoutrackRule {
+		cause, own = staleYoutrackCause, staleYoutrackProblemBrief
+	}
+	head := fmt.Sprintf("About %s ×%d (cause %s, phase %s): %s\n\n", problemCode(p.Seq), p.Count, cause, p.Phase, cutRunes(own, 400))
 	if slow {
 		head += "What the database does:\n" + database + "\n\n"
 	}
@@ -2691,6 +2704,8 @@ func problemTalkOp(q *Request, r *contract.ProblemTalkRequest) (contract.Problem
 	}
 	return contract.ProblemTalkReply{Problem: problemOut(q, p), SessionId: sid, Admitted: admitted}, nil
 }
+
+const staleYoutrackProblemBrief = "YouTrack issues lack confirmed resolution. Open the Problem for the issue references."
 
 const (
 	dutyNewMinutes = 30 // duty.newMinutes

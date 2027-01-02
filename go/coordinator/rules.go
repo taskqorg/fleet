@@ -396,7 +396,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 
 func ruleProblemSeverity(rule string, disk contract.HostDiskCapacity) contract.ProblemSeverity {
 	switch rule {
-	case "leftovers", "youtrack-stale-open", "disk-growth":
+	case "leftovers", staleYoutrackRule, "disk-growth":
 		return contract.ProblemSeverityInfo
 	case flowIdleRule:
 		return contract.ProblemSeverityCritical

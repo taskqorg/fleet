@@ -556,28 +556,55 @@ func (q *Queries) RulesResourceFailing(ctx context.Context, attempts int32) ([]s
 	return items, nil
 }
 
-const rulesStaleYoutrack = `-- name: RulesStaleYoutrack :one
-SELECT count(*) FROM youtrack_binding b
+const rulesStaleYoutrack = `-- name: RulesStaleYoutrack :many
+WITH stale AS (
+SELECT b.project_id,
+       coalesce((SELECT min(nullif(p.issue_key, '')) FROM fplan_tracker p
+                 WHERE p.binding_id = b.id AND p.issue_id = l.issue_id AND p.project_id = b.project_id), t.code) AS label,
+       row_number() OVER (PARTITION BY b.project_id ORDER BY b.id, l.issue_id) AS rank
+FROM youtrack_binding b
 JOIN trigger tr ON tr.id = b.id AND tr.bot_id = b.bot_id AND tr.enabled AND tr.preset_id = 'youtrack-project'
 JOIN bot ON bot.id = b.bot_id AND NOT bot.paused AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind = 'project' AND p.id = b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
 JOIN youtrack_task l ON l.binding_id = b.id AND l.tombstoned_at IS NULL
-JOIN task t ON t.id = l.task_id AND t.project_id = b.project_id AND t.tombstoned_at IS NULL
+JOIN task primary_task ON primary_task.id = l.task_id AND primary_task.project_id = b.project_id
+  AND primary_task.tombstoned_at IS NULL AND primary_task.state IN ('completed', 'cancelled')
+LEFT JOIN LATERAL (
+  SELECT f.task_id FROM youtrack_follow_up f
+  JOIN task more ON more.id = f.task_id AND more.project_id = b.project_id AND more.tombstoned_at IS NULL
+  WHERE f.binding_id = b.id AND f.issue_id = l.issue_id AND f.tombstoned_at IS NULL
+    AND more.state IN ('completed', 'cancelled')
+  ORDER BY f.linked_at DESC, f.task_id DESC
+  LIMIT 1
+) latest ON true
+JOIN task t ON t.id = coalesce(latest.task_id, primary_task.id)
 WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
   AND ($1::text IS NULL OR b.project_id = $1::text)
   AND (cardinality(b.issue_ids) = 0 OR l.issue_id = ANY(b.issue_ids))
-  AND t.state IN ('completed', 'cancelled')
+  AND NOT (t.state = 'completed' AND (
+    coalesce(t.acceptance_evidence->>'gap', '') <> '' OR EXISTS (
+      SELECT 1 FROM youtrack_comment_work w
+      WHERE w.binding_id = b.id AND w.issue_id = l.issue_id AND w.kind = 'gap' AND w.tombstoned_at IS NULL
+        AND coalesce(w.task_id, l.task_id) = t.id
+    )
+  ))
   AND (CASE WHEN t.state = 'completed' THEN coalesce(t.accepted_at, t.state_at) ELSE t.state_at END)
       < $2::timestamptz - interval '24 hours'
   AND NOT EXISTS (
     SELECT 1 FROM youtrack_follow_up f
-    WHERE f.binding_id = b.id AND f.issue_id = l.issue_id
+    WHERE f.binding_id = b.id AND f.issue_id = l.issue_id AND f.tombstoned_at IS NULL
       AND (SELECT more.state FROM task more WHERE more.id = f.task_id AND more.tombstoned_at IS NULL) IN ('queued', 'in_progress', 'waiting', 'paused'))
   AND NOT coalesce(l.issue_resolved, EXISTS (
     SELECT 1 FROM youtrack_comment_work w
     WHERE w.binding_id = b.id AND w.issue_id = l.issue_id AND w.kind = 'accepted'
       AND w.confirmed_at IS NOT NULL AND w.tombstoned_at IS NULL
   ))
+)
+SELECT project_id, count(*) AS total,
+       (array_agg(label ORDER BY rank) FILTER (WHERE rank <= 5))::text[] AS labels
+FROM stale
+GROUP BY project_id
+ORDER BY project_id
 `
 
 type RulesStaleYoutrackParams struct {
@@ -585,11 +612,31 @@ type RulesStaleYoutrackParams struct {
 	ObservedAt pgtype.Timestamptz
 }
 
-func (q *Queries) RulesStaleYoutrack(ctx context.Context, arg RulesStaleYoutrackParams) (int64, error) {
-	row := q.db.QueryRow(ctx, rulesStaleYoutrack, arg.ProjectID, arg.ObservedAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type RulesStaleYoutrackRow struct {
+	ProjectID string
+	Total     int64
+	Labels    []string
+}
+
+// Require a finished primary task. Use the latest linked completion or cancellation when the issue has follow-ups.
+func (q *Queries) RulesStaleYoutrack(ctx context.Context, arg RulesStaleYoutrackParams) ([]RulesStaleYoutrackRow, error) {
+	rows, err := q.db.Query(ctx, rulesStaleYoutrack, arg.ProjectID, arg.ObservedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesStaleYoutrackRow
+	for rows.Next() {
+		var i RulesStaleYoutrackRow
+		if err := rows.Scan(&i.ProjectID, &i.Total, &i.Labels); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const rulesStoresDown = `-- name: RulesStoresDown :many
